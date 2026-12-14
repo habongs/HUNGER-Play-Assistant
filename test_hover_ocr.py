@@ -12,6 +12,7 @@ import unittest
 from unittest.mock import patch
 
 import hover_ocr
+from hover_target import Sample, capture_box
 from win_ocr import _ERRORS
 
 
@@ -53,6 +54,7 @@ class HoverWorkerTests(unittest.TestCase):
         folder = tempfile.TemporaryDirectory()
         cls.addClassCleanup(folder.cleanup)
         cls.image = Path(folder.name) / "마우스 ' 위치.png"
+        cls.inventory = Path(folder.name) / "창고와 가방.png"
         shell = Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
         render = """
         $ErrorActionPreference = 'Stop'
@@ -61,15 +63,15 @@ class HoverWorkerTests(unittest.TestCase):
         $g = [Drawing.Graphics]::FromImage($panel)
         $g.Clear([Drawing.Color]::Black)
         $font = [Drawing.Font]::new('Malgun Gothic', 15)
-        function Draw-Panel($y) {
-            $g.FillRectangle([Drawing.Brushes]::DarkSlateGray, 180, $y, 435, 1)
-            $g.DrawString('재료', $font, [Drawing.Brushes]::Gray, 200, ($y+14))
-            $g.DrawString('밀가루', $font, [Drawing.Brushes]::White, 200, ($y+48))
+        function Draw-Panel($y, $x=180, $w=435, $name='밀가루') {
+            $g.FillRectangle([Drawing.Brushes]::DarkSlateGray, $x, $y, $w, 1)
+            $g.DrawString('재료', $font, [Drawing.Brushes]::Gray, ($x+20), ($y+14))
+            $g.DrawString($name, $font, [Drawing.Brushes]::White, ($x+20), ($y+48))
         }
-        function Draw-Icon($x, $y) {
-            $g.FillRectangle([Drawing.Brushes]::LightYellow, $x, $y, 80, 80)
+        function Draw-Icon($x, $y, $border=[Drawing.Brushes]::LightYellow, $art=[Drawing.Brushes]::CornflowerBlue) {
+            $g.FillRectangle($border, $x, $y, 80, 80)
             $g.FillRectangle([Drawing.Brushes]::Black, ($x+1), ($y+1), 78, 78)
-            $g.FillRectangle([Drawing.Brushes]::CornflowerBlue, ($x+17), ($y+18), 26, 31)
+            $g.FillRectangle($art, ($x+17), ($y+18), 26, 31)
         }
         Draw-Panel 100
         Draw-Icon 95 109
@@ -77,12 +79,47 @@ class HoverWorkerTests(unittest.TestCase):
         Draw-Panel 320
         $panel.Save($env:LABEL, [Drawing.Imaging.ImageFormat]::Png)
         $g.Dispose()
+        $panel.Dispose()
+
+        $panel = [Drawing.Bitmap]::new(1920, 1080)
+        $g = [Drawing.Graphics]::FromImage($panel)
+        $g.Clear([Drawing.Color]::Black)
+        $dim = [Drawing.SolidBrush]::new([Drawing.Color]::FromArgb(155, 155, 130))
+        $dark = [Drawing.SolidBrush]::new([Drawing.Color]::FromArgb(16, 16, 16))
+        Draw-Panel 100 191 435 '기본 앰풀'
+        $panel.SetPixel(400, 100, [Drawing.Color]::Black)
+        Draw-Icon 100 109 $dim
+        Draw-Panel 311 185
+        Draw-Icon 100 320 ([Drawing.Brushes]::LightYellow) $dark
+        Draw-Panel 542 185
+        Draw-Icon 100 551
+        $g.FillRectangle([Drawing.Brushes]::Black, 100, 551, 1, 80)
+        Draw-Panel 820 185 385 '타작 바구니'
+        Draw-Panel 820 580 385 '밀가루'
+        Draw-Icon 100 829
+        # A bag with an 18th slot under the pointer, and a wide tooltip to its left.
+        foreach ($x in 1001, 1010, 1019) {
+            $g.FillRectangle([Drawing.Brushes]::White, $x, 487, 8, 8)
+        }
+        for ($i=0; $i -lt 17; $i++) {
+            $x = 1014 + ($i % 10) * 84
+            $y = 529 + [Math]::Floor($i / 10) * 84
+            $g.FillRectangle([Drawing.Brushes]::Gray, $x, $y, 80, 80)
+            $g.FillRectangle([Drawing.Brushes]::Black, ($x+1), ($y+1), 78, 78)
+        }
+        Draw-Panel 110 1047 550 '타작 바구니'
+        Draw-Icon 1602 613
+        $panel.Save($env:INVENTORY, [Drawing.Imaging.ImageFormat]::Png)
+        $dark.Dispose()
+        $dim.Dispose()
+        $g.Dispose()
         $font.Dispose()
         $panel.Dispose()
         """
         subprocess.run(
             [str(shell), "-NoProfile", "-NonInteractive", "-Command", render],
-            env={**os.environ, "LABEL": str(cls.image)}, check=True, timeout=15,
+            env={**os.environ, "LABEL": str(cls.image), "INVENTORY": str(cls.inventory)},
+            check=True, timeout=15,
             creationflags=subprocess.CREATE_NO_WINDOW,
         )
         # Even a regression of the foreground guard cannot capture the desktop.
@@ -117,6 +154,56 @@ class HoverWorkerTests(unittest.TestCase):
         self.assertIsNone(self.read((140, 188), (96, 80, 650, 200)))
         self.assertIsNone(self.read(region=(65, 80, 512, 200)))
         self.assertIsNone(self.read(region=(65, 80, 687, 370)))
+
+    def test_dim_outline_wider_gap_and_broken_rule(self):
+        result = self.worker.read((0, 50, 720, 200), hwnd=None, point=(140, 149),
+                                  path=self.inventory, retry=True)
+        self.assertIsNotNone(result)
+        lines, icon, slot = result
+        self.assertEqual("".join(lines[0].split()), "기본앰풀")
+        self.assertEqual(slot, (100, 109, 80, 80))
+        self.assertEqual(len(icon), 75)
+
+    def test_high_left_facing_bag_tooltip_needs_larger_retry_region(self):
+        sample = Sample(0, (0, 0, 1920, 1080), (1642, 653))
+        options = dict(hwnd=None, point=sample.point, path=self.inventory, bounds=sample.bounds)
+        with patch.object(self.worker, "read_bag", True):
+            self.assertIsNone(self.worker.read(capture_box(sample), **options))
+            self.assertEqual(self.worker.last_reason, "panel")
+            self.assertFalse(self.worker.bag_note)
+            result = self.worker.read(capture_box(sample, retry=True), retry=True, **options)
+        self.assertIsNotNone(result)
+        lines, icon, slot = result
+        self.assertEqual("".join(lines[0].split()), "타작바구니")
+        self.assertEqual(slot, (1602, 613, 80, 80))
+        self.assertEqual(len(icon), 75)
+        self.assertEqual(self.worker.bag_note, "화면 가방 1/18칸 · 현재 칸")
+
+    def test_comparison_panel_is_not_the_title_of_the_hovered_slot(self):
+        result = self.worker.read((0, 780, 990, 200), hwnd=None, point=(140, 869),
+                                  path=self.inventory)
+        self.assertIsNotNone(result)
+        self.assertEqual("".join(result[0][0].split()), "타작바구니")
+        self.assertEqual(result[2], (100, 829, 80, 80))
+
+    def test_low_contrast_art_allows_title_only(self):
+        result = self.worker.read((0, 270, 720, 180), hwnd=None, point=(140, 360),
+                                  path=self.inventory, retry=True)
+        self.assertIsNotNone(result)
+        lines, icon, slot = result
+        self.assertTrue(lines[0].strip())
+        self.assertIsNone(icon)
+        self.assertEqual(slot, (100, 320, 80, 80))
+
+    def test_retry_rejects_missing_edge_and_clipped_title_panel(self):
+        for point, region, reason in (
+            ((140, 591), (0, 500, 720, 200), "slot"),
+            ((140, 360), (0, 270, 600, 180), "clipped"),
+        ):
+            with self.subTest(point=point):
+                self.assertIsNone(self.worker.read(region, hwnd=None, point=point,
+                                                   path=self.inventory, retry=True))
+                self.assertEqual(self.worker.last_reason, reason)
 
     def test_invalid_foreground_aborts_before_capture(self):
         self.assertIsNone(self.worker.read((0, 0, 540, 120), point=(50, 60), hwnd=1))

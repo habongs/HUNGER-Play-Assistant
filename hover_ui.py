@@ -1,5 +1,6 @@
 """Opt-in hover mode, independent of the manual item editor and stock review."""
 
+from functools import partial
 import sqlite3
 import sys
 import time
@@ -21,6 +22,7 @@ class HoverBar:
     def __init__(self, app):
         self.app = app
         self.mode = tk.BooleanVar(value=False)
+        self.bag = tk.BooleanVar(value=True)
         self.session = self.border = self.timer = None
         self.targets = {}
         self.message = tk.StringVar(value="마우스 인식 모드를 켜면 툴팁의 아이템 이름과 아이콘 특징을 이 PC에 연결합니다.")
@@ -29,7 +31,7 @@ class HoverBar:
         self.switch = ttk.Checkbutton(panel, text="마우스 인식 모드", variable=self.mode,
                                       command=self.change_mode)
         self.switch.grid(row=0, column=0, sticky="w")
-        self.combo = ttk.Combobox(panel, state="readonly", width=20, values=[AUTO],
+        self.combo = ttk.Combobox(panel, state="readonly", width=16, values=[AUTO],
                                   postcommand=self.choices)
         self.combo.set(AUTO)
         self.combo.grid(row=0, column=1, padx=8)
@@ -39,14 +41,16 @@ class HoverBar:
         self.entry = ttk.Entry(panel, width=7, textvariable=self.price, justify="right")
         self.entry.grid(row=0, column=3, padx=4)
         ttk.Label(panel, text="동/개").grid(row=0, column=4)
+        self.bag_toggle = ttk.Checkbutton(panel, text="가방 칸 함께 읽기", variable=self.bag)
+        self.bag_toggle.grid(row=0, column=5, sticky="w", padx=(10, 0))
         key = tk.Frame(panel, bg="#132126", padx=4, pady=3)
-        key.grid(row=0, column=5, sticky="e", padx=(8, 0))
+        key.grid(row=0, column=6, sticky="e", padx=(8, 0))
         for kind, label in LEGEND.items():
             tk.Label(key, text=f"□ {label}", background="#132126", foreground=COLORS[kind],
-                     font=("맑은 고딕", 10, "bold"), padx=6).pack(side="left")
-        panel.columnconfigure(5, weight=1)
+                     font=("맑은 고딕", 10, "bold"), padx=3).pack(side="left")
+        panel.columnconfigure(6, weight=1)
         ttk.Label(panel, textvariable=self.message, wraplength=830, foreground="#175f50").grid(
-            row=1, column=0, columnspan=6, sticky="w", pady=(4, 0))
+            row=1, column=0, columnspan=7, sticky="w", pady=(4, 0))
         app.root.bind("<Unmap>", self.unmap, add=True)
         app.root.bind("<Escape>", lambda _: self.stop(), add=True)
 
@@ -107,8 +111,10 @@ class HoverBar:
                 self.border = Border(self.app.root)
             if scan := self.app.tool("scan"):
                 scan.stop()
-            self.session = Session(self.app.s, WindowsTarget(target), HoverOCR, self.border, int(raw), self.status)
+            factory = partial(HoverOCR, read_bag=self.bag.get())
+            self.session = Session(self.app.s, WindowsTarget(target), factory, self.border, int(raw), self.status)
             self.entry.configure(state="disabled")
+            self.bag_toggle.configure(state="disabled")
             self.app.hud_button.configure(text="인식 중지 F6")
             self.poll()
         except (OSError, sqlite3.Error, tk.TclError) as exc:
@@ -135,6 +141,7 @@ class HoverBar:
             session, self.session = self.session, None
             session.close()
             self.entry.configure(state="normal")
+            self.bag_toggle.configure(state="normal")
             self.app.hud_button.configure(text="인식 시작 F6")
             count = len(session.identities)
             self.status(reason + (f"   ·   이번 세션 {count}종 인식" if count else ""))

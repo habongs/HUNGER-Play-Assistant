@@ -9,10 +9,10 @@ import unittest
 from unittest.mock import Mock
 
 from hover import Session
-from hover_target import Sample, Target, WindowsTarget, capture_box, contains
+from hover_target import Sample, Target, WindowsTarget, bag_box, capture_box, contains
 from slot_scan import ICONS, decode_icons
 from store import Store
-from tooltip_icons import identify, learn_hover, TOOLTIPS
+from tooltip_icons import identify, learn_hover, resolve_hover, TOOLTIPS
 
 
 SAMPLE = Sample(44, (-1920, 0, 1920, 1080), (-1500, 370))
@@ -88,6 +88,7 @@ class HoverTests(unittest.TestCase):
             )
         self.target = Mock(return_value=SAMPLE, reason="paused")
         self.worker, self.border, self.status = Mock(), Mock(), Mock()
+        self.worker.bag_note = self.worker.last_reason = self.worker.alternative = ""
         self.worker.read.return_value = MATCH
         self.factory = Mock(return_value=self.worker)
         self.session = Session(self.store, self.target, self.factory, self.border, 1000, self.status)
@@ -106,6 +107,9 @@ class HoverTests(unittest.TestCase):
         sample = replace(SAMPLE, point=(-1920, 0))
         self.assertEqual(capture_box(sample), (-1920, 0, 620, 100))
         self.assertEqual(capture_box(replace(sample, point=(-1, 1079))), (-621, 669, 621, 411))
+        self.assertEqual(capture_box(replace(sample, point=(-1, 1079)), True), (-851, 359, 851, 721))
+        self.assertEqual(bag_box(SAMPLE.bounds), (-1034, 438, 1034, 515))
+        self.assertIsNone(bag_box((0, 0, 600, 400)))
         self.assertFalse(contains(SAMPLE.bounds, (0, 0)))
 
     def test_inactive_and_closed_never_read_pixels(self):
@@ -124,7 +128,8 @@ class HoverTests(unittest.TestCase):
         self.settle(0.25)
         self.worker.read.assert_not_called()
         self.settle(0.33)
-        self.worker.read.assert_called_once_with(capture_box(SAMPLE), hwnd=44, point=SAMPLE.point)
+        self.worker.read.assert_called_once_with(capture_box(SAMPLE), hwnd=44, point=SAMPLE.point,
+                                                 bounds=SAMPLE.bounds, retry=False)
         slot, hint, bounds = self.border.show.call_args.args
         self.assertEqual((slot, bounds), (SLOT, SAMPLE.bounds))
         self.assertEqual(hint.kind, "valuable")
@@ -144,6 +149,7 @@ class HoverTests(unittest.TestCase):
 
     def test_move_debounces_and_retries_only_once_on_missing_panel(self):
         self.worker.read.return_value = None
+        self.worker.last_reason = "slot"
         self.settle(0)
         for i in range(1, 6):
             self.target.return_value = replace(SAMPLE, point=(-1500 + i * 9, 370))
@@ -155,7 +161,68 @@ class HoverTests(unittest.TestCase):
         self.settle(2)
         self.settle(90)
         self.assertEqual(self.worker.read.call_count, 2)
+        self.assertIn("강조 칸", self.status.call_args.args[0])
+        self.assertTrue(self.worker.read.call_args.kwargs["retry"])
         self.border.show.assert_not_called()
+        self.target.return_value = None
+        self.settle(91)
+        self.assertIn("강조 칸", self.status.call_args.args[0])
+        self.assertEqual(self.worker.read.call_count, 2)
+
+    def test_two_scales_may_rescue_a_title_but_must_not_disagree(self):
+        self.assertEqual(resolve_hover(self.store, ART, ["밀랍"], "Candle"), (None, "ambiguous"))
+        self.assertFalse(self.store.get(TOOLTIPS))
+        self.assertEqual(resolve_hover(self.store, ART, ["밀람"], "밀랍"), ("wax", ""))
+        self.assertEqual(resolve_hover(self.store, ART, ["밀랍"], "밀람"), ("wax", ""))
+        self.assertEqual(decode_icons(self.store.get(TOOLTIPS)), {ART: "wax"})
+
+    def test_read_again_with_larger_crop_after_unknown_name(self):
+        self.worker.read.side_effect = [(["밀람"], ART, SLOT), MATCH]
+        self.settle(0)
+        self.settle(0.4)
+        self.border.show.assert_not_called()
+        self.assertFalse(self.store.get(TOOLTIPS))
+        self.settle(0.8)
+        self.assertEqual(self.worker.read.call_args.args[0], capture_box(SAMPLE, retry=True))
+        self.border.show.assert_called_once()
+        self.assertEqual(decode_icons(self.store.get(TOOLTIPS)), {ART: "wax"})
+
+    def test_dim_art_and_visible_bag_are_read_only(self):
+        self.worker.read.return_value = (["밀랍"], None, SLOT)
+        self.worker.bag_note = "화면 가방 1/18칸"
+        self.settle(0)
+        self.settle(0.4)
+        hint = self.border.show.call_args.args[1]
+        self.assertIn("화면 가방 1/18칸", hint.detail)
+        self.assertIn("가방 미등록", hint.detail)
+        self.assertIn("그림 기억 보류", self.status.call_args.args[0])
+        self.assertIsNone(self.store.count("wax", "bag"))
+        self.assertFalse(self.store.get(TOOLTIPS))
+
+    def test_basic_ampoule_spelling_is_preview_only(self):
+        key = "ID_Med_Ampoule_Uncommon"
+        with self.store.db:
+            self.store.db.execute(
+                "INSERT INTO items(id,ko,en,base_ko,quests) VALUES(?, '기본 앰풀','Basic Ampoule','','[]')",
+                (key,))
+        self.worker.read.return_value = (["기본앰플"], ART, SLOT)
+        self.settle(0)
+        self.settle(0.4)
+        hint = self.border.show.call_args.args[1]
+        self.assertIn("기본 앰풀", hint.title)
+        self.assertIn("표기 추정", hint.title)
+        self.assertFalse(self.store.get(TOOLTIPS))
+        self.assertEqual(learn_hover(self.store, ART, ["기본 앰풀"]), key)
+
+    def test_ambiguous_name_never_guesses_or_retries(self):
+        self.worker.read.return_value = (["초"], ART, SLOT)
+        self.settle(0)
+        self.settle(0.4)
+        self.settle(20)
+        self.worker.read.assert_called_once()
+        self.assertIn("여럿", self.status.call_args.args[0])
+        self.border.show.assert_not_called()
+        self.assertFalse(self.store.get(TOOLTIPS))
 
     def test_reject_ambiguous_or_conflicting_title_and_wrong_square(self):
         self.assertIsNone(learn_hover(self.store, ART, ["초"]))

@@ -29,7 +29,8 @@ class Slot:
 
 # Width, top, bottom (exclusive) -> digit and conservative ink-area limits.
 # The game's old-style figures have different ascenders and descenders.
-# Leave uncalibrated digits, merged components and unknown fonts unread.
+# Leave uncalibrated shapes, merged components and unknown fonts unread.
+# Antialiasing can add a column to the right of an 8 or the left of a 9.
 _DIGITS = {
     (7, 62, 71): (0, 30, 36),
     (4, 62, 71): (1, 17, 22),
@@ -38,6 +39,10 @@ _DIGITS = {
     (8, 62, 76): (4, 40, 48),
     (7, 63, 75): (5, 24, 30),
     (9, 59, 71): (6, 34, 41),
+    (7, 62, 72): (7, 24, 28),
+    (7, 58, 71): (8, 37, 41),
+    (8, 58, 71): (8, 41, 45),
+    (8, 62, 75): (9, 39, 43),
     (9, 62, 75): (9, 41, 47),
 }
 
@@ -184,16 +189,26 @@ def scan_grid(rgb: bytes, width: int, height: int) -> list[Slot]:
     return slots if sum(not s.blocked for s in slots) >= 15 else []
 
 
-def scan_bag(rgb: bytes, width: int, height: int) -> list[Slot]:
-    """Read ordinary bag slots under the small grid heading on the right."""
-    if width < 2 * PITCH or height < 2 * PITCH or len(rgb) != 3 * width * height:
+def scan_bag(rgb: bytes, width: int, height: int, *, offset=(0, 0), full_size=None) -> list[Slot]:
+    """Read ordinary bag slots, returning coordinates relative to the supplied RGB.
+
+    For a crop, offset is its origin in the full game client. Only the header
+    search uses that client size. All pixel reads stay within the crop.
+    """
+    left, top = offset
+    full_w, full_h = full_size if full_size is not None else (width, height)
+    if (width < 2 * PITCH or height < 2 * PITCH or len(rgb) != 3 * width * height
+            or left < 0 or top < 0 or left + width > full_w or top + height > full_h):
         return []
     p = rgb[1::3]
     # The header has three bright squares separated by dark 1 px lines.
     # Anchor there to avoid counting the tool belt and equipment rows.
-    for y in range(height * 45 // 100, min(height * 57 // 100, height - SIZE - 1)):
+    xs = range(max(9, full_w * 47 // 100 - left),
+               min(full_w * 58 // 100 - left, width - SIZE - 1))
+    for y in range(max(38, full_h * 45 // 100 - top),
+                   min(full_h * 57 // 100 - top, height - SIZE - 1)):
         base = (y - 38) * width
-        for x in range(width * 47 // 100, min(width * 58 // 100, width - SIZE - 1)):
+        for x in xs:
             i = base + x
             if (p[i] > 160 and p[i - 5] < 40 and p[i + 4] < 40
                     and p[i - 9] > 160 and p[i + 9] > 160

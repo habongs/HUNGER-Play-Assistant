@@ -17,30 +17,71 @@ def learn(store, observations):
 
 
 def learn_hover(store, icon, lines):
-    """Return an ID for a recommendation only if the current observation is unambiguous."""
+    """Return only a verified and remembered ID."""
     if not isinstance(icon, bytes) or len(icon) != 75:
         return None
+    item_id, reason = resolve_hover(store, icon, lines)
+    return None if reason else item_id
+
+
+def resolve_hover(store, icon, lines, alternative=""):
+    """Distinguish a lookup from a new, reusable association."""
+    if (len(lines) != 1 or not 0 < len(lines[0].strip()) <= 500
+            or (icon is not None and (not isinstance(icon, bytes) or len(icon) != 75))):
+        return None, "title"
+    readings = parse_lines(store, [lines[0], alternative])
+    exact = [r for r in readings if r.exact]
+    if len({r.candidates for r in exact}) > 1:
+        return None, "ambiguous"
+    reading = exact[0] if exact else readings[0]
+    spelling = False
+    if not reading.exact:
+        # The Korean patch spells Basic Ampoule with 풀. A common spelling
+        # with 플 can only display the current item, never teach an icon.
+        if any(len(r.candidates) > 1 for r in readings):
+            return None, "ambiguous"
+        candidate = next((r for r in readings if "".join(r.text.split()) == "기본앰플"
+                          and r.candidates == ("ID_Med_Ampoule_Uncommon",)), None)
+        if candidate:
+            canonical, = parse_lines(store, ["기본 앰풀"])
+            spelling = canonical.exact and canonical.candidates == candidate.candidates
+            reading = candidate
+        if not spelling:
+            return None, "name"
+    item_id, = reading.candidates
+    if icon is None:
+        return item_id, "spelling" if spelling else "dim"
     manual = decode_icons(store.get(ICONS, "{}"))
     confirmed = {v for k, v in manual.items() if same_art(icon, k)}
-    return _remember(store, [(icon, lines)], confirmed).get(icon)
+    if confirmed and confirmed != {item_id}:
+        return None, "conflict"
+    if spelling:
+        prior = decode_icons(store.get(TOOLTIPS, "{}"))
+        if prior.get(icon, item_id) != item_id:
+            return None, "conflict"
+        return item_id, "spelling"
+    accepted = _save(store, [(icon, reading)])
+    return (item_id, "") if icon in accepted else (None, "conflict")
 
 
-def _remember(store, observations, confirmed=None):
+def _remember(store, observations):
     pairs = [(icon, lines[0]) for icon, lines in observations
              if isinstance(icon, bytes) and len(icon) == 75 and len(lines) == 1
              and 0 < len(lines[0].strip()) <= 500]
     if not pairs:
         return {}
     readings = parse_lines(store, [line for _, line in pairs])
+    return _save(store, ((pair[0], reading) for pair, reading in zip(pairs, readings, strict=True)))
+
+
+def _save(store, observations):
     previous = decode_icons(store.get(TOOLTIPS, "{}"))
     updated = previous.copy()
     accepted = {}
-    for (icon, _), reading in zip(pairs, readings, strict=True):
+    for icon, reading in observations:
         if not reading.exact or len(reading.candidates) != 1:
             continue
         item_id = reading.candidates[0]
-        if confirmed and confirmed != {item_id}:
-            continue
         if icon in updated and updated[icon] != item_id:
             # Keep an explicit conflict marker until these observations are cleared.
             updated[icon] = ""

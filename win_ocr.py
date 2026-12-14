@@ -132,31 +132,45 @@ function Read-Image($source) {
 function Initialize-Tooltip {
     if ("Hunger.Tooltip" -as [type]) { return }
     Add-Type -Name Tooltip -Namespace Hunger -MemberDefinition '
-        public static int[] Find(byte[] pixels, int width, int height) {
+        public static int[] Find(byte[] pixels, int width, int height, int cursorX) {
+            bool hover = cursorX >= 0;
             int[] found = null;
             int stride = width * 4;
             for (int y = 0; y + 81 <= height; y++) {
                 int line = y * stride + 1;
                 for (int x = 0; x < width; x++) {
-                    int left = x, sum = 0;
+                    int left = x, sum = 0, gaps = 0;
                     while (x < width) {
                         int g = pixels[line + x * 4];
-                        if (g < 24 || g > 86) break;
+                        if (g < 24 || g > 86) {
+                            // A drawn rule can cross a column of brighter background.
+                            // Bridge only tiny breaks after a long, consistent segment.
+                            if (!hover || x - left < 30 || gaps >= 4 || x+1 >= width) break;
+                            int next = pixels[line + (x+1)*4];
+                            if (next < 24 || next > 86) break;
+                            gaps++;
+                            g = 0;
+                        }
                         sum += g;
                         x++;
                     }
                     int w = x - left;
-                    if (w < 370 || w > 520 || sum < w * 44) continue;
-                    int bg = 0, category = 0, right = 0;
+                    if (w < (hover ? 300 : 370) || w > (hover ? 740 : 520)
+                        || sum < w * (hover ? 38 : 44)) continue;
+                    int bg = 0, category = 0, right = 0, titleStart = x;
                     for (int i = left + 8; i < x - 8; i++) {
                         int col = line + i * 4;
                         bg += pixels[col + 12 * stride];
                         for (int j = 20; j < 39; j++)
                             if (pixels[col + j * stride] > 65) category++;
                         for (int j = 50; j < 77; j++)
-                            if (pixels[col + j * stride] > 150) right = i;
+                            if (pixels[col + j * stride] > 150) {
+                                right = i;
+                                if (i < titleStart) titleStart = i;
+                            }
                     }
-                    if (bg > (w - 16) * 13 || category < 20 || right < left + 32) continue;
+                    if (bg > (w - 16) * (hover ? 20 : 13) || category < 20 || right < left + 32) continue;
+                    if (hover && (titleStart > left + 55 || right >= x - 10)) continue;
                     // A stack has a white badge beside the title. Ignore
                     // quantities in the description and equipment statistics.
                     int badge = 0, size = 0;
@@ -170,7 +184,11 @@ function Initialize-Tooltip {
                             break;
                         }
                     }
-                    // Multiple panels still rule out a stock-total scan.
+                    // Ignore a side-by-side comparison only if its horizontal
+                    // position rules out the square under the pointer.
+                    if (hover && !(cursorX >= left-94 && cursorX < left+4)
+                              && !(cursorX >= x-4 && cursorX < x+94)) continue;
+                    // Multiple possible panels still rule out a stock-total scan.
                     if (found != null) return new int[]{-1};
                     found = new int[]{left + 12, y + 42,
                         (size == 0 ? System.Math.Min(right + 15, x) : badge) - left - 12,
@@ -182,14 +200,14 @@ function Initialize-Tooltip {
 
         // A single bright 80px square beside the tooltip.
         // Check each side independently to reject partial or unselected slots.
-        static bool Edge(byte[] p, int start, int step, int inward) {
+        static bool Edge(byte[] p, int start, int step, int inward, bool hover) {
             int hits = 0, contrast = 0;
             for (int i = 3; i < 77; i++) {
                 int k = start + i * step;
-                if (p[k + 2] >= 125 && p[k + 1] >= 175 && p[k] >= 80) hits++;
+                if (p[k + 2] >= 125 && p[k + 1] >= (hover ? 145 : 175) && p[k] >= 80) hits++;
                 contrast += p[k + 1] - p[k + 1 + 4 * inward];
             }
-            return hits >= 60 && contrast >= 70 * 74;
+            return hover ? hits >= 48 && contrast >= 45 * 74 : hits >= 60 && contrast >= 70 * 74;
         }
 
         public static int[] Icon(byte[] p, int width, int height, int left, int top,
@@ -198,17 +216,18 @@ function Initialize-Tooltip {
             // Only allow panels shifted upward or on the left when the
             // cursor independently anchors the highlighted slot.
             bool hover = px >= 0;
-            int first = hover ? System.Math.Max(top + 9, py - 79) : top + 9;
+            int first = hover ? System.Math.Max(0, System.Math.Max(top - 10, py - 79)) : top + 9;
             int last = System.Math.Min(height - 80, hover ? py : top + 9);
             for (int side = 0; side < (hover ? 2 : 1); side++) {
                 int start = side == 0 ? left - 85 : right + 5;
-                // The top rule sometimes includes a pixel of background.
-                for (int x = start - 1; x <= start + 1; x++) {
+                // A few pixels at either end of the rule can blend into the background.
+                int tolerance = hover ? 9 : 1;
+                for (int x = start - tolerance; x <= start + tolerance; x++) {
                     if (x < 0 || x + 80 > width || (hover && (px < x || px >= x + 80))) continue;
                     for (int y = first; y <= last; y++) {
                         int a = y * stride + x * 4;
-                        if (!Edge(p, a, 4, stride) || !Edge(p, a + 79 * stride, 4, -stride)
-                            || !Edge(p, a, stride, 4) || !Edge(p, a + 79 * 4, stride, -4)) continue;
+                        if (!Edge(p, a, 4, stride, hover) || !Edge(p, a + 79 * stride, 4, -stride, hover)
+                            || !Edge(p, a, stride, 4, hover) || !Edge(p, a + 79 * 4, stride, -4, hover)) continue;
                         if (origin >= 0) return null;
                         origin = a;
                     }
@@ -234,14 +253,17 @@ function Initialize-Tooltip {
                         if (c == 1 && value > max) max = value;
                         key[n++] = value;
                     }
-            return max - min < 6 ? null : key;
+            // Dim art can still have a valid title and square. Never teach
+            // a flat descriptor or use it to identify another item.
+            if (max - min < 6) return hover ? new int[]{key[75], key[76]} : null;
+            return key;
         }'
 }
 
 function Find-Tooltip($source, [ref]$icon, $px = -1, $py = -1) {
     Initialize-Tooltip
     $bytes = Get-ImageBytes $source
-    $box = [Hunger.Tooltip]::Find($bytes, $source.Width, $source.Height)
+    $box = [Hunger.Tooltip]::Find($bytes, $source.Width, $source.Height, $px)
     if ($inputData.want_icon -and $box.Count -eq 6) {
         $icon.Value = [Hunger.Tooltip]::Icon($bytes, $source.Width, $source.Height,
                                             $box[0]-12, $box[1]-42, $box[5], $px, $py)
@@ -249,9 +271,9 @@ function Find-Tooltip($source, [ref]$icon, $px = -1, $py = -1) {
     return $box
 }
 
-function Read-Label($source, $crop, $badge) {
+function Read-Label($source, $crop, $badge, $scale = 2) {
     $offset = if ($badge) { 160 } else { 0 }
-    $label = [Drawing.Bitmap]::new(2*$crop.Width+$offset, 2*$crop.Height, $format)
+    $label = [Drawing.Bitmap]::new($scale*$crop.Width+$offset, $scale*$crop.Height, $format)
     try {
         $g = [Drawing.Graphics]::FromImage($label)
         try {
@@ -263,7 +285,7 @@ function Read-Label($source, $crop, $badge) {
                 try { $g.DrawString('QTY', $font, [Drawing.Brushes]::Black, 95, 8) }
                 finally { $font.Dispose() }
             }
-            $dest = [Drawing.Rectangle]::new($offset, 0, 2*$crop.Width, 2*$crop.Height)
+            $dest = [Drawing.Rectangle]::new($offset, 0, $scale*$crop.Width, $scale*$crop.Height)
             $g.DrawImage($source, $dest, $crop, [Drawing.GraphicsUnit]::Pixel)
         } finally { $g.Dispose() }
         Read-Image $label

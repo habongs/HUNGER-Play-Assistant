@@ -41,7 +41,7 @@ class LootHintTests(unittest.TestCase):
         self.add(quests=["[메인] 수집 ×3"], stash=0, bag=None)
         hint = evaluate(self.s, "item")
         self.assertEqual(hint.kind, "quest")
-        self.assertIn("창고 0 · 가방 미확인", hint.detail)
+        self.assertIn("저장 수량  창고 0 · 가방 미등록", hint.detail)
         self.assertNotIn("부족", hint.detail)
         self.s.put("item", "bag", 0)
         self.assertIn("3개 부족", evaluate(self.s, "item").detail)
@@ -95,7 +95,7 @@ class LootHintTests(unittest.TestCase):
         self.s.save_pref("partial", 10, False, False)
         hint = evaluate(self.s, "partial")
         self.assertEqual(hint.kind, "neutral")
-        self.assertIn("창고 미확인", hint.detail)
+        self.assertIn("창고 미등록", hint.detail)
         self.assertIn("개인 목표 10개", hint.detail)
 
     def test_unit_price_threshold_and_unknown_price(self):

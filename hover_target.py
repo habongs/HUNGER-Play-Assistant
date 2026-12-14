@@ -26,13 +26,24 @@ def contains(rect, point):
     return x <= point[0] < x + width and y <= point[1] < y + height
 
 
-def capture_box(sample):
+def capture_box(sample, retry=False):
     """Bound the label, the shifted panel near the bottom and its 80 px square."""
     x, y = sample.point
     left, top, width, height = sample.bounds
-    x1, y1 = max(x - 620, left), max(y - 410, top)
-    x2, y2 = min(x + 620, left + width), min(y + 100, top + height)
+    reach, above = (850, 720) if retry else (620, 410)
+    x1, y1 = max(x - reach, left), max(y - above, top)
+    x2, y2 = min(x + reach, left + width), min(y + 100, top + height)
     return x1, y1, x2 - x1, y2 - y1
+
+
+def bag_box(bounds):
+    """Include the possible header and up to four ordinary rows at FHD."""
+    left, top, w, h = bounds
+    if not (1500 <= w <= 2304 and 800 <= h <= 1296):
+        return None
+    x, y = w * 47 // 100 - 16, h * 45 // 100 - 48
+    bottom = min(h, h * 57 // 100 + 4 * 84 + 2)
+    return left + x, top + y, w - x, bottom - y
 
 
 class CursorInfo(c.Structure):

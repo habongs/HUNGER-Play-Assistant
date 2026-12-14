@@ -122,6 +122,8 @@ class ScanIntegrationTests(unittest.TestCase):
         target = self.enterContext(patch("hover_ui.WindowsTarget")).return_value
         target.return_value = Sample(99, (-20000, -20000, 1920, 1080), (-19840, -19780))
         worker = self.enterContext(patch("hover_ui.HoverOCR")).return_value
+        worker.bag_note = "화면 가방 1/18칸"
+        worker.alternative = ""
         worker.read.return_value = (["밀가루"], bytes([7] * 75), (-19880, -19820, 80, 80))
         border = self.enterContext(patch("hover_ui.Border")).return_value
         bar = self.app.hover
@@ -129,6 +131,8 @@ class ScanIntegrationTests(unittest.TestCase):
         bar.switch.invoke()
         self.assertFalse(self.scan.armed.get())
         self.wait_until(lambda: border.show.called)
+        self.assertIn("화면 가방 1/18칸", bar.message.get())
+        self.assertIn("disabled", bar.bag_toggle.state())
         self.assertEqual(self.s.get("hover.price.v1"), "500")
         self.assertIn("flour", self.s.get(tooltip_icons.TOOLTIPS))
         self.assertIsNone(self.s.count("flour", "stash"))
@@ -136,6 +140,7 @@ class ScanIntegrationTests(unittest.TestCase):
         self.assertEqual(self.app.fields["stash"].get(), "123")
         self.app.hot_events.put(600)
         self.wait_until(lambda: bar.session is None)
+        self.assertNotIn("disabled", bar.bag_toggle.state())
         border.hide.assert_called_once()
         worker.close.assert_called_once()
         self.assertIsNone(bar.timer)

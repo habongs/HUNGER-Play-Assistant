@@ -1,5 +1,6 @@
 """Synthetic geometry only. No game images, user database or OCR engine needed."""
 
+from dataclasses import replace
 import unittest
 
 from grid import scan_bag, scan_grid
@@ -34,6 +35,28 @@ class GridTests(unittest.TestCase):
         # Synthetic stroke with a short horizontal foot.
         self.fill(x + 70, y + 62, 2, 9, 145)
         self.fill(x + 68, y + 70, 4, 1, 145)
+
+    def seven(self, x, y):
+        self.fill(x + 66, y + 62, 7, 1, 145)
+        for i in range(9):
+            self.fill(x + 71 - 5 * i // 8, y + 63 + i, 2, 1, 145)
+
+    def eight(self, x, y, width):
+        for v in (58, 64, 70):
+            self.fill(x + 67, y + v, width - 2, 1, 145)
+        for u in (66, 66 + width - 1):
+            for v in (59, 65):
+                self.fill(x + u, y + v, 1, 5, 145)
+        self.fill(x + 67, y + 63, 2, 2, 145)
+        self.fill(x + 67, y + 65, 2, 1, 145)
+
+    def narrow_nine(self, x, y):
+        for v in (62, 68):
+            self.fill(x + 66, y + v, 5, 1, 145)
+        for u in (65, 70):
+            self.fill(x + u, y + 63, 2, 5, 145)
+        for i in range(6):
+            self.fill(x + 69 - i, y + 69 + i, 2, 1, 145)
 
     def test_offset_occlusion_and_last_short_row(self):
         self.stash()
@@ -91,6 +114,51 @@ class GridTests(unittest.TestCase):
         self.assertTrue(slots[2].blocked)
         self.assertEqual(sum(s.empty for s in slots), 15)
         self.assertEqual(self.scan(), [])
+
+    def test_small_stack_digits_and_marked_capacity(self):
+        self.stash()
+        x, y = 30, 155
+        for i in range(5):
+            self.fill(x + i * 84 + 25, y + 25, 16, 16)
+        self.seven(x, y)
+        self.eight(x + 84, y, 7)
+        self.eight(x + 168, y, 8)
+        for u in (46, 50):
+            for v in (61, 65):
+                self.fill(x + 168 + u, y + v, 3, 3, 210)
+        self.fill(x + 252 + 66, y + 62, 7, 10, 145)  # Same bounds as 7, too much ink.
+        self.narrow_nine(x + 336, y)
+        self.fill(x + 336 + 42, y + 62, 10, 5, 210)
+        slots = self.scan()
+        self.assertEqual([s.number for s in slots[:5]], [7, 8, 8, None, 9])
+        self.assertEqual([s.qty for s in slots[:5]], [7, 8, None, None, None])
+        self.assertEqual(slots[2].marker, "capacity")
+        self.assertEqual(slots[4].marker, "counter")
+
+    def test_occupied_bag_crop_preserves_counter_and_local_positions(self):
+        x, y = 986, 398
+        for u in (-13, -4, 5):
+            self.fill(x + u, y - 42, 8, 8, 210)
+        for row, count in ((0, 10), (1, 8)):
+            for col in range(count):
+                self.frame(x + 84 * col, y + 84 * row)
+        self.fill(x + 25, y + 25, 16, 16)
+        self.fill(x + 43, y + 60, 9, 9, 210)
+        self.one(x - 8, y)
+        self.seven(x, y)
+        slots = self.scan(scan_bag)
+        self.assertEqual((len(slots), sum(s.empty for s in slots)), (18, 17))
+        self.assertEqual((slots[0].marker, slots[0].number, slots[0].qty), ("counter", 17, None))
+
+        left, top = self.width * 47 // 100 - 16, self.height * 45 // 100 - 48
+        bottom = min(self.height, self.height * 57 // 100 + 4 * 84 + 2)
+        crop = b"".join(self.rgb[(row * self.width + left) * 3:(row + 1) * self.width * 3]
+                        for row in range(top, bottom))
+        args = crop, self.width - left, bottom - top
+        found = scan_bag(*args, offset=(left, top), full_size=(self.width, self.height))
+        self.assertEqual(found, [replace(s, x=s.x - left, y=s.y - top) for s in slots])
+        self.assertEqual(scan_bag(*args), [])
+        self.assertEqual(scan_bag(*args, offset=(left + 1, top), full_size=(self.width, self.height)), [])
 
     def test_non_inventory_or_bad_input(self):
         self.stash(rows=1)

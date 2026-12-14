@@ -82,5 +82,5 @@ def evaluate(store, item_id, high_price=DEFAULT_PRICE) -> Hint:
     if len(name) > 16:
         name = name[:15] + "…"
     cost = "미확인" if price is None else f"{price:,}동"
-    stock = f"창고 {stash if stash is not None else '미확인'} · 가방 {bag if bag is not None else '미확인'}"
+    stock = f"저장 수량  창고 {stash if stash is not None else '미등록'} · 가방 {bag if bag is not None else '미등록'}"
     return Hint(COLORS[kind], f"{name} · {action}", f"{stock} · 기준가 {cost}\n{note}", kind)
