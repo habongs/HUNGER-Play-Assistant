@@ -112,9 +112,8 @@ function Read-Image($source) {
 }
 
 # Locate an FHD tooltip by its top rule, dark interior and two text rows.
-# Only the green channel is needed. Scan native bytes instead of calling
-# GetPixel from PowerShell for every pixel in the selected region.
-function Find-Tooltip($source) {
+# Scan native bytes instead of calling GetPixel once per pixel in PowerShell.
+function Find-Tooltip($source, [ref]$icon) {
     Add-Type -Name Tooltip -Namespace Hunger -MemberDefinition '
         public static int[] Find(byte[] pixels, int width, int height) {
             int[] found = null;
@@ -162,8 +161,58 @@ function Find-Tooltip($source) {
                 }
             }
             return found;
+        }
+
+        // A single bright 80px square immediately left of the tooltip.
+        // Check each side independently to reject partial or unselected slots.
+        static bool Edge(byte[] p, int start, int step, int inward) {
+            int hits = 0, contrast = 0;
+            for (int i = 3; i < 77; i++) {
+                int k = start + i * step;
+                if (p[k + 2] >= 125 && p[k + 1] >= 175 && p[k] >= 80) hits++;
+                contrast += p[k + 1] - p[k + 1 + 4 * inward];
+            }
+            return hits >= 60 && contrast >= 70 * 74;
+        }
+
+        public static int[] Icon(byte[] p, int width, int height, int left, int top) {
+            int stride = width * 4, y = top + 9, origin = -1;
+            if (y < 0 || y + 80 > height) return null;
+            // The top rule sometimes includes an extra pixel of background.
+            for (int x = left - 86; x <= left - 84; x++) {
+                if (x < 0 || x + 80 > width) continue;
+                int a = y * stride + x * 4;
+                if (!Edge(p, a, 4, stride) || !Edge(p, a + 79 * stride, 4, -stride)
+                    || !Edge(p, a, stride, 4) || !Edge(p, a + 79 * 4, stride, -4)) continue;
+                if (origin >= 0) return null;
+                origin = a;
+            }
+            if (origin < 0) return null;
+
+            // Same RGB quantization as slot_scan.signature, directly on BGRA.
+            // Never pass the raw crop out of the worker.
+            int[] key = new int[75];
+            int n = 0, min = 64, max = 0;
+            for (int dy = 16; dy < 56; dy += 8)
+                for (int dx = 15; dx < 65; dx += 10)
+                    for (int c = 2; c >= 0; c--) {
+                        int sum = 0;
+                        for (int j = 1; j <= 7; j += 2)
+                            for (int i = 2; i <= 8; i += 2)
+                                sum += p[origin + (dy + j) * stride + (dx + i) * 4 + c];
+                        int value = sum / 64;
+                        if (c == 1 && value < min) min = value;
+                        if (c == 1 && value > max) max = value;
+                        key[n++] = value;
+                    }
+            return max - min < 6 ? null : key;
         }'
-    return [Hunger.Tooltip]::Find((Get-ImageBytes $source), $source.Width, $source.Height)
+    $bytes = Get-ImageBytes $source
+    $box = [Hunger.Tooltip]::Find($bytes, $source.Width, $source.Height)
+    if ($inputData.want_icon -and $box.Count -eq 5) {
+        $icon.Value = [Hunger.Tooltip]::Icon($bytes, $source.Width, $source.Height, $box[0]-12, $box[1]-42)
+    }
+    return $box
 }
 
 function Read-Label($source, $crop, $badge) {
@@ -189,8 +238,9 @@ function Read-Label($source, $crop, $badge) {
 
 try {
     $lines = @()
+    $icon = $null
     if (($inputData.tooltip -or $inputData.reject_tooltip) -and $w -ge 370 -and $h -ge 81) {
-        $box = Find-Tooltip $image
+        $box = Find-Tooltip $image ([ref]$icon)
         if ($box -and $inputData.reject_tooltip) { exit 14 }
         if ($box.Count -eq 5) {
             $title = [Drawing.Rectangle]::new($box[0], $box[1], $box[2], 39)
@@ -205,6 +255,7 @@ try {
         }
     }
     if (-not $lines.Count) {
+        $icon = $null
         # Small labels benefit from enlargement. Leave large inventories at native size.
         if ($w * $h -le 524288 -and 2*$w -le $limit -and 2*$h -le $limit) {
             $scaled = [Drawing.Bitmap]::new($image, 2*$w, 2*$h)
@@ -213,7 +264,11 @@ try {
         }
         $lines = @(Read-Image $image)
     }
-    [Console]::WriteLine((ConvertTo-Json -InputObject $lines -Compress))
+    if ($icon -and $lines.Count -eq 1) {
+        [Console]::WriteLine((ConvertTo-Json -InputObject @{lines=$lines; icon=$icon} -Compress))
+    } else {
+        [Console]::WriteLine((ConvertTo-Json -InputObject $lines -Compress))
+    }
 } finally {
     $image.Dispose()
 }
@@ -230,7 +285,7 @@ _ERRORS = {
 
 
 def recognize(*, path=None, region=None, language="auto", cancel=None,
-              tooltip=False, reject_tooltip=False) -> list[str]:
+              tooltip=False, reject_tooltip=False, icon_out=None) -> list[str]:
     """Read an image or explicitly selected (x, y, width, height) in physical pixels.
 
     With a path, region crops the file. Without a path, the worker captures the
@@ -239,6 +294,8 @@ def recognize(*, path=None, region=None, language="auto", cancel=None,
     With tooltip=True, prefer a detected FHD tooltip title and its optional
     stack badge. If no tooltip is recognized, read the region as usual.
     Stock scans can set reject_tooltip=True to refuse visible tooltip panels.
+    In tooltip mode an optional list receives one 75-byte signature when
+    a single highlighted slot is fully visible next to the recognized title.
     """
     if cancel is not None and cancel.is_set():
         raise CancelledError()
@@ -265,9 +322,11 @@ def recognize(*, path=None, region=None, language="auto", cancel=None,
         raise RuntimeError("화면 및 이미지 인식에는 Windows 10/11이 필요합니다.")
 
     shell = Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
+    want_icon = bool(tooltip and not reject_tooltip and icon_out is not None)
     request = json.dumps({
         "path": path, "region": region, "language": lang,
         "tooltip": bool(tooltip), "reject_tooltip": bool(reject_tooltip),
+        "want_icon": want_icon,
     })
     try:
         process = subprocess.Popen(
@@ -304,8 +363,15 @@ def recognize(*, path=None, region=None, language="auto", cancel=None,
         ))
     try:
         lines = json.loads(output.decode("utf-8-sig"))
+        icon = None
+        if want_icon and isinstance(lines, dict):
+            icon, lines = lines.get("icon"), lines.get("lines")
         if isinstance(lines, list) and all(isinstance(line, str) for line in lines):
-            return [line.strip() for line in lines if line.strip()]
+            result = [line.strip() for line in lines if line.strip()]
+            if (len(result) == 1 and isinstance(icon, list) and len(icon) == 75
+                    and all(type(value) is int and 0 <= value < 64 for value in icon)):
+                icon_out.append(bytes(icon))
+            return result
     except (UnicodeDecodeError, json.JSONDecodeError):
         pass
     raise RuntimeError("Windows OCR 응답을 읽지 못했습니다.")

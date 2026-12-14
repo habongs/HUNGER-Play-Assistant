@@ -14,6 +14,7 @@ from unittest.mock import patch
 
 import inventory
 import scan_ui
+import tooltip_icons
 import win_ocr
 
 
@@ -116,6 +117,67 @@ class ScanIntegrationTests(unittest.TestCase):
         self.assertIsNone(self.s.count("flour", "bag"))
         self.assertFalse(inventory.last_batch(self.s))
         self.assertIn("단일 행", self.scan.status.get())
+
+    def test_tooltip_batch_remembers_only_clear_ids_never_stock(self):
+        from slot_scan import decode_icons
+
+        def read(path, icon_out, **options):
+            if path == "broken.png":
+                raise ValueError("invalid input")
+            icon_out.append(bytes([len(path)]) * 75)
+            return ["Apple"] if path == "ambiguous.png" else ["밀가루 x12"]
+
+        self.ocr.side_effect = read
+        self.scan.remember_icons.set(True)
+        paths = ("ambiguous.png", "broken.png", "ok.png")
+        with patch.object(scan_ui.filedialog, "askopenfilenames", return_value=paths):
+            self.scan.file()
+            self.wait_until(lambda: not self.scan.job)
+        self.assertEqual(self.ocr.call_count, 3)
+        self.assertEqual(decode_icons(self.s.get(tooltip_icons.TOOLTIPS)), {bytes([6]) * 75: "flour"})
+        self.assertFalse(inventory.last_batch(self.s))
+        self.assertIsNone(self.s.count("flour", "stash"))
+        self.scan.forget_icons()
+        self.assertEqual(self.s.get(tooltip_icons.TOOLTIPS), "{}")
+
+    def test_cancelled_batch_discards_partial_results(self):
+        entered, done = threading.Event(), threading.Event()
+
+        def read(path, icon_out, cancel, **options):
+            if path == "second.png":
+                entered.set()
+                cancel.wait(3)
+                done.set()
+            icon_out.append(bytes([3]) * 75)
+            return ["밀가루"]
+
+        self.scan.remember_icons.set(True)
+        self.ocr.side_effect = read
+        self.scan.start(batch=["first.png", "second.png", "third.png"])
+        self.wait_until(entered.is_set)
+        self.scan.stop()
+        self.wait_until(done.is_set)
+        self.idle()
+        self.assertEqual(self.ocr.call_count, 2)
+        self.assertFalse(self.s.get(tooltip_icons.TOOLTIPS))
+
+    def test_one_shot_learning_is_opt_in_and_has_no_second_capture(self):
+        def read(**options):
+            if "icon_out" in options:
+                options["icon_out"].append(bytes([3]) * 75)
+            return ["밀가루 x5"]
+        self.ocr.side_effect = read
+        self.arm("툴팁 조회")
+        self.app.scan_once()
+        self.wait_until(lambda: not self.scan.job)
+        self.assertNotIn("icon_out", self.ocr.call_args.kwargs)
+        self.assertFalse(self.s.get(tooltip_icons.TOOLTIPS))
+        self.scan.remember_icons.set(True)
+        self.app.scan_once()
+        self.wait_until(lambda: not self.scan.job)
+        self.assertEqual(self.ocr.call_count, 2)
+        self.assertIn("flour", self.s.get(tooltip_icons.TOOLTIPS))
+        self.assertIsNone(self.s.count("flour", "bag"))
 
     def test_slot_review_rechecks_edited_total_and_allows_undo(self):
         from dataclasses import replace

@@ -7,6 +7,7 @@ from tkinter import filedialog, messagebox, ttk
 
 import inventory
 import slot_scan as scan
+import tooltip_icons
 from quest_names import QuestNames
 
 
@@ -49,21 +50,21 @@ class SlotWindow:
             ("초기화", self.reset),
         ):
             ttk.Button(row, text=name, command=command).pack(side="left", padx=3)
-        ttk.Label(bar(), text="창고는 같은 시점의 화면을 위에서 아래로 두 줄 이상 겹쳐 저장하세요. "
+        ttk.Label(bar(), wraplength=800, text="창고는 같은 시점의 화면을 위에서 아래로 두 줄 이상 겹쳐 저장하세요. "
                   "파일명 순으로 연결합니다. 가방은 한 장만 선택하세요.").pack(anchor="w")
-        ttk.Label(bar(), textvariable=self.summary, foreground="#15524b").pack(anchor="w")
+        ttk.Label(bar(), textvariable=self.summary, foreground="#15524b", wraplength=800).pack(anchor="w")
         footer = ttk.Frame(win, padding=12)
         footer.pack(side="bottom", fill="x")
         ttk.Label(footer, textvariable=self.status, wraplength=790).pack(anchor="w", pady=(0, 5))
         ttk.Label(footer, textvariable=self.detail, foreground="#15524b", wraplength=800).pack(anchor="w", pady=(0, 5))
         row = ttk.Frame(footer)
         row.pack(fill="x")
-        ttk.Label(row, text="아이템명 / ID").pack(side="left")
-        self.query = ttk.Entry(row, width=17)
+        ttk.Label(row, text="이름 / ID").pack(side="left")
+        self.query = ttk.Entry(row, width=12)
         self.query.pack(side="left", padx=6)
         self.query.bind("<Return>", self.lookup)
-        ttk.Button(row, text="검색", command=self.lookup).pack(side="left")
-        self.names = ttk.Combobox(row, state="readonly", width=32)
+        ttk.Button(row, text="검색", width=5, command=self.lookup).pack(side="left")
+        self.names = ttk.Combobox(row, state="readonly", width=6)
         self.names.pack(side="left", fill="x", expand=True, padx=6)
         self.names.bind("<<ComboboxSelected>>", self.describe)
         ttk.Label(row, text="전체 보유량").pack(side="left")
@@ -72,10 +73,16 @@ class SlotWindow:
         ttk.Button(row, text="행 확인", command=self.confirm).pack(side="left")
         row = ttk.Frame(footer, padding=(0, 9, 0, 0))
         row.pack(fill="x")
-        ttk.Checkbutton(row, text="반영할 때 아이콘 특징과 ID를 이 PC에 기억", variable=self.keep).pack(side="left")
-        self.save = ttk.Button(row, text="확인한 총량만 반영", command=self.commit)
+        ttk.Button(row, text="후보 일괄 선택", command=self.stage_all).pack(side="left")
+        ttk.Button(row, text="일괄 선택 해제", command=self.clear_staged).pack(side="left", padx=6)
+        ttk.Label(row, text="노란 행은 추정치입니다. 반영 전 아이템과 전체 보유량을 검토하세요.",
+                  wraplength=480).pack(side="left")
+        row = ttk.Frame(footer, padding=(0, 6, 0, 0))
+        row.pack(fill="x")
+        ttk.Checkbutton(row, text="행 확인한 아이콘 특징과 ID만 이 PC에 기억", variable=self.keep).pack(side="left")
+        self.save = ttk.Button(row, text="수량 검토 후 반영", command=self.commit)
         self.save.pack(side="right")
-        ttk.Button(row, text="선택 행 확인 취소", command=self.uncheck).pack(side="right", padx=6)
+        ttk.Button(row, text="선택 행 제외", command=self.uncheck).pack(side="right", padx=6)
         body = ttk.Frame(win, padding=(12, 0))
         body.pack(fill="both", expand=True)
         ttk.Style(win).configure("Slot.Treeview", rowheight=46)
@@ -83,7 +90,7 @@ class SlotWindow:
                                  columns=("name", "count", "numbers", "total", "final"))
         for key, title, width in (
             ("#0", "그림", 76), ("name", "아이템 후보", 250), ("count", "칸", 55),
-            ("numbers", "칸별 표시", 155), ("total", "표시 합", 80), ("final", "확인한 전체 보유량", 155)
+            ("numbers", "칸별 표시", 155), ("total", "표시 합", 80), ("final", "선택한 전체 보유량", 155)
         ):
             self.tree.column(key, width=width, anchor="w" if key == "name" else "center")
             self.tree.heading(key, text=title)
@@ -93,6 +100,7 @@ class SlotWindow:
         self.tree.pack(fill="both", expand=True)
         self.tree.bind("<<TreeviewSelect>>", self.choose)
         self.tree.tag_configure("checked", background="#def1e7")
+        self.tree.tag_configure("staged", background="#fff0cc")
         self.reset()
 
     def stop(self, event):
@@ -104,6 +112,7 @@ class SlotWindow:
         self.tree.delete(*self.tree.get_children())
         self.images, self.groups, self.keys = [], [], []
         self.checked, self.hints = {}, {}
+        self.staged = set()
         self.save.configure(state="disabled")
         self.clear_editor()
         self.summary.set("화면에 온전히 보이는 80 px 칸만 읽습니다. 가려진 화면은 제외하세요.")
@@ -179,16 +188,15 @@ class SlotWindow:
             return
         self.items = {r["id"]: r["ko"] for r in self.s.db.execute("SELECT id,ko FROM items WHERE active=1")}
         self.quests = QuestNames(self.s)
-        learned = scan.decode_icons(self.s.get(scan.ICONS, "{}"))
+        self.groups = scan.group_icons(cells)
         refs = {}
         path = LOCAL / "아이콘 후보.json"
         if path.is_file() and path.stat().st_size <= 1_000_000:
             refs = scan.decode_icons(path.read_text(encoding="utf-8"))
-        self.groups = scan.group_icons(cells)
-        for i, group in enumerate(self.groups):
-            key = scan.suggestion(group, learned) or scan.suggestion(group, refs)
-            if key in self.items:
-                self.hints[i] = key
+        self.hints, self.origins = tooltip_icons.identify(
+            self.groups, self.items, scan.decode_icons(self.s.get(scan.ICONS, "{}")),
+            scan.decode_icons(self.s.get(tooltip_icons.TOOLTIPS, "{}")), refs,
+        )
         order = sorted(range(len(self.groups)), key=lambda i: i not in self.hints)
         for i in order:
             image = tk.PhotoImage(master=self.win, data=self.groups[i].cells[0].image, format="ppm").subsample(2)
@@ -196,7 +204,7 @@ class SlotWindow:
             self.tree.insert("", "end", iid=str(i), image=image)
             self.draw(i)
         self.tree.selection_set(str(order[0]))
-        self.status.set(f"그림 {len(order)}종 · ID 후보 {len(self.hints)}종 · 같은 품목의 화면 밖 수량까지 확인한 후 행 확인을 누르세요."
+        self.status.set(f"그림 {len(order)}종 · ID 후보 {len(self.hints)}종 · 참고와 툴팁은 추정값입니다. 그림과 화면 밖 수량을 확인하세요."
                         if self.items else "데이터 관리에서 아이템 DB를 먼저 등록하세요.")
 
     def draw(self, i):
@@ -207,9 +215,14 @@ class SlotWindow:
                 return ("용량" if s.marker == "capacity" else "기타") + str(s.number or "")
             return str(s.qty) if s.qty is not None else "?"
         shown = " + ".join(label(c.slot) for c in group.cells)
-        values = (self.items.get(key, "직접 검색"), len(group.cells), shown,
-                  group.total if group.total is not None else "?", qty if qty is not None else "미확인")
-        self.tree.item(str(i), values=values, tags=("checked",) if i in self.checked else ())
+        staged = i in self.staged
+        tag = ("staged",) if staged else ("checked",) if i in self.checked else ()
+        name = self.items.get(key, "미확인")
+        if i in self.origins and (i not in self.checked or staged):
+            name = f"[{self.origins[i]}] {name}"
+        final = f"검토 필요 · {qty}" if staged else qty if qty is not None else "미확인"
+        values = (name, len(group.cells), shown, group.total if group.total is not None else "?", final)
+        self.tree.item(str(i), values=values, tags=tag)
         self.save.configure(state="normal" if self.checked else "disabled")
 
     def index(self):
@@ -254,6 +267,59 @@ class SlotWindow:
         self.options([r["id"] for r in self.s.search(self.query.get(), 100) if r["id"] in self.items])
         self.status.set(f"검색 결과 {len(self.keys)}개 · 아이템과 전체 보유량을 선택하고 행 확인을 누르세요.")
 
+    def editor_pending(self):
+        """Protect edits even when the highlighted row hasn't been checked yet."""
+        i = self.index()
+        if i is None:
+            return False
+        key, qty = self.checked.get(i, (self.hints.get(i), self.groups[i].total))
+        j = self.names.current()
+        chosen = self.keys[j] if j >= 0 else None
+        return (bool(self.query.get().strip()) or key != chosen
+                or self.qty.get().strip() != (str(qty) if qty is not None else ""))
+
+    def selection_status(self):
+        self.status.set(f"직접 확인 {len(self.checked) - len(self.staged)}종 · 검토 필요 {len(self.staged)}종"
+                        " · 아직 저장되지 않았습니다. 수정한 값은 행 확인을 눌러 확정하세요.")
+
+    def stage_all(self):
+        from collections import Counter
+
+        if not self.draft or self.token or self.app.pending or not self.groups:
+            return
+        if self.editor_pending():
+            self.status.set("편집 중입니다. 변경한 아이템과 수량을 행 확인으로 확정한 뒤 일괄 선택하세요.")
+            return
+        counts = Counter(self.hints.values())
+        taken = {key for key, _ in self.checked.values()}
+        try:
+            active = {r[0] for r in self.s.db.execute("SELECT id FROM items WHERE active=1")}
+        except sqlite3.Error as exc:
+            self.status.set(f"아이템 ID 확인 실패 · {exc}")
+            return
+        previous = len(self.checked)
+        for i, key in self.hints.items():
+            if i in self.checked or key in taken or counts[key] != 1 or key not in active:
+                continue
+            qty = self.groups[i].total
+            if type(qty) is not int or not 1 <= qty <= 1_000_000:
+                continue
+            self.checked[i] = (key, qty)
+            self.staged.add(i)
+            self.draw(i)
+        if len(self.checked) == previous:
+            self.status.set("추가할 후보가 없습니다. ID 중복이나 수량 미확인 항목은 한 행에서 직접 확인하세요.")
+        else:
+            self.selection_status()
+
+    def clear_staged(self):
+        rows = self.staged.copy()
+        self.staged.clear()
+        for i in rows:
+            self.checked.pop(i, None)
+            self.draw(i)
+        self.selection_status()
+
     def confirm(self):
         i, j = self.index(), self.names.current()
         amount = self.qty.get().strip()
@@ -265,55 +331,63 @@ class SlotWindow:
             self.status.set("이미 확인한 ID입니다. 해당 품목은 한 행에 합친 전체 수량으로 확인하세요.")
             return
         self.checked[i] = (key, int(amount))
+        self.staged.discard(i)
+        self.query.delete(0, "end")
         self.qty.delete(0, "end")
         self.qty.insert(0, str(int(amount)))
         self.draw(i)
-        self.status.set(f"{len(self.checked)}종 확인 · 아직 저장되지 않았습니다. 수정한 경우 행 확인을 다시 누르세요.")
+        self.selection_status()
 
     def uncheck(self):
         i = self.index()
         if i is not None:
             self.checked.pop(i, None)
+            self.staged.discard(i)
             self.draw(i)
             self.choose()
-            self.status.set(f"{len(self.checked)}종 확인 · 아직 저장되지 않았습니다.")
+            self.selection_status()
 
     def commit(self):
         if not self.checked or self.app.pending:
             return
-        i, j = self.index(), self.names.current()
-        if i in self.checked:
-            key, qty = self.checked[i]
-            if j < 0 or self.keys[j] != key or self.qty.get().strip() != str(qty):
-                self.status.set("변경한 아이템 또는 수량을 행 확인으로 확정하세요.")
-                return
+        if self.editor_pending():
+            self.status.set("변경한 아이템 또는 수량을 행 확인으로 확정하세요.")
+            return
         draft = self.draft
-        draft.entries = [inventory.Entry("", (key,), key, qty, "슬롯 확인", True)
-                         for key, qty in self.checked.values()]
+        checked, staged = self.checked.copy(), self.staged.copy()
         changes = []
-        for key, qty in self.checked.values():
+        for i, (key, qty) in checked.items():
             before = draft.before(key)
-            changes.append(f"{self.items[key]}   {before if before is not None else '?'} → {qty}")
-        preview = "\n".join(changes[:12])
-        if len(changes) > 12:
-            preview += f"\n외 {len(changes)-12}종"
-        if not messagebox.askyesno(
-            "확인한 전체 보유량 반영",
-            f"{PLACE[draft.place]} {len(changes)}종의 전체 수량을 교체합니다.\n"
-            f"행 확인을 누른 값만 저장합니다. 화면 밖 수량도 포함했습니까?\n\n{preview}", parent=self.win
-        ):
-            return
-        if self.draft is not draft or self.app.pending:
-            return
+            prefix = "[후보] " if i in staged else ""
+            changes.append(f"{prefix}{self.items[key]} · {key}   {before if before is not None else '?'} → {qty}")
+        # Show every selected ID before the single transaction, even in large batches.
+        pages = (len(changes) + 11) // 12
+        for page in range(pages):
+            preview = "\n".join(changes[page * 12:page * 12 + 12])
+            warning = f"후보 {len(staged)}종은 추정치입니다. " if staged else ""
+            action = "전체 선택 내역을 반영할까요?" if page + 1 == pages else "다음 내역을 검토할까요?"
+            if not messagebox.askyesno(
+                f"전체 보유량 검토 ({page + 1}/{pages})",
+                f"{PLACE[draft.place]} {len(changes)}종의 수량을 교체합니다.\n"
+                f"{warning}아이템 ID와 화면 밖 수량까지 확인하세요.\n\n{preview}\n\n{action}",
+                parent=self.win, default=messagebox.NO
+            ):
+                return
+            if (self.draft is not draft or self.app.pending or self.checked != checked
+                    or self.staged != staged or self.editor_pending()):
+                return
+        draft.entries = [inventory.Entry("", (key,), key, qty, "슬롯 확인", True)
+                         for key, qty in checked.values()]
         try:
             changed = inventory.apply(self.s, draft)
         except (ValueError, sqlite3.Error) as exc:
             self.status.set(str(exc))
             return
         note = ""
-        if self.keep.get():
+        confirmed = [(self.groups[i].key, key) for i, (key, _) in checked.items() if i not in staged]
+        if self.keep.get() and confirmed:
             try:
-                scan.remember(self.s, [(self.groups[i].key, key) for i, (key, _) in self.checked.items()])
+                scan.remember(self.s, confirmed)
             except (ValueError, sqlite3.Error):
                 note = " · 아이콘 기억 실패"
         self.reset()

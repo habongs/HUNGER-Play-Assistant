@@ -33,6 +33,8 @@
 
 ## 외부 연동 판단
 
+**아이콘 이용 범위**　[Companion 아이템 검색](https://hunger-companion.com/ko/items)은 708개, 시험용 로컬 아이템 목록은 907개로 집계됩니다. [법적 고지](https://hunger-companion.com/legal)에서 게임 그림의 권리자를 Good Fun Corporation으로 안내합니다. 2026-12-14에 확인한 공개 자료에서는 외부 프로그램용 아이콘 내보내기나 일괄 수집·재사용 허가를 찾지 못했습니다. v0.4.1은 사용자가 제공한 화면과 로컬 ID를 연결합니다. 사이트에서 아이콘을 수집하지 않습니다.
+
 2026-12-14에 [Companion 홈](https://hunger-companion.com/ko)에서 퀘스트 99개 표기를, [퀘스트 목록](https://hunger-companion.com/ko/quests)에서 의뢰인별 분류를 확인했습니다. [MetaForge 목록](https://metaforge.app/hunger/quests)도 공개되어 있으나 [API 안내](https://metaforge.app/api-access)에서 HUNGER용 경로를 확인하지 못했습니다. v0.4는 브라우저에서 공개 목록을 열 수 있게 하고, 앱 내부 대조에는 사용자가 가져온 패치와 아이템 태그를 사용합니다. 패치에서 추린 제목 후보 수와 사이트의 퀘스트 수가 같아도 동일한 목록이라고 볼 수 없습니다.
 
 1. **본인 데이터 내보내기** — [Companion 개인정보 처리방침](https://hunger-companion.com/ko/privacy)은 JSON 내보내기를 명시합니다. 필드, ID 체계, 재고 포함 범위는 미검증입니다. 향후 가져오기 기능은 개인 식별 정보를 지운 예시에서 진행 기록과 로컬 ID 대응을 먼저 검증해야 합니다.

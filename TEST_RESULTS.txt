@@ -56,3 +56,12 @@ PASS: local integration using 16 private PNGs, Python 3.13, Tk, Windows Korean O
 - All 9 map PNGs opened. Three overview files were placed in the local menu. No map assets or user observations are distributed.
 - One local Tk run took about 0.4 s for the two stash PNGs including decode and grouping. Tooltip reads took about 1 s each with process startup. These are sample timings on calibration inputs, not a benchmark or an independent accuracy estimate.
 LIMITS: 80 px slots on an 84 px pitch. Numerals 7 and 8, other scales, occupied bag layouts, screen changes outside shared rows and unusual overlays need additional coverage. No live game interaction, FPS measurements, automated personal progress or full inventory reconstruction.
+
+v0.4.1 Windows verification (2026-12-14 KST)
+PASS: 98 unittest cases including the 15 new tests for highlighted slots, tooltip memory, batch cancellation and inventory review. Both original archive verification scripts passed.
+PASS: a temporary database with the user-provided archives and local game images.
+- Each of 3 selected tooltip images produced one ID and one 75-byte descriptor. No additional frame was taken. With the local reference file hidden, each ID matched its own group in the two merged stash PNGs. The shop stack and equipped capacity did not change stock.
+- The private local example reference list contains 40 visual suggestions for 68 groups, including those 3. This is coverage of the calibration inputs. The remaining guesses have not been independently verified.
+- 34 suggestions had numeric totals. Bulk selection did not change stock. Allowing all review pages updated 34 entries in a single transaction. Undo restored the previous empty stock table. Bulk approval did not teach manual icon associations.
+- A different screenshot of the same inventory after equipment changes produced 31 candidates for 55 visible groups. Counts are not accuracy measurements.
+LIMITS: no downloaded icon pack. For tooltip memory the entire highlighted 80 px slot must be to the left of the panel. Similar artwork, other layouts, different DPI and live game captures require more testing. No screenshots, personal records, icon features or third-party data included in Git.
