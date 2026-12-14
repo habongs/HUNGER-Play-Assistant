@@ -2,6 +2,7 @@ import sqlite3, json, zipfile, hashlib, collections
 from pathlib import Path
 from locres import parse, patch_sources, norm, split_bilingual
 from planner import Planner
+from quest_names import index_patch_titles
 from inventory import SCHEMA as INVENTORY_SCHEMA
 
 # KB v1.0 QUEST table: conservative total floors; manually disable once no longer needed.
@@ -134,7 +135,12 @@ class Store:
             raise ValueError("선택한 번역판 없음")
         records = parse(active)
         digest = hashlib.sha256(active).hexdigest()
-        bi = parse(sources["bilingual"]) if "bilingual" in sources else None
+        bi = records if active is sources.get("bilingual") else (
+            parse(sources["bilingual"]) if "bilingual" in sources else None
+        )
+        korean = records if active is sources.get("korean") else (
+            parse(sources["korean"]) if "korean" in sources else None
+        )
         # A new bilingual file can seed keys too; never guess Korean-only keys from Korean names.
         if bi is None and sum(bool(split_bilingual(t)) for h, t in records.values()) > 500:
             bi = records
@@ -193,6 +199,7 @@ class Store:
                     )
             if not matched:
                 raise ValueError("번역 매핑 0건: 최초 한영 병기판 ZIP이 필요합니다.")
+            index_patch_titles(self, records, korean, bi, allrows)
             self.set("loc_hash", digest)
             self.set("loc_unresolved", json.dumps(missing + ambiguous, ensure_ascii=False))
             self.set("loc_mode", mode)

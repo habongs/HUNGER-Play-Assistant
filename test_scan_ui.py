@@ -20,6 +20,7 @@ import win_ocr
 class ScanIntegrationTests(unittest.TestCase):
     def setUp(self):
         folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.folder = folder
         # app.py creates its database directory at import time.
         with patch.dict(os.environ, LOCALAPPDATA=str(folder)):
             app = runpy.run_path(str(Path(__file__).with_name("app.py")))
@@ -103,7 +104,75 @@ class ScanIntegrationTests(unittest.TestCase):
         self.app.scan_once()
         self.ocr.assert_called_once()
         self.assertEqual(self.ocr.call_args.kwargs["region"], self.scan.region)
+        self.assertTrue(self.ocr.call_args.kwargs["tooltip"])
         self.hotkey.assert_called_with(False)
+
+    def test_single_stack_is_never_an_automatic_total(self):
+        self.arm()
+        self.ocr.return_value = ["밀가루 x12"]
+        self.app.scan_once()
+        self.wait_until(lambda: self.scan.job is None)
+        self.assertTrue(self.ocr.call_args.kwargs["reject_tooltip"])
+        self.assertIsNone(self.s.count("flour", "bag"))
+        self.assertFalse(inventory.last_batch(self.s))
+        self.assertIn("단일 행", self.scan.status.get())
+
+    def test_slot_review_rechecks_edited_total_and_allows_undo(self):
+        from dataclasses import replace
+        from test_slot_scan import cell
+        import slot_ui
+
+        self.app.open_slots()
+        ui = self.app.tool("slots")
+        ui.win.attributes("-alpha", 0)
+        ui.win.geometry("990x720+20000+20000")
+        self.wait_until(ui.win.winfo_viewable)
+        image = b"P6\n80 80\n255\n" + b"\x80" * 19200
+        cells = [replace(cell(1, qty=n), image=image) for n in (3, 4)]
+        with patch.object(slot_ui, "read_view", return_value=cells), patch.object(slot_ui, "LOCAL", self.folder):
+            ui.start(["a.png"], "stash")
+            self.wait_until(lambda: ui.qty.get() == "7")
+            self.assertFalse(ui.hints)
+            ui.query.insert(0, "밀가루")
+            ui.lookup()
+            ui.confirm()
+            self.assertIsNone(self.s.count("flour", "stash"))
+            ui.qty.delete(0, "end")
+            ui.qty.insert(0, "9")
+            ui.commit()
+            self.confirm.assert_not_called()
+            ui.confirm()
+            ui.commit()
+            self.assertEqual(self.s.count("flour", "stash"), 9)
+            self.assertIsNone(self.s.count("flour", "bag"))
+            self.scan.undo()
+            self.assertIsNone(self.s.count("flour", "stash"))
+            ui.start(["a.png"], "stash")
+            self.wait_until(lambda: bool(ui.hints))
+            self.assertEqual(ui.hints[0], "flour")
+            self.assertIsNone(self.s.count("flour", "stash"))
+
+    def test_empty_bag_retains_known_stock(self):
+        from test_slot_scan import cell
+        import slot_ui
+        self.s.put("egg", "bag", 5)
+        self.app.open_slots()
+        ui = self.app.tool("slots")
+        ui.win.attributes("-alpha", 0)
+        self.wait_until(ui.win.winfo_viewable)
+        with patch.object(slot_ui, "read_view", return_value=[cell(0, empty=True)]):
+            ui.start(["b.png"], "bag")
+            self.wait_until(lambda: not ui.token)
+        self.assertTrue(ui.save.instate(["disabled"]))
+        self.assertEqual(self.s.count("egg", "bag"), 5)
+        self.assertFalse(inventory.last_batch(self.s))
+
+    def test_setup_refuses_existing_catalog_and_no_empty_hud(self):
+        self.app.setup_downloads()
+        self.confirm.assert_not_called()
+        self.assertEqual(len(self.s.search()), 4)
+        self.app.toggle_hud()
+        self.assertFalse(self.app.hud_visible)
 
     def test_automatic_bag_totals_and_undo(self):
         self.s.put("flour", "stash", 5)
@@ -291,6 +360,8 @@ class ScanIntegrationTests(unittest.TestCase):
                 self.wait_until(lambda: self.scan.job is None, timeout=25)
                 if self.scan.status.get() == win_ocr._ERRORS[10]:
                     self.skipTest(self.scan.status.get())
+                self.assertIsNone(self.s.count(key, "stash"))
+                self.scan.apply_button.invoke()
                 self.assertEqual(self.s.count(key, "stash"), qty, self.scan.status.get())
                 self.assertEqual(inventory.last_batch(self.s)[0]["source"], "image")
                 self.assertIsNone(self.s.count(key, "bag"))

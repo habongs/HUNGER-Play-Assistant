@@ -5,6 +5,7 @@ import queue
 import sqlite3
 import sys
 import threading
+from pathlib import Path
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 
@@ -48,6 +49,7 @@ class ScanWindow:
 
         row = bar()
         ttk.Label(row, text="로컬 OCR", style="Heading.TLabel").pack(side="left", padx=(0, 18))
+        button(row, "슬롯 분석", self.app.open_slots)
         for mode in MODES:
             ttk.Radiobutton(row, text=mode, variable=self.mode, value=mode, command=self.reset).pack(
                 side="left", padx=5
@@ -160,7 +162,9 @@ class ScanWindow:
     def file(self):
         if self.job:
             return
+        folder = Path(__file__).resolve().parent / "Import" / "툴팁"
         path = filedialog.askopenfilename(
+            initialdir=str(folder) if self.tooltip and folder.is_dir() else None,
             parent=self.win, title="툴팁 또는 총량 이미지", filetypes=[("이미지", "*.png *.jpg *.jpeg *.bmp")]
         )
         if path:
@@ -245,6 +249,7 @@ class ScanWindow:
         result = queue.SimpleQueue()
         cancel = self.job = threading.Event()
         language = LANGS[self.lang.get()]
+        request["tooltip" if self.tooltip else "reject_tooltip"] = True
         version, auto = self.version(), self.auto.get()
 
         def run():
@@ -306,6 +311,8 @@ class ScanWindow:
                 self.status.set("툴팁 일치 · " + self.items[matches[0]]["ko"] + " · 재고 변경 없음")
             else:
                 self.status.set("조회할 행과 아이템 ID를 선택하세요. 재고 변경 없음")
+        elif auto and len(self.draft.entries) == 1:
+            self.status.set("단일 행은 툴팁이나 일부 묶음일 수 있습니다. 전체 보유량인지 확인 후 직접 반영하세요.")
         elif auto and not any(self.draft.problems(automatic=True)):
             self.commit(automatic=True)
 

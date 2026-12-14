@@ -80,37 +80,142 @@ try {
     if ($file) { $file.Dispose() }
 }
 
-# Small labels benefit from enlargement. Leave large inventories at native size.
-if ($w * $h -le 524288 -and 2*$w -le $limit -and 2*$h -le $limit) {
-    $w *= 2
-    $h *= 2
-    $scaled = [Drawing.Bitmap]::new($image, $w, $h)
-    $image.Dispose()
-    $image = $scaled
+function Get-ImageBytes($source) {
+    $area = [Drawing.Rectangle]::new(0, 0, $source.Width, $source.Height)
+    $bits = $source.LockBits($area, [Drawing.Imaging.ImageLockMode]::ReadOnly, $format)
+    try {
+        $bytes = [byte[]]::new($source.Width * $source.Height * 4)
+        [Runtime.InteropServices.Marshal]::Copy($bits.Scan0, $bytes, 0, $bytes.Length)
+        return ,$bytes
+    } finally {
+        $source.UnlockBits($bits)
+    }
 }
-$area = [Drawing.Rectangle]::new(0, 0, $w, $h)
-$bits = $image.LockBits($area, [Drawing.Imaging.ImageLockMode]::ReadOnly, $format)
-try {
-    $bytes = [byte[]]::new($w * $h * 4)
-    [Runtime.InteropServices.Marshal]::Copy($bits.Scan0, $bytes, 0, $bytes.Length)
-} finally {
-    $image.UnlockBits($bits)
-    $image.Dispose()
+
+function Read-Image($source) {
+    $bytes = Get-ImageBytes $source
+    $buffer = [Runtime.InteropServices.WindowsRuntime.WindowsRuntimeBufferExtensions]::AsBuffer($bytes)
+    $pixels = $bitmap::CreateCopyFromBuffer($buffer, [Windows.Graphics.Imaging.BitmapPixelFormat]::Bgra8,
+                                           $source.Width, $source.Height,
+                                           [Windows.Graphics.Imaging.BitmapAlphaMode]::Ignore)
+    try {
+        $asTask = [System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object {
+            $_.Name -eq 'AsTask' -and $_.IsGenericMethod -and $_.GetParameters().Count -eq 1 -and
+            $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1'
+        } | Select-Object -First 1
+        $task = $asTask.MakeGenericMethod($resultType).Invoke($null, @($engine.RecognizeAsync($pixels)))
+        $result = $task.GetAwaiter().GetResult()
+        $result.Lines | ForEach-Object { $_.Text }
+    } finally {
+        $pixels.Dispose()
+    }
 }
-$buffer = [Runtime.InteropServices.WindowsRuntime.WindowsRuntimeBufferExtensions]::AsBuffer($bytes)
-$pixels = $bitmap::CreateCopyFromBuffer($buffer, [Windows.Graphics.Imaging.BitmapPixelFormat]::Bgra8,
-                                       $w, $h, [Windows.Graphics.Imaging.BitmapAlphaMode]::Ignore)
+
+# Locate an FHD tooltip by its top rule, dark interior and two text rows.
+# Only the green channel is needed. Scan native bytes instead of calling
+# GetPixel from PowerShell for every pixel in the selected region.
+function Find-Tooltip($source) {
+    Add-Type -Name Tooltip -Namespace Hunger -MemberDefinition '
+        public static int[] Find(byte[] pixels, int width, int height) {
+            int[] found = null;
+            int stride = width * 4;
+            for (int y = 0; y + 81 <= height; y++) {
+                int line = y * stride + 1;
+                for (int x = 0; x < width; x++) {
+                    int left = x, sum = 0;
+                    while (x < width) {
+                        int g = pixels[line + x * 4];
+                        if (g < 24 || g > 86) break;
+                        sum += g;
+                        x++;
+                    }
+                    int w = x - left;
+                    if (w < 370 || w > 520 || sum < w * 44) continue;
+                    int bg = 0, category = 0, right = 0;
+                    for (int i = left + 8; i < x - 8; i++) {
+                        int col = line + i * 4;
+                        bg += pixels[col + 12 * stride];
+                        for (int j = 20; j < 39; j++)
+                            if (pixels[col + j * stride] > 65) category++;
+                        for (int j = 50; j < 77; j++)
+                            if (pixels[col + j * stride] > 150) right = i;
+                    }
+                    if (bg > (w - 16) * 13 || category < 20 || right < left + 32) continue;
+                    // A stack has a white badge beside the title. Ignore
+                    // quantities in the description and equipment statistics.
+                    int badge = 0, size = 0;
+                    for (int i = left + 32; i < x - 8; i++) {
+                        int start = i;
+                        while (i < x - 8 && pixels[line + 53*stride + 4*i] > 235
+                                         && pixels[line + 72*stride + 4*i] > 235) i++;
+                        if (i - start >= 24 && i - start <= 70) {
+                            badge = start - 2;
+                            size = i - start - 2;
+                            break;
+                        }
+                    }
+                    // Multiple panels still rule out a stock-total scan.
+                    if (found != null) return new int[]{-1};
+                    found = new int[]{left + 12, y + 42,
+                        (size == 0 ? System.Math.Min(right + 15, x) : badge) - left - 12,
+                        badge + 3, size};
+                }
+            }
+            return found;
+        }'
+    return [Hunger.Tooltip]::Find((Get-ImageBytes $source), $source.Width, $source.Height)
+}
+
+function Read-Label($source, $crop, $badge) {
+    $offset = if ($badge) { 160 } else { 0 }
+    $label = [Drawing.Bitmap]::new(2*$crop.Width+$offset, 2*$crop.Height, $format)
+    try {
+        $g = [Drawing.Graphics]::FromImage($label)
+        try {
+            if ($badge) {
+                # A short baseline helps Windows OCR recognize the isolated
+                # multiplier. No digit is supplied by this prefix.
+                $g.Clear([Drawing.Color]::White)
+                $font = [Drawing.Font]::new('Arial', 20, [Drawing.FontStyle]::Bold)
+                try { $g.DrawString('QTY', $font, [Drawing.Brushes]::Black, 95, 8) }
+                finally { $font.Dispose() }
+            }
+            $dest = [Drawing.Rectangle]::new($offset, 0, 2*$crop.Width, 2*$crop.Height)
+            $g.DrawImage($source, $dest, $crop, [Drawing.GraphicsUnit]::Pixel)
+        } finally { $g.Dispose() }
+        Read-Image $label
+    } finally { $label.Dispose() }
+}
+
 try {
-    $asTask = [System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object {
-        $_.Name -eq 'AsTask' -and $_.IsGenericMethod -and $_.GetParameters().Count -eq 1 -and
-        $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1'
-    } | Select-Object -First 1
-    $task = $asTask.MakeGenericMethod($resultType).Invoke($null, @($engine.RecognizeAsync($pixels)))
-    $result = $task.GetAwaiter().GetResult()
-    $lines = @($result.Lines | ForEach-Object { $_.Text })
+    $lines = @()
+    if (($inputData.tooltip -or $inputData.reject_tooltip) -and $w -ge 370 -and $h -ge 81) {
+        $box = Find-Tooltip $image
+        if ($box -and $inputData.reject_tooltip) { exit 14 }
+        if ($box.Count -eq 5) {
+            $title = [Drawing.Rectangle]::new($box[0], $box[1], $box[2], 39)
+            $lines = @(Read-Label $image $title $false)
+            if ($lines.Count -eq 1 -and $box[4]) {
+                $badge = [Drawing.Rectangle]::new($box[3], $box[1]+9, $box[4], 24)
+                $qty = (Read-Label $image $badge $true) -join ''
+                if ($qty -match '^QTY\s*[x×]\s*([1-9][0-9]{0,3})$') {
+                    $lines[0] += ' x' + $Matches[1]
+                }
+            }
+        }
+    }
+    if (-not $lines.Count) {
+        # Small labels benefit from enlargement. Leave large inventories at native size.
+        if ($w * $h -le 524288 -and 2*$w -le $limit -and 2*$h -le $limit) {
+            $scaled = [Drawing.Bitmap]::new($image, 2*$w, 2*$h)
+            $image.Dispose()
+            $image = $scaled
+        }
+        $lines = @(Read-Image $image)
+    }
     [Console]::WriteLine((ConvertTo-Json -InputObject $lines -Compress))
 } finally {
-    $pixels.Dispose()
+    $image.Dispose()
 }
 """
 
@@ -120,15 +225,20 @@ _ERRORS = {
     11: "PNG, JPEG, BMP 이미지만 읽을 수 있습니다.",
     12: "이미지가 너무 큽니다. 인식할 부분만 잘라서 시도하세요.",
     13: "선택 영역이 이미지 또는 화면 범위를 벗어났습니다.",
+    14: "툴팁이 감지되었습니다. 툴팁 조회를 이용하거나 툴팁을 닫고 품목별 총량만 인식하세요.",
 }
 
 
-def recognize(*, path=None, region=None, language="auto", cancel=None) -> list[str]:
+def recognize(*, path=None, region=None, language="auto", cancel=None,
+              tooltip=False, reject_tooltip=False) -> list[str]:
     """Read an image or explicitly selected (x, y, width, height) in physical pixels.
 
     With a path, region crops the file. Without a path, the worker captures the
     region once. Auto prefers the Korean model, then English. Call on a worker
     thread and set the optional threading.Event to cancel the running process.
+    With tooltip=True, prefer a detected FHD tooltip title and its optional
+    stack badge. If no tooltip is recognized, read the region as usual.
+    Stock scans can set reject_tooltip=True to refuse visible tooltip panels.
     """
     if cancel is not None and cancel.is_set():
         raise CancelledError()
@@ -155,7 +265,10 @@ def recognize(*, path=None, region=None, language="auto", cancel=None) -> list[s
         raise RuntimeError("화면 및 이미지 인식에는 Windows 10/11이 필요합니다.")
 
     shell = Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
-    request = json.dumps({"path": path, "region": region, "language": lang})
+    request = json.dumps({
+        "path": path, "region": region, "language": lang,
+        "tooltip": bool(tooltip), "reject_tooltip": bool(reject_tooltip),
+    })
     try:
         process = subprocess.Popen(
             [str(shell), "-NoLogo", "-NoProfile", "-NonInteractive", "-Command", _SCRIPT],

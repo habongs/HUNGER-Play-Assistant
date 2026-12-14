@@ -1,4 +1,4 @@
-"""HUNGER Local Assistant v0.3 — offline inventory and on-demand OCR."""
+"""HUNGER Local Assistant — offline inventory and on-demand OCR."""
 
 import os, sys, ctypes, threading, queue, hashlib
 from pathlib import Path
@@ -58,7 +58,7 @@ class App:
         self.hot_events = queue.Queue()
         self.hot_thread_id = None
         self.windows = {}
-        root.title("HUNGER Local Assistant · v0.3.0")
+        root.title("HUNGER Local Assistant · v0.4.0")
         root.geometry("1120x760")
         root.minsize(880, 620)
         style = ttk.Style(root)
@@ -76,6 +76,7 @@ class App:
         buttons.pack(fill="x")
         for label, fn in [
             ("툴팁 · 재고 OCR", self.open_scan),
+            ("슬롯 분석", self.open_slots),
             ("오버레이 F6", self.toggle_hud),
             ("파밍 플래너", self.open_planner),
             ("가방 · 기대가치", self.open_valuation),
@@ -86,6 +87,7 @@ class App:
         tools = ttk.Menubutton(buttons, text="데이터 관리")
         menu = tk.Menu(tools, tearoff=False)
         for label, fn in [
+            ("첫 설정 · 다운로드 ZIP 2개", self.setup_downloads),
             ("아이템 DB 가져오기", self.import_items),
             ("한글패치 가져오기", self.import_patch),
             ("설치된 locres 지정", self.set_watch),
@@ -98,7 +100,7 @@ class App:
         welcome = (
             "아이템을 선택하거나 툴팁을 인식하세요."
             if self.s.get("item_source_sha")
-            else "데이터 관리에서 아이템 DB와 한글패치를 가져오세요."
+            else "데이터 관리 → 첫 설정 · 다운로드 ZIP 2개로 시작하거나 아이템 DB와 한글패치를 직접 선택하세요."
         )
         self.status = tk.StringVar(value=welcome)
         ttk.Label(root, textvariable=self.status, wraplength=1000, padding=12).pack(fill="x")
@@ -209,7 +211,7 @@ class App:
         if window:
             window.win.deiconify()
             window.win.lift()
-            if name != "scan":
+            if name not in ("scan", "slots"):
                 window.refresh()
         else:
             self.windows[name] = cls(self)
@@ -218,6 +220,11 @@ class App:
         from scan_ui import ScanWindow
 
         self.open_tool("scan", ScanWindow)
+
+    def open_slots(self):
+        from slot_ui import SlotWindow
+
+        self.open_tool("slots", SlotWindow)
 
     def open_valuation(self):
         from valuation_ui import ValuationWindow
@@ -338,6 +345,9 @@ class App:
         if self.hud_visible:
             self.hide_hud()
             return
+        if not self.selected:
+            self.status.set("아이템을 선택하거나 툴팁을 인식한 뒤 F6을 누르세요.")
+            return
         self.hud.deiconify()
         self.hud_visible = True
         if sys.platform == "win32":
@@ -350,6 +360,33 @@ class App:
             u.SetWindowLongW.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_long]
             h = u.GetParent(self.hud.winfo_id()) or self.hud.winfo_id()
             u.SetWindowLongW(h, -20, u.GetWindowLongW(h, -20) | 0x20 | 0x08000000 | 0x00080000)
+
+    def setup_downloads(self):
+        if self.pending:
+            return
+        if self.s.get("item_source_sha") or self.s.get("loc_hash"):
+            self.status.set("등록된 데이터가 있습니다. 데이터 관리에서 갱신할 자료만 직접 선택하세요.")
+            return
+        folder = Path.home() / "Downloads"
+        items = folder / "HUNGER_어시스턴트_EA_1.0_51930.zip"
+        patch = folder / "Hunger 한글패치.zip"
+        if not (items.is_file() and patch.is_file()):
+            self.status.set("다운로드 폴더에 두 ZIP이 없습니다. 데이터 관리에서 각각 직접 선택하세요.")
+            return
+        if not messagebox.askyesno(
+            "첫 설정 · 로컬 가져오기",
+            f"{items}\n{patch}\n\n두 자료를 사용할 권한이 있고 한글 전용판으로 등록하시겠습니까?\n"
+            "아이템 목록과 번역을 순서대로 가져옵니다. 한영 병기판은 개별 가져오기를 이용하세요.",
+            parent=self.root,
+        ):
+            return
+        try:
+            self.s.import_items(items)
+        except Exception as exc:
+            messagebox.showerror("아이템 가져오기 실패", str(exc), parent=self.root)
+            return
+        self.catalog_changed()
+        self.start_patch(patch, "korean", False)
 
     def import_items(self):
         p = filedialog.askopenfilename(filetypes=[("아이템 데이터", "*.zip *.json"), ("모든 파일", "*.*")])
@@ -367,6 +404,8 @@ class App:
     def catalog_changed(self):
         if self.tool("scan"):
             self.tool("scan").reset()
+        if self.tool("slots"):
+            self.tool("slots").reset()
         self.refresh()
         for name in ("planner", "valuation", "map", "economy"):
             window = self.tool(name)
@@ -501,6 +540,8 @@ class App:
 
     def clear_selection(self):
         self.selected = None
+        if self.hud_visible:
+            self.hide_hud()
         self.title.set("아이템을 선택하세요")
         self.info.set("")
         self.advice.set("")

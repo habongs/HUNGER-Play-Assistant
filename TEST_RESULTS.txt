@@ -43,3 +43,16 @@ PASS: extra local checks (outside unittest)
 LIMIT: auto language prefers Korean. Mixed input produced a malformed English count in a synthetic test. Select English for English-only images. Exact-looking OCR mistakes remain possible.
 NOT IMPLEMENTED: icon-only grid and scroll reconciliation, continuous hover scanning, authoritative full inventory, remote data integration.
 NOT TESTED: live screen pixels, in-game hotkeys, click delivery, actual game overlay, live installed patch replacement, FPS, game policy approval or actual market/loot data.
+
+v0.4.0 Windows verification (2026-12-14 KST)
+PASS: 83 unittest cases, verify.py and verify_planner.py. No user inventory modified.
+PASS: local integration using 16 private PNGs, Python 3.13, Tk, Windows Korean OCR and a temporary SQLite database.
+- First setup imported 907 items. 896 mapped, 11 held. Paired translation files yielded 99 candidate strings and 36 links to the 65 item-tag quests. Candidate count is not proof of catalog completeness.
+- Journal screenshot matched all 5 visible titles. Only the list filter changed. Objective digits were unreliable, so text cannot update goals.
+- Three tooltip images matched the intended IDs, showing two stack counts and one unknown count. The equipped bag's capacity was excluded. All three tooltip panels were refused in stock mode.
+- Two PNGs of the same stash gave 90 and 63 occupied slots with 60 shared. Merged result 93 occupied + 21 empty, 68 visual groups, 52 groups with numeric totals. Six private example ID suggestions were available locally. They do not establish identification accuracy.
+- An altered stash and the initial view did not merge. Only 79 occupied slots were fully visible in the altered view despite a displayed count of 89. Occluded panels were held. The merchant view had no detected stash.
+- Empty bag grids had 7 and 17 slots. An obscured bag was held. A manual total was committed and undone on the temporary DB. No empty view reset personal totals.
+- All 9 map PNGs opened. Three overview files were placed in the local menu. No map assets or user observations are distributed.
+- One local Tk run took about 0.4 s for the two stash PNGs including decode and grouping. Tooltip reads took about 1 s each with process startup. These are sample timings on calibration inputs, not a benchmark or an independent accuracy estimate.
+LIMITS: 80 px slots on an 84 px pitch. Numerals 7 and 8, other scales, occupied bag layouts, screen changes outside shared rows and unusual overlays need additional coverage. No live game interaction, FPS measurements, automated personal progress or full inventory reconstruction.

@@ -1,6 +1,7 @@
 """Personal PNG maps. No map tiles, spawn data or in-game location tracking."""
 import hashlib
 import math
+from pathlib import Path
 import sqlite3
 import struct
 import tkinter as tk
@@ -101,6 +102,15 @@ class MapWindow:
         bar = ttk.Frame(self.win, padding=10)
         bar.pack(fill="x")
         ttk.Button(bar, text="지도 PNG 열기", command=self.open_map).pack(side="left")
+        folder = Path(__file__).resolve().parent / "Import" / "지도"
+        library = sorted(folder.glob("*.png"))
+        if library:
+            menu = ttk.Menubutton(bar, text="내 지도")
+            choices = tk.Menu(menu, tearoff=False)
+            for path in library:
+                choices.add_command(label=path.stem, command=lambda p=path: self.open_map(p))
+            menu.configure(menu=choices)
+            menu.pack(side="left", padx=(5, 0))
         self.fit = tk.BooleanVar(self.win, True)
         ttk.Checkbutton(bar, text="축소 보기", variable=self.fit, command=self.render).pack(side="left", padx=8)
         ttk.Button(bar, text="재고·경로 새로 고침", command=self.refresh).pack(side="right")
@@ -160,8 +170,9 @@ class MapWindow:
         else:
             self.combo.set("목록에서 아이템 선택" if rows else "검색 결과 없음")
 
-    def open_map(self):
-        path = filedialog.askopenfilename(parent=self.win, filetypes=[("PNG 지도", "*.png")])
+    def open_map(self, path=None):
+        if path is None:
+            path = filedialog.askopenfilename(parent=self.win, filetypes=[("PNG 지도", "*.png")])
         if not path:
             return
         try:

@@ -33,6 +33,8 @@
 
 ## 외부 연동 판단
 
+2026-12-14에 [Companion 홈](https://hunger-companion.com/ko)에서 퀘스트 99개 표기를, [퀘스트 목록](https://hunger-companion.com/ko/quests)에서 의뢰인별 분류를 확인했습니다. [MetaForge 목록](https://metaforge.app/hunger/quests)도 공개되어 있으나 [API 안내](https://metaforge.app/api-access)에서 HUNGER용 경로를 확인하지 못했습니다. v0.4는 브라우저에서 공개 목록을 열 수 있게 하고, 앱 내부 대조에는 사용자가 가져온 패치와 아이템 태그를 사용합니다. 패치에서 추린 제목 후보 수와 사이트의 퀘스트 수가 같아도 동일한 목록이라고 볼 수 없습니다.
+
 1. **본인 데이터 내보내기** — [Companion 개인정보 처리방침](https://hunger-companion.com/ko/privacy)은 JSON 내보내기를 명시합니다. 필드, ID 체계, 재고 포함 범위는 미검증입니다. 향후 가져오기 기능은 개인 식별 정보를 지운 예시에서 진행 기록과 로컬 ID 대응을 먼저 검증해야 합니다.
 2. **공개 API** — [법적 고지](https://hunger-companion.com/ko/legal), [변경 내역](https://hunger-companion.com/ko/changelog)과 공개 검색에서 외부 앱용 API 명세나 사이트 데이터 재배포 허가를 찾지 못했습니다. [개발자 발언 정리](https://hunger-companion.com/ko/dev-tracker)의 2026년 6월 게임 경제 API 관련 항목은 비공식·잠정 기록입니다. 현재 권한은 별도 확인이 필요합니다. 비공개 요청이나 계정 세션을 앱에 연결하지 않습니다.
 3. **원본 파일** — [국내 배포 글](https://gall.dcinside.com/mgallery/board/view/?exception_mode=recommend&id=hungernapolen&no=1235&page=1)은 임의 공유를 금지합니다. 제공된 어시스턴트 ZIP의 파일 목록에는 EXE와 JSON만 있고 별도 라이선스는 없습니다. 외부 도구에서 DB를 재사용할 권한까지 확인되지는 않았습니다. 원본 및 추출 데이터는 저장소와 배포물에서 제외하고 이용 권한이 있는 파일만 로컬에서 사용합니다.

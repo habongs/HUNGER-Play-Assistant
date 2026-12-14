@@ -1,8 +1,22 @@
 """On-demand management windows; no extra polling while closed."""
 
+from pathlib import Path
+from queue import Empty, SimpleQueue
+from threading import Event, Thread
 import tkinter as tk
 from tkinter import ttk, messagebox, filedialog
+import webbrowser
+
 from planner import loot_estimate
+from quest_names import QuestNames, journal_lines
+
+
+def _read_journal(path, cancel, result):
+    # The worker never accesses Tk or the SQLite connection.
+    try:
+        result.put((journal_lines(path, cancel), None))
+    except Exception as error:
+        result.put((None, str(error)))
 
 
 def table(parent, columns, height=13):
@@ -38,7 +52,7 @@ class PlannerWindow:
         ttk.Label(self.win, text="로컬 파밍 플래너", style="Heading.TLabel", padding=10).pack(anchor="w")
         ttk.Label(
             self.win,
-            text="메인 퀘스트 기본 추적(후속 포함) · 반복은 직접 선택 · ? = 미확인 · 자동 OCR 아님",
+            text="메인 퀘스트 기본 추적(후속 포함) · 반복은 직접 선택 · ? = 미확인 · 일지 대조는 추적 상태를 바꾸지 않습니다.",
             padding=(10, 0),
         ).pack(anchor="w")
         nb = ttk.Notebook(self.win)
@@ -54,13 +68,32 @@ class PlannerWindow:
             (loot, "획득처 / 확률"),
         ]:
             nb.add(page, text=title)
+        self.ocr_lines = None
+        self.ocr_cancel = None
+        self.ocr_timer = None
+        quest.bind("<Unmap>", self.stop_journal)
+        quest.bind("<Destroy>", self.stop_journal)
         bar = ttk.Frame(quest)
         bar.pack(fill="x", padx=10, pady=5)
+        ttk.Label(bar, text="제목 / 의뢰인 / 아이템 / ID").pack(side="left")
+        self.query = tk.StringVar()
+        ttk.Entry(bar, textvariable=self.query).pack(side="left", fill="x", expand=True, padx=5)
+        self.query.trace_add("write", self.filter_quests)
+        ttk.Button(bar, text="전체 보기", command=self.clear_filter).pack(side="left")
+        self.ocr_button = ttk.Button(bar, text="일지 PNG 대조", command=self.read_journal)
+        self.ocr_button.pack(side="left", padx=5)
+        ttk.Button(bar, text="Companion 퀘스트 ↗", command=lambda: webbrowser.open(
+            "https://hunger-companion.com/ko/quests"
+        )).pack(side="left")
+        bar = ttk.Frame(quest)
+        bar.pack(fill="x", padx=10, pady=3)
         for title, state in [("추적 / 재개", "tracking"), ("완료", "completed"), ("추적 제외", "ignored")]:
             ttk.Button(bar, text=title, command=lambda st=state: self.change(st)).pack(side="left", padx=3)
+        self.quest_count = tk.StringVar()
+        ttk.Label(bar, textvariable=self.quest_count).pack(side="right")
         self.qt = table(
             quest,
-            [("name", "퀘스트 (원본 DB 명칭)", 530), ("status", "상태", 100), ("count", "품목 수", 80)],
+            [("name", "퀘스트 (연결된 패치 제목 우선)", 530), ("status", "상태", 100), ("count", "품목 수", 80)],
             height=9,
         )
         self.qdetails = tk.StringVar()
@@ -69,6 +102,14 @@ class PlannerWindow:
         )
         self.qt.bind("<<TreeviewSelect>>", self.quest_detail)
         self.qt.bind("<Double-1>", lambda _: self.quest_detail())
+        bar = ttk.Frame(quest)
+        bar.pack(fill="x", padx=10, pady=6)
+        self.title_count = tk.StringVar()
+        ttk.Label(bar, textvariable=self.title_count).pack(side="left")
+        self.title_options = ttk.Combobox(bar, state="readonly")
+        self.title_options.pack(side="left", fill="x", expand=True, padx=5)
+        ttk.Button(bar, text="선택 퀘스트에 연결", command=self.link_title).pack(side="left", padx=3)
+        ttk.Button(bar, text="직접 연결 해제", command=lambda: self.link_title(clear=True)).pack(side="left")
         ttk.Label(
             shopping,
             text="창고 부족 = 안전 확보 기준 / 반출 가정 부족 = 창고+가방 기준. 수량 미확정 퀘스트는 ?.",
@@ -152,29 +193,111 @@ class PlannerWindow:
             self.lq.set(app.selected)
             self.lookup()
 
-    def refresh(self):
-        self.p.invalidate()
+    def filter_quests(self, *_):
         sel = self.qt.selection()
         self.qt.delete(*self.qt.get_children())
-        self.st.delete(*self.st.get_children())
-        self.it.delete(*self.it.get_children())
+        self.qdetails.set("")
+        visible = self.names.filter(self.query.get())
+        prefix = ""
+        if self.ocr_lines is not None:
+            matched = self.names.match_lines(self.ocr_lines)
+            visible &= matched
+            prefix = f"일지와 일치 {len(matched)}개 · "
+        self.quest_count.set(f"{prefix}표시 {len(visible)}/{len(self.names.journal)}개 · 제목 연결 {len(self.names.links)}개")
         for key, q in sorted(
-            self.p.journal().items(),
+            self.names.journal.items(),
             key=lambda x: (x[1]["state"] != "tracking", x[1]["cadence"] != "메인", x[0]),
         ):
+            if key not in visible:
+                continue
             self.qt.insert(
                 "",
                 "end",
                 iid=key,
                 values=(
-                    key,
+                    self.names.label(key),
                     {"tracking": "추적 중", "completed": "완료", "ignored": "제외"}[q["state"]],
                     len(q["requirements"]),
                 ),
             )
         if sel and self.qt.exists(sel[0]):
             self.qt.selection_set(sel[0])
+            self.qt.see(sel[0])
             self.quest_detail()
+
+    def clear_filter(self):
+        self.ocr_lines = None
+        self.query.set("")
+
+    def stop_journal(self, *_):
+        if self.ocr_timer is not None:
+            self.app.root.after_cancel(self.ocr_timer)
+            self.ocr_timer = None
+        if self.ocr_cancel is not None:
+            self.ocr_cancel.set()
+            self.ocr_cancel = None
+            if self.ocr_button.winfo_exists():
+                self.ocr_button.configure(state="normal", text="일지 PNG 대조")
+
+    def read_journal(self):
+        directory = Path(__file__).resolve().parent / "Import" / "일지"
+        path = filedialog.askopenfilename(
+            parent=self.win, title="일지 화면 또는 왼쪽 퀘스트 목록을 선택하세요",
+            initialdir=str(directory) if directory.is_dir() else None,
+            filetypes=[("일지 PNG", "*.png")],
+        )
+        if not path:
+            return
+        self.ocr_button.configure(state="disabled", text="대조 중…")
+        cancel = self.ocr_cancel = Event()
+        result = SimpleQueue()
+        Thread(target=_read_journal, args=(path, cancel, result), daemon=False).start()
+
+        def finish():
+            self.ocr_timer = None
+            if cancel.is_set():
+                return
+            try:
+                lines, error = result.get_nowait()
+            except Empty:
+                self.ocr_timer = self.app.root.after(80, finish)
+                return
+            self.stop_journal()
+            if error is not None:
+                messagebox.showerror("일지 인식 실패", error, parent=self.win)
+                return
+            self.ocr_lines = lines
+            self.query.set("")
+            if not self.names.match_lines(lines):
+                self.qdetails.set("일치하는 제목이 없습니다. 한글패치 ZIP을 가져오거나 왼쪽 목록만 잘라서 다시 시도하세요.")
+
+        self.ocr_timer = self.app.root.after(80, finish)
+
+    def link_title(self, clear=False):
+        sel = self.qt.selection()
+        idx = self.title_options.current()
+        if not sel or (not clear and idx < 0):
+            messagebox.showinfo("제목 연결", "퀘스트와 연결할 패치 제목을 선택하세요.", parent=self.win)
+            return
+        try:
+            self.names.link(self.s, sel[0], None if clear else self.title_tokens[idx])
+        except ValueError as error:
+            messagebox.showerror("제목 연결", str(error), parent=self.win)
+            return
+        self.refresh()
+
+    def refresh(self):
+        self.p.invalidate()
+        self.names = QuestNames(self.s)
+        self.title_tokens = sorted(self.names.titles, key=lambda token: self.names.titles[token]["ko"])
+        self.title_count.set(f"패치 제목 후보 {len(self.title_tokens)}개")
+        self.title_options["values"] = [
+            f"{t['ko']} ({t['en']})" for t in (self.names.titles[token] for token in self.title_tokens)
+        ]
+        self.title_options.set("패치 제목 선택" if self.title_tokens else "한글·한영 병기판이 함께 있는 ZIP을 가져오세요")
+        self.filter_quests()
+        self.st.delete(*self.st.get_children())
+        self.it.delete(*self.it.get_children())
         for i, g, s, b, m, sm, reason, unc in self.p.shopping_list():
             self.st.insert(
                 "",
@@ -214,8 +337,17 @@ class PlannerWindow:
         sel = self.qt.selection()
         if not sel:
             return
-        q = self.p.journal()[sel[0]]
-        self.qdetails.set(" / ".join(f"{r['ko']} ×{fmt(r['qty'])}" for r in q["requirements"].values()))
+        key = sel[0]
+        q = self.names.journal[key]
+        token = self.names.links.get(key)
+        method = "원본 표시"
+        if token:
+            method = "직접 연결" if key in self.names.manual else "자동 연결"
+            self.title_options.current(self.title_tokens.index(token))
+        else:
+            self.title_options.set("패치 제목 선택" if self.title_tokens else "한글·한영 병기판이 함께 있는 ZIP을 가져오세요")
+        requirements = " / ".join(f"{r['ko']} ×{fmt(r['qty'])} ({r['id']})" for r in q["requirements"].values())
+        self.qdetails.set(f"원본  {key}  ·  {method}\n{requirements}")
 
     def change(self, state):
         sel = self.qt.selection()
