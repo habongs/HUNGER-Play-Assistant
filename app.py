@@ -1,0 +1,602 @@
+"""HUNGER Local Assistant v0.3 — offline inventory and on-demand OCR."""
+
+import os, sys, ctypes, threading, queue, hashlib
+from pathlib import Path
+import tkinter as tk
+from tkinter import ttk, filedialog, messagebox
+from store import Store
+from locres import MAX
+from planner_ui import PlannerWindow
+
+ROOT = Path(os.getenv("LOCALAPPDATA", str(Path.home()))) / "HungerLocalAssistant"
+ROOT.mkdir(parents=True, exist_ok=True)
+DB = ROOT / "hunger.sqlite3"
+BG = "#152126"
+FG = "#e8eee9"
+ACC = "#8fd6ad"
+MASK = "#ff00ff"
+
+
+def detail_panel(pane):
+    """Keep the save button reachable with large fonts or long quest lists."""
+    frame = ttk.Frame(pane)
+    pane.add(frame, weight=2)
+    canvas = tk.Canvas(frame, width=390, height=1, highlightthickness=0)
+    scrollbar = ttk.Scrollbar(frame, orient="vertical", command=canvas.yview)
+    canvas.configure(yscrollcommand=scrollbar.set)
+    scrollbar.pack(side="right", fill="y")
+    canvas.pack(fill="both", expand=True)
+    content = ttk.Frame(canvas, padding=12)
+    slot = canvas.create_window(0, 0, window=content, anchor="nw")
+    content.bind("<Configure>", lambda _: canvas.configure(scrollregion=canvas.bbox("all")))
+
+    def resize(event):
+        canvas.itemconfigure(slot, width=event.width)
+        for child in content.winfo_children():
+            if isinstance(child, ttk.Label):
+                child.configure(wraplength=max(100, event.width - 30))
+
+    def wheel(event):
+        if str(event.widget).startswith(str(canvas)) and content.winfo_height() > canvas.winfo_height():
+            canvas.yview_scroll(-1 if event.delta > 0 else 1, "units")
+
+    canvas.bind("<Configure>", resize)
+    pane.winfo_toplevel().bind("<MouseWheel>", wheel, add=True)
+    return content
+
+
+class App:
+    def __init__(self, root):
+        self.root = root
+        self.s = Store(DB)
+        self.selected = None
+        self.job = None
+        self.watch_sig = None
+        self.pending = False
+        self.results = queue.Queue()
+        self.hotkeys = []
+        self.hot_events = queue.Queue()
+        self.hot_thread_id = None
+        self.windows = {}
+        root.title("HUNGER Local Assistant · v0.3.0")
+        root.geometry("1120x760")
+        root.minsize(880, 620)
+        style = ttk.Style(root)
+        style.theme_use("clam")
+        style.configure("Treeview", rowheight=26)
+        style.configure("Heading.TLabel", font=("맑은 고딕", 15, "bold"))
+        root.option_add("*Font", ("맑은 고딕", 10))
+        header = ttk.Frame(root, padding=12)
+        header.pack(fill="x")
+        ttk.Label(header, text="HUNGER  /  LOCAL ASSISTANT", style="Heading.TLabel").pack(side="left")
+        ttk.Label(header, text="로컬 전용  ·  화면 인식 기본 꺼짐  ·  게임 중 사용 허용 여부 미확인").pack(
+            side="right"
+        )
+        buttons = ttk.Frame(root, padding=(12, 0))
+        buttons.pack(fill="x")
+        for label, fn in [
+            ("툴팁 · 재고 OCR", self.open_scan),
+            ("오버레이 F6", self.toggle_hud),
+            ("파밍 플래너", self.open_planner),
+            ("가방 · 기대가치", self.open_valuation),
+            ("상인 · 출격 · 직업", self.open_economy),
+            ("파밍 지도", self.open_map),
+        ]:
+            ttk.Button(buttons, text=label, command=fn).pack(side="left", padx=2)
+        tools = ttk.Menubutton(buttons, text="데이터 관리")
+        menu = tk.Menu(tools, tearoff=False)
+        for label, fn in [
+            ("아이템 DB 가져오기", self.import_items),
+            ("한글패치 가져오기", self.import_patch),
+            ("설치된 locres 지정", self.set_watch),
+            ("감시 끄기", self.stop_watch),
+            ("DB 폴더", self.open_folder),
+        ]:
+            menu.add_command(label=label, command=fn)
+        tools.configure(menu=menu)
+        tools.pack(side="right")
+        welcome = (
+            "아이템을 선택하거나 툴팁을 인식하세요."
+            if self.s.get("item_source_sha")
+            else "데이터 관리에서 아이템 DB와 한글패치를 가져오세요."
+        )
+        self.status = tk.StringVar(value=welcome)
+        ttk.Label(root, textvariable=self.status, wraplength=1000, padding=12).pack(fill="x")
+        self.q = tk.StringVar()
+        row = ttk.Frame(root, padding=(12, 0, 12, 8))
+        row.pack(fill="x")
+        ttk.Label(row, text="아이템 검색 (한글 / 영문 / 이전 명칭 / ID)").pack(side="left")
+        e = ttk.Entry(row, textvariable=self.q)
+        e.pack(side="left", fill="x", expand=True, padx=8)
+        self.q.trace_add("write", self.schedule_search)
+        pane = ttk.Panedwindow(root, orient="horizontal")
+        pane.pack(fill="both", expand=True, padx=12, pady=(0, 12))
+        left = ttk.Frame(pane)
+        pane.add(left, weight=3)
+        right = detail_panel(pane)
+        self.tree = ttk.Treeview(
+            left, columns=("ko", "en", "category", "price", "tier"), show="headings", selectmode="browse"
+        )
+        for c, n, w in [
+            ("ko", "현재 한글명", 180),
+            ("en", "English", 180),
+            ("category", "분류", 80),
+            ("price", "기준가(동)", 85),
+            ("tier", "티어", 45),
+        ]:
+            self.tree.heading(c, text=n)
+            self.tree.column(c, width=w, minwidth=45)
+        scroll = ttk.Scrollbar(left, orient="vertical", command=self.tree.yview)
+        self.tree.configure(yscrollcommand=scroll.set)
+        scroll.pack(side="right", fill="y")
+        self.tree.pack(fill="both", expand=True)
+        self.tree.bind("<<TreeviewSelect>>", self.choose)
+        self.title = tk.StringVar(value="아이템을 선택하세요")
+        ttk.Label(right, textvariable=self.title, font=("맑은 고딕", 13, "bold"), wraplength=360).pack(
+            anchor="w", pady=(0, 8)
+        )
+        self.info = tk.StringVar()
+        ttk.Label(right, textvariable=self.info, wraplength=350, justify="left").pack(anchor="w", fill="x")
+        self.fields = {}
+        form = ttk.Frame(right)
+        form.pack(fill="x", pady=12)
+        for j, (key, label) in enumerate(
+            [("stash", "창고 보유량"), ("bag", "가방 보유량"), ("target", "개인 목표 수량")]
+        ):
+            ttk.Label(form, text=label).grid(row=j, column=0, sticky="w", pady=4)
+            v = tk.StringVar()
+            self.fields[key] = v
+            ttk.Entry(form, textvariable=v, width=14).grid(row=j, column=1, sticky="w", padx=8)
+        ttk.Label(
+            right,
+            text="빈칸 = 미확인 / 목표는 기본 규칙 적용. 0 = 직접 확인한 0개 또는 목표 해제.",
+            wraplength=350,
+        ).pack(anchor="w")
+        self.lock = tk.BooleanVar()
+        self.known = tk.BooleanVar()
+        ttk.Checkbutton(right, text="개인 보호 (판매 추천 제외)", variable=self.lock).pack(anchor="w")
+        ttk.Checkbutton(right, text="제작법 이미 등록", variable=self.known).pack(anchor="w")
+        ttk.Button(right, text="수동 보유량 및 설정 저장", command=self.save).pack(anchor="w", pady=9)
+        self.advice = tk.StringVar()
+        ttk.Label(
+            right,
+            textvariable=self.advice,
+            wraplength=350,
+            font=("맑은 고딕", 11, "bold"),
+            foreground="#196444",
+        ).pack(anchor="w", pady=5)
+        self.hud = tk.Toplevel(root)
+        self.hud.withdraw()
+        self.hud.overrideredirect(True)
+        self.hud.attributes("-topmost", True)
+        self.hud.configure(bg=MASK)
+        self.hud.geometry("+24+70")
+        self.hud.minsize(340, 75)
+        self.hud_visible = False
+        self.hud.attributes("-alpha", 0.91)
+        if sys.platform == "win32":
+            self.hud.attributes("-transparentcolor", MASK)
+        self.hudtext = tk.Label(
+            self.hud,
+            bg=BG,
+            fg=FG,
+            text="아이템 선택 후 F6",
+            justify="left",
+            anchor="nw",
+            wraplength=405,
+            padx=14,
+            pady=12,
+            font=("맑은 고딕", 11),
+        )
+        self.hudtext.pack(anchor="nw", fill="both", expand=True)
+        self.hud.bind("<Escape>", lambda _: self.hide_hud())
+        root.protocol("WM_DELETE_WINDOW", self.close)
+        root.bind("<F6>", lambda _: self.toggle_hud() if 600 not in self.hotkeys else None)
+        root.bind("<F7>", lambda _: self.show_main() if 601 not in self.hotkeys else None)
+        root.bind_all("<F8>", lambda _: self.scan_once() if 602 not in self.hotkeys else None)
+        self.register_hotkeys()
+        self.refresh()
+        self.root.after(100, self.poll_hotkeys)
+        self.root.after(250, self.poll_results)
+        self.root.after(1500, self.watch)
+
+    def tool(self, name):
+        window = self.windows.get(name)
+        return window if window and window.win.winfo_exists() else None
+
+    def open_tool(self, name, cls):
+        window = self.tool(name)
+        if window:
+            window.win.deiconify()
+            window.win.lift()
+            if name != "scan":
+                window.refresh()
+        else:
+            self.windows[name] = cls(self)
+
+    def open_scan(self):
+        from scan_ui import ScanWindow
+
+        self.open_tool("scan", ScanWindow)
+
+    def open_valuation(self):
+        from valuation_ui import ValuationWindow
+
+        self.open_tool("valuation", ValuationWindow)
+
+    def open_economy(self):
+        from economy_ui import EconomyWindow
+
+        self.open_tool("economy", EconomyWindow)
+
+    def open_map(self):
+        from farming_map import MapWindow
+
+        self.open_tool("map", MapWindow)
+
+    def display_item(self, key):
+        if not self.tree.exists(key):
+            self.q.set(key)
+            self.refresh()
+        if self.tree.exists(key):
+            self.tree.selection_set(key)
+            self.tree.see(key)
+            self.choose()
+
+    def stock_changed(self):
+        if self.selected:
+            self.choose()
+        for name in ("planner", "valuation", "map"):
+            window = self.tool(name)
+            if window:
+                window.refresh()
+
+    def scan_once(self):
+        scan = self.tool("scan")
+        if scan and scan.armed.get() and scan.win.winfo_viewable():
+            scan.capture()
+
+    def arm_hotkey(self, enabled):
+        if sys.platform == "win32" and self.hot_thread_id:
+            ctypes.windll.user32.PostThreadMessageW(self.hot_thread_id, 0x8001, int(enabled), 0)
+
+    def open_planner(self):
+        self.open_tool("planner", PlannerWindow)
+
+    def open_folder(self):
+        if sys.platform == "win32":
+            os.startfile(ROOT)
+        else:
+            messagebox.showinfo("DB 경로", str(ROOT))
+
+    def register_hotkeys(self):
+        if sys.platform != "win32":
+            return
+
+        def loop():
+            from ctypes import wintypes
+
+            u = ctypes.windll.user32
+            k = ctypes.windll.kernel32
+            m = wintypes.MSG()
+            self.hot_thread_id = k.GetCurrentThreadId()
+            u.PeekMessageW(ctypes.byref(m), None, 0, 0, 0)
+            for id, vk in [(600, 0x75), (601, 0x76)]:
+                if u.RegisterHotKey(None, id, 0x4000, vk):
+                    self.hotkeys.append(id)
+            if len(self.hotkeys) != 2:
+                self.hot_events.put(-1)
+            try:
+                while u.GetMessageW(ctypes.byref(m), None, 0, 0) > 0:
+                    if m.message == 0x312:
+                        self.hot_events.put(int(m.wParam))
+                    elif m.message == 0x8001:
+                        if m.wParam and 602 not in self.hotkeys:
+                            if u.RegisterHotKey(None, 602, 0x4000, 0x77):
+                                self.hotkeys.append(602)
+                            else:
+                                self.hot_events.put(-2)
+                        elif not m.wParam and 602 in self.hotkeys:
+                            u.UnregisterHotKey(None, 602)
+                            self.hotkeys.remove(602)
+            finally:
+                for id in self.hotkeys:
+                    u.UnregisterHotKey(None, id)
+
+        threading.Thread(target=loop, daemon=True).start()
+
+    def poll_hotkeys(self):
+        try:
+            while True:
+                event = self.hot_events.get_nowait()
+                if event == 600:
+                    self.toggle_hud()
+                elif event == 601:
+                    self.show_main()
+                elif event == 602:
+                    self.scan_once()
+                elif event == -2 and self.tool("scan"):
+                    self.tool("scan").status.set("전역 F8 충돌 · 창 안의 영역 1회 인식 버튼을 사용하세요.")
+                elif event == -1:
+                    self.status.set("전역 F6/F7 등록 충돌: 창 내부 버튼을 사용하세요.")
+        except queue.Empty:
+            pass
+        self.root.after(100, self.poll_hotkeys)
+
+    def show_main(self):
+        self.root.deiconify()
+        self.root.lift()
+        self.root.focus_force()
+
+    def hide_hud(self):
+        self.hud.withdraw()
+        self.hud_visible = False
+        if self.tool("scan"):
+            self.tool("scan").stop()
+
+    def toggle_hud(self):
+        if self.hud_visible:
+            self.hide_hud()
+            return
+        self.hud.deiconify()
+        self.hud_visible = True
+        if sys.platform == "win32":
+            # Own window only; click-through and no activation. No game handles or hooks.
+            self.hud.update_idletasks()
+            u = ctypes.windll.user32
+            u.GetParent.argtypes = [ctypes.c_void_p]
+            u.GetParent.restype = ctypes.c_void_p
+            u.GetWindowLongW.argtypes = [ctypes.c_void_p, ctypes.c_int]
+            u.SetWindowLongW.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_long]
+            h = u.GetParent(self.hud.winfo_id()) or self.hud.winfo_id()
+            u.SetWindowLongW(h, -20, u.GetWindowLongW(h, -20) | 0x20 | 0x08000000 | 0x00080000)
+
+    def import_items(self):
+        p = filedialog.askopenfilename(filetypes=[("아이템 데이터", "*.zip *.json"), ("모든 파일", "*.*")])
+        if not p:
+            return
+        if self.pending:
+            self.status.set("번역 갱신 완료 후 가져오세요.")
+            return
+        try:
+            self.status.set(f"아이템 {self.s.import_items(p)}개 로컬 저장 완료")
+            self.catalog_changed()
+        except Exception as e:
+            messagebox.showerror("가져오기 실패", str(e))
+
+    def catalog_changed(self):
+        if self.tool("scan"):
+            self.tool("scan").reset()
+        self.refresh()
+        for name in ("planner", "valuation", "map", "economy"):
+            window = self.tool(name)
+            if window:
+                window.refresh()
+
+    def import_patch(self):
+        p = filedialog.askopenfilename(filetypes=[("한글패치", "*.zip *.locres"), ("모든 파일", "*.*")])
+        if not p:
+            return
+        mode = (
+            "korean"
+            if messagebox.askyesno(
+                "번역판 선택", "한글 전용판을 사용합니까?\n아니오 = 한영 병기판 (단일 locres는 자동 사용)"
+            )
+            else "bilingual"
+        )
+        self.start_patch(p, mode, False)
+
+    def start_patch(self, p, mode, automatic):
+        if self.pending:
+            return
+        self.pending = True
+        self.status.set(
+            "한글패치가 변경되었습니다. 변경된 한글패치 파일을 불러옵니다."
+            if automatic
+            else "한글패치 데이터 분석 중…"
+        )
+        if automatic:
+            self.hide_hud()
+            self.root.bell()
+
+        def work():
+            s = None
+            try:
+                s = Store(DB)
+                r = s.import_patch(p, mode)
+                self.results.put((True, r, automatic))
+            except Exception as e:
+                self.results.put((False, str(e), automatic))
+            finally:
+                if s:
+                    s.db.close()
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def poll_results(self):
+        try:
+            ok, r, auto = self.results.get_nowait()
+            self.pending = False
+            if ok:
+                text = f"한글패치 업데이트 완료 · 문자열 {r['entries']:,} · 매핑 {r['matched']} · 이름 변경 {r['changed']} · 미확정 {len(r['missing']) + len(r['ambiguous'])}"
+                self.s.planner.invalidate()
+                self.status.set(text)
+                self.catalog_changed()
+                messagebox.showinfo("번역 데이터 갱신", text + "\n보유량 및 개인 설정은 유지됩니다.")
+            else:
+                self.status.set("한글패치 갱신 실패: 기존 DB 유지 / 새 ZIP을 직접 가져오세요.")
+                messagebox.showwarning("번역 확인 필요", r)
+        except queue.Empty:
+            pass
+        self.root.after(250, self.poll_results)
+
+    def set_watch(self):
+        p = filedialog.askopenfilename(
+            title="게임 설치 폴더의 Hunger/Content/Localization/Game/en/Game.locres 선택",
+            filetypes=[("Game.locres", "*.locres")],
+        )
+        if p:
+            with self.s.db:
+                self.s.set("watch_path", p)
+            self.watch_sig = None
+            self.status.set("한글패치 변경 감시 등록: " + p)
+
+    def stop_watch(self):
+        with self.s.db:
+            self.s.set("watch_path", "")
+        self.watch_sig = None
+        self.status.set("설치 번역 파일 감시 중지")
+
+    def watch(self):
+        try:
+            p = self.s.get("watch_path")
+            if p and not self.pending:
+                path = Path(p)
+                st = path.stat()
+                sig = (st.st_size, st.st_mtime_ns)
+                if sig != self.watch_sig:
+                    if st.st_size > MAX:
+                        raise ValueError("번역 파일 크기 초과")
+                    data = path.read_bytes()
+                    st2 = path.stat()
+                    if sig == (st2.st_size, st2.st_mtime_ns):
+                        self.watch_sig = sig
+                        h = hashlib.sha256(data).hexdigest()
+                        if h != self.s.get("loc_hash"):
+                            self.start_patch(p, self.s.get("loc_mode", "korean"), True)
+        except Exception as e:
+            self.status.set("번역 파일 감시 확인 필요: " + str(e))
+        self.root.after(10000, self.watch)
+
+    def schedule_search(self, *_):
+        if self.job:
+            self.root.after_cancel(self.job)
+        self.job = self.root.after(160, self.refresh)
+
+    def refresh(self):
+        if self.job:
+            self.root.after_cancel(self.job)
+        self.job = None
+        selected = self.selected
+        self.tree.delete(*self.tree.get_children())
+        rows = self.s.search(self.q.get(), limit=9070)
+        for i in rows:
+            self.tree.insert(
+                "",
+                "end",
+                iid=i["id"],
+                values=(
+                    i["ko"],
+                    i["en"],
+                    i["category"],
+                    i["price"] if i["price"] is not None else "미확인",
+                    i["tier"],
+                ),
+            )
+        if selected and self.tree.exists(selected):
+            self.tree.selection_set(selected)
+            self.choose()
+        elif selected:
+            self.clear_selection()
+
+    def clear_selection(self):
+        self.selected = None
+        self.title.set("아이템을 선택하세요")
+        self.info.set("")
+        self.advice.set("")
+        self.hudtext.configure(text="아이템 선택 후 F6")
+        for field in self.fields.values():
+            field.set("")
+        self.lock.set(False)
+        self.known.set(False)
+
+    def stock_snapshot(self):
+        return {
+            k: (qty, seen)
+            for k, qty, seen in self.s.db.execute(
+                "SELECT place,qty,seen FROM stock WHERE id=?", (self.selected,)
+            )
+        }
+
+    def choose(self, *_):
+        ids = self.tree.selection()
+        if not ids:
+            return
+        self.selected = ids[0]
+        i = self.s.db.execute("SELECT * FROM items WHERE id=?", (self.selected,)).fetchone()
+        p = self.s.pref(self.selected)
+        self.title.set(f"{i['ko']}\n{i['en']}")
+        import json
+
+        quests = "\n".join(json.loads(i["quests"])) or "기록 없음"
+        price = (
+            "미확인" if i["price"] is None else f"{i['price']:,}동 / 최대 스택 {i['price'] * i['stack']:,}동"
+        )
+        self.info.set(
+            f"ID: {i['id']}\n{i['category']} / {i['rarity']} / {i['tier']}\n기준가: {price} (실매입가 아님)\n최대 스택: {i['stack']}\n퀘스트 (원본 DB 표기):\n{quests}"
+        )
+        self.snapshot = self.stock_snapshot()
+        for k in ("stash", "bag"):
+            n = self.snapshot.get(k, (None, None))[0]
+            self.fields[k].set("" if n is None else str(n))
+        self.fields["target"].set("" if not p or p["target"] is None else str(p["target"]))
+        self.lock.set(bool(p and p["locked"]))
+        self.known.set(bool(p and p["recipe_known"]))
+        a, b = self.s.advice(i)
+        t, why = self.s.target(i)
+        self.advice.set(f"{a}\n{b}\n목표: {t if t is not None else '미설정'} ({why})")
+        self.hudtext.configure(text=f"{i['ko']}  |  {i['tier']}\n{price}\n{a} — {b}")
+
+    def save(self):
+        if not self.selected:
+            return
+        try:
+            vals = {k: (int(v.get()) if v.get().strip() else None) for k, v in self.fields.items()}
+            if any(v is not None and not 0 <= v <= 1000000 for v in vals.values()):
+                raise ValueError("0~1,000,000 사이의 정수")
+            # Blank clears knowledge, never silently becomes zero.
+            with self.s.db:
+                self.s.db.execute("BEGIN IMMEDIATE")
+                if self.stock_snapshot() != self.snapshot:
+                    self.choose()
+                    raise ValueError("재고가 변경되어 최신 수량을 불러왔습니다. 다시 확인하세요.")
+                for k in ("stash", "bag"):
+                    if vals[k] == self.snapshot.get(k, (None, None))[0]:
+                        continue
+                    if vals[k] is None:
+                        self.s.db.execute("DELETE FROM stock WHERE id=? AND place=?", (self.selected, k))
+                    else:
+                        self.s.db.execute(
+                            "INSERT OR REPLACE INTO stock(id,place,qty) VALUES(?,?,?)",
+                            (self.selected, k, vals[k]),
+                        )
+                self.s.db.execute(
+                    "INSERT OR REPLACE INTO preferences VALUES(?,?,?,?)",
+                    (self.selected, vals["target"], int(self.lock.get()), int(self.known.get())),
+                )
+            self.stock_changed()
+            self.status.set("수동 보유량 및 개인 설정 저장 완료")
+        except Exception as e:
+            messagebox.showerror("저장 실패", str(e))
+
+    def close(self):
+        if self.pending:
+            messagebox.showinfo("갱신 중", "번역 갱신 완료 후 종료하세요.")
+            return
+        if self.tool("scan"):
+            self.tool("scan").close()
+        if sys.platform == "win32" and self.hot_thread_id:
+            ctypes.windll.user32.PostThreadMessageW(self.hot_thread_id, 0x12, 0, 0)
+        self.s.db.close()
+        self.root.destroy()
+
+
+if __name__ == "__main__":
+    if sys.platform == "win32":
+        try:
+            ctypes.windll.user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))
+        except AttributeError:
+            ctypes.windll.shcore.SetProcessDpiAwareness(2)
+    root = tk.Tk()
+    app = App(root)
+    root.mainloop()

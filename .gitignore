@@ -51,3 +51,53 @@ desktop.ini
 *.log
 npm-debug.log*
 pnpm-debug.log*
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+.coverage
+# Builds
+build/
+dist/
+*.exe
+*.msi
+*.spec
+# User / runtime data
+*.sqlite*
+*.db
+*.db-*
+*.log
+.env
+.env.*
+settings.json
+Data/
+Import/
+Backup/
+Logs/
+# Third-party files / assets; import locally only
+*.zip
+*.7z
+*.rar
+*.locres
+*.pak
+*.ucas
+*.utoc
+items_db.json
+Assets/
+# Editors / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+!.env.example
+*.bundle
+*.png
+*.jpeg
+*.jpg
+*.bmp
+*.webp
+*.gif
+captures/

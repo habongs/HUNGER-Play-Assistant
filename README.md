@@ -1,268 +1,102 @@
-# HUNGER Play Assistant
-*HUNGER* 개인 맞춤형 창고·퀘스트·장비 DB·인터랙티브 맵 플레이 어시스턴트
+# HUNGER Play Assistant · Local Assistant
 
-로컬 우선(Local-First) **SQLite** 데이터베이스와 **외부 공개 DB(MetaForge · HUNGER Companion · TH.GL) 자동 동기화**, **비공식 한글 패치 3중 번역 매핑**, **듀얼 모니터 컴패니언 + 완전 숨김 토글 오버레이**를 결합한 비전투형 개인 맞춤형 플레이 보조 시스템입니다.
+**v0.3.0 · 2026-12-14 · Windows 로컬 프로토타입**
 
-> **현재 상태:** `Phase 0 (초기 설계 · DB 스키마 · Git 원격 동기화 구성 완료)` — 본 개발은 게이밍 PC에서 본 저장소를 `git clone`하여 이어서 진행합니다.
+아이템 이름과 개인 재고로 퀘스트 부족량, 보관 우선순위와 가방 교체 후보를 확인합니다. 기본 모드는 별도 관리창입니다. 한글패치와 아이템 목록을 직접 가져오면 네트워크 없이 동작합니다.
 
----
+**현재 상태**　툴팁 OCR과 창고·가방의 품목별 총량 동기화를 구현했습니다. 입력은 사용자가 선택한 이미지, 직접 입력한 텍스트 또는 F8로 지정 영역을 한 번 읽은 결과입니다. 아이콘만 보이는 인벤토리나 서로 떨어진 수량 표시를 해석하지 못합니다. 실게임 검증 전에는 저장한 스크린샷으로 먼저 시험하세요.
 
-## 주요 기능 및 아키텍처
+[기능 비교와 이용 범위](RESEARCH.md) · [테스트 결과](TEST_RESULTS.txt) · [로드맵](ROADMAP.md) · [변경 이력](CHANGELOG.md) · [DB 명세](Database/README.md)
 
-- **핵심 원칙 (비전투 · EAC 무개입):** 실시간 전투 보조, 패링 알림, 발소리 시각화, 피해량 계산기, 교전 리플레이 복기 등 **모든 전투 관련 기능을 제외**하고, 게임 메모리·패킷·파일·입력에 일절 개입하지 않습니다.
-- **디스플레이 전략 (프레임 손실 0% 지향):**
-  - **기본 모드 (듀얼 모니터 컴패니언):** 보조 모니터에 로컬 대시보드(`http://localhost:4173`)를 상시 표시하여 게임 모니터의 DX12 `Independent Flip`과 프레임에 영향을 주지 않습니다.
-  - **보조 모드 (완전 숨김 토글 오버레이):** 필요 시 단축키(`F6~F8`)로만 호출하고, 닫을 때는 단순 투명이 아니라 **`Hide`(렌더링 0)** 상태로 완전히 비활성화합니다.
-- **개인 맞춤형 루팅·창고 판단 엔진 (`HA_V_LootDecision`):**
-  - 내 창고 보유량(`owned_qty`)과 미완료 퀘스트(메인/일간/주간/월간)·스캐빈저 직업 재료·개인 목표 수량을 실시간 비교하여 **「창고에 이미 충분함(먹지 말기)」** vs **「몇 개 부족함(필수 획득)」**을 자동 판별합니다.
-  - 1칸당 최대 가치(동화 기준 `100C = 1S`, `100S = 1G`), 최대 스택, 칸성비 티어(`S~D`)를 함께 표시합니다.
-- **무기·방어구·가방·제작법 DB 체크리스트 (`HA_V_EquipmentChecklistSummary`):**
-  - 전투 계산 없이 무기(58종+), 방어구(13종+), 가방(30종+), 제작법(292종+) 스펙과 드롭처를 DB로 조회하고, **내 창고 보유 수량 · 제작법 등록 여부 · 파밍 목표(찜)**를 직접 체크·관리합니다.
-- **인터랙티브 파밍 맵:** Leaflet.js 기반으로 부족한 퀘스트 아이템 스폰 컨테이너, 금·은·청동 열쇠 사용처, 탈출구, 스캐빈저 채집 노드, 영구 북마크(★) 및 5단계 경유지 동선을 관리합니다.
-- **비공식 한글 패치 대응 (`HA_ItemLocalization`):**
-  - 영문 정규 키(`item_id`)를 PK로 유지하고 `비공식 한패명 ↔ MetaForge 한글명 ↔ 영문 원문 ↔ 초성/줄임말`을 3중 매핑합니다.
-  - 게임 PC의 `Game.locres`를 **읽기 전용**으로 로컬 파싱해 최신 한패(수정판 포함) 번역명을 앱에 즉시 반영합니다.
+## 시작하기
 
----
+Windows 10/11 x64, Python 3.11 이상과 Tcl/Tk가 필요합니다. 외부 Python 패키지는 필요 없습니다. 이미지·화면 OCR에는 Windows PowerShell 5.1과 해당 언어의 Windows OCR 기능이 필요합니다.
 
-## 로컬 운영 ↔ 외부 DB 동기화 및 PC 간 Git 협업 파이프라인
+1. 게임 폴더와 다른 곳에서 `START.bat`을 실행합니다. 명령창에서는 `py -3 app.py`도 가능합니다.
+2. **데이터 관리 → 아이템 DB 가져오기**에서 이용 권한이 있는 `items_db.json` 또는 루트에 그 파일이 있는 ZIP을 선택합니다. EA 1.0-51930 입력을 회귀 시험에 사용했습니다. 앱은 다른 프로그램의 EXE나 한글패치 설치 스크립트를 실행하지 않습니다.
+3. **데이터 관리 → 한글패치 가져오기**에서 한글 전용과 한영 병기판이 함께 든 ZIP을 선택하고 사용할 표시 방식을 고릅니다. 최초 매핑 후 단독 `Game.locres` 갱신도 가능합니다.
+4. 아이템을 선택해 창고·가방 수량과 개인 목표, 보호, 제작법 등록 여부를 저장합니다. 수량 빈칸은 미확인, 0은 확인한 0개입니다. 개인 목표 빈칸은 기본 규칙 적용, 0은 기본 목표 해제입니다.
+5. **파밍 플래너**에서 완료한 퀘스트와 추적할 반복 퀘스트를 조정합니다. **툴팁 · 재고 OCR**에서 아래 순서로 인식을 시험합니다.
 
-HUNGER Play Assistant는 **외부 마스터 DB(시세·퀘스트·장비·맵)**와 **로컬 개인 데이터(내 창고·퀘스트 진행·장비 체크·북마크)**를 엄격히 분리하며, 모든 설계·스키마·진행 이력은 본 `README.md`와 GitHub 원격 저장소(`habongs/HUNGER-Play-Assistant`)에 항상 동기화합니다.
+| 키 | 동작 |
+|---|---|
+| F6 | 선택한 아이템의 반투명 HUD 표시·완전 숨김. 숨기면 진행 중인 OCR을 취소하고 F8과 자동 반영도 해제 |
+| F7 | 관리창 열기 |
+| F8 | OCR 창에서 지정한 영역을 한 번 인식. 영역 지정 또는 재활성화 시에만 전역 등록 |
+| Esc | OCR 창에서 영역 지정·인식 중지, 자동 반영 해제 |
 
-### 1. 전체 아키텍처 및 데이터 흐름
+단축키가 충돌하면 창 안의 버튼을 사용하세요. HUD에는 클릭 통과와 포커스 방지 스타일을 적용합니다. 창을 숨기면 렌더링을 중지합니다. 게임과의 실제 호환성은 확인되지 않았습니다.
 
-```mermaid
-flowchart LR
-    subgraph EXT ["1. 외부 공개 DB & 로컬 한글 패치 (Read-Only)"]
-        MetaForge["MetaForge HUNGER (한국어/패치/퀘스트)"]
-        Companion["HUNGER Companion (아이템/드롭/지도)"]
-        THGL["TH.GL HUNGER (지도 핀/장비 스펙)"]
-        Locres["로컬 비공식 한패 (Game.locres 읽기 전용)"]
-    end
+## 인식과 동기화
 
-    subgraph LOCAL ["2. 로컬 PC 코어 & SQLite (Local-First)"]
-        SyncJob["외부 DB 동기화 & 한패 임포터 (npm run db:sync)"]
-        MasterTbl[("마스터 테이블 10종 (HA_Item / Quest / Spec / MapPin)")]
-        PersonalTbl[("개인화 테이블 6종 (HA_Stash / Progress / Equipment / Bookmark)")]
-        Views["스마트 판단 뷰 3종 (HA_V_LootDecision / QuestDeficit / Equipment)"]
-        SyncJob -->|"Upsert 갱신"| MasterTbl
-        MasterTbl --> Views
-        PersonalTbl -->|"외부 동기화 시 영구 보존"| Views
-    end
+- **툴팁 조회**에서 아이템 이름이 들어간 PNG·JPEG·BMP를 엽니다. 한글·영문·한영 병기·고유 ID를 대조하고 정확히 일치하는 행이 하나면 관리창과 HUD의 아이템을 갱신합니다. 재고에는 쓰지 않습니다. 언어 자동 선택은 한국어를 우선 사용하므로 영문은 영어 모드로도 시험하세요.
+- **창고 총량** 또는 **가방 총량**은 장소를 직접 정합니다. 한 줄에 한 품목의 전체 수량을 표시한 이미지를 사용하세요. 예를 들어 `밀가루 x12`, `Fresh Egg × 3`처럼 입력하고 **입력 내용 분석**을 눌러도 됩니다. 화면에 일부 스택만 보인다면 전체 수량을 별도로 확인하세요.
+- 이름·수량이 불명확할 때는 표에서 행을 선택하고 ID 검색, 후보 선택, 수량 입력 후 **행 수정**을 누릅니다. 중복 ID는 전체 수량 한 행으로 정리하고 나머지는 **행 제외**합니다. 상단 텍스트를 바꾸면 다시 분석해야 합니다. 검토 후 반영하면 표에 남은 ID의 해당 장소 총량만 교체합니다.
+- **총량 자동 반영**은 기본 꺼짐입니다. 이미지 또는 F8 인식에서 모든 행이 유일하게 일치하고 명시된 수량이 양수이며 기존보다 줄지 않을 때만 자동 적용합니다. 직접 입력, 0, 감소, 이전 번역명, 모호한 이름, 중복, 숫자만 붙은 행은 검토가 필요합니다. 동일 총량은 누적하지 않습니다. OCR이 실제보다 큰 유효 숫자로 오인할 가능성은 남아 있습니다.
+- **최근 동기화 되돌리기**는 마지막 변경 묶음의 이전 값과 시각을 복구합니다. 이후 수동 변경 등 충돌이 있으면 전체 취소를 보류합니다. 재고 동기화는 사용자의 잠금·목표·퀘스트 상태를 변경하지 않습니다.
+- **화면 영역 지정**에서 텍스트 부분만 드래그한 뒤 OCR 창을 보조 화면 등 가리지 않는 곳에 두고 F8을 누릅니다. 자동 반복이나 마우스 추적은 없습니다. 창 최소화·닫기·중지 시 진행 중 작업을 취소하고 늦게 온 결과는 버립니다. 화면과 원문은 DB에 저장하지 않습니다. 읽은 문자는 인식 창을 닫거나 초기화할 때까지 표시될 수 있습니다.
 
-    subgraph UI ["3. 사용자 화면 (프레임 손실 0% 구성)"]
-        DualMon["보조 모니터 컴패니언 웹 (http://localhost:4173)"]
-        ToggleOvl["게임 모니터 완전 숨김 토글 오버레이 (F6~F8, 기본 Hide)"]
-        Views --> DualMon
-        Views --> ToggleOvl
-    end
+## 기능별 구현 범위
 
-    subgraph GIT ["4. PC 간 작업 동기화 (GitHub)"]
-        Repo["github.com/habongs/HUNGER-Play-Assistant (코드 · SQL · README 상시 동기화)"]
-        Backup["개인 창고 JSON 백업 (선택적 수동 이관)"]
-    end
+| 기능 | 구현 및 로컬 검증 범위 | 남은 작업 |
+|---|---|---|
+| 툴팁 OCR | Windows 내장 OCR, 한·영 합성 이미지와 보정 UI | 실제 게임 글꼴·배율·툴팁 위치 검증 |
+| 창고·가방 | 총량이 보이는 품목별 부분 동기화, 충돌 차단, 취소 | 아이콘·개별 슬롯·스크롤 결합 및 전체 자동 스캔 |
+| 획득·보관·판매·버리기 | 목표·잠금·보급품·제작법에 따라 보관/획득/판매 비교, 교체 시 덜어낼 수량 안내 | 실제 매입가·크기 통합, 독립 폐기 판단 |
+| 가방 교체 | **가방 · 기대가치**에서 획득 수량과 빈칸 입력. 기존 스택부터 채우고 기준가 순증이 있는 후보 비교 | 여러 칸짜리 장비, 분할 불가 스택, 배치 제약 |
+| 퀘스트 | 메인·반복 추적, 완료, 창고 기준과 가방 반출 가정의 부족량 | 게임 내 진행 자동 인식, 선행·대체 조건, 다중 캐릭터 |
+| 상인 | **상인 · 출격 · 직업**에서 직접 기록한 상인별 마지막 단가·UTC 시각과 공동 최고가 비교 | 실시간 가격 수집, 가격 변동 이력 |
+| 지도·북마크 | **파밍 지도**에서 권한 있는 PNG 열기, 왼쪽 클릭으로 위치 선택, 장소와 아이템 ID를 연결해 영구 저장. 우클릭 드래그로 이동 | 공식 지도·스폰 데이터 없음. 파일 내용이 바뀌면 다른 지도로 구분 |
+| 파밍 경로 | 출발점을 정하면 창고+가방 기준 부족량이 확인된 품목별로 가장 가까운 북마크를 차례로 제안 | 지형·위험·장애물 반영, 최단 경로 보장 |
+| 컨테이너 | 품목·출처별 수색 1회 기대 기준가 = 성공 확률 × 성공 시 평균 수량 × 단가. 미확인 확률·가격은 계산 보류 | 전체 전리품 분포·이동비·실제 순수익 |
+| 제작법·직업 | 등록한 제작법에 직업 연결·해제, 레벨 수동 기록 | 재료 소모와 숙련도 자동 계산 |
+| 한글패치 | Compact v1 읽기, 변경 검사·알림, 별칭·이력 유지 | 다른 포맷, 실제 설치 중 교체 검증 |
+| 출격 통계 | 지도·결과·수입·비용 직접 기록 및 수정, 탈출·사망 건수. 수입과 비용이 모두 있는 출격만 순익 합산 | 출격 자동 구분 및 전리품 자동 정산 |
 
-    MetaForge --> SyncJob
-    Companion --> SyncJob
-    THGL --> SyncJob
-    Locres --> SyncJob
-    PersonalTbl -.->|"Export / Import"| Backup
+가방 비교는 한 스택 한 칸, 같은 품목 합치기와 수량 분할 가능을 가정합니다. 잠금·양수 목표·퀘스트 연관·특수 용도·이름 충돌·미확인 보유량 등은 교체 후보에서 제외합니다. 앱은 게임 아이템을 이동·판매·폐기하지 않습니다.
+
+## 한글패치 변경 대응
+
+프로그램 실행 중 등록된 파일의 수정 시간과 크기를 10초 간격으로 확인하고 변경 시 SHA-256 및 번역 데이터를 비교합니다. 변경이 감지되면 **“한글패치가 변경되었습니다. 변경된 한글패치 파일을 불러옵니다.”**라는 상태 문구를 표시합니다. 이전 명칭은 별칭으로 보존하고 사용자 재고·보호 설정은 유지합니다. 실패 시 기존 데이터를 유지하며 수동 가져오기를 안내합니다.
+
+최초 매핑은 한영 병기판의 영문명과 LocRes 키·원문 해시를 사용합니다. 이름 기반 매핑은 실제 게임 아이템 ID와 직접 대조한 결과가 아니므로 중복·충돌 항목은 자동 확정하지 않습니다. 현재는 Compact v1 및 외부 LocRes 파일만 지원하며 PAK/UCAS/UTOC 내부 데이터는 지원하지 않습니다. 다른 형식의 번역 패치는 수동 검토가 필요합니다.
+
+## 파밍 플래너와 획득처
+
+메인 화면의 **파밍 플래너** 버튼을 누릅니다. 퀘스트 설정과 입력한 획득처는 로컬 DB에 저장합니다.
+
+- 퀘스트 저널: 원본 아이템 DB의 퀘스트 태그에서 65개 명칭 및 136개 아이템 연관을 구성합니다(제공된 EA 1.0-51930 입력 기준). 퀘스트 전체 목록·선행 조건·실시간 진행 상태는 아닙니다. 메인은 기본 추적, 반복은 직접 추적합니다. 상태는 현재 단일 프로필에 저장되며 번역된 퀘스트 이름을 키로 쓰므로 원본 DB 태그가 바뀌면 다시 확인해야 합니다.
+- 필요 아이템: 추적 중 요구량의 합과 KB의 보수적 최소량 중 큰 값을 기본 목표로 사용합니다. 기존 개인 목표가 우선합니다. 링크된 메인 퀘스트를 모두 완료하면 해당 KB 최소량을 해제하되, 연결되지 않은 목표는 유지합니다. 수량 미표기 태그는 미확인으로 처리합니다. 창고와 반출 전 가방의 부족량을 분리합니다. 퀘스트별 실제 소모량·대체 조건은 인게임에서 확인하십시오.
+- 창고/가방 현황: 입력한 수량 및 관측 기준가 합계만 표시합니다. 미확인 수량을 0개로 단정하지 않습니다. 실제 판매나 버리기를 실행하지 않습니다.
+- 획득처: 기존 KB의 밀가루 포대/닭장 두 연결을 질적 정보로 제공합니다. 기타 획득처는 사용 권한을 확보한 데이터를 JSON으로 직접 가져옵니다. Companion 서버 요청, 비공개 API 접근, 데이터 복제는 하지 않습니다.
+- 확률 계산: 매 수색이 독립적이고 성공 확률이 일정하다는 가정에서 1개 이상 획득할 확률, 첫 성공 평균 횟수, 90% 이상 성공에 필요한 횟수를 계산합니다. 실제 게임 루팅 시뮬레이션은 아닙니다.
+
+획득처 JSON 형식 (아래는 구조 예시이며 실제 위치/확률 데이터가 아님):
+
+```json
+{"schema_version":1,"sources":[{"item_id":"ID_Common_FreshEgg","location":"직접 확인한 장소","container":"직접 확인한 컨테이너","probability":null,"source":"본인 관찰 또는 사용 허가된 출처","version":"EA 1.0-51930"}]}
 ```
 
----
+`probability`는 수색 1회에서 1개 이상을 얻을 확률(0~1) 또는 `null`입니다. 드롭 가중치나 슬롯별 확률을 그대로 넣지 마십시오. 미등록 ID, 중복 입력, 범위 오류는 가져오기를 거부합니다. 출처·버전을 반드시 기록합니다. 새 입력이 기존 출처 기록을 자동 삭제하지 않습니다.
 
-### 2. 표준 PC 간 개발 ➔ 동기화 ➔ 플레이 절차 (5단계)
+## 구조와 유지보수
 
-#### Step 1. 다른 PC(게이밍 PC)에서 저장소 복제 및 초기 세팅
+- `app.py`는 Tk 메인 창, HUD, 전역 단축키와 LocRes 감시를 담당합니다. `win_ocr.py`는 요청마다 Windows OCR 작업을 별도 프로세스에서 실행합니다. `recognition.py`는 읽은 문자를 고유 ID로 대조하고 `inventory.py`는 미리보기·저장·취소를 처리합니다. `scan_ui.py`가 이 흐름을 연결합니다.
+- `store.py`, `locres.py`, `planner.py`, `planner_ui.py`가 기존 가져오기·추천·퀘스트를 유지합니다. `valuation*.py`, `economy*.py`, `farming_map.py`는 해당 창을 열 때 로드합니다.
+- 실행 DB는 `%LOCALAPPDATA%\HungerLocalAssistant\hunger.sqlite3`입니다. SQLite WAL을 사용하며 v0.2 테이블 10개를 유지합니다. `HA_InventoryChange`, `HA_quotes`, `HA_raids`, `HA_professions`, `HA_recipe_jobs`, `HA_map_pins`를 필요할 때 추가합니다. 백업은 앱 종료 후 DB 폴더 전체를 복사하세요. 자동 백업 및 전체 롤백 UI는 아직 없습니다.
+- GitHub 초기 설계의 [아키텍처](docs/ARCHITECTURE.md), [지식 베이스](docs/HUNGER_Knowledge_Base.md), [동기화 계획](docs/ROADMAP_AND_SYNC.md), [원래 README](https://github.com/habongs/HUNGER-Play-Assistant/blob/8fb270d5a5e0886f4e4b9acea8a6dacdefda3d53/README.md)를 보존했습니다. 설계용 마스터 SQL에는 기존 16개 테이블·3개 뷰와 신규 6개 테이블이 있습니다. Python 앱은 초기 설계의 웹 서버·npm 명령·외부 동기화·`.env` 설정을 실행하지 않습니다.
+- 현재 규모에서 Python/Tk와 SQLite를 유지합니다. Windows에서 907품목 기준 검색·필요 목록·목록 갱신은 각각 수~수십 ms 이내였고, Windows OCR은 작업 프로세스 시작을 포함해 한 번에 약 0.5초였습니다. 상시 분석에는 부적합해 호출 시에만 실행합니다. UI 스레드의 전체 목록 재구성과 추가 DB 조회, PowerShell 시작 비용은 큰 입력에서 다시 측정해야 합니다. [측정 조건과 한계](TEST_RESULTS.txt)를 참고하세요.
+
+## 테스트와 운영
+
 ```powershell
-git clone https://github.com/habongs/HUNGER-Play-Assistant.git
-cd HUNGER-Play-Assistant
-copy .env.example .env
-notepad .env   # 로컬 SQLite 경로, 게임 한패 Game.locres 경로(선택), 단축키 확인
+py -3 -m unittest discover -v
+py -3 verify.py "C:\경로\HUNGER_어시스턴트_EA_1.0_51930.zip" "C:\경로\Hunger 한글패치.zip"
+py -3 verify_planner.py "C:\경로\HUNGER_어시스턴트_EA_1.0_51930.zip" "C:\경로\Hunger 한글패치.zip"
 ```
 
-#### Step 2. 로컬 SQLite DB 초기화 및 외부 마스터 DB 동기화
-`Database/00_HungerAssistant_Schema_Master.sql`로 로컬 DB를 생성한 뒤, 외부 공개 DB와 로컬 한글 패치 명칭을 동기화합니다. *(구현 단계에서 스크립트 제공 예정)*
-```powershell
-# (Phase 1 구현 예정)
-npm run db:init          # Database/00_HungerAssistant_Schema_Master.sql 적용
-npm run db:sync          # MetaForge / Companion / TH.GL 마스터 데이터 Upsert
-npm run db:import-locres # (선택) 내 PC 한패 Game.locres 읽기 전용 스캔 → HA_ItemLocalization 반영
-```
+자동 테스트는 임시 DB와 합성 이미지를 사용합니다. Windows 한글·영어 OCR 기능이 없거나 Tk 표시가 불가능한 환경에서는 일부 테스트가 건너뛰어집니다. 마지막 두 스크립트는 특정 버전 원본에 대한 고정 기대값을 검사합니다.
 
-#### Step 3. 신규 테이블·뷰·모듈 추가 시 마스터 SQL 및 README 동시 반영
-개발 중 SQLite 스키마나 핵심 모듈을 변경한 경우, 다음 작업 PC에서 컨텍스트가 끊기지 않도록 반드시 아래 파일을 함께 갱신합니다.
-- **신규 테이블/뷰:** `Database/00_HungerAssistant_Schema_Master.sql` 및 `Database/README.md` 반영 (`HA_` / `HA_V_` 접두사 필수)
-- **문서·진행상태 동기화:** 루트 `README.md`의 **현재 상태 · DB 객체 현황 · 로드맵 체크박스** 즉시 업데이트
+**실게임 미검증**　[공식 EULA](https://store.steampowered.com/eula/1752080_eula_0)에서 오버레이·화면 인식의 명시적 허용을 확인하지 못했습니다. 사용 전 제작사 정책을 확인하세요. 실제 게임 화면 인식률, 라이브 캡처, 단축키 충돌·클릭 전달과 FPS는 측정하지 않았습니다. 메모리 접근, DLL 삽입, 패킷 분석, 게임 파일 수정, 입력 자동화와 전투 보조는 개발 범위에서 제외합니다.
 
-#### Step 4. 듀얼 모니터 컴패니언 + 토글 오버레이 실행
-```powershell
-# (Phase 1~2 구현 예정)
-npm run dev              # 로컬 SQLite API + 듀얼 모니터 컴패니언(:4173) 실행
-npm run dev:overlay      # (선택) 게임 모니터 완전 숨김 토글 오버레이 래퍼 동시 실행
-```
-- **기본 운용:** 듀얼 모니터 중 보조 모니터에 컴패니언 창을 띄워 두고 창고 수량·퀘스트·무기/방어구 DB·지도를 확인합니다.
-- **게임 모니터 토글:** 필요할 때만 `F6`(전체 숨김/표시) 또는 `F7`(빠른 검색)으로 잠깐 띄우고 즉시 숨깁니다.
-
-#### Step 5. 작업 종료 후 Git 커밋 · Push (README 동기화 게이트)
-```powershell
-git status               # .env, *.db, *.zip, *.exe 등 제외 파일 혼입 여부 확인
-git add .
-git commit -m "feat(stash): ..."
-git push origin main
-```
-
----
-
-## 환경 변수 및 로컬 경로 설정 (`.env`)
-
-로컬 환경 설정은 `.env.example` 템플릿을 복사해 `.env`로 관리합니다(`.env`는 Git 커밋 금지).
-
-```env
-APP_ENV="development"
-
-# 1. 로컬 SQLite 데이터베이스 경로 (Git 미추적)
-SQLITE_DB_PATH="./data/hunger_assistant.db"
-PERSONAL_BACKUP_PATH="./data/backup/personal_state.json"
-
-# 2. 듀얼 모니터 컴패니언 서버 및 토글 오버레이 설정
-COMPANION_HOST="127.0.0.1"
-COMPANION_PORT="4173"
-OVERLAY_DEFAULT_HIDDEN="true"
-HOTKEY_TOGGLE_OVERLAY="F6"
-HOTKEY_QUICK_SEARCH="F7"
-HOTKEY_MAP_VIEW="F8"
-
-# 3. 외부 공개 DB 동기화 소스 (Read-Only)
-SYNC_METAFORGE_BASE_URL="https://metaforge.app/hunger"
-SYNC_COMPANION_BASE_URL="https://hunger-companion.com"
-SYNC_THGL_BASE_URL="https://hunger.th.gl"
-SYNC_ON_STARTUP="true"
-
-# 4. (선택) 내 PC 비공식 한글 패치 Game.locres 읽기 전용 경로
-# 타인의 한패 파일은 Git에 올리지 않으며, 로컬 PC에서만 읽기 전용으로 번역명 매핑에 활용합니다.
-LOCAL_KR_PATCH_LOCRES_PATH=""
-```
-
----
-
-## 데이터베이스 객체 현황 및 동기화 도구
-
-상세 명세는 [`Database/README.md`](Database/README.md) 및 [`Database/00_HungerAssistant_Schema_Master.sql`](Database/00_HungerAssistant_Schema_Master.sql)에서 확인할 수 있습니다.
-
-### 1. 데이터 동기화 및 개인 백업 스크립트 (계획)
-
-| 구분 | 예정 명령어 | 방향 | 동작 내용 및 안전 장치 |
-| :--- | :--- | :---: | :--- |
-| **로컬 DB 초기화** | `npm run db:init` | `SQL Master` ➔ `SQLite` | `00_HungerAssistant_Schema_Master.sql` 실행 (WAL 모드, 기본 프로필·설정 시드) |
-| **외부 마스터 동기화** | `npm run db:sync` | `외부 공개 DB` ➔ `마스터 10종` | 시세·퀘스트·무기/방어구 스펙·맵 핀만 안전 Upsert (**개인화 테이블 6종 영구 보존**) |
-| **한글 패치 명칭 매핑** | `npm run db:import-locres` | `로컬 Game.locres` ➔ `HA_ItemLocalization` | 게임 설치 폴더의 한패 파일을 읽기 전용 파싱하여 인게임 번역명과 100% 일치시킴 |
-| **개인 상태 백업/복원** | `npm run db:export-personal` / `import` | `개인화 6종` ↔ `JSON` | 창고 보유량·완료 퀘스트·장비 체크리스트·맵 북마크를 다른 PC로 안전하게 이관 |
-
-### 2. HUNGER Play Assistant 데이터베이스 객체 현황 (16 테이블 · 3 뷰)
-
-1. **외부 마스터 테이블 (10종 — 외부 DB 동기화 Upsert 대상):**
-   - **아이템 & 다국어 (2종):** `HA_Item` (아이템·가격·스택·칸성비·티어), `HA_ItemLocalization` (비공식 한패/MetaForge/영문/초성 3중 매핑)
-   - **장비 상세 DB (2종):** `HA_WeaponSpec` (무기 유형·탄종·기본 스펙·제작법), `HA_ArmorSpec` (방어구 부위·방어력·내구도·가방 슬롯)
-   - **퀘스트 & 직업 (3종):** `HA_Quest` (메인/일간/주간/월간), `HA_QuestRequirement` (퀘스트별 필요 수량), `HA_ProfessionRecipe` (스캐빈저 등 숙련 구간별 가공 재료)
-   - **파밍 & 맵 & 이력 (3종):** `HA_ContainerDrop` (컨테이너별 드롭 역검색), `HA_MapPin` (열쇠·탈출구·던전·채집 노드), `HA_SyncLog` (외부 동기화·빌드 이력)
-2. **로컬 개인화 테이블 (6종 — 외부 동기화 시 절대 보존):**
-   - `HA_UserProfile` (가브리엘 / 스캐빈저 / 숙련도 / 선호 언어 설정)
-   - `HA_StashInventory` (내 창고 보유 수량, 추가 목표 수량, 수동 보관/무시/판매 규칙)
-   - `HA_UserQuestProgress` (퀘스트 완료 체크 및 반복 퀘스트 추적 설정)
-   - `HA_EquipmentChecklist` (무기·방어구·가방·제작법 보유 수량, 제작법 등록 체크, 파밍 찜 ⭐)
-   - `HA_MapBookmark` (맵별 영구 북마크 ★ 및 5단계 파밍 경유지)
-   - `HA_AppSetting` (듀얼 모니터·완전 숨김 토글·단축키 설정)
-3. **스마트 판단 뷰 (3종):**
-   - `HA_V_QuestDeficit` (미완료 퀘스트 기준 아이템별 필요 총량 자동 합산)
-   - `HA_V_LootDecision` (창고 보유량 vs 필요량 비교 → `MUST_LOOT` / `STASH_SUFFICIENT` / `HIGH_VALUE_SELL` 등 자동 판정)
-   - `HA_V_EquipmentChecklistSummary` (무기·방어구·가방·제작법 스펙 + 내 보유/찜 상태 통합 조회)
-
----
-
-## 프로젝트 구조
-
-```text
-HUNGER-Play-Assistant/
-├── Database/
-│   ├── 00_HungerAssistant_Schema_Master.sql   # SQLite 전체 테이블(16종)·뷰(3종)·기본 시드 마스터 DDL
-│   └── README.md                              # DB 이원화·루팅 판단 로직·한패 3중 매핑 명세
-├── docs/
-│   ├── ARCHITECTURE.md                        # 듀얼 모니터/토글 오버레이·4대 모듈 상세 설계서
-│   ├── HUNGER_Knowledge_Base.md               # Hotfix 2 기준 퀘스트·파밍·직업·설정 공략 지식 베이스
-│   └── ROADMAP_AND_SYNC.md                    # v0.1~v1.0 개발 로드맵 및 PC 간 README 동기화 체크리스트
-├── src/                                       # (Phase 1부터 구현: 코어 백엔드, 듀얼 모니터 웹 UI, 토글 쉘)
-├── scripts/                                   # (Phase 1부터 구현: 외부 DB 동기화, Game.locres 임포터, 백업)
-├── AGENTS.md                                  # 타 PC AI 에이전트 작업 시 자동 준수 규칙 (README 동기화 등)
-├── .env.example                               # 로컬 환경 변수 템플릿
-├── .gitignore                                 # 서드파티 zip/exe/한패, 로컬 .db, .env 철저 제외
-└── README.md                                  # 프로젝트 마스터 문서 (항상 최신 상태 동기화)
-```
-
----
-
-## 모듈 표준 아키텍처 및 개발·동기화 규칙
-
-### 1. 모듈별 디렉터리 및 도메인 매핑
-
-| 모듈 구분 (한글) | 모듈 영문 키 | UI 폴더 경로 (예정) | 백엔드/서비스 경로 (예정) | 담당 기능 도메인 |
-| :--- | :---: | :--- | :--- | :--- |
-| **창고·루팅 판단** | `stash` | `src/components/stash/` | `src/services/stash/` | 창고 보유 수량 관리, 부족/충분 자동 판정, 1칸당 가치 검색 |
-| **퀘스트 트래커** | `quest` | `src/components/quest/` | `src/services/quest/` | 메인/일간/주간/월간 퀘스트 완료 체크, 잔여 필요품 집계 |
-| **장비 DB 체크리스트** | `equipment` | `src/components/equipment/` | `src/services/equipment/` | 무기·방어구·가방·제작법 스펙 조회, 보유/등록/찜 체크 |
-| **직업·재료 추적** | `profession` | `src/components/profession/` | `src/services/profession/` | 스캐빈저 등 숙련 구간별 가공 재료 목표량 자동 연동 |
-| **인터랙티브 맵** | `map` | `src/components/map/` | `src/services/map/` | Leaflet 기반 파밍 위치, 열쇠, 탈출구, 북마크 및 경유지 동선 |
-| **동기화·로컬라이징** | `sync` | `src/components/sync/` | `scripts/sync/` | 외부 공개 DB Upsert, 로컬 한패 `Game.locres` 매핑, JSON 백업 |
-| **오버레이·설정** | `overlay` | `src/components/overlay/` | `src/overlay/` | 완전 숨김 토글(`F6~F8`), 듀얼 모니터 창 배치, 프로필 설정 |
-
----
-
-### 2. 디스플레이 및 비공식 한글 패치 운용 원칙
-
-1. **듀얼 모니터 우선 + 완전 숨김 토글:**
-   - 기본 화면은 보조 모니터의 컴패니언 웹/창으로 운용하여 게임 모니터의 DX12 프레임 페이싱을 방해하지 않습니다.
-   - 게임 모니터 오버레이는 단축키 호출 시에만 렌더링하고, 숨김 시 창을 완전히 비활성화(`Hide`)합니다.
-2. **비공식 한글 패치 호환성 우선:**
-   - 커뮤니티 한글 패치(원본 `EA_1.0_51749` 및 수정판)의 번역명이 MetaForge 한국어와 다를 수 있으므로, 모든 검색과 표시 로직은 `HA_ItemLocalization`을 거칩니다.
-   - 초성 검색(예: `ㅅㅅㅎㄷㄱ` → `신선한 달걀`)과 영문 원문 검색을 동시에 지원합니다.
-
----
-
-### 3. 명명 규칙 · README 상시 동기화 · EAC 보안 수칙
-
-1. **데이터베이스 명명 규칙:**
-   - 모든 자체 테이블은 **`HA_`** 접두사, 모든 뷰는 **`HA_V_`** 접두사를 사용합니다.
-   - 스키마 변경 시 반드시 `Database/00_HungerAssistant_Schema_Master.sql` 마스터 파일을 기준으로 관리합니다.
-2. **README 상시 동기화 원칙 (PC 간 협업 필수):**
-   - 새로운 모듈 추가, DB 테이블/뷰 변경, 주요 기능 완료, 스크립트 변경 시 **커밋 전 반드시 루트 `README.md`의 해당 섹션과 로드맵 상태를 갱신**합니다.
-   - 어떤 PC에서 `git pull`을 받아도 `README.md`만 읽으면 현재 아키텍처·DB 현황·다음 할 일을 즉시 파악할 수 있어야 합니다.
-3. **EAC 안전 · 저작권 · Git 보안 수칙:**
-   - **금지 기능:** 게임 메모리 접근, DLL 인젝션, 패킷 분석/변조, 게임 파일 수정, 입력 매크로, 실시간 전투 보조(패링/에임/적 탐지/발소리 시각화)는 어떤 형태로도 구현하지 않습니다.
-   - **저작권/재배포 금지 준수:** 타인이 제작·배포한 비공식 한글 패치(`.zip`, `.pak`, `.ucas`, `.utoc`, `.locres`), 외부 오버레이(`.exe`), 인트로 스킵 파일 등 서드파티 배포물은 절대 Git에 커밋하지 않습니다(`.gitignore` 등록 완료).
-   - **개인/환경 파일 제외:** `.env` 및 로컬 SQLite 파일(`*.db`)은 Git에 커밋하지 않으며, `.env.example` 템플릿과 SQL 스키마만 관리합니다.
-
----
-
-## 개발 로드맵 및 현재 진행 상태
-
-- [x] **Phase 0 — 초기 설계 · DB 스키마 · Git 원격 저장소 구성** *(2026-12-14 완료)*
-  - [x] 프로젝트 아키텍처 정의 (비전투·듀얼 모니터·완전 숨김 토글·로컬 우선)
-  - [x] SQLite 마스터 스키마 설계 (`HA_` 테이블 16종 · 스마트 판단 뷰 3종)
-  - [x] Hotfix 2 기준 공략 지식 베이스 정리 ([`docs/HUNGER_Knowledge_Base.md`](docs/HUNGER_Knowledge_Base.md))
-  - [x] DuksanBI 표준 양식 `README.md` 및 타 PC AI 협업 규칙(`AGENTS.md`) 수립
-- [ ] **Phase 1 — 코어 DB 엔진 · 외부 DB 동기화 · 로컬 한패 매핑 (`v0.1`)**
-  - [ ] 로컬 SQLite 초기화 및 MetaForge / Companion / TH.GL 동기화 스크립트 구현
-  - [ ] 로컬 `Game.locres` 읽기 전용 파서 → `HA_ItemLocalization` 매핑 구현
-  - [ ] 듀얼 모니터용 로컬 웹 컴패니언 기본 프레임워크 구축 (`:4173`)
-- [ ] **Phase 2 — 개인 창고 & 퀘스트 스마트 트래커 (`v0.2`)**
-  - [ ] 창고 보유량 빠른 증감 UI & `MUST_LOOT` / `STASH_SUFFICIENT` 자동 판정 화면
-  - [ ] 퀘스트(메인/일간/주간/월간) 완료 체크 & 스캐빈저 직업 숙련도 재료 연동
-  - [ ] 1칸당 가치(동화/은화/금화) 및 스택 효율 계산기
-- [ ] **Phase 3 — 무기·방어구·가방·제작법 DB 체크리스트 (`v0.3`)**
-  - [ ] 카테고리/등급/탄종/부위별 장비 DB 검색·비교 화면
-  - [ ] 보유 개수·제작법 등록 완료·파밍 찜(⭐)·개인 메모 관리 기능
-- [ ] **Phase 4 — 인터랙티브 맵 & 완전 숨김 토글 오버레이 (`v0.4`)**
-  - [ ] Leaflet.js 기반 파밍 맵(부족 퀘스트품 스폰, 열쇠, 탈출구, 채집 노드, 5경유지)
-  - [ ] 게임 모니터용 경량 완전 숨김 토글 오버레이 쉘(`F6~F8`, 기본 `Hide`)
-- [ ] **Phase 5 — 개인 백업/복원 · 안정화 (`v1.0`)**
-  - [ ] 개인 창고·퀘스트·체크리스트 JSON 내보내기/가져오기 및 패치 자동 감지
+Companion 계정의 JSON 내보내기 메뉴를 확인했습니다. 사이트 데이터 이용·재배포 권한과 외부 앱용 공개 API를 확인하지 못해 자동 연동은 제공하지 않습니다. 외부 DB·개인 데이터·한글패치·지도·스크린샷·기존 프로그램 바이너리는 Git에 포함하지 않습니다. 각 자료의 권리는 해당 권리자에게 있습니다.

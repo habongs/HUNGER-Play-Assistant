@@ -1,0 +1,165 @@
+"""Partial, absolute inventory observations. No OCR text or pixels go to disk."""
+
+from collections import Counter
+from dataclasses import dataclass, replace
+from datetime import datetime, timezone
+import uuid
+
+from recognition import parse_lines
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS HA_InventoryChange(
+    batch TEXT NOT NULL,
+    place TEXT NOT NULL CHECK(place IN ('stash','bag')),
+    item_id TEXT NOT NULL,
+    before_qty INTEGER,
+    before_seen TEXT,
+    after_qty INTEGER NOT NULL CHECK(after_qty BETWEEN 0 AND 1000000),
+    seen TEXT NOT NULL,
+    source TEXT NOT NULL CHECK(source IN ('image','screen','text')),
+    automatic INTEGER NOT NULL CHECK(automatic IN (0,1)),
+    undone INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY(batch,item_id)
+);
+"""
+
+
+@dataclass(frozen=True)
+class Entry:
+    text: str
+    candidates: tuple[str, ...]
+    item_id: str | None
+    qty: int | None
+    reason: str
+    corrected: bool = False
+
+
+@dataclass
+class Preview:
+    place: str
+    source: str
+    catalog: tuple
+    prior: dict
+    entries: list[Entry]
+
+    def correct(self, index, item_id, qty):
+        if not item_id or type(qty) is not int or not 0 <= qty <= 1_000_000:
+            raise ValueError("아이템 ID와 0~1,000,000 사이의 정수 수량을 확인하세요.")
+        self.entries[index] = replace(
+            self.entries[index], item_id=item_id, qty=qty, reason="직접 확인", corrected=True
+        )
+
+    def before(self, item_id):
+        return self.prior.get(item_id, (None, None))[0]
+
+    def problems(self, automatic=False):
+        counts = Counter(e.item_id for e in self.entries if e.item_id)
+        for e in self.entries:
+            if not e.item_id or type(e.qty) is not int or not 0 <= e.qty <= 1_000_000:
+                yield "ID 또는 수량 확인 필요"
+            elif counts[e.item_id] > 1:
+                yield "중복 ID · 총량 1행만 남기세요"
+            elif automatic and (e.corrected or e.qty == 0 or e.qty < (self.before(e.item_id) or 0)):
+                yield "감소·0·수정은 직접 반영"
+            else:
+                yield ""
+
+
+def _catalog(store):
+    return store.get("item_source_sha"), store.get("loc_hash")
+
+
+def _observed(db, place):
+    return {
+        key: (qty, seen)
+        for key, qty, seen in db.execute("SELECT id, qty, seen FROM stock WHERE place=?", (place,))
+    }
+
+
+def preview(store, lines, place, source):
+    if place not in ("stash", "bag") or source not in ("image", "screen", "text"):
+        raise ValueError("인식 대상 또는 입력 형식 오류")
+    if len(lines) > 250 or any(len(line) > 500 for line in lines):
+        raise ValueError("인식 범위를 줄이세요. 한 번에 250행, 각 500자까지 가능합니다.")
+    catalog = _catalog(store)
+    prior = _observed(store.db, place)
+    entries = [
+        Entry(
+            r.text,
+            r.candidates,
+            r.candidates[0] if r.exact and len(r.candidates) == 1 else None,
+            r.qty,
+            r.reason,
+        )
+        for r in parse_lines(store, lines)
+    ]
+    return Preview(place, source, catalog, prior, entries)
+
+
+def apply(store, draft, *, automatic=False):
+    """Replace totals for listed IDs only. Reject the whole batch on any conflict."""
+    if not draft.entries or any(draft.problems(automatic)):
+        raise ValueError("미확정·중복 행을 수정하거나 제외한 뒤 총량을 확인하세요.")
+    db = store.db
+    batch = uuid.uuid4().hex
+    changed = 0
+    with db:
+        db.execute("BEGIN IMMEDIATE")
+        if _catalog(store) != draft.catalog:
+            raise ValueError("아이템 또는 번역 DB가 변경되었습니다. 다시 인식하세요.")
+        prior = _observed(db, draft.place)
+        stamp = datetime.now(timezone.utc).isoformat(sep=" ", timespec="microseconds")
+        for entry in draft.entries:
+            key, qty = entry.item_id, entry.qty
+            if not db.execute("SELECT 1 FROM items WHERE id=? AND active=1", (key,)).fetchone():
+                raise ValueError("사용 중인 아이템 ID를 확인하세요.")
+            if prior.get(key) != draft.prior.get(key):
+                raise ValueError("미리보기 후 재고가 바뀌었습니다. 다시 인식하세요.")
+            old, seen = prior.get(key, (None, None))
+            if old == qty:
+                continue
+            db.execute(
+                """INSERT INTO HA_InventoryChange
+                (batch,place,item_id,before_qty,before_seen,after_qty,seen,source,automatic)
+                VALUES (?,?,?,?,?,?,?,?,?)""",
+                (batch, draft.place, key, old, seen, qty, stamp, draft.source, int(automatic)),
+            )
+            db.execute(
+                "INSERT OR REPLACE INTO stock(id,place,qty,seen) VALUES(?,?,?,?)",
+                (key, draft.place, qty, stamp),
+            )
+            changed += 1
+    return changed
+
+
+def last_batch(store):
+    return list(
+        store.db.execute("""SELECT * FROM HA_InventoryChange WHERE batch=(
+        SELECT batch FROM HA_InventoryChange WHERE undone=0 ORDER BY rowid DESC LIMIT 1)
+        ORDER BY item_id""")
+    )
+
+
+def undo(store, batch):
+    """Restore observed/unknown values and their original timestamps, or do nothing."""
+    db = store.db
+    with db:
+        db.execute("BEGIN IMMEDIATE")
+        rows = last_batch(store)
+        if not rows or rows[0]["batch"] != batch:
+            raise ValueError("최근 동기화 기록이 변경되었습니다.")
+        for r in rows:
+            key = r["item_id"], r["place"]
+            cursor = db.execute(
+                "DELETE FROM stock WHERE id=? AND place=? AND qty=? AND seen=?",
+                (*key, r["after_qty"], r["seen"]),
+            )
+            if cursor.rowcount != 1:
+                raise ValueError("동기화 후 재고가 수정되어 되돌리기를 취소했습니다.")
+            if r["before_qty"] is not None:
+                db.execute(
+                    "INSERT INTO stock(id,place,qty,seen) VALUES(?,?,?,?)",
+                    (*key, r["before_qty"], r["before_seen"]),
+                )
+        db.execute("UPDATE HA_InventoryChange SET undone=1 WHERE batch=?", (batch,))
+    return len(rows)

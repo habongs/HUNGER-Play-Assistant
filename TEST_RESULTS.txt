@@ -1,0 +1,45 @@
+Test date: 2026-12-14
+Input: user-provided HUNGER_어시스턴트_EA_1.0_51930.zip, Hunger 한글패치.zip.
+PASS: import 907 items
+PASS: both compact v1 locres variants parse 11,398 namespace/key entries each
+PASS: 896 item records mapped, 281 Korean names changed, 11 conflicting names retained
+PASS: English / Korean / prior aliases
+PASS: duplicate English name kept as distinct item IDs (Dagger: 3)
+PASS: stock persistence and personal lock; quest shortage calculation
+PASS: installed standalone locres import after initial bilingual key mapping
+PASS: corrupt locres rejected; prior hash and stock unchanged
+PASS: Python syntax compilation
+PASS: Linux/Xvfb Tk UI search, selection and HUD toggle
+NOT TESTED: Windows hotkeys, click-through, installed game overlay, automatic watch in live Windows, real FPS, game policy approval
+
+Git baseline recheck (2026-12-14):
+PASS: verify.py rerun against both original user-provided archives in Linux.
+PASS: Python syntax compilation.
+Windows game integration was not retested.
+
+v0.2.0 regression (2026-12-14)
+PASS: python -m py_compile *.py
+PASS: verify.py with original 907 item DB and both locres files.
+PASS: verify_planner.py: 65 quest labels, 136 item associations; completion, repeat opt-in, conservative KB floors, missing/unknown quantities, locks, import rollback, probability math, reopen and reimport persistence.
+PASS: Linux Xvfb main/planner UI, source lookup, calculator (20% x 10 => 89.26%), reopen.
+Not tested: Windows in-game HUD, FPS, OCR, real game loot probabilities, Companion data integration.
+
+v0.3.0 Windows verification (2026-12-14 KST)
+Environment: Python 3.13.17, Tk 8.6.15, SQLite 3.50.4, Windows PowerShell 5.1, en-US and ko OCR.
+PASS: original verify.py and verify_planner.py on the two user archives before and after the changes.
+PASS: 51 unittest cases using temporary stores, synthetic fixtures and no live desktop captures.
+- Windows.Media.Ocr file input, crops, empty image, malformed request, timeout cancellation and language selection.
+- Synthetic "밀가루 x12" and "Fresh Egg x9" separately recognized with ko and en through Tk to SQLite.
+- No OCR calls while idle in the mocked UI test. A single request, duplicate trigger, cancel, minimize, HUD hide, close, stale result and no late writes verified.
+- Unique ID, collisions, historical names, suggestions, numbers in names, malformed counts, conflicts, same total, undo and unknown vs zero.
+- UI review, stale text and quantity, filtered selection, manual stock conflict and preference-only saves.
+- Map coordinates, persistent bookmarks, shortage routing, trader quotes, professions, raid totals, swaps and container math.
+- Master SQL runs twice on an empty SQLite DB. Six additional personal tables match runtime DDL. Invalid ID and empty import rollback.
+PASS: extra local checks (outside unittest)
+- Created a v0.2.0 DB from Git 8d39ce0 and original archives, saved inventory, lock, personal target and quest state. Opened with v0.3.0, compared all rows in the 10 previous tables, SQLite integrity_check OK.
+- Main UI and five auxiliary windows open and refresh. Global F6/F7 registration, F8 register/unregister and HUD WS_EX_TRANSPARENT, WS_EX_NOACTIVATE and WS_EX_LAYERED style flags checked. No desktop clicks or game input sent.
+- Original catalog converted to synthetic name/count lines. All 907 ID matches correct. Per language 871 unique current names accepted, 25 duplicates and 11 unresolved held. This measures text matching, not OCR accuracy.
+- Local timing sample on 907 items, v0.2.0 baseline, 12 iterations each, median: item search 1.46 ms, shopping list 12.66 ms, Tk tree rebuild 10.17 ms. v0.3.0 sample synthetic file OCR about 450-540 ms per one-shot worker, 11-line text matching about 27 ms. No game or FPS measurement.
+LIMIT: auto language prefers Korean. Mixed input produced a malformed English count in a synthetic test. Select English for English-only images. Exact-looking OCR mistakes remain possible.
+NOT IMPLEMENTED: icon-only grid and scroll reconciliation, continuous hover scanning, authoritative full inventory, remote data integration.
+NOT TESTED: live screen pixels, in-game hotkeys, click delivery, actual game overlay, live installed patch replacement, FPS, game policy approval or actual market/loot data.
