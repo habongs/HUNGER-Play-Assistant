@@ -1,0 +1,53 @@
+# =============================================================================
+# HUNGER Play Assistant — .gitignore
+# =============================================================================
+
+# 1. 서드파티 배포물 / 비공식 한글패치 / 외부 실행파일 (임의 공유 금지 준수)
+*.zip
+*.7z
+*.rar
+*.exe
+*.dll
+*.pak
+*.ucas
+*.utoc
+*.locres
+*.mp4
+reference/
+local_imports/
+
+# 2. 환경 변수 및 시크릿
+.env
+.env.local
+.env.*.local
+
+# 3. 로컬 SQLite 데이터베이스 및 개인 백업
+data/*.db
+data/*.db-wal
+data/*.db-shm
+data/*.sqlite
+data/*.sqlite3
+data/backup/
+
+# 4. 빌드 산출물 및 의존성 (Node.js / .NET / Tauri)
+node_modules/
+.next/
+out/
+dist/
+build/
+coverage/
+bin/
+obj/
+target/
+*.user
+*.suo
+
+# 5. OS / IDE 임시 파일
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/
+.idea/
+*.log
+npm-debug.log*
+pnpm-debug.log*

@@ -1,0 +1,406 @@
+-- =============================================================================
+-- HUNGER Play Assistant — SQLite Master Schema (v1.0)
+-- Target Engine : SQLite 3.x (WAL Mode, Foreign Keys ON)
+-- Naming Rule   : 모든 자체 테이블은 HA_ 접두사, 뷰는 HA_V_ 접두사 사용
+-- Sync Policy   :
+--   - [External Master] 외부 DB(MetaForge / HUNGER Companion / TH.GL) 동기화 영역
+--   - [Local Personal]  사용자 개인 창고·퀘스트·장비 체크·북마크 영구 보존 영역
+-- =============================================================================
+
+PRAGMA journal_mode = WAL;
+PRAGMA foreign_keys = ON;
+
+-- -----------------------------------------------------------------------------
+-- 1. 외부 마스터 데이터 영역 (External Sync — Upsert 갱신 대상)
+-- -----------------------------------------------------------------------------
+
+-- 1-1. 아이템 마스터 (전체 아이템/무기/방어구/제작법/열쇠/퀘스트품 통합)
+CREATE TABLE IF NOT EXISTS HA_Item (
+    item_id             TEXT PRIMARY KEY,               -- 영문 정규 키 / 게임 내부 ID (예: ID_Weap_Rifle_Legendary02 또는 slug)
+    slug                TEXT UNIQUE,                    -- 외부 DB URL 슬러그 (MetaForge / Companion 매핑용)
+    name_en             TEXT NOT NULL,                  -- 영문 원문명
+    category            TEXT NOT NULL,                  -- 영문 대분류 (Weapons, Armor, Recipes, Food, Medicine, Keys, Quest, Trophies 등 22종)
+    category_ko         TEXT,                           -- 한글 대분류
+    sub_category        TEXT,                           -- 세부 분류 (Rifle, Pistol, Melee, Chest, Leg, Helmet 등)
+    rarity              TEXT,                           -- Common, Uncommon, Rare, Epic, Legendary
+    rarity_ko           TEXT,                           -- 일반, 고급, 희귀, 영웅, 전설
+    base_price_copper   INTEGER NOT NULL DEFAULT 0,     -- 상인 기준 매입 단가 (동화 기준: 100C=1S, 100S=1G)
+    max_stack           INTEGER NOT NULL DEFAULT 1,     -- 1슬롯 최대 중첩 수량
+    grid_width          INTEGER NOT NULL DEFAULT 1,     -- 인벤토리 가로 칸 수
+    grid_height         INTEGER NOT NULL DEFAULT 1,     -- 인벤토리 세로 칸 수
+    slot_size           INTEGER GENERATED ALWAYS AS (grid_width * grid_height) STORED,
+    value_per_slot      REAL GENERATED ALWAYS AS (
+                            CASE
+                                WHEN (grid_width * grid_height) > 0
+                                THEN CAST(base_price_copper * max_stack AS REAL) / (grid_width * grid_height)
+                                ELSE 0
+                            END
+                        ) STORED,                       -- 풀스택 기준 1칸당 최대 가치(동화)
+    value_tier          TEXT,                           -- S / A / B / C / D (칸성비 티어)
+    tags_json           TEXT NOT NULL DEFAULT '[]',     -- 게임 태그 JSON (예: ["Inventory.Type.Ammo.Heavy"])
+    description_en      TEXT,                           -- 영문 설명
+    description_ko      TEXT,                           -- 한글 설명
+    source_name         TEXT NOT NULL DEFAULT 'manual', -- 데이터 출처 (metaforge / companion / thgl / local_import)
+    game_build          TEXT,                           -- 기준 게임 빌드 (예: EA 1.0 Hotfix 2 / Build 27261870)
+    updated_at          TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE INDEX IF NOT EXISTS IDX_HA_Item_Category ON HA_Item(category, rarity);
+CREATE INDEX IF NOT EXISTS IDX_HA_Item_NameEn ON HA_Item(name_en);
+
+-- 1-2. 다국어·비공식 한글패치 3중 별칭 매핑 (영문 ↔ MetaForge 한글 ↔ 비공식 한패 ↔ 초성/줄임말)
+CREATE TABLE IF NOT EXISTS HA_ItemLocalization (
+    loc_id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    item_id             TEXT NOT NULL REFERENCES HA_Item(item_id) ON DELETE CASCADE,
+    source_type         TEXT NOT NULL,                  -- 'kr_patch' | 'kr_patch_mod' | 'metaforge_ko' | 'alias'
+    localized_name      TEXT NOT NULL,                  -- 번역명 또는 별칭
+    normalized_name     TEXT NOT NULL,                  -- 공백/특수문자 제거 소문자 검색용 키
+    chosung_key         TEXT,                           -- 한글 초성 검색 키 (예: ㅅㅅㅎㄷㄱ)
+    patch_version       TEXT,                           -- 한패 버전 (예: EA_1.0_51749 / 12-10-mod)
+    is_primary_display  INTEGER NOT NULL DEFAULT 0,     -- UI 기본 표시명 여부 (1=우선 표시)
+    updated_at          TEXT NOT NULL DEFAULT (datetime('now')),
+    UNIQUE(item_id, source_type, localized_name)
+);
+
+CREATE INDEX IF NOT EXISTS IDX_HA_ItemLoc_Norm ON HA_ItemLocalization(normalized_name);
+CREATE INDEX IF NOT EXISTS IDX_HA_ItemLoc_Chosung ON HA_ItemLocalization(chosung_key);
+
+-- 1-3. 무기 상세 스펙 DB (DB 조회·비교·보유 체크용, 실시간 전투 보조 아님)
+CREATE TABLE IF NOT EXISTS HA_WeaponSpec (
+    item_id             TEXT PRIMARY KEY REFERENCES HA_Item(item_id) ON DELETE CASCADE,
+    weapon_type         TEXT NOT NULL,                  -- Rifle, Pistol, Shotgun, Melee, Spear, Sword 등
+    ammo_type           TEXT,                           -- 사용 탄종 (Light, Medium, Heavy, Exotic 등)
+    damage_base         REAL,                           -- 기본 피해량
+    headshot_mult       REAL,                           -- 헤드샷 배율
+    magazine_size       INTEGER,                        -- 장탄수
+    reload_sec          REAL,                           -- 재장전 시간(초)
+    effective_range_m   REAL,                           -- 유효 사거리(m)
+    fire_rate_rpm       REAL,                           -- 연사 속도 / 공격 속도
+    stamina_energy_cost REAL,                           -- 근접 공격 자원 소모
+    craft_recipe_id     TEXT,                           -- 연관 제작법 item_id
+    notes               TEXT,                           -- 패치 변동 메모 (예: Hotfix 2 무기 전환 하향 등)
+    verified_build      TEXT,                           -- 검증된 게임 빌드
+    updated_at          TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+-- 1-4. 방어구·가방 상세 스펙 DB (방어구 등급·부위·내구·슬롯 조회 및 보유 체크용)
+CREATE TABLE IF NOT EXISTS HA_ArmorSpec (
+    item_id             TEXT PRIMARY KEY REFERENCES HA_Item(item_id) ON DELETE CASCADE,
+    armor_slot          TEXT NOT NULL,                  -- Helmet, Chest, Leg, Gloves, Bag, Lockbox 등
+    armor_rating        REAL,                           -- 방어력 / 피해 감소 수치
+    durability_max      REAL,                           -- 최대 내구도
+    move_speed_penalty  REAL DEFAULT 0,                 -- 이동속도 페널티(%)
+    bag_capacity_slots  INTEGER,                        -- 가방/파우치일 경우 제공 슬롯 수
+    repair_item_id      TEXT,                           -- 수리/복구에 필요한 아이템
+    craft_recipe_id     TEXT,                           -- 연관 제작법 item_id
+    notes               TEXT,
+    verified_build      TEXT,
+    updated_at          TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+-- 1-5. 퀘스트 마스터 (메인 / 일간 / 주간 / 월간 / 반복)
+CREATE TABLE IF NOT EXISTS HA_Quest (
+    quest_id            TEXT PRIMARY KEY,               -- 정규 퀘스트 ID (예: gardons_gambit)
+    quest_type          TEXT NOT NULL,                  -- 'main' | 'daily' | 'weekly' | 'monthly' | 'side'
+    npc_name_en         TEXT,
+    npc_name_ko         TEXT,
+    title_en            TEXT NOT NULL,
+    title_ko_metaforge  TEXT,
+    title_ko_krpatch    TEXT,                           -- 비공식 한글패치 퀘스트명 (예: 가르동의 책략)
+    prereq_quest_id     TEXT,                           -- 선행 퀘스트 ID
+    map_region          TEXT,                           -- 주요 수행 지역
+    notes               TEXT,
+    updated_at          TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+-- 1-6. 퀘스트별 필요 아이템 매핑
+CREATE TABLE IF NOT EXISTS HA_QuestRequirement (
+    req_id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    quest_id            TEXT NOT NULL REFERENCES HA_Quest(quest_id) ON DELETE CASCADE,
+    item_id             TEXT NOT NULL REFERENCES HA_Item(item_id) ON DELETE CASCADE,
+    required_qty        INTEGER NOT NULL DEFAULT 1,
+    is_optional         INTEGER NOT NULL DEFAULT 0,
+    is_verified         INTEGER NOT NULL DEFAULT 1,     -- 출처 불일치 항목 표시 (예: Hartshorn 2 vs 3)
+    note                TEXT,
+    UNIQUE(quest_id, item_id)
+);
+
+CREATE INDEX IF NOT EXISTS IDX_HA_QuestReq_Item ON HA_QuestRequirement(item_id);
+
+-- 1-7. 직업 제작/가공 레시피 (스캐빈저 등 직업 숙련 구간별 필요 재료)
+CREATE TABLE IF NOT EXISTS HA_ProfessionRecipe (
+    recipe_id           TEXT PRIMARY KEY,
+    profession_key      TEXT NOT NULL,                  -- 'scavenger', 'outfitter', 'gunsmith', 'artificer' 등
+    required_skill_lvl  INTEGER NOT NULL DEFAULT 1,     -- 해금 숙련도 (1, 75, 150, 225, 300 등)
+    output_item_id      TEXT REFERENCES HA_Item(item_id) ON DELETE SET NULL,
+    output_name_en      TEXT NOT NULL,
+    output_name_ko      TEXT,
+    ingredients_json    TEXT NOT NULL DEFAULT '[]',     -- [{"item_id": "...", "qty": 2}]
+    updated_at          TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+-- 1-8. 컨테이너별 아이템 드롭 정보 (아이템 역검색용)
+CREATE TABLE IF NOT EXISTS HA_ContainerDrop (
+    drop_id             INTEGER PRIMARY KEY AUTOINCREMENT,
+    item_id             TEXT NOT NULL REFERENCES HA_Item(item_id) ON DELETE CASCADE,
+    container_name_en   TEXT NOT NULL,                  -- 예: Flour Sack, Chicken Coop
+    container_name_ko   TEXT,
+    map_region          TEXT,                           -- 예: Jacques Bridge, Sombre Forest, Sarlat Farm
+    drop_hint           TEXT,                           -- 확률/목격 참고 메모 (확정 드롭 단정 금지)
+    source_name         TEXT,
+    UNIQUE(item_id, container_name_en, map_region)
+);
+
+-- 1-9. 인터랙티브 맵 핀 마스터 (열쇠 사용처, 탈출구, 던전 입구, 스캐빈저 노드, 퀘스트 위치)
+CREATE TABLE IF NOT EXISTS HA_MapPin (
+    pin_id              TEXT PRIMARY KEY,
+    map_key             TEXT NOT NULL,                  -- 맵 코드 (jacques_bridge, sombre_forest, sarlat_farm 등)
+    floor_level         INTEGER NOT NULL DEFAULT 0,     -- 0=지상, -1=지하1층 등
+    pin_type            TEXT NOT NULL,                  -- 'extract' | 'key_door' | 'quest' | 'scavenger_node' | 'container' | 'dungeon' | 'danger'
+    title_en            TEXT NOT NULL,
+    title_ko            TEXT,
+    pos_x               REAL NOT NULL,                  -- 정규화 맵 좌표 X (0.0 ~ 1.0 또는 픽셀)
+    pos_y               REAL NOT NULL,                  -- 정규화 맵 좌표 Y
+    related_item_id     TEXT REFERENCES HA_Item(item_id) ON DELETE SET NULL,
+    related_quest_id    TEXT REFERENCES HA_Quest(quest_id) ON DELETE SET NULL,
+    description_ko      TEXT,
+    source_name         TEXT,
+    updated_at          TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE INDEX IF NOT EXISTS IDX_HA_MapPin_Map ON HA_MapPin(map_key, pin_type);
+
+-- 1-10. 외부 DB 및 한패 동기화 이력 로그
+CREATE TABLE IF NOT EXISTS HA_SyncLog (
+    sync_id             INTEGER PRIMARY KEY AUTOINCREMENT,
+    source_name         TEXT NOT NULL,                  -- 'metaforge' | 'hunger_companion' | 'thgl' | 'kr_patch_locres' | 'local_json'
+    sync_status         TEXT NOT NULL,                  -- 'SUCCESS' | 'PARTIAL' | 'FAILED'
+    records_upserted    INTEGER NOT NULL DEFAULT 0,
+    game_build          TEXT,
+    message             TEXT,
+    started_at          TEXT NOT NULL DEFAULT (datetime('now')),
+    finished_at         TEXT
+);
+
+
+-- -----------------------------------------------------------------------------
+-- 2. 사용자 개인화·창고 추적 영역 (Local Personal — 외부 동기화 시 절대 덮어쓰지 않음)
+-- -----------------------------------------------------------------------------
+
+-- 2-1. 사용자 프로필 (캐릭터, 직업, 현재 숙련도, 목표 설정)
+CREATE TABLE IF NOT EXISTS HA_UserProfile (
+    profile_id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    profile_name        TEXT NOT NULL UNIQUE,           -- 예: '가브리엘 본캐'
+    character_key       TEXT NOT NULL DEFAULT 'gabriel',
+    character_level     INTEGER NOT NULL DEFAULT 1,
+    primary_profession  TEXT NOT NULL DEFAULT 'scavenger',
+    primary_prof_level  INTEGER NOT NULL DEFAULT 1,
+    secondary_profession TEXT,
+    secondary_prof_level INTEGER NOT NULL DEFAULT 0,
+    preferred_lang      TEXT NOT NULL DEFAULT 'kr_patch', -- 'kr_patch' | 'metaforge_ko' | 'en'
+    is_active           INTEGER NOT NULL DEFAULT 1,
+    updated_at          TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+-- 2-2. 내 창고 및 보유 아이템 수량 추적 (핵심: "창고에 있으니 먹지 말자 / 부족하니 먹자")
+CREATE TABLE IF NOT EXISTS HA_StashInventory (
+    stash_id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    profile_id          INTEGER NOT NULL REFERENCES HA_UserProfile(profile_id) ON DELETE CASCADE,
+    item_id             TEXT NOT NULL REFERENCES HA_Item(item_id) ON DELETE CASCADE,
+    owned_qty           INTEGER NOT NULL DEFAULT 0,     -- 현재 창고 보유 수량
+    custom_target_qty   INTEGER NOT NULL DEFAULT 0,     -- 퀘스트 외 내가 따로 목표한 수량 (보급·직업재료 등)
+    manual_rule         TEXT NOT NULL DEFAULT 'AUTO',   -- 'AUTO' | 'ALWAYS_KEEP' | 'IGNORE' | 'SELL'
+    memo                TEXT,                           -- 개인 메모 (예: 다음 출격용 예비 탄약)
+    updated_at          TEXT NOT NULL DEFAULT (datetime('now')),
+    UNIQUE(profile_id, item_id)
+);
+
+CREATE INDEX IF NOT EXISTS IDX_HA_Stash_ProfileItem ON HA_StashInventory(profile_id, item_id);
+
+-- 2-3. 내 퀘스트 진행 상태 (완료 체크 → 해당 퀘스트 필요품 자동 제외)
+CREATE TABLE IF NOT EXISTS HA_UserQuestProgress (
+    progress_id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    profile_id          INTEGER NOT NULL REFERENCES HA_UserProfile(profile_id) ON DELETE CASCADE,
+    quest_id            TEXT NOT NULL REFERENCES HA_Quest(quest_id) ON DELETE CASCADE,
+    status              TEXT NOT NULL DEFAULT 'ACTIVE', -- 'ACTIVE' | 'TRACKING' | 'COMPLETED' | 'SKIPPED'
+    track_repeatable    INTEGER NOT NULL DEFAULT 0,     -- 일간/주간/월간 반복 퀘스트 추적 여부
+    completed_at        TEXT,
+    updated_at          TEXT NOT NULL DEFAULT (datetime('now')),
+    UNIQUE(profile_id, quest_id)
+);
+
+-- 2-4. 무기·방어구·가방·제작법 보유 & 목표 체크리스트
+CREATE TABLE IF NOT EXISTS HA_EquipmentChecklist (
+    check_id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    profile_id          INTEGER NOT NULL REFERENCES HA_UserProfile(profile_id) ON DELETE CASCADE,
+    item_id             TEXT NOT NULL REFERENCES HA_Item(item_id) ON DELETE CASCADE,
+    owned_count         INTEGER NOT NULL DEFAULT 0,     -- 창고/장착 보유 개수
+    is_recipe_unlocked  INTEGER NOT NULL DEFAULT 0,     -- 제작법(Schema/Recipe) 등록 완료 여부
+    is_wishlist         INTEGER NOT NULL DEFAULT 0,     -- 파밍/제작 목표(찜) 여부
+    priority_rank       INTEGER NOT NULL DEFAULT 3,     -- 1(최우선) ~ 5(낮음)
+    personal_note       TEXT,                           -- 개인 사용감·세팅 메모
+    updated_at          TEXT NOT NULL DEFAULT (datetime('now')),
+    UNIQUE(profile_id, item_id)
+);
+
+-- 2-5. 사용자 커스텀 맵 북마크 및 파밍 경유지 (영구 북마크 ★)
+CREATE TABLE IF NOT EXISTS HA_MapBookmark (
+    bookmark_id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    profile_id          INTEGER NOT NULL REFERENCES HA_UserProfile(profile_id) ON DELETE CASCADE,
+    map_key             TEXT NOT NULL,
+    floor_level         INTEGER NOT NULL DEFAULT 0,
+    label               TEXT NOT NULL,
+    color_hex           TEXT NOT NULL DEFAULT '#EF4444',
+    pos_x               REAL NOT NULL,
+    pos_y               REAL NOT NULL,
+    route_order         INTEGER,                        -- 파밍 동선 경유지 순번 (1~5, NULL이면 일반 북마크)
+    memo                TEXT,
+    created_at          TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+-- 2-6. 앱 동작·오버레이·듀얼모니터·단축키 설정
+CREATE TABLE IF NOT EXISTS HA_AppSetting (
+    setting_key         TEXT PRIMARY KEY,
+    setting_value       TEXT NOT NULL,
+    description         TEXT,
+    updated_at          TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+
+-- -----------------------------------------------------------------------------
+-- 3. 핵심 판단 뷰 (Smart Decision Views)
+-- -----------------------------------------------------------------------------
+
+-- 3-1. 미완료 퀘스트 기준 아이템별 필요 총량 집계 뷰
+CREATE VIEW IF NOT EXISTS HA_V_QuestDeficit AS
+SELECT
+    p.profile_id,
+    qr.item_id,
+    SUM(qr.required_qty) AS total_quest_needed,
+    GROUP_CONCAT(
+        '[' || UPPER(q.quest_type) || '] ' ||
+        COALESCE(q.title_ko_krpatch, q.title_ko_metaforge, q.title_en) ||
+        ' x' || qr.required_qty,
+        ' / '
+    ) AS active_quests_summary
+FROM HA_UserProfile p
+JOIN HA_QuestRequirement qr ON 1 = 1
+JOIN HA_Quest q ON q.quest_id = qr.quest_id
+LEFT JOIN HA_UserQuestProgress uqp
+       ON uqp.profile_id = p.profile_id
+      AND uqp.quest_id = q.quest_id
+WHERE
+    COALESCE(uqp.status, 'ACTIVE') IN ('ACTIVE', 'TRACKING')
+    AND (
+        q.quest_type = 'main'
+        OR COALESCE(uqp.track_repeatable, 0) = 1
+    )
+GROUP BY p.profile_id, qr.item_id;
+
+-- 3-2. 개인 맞춤형 루팅 판단 뷰 ("창고에 있으니 패스" vs "부족하니 필수 획득")
+CREATE VIEW IF NOT EXISTS HA_V_LootDecision AS
+SELECT
+    p.profile_id,
+    i.item_id,
+    COALESCE(
+        (SELECT l.localized_name FROM HA_ItemLocalization l
+          WHERE l.item_id = i.item_id AND l.source_type = p.preferred_lang
+          ORDER BY l.is_primary_display DESC LIMIT 1),
+        (SELECT l.localized_name FROM HA_ItemLocalization l
+          WHERE l.item_id = i.item_id AND l.is_primary_display = 1 LIMIT 1),
+        i.name_en
+    ) AS display_name,
+    i.name_en,
+    i.category,
+    i.category_ko,
+    i.rarity,
+    i.base_price_copper,
+    i.max_stack,
+    i.slot_size,
+    i.value_per_slot,
+    i.value_tier,
+    COALESCE(s.owned_qty, 0) AS owned_qty,
+    COALESCE(qd.total_quest_needed, 0) AS quest_needed_qty,
+    COALESCE(s.custom_target_qty, 0) AS custom_target_qty,
+    (COALESCE(qd.total_quest_needed, 0) + COALESCE(s.custom_target_qty, 0)) AS total_target_qty,
+    MAX(0, (COALESCE(qd.total_quest_needed, 0) + COALESCE(s.custom_target_qty, 0)) - COALESCE(s.owned_qty, 0)) AS deficit_qty,
+    COALESCE(s.manual_rule, 'AUTO') AS manual_rule,
+    qd.active_quests_summary,
+    CASE
+        WHEN COALESCE(s.manual_rule, 'AUTO') = 'ALWAYS_KEEP' THEN 'KEEP_PINNED'
+        WHEN COALESCE(s.manual_rule, 'AUTO') = 'IGNORE'      THEN 'SKIP_IGNORED'
+        WHEN COALESCE(s.manual_rule, 'AUTO') = 'SELL'        THEN 'SELL_PRIORITY'
+        WHEN (COALESCE(qd.total_quest_needed, 0) + COALESCE(s.custom_target_qty, 0)) > COALESCE(s.owned_qty, 0)
+            THEN 'MUST_LOOT'
+        WHEN (COALESCE(qd.total_quest_needed, 0) + COALESCE(s.custom_target_qty, 0)) > 0
+             AND COALESCE(s.owned_qty, 0) >= (COALESCE(qd.total_quest_needed, 0) + COALESCE(s.custom_target_qty, 0))
+            THEN 'STASH_SUFFICIENT'
+        WHEN i.value_tier IN ('S', 'A')
+            THEN 'HIGH_VALUE_SELL'
+        ELSE 'OPTIONAL_OR_SKIP'
+    END AS loot_action
+FROM HA_UserProfile p
+CROSS JOIN HA_Item i
+LEFT JOIN HA_StashInventory s
+       ON s.profile_id = p.profile_id
+      AND s.item_id = i.item_id
+LEFT JOIN HA_V_QuestDeficit qd
+       ON qd.profile_id = p.profile_id
+      AND qd.item_id = i.item_id;
+
+-- 3-3. 무기·방어구·가방 DB 통합 체크리스트 뷰
+CREATE VIEW IF NOT EXISTS HA_V_EquipmentChecklistSummary AS
+SELECT
+    p.profile_id,
+    i.item_id,
+    COALESCE(
+        (SELECT l.localized_name FROM HA_ItemLocalization l
+          WHERE l.item_id = i.item_id AND l.source_type = p.preferred_lang
+          ORDER BY l.is_primary_display DESC LIMIT 1),
+        i.name_en
+    ) AS display_name,
+    i.name_en,
+    i.category,
+    i.sub_category,
+    i.rarity,
+    i.base_price_copper,
+    w.weapon_type,
+    w.ammo_type,
+    w.damage_base,
+    w.magazine_size,
+    w.reload_sec,
+    a.armor_slot,
+    a.armor_rating,
+    a.durability_max,
+    a.bag_capacity_slots,
+    COALESCE(ec.owned_count, 0) AS owned_count,
+    COALESCE(ec.is_recipe_unlocked, 0) AS is_recipe_unlocked,
+    COALESCE(ec.is_wishlist, 0) AS is_wishlist,
+    COALESCE(ec.priority_rank, 3) AS priority_rank,
+    ec.personal_note
+FROM HA_UserProfile p
+JOIN HA_Item i ON i.category IN ('Weapons', 'Armor', 'Bags', 'Recipes')
+LEFT JOIN HA_WeaponSpec w ON w.item_id = i.item_id
+LEFT JOIN HA_ArmorSpec a ON a.item_id = i.item_id
+LEFT JOIN HA_EquipmentChecklist ec
+       ON ec.profile_id = p.profile_id
+      AND ec.item_id = i.item_id;
+
+-- -----------------------------------------------------------------------------
+-- 4. 기본 프로필 및 초기 설정 시드 (최초 실행 시 안전 삽입)
+-- -----------------------------------------------------------------------------
+INSERT OR IGNORE INTO HA_UserProfile (
+    profile_name, character_key, character_level,
+    primary_profession, primary_prof_level, preferred_lang, is_active
+) VALUES (
+    '가브리엘 (메인)', 'gabriel', 1, 'scavenger', 1, 'kr_patch', 1
+);
+
+INSERT OR IGNORE INTO HA_AppSetting (setting_key, setting_value, description) VALUES
+('display_mode', 'dual_monitor_plus_toggle', '듀얼 모니터 컴패니언 + 게임 모니터 완전 숨김 토글 병행'),
+('hotkey_toggle_overlay', 'F6', '오버레이 완전 표시/숨김 토글 단축키'),
+('hotkey_quick_search', 'F7', '아이템 빠른 검색창 토글 단축키'),
+('hotkey_map_view', 'F8', '인터랙티브 맵 포커스 단축키'),
+('overlay_default_hidden', 'true', '시작 시 오버레이 완전 숨김(Independent Flip 보호)'),
+('auto_sync_on_startup', 'true', '앱 실행 시 외부 마스터 DB 자동 동기화'),
+('companion_web_port', '4173', '듀얼 모니터/로컬 브라우저 컴패니언 포트');
