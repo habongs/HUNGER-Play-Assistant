@@ -5,7 +5,7 @@ import json
 from statistics import median
 
 from recognition import parse_lines
-from slot_scan import decode_icons, difference, MATCH
+from slot_scan import decode_icons, difference, ICONS, MATCH
 
 TOOLTIPS = "slot.tooltips.v1"
 LIMIT = 1500
@@ -13,32 +13,47 @@ LIMIT = 1500
 
 def learn(store, observations):
     """Save unconfirmed suggestions, never stock. Require a single trusted title per frame."""
+    return len(_remember(store, observations))
+
+
+def learn_hover(store, icon, lines):
+    """Return an ID for a recommendation only if the current observation is unambiguous."""
+    if not isinstance(icon, bytes) or len(icon) != 75:
+        return None
+    manual = decode_icons(store.get(ICONS, "{}"))
+    confirmed = {v for k, v in manual.items() if same_art(icon, k)}
+    return _remember(store, [(icon, lines)], confirmed).get(icon)
+
+
+def _remember(store, observations, confirmed=None):
     pairs = [(icon, lines[0]) for icon, lines in observations
              if isinstance(icon, bytes) and len(icon) == 75 and len(lines) == 1
              and 0 < len(lines[0].strip()) <= 500]
     if not pairs:
-        return 0
+        return {}
     readings = parse_lines(store, [line for _, line in pairs])
     previous = decode_icons(store.get(TOOLTIPS, "{}"))
     updated = previous.copy()
-    accepted = set()
+    accepted = {}
     for (icon, _), reading in zip(pairs, readings, strict=True):
         if not reading.exact or len(reading.candidates) != 1:
             continue
         item_id = reading.candidates[0]
+        if confirmed and confirmed != {item_id}:
+            continue
         if icon in updated and updated[icon] != item_id:
             # Keep an explicit conflict marker until these observations are cleared.
             updated[icon] = ""
-            accepted.discard(icon)
+            accepted.pop(icon, None)
             continue
         updated[icon] = item_id
-        accepted.add(icon)
+        accepted[icon] = item_id
     if len(updated) > LIMIT:
         raise ValueError("툴팁 기록 한도에 도달했습니다. 툴팁 기억을 지운 후 다시 시도하세요.")
     if updated != previous:
         with store.db:
             store.set(TOOLTIPS, json.dumps({k.hex(): v for k, v in updated.items()}))
-    return len(accepted)
+    return accepted
 
 
 def same_art(hover, plain):

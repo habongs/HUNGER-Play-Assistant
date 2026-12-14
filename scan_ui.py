@@ -69,7 +69,7 @@ class ScanWindow:
         ttk.Label(row, textvariable=self.area).pack(side="left")
         ttk.Label(
             bar(),
-            text="게임 중 사용 허용 여부 미확인 · 화면 인식은 이 창을 열고 지정 영역을 활성화한 동안만 가능합니다.",
+            text="이 창은 F8로 한 번씩 인식합니다. 마우스만으로 인식하려면 관리창의 마우스 인식 모드를 켜세요.",
         ).pack(anchor="w")
         row = bar()
         self.automatic = ttk.Checkbutton(row, text="총량 자동 반영", variable=self.auto, state="disabled")
@@ -199,13 +199,16 @@ class ScanWindow:
     def arm(self):
         if not self.armed.get():
             self.stop()
-        elif not self.region:
-            self.armed.set(False)
-            self.select_area()
+        else:
+            self.app.hover.stop()
+            if not self.region:
+                self.armed.set(False)
+                self.select_area()
 
     def select_area(self):
         if sys.platform != "win32" or self.job or self.picker:
             return
+        self.app.hover.stop()
         self.armed.set(False)
         user = ctypes.windll.user32
         x, y, w, h = [user.GetSystemMetrics(i) for i in (76, 77, 78, 79)]
@@ -270,6 +273,7 @@ class ScanWindow:
         learning = self.tooltip and self.remember_icons.get()
         if batch and not learning:
             return
+        self.app.hover.stop()
         self.clear()
         self.text.configure(state="disabled")
         if self.tooltip and not batch:

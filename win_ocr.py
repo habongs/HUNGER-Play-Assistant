@@ -1,4 +1,4 @@
-"""One-shot Windows OCR. Pixels stay in a short-lived local worker's memory."""
+"""One-shot Windows OCR and the shared, local PowerShell image routines."""
 
 from concurrent.futures import CancelledError
 import json
@@ -11,7 +11,7 @@ import time
 
 # Windows PowerShell 5.1 exposes WinRT without Python packages. Keep the script
 # constant. Paths, coordinates and settings are data, never PowerShell syntax.
-_SCRIPT = r"""
+_OCR_CORE = r"""
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
 $inputData = ConvertFrom-Json -InputObject $env:HUNGER_OCR_INPUT
@@ -33,51 +33,67 @@ foreach ($tag in $requested) {
 }
 if (-not $engine) { exit 10 }
 
-$region = $inputData.region
-if ($inputData.path) {
-    $file = [Drawing.Image]::FromFile($inputData.path)
-    $formats = @([Drawing.Imaging.ImageFormat]::Png.Guid,
-                 [Drawing.Imaging.ImageFormat]::Jpeg.Guid,
-                 [Drawing.Imaging.ImageFormat]::Bmp.Guid)
-    if ($file.RawFormat.Guid -notin $formats) { exit 11 }
-    $bounds = [Drawing.Rectangle]::new(0, 0, $file.Width, $file.Height)
-    if ($bounds.Width * [long]$bounds.Height -gt 33554432) { exit 12 }
-} else {
-    # Physical coordinates across monitors, including displays left of the primary.
-    Add-Type -Name Dpi -Namespace Hunger -MemberDefinition '
-        [System.Runtime.InteropServices.DllImport("user32.dll")]
-        public static extern System.IntPtr SetThreadDpiAwarenessContext(System.IntPtr value);'
-    [void][Hunger.Dpi]::SetThreadDpiAwarenessContext([IntPtr](-4))
-    Add-Type -AssemblyName System.Windows.Forms
-    $bounds = [Windows.Forms.SystemInformation]::VirtualScreen
-}
-if ($region) {
-    $rect = [Drawing.Rectangle]::new($region[0], $region[1], $region[2], $region[3])
-    if (-not $bounds.Contains($rect)) { exit 13 }
-} elseif ($file) {
-    $rect = $bounds
-} else {
-    exit 13
-}
-$w, $h = $rect.Width, $rect.Height
-$limit = $ocr::MaxImageDimension
-if ($w -gt $limit -or $h -gt $limit -or $w * [long]$h -gt 16777216) { exit 12 }
-
-# GDI screen copies do not guarantee a meaningful alpha byte. Keep those
-# pixels opaque even when the image passes through the scaler below.
 $format = [Drawing.Imaging.PixelFormat]::Format32bppRgb
-$image = [Drawing.Bitmap]::new($w, $h, $format)
-$graphics = [Drawing.Graphics]::FromImage($image)
-try {
-    if ($file) {
-        $graphics.DrawImage($file, [Drawing.Rectangle]::new(0, 0, $w, $h),
-                            $rect, [Drawing.GraphicsUnit]::Pixel)
-    } else {
-        $graphics.CopyFromScreen($rect.Location, [Drawing.Point]::Empty, $rect.Size)
+
+function Initialize-Screen {
+    # Physical coordinates across monitors, including displays left of the primary.
+    if (-not ("Hunger.Dpi" -as [type])) {
+        Add-Type -Name Dpi -Namespace Hunger -MemberDefinition '
+            [System.Runtime.InteropServices.DllImport("user32.dll")]
+            public static extern System.IntPtr SetThreadDpiAwarenessContext(System.IntPtr value);'
+        Add-Type -AssemblyName System.Windows.Forms
     }
-} finally {
-    $graphics.Dispose()
-    if ($file) { $file.Dispose() }
+    [void][Hunger.Dpi]::SetThreadDpiAwarenessContext([IntPtr](-4))
+}
+
+function Get-Frame($inputData, $allowCapture) {
+    $region = $inputData.region
+    $file = $null
+    if ($inputData.path) {
+        $file = [Drawing.Image]::FromFile($inputData.path)
+        $formats = @([Drawing.Imaging.ImageFormat]::Png.Guid,
+                     [Drawing.Imaging.ImageFormat]::Jpeg.Guid,
+                     [Drawing.Imaging.ImageFormat]::Bmp.Guid)
+        if ($file.RawFormat.Guid -notin $formats) { exit 11 }
+        $bounds = [Drawing.Rectangle]::new(0, 0, $file.Width, $file.Height)
+        if ($bounds.Width * [long]$bounds.Height -gt 33554432) { exit 12 }
+    } else {
+        Initialize-Screen
+        $bounds = [Windows.Forms.SystemInformation]::VirtualScreen
+    }
+    if ($region) {
+        $rect = [Drawing.Rectangle]::new($region[0], $region[1], $region[2], $region[3])
+        if (-not $bounds.Contains($rect)) { exit 13 }
+    } elseif ($file) {
+        $rect = $bounds
+    } else {
+        exit 13
+    }
+    $w, $h = $rect.Width, $rect.Height
+    $limit = $ocr::MaxImageDimension
+    if ($w -gt $limit -or $h -gt $limit -or $w * [long]$h -gt 16777216) { exit 12 }
+
+    # GDI screen copies do not guarantee a meaningful alpha byte. Keep those
+    # pixels opaque even when the image passes through the scaler below.
+    $image = [Drawing.Bitmap]::new($w, $h, $format)
+    $graphics = [Drawing.Graphics]::FromImage($image)
+    $ok = $false
+    try {
+        if ($file) {
+            $graphics.DrawImage($file, [Drawing.Rectangle]::new(0, 0, $w, $h),
+                                $rect, [Drawing.GraphicsUnit]::Pixel)
+        } else {
+            if ($allowCapture -and -not (& $allowCapture)) { return }
+            $graphics.CopyFromScreen($rect.Location, [Drawing.Point]::Empty, $rect.Size)
+            if ($allowCapture -and -not (& $allowCapture)) { return }
+        }
+        $ok = $true
+    } finally {
+        $graphics.Dispose()
+        if ($file) { $file.Dispose() }
+        if (-not $ok) { $image.Dispose() }
+    }
+    return $image
 }
 
 function Get-ImageBytes($source) {
@@ -113,7 +129,8 @@ function Read-Image($source) {
 
 # Locate an FHD tooltip by its top rule, dark interior and two text rows.
 # Scan native bytes instead of calling GetPixel once per pixel in PowerShell.
-function Find-Tooltip($source, [ref]$icon) {
+function Initialize-Tooltip {
+    if ("Hunger.Tooltip" -as [type]) { return }
     Add-Type -Name Tooltip -Namespace Hunger -MemberDefinition '
         public static int[] Find(byte[] pixels, int width, int height) {
             int[] found = null;
@@ -157,13 +174,13 @@ function Find-Tooltip($source, [ref]$icon) {
                     if (found != null) return new int[]{-1};
                     found = new int[]{left + 12, y + 42,
                         (size == 0 ? System.Math.Min(right + 15, x) : badge) - left - 12,
-                        badge + 3, size};
+                        badge + 3, size, x};
                 }
             }
             return found;
         }
 
-        // A single bright 80px square immediately left of the tooltip.
+        // A single bright 80px square beside the tooltip.
         // Check each side independently to reject partial or unselected slots.
         static bool Edge(byte[] p, int start, int step, int inward) {
             int hits = 0, contrast = 0;
@@ -175,23 +192,35 @@ function Find-Tooltip($source, [ref]$icon) {
             return hits >= 60 && contrast >= 70 * 74;
         }
 
-        public static int[] Icon(byte[] p, int width, int height, int left, int top) {
-            int stride = width * 4, y = top + 9, origin = -1;
-            if (y < 0 || y + 80 > height) return null;
-            // The top rule sometimes includes an extra pixel of background.
-            for (int x = left - 86; x <= left - 84; x++) {
-                if (x < 0 || x + 80 > width) continue;
-                int a = y * stride + x * 4;
-                if (!Edge(p, a, 4, stride) || !Edge(p, a + 79 * stride, 4, -stride)
-                    || !Edge(p, a, stride, 4) || !Edge(p, a + 79 * 4, stride, -4)) continue;
-                if (origin >= 0) return null;
-                origin = a;
+        public static int[] Icon(byte[] p, int width, int height, int left, int top,
+                                 int right, int px, int py) {
+            int stride = width * 4, origin = -1;
+            // Only allow panels shifted upward or on the left when the
+            // cursor independently anchors the highlighted slot.
+            bool hover = px >= 0;
+            int first = hover ? System.Math.Max(top + 9, py - 79) : top + 9;
+            int last = System.Math.Min(height - 80, hover ? py : top + 9);
+            for (int side = 0; side < (hover ? 2 : 1); side++) {
+                int start = side == 0 ? left - 85 : right + 5;
+                // The top rule sometimes includes a pixel of background.
+                for (int x = start - 1; x <= start + 1; x++) {
+                    if (x < 0 || x + 80 > width || (hover && (px < x || px >= x + 80))) continue;
+                    for (int y = first; y <= last; y++) {
+                        int a = y * stride + x * 4;
+                        if (!Edge(p, a, 4, stride) || !Edge(p, a + 79 * stride, 4, -stride)
+                            || !Edge(p, a, stride, 4) || !Edge(p, a + 79 * 4, stride, -4)) continue;
+                        if (origin >= 0) return null;
+                        origin = a;
+                    }
+                }
             }
             if (origin < 0) return null;
 
             // Same RGB quantization as slot_scan.signature, directly on BGRA.
             // Never pass the raw crop out of the worker.
-            int[] key = new int[75];
+            int[] key = new int[77];
+            key[75] = (origin % stride) / 4;
+            key[76] = origin / stride;
             int n = 0, min = 64, max = 0;
             for (int dy = 16; dy < 56; dy += 8)
                 for (int dx = 15; dx < 65; dx += 10)
@@ -207,10 +236,15 @@ function Find-Tooltip($source, [ref]$icon) {
                     }
             return max - min < 6 ? null : key;
         }'
+}
+
+function Find-Tooltip($source, [ref]$icon, $px = -1, $py = -1) {
+    Initialize-Tooltip
     $bytes = Get-ImageBytes $source
     $box = [Hunger.Tooltip]::Find($bytes, $source.Width, $source.Height)
-    if ($inputData.want_icon -and $box.Count -eq 5) {
-        $icon.Value = [Hunger.Tooltip]::Icon($bytes, $source.Width, $source.Height, $box[0]-12, $box[1]-42)
+    if ($inputData.want_icon -and $box.Count -eq 6) {
+        $icon.Value = [Hunger.Tooltip]::Icon($bytes, $source.Width, $source.Height,
+                                            $box[0]-12, $box[1]-42, $box[5], $px, $py)
     }
     return $box
 }
@@ -235,14 +269,19 @@ function Read-Label($source, $crop, $badge) {
         Read-Image $label
     } finally { $label.Dispose() }
 }
+"""
 
+_SCRIPT = _OCR_CORE + r"""
+$image = Get-Frame $inputData
+$w, $h = $image.Width, $image.Height
+$limit = $ocr::MaxImageDimension
 try {
     $lines = @()
     $icon = $null
     if (($inputData.tooltip -or $inputData.reject_tooltip) -and $w -ge 370 -and $h -ge 81) {
         $box = Find-Tooltip $image ([ref]$icon)
         if ($box -and $inputData.reject_tooltip) { exit 14 }
-        if ($box.Count -eq 5) {
+        if ($box.Count -eq 6) {
             $title = [Drawing.Rectangle]::new($box[0], $box[1], $box[2], 39)
             $lines = @(Read-Label $image $title $false)
             if ($lines.Count -eq 1 -and $box[4]) {
@@ -265,7 +304,7 @@ try {
         $lines = @(Read-Image $image)
     }
     if ($icon -and $lines.Count -eq 1) {
-        [Console]::WriteLine((ConvertTo-Json -InputObject @{lines=$lines; icon=$icon} -Compress))
+        [Console]::WriteLine((ConvertTo-Json -InputObject @{lines=$lines; icon=$icon[0..74]} -Compress))
     } else {
         [Console]::WriteLine((ConvertTo-Json -InputObject $lines -Compress))
     }
@@ -284,21 +323,7 @@ _ERRORS = {
 }
 
 
-def recognize(*, path=None, region=None, language="auto", cancel=None,
-              tooltip=False, reject_tooltip=False, icon_out=None) -> list[str]:
-    """Read an image or explicitly selected (x, y, width, height) in physical pixels.
-
-    With a path, region crops the file. Without a path, the worker captures the
-    region once. Auto prefers the Korean model, then English. Call on a worker
-    thread and set the optional threading.Event to cancel the running process.
-    With tooltip=True, prefer a detected FHD tooltip title and its optional
-    stack badge. If no tooltip is recognized, read the region as usual.
-    Stock scans can set reject_tooltip=True to refuse visible tooltip panels.
-    In tooltip mode an optional list receives one 75-byte signature when
-    a single highlighted slot is fully visible next to the recognized title.
-    """
-    if cancel is not None and cancel.is_set():
-        raise CancelledError()
+def _source_path(path, region):
     if path is None and region is None:
         raise ValueError("이미지 파일 또는 화면 영역을 지정하세요.")
     if region is not None:
@@ -315,29 +340,51 @@ def recognize(*, path=None, region=None, language="auto", cancel=None,
         if not file.is_file() or file.stat().st_size > 64 * 1024 * 1024:
             raise ValueError("64MB 이하의 로컬 이미지 파일을 선택하세요.")
         path = str(file)
-    lang = _LANGUAGES.get(str(language).lower())
-    if lang is None:
-        raise ValueError("OCR 언어는 자동, 한국어 또는 영어를 선택하세요.")
+    return path
+
+
+def _start_worker(script, request, *, interactive=False):
     if sys.platform != "win32":
         raise RuntimeError("화면 및 이미지 인식에는 Windows 10/11이 필요합니다.")
-
     shell = Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
-    want_icon = bool(tooltip and not reject_tooltip and icon_out is not None)
-    request = json.dumps({
-        "path": path, "region": region, "language": lang,
-        "tooltip": bool(tooltip), "reject_tooltip": bool(reject_tooltip),
-        "want_icon": want_icon,
-    })
     try:
-        process = subprocess.Popen(
-            [str(shell), "-NoLogo", "-NoProfile", "-NonInteractive", "-Command", _SCRIPT],
-            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        return subprocess.Popen(
+            [str(shell), "-NoLogo", "-NoProfile", "-NonInteractive", "-Command", script],
+            stdin=subprocess.PIPE if interactive else subprocess.DEVNULL,
+            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
             env={**os.environ, "HUNGER_OCR_INPUT": request},
             creationflags=subprocess.CREATE_NO_WINDOW,
         )
     except OSError as exc:
         raise RuntimeError("Windows PowerShell을 시작하지 못했습니다.") from exc
 
+
+def recognize(*, path=None, region=None, language="auto", cancel=None,
+              tooltip=False, reject_tooltip=False, icon_out=None) -> list[str]:
+    """Read an image or explicitly selected (x, y, width, height) in physical pixels.
+
+    With a path, region crops the file. Without a path, the worker captures the
+    region once. Auto prefers the Korean model, then English. Call on a worker
+    thread and set the optional threading.Event to cancel the running process.
+    With tooltip=True, prefer a detected FHD tooltip title and its optional
+    stack badge. If no tooltip is recognized, read the region as usual.
+    Stock scans can set reject_tooltip=True to refuse visible tooltip panels.
+    In tooltip mode an optional list receives one 75-byte signature when
+    a single highlighted slot is fully visible next to the recognized title.
+    """
+    if cancel is not None and cancel.is_set():
+        raise CancelledError()
+    path = _source_path(path, region)
+    lang = _LANGUAGES.get(str(language).lower())
+    if lang is None:
+        raise ValueError("OCR 언어는 자동, 한국어 또는 영어를 선택하세요.")
+    want_icon = bool(tooltip and not reject_tooltip and icon_out is not None)
+    request = json.dumps({
+        "path": path, "region": region, "language": lang,
+        "tooltip": bool(tooltip), "reject_tooltip": bool(reject_tooltip),
+        "want_icon": want_icon,
+    })
+    process = _start_worker(_SCRIPT, request)
     deadline = time.monotonic() + 20
     with process:
         try:

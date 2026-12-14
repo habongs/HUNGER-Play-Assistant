@@ -30,6 +30,7 @@ class SlotWindow:
         win.minsize(850, 590)
         win.bind("<Escape>", lambda _: self.reset())
         win.bind("<Unmap>", self.stop)
+        win.bind("<FocusIn>", self.refresh_tooltips)
         self.token = None
         self.status = tk.StringVar()
         self.summary = tk.StringVar()
@@ -193,10 +194,8 @@ class SlotWindow:
         path = LOCAL / "아이콘 후보.json"
         if path.is_file() and path.stat().st_size <= 1_000_000:
             refs = scan.decode_icons(path.read_text(encoding="utf-8"))
-        self.hints, self.origins = tooltip_icons.identify(
-            self.groups, self.items, scan.decode_icons(self.s.get(scan.ICONS, "{}")),
-            scan.decode_icons(self.s.get(tooltip_icons.TOOLTIPS, "{}")), refs,
-        )
+        self.references = refs
+        self.match_icons(self.s.get(tooltip_icons.TOOLTIPS, "{}"))
         order = sorted(range(len(self.groups)), key=lambda i: i not in self.hints)
         for i in order:
             image = tk.PhotoImage(master=self.win, data=self.groups[i].cells[0].image, format="ppm").subsample(2)
@@ -206,6 +205,36 @@ class SlotWindow:
         self.tree.selection_set(str(order[0]))
         self.status.set(f"그림 {len(order)}종 · ID 후보 {len(self.hints)}종 · 참고와 툴팁은 추정값입니다. 그림과 화면 밖 수량을 확인하세요."
                         if self.items else "데이터 관리에서 아이템 DB를 먼저 등록하세요.")
+
+    def match_icons(self, memory):
+        self.hints, self.origins = tooltip_icons.identify(
+            self.groups, self.items, scan.decode_icons(self.s.get(scan.ICONS, "{}")),
+            scan.decode_icons(memory), self.references,
+        )
+        self.memory = memory
+
+    def refresh_tooltips(self, event):
+        """On return from the game, keep manual edits and invalidate conflicting bulk suggestions."""
+        if event.widget is not self.win or not self.groups or self.token or self.app.pending:
+            return
+        memory = self.s.get(tooltip_icons.TOOLTIPS, "{}")
+        if memory == self.memory:
+            return
+        editing = self.editor_pending()
+        before = self.hints, self.origins
+        self.match_icons(memory)
+        if before == (self.hints, self.origins):
+            return
+        for i in self.staged.copy():
+            if self.hints.get(i) != self.checked[i][0]:
+                self.staged.remove(i)
+                del self.checked[i]
+        for i in range(len(self.groups)):
+            self.draw(i)
+        if not editing:
+            self.choose()
+        self.status.set(f"툴팁 기억 갱신 · 그림 {len(self.groups)}종 중 ID 후보 {len(self.hints)}종 · "
+                        "변경된 일괄 후보는 선택을 해제했습니다. 반영 전에 다시 검토하세요.")
 
     def draw(self, i):
         group = self.groups[i]

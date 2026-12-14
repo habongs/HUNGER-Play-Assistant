@@ -1,0 +1,233 @@
+"""Deterministic cursor events, no OS input and no desktop capture."""
+
+from dataclasses import replace
+import json
+import threading
+import time
+from types import SimpleNamespace
+import unittest
+from unittest.mock import Mock
+
+from hover import Session
+from hover_target import Sample, Target, WindowsTarget, capture_box, contains
+from slot_scan import ICONS, decode_icons
+from store import Store
+from tooltip_icons import identify, learn_hover, TOOLTIPS
+
+
+SAMPLE = Sample(44, (-1920, 0, 1920, 1080), (-1500, 370))
+SLOT = (-1540, 330, 80, 80)
+ART = bytes([10, 14, 8, 25, 18] * 15)
+MATCH = (["밀랍"], ART, SLOT)
+
+
+class TargetTests(unittest.TestCase):
+    """Simulate the desktop API without opening a handle to a running application."""
+
+    def setUp(self):
+        self.target = WindowsTarget.__new__(WindowsTarget)
+        self.target.target = None
+        u = self.target.u = Mock()
+        u.GetForegroundWindow.return_value = SAMPLE.hwnd
+        u.GetAncestor.return_value = SAMPLE.hwnd
+        u.IsIconic.return_value = False
+        u.GetClassNameW.side_effect = lambda _, name, size: setattr(name, "value", "UnrealWindow")
+        self.target._window = Mock(return_value=Target(44, 999, "HUNGER"))
+
+        def pointer(info):
+            info._obj.flags = 1
+            info._obj.pos.x, info._obj.pos.y = SAMPLE.point
+            return True
+
+        def client(_, rect):
+            rect._obj.right, rect._obj.bottom = SAMPLE.bounds[2:]
+            return True
+
+        def origin(_, point):
+            point._obj.x, point._obj.y = SAMPLE.bounds[:2]
+            return True
+
+        u.GetCursorInfo.side_effect = pointer
+        u.GetClientRect.side_effect = client
+        u.ClientToScreen.side_effect = origin
+
+    def test_foreground_only_and_window_reuse(self):
+        self.assertEqual(self.target(), SAMPLE)
+        self.target.u.GetForegroundWindow.return_value = 101
+        self.assertIsNone(self.target())
+        self.target.u.GetForegroundWindow.return_value = 44
+        self.target._window.return_value = Target(44, 777, "HUNGER")
+        with self.assertRaises(ValueError):
+            self.target()
+
+    def test_auto_ignores_similarly_titled_windows(self):
+        self.target.u.GetClassNameW.side_effect = lambda _, buf, size: setattr(buf, "value", "Other")
+        self.assertIsNone(self.target())
+        self.assertIsNone(self.target.target)
+        self.target.u.GetCursorInfo.assert_not_called()
+
+    def test_overlay_or_hidden_cursor_or_minimize_suspends(self):
+        self.target.u.IsIconic.return_value = True
+        self.assertIsNone(self.target())
+        self.target.u.IsIconic.return_value = False
+        self.target.u.GetAncestor.return_value = 111
+        self.assertIsNone(self.target())
+        self.target.u.GetAncestor.return_value = 44
+        self.target.u.GetCursorInfo.side_effect = None
+        self.assertIsNone(self.target())
+
+
+class HoverTests(unittest.TestCase):
+    def setUp(self):
+        self.store = Store(":memory:")
+        self.addCleanup(self.store.db.close)
+        with self.store.db:
+            self.store.db.executemany(
+                "INSERT INTO items(id,ko,en,base_ko,price,quests) VALUES(?,?,?,'',1200,'[]')",
+                [("wax", "밀랍", "Wax"), ("a", "초", "Candle"), ("b", "초", "Another Candle")]
+            )
+        self.target = Mock(return_value=SAMPLE, reason="paused")
+        self.worker, self.border, self.status = Mock(), Mock(), Mock()
+        self.worker.read.return_value = MATCH
+        self.factory = Mock(return_value=self.worker)
+        self.session = Session(self.store, self.target, self.factory, self.border, 1000, self.status)
+        self.addCleanup(self.session.close)
+
+    def settle(self, now):
+        self.session.tick(now)
+        end = time.monotonic() + 3
+        while self.session.pending:
+            if time.monotonic() > end:
+                self.fail("pending hover read")
+            time.sleep(0.001)
+            self.session.tick(now)
+
+    def test_cropped_capture_at_both_monitor_edges(self):
+        sample = replace(SAMPLE, point=(-1920, 0))
+        self.assertEqual(capture_box(sample), (-1920, 0, 620, 100))
+        self.assertEqual(capture_box(replace(sample, point=(-1, 1079))), (-621, 669, 621, 411))
+        self.assertFalse(contains(SAMPLE.bounds, (0, 0)))
+
+    def test_inactive_and_closed_never_read_pixels(self):
+        self.target.return_value = None
+        self.settle(0)
+        self.settle(100)
+        self.session.close()
+        self.target.return_value = SAMPLE
+        self.settle(101)
+        self.factory.assert_not_called()
+        self.worker.read.assert_not_called()
+
+    def test_dwell_once_remembers_next_match_and_leaves_stock_unchanged(self):
+        self.store.put("wax", "stash", 2)
+        self.settle(0)
+        self.settle(0.25)
+        self.worker.read.assert_not_called()
+        self.settle(0.33)
+        self.worker.read.assert_called_once_with(capture_box(SAMPLE), hwnd=44, point=SAMPLE.point)
+        slot, hint, bounds = self.border.show.call_args.args
+        self.assertEqual((slot, bounds), (SLOT, SAMPLE.bounds))
+        self.assertEqual(hint.kind, "valuable")
+        self.assertIn("창고 2", hint.detail)
+        self.target.return_value = replace(SAMPLE, point=(-1470, 360))
+        self.settle(1)
+        self.border.hide.assert_not_called()
+        self.settle(4)
+        self.border.hide.assert_called_once()
+        self.settle(60)
+        self.worker.read.assert_called_once()
+        self.assertEqual(self.store.count("wax", "stash"), 2)
+        self.assertIsNone(self.store.count("wax", "bag"))
+        group = SimpleNamespace(key=bytes(n - 2 for n in ART))
+        hints = decode_icons(self.store.get(TOOLTIPS))
+        self.assertEqual(identify([group], {"wax"}, {}, hints, {}), ({0: "wax"}, {0: "툴팁"}))
+
+    def test_move_debounces_and_retries_only_once_on_missing_panel(self):
+        self.worker.read.return_value = None
+        self.settle(0)
+        for i in range(1, 6):
+            self.target.return_value = replace(SAMPLE, point=(-1500 + i * 9, 370))
+            self.settle(i / 4)
+        self.worker.read.assert_not_called()
+        self.settle(1.6)
+        self.settle(1.8)
+        self.worker.read.assert_called_once()
+        self.settle(2)
+        self.settle(90)
+        self.assertEqual(self.worker.read.call_count, 2)
+        self.border.show.assert_not_called()
+
+    def test_reject_ambiguous_or_conflicting_title_and_wrong_square(self):
+        self.assertIsNone(learn_hover(self.store, ART, ["초"]))
+        self.assertIsNone(learn_hover(self.store, ART, ["Wax", "밀랍"]))
+        self.assertIsNone(learn_hover(self.store, ART, ["Waxx"]))
+        with self.store.db:
+            self.store.set(ICONS, json.dumps({ART.hex(): "b"}))
+        self.assertIsNone(learn_hover(self.store, ART, ["Wax"]))
+        with self.store.db:
+            self.store.set(ICONS, "{}")
+        self.worker.read.return_value = (["Wax"], ART, (-1460, 330, 80, 80))
+        self.settle(0)
+        self.settle(1)
+        self.assertFalse(self.store.get(TOOLTIPS))
+        self.border.show.assert_not_called()
+
+    def test_leave_slot_then_lose_focus_stops_and_releases_worker(self):
+        self.settle(0)
+        self.settle(1)
+        self.target.return_value = replace(SAMPLE, point=(-1459, 370))
+        self.settle(1.1)
+        self.border.hide.assert_called_once()
+        self.target.return_value = None
+        self.settle(2)
+        self.settle(9)
+        self.worker.read.assert_called_once()
+        self.worker.close.assert_called_once()
+
+    def delay_read(self):
+        started, release, done = threading.Event(), threading.Event(), threading.Event()
+        self.addCleanup(release.set)
+        def delayed(*args, **kwargs):
+            started.set()
+            release.wait(3)
+            done.set()
+            return MATCH
+        self.worker.read.side_effect = delayed
+        self.settle(0)
+        self.session.tick(0.4)
+        self.assertTrue(started.wait(2))
+        return release, done
+
+    def test_late_response_after_move_does_not_teach_or_flash(self):
+        release, done = self.delay_read()
+        self.target.return_value = replace(SAMPLE, point=(-1416, 370))
+        self.session.tick(0.45)
+        self.target.return_value = SAMPLE
+        release.set()
+        self.assertTrue(done.wait(2))
+        self.settle(0.61)
+        self.assertFalse(self.store.get(TOOLTIPS))
+        self.border.show.assert_not_called()
+        self.settle(1)
+        self.border.show.assert_called_once()
+
+    def test_cancel_on_focus_loss_discards_pending_results(self):
+        release, done = self.delay_read()
+        self.target.return_value = None
+        self.session.tick(0.5)
+        self.worker.close.assert_called_once()
+        release.set()
+        self.assertTrue(done.wait(2))
+        self.settle(1)
+        self.assertFalse(self.store.get(TOOLTIPS))
+        self.border.show.assert_not_called()
+
+    def test_changed_client_drops_results_for_old_coordinates(self):
+        release, done = self.delay_read()
+        self.target.return_value = replace(SAMPLE, bounds=(-1920, 5, 1920, 1080))
+        self.session.tick(0.5)
+        release.set()
+        self.assertTrue(done.wait(2))
+        self.settle(0.6)
+        self.assertFalse(self.store.get(TOOLTIPS))
+        self.border.show.assert_not_called()

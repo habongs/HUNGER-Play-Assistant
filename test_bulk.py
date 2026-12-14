@@ -59,6 +59,26 @@ class CandidateReviewTests(unittest.TestCase):
     def stock(self):
         return dict(self.db.execute("SELECT id,qty FROM stock WHERE place='stash'"))
 
+    def test_new_hover_memory_updates_open_review_without_replacing_user_edits(self):
+        from tooltip_icons import learn_hover, TOOLTIPS
+        self.show([3], hints=[None])
+        event = SimpleNamespace(widget=self.w.win)
+        self.w.qty.delete(0, "end")
+        self.w.qty.insert(0, "9")
+        self.assertEqual(learn_hover(self.store, bytes([2]) * 75, ["품목2"]), "id2")
+        self.w.refresh_tooltips(event)
+        self.assertEqual(self.w.hints, {0: "id2"})
+        self.assertEqual(self.w.qty.get(), "9")
+        self.w.choose()
+        self.w.stage_all()
+        self.assertIn(0, self.w.staged)
+        with self.db:
+            self.store.set(TOOLTIPS, "{}")
+        self.w.refresh_tooltips(event)
+        self.assertFalse(self.w.staged)
+        self.assertFalse(self.w.checked)
+        self.assertEqual(self.stock(), {"id0": 30})
+
     def quantity(self, value):
         self.w.qty.delete(0, "end")
         self.w.qty.insert(0, str(value))

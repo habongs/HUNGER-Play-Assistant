@@ -65,3 +65,12 @@ PASS: a temporary database with the user-provided archives and local game images
 - 34 suggestions had numeric totals. Bulk selection did not change stock. Allowing all review pages updated 34 entries in a single transaction. Undo restored the previous empty stock table. Bulk approval did not teach manual icon associations.
 - A different screenshot of the same inventory after equipment changes produced 31 candidates for 55 visible groups. Counts are not accuracy measurements.
 LIMITS: no downloaded icon pack. For tooltip memory the entire highlighted 80 px slot must be to the left of the panel. Similar artwork, other layouts, different DPI and live game captures require more testing. No screenshots, personal records, icon features or third-party data included in Git.
+
+v0.5.0 Windows verification (2026-12-14 KST)
+PASS: Python compileall, 134 unittest cases including 36 new tests. Both original ZIP checks passed with verify.py and verify_planner.py.
+PASS: replayed 3 private Korean tooltip PNGs using the hover session with simulated cursor points, real Windows OCR, temporary SQLite and no reference hints. All 3 titles, rectangles and corresponding groups in the 114-slot merged stash matched. No stock writes.
+PASS: tracked requirement of 5 showed red with unknown counts. With simulated stash 2 and bag 0 it showed green and 3 missing. Tested threshold changes, personal overrides, completed and untracked quests and ambiguous names.
+PASS: motion debounce, one delayed retry, no repeated idle capture, focus and geometry changes, cancelled results, F6 state transitions, preservation of manual edits, returning to open slot review.
+PASS: native Windows test windows only. Verified 3 px border and card colors, transparent center, negative placement, click-through hit testing and hiding. Synthetic panels cover both sides and upward shifts. A wrong foreground window was rejected with capture stubbed out.
+Timing samples: one local cold OCR preparation took ~1.5 s. A separate file replay took ~439 ms for the first item after preparation, ~100 and ~144 ms for the next two, including PNG input and DB work, excluding dwell. These are calibration inputs, not live-game measurements.
+NOT TESTED: the remaining 28 unidentified groups, actual game title/class and cursor visibility, live game capture, global key delivery, exclusive fullscreen, mixed DPI, FPS and policy approval. No continuous full inventory or simultaneous all-slot outline.

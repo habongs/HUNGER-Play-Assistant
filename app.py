@@ -7,6 +7,7 @@ from tkinter import ttk, filedialog, messagebox
 from store import Store
 from locres import MAX
 from planner_ui import PlannerWindow
+from hover_ui import HoverBar
 
 ROOT = Path(os.getenv("LOCALAPPDATA", str(Path.home()))) / "HungerLocalAssistant"
 ROOT.mkdir(parents=True, exist_ok=True)
@@ -58,7 +59,7 @@ class App:
         self.hot_events = queue.Queue()
         self.hot_thread_id = None
         self.windows = {}
-        root.title("HUNGER Local Assistant · v0.4.1")
+        root.title("HUNGER Local Assistant · v0.5.0")
         root.geometry("1120x760")
         root.minsize(880, 620)
         style = ttk.Style(root)
@@ -83,7 +84,10 @@ class App:
             ("상인 · 출격 · 직업", self.open_economy),
             ("파밍 지도", self.open_map),
         ]:
-            ttk.Button(buttons, text=label, command=fn).pack(side="left", padx=2)
+            button = ttk.Button(buttons, text=label, command=fn)
+            button.pack(side="left", padx=2)
+            if fn == self.toggle_hud:
+                self.hud_button = button
         tools = ttk.Menubutton(buttons, text="데이터 관리")
         menu = tk.Menu(tools, tearoff=False)
         for label, fn in [
@@ -97,6 +101,7 @@ class App:
             menu.add_command(label=label, command=fn)
         tools.configure(menu=menu)
         tools.pack(side="right")
+        self.hover = HoverBar(self)
         welcome = (
             "아이템을 선택하거나 툴팁을 인식하세요."
             if self.s.get("item_source_sha")
@@ -336,14 +341,18 @@ class App:
         self.root.focus_force()
 
     def hide_hud(self):
+        self.hover.stop()
         self.hud.withdraw()
         self.hud_visible = False
         if self.tool("scan"):
             self.tool("scan").stop()
 
     def toggle_hud(self):
-        if self.hud_visible:
+        if self.hud_visible or self.hover.session:
             self.hide_hud()
+            return
+        if self.hover.mode.get():
+            self.hover.start()
             return
         if not self.selected:
             self.status.set("아이템을 선택하거나 툴팁을 인식한 뒤 F6을 누르세요.")
@@ -402,6 +411,7 @@ class App:
             messagebox.showerror("가져오기 실패", str(e))
 
     def catalog_changed(self):
+        self.hover.stop("아이템 목록이 변경되었습니다. F6으로 인식을 다시 시작하세요.")
         if self.tool("scan"):
             self.tool("scan").reset()
         if self.tool("slots"):
@@ -428,6 +438,7 @@ class App:
     def start_patch(self, p, mode, automatic):
         if self.pending:
             return
+        self.hover.stop("번역 갱신 후 F6으로 인식을 다시 시작하세요.")
         self.pending = True
         self.status.set(
             "한글패치가 변경되었습니다. 변경된 한글패치 파일을 불러옵니다."
@@ -621,11 +632,13 @@ class App:
             messagebox.showerror("저장 실패", str(e))
 
     def close(self):
+        self.hover.stop()
         if self.pending:
             messagebox.showinfo("갱신 중", "번역 갱신 완료 후 종료하세요.")
             return
         if self.tool("scan"):
             self.tool("scan").close()
+        self.hover.close()
         if sys.platform == "win32" and self.hot_thread_id:
             ctypes.windll.user32.PostThreadMessageW(self.hot_thread_id, 0x12, 0, 0)
         self.s.db.close()

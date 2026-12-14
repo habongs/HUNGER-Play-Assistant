@@ -108,6 +108,62 @@ class ScanIntegrationTests(unittest.TestCase):
         self.assertTrue(self.ocr.call_args.kwargs["tooltip"])
         self.hotkey.assert_called_with(False)
 
+    @unittest.skipUnless(sys.platform == "win32", "Windows hover mode")
+    def test_hover_switch_f6_pause_and_minimize_preserve_manual_form(self):
+        from hover_target import Sample
+        self.root.attributes("-alpha", 0)
+        self.root.geometry("1120x760+20000+20000")
+        self.root.deiconify()
+        self.wait_until(self.root.winfo_viewable)
+        self.app.display_item("egg")
+        self.root.update()
+        self.app.fields["stash"].set("123")
+        self.arm("툴팁 조회")
+        target = self.enterContext(patch("hover_ui.WindowsTarget")).return_value
+        target.return_value = Sample(99, (-20000, -20000, 1920, 1080), (-19840, -19780))
+        worker = self.enterContext(patch("hover_ui.HoverOCR")).return_value
+        worker.read.return_value = (["밀가루"], bytes([7] * 75), (-19880, -19820, 80, 80))
+        border = self.enterContext(patch("hover_ui.Border")).return_value
+        bar = self.app.hover
+        bar.price.set("500")
+        bar.switch.invoke()
+        self.assertFalse(self.scan.armed.get())
+        self.wait_until(lambda: border.show.called)
+        self.assertEqual(self.s.get("hover.price.v1"), "500")
+        self.assertIn("flour", self.s.get(tooltip_icons.TOOLTIPS))
+        self.assertIsNone(self.s.count("flour", "stash"))
+        self.assertEqual(self.app.selected, "egg")
+        self.assertEqual(self.app.fields["stash"].get(), "123")
+        self.app.hot_events.put(600)
+        self.wait_until(lambda: bar.session is None)
+        border.hide.assert_called_once()
+        worker.close.assert_called_once()
+        self.assertIsNone(bar.timer)
+        self.app.toggle_hud()
+        self.assertIsNotNone(bar.session)
+        self.root.withdraw()
+        self.wait_until(lambda: bar.session is None)
+        bar.switch.invoke()
+        self.assertFalse(bar.mode.get())
+
+    @unittest.skipUnless(sys.platform == "win32", "Windows hover mode")
+    def test_invalid_hover_price_and_unavailable_target_stay_off(self):
+        self.root.attributes("-alpha", 0)
+        self.root.geometry("1120x760+20000+20000")
+        self.root.deiconify()
+        self.wait_until(self.root.winfo_viewable)
+        bar = self.app.hover
+        with patch("hover_ui.HoverOCR") as worker:
+            bar.price.set("0")
+            bar.switch.invoke()
+            self.assertIn("고가 기준", bar.message.get())
+            bar.price.set("1200")
+            bar.combo.set("closed")
+            self.app.toggle_hud()
+            self.assertIsNone(bar.session)
+            self.assertIn("다시 선택", bar.message.get())
+            worker.assert_not_called()
+
     def test_single_stack_is_never_an_automatic_total(self):
         self.arm()
         self.ocr.return_value = ["밀가루 x12"]
