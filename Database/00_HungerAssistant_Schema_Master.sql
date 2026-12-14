@@ -404,3 +404,48 @@ INSERT OR IGNORE INTO HA_AppSetting (setting_key, setting_value, description) VA
 ('overlay_default_hidden', 'true', '시작 시 오버레이 완전 숨김(Independent Flip 보호)'),
 ('auto_sync_on_startup', 'true', '앱 실행 시 외부 마스터 DB 자동 동기화'),
 ('companion_web_port', '4173', '듀얼 모니터/로컬 브라우저 컴패니언 포트');
+
+-- 5. Local Assistant v0.3.0 — standalone personal tables shared with the Python app
+-- Legacy v0.2 IDs are retained. The app does not initialize the Phase 0 seeds or views.
+
+CREATE TABLE IF NOT EXISTS HA_InventoryChange(
+    batch TEXT NOT NULL,
+    place TEXT NOT NULL CHECK(place IN ('stash','bag')),
+    item_id TEXT NOT NULL,
+    before_qty INTEGER,
+    before_seen TEXT,
+    after_qty INTEGER NOT NULL CHECK(after_qty BETWEEN 0 AND 1000000),
+    seen TEXT NOT NULL,
+    source TEXT NOT NULL CHECK(source IN ('image','screen','text')),
+    automatic INTEGER NOT NULL CHECK(automatic IN (0,1)),
+    undone INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY(batch,item_id)
+);
+
+
+CREATE TABLE IF NOT EXISTS HA_quotes(
+    item_id TEXT NOT NULL, trader TEXT NOT NULL COLLATE NOCASE,
+    price INTEGER NOT NULL CHECK(price >= 0), seen TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY(item_id, trader)
+);
+CREATE TABLE IF NOT EXISTS HA_raids(
+    id INTEGER PRIMARY KEY, seen TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    area TEXT NOT NULL, outcome TEXT NOT NULL CHECK(outcome IN ('탈출', '사망', '미확인')),
+    revenue INTEGER CHECK(revenue >= 0), cost INTEGER CHECK(cost >= 0)
+);
+CREATE TABLE IF NOT EXISTS HA_professions(
+    name TEXT PRIMARY KEY COLLATE NOCASE, level INTEGER NOT NULL CHECK(level >= 0)
+);
+CREATE TABLE IF NOT EXISTS HA_recipe_jobs(
+    item_id TEXT PRIMARY KEY, profession TEXT NOT NULL COLLATE NOCASE
+);
+
+
+CREATE TABLE IF NOT EXISTS HA_map_pins(
+    pin_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    map_id TEXT NOT NULL,
+    x INTEGER NOT NULL, y INTEGER NOT NULL,
+    location TEXT NOT NULL,
+    item_id TEXT NOT NULL,
+    UNIQUE(map_id, x, y, item_id)
+);
