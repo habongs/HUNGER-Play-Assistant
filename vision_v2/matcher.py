@@ -235,30 +235,61 @@ class IconLibrary:
             self.v2_templates = []
         self._rebuild_index()
 
-    def add_template(self, item_id: str, bgr_patch: np.ndarray, *, persist: bool = False) -> bool:
-        """Register a high-confidence template. Never overwrites conflicting manual IDs."""
+    def learn_template(self, item_id: str, bgr_patch: np.ndarray, *, persist: bool = False) -> tuple[bool, str]:
+        """Register a unique, non-conflicting masked template and return (learned_new, status_reason).
+
+        Status reasons:
+          - 'learned': newly added (and persisted when persist=True)
+          - 'duplicate': visually identical template already learned for the same item_id (not duplicated)
+          - 'conflict_manual': conflicts with a confirmed manual 75-byte icon in slot.icons.v1
+          - 'conflict_template': visually collides with an existing v2 template of a different item_id
+          - 'low_contrast': flat/dim patch unsuitable for visual template learning
+          - 'invalid_item': item_id is not active in local DB
+        """
         if self.store is not None and self.active and item_id not in self.active:
-            return False
-        tmpl = extract_template(bgr_patch)
+            return False, "invalid_item"
+        patch = normalize_slot(bgr_patch)
+        green = patch[10:70, 10:70, 1]
+        if float(np.std(green)) < 4.0 or int(green.max()) - int(green.min()) < 18:
+            return False, "low_contrast"
+
+        # Never learn a template that conflicts with a confirmed manual 75-byte icon.
+        sig_arr = legacy_signature_75_array(patch)
+        sig_bytes = sig_arr.tobytes()
+        manual_hits = self._match_legacy_indexed(
+            sig_arr, sig_bytes, self._conf_keys, self._conf_ids, self._conf_mat, is_hover=True,
+        )
+        if manual_hits and manual_hits != {item_id}:
+            return False, "conflict_manual"
+
+        tmpl = extract_template(patch)
         q_raw, q_unit = _preprocess_template(tmpl)
         if self._v2_unit is not None and len(self._v2_ids) > 0:
             nccs = self._v2_unit @ q_unit
-            for idx in np.where(nccs >= 0.94)[0]:
-                delta = q_raw - self._v2_raw[int(idx)]
+            # Check conflict with another item at a slightly stricter safety margin (NCC >= 0.90, cdiff <= 14).
+            for idx in np.where(nccs >= 0.90)[0]:
+                gi = int(idx)
+                delta = q_raw - self._v2_raw[gi]
                 tint = np.median(delta, axis=0)
                 cdiff = float(np.mean(np.abs(delta - tint)))
-                if cdiff <= 10.0:
-                    existing_id = self._v2_ids[int(idx)]
-                    if existing_id != item_id:
-                        return False
-                    return True
+                existing_id = self._v2_ids[gi]
+                if existing_id != item_id and cdiff <= 14.0:
+                    return False, "conflict_template"
+                if existing_id == item_id and float(nccs[gi]) >= 0.94 and cdiff <= 10.0:
+                    return False, "duplicate"
+
         self.v2_templates.append((item_id, tmpl))
         self._rebuild_index()
         if persist and self.store is not None:
             payload = [{"id": iid, "t": encode_template(t)} for iid, t in self.v2_templates[:1500]]
             with self.store.db:
                 self.store.set(TEMPLATES_V2_KEY, json.dumps(payload, separators=(",", ":")))
-        return True
+        return True, "learned"
+
+    def add_template(self, item_id: str, bgr_patch: np.ndarray, *, persist: bool = False) -> bool:
+        """Backward-compatible wrapper returning True when learned or already present for the same ID."""
+        learned, status = self.learn_template(item_id, bgr_patch, persist=persist)
+        return learned or status == "duplicate"
 
     def _match_legacy_indexed(self, sig_arr: np.ndarray, sig_bytes: bytes,
                               keys: list[bytes], ids: list[str], mat: np.ndarray | None,

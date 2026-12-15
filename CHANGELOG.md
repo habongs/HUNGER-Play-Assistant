@@ -1,5 +1,14 @@
 # 변경 이력
 
+## v0.6.1 — 2026-12-15
+
+### 실시간 호버(`path=None`) OpenCV 연결, 메모리 패치 자동 학습 및 진단 JSON 확장
+- **실시간 호버 메모리 스트리밍 (추가 전체 화면 캡처 없음)**: `hover_ocr.py`의 워커가 이미 캡처한 단일 호버 프레임(`$image`)에서 바로 80×80 BGRA 아이콘 패치(`patch_bytes = 25,600`) 또는 기존 검출 실패 시 호버 영역 프레임(`frame_bytes`)을 메모리 스트림으로 전달하고, 같은 워커에서 디스크 쓰기 없이 웜 Windows OCR(`ocr_png`)을 실행하도록 확장했습니다.
+- **실시간(`path=None`) OpenCV 폴백 및 자동 템플릿 학습**: `vision_v2/hover_bridge.py`에서 `path=None` 실시간 호버 시에도 `slot_patch_bgra`로 즉시 OpenCV 마스크 템플릿을 자동 학습하고, 기존 검출 실패(비-FHD/QHD 등) 시 `fallback_frame_bgra`에 `estimate_grid_geometry(viewport_width=bounds[2])` + `detect_tooltip`을 실시간 적용합니다.
+- **중복 방지·충돌 보류 및 기존 데이터 보존**: `vision_v2/matcher.py`에 `learn_template()`을 추가해 동일 ID 유사 템플릿(`NCC ≥ 0.94`, `cdiff ≤ 10`)은 `duplicate`로 중복 저장을 차단하고, 다른 ID와 충돌(`conflict_manual` / `conflict_template`)하거나 저대비(`low_contrast`)이면 학습을 보류합니다. 기존 `slot.icons.v1`·`slot.tooltips.v1`과 개인 재고(`stock`)는 그대로 보존되며 10초 툴팁 유지(`VISIBLE = 10.0`)도 유지됩니다.
+- **진단 JSON 확장 및 덮어쓰기 방지**: `hover.py`·`bag_preview.py` 진단 기록에 `selected_engine`, `executed_engine`, `ocr_ms`, `total_ms`, `match_confidence`, `match_source`, `legacy_icon_learned`, `opencv_template_learned`, `learn_status_reason`, `bag_total_slots`, `bag_occluded_slots`, `screen_type`을 추가했습니다. `hover_ui.py`는 기본 저장 파일명을 `hover_diagnostic_YYYYMMDD_HHMMSS.json`으로 생성하며, `.gitignore`에 `diagnostic/`을 추가했습니다.
+- 저장 이미지 기반 실제 워커 테스트(`patch_bytes`/`frame_bytes`/`ocr_png_bytes`)와 `path=None` 실시간 호버 모의 테스트(FHD 학습·중복 차단·10초 유지 + QHD OpenCV 폴백)를 별도 추가했습니다. 자동 재고 저장은 계속 보류하며 DB 스키마 변경은 없습니다.
+
 ## v0.6.0 (+ v0.5.4 긴급 오류 수정) — 2026-12-15
 
 ### 1. v0.5.4 긴급 오류 수정 및 10초 툴팁 유지 보완

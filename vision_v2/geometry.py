@@ -80,12 +80,14 @@ def _autocorr_peak(signal: np.ndarray, min_lag: int, max_lag: int) -> tuple[int,
     return int(lags[idx]), float(vals[idx])
 
 
-def estimate_grid_geometry(bgr: np.ndarray, *, gray: np.ndarray | None = None) -> GridGeometry:
+def estimate_grid_geometry(bgr: np.ndarray, *, gray: np.ndarray | None = None,
+                           viewport_width: int | None = None) -> GridGeometry:
     """Automatically estimate slot pitch and slot size from edge periodicity.
 
     Works across FHD (pitch~84, size~80), QHD (pitch~112, size~107), and
     downscaled screenshots (e.g. 1024px wide -> pitch~45, size~43) without
-    hardcoding fixed pixel dimensions.
+    hardcoding fixed pixel dimensions. When analyzing a bounded hover crop,
+    pass `viewport_width=bounds[2]` so expected pitch anchors to the true client width.
     """
     h, w = bgr.shape[:2]
     if gray is None:
@@ -95,7 +97,7 @@ def estimate_grid_geometry(bgr: np.ndarray, *, gray: np.ndarray | None = None) -
     else:
         gray_u8 = gray
 
-    y0, y1 = int(h * 0.12), int(h * 0.94)
+    y0, y1 = (int(h * 0.12), int(h * 0.94)) if viewport_width is None else (0, h)
     # 2x vertical/horizontal stride for fast projection when frame >= 1200px wide.
     body = gray_u8[y0:y1, :]
     step_y = 2 if h >= 800 else 1
@@ -106,9 +108,10 @@ def estimate_grid_geometry(bgr: np.ndarray, *, gray: np.ndarray | None = None) -
     vx = np.mean(np.maximum(0, gx - 16), axis=0)
     hy = np.mean(np.maximum(0, gy - 16), axis=1)
 
-    expected_pitch = max(24, int(round(w * 84.0 / 1920.0)))
+    ref_w = viewport_width if (viewport_width is not None and viewport_width > 0) else w
+    expected_pitch = max(24, int(round(ref_w * 84.0 / 1920.0)))
     min_lag = max(20, int(round(expected_pitch * 0.72)))
-    max_lag = min(w // 4, int(round(expected_pitch * 1.35)))
+    max_lag = min(w // 3 if viewport_width else w // 4, int(round(expected_pitch * 1.35)))
 
     px_lag, px_score = _autocorr_peak(vx, min_lag, max_lag)
     py_lag, py_score = _autocorr_peak(hy, min_lag, min(max_lag, len(hy) // 2))

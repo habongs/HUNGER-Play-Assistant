@@ -4,6 +4,7 @@ from dataclasses import replace
 from datetime import datetime, timezone
 import queue
 import threading
+import time
 
 from hover_target import capture_box, contains
 from loot_hint import evaluate
@@ -28,10 +29,31 @@ PROBLEMS = {
 }
 
 
-def valid_slot(sample, slot):
+def valid_slot(sample, slot, *, allow_scaled=False):
     x, y, w, h = slot
-    return ((w, h) in ((80, 80), (164, 80)) and contains(slot, sample.point)
+    if allow_scaled:
+        is_sq = 36 <= h <= 160 and abs(w - h) <= max(3, h // 20)
+        is_wide = 36 <= h <= 160 and abs(w - (2 * h + max(2, h // 20))) <= max(6, h // 10)
+        size_ok = is_sq or is_wide
+    else:
+        size_ok = (w, h) in ((80, 80), (164, 80))
+    return (size_ok and contains(slot, sample.point)
             and contains(sample.bounds, (x, y)) and contains(sample.bounds, (x + w - 1, y + h - 1)))
+
+
+def _safe_str(obj, attr, default=""):
+    val = getattr(obj, attr, default)
+    return val if isinstance(val, str) else default
+
+
+def _safe_num(obj, attr, default=None):
+    val = getattr(obj, attr, default)
+    return round(float(val), 4) if isinstance(val, (int, float)) and not isinstance(val, bool) else default
+
+
+def _safe_int(obj, attr, default=None):
+    val = getattr(obj, attr, default)
+    return val if type(val) is int else default
 
 
 def _compose_top(store, item_id, bag, stack_qty):
@@ -91,13 +113,33 @@ class Session:
         self._reset()
 
     def _record_diag(self, *, ok, reason, request, retry, slot=None, lines=None, alt="",
-                     stack_qty=None, bag_note="", item_id=None):
+                     stack_qty=None, bag_note="", item_id=None,
+                     legacy_learned=False, opencv_learned=False, learn_reason="",
+                     total_ms=None):
+        wkr = self.worker
+        selected_engine = _safe_str(wkr, "selected_engine", "legacy") or "legacy"
+        executed_engine = _safe_str(wkr, "executed_engine", selected_engine) or selected_engine
+        ocr_ms = _safe_num(wkr, "ocr_ms", 0.0)
+        if total_ms is None:
+            total_ms = _safe_num(wkr, "total_ms", 0.0)
         self.last_diag = {
-            "version": "0.6.0",
+            "version": "0.6.1",
             "ts_utc": datetime.now(timezone.utc).isoformat(timespec="seconds"),
             "ok": ok,
             "reason": reason,
             "retry": bool(retry),
+            "selected_engine": selected_engine,
+            "executed_engine": executed_engine,
+            "ocr_ms": round(ocr_ms, 2) if ocr_ms is not None else 0.0,
+            "total_ms": round(total_ms, 2) if total_ms is not None else 0.0,
+            "match_confidence": _safe_num(wkr, "match_confidence", None),
+            "match_source": _safe_str(wkr, "match_source", ""),
+            "legacy_icon_learned": bool(legacy_learned),
+            "opencv_template_learned": bool(opencv_learned),
+            "learn_status_reason": learn_reason or "",
+            "bag_total_slots": _safe_int(wkr, "bag_total_slots", None),
+            "bag_occluded_slots": _safe_int(wkr, "bag_occluded_slots", None),
+            "screen_type": _safe_str(wkr, "screen_type", "unknown") or "unknown",
             "point": list(request.point),
             "bounds": list(request.bounds),
             "region": list(capture_box(request, retry)),
@@ -114,7 +156,8 @@ class Session:
         # The thread never holds a Tk object, a database connection or a work backlog.
         worker, result = self.worker, queue.SimpleQueue()
         retry = sample is not None and self.tries > 1
-        self.pending = (self.generation, sample, retry, result)
+        started = time.perf_counter()
+        self.pending = (self.generation, sample, retry, started, result)
 
         def run():
             try:
@@ -137,7 +180,7 @@ class Session:
             self.status(self.last_problem)
 
     def _receive(self, current, now):
-        generation, request, retry, result = self.pending
+        generation, request, retry, started, result = self.pending
         try:
             value = result.get_nowait()
         except queue.Empty:
@@ -149,12 +192,17 @@ class Session:
             return
         if not value:
             reason = self.worker.last_reason or "panel"
-            self._record_diag(ok=False, reason=reason, request=request, retry=retry)
+            elapsed = (time.perf_counter() - started) * 1000.0
+            self._record_diag(ok=False, reason=reason, request=request, retry=retry,
+                              learn_reason=f"skipped:{reason}", total_ms=elapsed)
             self._miss(reason, now)
             return
         lines, icon, slot = value
-        if not valid_slot(request, slot) or not valid_slot(current, slot):
-            self._record_diag(ok=False, reason="slot", request=request, retry=retry, slot=slot, lines=lines)
+        allow_scaled = _safe_str(self.worker, "executed_engine", "") == "opencv_v2"
+        if not valid_slot(request, slot, allow_scaled=allow_scaled) or not valid_slot(current, slot, allow_scaled=allow_scaled):
+            elapsed = (time.perf_counter() - started) * 1000.0
+            self._record_diag(ok=False, reason="slot", request=request, retry=retry, slot=slot, lines=lines,
+                              learn_reason="skipped:invalid_slot", total_ms=elapsed)
             return
         alt = self.worker.alternative
         stack_qty = getattr(self.worker, "stack_qty", None)
@@ -162,17 +210,32 @@ class Session:
             stack_qty = None
         item_id, reason = resolve_hover(self.store, icon, lines, alt)
         if not item_id:
+            elapsed = (time.perf_counter() - started) * 1000.0
             self._record_diag(ok=False, reason=reason, request=request, retry=retry,
-                              slot=slot, lines=lines, alt=alt, stack_qty=stack_qty)
+                              slot=slot, lines=lines, alt=alt, stack_qty=stack_qty,
+                              learn_reason=f"held:{reason}", total_ms=elapsed)
             self._miss(reason, now, lines[0] if lines else "")
             return
         hint = evaluate(self.store, item_id, self.price)
         self.last_problem = ""
-        if reason == "" and callable(getattr(self.worker, "learn_confirmed", None)):
+        legacy_learned = bool(icon is not None and reason == "")
+        opencv_learned = False
+        learn_reason = ""
+        if reason != "":
+            learn_reason = "held:wide_slot" if (slot[2] != slot[3] and reason == "dim") else f"held:{reason}"
+        elif getattr(self.worker, "can_learn_v2", False) is True and callable(getattr(self.worker, "learn_confirmed", None)):
             try:
-                self.worker.learn_confirmed(item_id)
-            except Exception:
-                pass
+                out = self.worker.learn_confirmed(item_id)
+                if isinstance(out, tuple) and len(out) == 2:
+                    opencv_learned, learn_reason = bool(out[0]), str(out[1])
+                else:
+                    opencv_learned = bool(out)
+                    learn_reason = "learned" if opencv_learned else "skipped"
+            except Exception as exc:
+                opencv_learned = False
+                learn_reason = f"error:{type(exc).__name__}"
+        else:
+            learn_reason = "legacy_engine_only"
         if reason == "spelling":
             hint = replace(hint, title=f"{hint.title} (표기 추정)")
         bag = self.worker.bag_note
@@ -180,15 +243,20 @@ class Session:
         if top_line:
             hint = replace(hint, detail=f"{top_line}\n{hint.detail}")
         self.identities.add(item_id)
-        if slot[2] != 80 and reason == "dim":
+        if slot[2] != slot[3] and reason == "dim":
             mode = "넓은 칸 · 이름만 조회"
         elif reason:
             mode = "이름만 조회 · 그림 기억 보류"
+        elif opencv_learned:
+            mode = "재고 변경 없음 · OpenCV 학습"
         else:
             mode = "재고 변경 없음"
+        elapsed = (time.perf_counter() - started) * 1000.0
         self._record_diag(ok=True, reason=reason or "ok", request=request, retry=retry,
                           slot=slot, lines=lines, alt=alt, stack_qty=stack_qty,
-                          bag_note=bag, item_id=item_id)
+                          bag_note=bag, item_id=item_id,
+                          legacy_learned=legacy_learned, opencv_learned=opencv_learned,
+                          learn_reason=learn_reason, total_ms=elapsed)
         self.status("   ·   ".join(s for s in (hint.title, top_line, f"이번 세션 {len(self.identities)}종 인식", mode) if s))
         self.border.show(slot, hint, current.bounds)
         self.slot = slot

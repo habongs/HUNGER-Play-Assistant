@@ -1,6 +1,6 @@
-"""v0.6.0 OpenCV + NumPy screen recognition engine (selectable alongside legacy engine)."""
+"""v0.6.1 OpenCV + NumPy screen recognition engine (selectable alongside legacy engine)."""
 
-ENGINE_VERSION = "0.6.0"
+ENGINE_VERSION = "0.6.1"
 
 try:
     import cv2  # noqa: F401

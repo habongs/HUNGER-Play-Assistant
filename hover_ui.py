@@ -1,5 +1,6 @@
 """Opt-in hover mode, independent of the manual item editor and stock review."""
 
+from datetime import datetime
 from functools import partial
 import json
 from pathlib import Path
@@ -22,7 +23,7 @@ PRICE_KEY = "hover.price.v1"
 ENGINE_KEY = "vision.engine.v1"
 ENGINE_LABELS = {
     "legacy": "기본 엔진 (v0.5.4)",
-    "opencv_v2": "OpenCV 엔진 (v0.6.0)",
+    "opencv_v2": "OpenCV 엔진 (v0.6.1)",
 }
 LABEL_TO_ENGINE = {v: k for k, v in ENGINE_LABELS.items()}
 
@@ -81,11 +82,12 @@ class HoverBar:
         if not diag:
             self.status("저장할 직전 마우스 인식 진단 기록이 없습니다. 먼저 마우스 인식을 시도하세요.")
             return
+        stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
         path = filedialog.asksaveasfilename(
             parent=self.app.root,
             title="직전 마우스 인식 진단 정보 저장 (이미지·재고 제외)",
             defaultextension=".json",
-            initialfile="hover_diagnostic.json",
+            initialfile=f"hover_diagnostic_{stamp}.json",
             filetypes=[("JSON 진단 파일", "*.json")],
         )
         if not path:

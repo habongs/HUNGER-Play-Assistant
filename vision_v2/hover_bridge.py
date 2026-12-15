@@ -1,25 +1,29 @@
-"""OpenCV v0.6.0 hover worker bridge compatible with hover.Session.
+"""OpenCV v0.6.1 hover worker bridge compatible with hover.Session.
 
-Keeps all existing safety guarantees:
-  - Foreground + cursor verification via the same HoverOCR PowerShell worker
-  - Strictly read-only on personal inventory DB
-  - Zero screenshots written to disk
-  - 10-second tooltip hold with icon + quantity-region change probing
-  - Automatic learning of BOTH 75-byte legacy signatures and v2 masked templates
-    when hover OCR matches an exact, non-conflicting item (no manual F8/PNG)
+Works identically for BOTH live desktop hover (`path=None`) and saved image tests:
+  - Reuses the single foreground-checked capture from HoverOCR (ZERO extra screen captures)
+  - Transfers only the 80x80 slot patch (25 KB) in memory on legacy success
+  - Transfers the already-captured hover region in memory when legacy fails ->
+    runs scale-adaptive OpenCV tooltip detection + warm in-memory Windows OCR (+ optional fallback)
+  - Strictly read-only on personal inventory DB; zero screenshots written to disk
+  - Preserves 10-second tooltip hold with icon + quantity-region (`QtySig`) change probing
+  - Auto-learns unique non-conflicting masked OpenCV templates on confirmed exact matches
 """
 
 from __future__ import annotations
 
 from concurrent.futures import CancelledError
+import re
 import threading
+import time
 
 import cv2
 import numpy as np
 
 from hover_ocr import HoverOCR
+from vision_v2.geometry import estimate_grid_geometry
 from vision_v2.landmarks import analyze_layout
-from vision_v2.matcher import IconLibrary, legacy_signature_75_array
+from vision_v2.matcher import IconLibrary, legacy_signature_75_array, normalize_slot
 from vision_v2.ocr_adapter import HybridOCR
 from vision_v2.tooltip import detect_tooltip
 
@@ -28,50 +32,68 @@ ENGINE_LEGACY = "legacy"
 ENGINE_OPENCV = "opencv_v2"
 ENGINE_KEY = "vision.engine.v1"
 
+_QTY_RE = re.compile(r"(?:QTY\s*)?[x×]\s*([1-9][0-9]{0,3})\b", re.IGNORECASE)
 
-def _bag_summary_from_layout(bgr: np.ndarray, icon: bytes | None, slot: tuple[int, int, int, int]) -> str:
-    """Build a read-only bag status string using landmark-anchored v2 layout restoration."""
-    _, _, grids, _, _ = analyze_layout(bgr, detect_tip=True, read_qty=True)
+
+def _compute_qty_sig(bgr_patch: np.ndarray) -> tuple[int, ...] | None:
+    """Compute the exact 16-bin bottom-right ink fingerprint matching win_ocr.Tooltip.QtySig."""
+    h, w = bgr_patch.shape[:2]
+    if h < 24 or w < 24:
+        return None
+    is_wide = w > int(round(h * 1.4))
+    target_w = 164 if is_wide else 80
+    if (w, h) != (target_w, 80):
+        interp = cv2.INTER_AREA if h > 80 else cv2.INTER_LINEAR
+        patch = cv2.resize(bgr_patch, (target_w, 80), interpolation=interp)
+    else:
+        patch = bgr_patch
+    sub = patch[56:76, target_w - 36:target_w - 4]  # (20, 32, 3) -> 4x4 bins of 5x8
+    ink = (sub.min(axis=2) >= 115).reshape(4, 5, 4, 8).sum(axis=(1, 3))
+    return tuple(int(v) for v in ink.ravel())
+
+
+def _bag_summary_from_layout(bgr: np.ndarray, slot: tuple[int, int, int, int]) -> tuple[str, int | None, int | None, str]:
+    """Build a read-only bag summary + counts + screen_type via landmark-anchored v2 restoration."""
+    stype, _, grids, _, _ = analyze_layout(bgr, detect_tip=True, read_qty=True)
     bag_grids = [g for g in grids if g.region == "bag"]
     if not bag_grids:
-        return ""
+        return "", None, None, stype
     cells = bag_grids[0].cells
+    total_slots = len(cells)
     occupied = [c for c in cells if not c.blocked and not c.empty]
     occluded = [c for c in cells if c.blocked or c.occluded]
+    occ_count = len(occluded)
     current = next(
         (c for c in occupied
          if slot is not None and len(slot) == 4
          and abs(c.x - slot[0]) <= 2 and abs(c.y - slot[1]) <= 2),
         None,
     )
-    if occluded and not current:
-        return ""
-    summary = "화면 가방 · 일부 가림" if occluded else f"화면 가방 {len(occupied)}/{len(cells)}칸"
+    if occ_count and not current:
+        return "", total_slots, occ_count, stype
+    summary = "화면 가방 · 일부 가림" if occ_count else f"화면 가방 {len(occupied)}/{total_slots}칸"
     if current:
         if current.marker and current.number is not None:
             label = "용량" if current.marker == "capacity" else "기호"
-            return f"{summary} · 현재 칸 {label} {current.number}"
+            return f"{summary} · 현재 칸 {label} {current.number}", total_slots, occ_count, stype
         if current.qty is not None:
-            return f"{summary} · 현재 칸 {current.qty}개"
-        return f"{summary} · 현재 칸"
-    return summary
+            return f"{summary} · 현재 칸 {current.qty}개", total_slots, occ_count, stype
+        return f"{summary} · 현재 칸", total_slots, occ_count, stype
+    return summary, total_slots, occ_count, stype
 
 
 class OpenCVHoverWorker:
-    """Selectable v0.6.0 hover worker combining HoverOCR foreground safety + v2 template learning.
-
-    Delegates desktop capture, foreground/cursor verification, Windows OCR, and
-    lightweight slot+quantity probing to HoverOCR, while additionally capturing
-    only the confirmed 80x80 square patch in memory to teach the v2 masked
-    template library when an exact hover match succeeds.
-    """
+    """Selectable v0.6.1 hover worker: real-time OpenCV fallback + in-memory template learning."""
 
     can_probe = True
+    can_learn_v2 = True
+    selected_engine = ENGINE_OPENCV
 
     def __init__(self, store=None, *, read_bag: bool = False):
         self.store = store
         self.read_bag = read_bag
-        self._inner = HoverOCR(read_bag=read_bag)
+        self._inner = HoverOCR(read_bag=read_bag, want_patch=True, want_fallback_frame=True)
+        # Load IconLibrary on the creator (Tk) thread; identify() is pure in-memory NumPy and thread-safe.
         self._library = IconLibrary(store) if store is not None else None
         self._ocr = HybridOCR(allow_fallback=True)
         self._closed = threading.Event()
@@ -80,6 +102,14 @@ class OpenCVHoverWorker:
         self.alternative = ""
         self.stack_qty = None
         self.qty_sig = None
+        self.executed_engine = ENGINE_LEGACY
+        self.ocr_ms = 0.0
+        self.total_ms = 0.0
+        self.match_confidence: float | None = None
+        self.match_source = ""
+        self.bag_total_slots: int | None = None
+        self.bag_occluded_slots: int | None = None
+        self.screen_type = "unknown"
         self.last_patch: np.ndarray | None = None
 
     def prepare(self) -> None:
@@ -90,14 +120,54 @@ class OpenCVHoverWorker:
     def probe_slot(self, slot, icon, *, hwnd, point, path=None, qty_sig=None) -> bool:
         if self._closed.is_set():
             raise CancelledError()
+        # Legacy single-slot C# probe expects 80x80 or 164x80; non-FHD scaled slots hold cleanly until exit/timeout.
+        if slot[2] not in (80, 164) or slot[3] != 80:
+            return True
         return self._inner.probe_slot(slot, icon, hwnd=hwnd, point=point, path=path, qty_sig=qty_sig)
 
+    def _ocr_crop_warm(self, bgr_crop: np.ndarray, *, scale: int = 2, prefix_qty: bool = False) -> tuple[str, float]:
+        """OCR an in-memory BGR crop via the warm PowerShell worker (zero disk writes)."""
+        if bgr_crop.size == 0:
+            return "", 0.0
+        up = cv2.resize(bgr_crop, (bgr_crop.shape[1] * scale, bgr_crop.shape[0] * scale),
+                        interpolation=cv2.INTER_CUBIC)
+        if prefix_qty:
+            # Add white canvas with bold 'QTY' baseline so isolated 'x17' is reliably read by Windows OCR.
+            pad_w = 160
+            canvas = np.full((max(up.shape[0], 48), up.shape[1] + pad_w, 3), 255, dtype=np.uint8)
+            cv2.putText(canvas, "QTY", (78, 34), cv2.FONT_HERSHEY_SIMPLEX, 1.0, (0, 0, 0), 2, cv2.LINE_AA)
+            canvas[:up.shape[0], pad_w:pad_w + up.shape[1]] = up
+            up = canvas
+        ok, enc = cv2.imencode(".png", up)
+        if not ok:
+            return "", 0.0
+        lines, ms = self._inner.ocr_png_bytes(enc.tobytes())
+        return " ".join(lines).strip(), ms
+
+    def _evaluate_match_confidence(self, patch: np.ndarray | None) -> None:
+        self.match_confidence = None
+        self.match_source = ""
+        if patch is None or self._library is None:
+            return
+        res = self._library.identify(patch, is_hover=True)
+        self.match_confidence = round(float(res.score), 4)
+        self.match_source = res.source
+
     def read(self, region, *, hwnd, point, path=None, bounds=None, retry=False):
+        t0 = time.perf_counter()
         if self._closed.is_set():
             raise CancelledError()
         self.last_reason = self.bag_note = self.alternative = ""
         self.stack_qty = None
         self.qty_sig = None
+        self.executed_engine = ENGINE_LEGACY
+        self.ocr_ms = 0.0
+        self.total_ms = 0.0
+        self.match_confidence = None
+        self.match_source = ""
+        self.bag_total_slots = None
+        self.bag_occluded_slots = None
+        self.screen_type = "unknown"
         self.last_patch = None
 
         result = self._inner.read(region, hwnd=hwnd, point=point, path=path, bounds=bounds, retry=retry)
@@ -106,49 +176,140 @@ class OpenCVHoverWorker:
         self.alternative = self._inner.alternative
         self.stack_qty = self._inner.stack_qty
         self.qty_sig = self._inner.qty_sig
+        self.ocr_ms = self._inner.ocr_ms
+        self.bag_total_slots = self._inner.bag_total_slots
+        self.bag_occluded_slots = self._inner.bag_occluded_slots
+        self.screen_type = self._inner.screen_type
 
-        # Fallback to v2 scale-adaptive tooltip detector on file/non-FHD frames when legacy returns None.
-        if result is None and path is not None:
+        # Path 1: Legacy HoverOCR succeeded — extract 80x80 patch directly from in-memory BGRA (works for path=None!).
+        if result is not None:
+            self.executed_engine = ENGINE_LEGACY
+            raw_patch = self._inner.slot_patch_bgra
+            if raw_patch is not None and len(raw_patch) == 4 * 80 * 80:
+                bgra = np.frombuffer(raw_patch, dtype=np.uint8).reshape((80, 80, 4))
+                self.last_patch = bgra[:, :, :3].copy()
+            elif path is not None:
+                _, _, slot = result
+                if slot[2] == 80 and slot[3] == 80:
+                    buf = np.fromfile(str(path), dtype=np.uint8)
+                    bgr_file = cv2.imdecode(buf, cv2.IMREAD_COLOR)
+                    if bgr_file is not None:
+                        sx, sy, sw, sh = slot
+                        if 0 <= sx and 0 <= sy and sx + sw <= bgr_file.shape[1] and sy + sh <= bgr_file.shape[0]:
+                            self.last_patch = bgr_file[sy:sy + sh, sx:sx + sw].copy()
+            self._evaluate_match_confidence(self.last_patch)
+            self.total_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+            return result
+
+        # Never run fallback if foreground/cursor guard aborted the capture.
+        if self.last_reason == "frame":
+            self.executed_engine = "none"
+            self.total_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+            return None
+
+        # Path 2: Real-time OpenCV fallback on the ALREADY-captured hover region (works for BOTH path=None & files!).
+        # Zero additional screen captures!
+        region_bgr: np.ndarray | None = None
+        rx, ry, rw, rh = region
+        raw_frame = self._inner.fallback_frame_bgra
+        if raw_frame is not None and len(raw_frame) == 4 * rw * rh:
+            region_bgr = np.frombuffer(raw_frame, dtype=np.uint8).reshape((rh, rw, 4))[:, :, :3].copy()
+        elif path is not None:
             buf = np.fromfile(str(path), dtype=np.uint8)
-            bgr = cv2.imdecode(buf, cv2.IMREAD_COLOR)
-            if bgr is not None:
-                tip = detect_tooltip(bgr, point=tuple(point))
-                if tip is not None:
-                    tx, ty, tw, th = tip.title_rect
-                    title_crop = bgr[ty:ty + th, tx:tx + tw]
-                    rd = self._ocr.read_title_windows(title_crop, scale=3 if retry else 2)
-                    if not rd.text and self._ocr.allow_fallback:
-                        rd = self._ocr.read_title_fallback(title_crop)
-                    if rd.text:
-                        sx, sy, sw, sh = tip.slot_rect
-                        patch = bgr[sy:sy + sh, sx:sx + sw]
-                        is_sq = abs(sw - sh) <= max(2, int(round(sh * 0.05)))
-                        sig = legacy_signature_75_array(patch).tobytes() if is_sq else None
-                        self.last_patch = patch.copy() if is_sq else None
-                        if self.read_bag:
-                            self.bag_note = _bag_summary_from_layout(bgr, sig, tip.slot_rect)
-                        self.last_reason = ""
-                        return [rd.text], sig, tip.slot_rect
+            full_bgr = cv2.imdecode(buf, cv2.IMREAD_COLOR)
+            if full_bgr is not None and rx >= 0 and ry >= 0 and rx + rw <= full_bgr.shape[1] and ry + rh <= full_bgr.shape[0]:
+                region_bgr = full_bgr[ry:ry + rh, rx:rx + rw].copy()
 
-        # If reading from a local file succeeded, retain the 80x80 patch in memory for v2 template learning.
-        if result is not None and path is not None:
-            _, _, slot = result
-            if slot[2] == 80 and slot[3] == 80:
-                buf = np.fromfile(str(path), dtype=np.uint8)
-                bgr = cv2.imdecode(buf, cv2.IMREAD_COLOR)
-                if bgr is not None:
-                    sx, sy, sw, sh = slot
-                    if 0 <= sx and 0 <= sy and sx + sw <= bgr.shape[1] and sy + sh <= bgr.shape[0]:
-                        self.last_patch = bgr[sy:sy + sh, sx:sx + sw].copy()
-        return result
+        if region_bgr is None:
+            self.total_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+            return None
 
-    def learn_confirmed(self, item_id: str) -> bool:
-        """Persist the masked v2 template after Session confirms an exact non-conflicting hover match."""
-        if self._library is None or self.last_patch is None:
-            return False
-        ok = self._library.add_template(item_id, self.last_patch, persist=True)
+        self.executed_engine = ENGINE_OPENCV
+        local_pt = (int(point[0] - rx), int(point[1] - ry))
+        viewport_w = bounds[2] if (bounds and len(bounds) == 4 and bounds[2] > 0) else None
+        geom = estimate_grid_geometry(region_bgr, viewport_width=viewport_w)
+        tip = detect_tooltip(region_bgr, geom=geom, point=local_pt)
+        if tip is None:
+            self.total_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+            return None
+
+        tx, ty, tw, th = tip.title_rect
+        title_crop = region_bgr[ty:ty + th, tx:tx + tw]
+        ocr_total = self.ocr_ms
+        title_text, ms1 = self._ocr_crop_warm(title_crop, scale=2)
+        ocr_total += ms1
+        alt_text = ""
+        if retry or not title_text:
+            t3, ms3 = self._ocr_crop_warm(title_crop, scale=3)
+            ocr_total += ms3
+            if not title_text:
+                title_text = t3
+            elif t3 and t3 != title_text:
+                alt_text = t3
+        if not title_text and self._ocr.allow_fallback:
+            t_fb0 = time.perf_counter()
+            fb = self._ocr.read_title_fallback(title_crop)
+            ocr_total += (time.perf_counter() - t_fb0) * 1000.0
+            if fb.text:
+                title_text = fb.text
+
+        self.ocr_ms = round(ocr_total, 2)
+        if not title_text:
+            self.last_reason = "title"
+            self.total_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+            return None
+
+        if tip.badge_rect is not None:
+            bx, by, bw, bh = tip.badge_rect
+            badge_crop = region_bgr[by:by + bh, bx:bx + bw]
+            qty_text, ms_q = self._ocr_crop_warm(badge_crop, scale=2, prefix_qty=True)
+            self.ocr_ms = round(self.ocr_ms + ms_q, 2)
+            m = _QTY_RE.search(qty_text)
+            if m:
+                val = int(m.group(1))
+                if 1 <= val <= 9999:
+                    self.stack_qty = val
+
+        sx, sy, sw, sh = tip.slot_rect
+        patch = region_bgr[sy:sy + sh, sx:sx + sw]
+        is_sq = abs(sw - sh) <= max(2, int(round(sh * 0.05)))
+        norm_patch = normalize_slot(patch) if is_sq else None
+        sig75 = legacy_signature_75_array(norm_patch).tobytes() if norm_patch is not None else None
+        if sig75 is not None:
+            # Match HoverOCR dim-art guard: never learn flat/dim descriptors.
+            green_sig = sig75[1::3]
+            if max(green_sig) - min(green_sig) < 6:
+                sig75 = None
+        self.last_patch = norm_patch.copy() if (norm_patch is not None and sig75 is not None) else None
+        self.qty_sig = _compute_qty_sig(patch)
+        self.alternative = alt_text
+        self._evaluate_match_confidence(self.last_patch)
+
+        screen_slot = (sx + rx, sy + ry, sw, sh)
+        # If reading from a saved file and bag summary requested, compute layout from file without capturing screen.
+        if self.read_bag and path is not None:
+            buf = np.fromfile(str(path), dtype=np.uint8)
+            full_bgr = cv2.imdecode(buf, cv2.IMREAD_COLOR)
+            if full_bgr is not None:
+                self.bag_note, self.bag_total_slots, self.bag_occluded_slots, self.screen_type = (
+                    _bag_summary_from_layout(full_bgr, screen_slot)
+                )
+
+        self.last_reason = ""
+        self.total_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+        return [title_text], sig75, screen_slot
+
+    def learn_confirmed(self, item_id: str) -> tuple[bool, str]:
+        """Persist unique non-conflicting masked v2 template on Tk's thread after exact hover match."""
+        if self._library is None:
+            self.last_patch = None
+            return False, "no_library"
+        if self.last_patch is None:
+            return False, "no_patch"
+        patch = self.last_patch
         self.last_patch = None
-        return ok
+        learned, status = self._library.learn_template(item_id, patch, persist=True)
+        return learned, status
 
     def close(self) -> None:
         self._closed.set()

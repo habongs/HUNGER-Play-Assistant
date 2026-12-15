@@ -1,10 +1,12 @@
 """One request per hover. Keep the Windows OCR engine warm, never poll pixels."""
 
 from concurrent.futures import CancelledError
+import base64
 import json
 import threading
+import time
 
-from bag_preview import preview
+from bag_preview import preview_details
 from hover_target import bag_box, standalone_bag_box
 from win_ocr import _ERRORS, _OCR_CORE, _source_path, _start_worker
 
@@ -35,22 +37,24 @@ Add-Type -Name Target -Namespace Hunger -MemberDefinition '
             && GetAncestor(WindowFromPoint(mouse.pos), 2) == h && GetForegroundWindow() == h;
     }'
 
-function Read-Hover($inputData) {
+function Read-Hover($inputData, [ref]$patchOut, [ref]$frameOut) {
     $r = $inputData.region
     $p = $inputData.point
     $image = Get-Frame $inputData {
         [Hunger.Target]::Check($inputData.hwnd, $r[0], $r[1], $r[2], $r[3], $p[0], $p[1])
     }
     if (-not $image) { return @{reason='frame'} }
+    $returned = $null
     try {
         $icon = $null
         $box = Find-Tooltip $image ([ref]$icon) ($p[0]-$r[0]) ($p[1]-$r[1])
-        if (-not $box) { return @{reason='panel'} }
-        if ($box.Count -ne 6) { return @{reason='multiple'} }
+        if (-not $box) { $returned = @{reason='panel'}; return $returned }
+        if ($box.Count -ne 6) { $returned = @{reason='multiple'}; return $returned }
         # Refuse a clipped panel whose title might still match a shorter item.
-        if ($box[0] -le 12 -or $box[5] -ge $image.Width) { return @{reason='clipped'} }
-        if (-not $icon) { return @{reason='slot'} }
+        if ($box[0] -le 12 -or $box[5] -ge $image.Width) { $returned = @{reason='clipped'}; return $returned }
+        if (-not $icon) { $returned = @{reason='slot'}; return $returned }
         # Do not OCR the surrounding desktop, description or equipment stats.
+        $swOcr = [Diagnostics.Stopwatch]::StartNew()
         $title = [Drawing.Rectangle]::new($box[0], $box[1], $box[2], 39)
         $lines = @(Read-Label $image $title $false)
         $other = @()
@@ -59,7 +63,8 @@ function Read-Hover($inputData) {
             $other = @(Read-Label $image $title $false 3)
             if ($lines.Count -ne 1) { $lines = $other }
         }
-        if ($lines.Count -ne 1) { return @{reason='title'} }
+        $swOcr.Stop()
+        if ($lines.Count -ne 1) { $returned = @{reason='title'; ocr_ms=[Math]::Round($swOcr.Elapsed.TotalMilliseconds, 2)}; return $returned }
         $result = @{line=$lines[0]}
         if ($icon.Count -eq 3) {
             $sx = $icon[0]; $sy = $icon[1]; $sw = $icon[2]
@@ -79,14 +84,26 @@ function Read-Hover($inputData) {
         if ($qsig) { $result.qty_sig = $qsig }
         if ($other.Count -eq 1 -and $other[0] -ne $lines[0]) { $result.alt = $other[0] }
         if ($box[4] -gt 0) {
+            $swOcr.Start()
             $badge = [Drawing.Rectangle]::new($box[3], $box[1]+9, $box[4], 24)
             $qtyText = (Read-Label $image $badge $true) -join ''
+            $swOcr.Stop()
             if ($qtyText -match '^QTY\s*[x×]\s*([1-9][0-9]{0,3})$') {
                 $result.qty = [int]$Matches[1]
             }
         }
+        $result.ocr_ms = [Math]::Round($swOcr.Elapsed.TotalMilliseconds, 2)
+        if ($inputData.want_patch -and $sw -eq 80 -and $sx -ge 0 -and $sy -ge 0 -and ($sx + 80) -le $image.Width -and ($sy + 80) -le $image.Height) {
+            $pCrop = $image.Clone([Drawing.Rectangle]::new($sx, $sy, 80, 80), $format)
+            try { $patchOut.Value = Get-ImageBytes $pCrop }
+            finally { $pCrop.Dispose() }
+        }
+        $returned = $result
         return $result
     } finally {
+        if ($inputData.want_fallback_frame -and $returned -and (-not $returned.line) -and $returned.reason -ne 'frame') {
+            $frameOut.Value = Get-ImageBytes $image
+        }
         $image.Dispose()
     }
 }
@@ -117,7 +134,24 @@ while ($null -ne ($request = [Console]::ReadLine())) {
         [Console]::WriteLine((ConvertTo-Json -InputObject $result -Compress))
         continue
     }
-    $result = Read-Hover $job
+    if ($job.ocr_png) {
+        $swOcr = [Diagnostics.Stopwatch]::StartNew()
+        $ms = [IO.MemoryStream]::new([Convert]::FromBase64String($job.ocr_png))
+        $img = [Drawing.Bitmap]::new($ms)
+        try {
+            $lines = @(Read-Image $img)
+            $swOcr.Stop()
+            $result = @{lines=$lines; ocr_ms=[Math]::Round($swOcr.Elapsed.TotalMilliseconds, 2)}
+        } finally {
+            $img.Dispose()
+            $ms.Dispose()
+        }
+        [Console]::WriteLine((ConvertTo-Json -InputObject $result -Compress))
+        continue
+    }
+    $patchBytes = $null
+    $frameBytes = $null
+    $result = Read-Hover $job ([ref]$patchBytes) ([ref]$frameBytes)
     $pixels = $null
     if ($job.bag -and $result.line) {
         # Read only the visible ordinary bag region (right split-screen first,
@@ -140,7 +174,7 @@ while ($null -ne ($request = [Console]::ReadLine())) {
                     $result.bag_side = 'right'
                 }
             } finally { $bag.Dispose() }
-        } else { $result = @{reason='frame'} }
+        } else { $result = @{reason='frame'}; $patchBytes = $null; $frameBytes = $null }
         if ($result.line -and -not $pixels -and $job.bag_left) {
             $r = $job.bag_left
             $job.region = $r
@@ -157,14 +191,20 @@ while ($null -ne ($request = [Console]::ReadLine())) {
                         $result.bag_side = 'left'
                     }
                 } finally { $bag2.Dispose() }
-            } else { $result = @{reason='frame'} }
+            } else { $result = @{reason='frame'}; $patchBytes = $null; $frameBytes = $null }
         }
     }
+    if ($patchBytes) { $result.patch_bytes = $patchBytes.Length }
+    if ($frameBytes) { $result.frame_bytes = $frameBytes.Length }
     [Console]::WriteLine((ConvertTo-Json -InputObject $result -Compress))
-    if ($pixels) {
-        $stream.Write($pixels, 0, $pixels.Length)
+    if ($pixels) { $stream.Write($pixels, 0, $pixels.Length) }
+    if ($patchBytes) { $stream.Write($patchBytes, 0, $patchBytes.Length) }
+    if ($frameBytes) { $stream.Write($frameBytes, 0, $frameBytes.Length) }
+    if ($pixels -or $patchBytes -or $frameBytes) {
         $stream.Flush()
         $pixels = $null
+        $patchBytes = $null
+        $frameBytes = $null
     }
 }
 """
@@ -190,19 +230,41 @@ def _decode(output, region, point):
     return None
 
 
+def _read_exact(stream, size: int) -> bytes:
+    buf = bytearray()
+    while len(buf) < size:
+        chunk = stream.read(size - len(buf))
+        if not chunk:
+            raise OSError("unexpected EOF on worker binary stream")
+        buf.extend(chunk)
+    return bytes(buf)
+
+
 class HoverOCR:
     """Call prepare/read on a worker thread. close() may be called by the UI."""
 
     can_probe = True
+    selected_engine = "legacy"
 
-    def __init__(self, *, read_bag=False):
+    def __init__(self, *, read_bag=False, want_patch=False, want_fallback_frame=False):
         self._process = None
         self._closed = threading.Event()
         self._lock = threading.Lock()
         self.read_bag = read_bag
+        self.want_patch = bool(want_patch)
+        self.want_fallback_frame = bool(want_fallback_frame)
         self.last_reason = self.bag_note = self.alternative = ""
         self.stack_qty = None
         self.qty_sig = None
+        self.executed_engine = "legacy"
+        self.ocr_ms = 0.0
+        self.total_ms = 0.0
+        self.bag_total_slots = None
+        self.bag_occluded_slots = None
+        self.screen_type = "unknown"
+        self.match_confidence = None
+        self.slot_patch_bgra = None
+        self.fallback_frame_bgra = None
 
     def _check(self):
         if self._closed.is_set():
@@ -235,18 +297,29 @@ class HoverOCR:
                 data = json.loads(result)
                 if not isinstance(data, dict):
                     raise OSError()
-                # A small JSON header precedes the optional, exactly sized
-                # binary crop. Avoid base64 or passing raw pixels to Tk.
+                # Small JSON header precedes optional, strictly sized binary payloads
+                # (bag crop, 80x80 slot patch, or fallback hover region). Never write to disk.
                 pixels = None
+                patch_bgra = None
+                frame_bgra = None
                 if "bytes" in data:
                     box = request.get("bag_left") if data.get("bag_side") == "left" else request.get("bag")
                     if not box or type(data["bytes"]) is not int or data["bytes"] != 4 * box[2] * box[3]:
                         raise OSError()
-                    pixels = process.stdout.read(data["bytes"])
-                    if len(pixels) != data["bytes"]:
-                        raise OSError()
+                    pixels = _read_exact(process.stdout, data["bytes"])
                     self._check()
-                return data, pixels
+                if "patch_bytes" in data:
+                    if data["patch_bytes"] != 4 * 80 * 80:
+                        raise OSError()
+                    patch_bgra = _read_exact(process.stdout, data["patch_bytes"])
+                    self._check()
+                if "frame_bytes" in data:
+                    reg = request.get("region")
+                    if not reg or type(data["frame_bytes"]) is not int or data["frame_bytes"] != 4 * reg[2] * reg[3]:
+                        raise OSError()
+                    frame_bgra = _read_exact(process.stdout, data["frame_bytes"])
+                    self._check()
+                return data, pixels, patch_bgra, frame_bgra
             except (OSError, CancelledError, ValueError) as exc:
                 self._reap()
                 self._check()
@@ -259,14 +332,27 @@ class HoverOCR:
         """Optional warmup. No screenshot is taken."""
         self._exchange()
 
+    def ocr_png_bytes(self, png_bytes: bytes) -> tuple[list[str], float]:
+        """Run warm in-memory Windows OCR on an encoded PNG crop (zero disk writes)."""
+        self._check()
+        if not png_bytes or len(png_bytes) > 2 * 1024 * 1024:
+            return [], 0.0
+        b64 = base64.b64encode(png_bytes).decode("ascii")
+        data, _, _, _ = self._exchange(dict(ocr_png=b64))
+        lines = data.get("lines")
+        ocr_ms = float(data.get("ocr_ms", 0.0)) if isinstance(data.get("ocr_ms"), (int, float)) else 0.0
+        if isinstance(lines, list):
+            return [s.strip() for s in lines if isinstance(s, str) and s.strip()], round(ocr_ms, 2)
+        return [], round(ocr_ms, 2)
+
     def probe_slot(self, slot, icon, *, hwnd, point, path=None, qty_sig=None):
         """Check whether the currently displayed single slot still holds the same item and stack count. No OCR."""
         self._check()
         if self._process is None:
             return True
         x, y, w, h = slot
-        data, _ = self._exchange(dict(probe=True, path=_source_path(path, slot),
-                                      region=[x, y, w, h], point=list(point), hwnd=hwnd))
+        data, _, _, _ = self._exchange(dict(probe=True, path=_source_path(path, slot),
+                                            region=[x, y, w, h], point=list(point), hwnd=hwnd))
         if data.get("reason") == "frame":
             return False
         current = data.get("probe")
@@ -294,10 +380,20 @@ class HoverOCR:
 
     def read(self, region, *, hwnd, point, path=None, bounds=None, retry=False):
         """Recognize one highlighted slot. Tests may supply a file in image coordinates."""
+        t0 = time.perf_counter()
         self._check()
         self.last_reason = self.bag_note = self.alternative = ""
         self.stack_qty = None
         self.qty_sig = None
+        self.executed_engine = "legacy"
+        self.ocr_ms = 0.0
+        self.total_ms = 0.0
+        self.bag_total_slots = None
+        self.bag_occluded_slots = None
+        self.screen_type = "unknown"
+        self.match_confidence = None
+        self.slot_patch_bgra = None
+        self.fallback_frame_bgra = None
         path = _source_path(path, region)
         if region is None or not isinstance(point, (list, tuple)) or len(point) != 2:
             raise ValueError("마우스 좌표와 인식 영역을 지정하세요.")
@@ -309,11 +405,13 @@ class HoverOCR:
             raise ValueError("마우스가 지정 영역을 벗어났습니다.")
         if w < 454 or h < 89:
             self.last_reason = "clipped"
+            self.total_ms = round((time.perf_counter() - t0) * 1000.0, 2)
             return None
         bag = bag_box(bounds) if self.read_bag and bounds else None
         bag_left = standalone_bag_box(bounds) if self.read_bag and bounds else None
         payload = dict(path=path, region=region, point=point, hwnd=hwnd,
-                       want_icon=True, retry=retry, bag=bag)
+                       want_icon=True, retry=retry, bag=bag,
+                       want_patch=self.want_patch, want_fallback_frame=self.want_fallback_frame)
         if bag and bounds:
             left, top, width, height = bounds
             payload["full_size"] = [width, height]
@@ -321,10 +419,17 @@ class HoverOCR:
             if bag_left:
                 payload["bag_left"] = bag_left
                 payload["bag_left_origin"] = [bag_left[0] - left, bag_left[1] - top]
-        data, pixels = self._exchange(payload)
+        data, pixels, patch_bgra, frame_bgra = self._exchange(payload)
+        self.slot_patch_bgra = patch_bgra
+        self.fallback_frame_bgra = frame_bgra
+        if isinstance(data.get("ocr_ms"), (int, float)):
+            self.ocr_ms = round(float(data["ocr_ms"]), 2)
         result = _decode(data, region, point)
         if result is None:
             self.last_reason = data.get("reason", "title")
+            if self.last_reason == "frame":
+                self.executed_engine = "none"
+            self.total_ms = round((time.perf_counter() - t0) * 1000.0, 2)
             return None
         alt = data.get("alt")
         if retry and isinstance(alt, str) and 0 < len(alt.strip()) <= 500:
@@ -343,8 +448,11 @@ class HoverOCR:
             rgb = bytearray(bw * bh * 3)
             rgb[0::3], rgb[1::3], rgb[2::3] = pixels[2::4], pixels[1::4], pixels[0::4]
             self._check()
-            self.bag_note = preview(rgb, bw, bh, (bx-left, by-top), (width, height),
-                                    icon, (sx-left, sy-top, sw, sh))
+            self.bag_note, self.bag_total_slots, self.bag_occluded_slots, self.screen_type = preview_details(
+                rgb, bw, bh, (bx - left, by - top), (width, height),
+                icon, (sx - left, sy - top, sw, sh),
+            )
+        self.total_ms = round((time.perf_counter() - t0) * 1000.0, 2)
         return result
 
     def _reap(self):

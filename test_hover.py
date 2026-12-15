@@ -404,8 +404,10 @@ class HoverDiagExportTests(unittest.TestCase):
         bar.last_diag = sample_diag
         with tempfile.TemporaryDirectory() as tmp:
             out = Path(tmp) / "diag.json"
-            with patch.object(hover_ui.filedialog, "asksaveasfilename", return_value=""):
+            with patch.object(hover_ui.filedialog, "asksaveasfilename", return_value="") as ask_cancel:
                 bar.save_diag()
+                init_name = ask_cancel.call_args.kwargs.get("initialfile", "")
+                self.assertRegex(init_name, r"^hover_diagnostic_\d{8}_\d{6}\.json$")
             self.assertFalse(out.exists())
             with patch.object(hover_ui.filedialog, "asksaveasfilename", return_value=str(out)):
                 bar.save_diag()

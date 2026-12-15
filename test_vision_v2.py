@@ -13,6 +13,7 @@ from unittest.mock import patch
 
 import diag_ui
 from grid import Slot, scan_bag
+from hover import Session, VISIBLE
 import hover_ocr
 from hover_target import Sample, capture_box
 from slot_scan import ICONS, decode_icons, signature
@@ -26,8 +27,9 @@ if HAS_OPENCV:
     from vision_v2.benchmark import add_synthetic_badges, imread_unicode, make_synthetic_qhd_case
     from vision_v2.engine import AsyncScreenAnalyzer, VisionV2Engine
     from vision_v2.geometry import detect_slot_grids, estimate_grid_geometry
+    from vision_v2.hover_bridge import OpenCVHoverWorker
     from vision_v2.landmarks import classify_regions
-    from vision_v2.matcher import IconLibrary, build_icon_mask, legacy_signature_75
+    from vision_v2.matcher import IconLibrary, TEMPLATES_V2_KEY, build_icon_mask, legacy_signature_75
     from vision_v2.ocr_adapter import OcrReading
     from vision_v2.tooltip import detect_tooltip
 
@@ -208,7 +210,7 @@ class VisionV2Tests(unittest.TestCase):
         overridden = engine.library.identify(bgr[529:609, 1014:1094])
         self.assertEqual(overridden.item_id, "dup1")
         self.assertEqual(overridden.source, "legacy_confirmed")
-        self.assertEqual(ENGINE_VERSION, "0.6.0")
+        self.assertEqual(ENGINE_VERSION, "0.6.1")
 
     def test_hybrid_two_stage_matcher_caching_async_and_readonly_diag(self):
         # 1. Two-stage hybrid matcher (top_k=6 across 24 distinct templates) retains 100% accuracy under badges.
@@ -339,6 +341,252 @@ class VisionV2Tests(unittest.TestCase):
             self.assertIsNotNone(res)
             self.assertEqual(wkr.stack_qty, 17)
             self.assertTrue(wkr.bag_note.startswith("화면 가방"))
+
+    def test_saved_image_opencv_hover_worker_inmemory_patch_and_dedup(self):
+        """Saved image path: verifies in-memory 80x80 patch streaming, v2 learning, duplicate prevention, and conflict hold."""
+        store = Store(":memory:")
+        self.addCleanup(store.db.close)
+        with store.db:
+            store.db.executemany(
+                "INSERT INTO items(id,ko,en,base_ko,price,quests,active) VALUES(?,?,?,'',500,'[]',1)",
+                [
+                    ("ID_Trophy_Bloat", "부푼 자의 척추", "Bloat Spine"),
+                    ("ID_Fake_Other", "가짜 품목", "Fake Item"),
+                ],
+            )
+        store.put("ID_Trophy_Bloat", "stash", 4)
+
+        p_stash_tip = Path(__file__).resolve().parent / "Import" / "툴팁" / "창고.png"
+        if not p_stash_tip.is_file():
+            self.skipTest("Import/툴팁/창고.png not present locally")
+        bgr = imread_unicode(p_stash_tip)
+        h, w = bgr.shape[:2]
+        cursor = (337, 330)
+        samp = Sample(0, (0, 0, w, h), cursor)
+
+        worker = OpenCVHoverWorker(store, read_bag=True)
+        self.addCleanup(worker.close)
+        worker.prepare()
+
+        # First hover: legacy detector succeeds and streams 80x80 BGRA patch directly in memory.
+        res = worker.read(capture_box(samp, False), hwnd=None, point=cursor, path=str(p_stash_tip), bounds=samp.bounds)
+        self.assertIsNotNone(res)
+        self.assertEqual(worker.selected_engine, "opencv_v2")
+        self.assertEqual(worker.executed_engine, "legacy")
+        self.assertIsNotNone(worker._inner.slot_patch_bgra)
+        self.assertEqual(len(worker._inner.slot_patch_bgra), 4 * 80 * 80)
+        self.assertIsNotNone(worker.last_patch)
+        self.assertEqual(worker.bag_total_slots, 7)
+        self.assertEqual(worker.bag_occluded_slots, 0)
+        self.assertEqual(worker.screen_type, "stash_split")
+        self.assertGreater(worker.ocr_ms, 0.0)
+
+        # Learn template -> newly persisted to vision_v2.templates.v1, stock untouched.
+        learned1, reason1 = worker.learn_confirmed("ID_Trophy_Bloat")
+        self.assertTrue(learned1)
+        self.assertEqual(reason1, "learned")
+        saved_v2 = json.loads(store.get(TEMPLATES_V2_KEY, "[]"))
+        self.assertEqual(len(saved_v2), 1)
+        self.assertEqual(saved_v2[0]["id"], "ID_Trophy_Bloat")
+
+        # Second hover on same item: match_confidence is now high (>0.95) and duplicate write is prevented!
+        res2 = worker.read(capture_box(samp, False), hwnd=None, point=cursor, path=str(p_stash_tip), bounds=samp.bounds)
+        self.assertIsNotNone(res2)
+        self.assertIsNotNone(worker.match_confidence)
+        self.assertGreaterEqual(worker.match_confidence, 0.90)
+        learned2, reason2 = worker.learn_confirmed("ID_Trophy_Bloat")
+        self.assertFalse(learned2)
+        self.assertEqual(reason2, "duplicate")
+        self.assertEqual(len(json.loads(store.get(TEMPLATES_V2_KEY, "[]"))), 1)
+
+        # Conflicting ID with the same visual patch MUST be held and never overwrite existing template!
+        worker.read(capture_box(samp, False), hwnd=None, point=cursor, path=str(p_stash_tip), bounds=samp.bounds)
+        learned3, reason3 = worker.learn_confirmed("ID_Fake_Other")
+        self.assertFalse(learned3)
+        self.assertEqual(reason3, "conflict_template")
+        self.assertEqual(len(json.loads(store.get(TEMPLATES_V2_KEY, "[]"))), 1)
+        self.assertEqual(store.count("ID_Trophy_Bloat", "stash"), 4)
+
+        # Real PowerShell worker fallback_frame_bgra + warm ocr_png_bytes verification on a QHD PNG:
+        qhd_bgr, qhd_pt, _, _ = make_synthetic_qhd_case()
+        qhd_sample = Sample(0, (0, 0, 2560, 1440), qhd_pt)
+        qhd_region = capture_box(qhd_sample, False)
+        with tempfile.TemporaryDirectory() as tmp:
+            qpath = Path(tmp) / "qhd_fallback.png"
+            cv2.imwrite(str(qpath), qhd_bgr)
+            # Legacy C# Find-Tooltip rejects QHD 107px slot -> streams frame_bytes directly from $image!
+            worker.read(qhd_region, hwnd=None, point=qhd_pt, path=str(qpath), bounds=qhd_sample.bounds)
+            self.assertEqual(worker.executed_engine, "opencv_v2")
+            self.assertIsNotNone(worker._inner.fallback_frame_bgra)
+            self.assertEqual(len(worker._inner.fallback_frame_bgra), 4 * qhd_region[2] * qhd_region[3])
+            # Verify warm in-memory ocr_png_bytes works inside the SAME PowerShell worker (zero disk writes).
+            title_crop = bgr[323:362, 393:533]
+            up_title = cv2.resize(title_crop, (title_crop.shape[1] * 2, title_crop.shape[0] * 2),
+                                  interpolation=cv2.INTER_CUBIC)
+            ok_enc, enc = cv2.imencode(".png", up_title)
+            self.assertTrue(ok_enc)
+            ocr_lines, ocr_ms = worker._inner.ocr_png_bytes(enc.tobytes())
+            self.assertTrue(any("부푼" in ln and "척추" in ln for ln in ocr_lines))
+            self.assertGreater(ocr_ms, 0.0)
+
+    def test_live_path_none_inmemory_learning_opencv_fallback_and_diag_json(self):
+        """Mocked path=None live hover tests:
+        A) Legacy succeeds -> in-memory slot_patch_bgra -> auto-learns v2 template, dedups, preserves 10s hold & legacy DB.
+        B) Legacy fails (QHD scaled crop) -> real-time OpenCV fallback on in-memory fallback_frame_bgra (zero extra capture!).
+        """
+        from unittest.mock import Mock
+
+        store = Store(":memory:")
+        self.addCleanup(store.db.close)
+        with store.db:
+            store.db.executemany(
+                "INSERT INTO items(id,ko,en,base_ko,price,quests,active) VALUES(?,?,?,'',1500,'[]',1)",
+                [
+                    ("ID_BackBag_Common02", "채집 바구니", "Foraging Basket"),
+                    ("ID_Rare_SilverDish", "은 접시", "Silver Dish"),
+                ],
+            )
+        store.put("ID_BackBag_Common02", "stash", 2)
+
+        # Build a distinct textured 80x80 BGR patch for 채집 바구니.
+        patch_bgr = np.full((80, 80, 3), 16, dtype=np.uint8)
+        cv2.circle(patch_bgr, (38, 38), 18, (60, 175, 220), -1)
+        cv2.rectangle(patch_bgr, (24, 24), (44, 48), (210, 120, 60), -1)
+        patch_bgra = cv2.cvtColor(patch_bgr, cv2.COLOR_BGR2BGRA).tobytes()
+        sig75 = legacy_signature_75(patch_bgr)
+
+        sample = Sample(44, (0, 0, 1920, 1080), (452, 290))
+        slot = (416, 252, 80, 80)
+
+        worker = OpenCVHoverWorker(store, read_bag=True)
+        self.addCleanup(worker.close)
+
+        def fake_inner_read_ok(region, *, hwnd, point, path=None, bounds=None, retry=False):
+            # Must be live path=None with valid hwnd!
+            self.assertIsNone(path)
+            self.assertEqual(hwnd, 44)
+            worker._inner.last_reason = ""
+            worker._inner.bag_note = "화면 가방 1/22칸"
+            worker._inner.alternative = ""
+            worker._inner.stack_qty = None
+            worker._inner.qty_sig = (0,) * 16
+            worker._inner.ocr_ms = 41.5
+            worker._inner.bag_total_slots = 22
+            worker._inner.bag_occluded_slots = 0
+            worker._inner.screen_type = "stash_split"
+            worker._inner.slot_patch_bgra = patch_bgra
+            worker._inner.fallback_frame_bgra = None
+            return ["채집 바구니"], sig75, slot
+
+        worker._inner.prepare = Mock()
+        worker._inner.read = Mock(side_effect=fake_inner_read_ok)
+        worker._inner.probe_slot = Mock(return_value=True)
+        worker._inner.close = Mock()
+
+        target = Mock(return_value=sample, reason="paused")
+        border, status = Mock(), Mock()
+        session = Session(store, target, Mock(return_value=worker), border, 1000, status)
+        self.addCleanup(session.close)
+
+        def settle(now):
+            session.tick(now)
+            end = time.monotonic() + 3.0
+            while session.pending and time.monotonic() < end:
+                time.sleep(0.002)
+                session.tick(now)
+
+        # Hover 1 (path=None): learns BOTH legacy 75-byte and OpenCV masked template in memory!
+        settle(0.0)
+        settle(0.4)
+        self.assertEqual(border.show.call_count, 1)
+        self.assertEqual(VISIBLE, 10.0)
+        self.assertEqual(len(decode_icons(store.get(TOOLTIPS))), 1)
+        self.assertEqual(len(json.loads(store.get(TEMPLATES_V2_KEY, "[]"))), 1)
+        self.assertEqual(store.count("ID_BackBag_Common02", "stash"), 2)
+
+        diag1 = session.last_diag
+        self.assertEqual(diag1["version"], "0.6.1")
+        self.assertEqual(diag1["selected_engine"], "opencv_v2")
+        self.assertEqual(diag1["executed_engine"], "legacy")
+        self.assertEqual(diag1["ocr_ms"], 41.5)
+        self.assertGreaterEqual(diag1["total_ms"], 0.0)
+        self.assertTrue(diag1["legacy_icon_learned"])
+        self.assertTrue(diag1["opencv_template_learned"])
+        self.assertEqual(diag1["learn_status_reason"], "learned")
+        self.assertEqual(diag1["bag_total_slots"], 22)
+        self.assertEqual(diag1["bag_occluded_slots"], 0)
+        self.assertEqual(diag1["screen_type"], "stash_split")
+
+        # 10-second hold still holds at t=9.5 and hides at t=10.5!
+        settle(9.5)
+        border.hide.assert_not_called()
+        settle(10.5)
+        border.hide.assert_called_once()
+
+        # Hover 2 (path=None) on same item after moving slightly -> duplicate prevented!
+        target.return_value = Sample(44, (0, 0, 1920, 1080), (464, 294))
+        settle(11.0)
+        settle(11.4)
+        self.assertEqual(len(json.loads(store.get(TEMPLATES_V2_KEY, "[]"))), 1)
+        diag2 = session.last_diag
+        self.assertTrue(diag2["legacy_icon_learned"])
+        self.assertFalse(diag2["opencv_template_learned"])
+        self.assertEqual(diag2["learn_status_reason"], "duplicate")
+        self.assertGreaterEqual(diag2["match_confidence"], 0.90)
+
+        # Part B: path=None REAL-TIME OpenCV fallback on QHD (2560x1440) hover crop where legacy fails!
+        qhd_bgr, qhd_pt, _, _ = make_synthetic_qhd_case()
+        qhd_sample = Sample(44, (0, 0, 2560, 1440), qhd_pt)
+        qhd_region = capture_box(qhd_sample, False)
+        rx, ry, rw, rh = qhd_region
+        qhd_crop_bgra = cv2.cvtColor(qhd_bgr[ry:ry + rh, rx:rx + rw], cv2.COLOR_BGR2BGRA).tobytes()
+
+        worker2 = OpenCVHoverWorker(store, read_bag=False)
+        self.addCleanup(worker2.close)
+
+        def fake_inner_read_fail(region, *, hwnd, point, path=None, bounds=None, retry=False):
+            self.assertIsNone(path)
+            self.assertEqual(hwnd, 44)
+            worker2._inner.last_reason = "panel"
+            worker2._inner.ocr_ms = 0.0
+            worker2._inner.slot_patch_bgra = None
+            worker2._inner.fallback_frame_bgra = qhd_crop_bgra  # Already-captured frame in memory!
+            return None
+
+        worker2._inner.prepare = Mock()
+        worker2._inner.read = Mock(side_effect=fake_inner_read_fail)
+        worker2._inner.ocr_png_bytes = Mock(return_value=(["은 접시"], 28.4))
+        worker2._inner.close = Mock()
+
+        target2 = Mock(return_value=qhd_sample, reason="paused")
+        border2, status2 = Mock(), Mock()
+        session2 = Session(store, target2, Mock(return_value=worker2), border2, 1000, status2)
+        self.addCleanup(session2.close)
+
+        session2.tick(0.0)
+        session2.tick(0.4)
+        end = time.monotonic() + 3.0
+        while session2.pending and time.monotonic() < end:
+            time.sleep(0.002)
+            session2.tick(0.4)
+
+        # Must succeed via OpenCV fallback on path=None with ZERO extra screen capture!
+        worker2._inner.read.assert_called_once()
+        border2.show.assert_called_once()
+        diag_qhd = session2.last_diag
+        self.assertTrue(diag_qhd["ok"])
+        self.assertEqual(diag_qhd["item_id"], "ID_Rare_SilverDish")
+        self.assertEqual(diag_qhd["selected_engine"], "opencv_v2")
+        self.assertEqual(diag_qhd["executed_engine"], "opencv_v2")
+        self.assertEqual(diag_qhd["ocr_ms"], 28.4)
+        self.assertTrue(diag_qhd["legacy_icon_learned"])
+        self.assertTrue(diag_qhd["opencv_template_learned"])
+        self.assertEqual(diag_qhd["learn_status_reason"], "learned")
+        # Both previous template (채집 바구니) and new QHD template (은 접시) are preserved!
+        ids_v2 = [e["id"] for e in json.loads(store.get(TEMPLATES_V2_KEY, "[]"))]
+        self.assertEqual(ids_v2, ["ID_BackBag_Common02", "ID_Rare_SilverDish"])
+        self.assertEqual(store.count("ID_BackBag_Common02", "stash"), 2)
+        self.assertIsNone(store.count("ID_Rare_SilverDish", "stash"))
 
 
 if __name__ == "__main__":
