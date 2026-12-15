@@ -37,12 +37,14 @@ def capture_box(sample, retry=False):
 
 
 def bag_box(bounds):
-    """Include the possible header and up to four ordinary rows at FHD."""
+    """Include the right-side '아이템' header and up to four rows (stash, shop, field container)."""
     left, top, w, h = bounds
     if not (1500 <= w <= 2304 and 800 <= h <= 1296):
         return None
-    x, y = w * 47 // 100 - 16, h * 45 // 100 - 48
-    bottom = min(h, h * 57 // 100 + 4 * 84 + 2)
+    # Field container screens place the right inventory column at ~43.6% width (x~837 at FHD).
+    x = max(0, w * 40 // 100 - 24)
+    y = max(0, h * 36 // 100 - 48)
+    bottom = min(h, h * 60 // 100 + 4 * 84 + 2)
     return left + x, top + y, w - x, bottom - y
 
 
@@ -51,9 +53,9 @@ def standalone_bag_box(bounds):
     left, top, w, h = bounds
     if not (1500 <= w <= 2304 and 800 <= h <= 1296):
         return None
-    x = max(0, w * 2 // 100 - 16)
-    y = max(0, h * 12 // 100 - 48)
-    right = min(w, w * 10 // 100 + 12 * 84 + 2)
+    x = max(0, w * 2 // 100 - 20)
+    y = max(0, h * 8 // 100 - 48)
+    right = min(w, w * 10 // 100 + 12 * 84 + 24)
     bottom = min(h, h * 26 // 100 + 4 * 84 + 2)
     return left + x, top + y, right - x, bottom - y
 

@@ -216,7 +216,12 @@ function Initialize-Tooltip {
                         while (i < x - 8 && pixels[line + 53*stride + 4*i] > 235
                                          && pixels[line + 72*stride + 4*i] > 235) i++;
                         if (i - start >= 24 && i - start <= 70) {
-                            titleEnd = System.Math.Max(left + 20, start - 2);
+                            int bLeft = start;
+                            while (bLeft > left + 24 && (pixels[line + 53*stride + 4*(bLeft - 1)] > 90
+                                                         || pixels[line + 72*stride + 4*(bLeft - 1)] > 90)) {
+                                bLeft--;
+                            }
+                            titleEnd = System.Math.Max(left + 20, bLeft - 2);
                             badgeX = start + 1;
                             size = i - start - 2;
                             break;
@@ -329,8 +334,37 @@ function Initialize-Tooltip {
             return key;
         }
 
+        public static int[] QtySig(byte[] p, int width, int height, int x, int y, int slotW) {
+            // Lightweight 4x4 bright-ink grid over bottom-right quantity/ammo region.
+            // Detects stack count or ammo changes on the same icon without running OCR.
+            if (x < 0 || y < 0 || x + slotW > width || y + 80 > height || (slotW != 80 && slotW != 164))
+                return null;
+            int stride = width * 4;
+            int ox = x + slotW - 36;
+            int oy = y + 56;
+            int[] bins = new int[16];
+            int idx = 0;
+            for (int r = 0; r < 4; r++) {
+                for (int c = 0; c < 4; c++) {
+                    int count = 0;
+                    for (int dy = 0; dy < 5; dy++) {
+                        int row = (oy + r * 5 + dy) * stride;
+                        for (int dx = 0; dx < 8; dx++) {
+                            int k = row + (ox + c * 8 + dx) * 4;
+                            int m = p[k];
+                            if (p[k + 1] < m) m = p[k + 1];
+                            if (p[k + 2] < m) m = p[k + 2];
+                            if (m >= 115) count++;
+                        }
+                    }
+                    bins[idx++] = count;
+                }
+            }
+            return bins;
+        }
+
         public static int[] SlotProbe(byte[] p, int width, int height) {
-            // Fast 75-byte signature + highlight check on an isolated single-slot crop.
+            // Fast 75-byte icon signature + 16-bin quantity signature + highlight check.
             if ((width != 80 && width != 164) || height != 80) return null;
             int stride = width * 4;
             bool lit = Edge(p, 0, 4, stride, true, width)
@@ -338,8 +372,14 @@ function Initialize-Tooltip {
                 && Edge(p, 0, stride, 4, true, 80)
                 && Edge(p, (width - 1) * 4, stride, -4, true, 80);
             if (!lit) return null;
-            if (width == 164) return new int[]{164};
-            int[] key = new int[75];
+            int[] q = QtySig(p, width, height, 0, 0, width);
+            if (width == 164) {
+                int[] wideOut = new int[17];
+                wideOut[0] = 164;
+                for (int i = 0; i < 16; i++) wideOut[1 + i] = q[i];
+                return wideOut;
+            }
+            int[] key = new int[91];
             int n = 0;
             for (int dy = 16; dy < 56; dy += 8)
                 for (int dx = 15; dx < 65; dx += 10)
@@ -350,25 +390,30 @@ function Initialize-Tooltip {
                                 sum += p[(dy + j) * stride + (dx + i) * 4 + c];
                         key[n++] = sum / 64;
                     }
+            for (int i = 0; i < 16; i++) key[75 + i] = q[i];
             return key;
         }
 
         public static bool HasBagHeader(byte[] pixels, int width, int height, int left, int top,
                                         int fullW, int fullH, bool standalone) {
             if (width < 168 || height < 168) return false;
-            int x0 = System.Math.Max(9, (fullW * (standalone ? 2 : 45)) / 100 - left);
-            int x1 = System.Math.Min((fullW * (standalone ? 14 : 62)) / 100 - left, width - 81);
-            int y0 = System.Math.Max(38, (fullH * (standalone ? 10 : 38)) / 100 - top);
-            int y1 = System.Math.Min((fullH * (standalone ? 28 : 62)) / 100 - top, height - 81);
+            int x0 = System.Math.Max(9, (fullW * (standalone ? 1 : 38)) / 100 - left);
+            int x1 = System.Math.Min((fullW * (standalone ? 22 : 65)) / 100 - left, width - 81);
+            int y0 = System.Math.Max(42, (fullH * (standalone ? 8 : 32)) / 100 - top);
+            int y1 = System.Math.Min((fullH * (standalone ? 34 : 65)) / 100 - top, height - 81);
             int stride = width * 4;
             for (int y = y0; y < y1; y++) {
                 int row = (y - 38) * stride + 1;
+                int rowTop = (y - 41) * stride + 1;
                 for (int x = x0; x < x1; x++) {
                     int i = row + x * 4;
+                    int j = rowTop + x * 4;
                     int c = pixels[i];
                     if (c <= 160 || pixels[i - 36] <= 160 || pixels[i + 36] <= 160) continue;
+                    if (pixels[j] <= 160 || pixels[j - 36] <= 160 || pixels[j + 36] <= 160) continue;
                     int darkMax = System.Math.Min(95, c - 70);
                     if (pixels[i - 20] <= darkMax && pixels[i + 16] <= darkMax
+                        && pixels[j - 20] <= darkMax && pixels[j + 16] <= darkMax
                         && pixels[i + 4 * stride] <= darkMax && pixels[i + 13 * stride] <= darkMax)
                         return true;
                 }

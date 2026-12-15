@@ -25,6 +25,7 @@ class Slot:
     blocked: bool
     marker: str = ""
     number: int | None = None  # Also includes capacity and charge/currency figures.
+    occluded: bool = False  # True when a known grid slot is covered (e.g. by a tooltip).
 
 
 # Width, top, bottom (exclusive) -> digit and conservative ink-area limits.
@@ -99,23 +100,52 @@ def _read_number(rgb, width, x, y):
     return value, marker
 
 
+def _side_hits(p, start, step, gap):
+    in1 = -gap // 2
+    n = len(p)
+    hits = 0
+    for j in range(3, SIZE - 3, 4):
+        i = start + j * step
+        for shift in (0, in1, -in1):
+            k = i + shift
+            ko = k + gap
+            ki = k - gap
+            if not (0 <= k < n and 0 <= ko < n and 0 <= ki < n):
+                continue
+            bv = p[k]
+            if ((bv >= 26 and ((p[ko] <= 38 and bv - p[ko] >= 10)
+                               or (p[ki] <= 38 and bv - p[ki] >= 10)))
+                    or (bv >= 145 and (bv - p[ki] >= 35 or bv - p[ko] >= 35))):
+                hits += 1
+                break
+    return hits
+
+
 def _frame(p, width, x, y):
-    """All four borders must be visible against dark gutters or dark slot interiors."""
+    """All four borders must be visible against dark gutters, dark interiors, or hover highlight."""
     a = y * width + x
     b = a + (SIZE - 1) * (width + 1)
     for start, step, gap in ((a, 1, -2 * width), (b, -1, 2 * width),
                              (a, width, -2), (b, -width, 2)):
-        hits = 0
-        for j in range(3, SIZE - 3, 4):
-            i = start + j * step
-            if p[i] >= 29 and (p[i + gap] <= 35 or (p[i - gap] <= 35 and p[i] - p[i - gap] >= 12)):
-                hits += 1
-        if hits < 13:
+        if _side_hits(p, start, step, gap) < 13:
             return False
     return True
 
 
-def _slots(rgb, p, width, height, x0, y0, rows, cols=COLS):
+def _bottom_border_visible(p, width, x, y):
+    """Detect a slot whose top is covered by a tooltip while its bottom border still peeks out."""
+    b = (y + SIZE - 1) * width + (x + SIZE - 1)
+    hits = 0
+    for j in range(3, SIZE - 3, 4):
+        i = b - j
+        bv = max(p[i], p[i - width])
+        inner = p[i - 3 * width]
+        if bv >= 26 and inner <= 24 and bv - inner >= 12:
+            hits += 1
+    return hits >= 15
+
+
+def _slots(rgb, p, width, height, x0, y0, rows, cols=COLS, *, preserve_occluded=False):
     result = []
     for row in range(rows):
         y = y0 + row * PITCH
@@ -127,6 +157,7 @@ def _slots(rgb, p, width, height, x0, y0, rows, cols=COLS):
             if x + SIZE + 2 > width:
                 break
             blocked = not _frame(p, width, x, y)
+            occluded = False
             empty = False
             number, marker = None, ""
             if not blocked:
@@ -137,16 +168,37 @@ def _slots(rgb, p, width, height, x0, y0, rows, cols=COLS):
                 blocked = not empty and peak < 34
                 if not empty and not blocked:
                     number, marker = _read_number(rgb, width, x, y)
+            elif preserve_occluded and _bottom_border_visible(p, width, x, y):
+                occluded = True
             line.append(Slot(x, y, SIZE, row, col, None if marker else number,
-                             empty, blocked, marker, number))
+                             empty, blocked, marker, number, occluded))
+        # A real row must contain at least one fully visible slot frame.
         if not any(not s.blocked for s in line):
             break
+        # Keep trailing occluded cells only while contiguous from a visible slot in this row.
+        if preserve_occluded:
+            last_valid = -1
+            for idx, s in enumerate(line):
+                if not s.blocked:
+                    last_valid = idx
+                elif s.occluded and (last_valid == idx - 1):
+                    last_valid = idx
+            line = [
+                Slot(s.x, s.y, s.size, s.row, s.col, s.qty, s.empty, s.blocked, s.marker, s.number, False)
+                if idx > last_valid and s.blocked else s
+                for idx, s in enumerate(line)
+            ]
         result.extend(line)
     # A shorter final row may end in unused space. Keep occluded holes
-    # between frames to preserve row/column positions for review.
-    while result and result[-1].blocked:
+    # between frames and contiguous trailing slots whose bottom border is visible.
+    while result and result[-1].blocked and not result[-1].occluded:
         result.pop()
-    return result
+    # Any remaining blocked slot inside the restored lattice is occluded (never empty/stock 0).
+    return [
+        Slot(s.x, s.y, s.size, s.row, s.col, s.qty, False, True, s.marker, s.number, True)
+        if s.blocked and not s.occluded else s
+        for s in result
+    ]
 
 
 def scan_grid(rgb: bytes, width: int, height: int) -> list[Slot]:
@@ -203,19 +255,28 @@ def _scan_bag_region(rgb, p, width, height, left, top, full_w, full_h, x_pct, y_
             dark_max = min(95, c - 70)
             if (p[i - 5] <= dark_max and p[i + 4] <= dark_max
                     and p[i + 4 * width] <= dark_max and p[i + 13 * width] <= dark_max):
-                slots = _slots(rgb, p, width, height, x, y, 4, cols=cols)
-                if sum(not s.blocked for s in slots[:cols]) >= 2:
-                    return slots
+                best = []
+                best_vis = 0
+                for dy in (0, -1, 1):
+                    for dx in (0, -1, 1):
+                        nx, ny = x + dx, y + dy
+                        if nx < 2 or ny < 2 or nx + SIZE + 2 > width or ny + SIZE + 2 > height:
+                            continue
+                        cand = _slots(rgb, p, width, height, nx, ny, 4, cols=cols, preserve_occluded=True)
+                        vis = sum(not s.blocked for s in cand)
+                        if vis > best_vis:
+                            best, best_vis = cand, vis
+                if best_vis >= 2:
+                    return best
     return []
 
 
 def scan_bag(rgb: bytes, width: int, height: int, *, offset=(0, 0), full_size=None) -> list[Slot]:
-    """Read ordinary bag slots, returning coordinates relative to the supplied RGB.
+    """Read ordinary bag slots anchored from the 3x3 '아이템' header landmark.
 
-    Supports both the split-screen right bag (10 columns, including field
-    containers) and the standalone inventory screen's top-left bag (12 columns).
-    For a crop, offset is its origin in the full game client. All pixel reads
-    stay within the crop.
+    Supports split-screen right bags (stash, shop, and field container screens,
+    10 columns) and the standalone inventory screen's top-left bag (12 columns).
+    Slots covered by a tooltip are retained as blocked/occluded, never empty.
     """
     left, top = offset
     full_w, full_h = full_size if full_size is not None else (width, height)
@@ -223,11 +284,11 @@ def scan_bag(rgb: bytes, width: int, height: int, *, offset=(0, 0), full_size=No
             or left < 0 or top < 0 or left + width > full_w or top + height > full_h):
         return []
     p = rgb[1::3]
-    # The header has three bright squares separated by dark 1 px lines.
-    # Anchor there to avoid counting the tool belt and equipment rows.
-    slots = _scan_bag_region(rgb, p, width, height, left, top, full_w, full_h, (45, 62), (38, 62), COLS)
+    # Anchor on the 3x3 '아이템' mosaic landmark to avoid tool belt/equipment rows
+    # and reconstruct occluded bag structure relative to the header.
+    slots = _scan_bag_region(rgb, p, width, height, left, top, full_w, full_h, (38, 65), (32, 65), COLS)
     if slots:
         return slots
     if full_w >= 1280 and full_h >= 720:
-        return _scan_bag_region(rgb, p, width, height, left, top, full_w, full_h, (2, 14), (10, 28), 12)
+        return _scan_bag_region(rgb, p, width, height, left, top, full_w, full_h, (1, 22), (8, 34), 12)
     return []

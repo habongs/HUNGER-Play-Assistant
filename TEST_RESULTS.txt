@@ -109,3 +109,28 @@ PASS: Stage 3 Head-to-Head Benchmark (vision_v2.benchmark, 6 real FHD PNGs + 2 r
 - Latency: Full-frame grid Legacy mean 56.1 ms (P95 78.9 ms, CPU 45.1 ms) vs v2 mean 270.9 ms (P95 328.3 ms, CPU 226.6 ms); Tooltip detect v2 mean 49.6 ms (P95 101.9 ms) vs Legacy detect+WinRT OCR mean 154.2 ms (P95 452.4 ms); Icon match (40 items) Legacy mean 0.29 ms vs v2 mean 21.7 ms (P95 28.4 ms).
 - Memory & footprint: Legacy stdlib RSS 23.71 MB (0 MB extra deps) vs OpenCV+NumPy RSS 95.56 MB (60.4 MB wheels / 156.74 MB unpacked; .venv total 189.48 MB).
 NOT TESTED: Live-game native FHD standalone inventory and field container screenshots, live QHD gameplay, live SlotProbe refresh during scroll/quick-loot, PaddleOCR/RapidOCR runtime benchmark on live failed titles, simultaneous multi-slot overlay rendering, in-game FPS/1% low impact, and game policy approval.
+
+v0.5.4 + v0.6.0 Windows verification & independent ground-truth benchmark (2026-12-15 KST)
+Environment: Python 3.13.17, Tk 8.6.15, SQLite 3.50.4, Windows PowerShell 5.1, ko/en Windows OCR; optional .venv with opencv-python-headless 5.1.0.95 + numpy 2.5.5.
+PASS: Python compileall (root + vision_v2), 163 unittest cases in .venv (49.79 s, 0 failures/errors), both original ZIP checks (verify.py: 907 items / 11,398 strings / 896 mapped / 11 held; verify_planner.py: 65 quests / 136 requirements), and pure stdlib Python without OpenCV (compileall OK, 33 pass + 6 vision_v2 cleanly skipped).
+PASS: Original full-resolution PNG regression (standalone 1912x1023 & field container 1919x1079):
+- Legacy v0.5.4: both detect 18 bag slots (12+6 with 11 occluded; 10+8 with 12 occluded, 0 occluded marked empty), HoverOCR(read_bag=True) reads x17 and populates non-empty bag_note on both.
+- OpenCV v0.6.0: standalone -> standalone_inventory (bag=18, occ=11, equipment=9, tool_belt=4, field_container=0); field container -> field_container (bag=18, occ=12, equipment=9, tool_belt=4, field_container=2).
+PASS: 10-second hover hold + lightweight QtySig (16-bin bottom-right ink grid) change detection verified for both same-icon quantity change and different-item change in the same slot; zero capture/OCR while inactive.
+PASS: Read-only full-slot diagnostic UI (diag_ui.py), AsyncScreenAnalyzer thread-safe SQLite hint evaluation on caller thread & stale generation discard, and HoverBar engine selection persistence (legacy default / opencv_v2 selectable) with zero inventory writes.
+PASS: Independent Ground-Truth Benchmark (vision_v2.benchmark, zero failures excluded, same E2E scope, real vs synthetic separated):
+- Real Originals (8 full-res frames, 629 GT slots, 55 GT occluded slots, 5 tooltips):
+  * Screen type acc: Legacy 75.0% (6/8) vs OpenCV v0.6.0 100.0% (8/8).
+  * Slot coord recall / precision (IoU>=0.80): Legacy 83.0% / 100.0% vs OpenCV v0.6.0 100.0% / 100.0% (629/629).
+  * Region classification acc: Legacy 83.0% (bag 100%, stash 100%, other 4 regions 0%) vs OpenCV v0.6.0 100.0% across all 6 regions.
+  * Occluded slot recall / FP: Legacy 89.1% (49/55 TP, 0 FP) vs OpenCV v0.6.0 100.0% (55/55 TP, 0 FP).
+  * Quantity accuracy (80 human-transcribed slots on 창고와 가방.png): Legacy 100.0% vs OpenCV v0.6.0 100.0%.
+  * Tooltip detection (5 real frames): Legacy 100.0% (5/5, badge 4/4, bag_note 4/4) vs OpenCV v0.6.0 100.0% (5/5, mean 22.3 ms, P95 24.6 ms).
+  * Cross-view item ID matching (34 pos / 44 neg): Legacy 100.0% acc / 0.0% miss / 0.0% FPR (mean 0.254 ms / P95 0.352 ms) vs OpenCV v0.6.0 Hybrid 100.0% acc / 0.0% miss / 0.0% FPR (mean 0.389 ms / P95 0.870 ms -> target <=1 ms achieved).
+  * Full-screen E2E initial latency (8 frames x 3 runs): Legacy mean 94.2 ms / P95 147.7 ms / max 163.3 ms (CPU 93.8 ms, stash+bag only) vs OpenCV v0.6.0 mean 182.5 ms / P95 226.7 ms / max 243.0 ms (CPU 291.7 ms SIMD, all 6 regions -> target <=300 ms achieved).
+  * Changed-slot (1 slot) incremental re-analysis: OpenCV v0.6.0 mean 43.4 ms / P95 53.4 ms / max 53.4 ms (target <=100 ms achieved).
+  * Process Working Set RSS: OpenCV+NumPy 94.8 MB (stdlib baseline 23.7 MB).
+- Synthetic Cases (reported separately):
+  * QHD 2560x1440 (47 slots, 15 occluded): Legacy 0.0% vs OpenCV v0.6.0 100.0% screen/coord/region, 15/15 occluded (0 FP), tooltip OK, 209.6 ms E2E.
+  * Badge (!, qty, durability) + hover-glow perturbation (34 real items): Legacy 11.8% (4/34) vs OpenCV v0.6.0 Hybrid 100.0% (34/34).
+NOT TESTED / REMAINING LIMITS: Live in-game execution of HoverBar OpenCV mode, live QtySig refresh during in-game stack split/consume/scroll, live QHD/DPI-scaled game screenshots, varied field container layouts (e.g. 4x4/5x5 chests) and multi-item merchant grids, real-time all-slot overlay rendering (deferred to v0.7.0), automatic inventory sync (deferred until accuracy & policy verification), FPS/1% low impact, and game policy approval.

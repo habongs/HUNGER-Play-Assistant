@@ -113,8 +113,12 @@ class HoverTests(unittest.TestCase):
         self.assertEqual(capture_box(sample), (-1920, 0, 620, 100))
         self.assertEqual(capture_box(replace(sample, point=(-1, 1079))), (-621, 669, 621, 411))
         self.assertEqual(capture_box(replace(sample, point=(-1, 1079)), True), (-851, 359, 851, 721))
-        self.assertEqual(bag_box(SAMPLE.bounds), (-1034, 438, 1034, 515))
-        self.assertEqual(standalone_bag_box(SAMPLE.bounds), (-1898, 81, 1180, 537))
+        self.assertEqual(bag_box(SAMPLE.bounds), (-1176, 340, 1176, 646))
+        self.assertEqual(standalone_bag_box(SAMPLE.bounds), (-1902, 38, 1206, 580))
+        # Field container bag header (824, 506) and first slot (837, 548) on 1919x1079 must lie inside bag_box.
+        fb_box = bag_box((0, 0, 1919, 1079))
+        self.assertTrue(contains(fb_box, (824, 506)))
+        self.assertTrue(contains(fb_box, (837, 548)))
         self.assertIsNone(bag_box((0, 0, 600, 400)))
         self.assertIsNone(standalone_bag_box((0, 0, 600, 400)))
         self.assertFalse(contains(SAMPLE.bounds, (0, 0)))
@@ -260,18 +264,20 @@ class HoverTests(unittest.TestCase):
 
     def test_stationary_item_change_hides_and_refreshes_immediately(self):
         self.worker.can_probe = True
+        self.worker.qty_sig = (0, 0, 0, 0, 10, 5, 12, 8, 14, 4, 10, 6, 0, 0, 0, 0)
         self.worker.probe_slot.return_value = True
         self.settle(0)
         self.settle(0.4)
         self.assertEqual(self.border.show.call_count, 1)
-        # Same item at t=1.0 -> stays visible up to 10s.
+        # Same item and quantity at t=1.0 -> stays visible up to 10s, passing qty_sig to probe_slot.
         self.session.tick(1.0)
         end = time.monotonic() + 2
         while self.session.probe_pending and time.monotonic() < end:
             time.sleep(0.001)
             self.session.tick(1.0)
         self.border.hide.assert_not_called()
-        # Item changes under stationary pointer at t=1.6 -> hides immediately and re-reads!
+        self.assertEqual(self.worker.probe_slot.call_args.kwargs["qty_sig"], self.worker.qty_sig)
+        # Item or stack quantity changes under stationary pointer at t=1.6 -> hides immediately and re-reads!
         self.worker.probe_slot.return_value = False
         self.session.tick(1.6)
         end = time.monotonic() + 2
@@ -407,3 +413,9 @@ class HoverDiagExportTests(unittest.TestCase):
             self.assertEqual(saved, sample_diag)
             self.assertNotIn("pixels", saved)
             self.assertNotIn("stock", saved)
+
+        # Engine selection persists to settings without touching inventory tables.
+        bar.engine_var.set(hover_ui.ENGINE_LABELS["legacy"])
+        bar.change_engine()
+        self.assertEqual(store.get(hover_ui.ENGINE_KEY), "legacy")
+        self.assertEqual(store.db.execute("SELECT COUNT(*) FROM stock").fetchone()[0], 0)

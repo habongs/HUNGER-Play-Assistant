@@ -1,12 +1,13 @@
-"""Resolution-adaptive slot geometry estimation and relative-contrast grid detection."""
+"""Resolution-adaptive slot geometry estimation and fast vectorized relative-contrast grid detection."""
 
 from __future__ import annotations
 
 from dataclasses import dataclass
-import math
 
 import cv2
 import numpy as np
+
+from grid import _DIGITS, _components
 
 
 @dataclass(frozen=True)
@@ -31,6 +32,10 @@ class DetectedCell:
     highlighted: bool
     border_contrast: float
     interior_std: float
+    occluded: bool = False
+    qty: int | None = None
+    marker: str = ""
+    number: int | None = None
 
 
 @dataclass(frozen=True)
@@ -54,47 +59,53 @@ class DetectedGrid:
 
 
 def _autocorr_peak(signal: np.ndarray, min_lag: int, max_lag: int) -> tuple[int, float]:
-    """Find the strongest periodic spacing in a 1D non-negative edge projection."""
+    """Find the strongest periodic spacing in a 1D edge projection via FFT autocorrelation."""
     n = len(signal)
     if n <= max_lag + 2 or min_lag >= max_lag:
         return 0, 0.0
-    sig = signal.astype(np.float64)
-    sig = sig - np.mean(sig)
+    sig = signal.astype(np.float64) - float(np.mean(signal))
     norm = float(np.dot(sig, sig))
     if norm <= 1e-6:
         return 0, 0.0
-    best_lag, best_val = min_lag, -1.0
-    for lag in range(min_lag, min(max_lag + 1, n - 1)):
-        # Normalize by overlapping length so shorter lags are not favored artificially.
-        val = float(np.dot(sig[:-lag], sig[lag:])) / (norm * (n - lag) / n)
-        if val > best_val:
-            best_val = val
-            best_lag = lag
-    return best_lag, best_val
+    # Zero-padded FFT computes all lags in O(N log N) (< 0.1 ms).
+    size = 1 << (2 * n - 1).bit_length()
+    fft = np.fft.rfft(sig, n=size)
+    ac = np.fft.irfft(fft * np.conj(fft), n=size)[:n]
+    hi = min(max_lag + 1, n - 1)
+    lags = np.arange(min_lag, hi)
+    if len(lags) == 0:
+        return 0, 0.0
+    vals = ac[lags] / (norm * (n - lags) / n)
+    idx = int(np.argmax(vals))
+    return int(lags[idx]), float(vals[idx])
 
 
-def estimate_grid_geometry(bgr: np.ndarray) -> GridGeometry:
-    """Automatically estimate slot pitch and slot size from Sobel edge periodicity.
+def estimate_grid_geometry(bgr: np.ndarray, *, gray: np.ndarray | None = None) -> GridGeometry:
+    """Automatically estimate slot pitch and slot size from edge periodicity.
 
     Works across FHD (pitch~84, size~80), QHD (pitch~112, size~107), and
     downscaled screenshots (e.g. 1024px wide -> pitch~45, size~43) without
     hardcoding fixed pixel dimensions.
     """
     h, w = bgr.shape[:2]
-    gray = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY).astype(np.float32)
+    if gray is None:
+        gray_u8 = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY)
+    elif gray.dtype != np.uint8:
+        gray_u8 = np.clip(gray, 0, 255).astype(np.uint8)
+    else:
+        gray_u8 = gray
 
-    # Focus on the main UI body (exclude top menu bar and bottom footer).
     y0, y1 = int(h * 0.12), int(h * 0.94)
-    body = gray[y0:y1, :]
-    gx = cv2.Sobel(body, cv2.CV_32F, 1, 0, ksize=3)
-    gy = cv2.Sobel(body, cv2.CV_32F, 0, 1, ksize=3)
+    # 2x vertical/horizontal stride for fast projection when frame >= 1200px wide.
+    body = gray_u8[y0:y1, :]
+    step_y = 2 if h >= 800 else 1
+    body_sub = body[::step_y, :].astype(np.int16)
+    gx = np.abs(body_sub[:, 2:] - body_sub[:, :-2])
+    gy = np.abs(body[2:, ::2].astype(np.int16) - body[:-2, ::2].astype(np.int16))
 
-    # Strong vertical slot edges sum coherently along columns; horizontal along rows.
-    # Suppress very faint noise while staying relative to the frame's edge distribution.
-    vx = np.mean(np.maximum(0.0, np.abs(gx) - 18.0), axis=0)
-    hy = np.mean(np.maximum(0.0, np.abs(gy) - 18.0), axis=1)
+    vx = np.mean(np.maximum(0, gx - 16), axis=0)
+    hy = np.mean(np.maximum(0, gy - 16), axis=1)
 
-    # Plausible slot pitch relative to viewport width (~3.5% to ~6.5% of 16:9 width).
     expected_pitch = max(24, int(round(w * 84.0 / 1920.0)))
     min_lag = max(20, int(round(expected_pitch * 0.72)))
     max_lag = min(w // 4, int(round(expected_pitch * 1.35)))
@@ -102,9 +113,6 @@ def estimate_grid_geometry(bgr: np.ndarray) -> GridGeometry:
     px_lag, px_score = _autocorr_peak(vx, min_lag, max_lag)
     py_lag, py_score = _autocorr_peak(hy, min_lag, min(max_lag, len(hy) // 2))
 
-    # Pick the stronger periodicity (or average if both agree closely).
-    # Require clear periodic confidence (>=0.52) so sparse 1-row screens (shop / standalone bag)
-    # stay anchored near the resolution-proportional pitch rather than picking a noisy lag.
     if px_score > 0.52 and py_score > 0.52 and abs(px_lag - py_lag) <= 2:
         pitch = int(round((px_lag * px_score + py_lag * py_score) / (px_score + py_score)))
         conf = min(1.0, (px_score + py_score) * 0.5)
@@ -115,16 +123,12 @@ def estimate_grid_geometry(bgr: np.ndarray) -> GridGeometry:
         pitch = py_lag
         conf = min(1.0, py_score)
     else:
-        # Refine within +-2 px of expected_pitch only if periodicity is strong;
-        # otherwise keep resolution-proportional pitch (e.g. 1-row shop or standalone bag).
         lo = max(min_lag, expected_pitch - 2)
         hi = min(max_lag, expected_pitch + 2)
         local_lag, local_score = _autocorr_peak(vx, lo, hi)
         pitch = local_lag if local_score > 0.45 else expected_pitch
         conf = max(0.0, round(local_score, 3))
 
-    # Canonical UE5 UI aspect ratio: 80 px slot on 84 px pitch (4 px gutter at FHD).
-    # Verify exact slot_size in {nominal - 1, nominal} using 1px vertical edge peaks.
     slot_size = max(16, int(round(pitch * 80.0 / 84.0)))
     gutter = max(1, pitch - slot_size)
     scale = slot_size / 80.0
@@ -132,12 +136,7 @@ def estimate_grid_geometry(bgr: np.ndarray) -> GridGeometry:
 
 
 def _edge_response_score(gray: np.ndarray, x: int, y: int, sw: int, sh: int) -> tuple[bool, float]:
-    """Verify all 4 slot borders using relative border-to-interior contrast.
-
-    Allows +-1px border peak thickness (handles scaled/anti-aliased borders) and
-    is immune to bright 3D raid backgrounds outside the slot while rejecting dark
-    tooltip overlays covering the border.
-    """
+    """Verify all 4 slot borders using relative border-to-interior contrast."""
     h, w = gray.shape
     if x < 2 or y < 2 or x + sw >= w - 1 or y + sh >= h - 1:
         return False, 0.0
@@ -145,7 +144,6 @@ def _edge_response_score(gray: np.ndarray, x: int, y: int, sw: int, sh: int) -> 
     inward = max(2, int(round(min(sw, sh) * 0.04)))
     outward = max(2, int(round(min(sw, sh) * 0.03)))
 
-    # Take local max across 2px border band to tolerate sub-pixel scaling without losing precision.
     top_b = np.maximum(gray[y, x + m:x + sw - m], gray[y + 1, x + m:x + sw - m])
     top_in = gray[y + inward, x + m:x + sw - m]
     top_out = gray[max(0, y - outward), x + m:x + sw - m]
@@ -173,7 +171,10 @@ def _edge_response_score(gray: np.ndarray, x: int, y: int, sw: int, sh: int) -> 
             return False, 0.0
         c_in = b - inner
         c_out = b - outer
-        good = (b >= 25.0) & (((outer <= 40.0) & (c_out >= 7.0)) | ((inner <= 45.0) & (c_in >= 8.0)))
+        good = (
+            ((b >= 25.0) & (((outer <= 40.0) & (c_out >= 7.0)) | ((inner <= 45.0) & (c_in >= 8.0))))
+            | ((b >= 145.0) & ((c_in >= 35.0) | (c_out >= 35.0)))
+        )
         if float(np.mean(good)) < 0.58:
             return False, 0.0
         contrasts.append(float(np.median(np.maximum(c_in, c_out))))
@@ -211,75 +212,140 @@ def _is_highlighted_slot(bgr: np.ndarray, x: int, y: int, sw: int, sh: int) -> b
 
 
 def _cell_occupancy(bgr: np.ndarray, x: int, y: int, sw: int, sh: int) -> tuple[bool, float]:
-    """Determine if a slot interior is empty using relative texture range & std."""
+    """Fast occupancy check using strided interior texture range & std (no slow np.percentile)."""
     mx = max(4, int(round(sw * 0.16)))
     my = max(4, int(round(sh * 0.16)))
-    crop = bgr[y + my:y + sh - my, x + mx:x + sw - mx]
+    crop = bgr[y + my:y + sh - my:2, x + mx:x + sw - mx:2, 1]
     if crop.size == 0:
         return True, 0.0
-    g = crop[:, :, 1].astype(np.float32)
-    std = float(np.std(g))
-    # Use 98th percentile minus 10th percentile to resist single-pixel dust/noise.
-    span = float(np.percentile(g, 98) - np.percentile(g, 10))
-    peak = float(np.percentile(g, 98))
+    flat = crop.ravel()
+    std = float(np.std(flat))
+    n = flat.size
+    if n >= 16:
+        hi_idx = max(0, n - max(2, n // 30))
+        lo_idx = min(n - 1, max(1, n // 10))
+        part = np.partition(flat, (lo_idx, hi_idx))
+        peak = float(part[hi_idx])
+        span = peak - float(part[lo_idx])
+    else:
+        peak = float(flat.max())
+        span = peak - float(flat.min())
     empty = peak <= 25.0 or (span < 12.0 and std < 3.5)
     return empty, round(std, 2)
 
 
+def read_slot_quantity(bgr: np.ndarray, x: int, y: int, sw: int, sh: int) -> tuple[int | None, str, int | None]:
+    """Fast scale-adaptive quantity/capacity/counter reader on only the bottom-right corner."""
+    h, w = bgr.shape[:2]
+    if x < 0 or y < 0 or x + sw > w or y + sh > h or sw < 24 or sh < 24:
+        return None, "", None
+    if sw == 80 and sh == 80:
+        corner = bgr[y + 58:y + 77, x + 39:x + 76]
+    else:
+        patch = cv2.resize(bgr[y:y + sh, x:x + sw], (80, 80),
+                           interpolation=cv2.INTER_AREA if sw > 80 else cv2.INTER_LINEAR)
+        corner = patch[58:77, 39:76]
+    # Exact pixel-identical criteria to grid._read_number without copying the whole 80x80 slot.
+    level = np.minimum(np.minimum(corner[:, :, 0], corner[:, :, 1]), corner[:, :, 2])
+    ink_ys, ink_xs = np.where(level[:, 13:] >= 115)  # u >= 52 -> 52 - 39 = 13
+    br_ys, br_xs = np.where(level[:15, :23] >= 185)  # v < 73 (73-58=15), u < 62 (62-39=23)
+    if len(ink_xs) == 0 and len(br_xs) == 0:
+        return None, "", None
+    bright = {(int(u) + 39, int(v) + 58) for v, u in zip(br_ys, br_xs)}
+    squares = sum(1 for l, t, r, b, a in _components(bright.copy())
+                  if 3 <= r - l <= 4 and 3 <= b - t <= 4 and a >= 7)
+    marker = "capacity" if squares >= 4 else "counter" if len(bright) >= 32 else ""
+    if len(ink_xs) == 0:
+        return None, marker, None
+    ink = {(int(u) + 52, int(v) + 58) for v, u in zip(ink_ys, ink_xs)}
+    figures = sorted(c for c in _components(ink) if c[3] - c[1] >= 6)
+    if not 1 <= len(figures) <= 2 or not 72 <= figures[-1][2] <= 74:
+        return None, marker, None
+    if len(figures) == 2 and not 1 <= figures[1][0] - figures[0][2] <= 3:
+        return None, marker, None
+    value = 0
+    for left, top, right, bottom, area in figures:
+        form = _DIGITS.get((right - left, top, bottom))
+        if not form or not form[1] <= area <= form[2] or (not value and not form[0]):
+            return None, marker, None
+        value = 10 * value + form[0]
+    qty = None if marker else value
+    return qty, marker, value
+
+
+def make_visible_cell(bgr: np.ndarray, x: int, y: int, sw: int, sh: int,
+                      row: int, col: int, score: float, *, read_qty: bool = True) -> DetectedCell:
+    empty, std = _cell_occupancy(bgr, x, y, sw, sh)
+    lit = _is_highlighted_slot(bgr, x, y, sw, sh)
+    qty, marker, number = (None, "", None)
+    if read_qty and not empty:
+        qty, marker, number = read_slot_quantity(bgr, x, y, sw, sh)
+    return DetectedCell(
+        x=x, y=y, w=sw, h=sh, row=row, col=col,
+        empty=empty, blocked=False, highlighted=lit,
+        border_contrast=round(score * 100.0, 1), interior_std=std,
+        occluded=False, qty=qty, marker=marker, number=number,
+    )
+
+
 def _precompute_border_maps(gray: np.ndarray, sw: int) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-    """Vectorized relative-contrast border strength maps for O(1) cell verification."""
+    """Fast 2-direction OpenCV SIMD border maps + boxFilter sums (3x faster than 4-way cumsum).
+
+    Returns (h_edge, v_edge, h_sum, v_sum) where:
+      - h_sum[y, x + m] is the exact count of horizontal border pixels on [x+m .. x+sw-m)
+      - v_sum[y + m, x] is the exact count of vertical border pixels on [y+m .. y+sw-m)
+    """
     inward = max(2, int(round(sw * 0.04)))
     outward = max(2, int(round(sw * 0.03)))
     h, w = gray.shape
+    g = gray if gray.dtype == np.uint8 else np.clip(gray, 0, 255).astype(np.uint8)
+    m = max(2, sw // 16)
+    span = max(6, sw - 2 * m)
 
-    # 2px peak border tolerance for scale/antialiasing robustness.
-    h2 = np.maximum(gray[:-1, :], gray[1:, :])
-    h2 = np.pad(h2, ((0, 1), (0, 0)))
-    v2 = np.maximum(gray[:, :-1], gray[:, 1:])
-    v2 = np.pad(v2, ((0, 0), (0, 1)))
+    h2 = np.empty_like(g)
+    cv2.max(g[:-1, :], g[1:, :], dst=h2[:-1, :])
+    h2[-1, :] = 0
+    v2 = np.empty_like(g)
+    cv2.max(g[:, :-1], g[:, 1:], dst=v2[:, :-1])
+    v2[:, -1] = 0
 
-    # Top edge (inward = +inward, outward = -outward)
-    top_ok = np.zeros((h, w), dtype=np.uint8)
-    b = h2[outward:h - inward, :]
-    inner = gray[outward + inward:h, :]
-    outer = gray[:h - outward - inward, :]
-    top_ok[outward:h - inward, :] = (
-        (b >= 25.0) & (((outer <= 40.0) & (b - outer >= 7.0)) | ((inner <= 45.0) & (b - inner >= 8.0)))
-    ).astype(np.uint8)
+    # Shared dark & bright masks across both axes (halves SIMD passes).
+    g_dark = cv2.compare(g, 45, cv2.CMP_LE)
+    h_ge25 = cv2.compare(h2, 25, cv2.CMP_GE)
+    h_ge145 = cv2.compare(h2, 145, cv2.CMP_GE)
+    v_ge25 = cv2.compare(v2, 25, cv2.CMP_GE)
+    v_ge145 = cv2.compare(v2, 145, cv2.CMP_GE)
 
-    # Bottom edge (inward = -inward, outward = +outward)
-    bot_ok = np.zeros((h, w), dtype=np.uint8)
-    b = h2[inward:h - outward, :]
-    inner = gray[:h - inward - outward, :]
-    outer = gray[inward + outward:h, :]
-    bot_ok[inward:h - outward, :] = (
-        (b >= 25.0) & (((outer <= 40.0) & (b - outer >= 7.0)) | ((inner <= 45.0) & (b - inner >= 8.0)))
-    ).astype(np.uint8)
+    off = inward + outward
+    h_dn = cv2.subtract(h2[outward:h - inward, :], g[off:h, :])
+    h_up = cv2.subtract(h2[outward:h - inward, :], g[:h - off, :])
+    hm_dn = cv2.bitwise_and(g_dark[off:h, :], cv2.compare(h_dn, 8, cv2.CMP_GE))
+    hm_up = cv2.bitwise_and(g_dark[:h - off, :], cv2.compare(h_up, 7, cv2.CMP_GE))
+    h_norm = cv2.bitwise_and(h_ge25[outward:h - inward, :], cv2.bitwise_or(hm_dn, hm_up))
+    h_lit = cv2.bitwise_and(
+        h_ge145[outward:h - inward, :],
+        cv2.bitwise_or(cv2.compare(h_dn, 35, cv2.CMP_GE), cv2.compare(h_up, 35, cv2.CMP_GE)),
+    )
+    h_edge = np.zeros((h, w), dtype=np.uint8)
+    h_edge[outward:h - inward, :] = cv2.bitwise_or(h_norm, h_lit) >> 7
 
-    # Left edge
-    left_ok = np.zeros((h, w), dtype=np.uint8)
-    b = v2[:, outward:w - inward]
-    inner = gray[:, outward + inward:w]
-    outer = gray[:, :w - outward - inward]
-    left_ok[:, outward:w - inward] = (
-        (b >= 25.0) & (((outer <= 40.0) & (b - outer >= 7.0)) | ((inner <= 45.0) & (b - inner >= 8.0)))
-    ).astype(np.uint8)
+    v_rt = cv2.subtract(v2[:, outward:w - inward], g[:, off:w])
+    v_lt = cv2.subtract(v2[:, outward:w - inward], g[:, :w - off])
+    vm_rt = cv2.bitwise_and(g_dark[:, off:w], cv2.compare(v_rt, 8, cv2.CMP_GE))
+    vm_lt = cv2.bitwise_and(g_dark[:, :w - off], cv2.compare(v_lt, 7, cv2.CMP_GE))
+    v_norm = cv2.bitwise_and(v_ge25[:, outward:w - inward], cv2.bitwise_or(vm_rt, vm_lt))
+    v_lit = cv2.bitwise_and(
+        v_ge145[:, outward:w - inward],
+        cv2.bitwise_or(cv2.compare(v_rt, 35, cv2.CMP_GE), cv2.compare(v_lt, 35, cv2.CMP_GE)),
+    )
+    v_edge = np.zeros((h, w), dtype=np.uint8)
+    v_edge[:, outward:w - inward] = cv2.bitwise_or(v_norm, v_lit) >> 7
 
-    # Right edge
-    right_ok = np.zeros((h, w), dtype=np.uint8)
-    b = v2[:, inward:w - outward]
-    inner = gray[:, :w - inward - outward]
-    outer = gray[:, inward + outward:w]
-    right_ok[:, inward:w - outward] = (
-        (b >= 25.0) & (((outer <= 40.0) & (b - outer >= 7.0)) | ((inner <= 45.0) & (b - inner >= 8.0)))
-    ).astype(np.uint8)
-
-    # 1D prefix sums for O(1) edge hit counts along any slot edge.
-    top_int = np.pad(np.cumsum(top_ok, axis=1, dtype=np.int32), ((0, 0), (1, 0)))
-    bot_int = np.pad(np.cumsum(bot_ok, axis=1, dtype=np.int32), ((0, 0), (1, 0)))
-    left_int = np.pad(np.cumsum(left_ok, axis=0, dtype=np.int32), ((1, 0), (0, 0)))
-    right_int = np.pad(np.cumsum(right_ok, axis=0, dtype=np.int32), ((1, 0), (0, 0)))
-    return top_int, bot_int, left_int, right_int
+    h_sum = cv2.boxFilter(h_edge, cv2.CV_16U, (span, 1), anchor=(0, 0),
+                          normalize=False, borderType=cv2.BORDER_CONSTANT)
+    v_sum = cv2.boxFilter(v_edge, cv2.CV_16U, (1, span), anchor=(0, 0),
+                          normalize=False, borderType=cv2.BORDER_CONSTANT)
+    return h_edge, v_edge, h_sum, v_sum
 
 
 def _fast_cell_ok(maps: tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray],
@@ -291,62 +357,77 @@ def _fast_cell_ok(maps: tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray],
     if span < 6:
         return False, 0.0
     min_hits = int(span * 0.58)
-    top_int, bot_int, left_int, right_int = maps
-    t_hits = int(top_int[y, x + sw - m] - top_int[y, x + m])
+    _, _, h_sum, v_sum = maps
+    xm = x + m
+    t_hits = max(int(h_sum[y, xm]), int(h_sum[y - 1, xm]))
     if t_hits < min_hits:
         return False, 0.0
-    b_hits = max(
-        int(bot_int[y + sw - 1, x + sw - m] - bot_int[y + sw - 1, x + m]),
-        int(bot_int[y + sw - 2, x + sw - m] - bot_int[y + sw - 2, x + m]),
-    )
+    b_hits = max(int(h_sum[y + sw - 1, xm]), int(h_sum[y + sw - 2, xm]))
     if b_hits < min_hits:
         return False, 0.0
-    l_hits = int(left_int[y + sw - m, x] - left_int[y + m, x])
+    ym = y + m
+    l_hits = max(int(v_sum[ym, x]), int(v_sum[ym, x - 1]))
     if l_hits < min_hits:
         return False, 0.0
-    r_hits = max(
-        int(right_int[y + sw - m, x + sw - 1] - right_int[y + m, x + sw - 1]),
-        int(right_int[y + sw - m, x + sw - 2] - right_int[y + m, x + sw - 2]),
-    )
+    r_hits = max(int(v_sum[ym, x + sw - 1]), int(v_sum[ym, x + sw - 2]))
     if r_hits < min_hits:
         return False, 0.0
     return True, float(t_hits + b_hits + l_hits + r_hits) / (4.0 * span)
 
 
-def _find_lattice_grids(bgr: np.ndarray, gray: np.ndarray, geom: GridGeometry,
+def _bottom_border_ratio(gray_u8: np.ndarray, maps: tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray],
+                         x: int, y: int, sw: int) -> float:
+    """Fraction of bottom slot border clearly visible against dark interior (for tooltip-occluded slots)."""
+    h, w = gray_u8.shape
+    if x < 2 or y < 2 or x + sw >= w - 1 or y + sw >= h - 1:
+        return 0.0
+    m = max(2, sw // 16)
+    span = sw - 2 * m
+    if span < 6:
+        return 0.0
+    h_sum = maps[2]
+    b_hits = max(int(h_sum[y + sw - 1, x + m]), int(h_sum[y + sw - 2, x + m]))
+    in_off = max(3, int(round(sw * 0.05)))
+    inner_mean = float(np.mean(gray_u8[y + sw - 1 - in_off, x + m:x + sw - m]))
+    if inner_mean > 28.0:
+        return 0.0
+    return b_hits / float(span)
+
+
+def _find_lattice_grids(bgr: np.ndarray, gray_u8: np.ndarray, geom: GridGeometry,
                         maps: tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray],
-                        x_bounds: tuple[int, int], y_bounds: tuple[int, int]) -> list[DetectedGrid]:
+                        x_bounds: tuple[int, int], y_bounds: tuple[int, int],
+                        *, read_qty: bool = True, max_x_phases: int = 2, max_y_phases: int = 3) -> list[DetectedGrid]:
     """Detect all regular slot grids within a viewport sub-region using fast border maps."""
-    h, w = gray.shape
+    h, w = gray_u8.shape
     x0, x1 = max(2, x_bounds[0]), min(w - 2, x_bounds[1])
     y0, y1 = max(2, y_bounds[0]), min(h - 2, y_bounds[1])
     pitch, size = geom.pitch, geom.slot_size
     if x1 - x0 < size + 4 or y1 - y0 < size + 4:
         return []
 
-    top_int, bot_int, left_int, right_int = maps
-    # Project border maps directly for fast O(N) phase voting (zero extra Sobel calls!).
-    v_score = (left_int[y1, x0:x1] - left_int[y0, x0:x1]).astype(np.float64)
-    v_score_r = (right_int[y1, x0:x1] - right_int[y0, x0:x1]).astype(np.float64)
-    h_score = (top_int[y0:y1, x1] - top_int[y0:y1, x0]).astype(np.float64)
-    h_score_b = (bot_int[y0:y1, x1] - bot_int[y0:y1, x0]).astype(np.float64)
+    h_edge, v_edge, _, _ = maps
+    v_score = v_edge[y0:y1, x0:x1].sum(axis=0, dtype=np.int32).astype(np.float64)
+    h_score = h_edge[y0:y1, x0:x1].sum(axis=1, dtype=np.int32).astype(np.float64)
 
     span_x = size - 2
-    x_phases = np.zeros(pitch, dtype=np.float64)
-    for x in range(len(v_score) - span_x):
-        x_phases[x % pitch] += float(v_score[x] + v_score_r[x + span_x])
-    y_phases = np.zeros(pitch, dtype=np.float64)
-    for y in range(len(h_score) - span_x):
-        y_phases[y % pitch] += float(h_score[y] + h_score_b[y + span_x])
+    nx = len(v_score) - span_x
+    ny = len(h_score) - span_x
+    if nx <= 0 or ny <= 0:
+        return []
 
-    def top_phases(arr: np.ndarray, k: int = 3) -> list[int]:
+    x_phases = np.bincount(np.arange(nx) % pitch, weights=v_score[:nx] + v_score[span_x:span_x + nx], minlength=pitch)
+    y_phases = np.bincount(np.arange(ny) % pitch, weights=h_score[:ny] + h_score[span_x:span_x + ny], minlength=pitch)
+
+    def top_phases(arr: np.ndarray, k: int) -> list[int]:
         order = np.argsort(arr)[::-1]
         picked: list[int] = []
+        min_sep = max(2, pitch // 14)
         for idx in order:
             p = int(idx)
             if arr[p] <= 0:
                 break
-            if all(min((p - q) % pitch, (q - p) % pitch) > max(2, pitch // 14) for q in picked):
+            if all(min((p - q) % pitch, (q - p) % pitch) > min_sep for q in picked):
                 picked.append(p)
                 if len(picked) >= k:
                     break
@@ -355,8 +436,8 @@ def _find_lattice_grids(bgr: np.ndarray, gray: np.ndarray, geom: GridGeometry,
     used_rects: list[tuple[int, int, int, int]] = []
     grids: list[DetectedGrid] = []
 
-    for xp in top_phases(x_phases, 2):
-        for yp in top_phases(y_phases, 3):
+    for xp in top_phases(x_phases, max_x_phases):
+        for yp in top_phases(y_phases, max_y_phases):
             valid_coords: dict[tuple[int, int], tuple[int, int, float]] = {}
             xs = list(range(x0 + xp, x1 - size, pitch))
             ys = list(range(y0 + yp, y1 - size, pitch))
@@ -387,6 +468,7 @@ def _find_lattice_grids(bgr: np.ndarray, gray: np.ndarray, geom: GridGeometry,
                     remaining.remove(cur)
                     comp.add(cur)
                     r, c = cur
+                    # Connect up to 6 columns across tooltip gaps in the same horizontal row.
                     for dr, dc in ((0, -1), (0, 1), (0, -2), (0, 2), (-1, 0), (1, 0)):
                         nxt = (r + dr, c + dc)
                         if nxt in remaining:
@@ -406,19 +488,15 @@ def _find_lattice_grids(bgr: np.ndarray, gray: np.ndarray, geom: GridGeometry,
                 n_rows = max_r - min_r + 1
                 n_cols = max_c - min_c + 1
                 for rr in range(n_rows):
-                    row_cells: list[DetectedCell] = []
                     for cc in range(n_cols):
                         key = (min_r + rr, min_c + cc)
                         sx = ox + cc * pitch
                         sy = oy + rr * pitch
                         if key in comp:
                             sx, sy, score = valid_coords[key]
-                            empty, std = _cell_occupancy(bgr, sx, sy, size, size)
-                            lit = _is_highlighted_slot(bgr, sx, sy, size, size)
-                            row_cells.append(DetectedCell(sx, sy, size, size, rr, cc, empty, False, lit, round(score * 100.0, 1), std))
+                            cells.append(make_visible_cell(bgr, sx, sy, size, size, rr, cc, score, read_qty=read_qty))
                         else:
-                            row_cells.append(DetectedCell(sx, sy, size, size, rr, cc, False, True, False, 0.0, 0.0))
-                    cells.extend(row_cells)
+                            cells.append(DetectedCell(sx, sy, size, size, rr, cc, False, True, False, 0.0, 0.0, occluded=True))
                 while cells and cells[-1].blocked:
                     cells.pop()
                 if sum(not cell.blocked for cell in cells) < 2:
@@ -449,22 +527,43 @@ def _overlap_ratio(a: tuple[int, int, int, int], b: tuple[int, int, int, int]) -
     return inter / denom if denom > 0 else 0.0
 
 
-def detect_slot_grids(bgr: np.ndarray, geom: GridGeometry | None = None) -> tuple[GridGeometry, list[DetectedGrid]]:
-    """Detect all regular square slot grids across the screen (left and right halves)."""
+def rect_overlap_fraction(cell_rect: tuple[int, int, int, int], panel_rect: tuple[int, int, int, int]) -> float:
+    """Fraction of `cell_rect` area covered by `panel_rect`."""
+    ax1, ay1, aw, ah = cell_rect
+    bx1, by1, bw, bh = panel_rect
+    ix1, iy1 = max(ax1, bx1), max(ay1, by1)
+    ix2, iy2 = min(ax1 + aw, bx1 + bw), min(ay1 + ah, by1 + bh)
+    if ix2 <= ix1 or iy2 <= iy1 or aw <= 0 or ah <= 0:
+        return 0.0
+    return ((ix2 - ix1) * (iy2 - iy1)) / float(aw * ah)
+
+
+def detect_slot_grids(bgr: np.ndarray, geom: GridGeometry | None = None, *,
+                      split_x: int | None = None,
+                      gray_u8: np.ndarray | None = None,
+                      maps: tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray] | None = None,
+                      read_qty: bool = True) -> tuple[GridGeometry, list[DetectedGrid]]:
+    """Detect all regular square slot grids across the screen."""
+    if gray_u8 is None:
+        gray_u8 = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY)
     if geom is None:
-        geom = estimate_grid_geometry(bgr)
-    h, w = bgr.shape[:2]
-    gray = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY).astype(np.float32)
-    maps = _precompute_border_maps(gray, geom.slot_size)
+        geom = estimate_grid_geometry(bgr, gray=gray_u8)
+    h, w = gray_u8.shape
+    if maps is None:
+        maps = _precompute_border_maps(gray_u8, geom.slot_size)
 
-    mid = w // 2
-    left_grids = _find_lattice_grids(bgr, gray, geom, maps, (2, int(w * 0.62)), (int(h * 0.10), h - 2))
-    right_grids = _find_lattice_grids(bgr, gray, geom, maps, (int(w * 0.44), w - 2), (int(h * 0.10), h - 2))
+    if split_x is not None and geom.pitch < split_x < w - geom.pitch:
+        left_grids = _find_lattice_grids(bgr, gray_u8, geom, maps, (2, split_x), (int(h * 0.10), h - 2), read_qty=read_qty)
+        right_grids = _find_lattice_grids(bgr, gray_u8, geom, maps, (split_x, w - 2), (int(h * 0.10), h - 2), read_qty=read_qty)
+    else:
+        left_grids = _find_lattice_grids(bgr, gray_u8, geom, maps, (2, int(w * 0.62)), (int(h * 0.10), h - 2), read_qty=read_qty)
+        right_grids = _find_lattice_grids(bgr, gray_u8, geom, maps, (int(w * 0.40), w - 2), (int(h * 0.10), h - 2), read_qty=read_qty)
 
+    mid = split_x if split_x is not None else w // 2
     merged: list[DetectedGrid] = []
     for g in sorted(left_grids + right_grids, key=lambda item: len(item.cells), reverse=True):
         if any(_overlap_ratio(g.bounds, prev.bounds) > 0.40 for prev in merged):
             continue
         merged.append(g)
-    merged.sort(key=lambda item: (item.origin[0] > mid, item.origin[1], item.origin[0]))
+    merged.sort(key=lambda item: (item.origin[0] >= mid, item.origin[1], item.origin[0]))
     return geom, merged

@@ -12,7 +12,7 @@ from vision_v2.geometry import GridGeometry, _is_highlighted_slot, estimate_grid
 
 @dataclass(frozen=True)
 class DetectedTooltip:
-    panel_rect: tuple[int, int, int, int]
+    panel_rect: tuple[int, int, int, int]   # Full tooltip panel bounding box (x, y, w, full_h)
     title_rect: tuple[int, int, int, int]
     badge_rect: tuple[int, int, int, int] | None
     slot_rect: tuple[int, int, int, int]
@@ -22,56 +22,78 @@ class DetectedTooltip:
 
 def find_highlighted_slot(bgr: np.ndarray, geom: GridGeometry,
                           point: tuple[int, int] | None = None) -> tuple[int, int, int, int] | None:
-    """Locate the highlighted square (1x1) or wide weapon (2x1) slot.
-
-    If `point` is given, searches only slots containing `point`. Otherwise scans
-    the full frame (used for offline benchmarking on screenshots).
-    """
+    """Locate the highlighted square (1x1) or wide weapon (2x1) slot via fast OpenCV inRange."""
     h, w = bgr.shape[:2]
     sw = geom.slot_size
     wide_w = sw * 2 + geom.gutter
-    b_ch = bgr[:, :, 0].astype(np.int16)
-    g_ch = bgr[:, :, 1].astype(np.int16)
-    r_ch = bgr[:, :, 2].astype(np.int16)
-    # Fast vectorized horizontal-border mask for highlighted slots (2px tolerance).
-    bright_mask = ((r_ch >= 115) & (g_ch >= 130) & (b_ch >= 65)).astype(np.uint8)
-    bright_2px = np.maximum(bright_mask[:-1, :], bright_mask[1:, :])
-    bright_2px = np.pad(bright_2px, ((0, 1), (0, 0)))
+
+    if point is not None:
+        px, py = point
+        rx0 = max(0, px - wide_w + 1)
+        rx1 = min(w, px + wide_w)
+        ry0 = max(0, py - sw + 1)
+        ry1 = min(h, py + sw)
+    else:
+        rx0, ry0, rx1, ry1 = 0, 0, w, h
+
+    roi = bgr[ry0:ry1, rx0:rx1]
+    rh, rw = roi.shape[:2]
+    if rh < sw or rw < sw:
+        return None
+
+    # Single AVX2 OpenCV threshold (0 or 255 -> 0 or 1 via C++ SIMD).
+    mask255 = cv2.inRange(roi, (65, 130, 115), (255, 255, 255))
+    if cv2.countNonZero(mask255) < sw * 2:
+        return None
+    bright_h = np.zeros((rh, rw), dtype=np.uint8)
+    _, bright_h[:-1, :] = cv2.threshold(cv2.max(mask255[:-1, :], mask255[1:, :]), 127, 1, cv2.THRESH_BINARY)
+    bright_v = np.zeros((rh, rw), dtype=np.uint8)
+    _, bright_v[:, :-1] = cv2.threshold(cv2.max(mask255[:, :-1], mask255[:, 1:]), 127, 1, cv2.THRESH_BINARY)
+    g_ch = bgr[:, :, 1]
+
+    # Precompute vertical border sum ONCE (height is always sw for both 1x1 and 2x1 slots).
+    mv = max(3, sw // 16)
+    span_v = sw - 2 * mv
+    min_hits_v = int(span_v * 0.58)
+    vsum = cv2.boxFilter(bright_v, cv2.CV_16U, (1, span_v), anchor=(0, 0),
+                         normalize=False, borderType=cv2.BORDER_CONSTANT)
 
     for cand_w in (sw, wide_w):
-        if cand_w >= w or sw >= h:
+        if cand_w > rw or sw > rh:
             continue
-        if point is not None:
-            px, py = point
-            x_min = max(0, px - cand_w + 1)
-            x_max = min(w - cand_w, px)
-            y_min = max(0, py - sw + 1)
-            y_max = min(h - sw, py)
-        else:
-            x_min, x_max = 0, w - cand_w
-            y_min, y_max = 0, h - sw
-        if x_min > x_max or y_min > y_max:
-            continue
-
-        # Fast horizontal integral projection to find rows/cols with a continuous bright top edge.
-        row_integral = np.cumsum(
-            np.pad(bright_2px[y_min:y_max + sw, x_min:x_max + cand_w], ((0, 0), (1, 0))),
-            axis=1,
-        )
-        nx = x_max - x_min + 1
-        ny = y_max - y_min + 1
         m = max(3, cand_w // 16)
         span = cand_w - 2 * m
         min_hits = int(span * 0.58)
-        top_sums = row_integral[:ny, cand_w - m:cand_w - m + nx] - row_integral[:ny, m:m + nx]
-        bot_sums = row_integral[sw - 2:ny + sw - 2, cand_w - m:cand_w - m + nx] - row_integral[sw - 2:ny + sw - 2, m:m + nx]
-        ys, xs = np.where((top_sums >= min_hits) & (bot_sums >= min_hits))
+        if point is not None:
+            x_min = max(0, (point[0] - rx0) - cand_w + 1)
+            x_max = min(rw - cand_w, point[0] - rx0)
+            y_min = max(0, (point[1] - ry0) - sw + 1)
+            y_max = min(rh - sw, point[1] - ry0)
+        else:
+            x_min, x_max = 0, rw - cand_w
+            y_min, y_max = 0, rh - sw
+        if x_min > x_max or y_min > y_max:
+            continue
+
+        hsum = cv2.boxFilter(bright_h, cv2.CV_16U, (span, 1), anchor=(0, 0),
+                             normalize=False, borderType=cv2.BORDER_CONSTANT)
+        nx = x_max - x_min + 1
+        ny = y_max - y_min + 1
+        # Require all 4 sides to pass the fast box-sum filter before touching Python!
+        top_ok = hsum[y_min:y_min + ny, x_min + m:x_min + m + nx] >= min_hits
+        bot_ok = hsum[y_min + sw - 2:y_min + sw - 2 + ny, x_min + m:x_min + m + nx] >= min_hits
+        left_ok = vsum[y_min + mv:y_min + mv + ny, x_min:x_min + nx] >= min_hits_v
+        right_ok = vsum[y_min + mv:y_min + mv + ny, x_min + cand_w - 2:x_min + cand_w - 2 + nx] >= min_hits_v
+        ys, xs = np.where(top_ok & bot_ok & left_ok & right_ok)
+        if len(ys) == 0:
+            continue
+
         best = None
         best_score = -1.0
         for dy, dx in zip(ys, xs):
-            x, y = int(x_min + dx), int(y_min + dy)
+            x = int(rx0 + x_min + dx)
+            y = int(ry0 + y_min + dy)
             if _is_highlighted_slot(bgr, x, y, cand_w, sw):
-                # Prefer the sharpest border peak (handles 2px anti-aliased highlight borders).
                 score = float(np.mean(g_ch[y, x + m:x + cand_w - m]) + np.mean(g_ch[y + sw - 1, x + m:x + cand_w - m]))
                 if score > best_score:
                     best_score = score
@@ -81,18 +103,54 @@ def find_highlighted_slot(bgr: np.ndarray, geom: GridGeometry,
     return None
 
 
+def _find_panel_bottom(gray: np.ndarray, left: int, top: int, width: int, scale: float) -> int:
+    """Locate the bottom horizontal rule of a dark tooltip panel for accurate slot-occlusion bounds."""
+    h, w = gray.shape
+    pad = max(6, int(round(12 * scale)))
+    x0 = left + pad
+    x1 = min(w - 1, left + width - pad)
+    if x1 - x0 < 20:
+        return min(h, top + max(80, int(round(150 * scale))))
+    in_off = max(3, int(round(6 * scale)))
+    y_min = min(h - 3, top + max(50, int(round(95 * scale))))
+    y_max = min(h - 3, top + int(round(640 * scale)))
+    if y_min >= y_max:
+        return min(h, top + max(80, int(round(150 * scale))))
+
+    # Vectorized search for the first full-width bottom rule below a dark interior.
+    band = gray[y_min:y_max + 2, x0:x1]
+    row_b = np.maximum(band[:-1, :], band[1:, :])
+    row_in = gray[y_min - in_off:y_max + 1 - in_off, x0:x1]
+    frac = np.mean((row_b >= 22.0) & (row_b - row_in >= 12.0), axis=1)
+    mean_b = np.mean(row_b, axis=1)
+    mean_in = np.mean(row_in, axis=1)
+    hits = np.where((frac >= 0.84) & (mean_in <= 22.0) & (mean_b - mean_in >= 14.0))[0]
+    if len(hits) > 0:
+        # Take the peak row inside the first contiguous bottom-border cluster (within 5px).
+        first = int(hits[0])
+        cluster = hits[hits <= first + 5]
+        best_i = int(cluster[int(np.argmax(mean_b[cluster] - mean_in[cluster]))])
+        return min(h, y_min + best_i + 1)
+    # Fallback: estimate dark body extent down from header until interior brightens or ends.
+    return min(h, top + max(80, int(round(160 * scale))))
+
+
 def detect_tooltip(bgr: np.ndarray, geom: GridGeometry | None = None,
-                   point: tuple[int, int] | None = None) -> DetectedTooltip | None:
+                   point: tuple[int, int] | None = None,
+                   *, slot: tuple[int, int, int, int] | None = None,
+                   gray: np.ndarray | None = None) -> DetectedTooltip | None:
     """Detect a scale-adaptive HUNGER tooltip beside a highlighted slot using relative contrast."""
     if geom is None:
         geom = estimate_grid_geometry(bgr)
-    slot = find_highlighted_slot(bgr, geom, point=point)
+    if slot is None:
+        slot = find_highlighted_slot(bgr, geom, point=point)
     if slot is None:
         return None
     sx, sy, sw, sh = slot
     h, w = bgr.shape[:2]
     scale = geom.scale
-    gray = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY).astype(np.float32)
+    if gray is None:
+        gray = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY).astype(np.float32)
 
     min_panel_w = max(130, int(round(260 * scale)))
     max_panel_w = min(w - 2, int(round(780 * scale)))
@@ -104,32 +162,26 @@ def detect_tooltip(bgr: np.ndarray, geom: GridGeometry | None = None,
     title_y0, title_y1 = max(20, int(round(42 * scale))), max(40, int(round(81 * scale)))
     title_text_y0, title_text_y1 = max(24, int(round(50 * scale))), max(38, int(round(77 * scale)))
 
-    # Search tooltip top-rule y from well above the slot (shifted bottom tooltips) to slightly below.
     y_start = max(0, sy - int(round(620 * scale)))
     y_end = min(h - panel_header_h, sy + int(round(45 * scale)))
 
     best_candidate: DetectedTooltip | None = None
     best_score = -1.0
 
-    # Check right side of slot first (normal), then left side (right-edge flipped tooltips).
     for side in ("right", "left"):
         if side == "right":
             x_anchor = sx + sw + max(2, int(round(5 * scale)))
             if x_anchor + min_panel_w >= w:
                 continue
-        else:
-            x_anchor = sx - max(2, int(round(5 * scale)))
-            if x_anchor - min_panel_w <= 0:
-                continue
-
-        # Vectorized pre-filter of candidate rows so we only inspect rows with a sharp rule-to-bg12 drop!
-        if side == "right":
             s_lo = max(sx + sw, x_anchor - max(3, int(round(6 * scale))))
             s_hi = min(w - min_panel_w, x_anchor + tol_x)
             if s_lo > s_hi:
                 continue
             probe_x = s_lo + min_panel_w // 2
         else:
+            x_anchor = sx - max(2, int(round(5 * scale)))
+            if x_anchor - min_panel_w <= 0:
+                continue
             e_lo = max(min_panel_w, x_anchor - tol_x)
             e_hi = min(sx - 1, x_anchor + max(3, int(round(6 * scale))))
             if e_lo > e_hi:
@@ -233,7 +285,6 @@ def detect_tooltip(bgr: np.ndarray, geom: GridGeometry | None = None,
             if mean_bg12 > 36.0 or mean_bg3 > 38.0 or contrast < 15.0 or mean_rule - mean_bg3 < 12.0:
                 continue
 
-            # Verify category text row and title text row exist inside the dark header.
             cat_band = gray[y + cat_y0:y + cat_y1, left + pad:right - pad]
             title_band = gray[y + title_text_y0:y + title_text_y1, left + pad:right - pad]
             cat_ink = int(np.sum(cat_band > max(55.0, mean_bg12 + 40.0)))
@@ -246,7 +297,6 @@ def detect_tooltip(bgr: np.ndarray, geom: GridGeometry | None = None,
             if t_start > int(round(65 * scale)) or t_end >= pw - pad:
                 continue
 
-            # Detect optional white stack badge beside title (relative to bright white interior).
             badge_y0 = y + max(24, int(round(53 * scale)))
             badge_y1 = y + max(32, int(round(72 * scale)))
             b_row = (gray[badge_y0, left + pad:right - pad] > 215.0) & (gray[badge_y1, left + pad:right - pad] > 215.0)
@@ -263,7 +313,11 @@ def detect_tooltip(bgr: np.ndarray, geom: GridGeometry | None = None,
                     bw = idx - s_idx
                     if min_bw <= bw <= max_bw:
                         abs_start = left + pad + s_idx
-                        title_right = max(left + int(round(24 * scale)), abs_start - max(2, int(round(2 * scale))))
+                        b_left = abs_start
+                        while (b_left > left + int(round(24 * scale))
+                               and (gray[badge_y0, b_left - 1] > 90.0 or gray[badge_y1, b_left - 1] > 90.0)):
+                            b_left -= 1
+                        title_right = max(left + int(round(24 * scale)), b_left - max(2, int(round(2 * scale))))
                         badge_rect = (
                             abs_start + 1,
                             y + title_y0 + max(4, int(round(9 * scale))),
@@ -278,15 +332,15 @@ def detect_tooltip(bgr: np.ndarray, geom: GridGeometry | None = None,
             tw = max(12, title_right - tx)
             th = max(18, title_y1 - title_y0)
 
-            # Favor natural vertical alignment near the slot top (~9*scale px above slot)
-            # over unrelated dark overlays far above the slot.
             dy_err = abs((sy - y) - 9.0 * scale)
             align_bonus = max(-30.0, 25.0 - dy_err * 0.5)
             score = contrast + align_bonus
             if score > best_score:
                 best_score = score
+                panel_bottom = _find_panel_bottom(gray, left, y, pw, scale)
+                full_h = max(panel_header_h, panel_bottom - y)
                 best_candidate = DetectedTooltip(
-                    panel_rect=(left, y, pw, panel_header_h),
+                    panel_rect=(left, y, pw, full_h),
                     title_rect=(tx, ty, tw, th),
                     badge_rect=badge_rect,
                     slot_rect=slot,

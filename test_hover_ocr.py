@@ -283,10 +283,17 @@ class HoverWorkerTests(unittest.TestCase):
         flines, ficon, fslot = field_result
         self.assertEqual("".join(flines[0].split()), "밀가루")
         self.assertEqual(fslot, (100, 790, 80, 80))
+        self.assertIsNotNone(self.worker.qty_sig)
+        self.assertEqual(len(self.worker.qty_sig), 16)
         self.assertTrue(self.worker.probe_slot(fslot, ficon, hwnd=None, point=field_sample.point,
-                                               path=self.standalone))
+                                               path=self.standalone, qty_sig=self.worker.qty_sig))
+        # Different item in same slot -> probe returns False.
         self.assertFalse(self.worker.probe_slot(fslot, bytes(75), hwnd=None, point=field_sample.point,
-                                                path=self.standalone))
+                                                path=self.standalone, qty_sig=self.worker.qty_sig))
+        # Same icon, only bottom-right quantity changed -> probe returns False!
+        changed_qty = tuple(v + (12 if i == 14 else 0) for i, v in enumerate(self.worker.qty_sig))
+        self.assertFalse(self.worker.probe_slot(fslot, ficon, hwnd=None, point=field_sample.point,
+                                                path=self.standalone, qty_sig=changed_qty))
 
     def test_invalid_foreground_aborts_before_capture(self):
         self.assertIsNone(self.worker.read((0, 0, 540, 120), point=(50, 60), hwnd=1))

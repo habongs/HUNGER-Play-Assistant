@@ -33,8 +33,13 @@ def preview(rgb, width, height, offset, full_size, icon, slot) -> str:
         return ""
     occupied = [s for s in cells if not s.blocked and not s.empty]
     ox, oy = offset
-    current = next((s for s in occupied
-                    if (s.x + ox, s.y + oy, s.size, s.size) == slot), None)
+    current = next(
+        (s for s in occupied
+         if slot is not None and len(slot) == 4
+         and s.size == slot[2] == slot[3]
+         and abs((s.x + ox) - slot[0]) <= 2 and abs((s.y + oy) - slot[1]) <= 2),
+        None,
+    )
     blocked = any(s.blocked for s in cells)
     if blocked and not current:
         return ""

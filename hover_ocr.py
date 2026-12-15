@@ -62,16 +62,21 @@ function Read-Hover($inputData) {
         if ($lines.Count -ne 1) { return @{reason='title'} }
         $result = @{line=$lines[0]}
         if ($icon.Count -eq 3) {
-            $result.x = $icon[0] + $r[0]
-            $result.y = $icon[1] + $r[1]
-            $result.w = $icon[2]
+            $sx = $icon[0]; $sy = $icon[1]; $sw = $icon[2]
+            $result.x = $sx + $r[0]
+            $result.y = $sy + $r[1]
+            $result.w = $sw
             $result.dim = $true
         } else {
-            $result.x = $icon[-2] + $r[0]
-            $result.y = $icon[-1] + $r[1]
+            $sx = $icon[-2]; $sy = $icon[-1]; $sw = 80
+            $result.x = $sx + $r[0]
+            $result.y = $sy + $r[1]
             if ($icon.Count -eq 77) { $result.icon = $icon[0..74] }
             else { $result.dim = $true }
         }
+        $imgBytes = Get-ImageBytes $image
+        $qsig = [Hunger.Tooltip]::QtySig($imgBytes, $image.Width, $image.Height, $sx, $sy, $sw)
+        if ($qsig) { $result.qty_sig = $qsig }
         if ($other.Count -eq 1 -and $other[0] -ne $lines[0]) { $result.alt = $other[0] }
         if ($box[4] -gt 0) {
             $badge = [Drawing.Rectangle]::new($box[3], $box[1]+9, $box[4], 24)
@@ -197,6 +202,7 @@ class HoverOCR:
         self.read_bag = read_bag
         self.last_reason = self.bag_note = self.alternative = ""
         self.stack_qty = None
+        self.qty_sig = None
 
     def _check(self):
         if self._closed.is_set():
@@ -253,8 +259,8 @@ class HoverOCR:
         """Optional warmup. No screenshot is taken."""
         self._exchange()
 
-    def probe_slot(self, slot, icon, *, hwnd, point, path=None):
-        """Check whether the currently displayed single slot still holds the same item. No OCR."""
+    def probe_slot(self, slot, icon, *, hwnd, point, path=None, qty_sig=None):
+        """Check whether the currently displayed single slot still holds the same item and stack count. No OCR."""
         self._check()
         if self._process is None:
             return True
@@ -264,21 +270,34 @@ class HoverOCR:
         if data.get("reason") == "frame":
             return False
         current = data.get("probe")
-        if current is None:
+        if current is None or not isinstance(current, list):
             return False
         if w == 164:
-            return current == [164]
-        if not isinstance(current, list) or len(current) != 75:
-            return False
-        if icon is None or len(icon) != 75:
-            return True
-        return sum(abs(a - b) for a, b in zip(icon, current)) <= 36
+            if len(current) != 17 or current[0] != 164:
+                return False
+            cur_q = current[1:]
+        else:
+            if len(current) == 91:
+                cur_icon, cur_q = current[:75], current[75:]
+            elif len(current) == 75:
+                cur_icon, cur_q = current, None
+            else:
+                return False
+            if icon is not None and len(icon) == 75:
+                if sum(abs(a - b) for a, b in zip(icon, cur_icon)) > 36:
+                    return False
+        if qty_sig is not None and cur_q is not None and len(qty_sig) == 16 and len(cur_q) == 16:
+            diffs = [abs(a - b) for a, b in zip(qty_sig, cur_q)]
+            if sum(diffs) > 8 or max(diffs) > 4:
+                return False
+        return True
 
     def read(self, region, *, hwnd, point, path=None, bounds=None, retry=False):
         """Recognize one highlighted slot. Tests may supply a file in image coordinates."""
         self._check()
         self.last_reason = self.bag_note = self.alternative = ""
         self.stack_qty = None
+        self.qty_sig = None
         path = _source_path(path, region)
         if region is None or not isinstance(point, (list, tuple)) or len(point) != 2:
             raise ValueError("마우스 좌표와 인식 영역을 지정하세요.")
@@ -313,6 +332,9 @@ class HoverOCR:
         qty = data.get("qty")
         if type(qty) is int and 1 <= qty <= 9999:
             self.stack_qty = qty
+        qsig = data.get("qty_sig")
+        if isinstance(qsig, list) and len(qsig) == 16 and all(type(v) is int and 0 <= v <= 40 for v in qsig):
+            self.qty_sig = tuple(qsig)
         if pixels:
             _, icon, (sx, sy, sw, sh) = result
             left, top, width, height = bounds

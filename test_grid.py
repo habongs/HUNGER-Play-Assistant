@@ -204,6 +204,43 @@ class GridTests(unittest.TestCase):
         self.assertEqual(sum(s.blocked for s in slots), 0)
         self.assertEqual(sum(not s.empty for s in slots), 1)
 
+    def test_field_container_highlighted_slot_and_tooltip_occluded_bag(self):
+        # Simulate field container split screen (1919x1079) where bag starts at x=837 (~43.6%),
+        # slot (0,0) is bright-highlighted, and a tooltip covers cols 1..6 while row 1 bottom peeks out.
+        w, h = 1919, 1079
+        rgb = bytearray([68] * (w * h * 3))
+
+        def paint(px, py, rw, rh, val):
+            for row in range(py, py + rh):
+                s = (row * w + px) * 3
+                rgb[s:s + 3 * rw] = bytes([val]) * (3 * rw)
+
+        x0, y0 = 837, 548
+        for u in (-13, -4, 5):
+            paint(x0 + u, y0 - 42, 8, 8, 225)
+        for r, count in ((0, 10), (1, 8)):
+            for c in range(count):
+                sx, sy = x0 + c * 84, y0 + r * 84
+                paint(sx, sy, 80, 80, 70)
+                paint(sx + 1, sy + 1, 78, 78, 12)
+        # Highlight slot (0,0) with bright border + inner glow + art.
+        paint(x0, y0, 80, 80, 240)
+        paint(x0 + 2, y0 + 2, 76, 76, 110)
+        paint(x0 + 5, y0 + 5, 70, 70, 18)
+        paint(x0 + 24, y0 + 22, 26, 26, 150)
+        # Dark tooltip occluding cols 1..6 of row 0 and top 58px of row 1 (leaving bottom borders peeking out).
+        paint(x0 + 85, y0 - 9, 496, 150, 9)
+
+        slots = scan_bag(bytes(rgb), w, h)
+        self.assertEqual(len(slots), 18)
+        self.assertFalse(slots[0].blocked)
+        self.assertFalse(slots[0].empty)
+        occ = [s for s in slots if s.occluded]
+        self.assertEqual(len(occ), 12)
+        # Occluded slots must NEVER be marked empty or stock 0.
+        self.assertTrue(all(s.blocked and not s.empty and s.qty is None for s in occ))
+        self.assertEqual(sum(s.empty for s in slots), 5)
+
     def test_non_inventory_or_bad_input(self):
         self.stash(rows=1)
         self.assertEqual(self.scan(), [])

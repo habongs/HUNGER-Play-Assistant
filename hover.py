@@ -62,6 +62,7 @@ class Session:
         self.store, self.target, self.factory = store, target, factory
         self.border, self.price, self.status = border, price, status
         self.worker = self.pending = self.anchor = self.slot = self.slot_icon = None
+        self.slot_qty_sig = None
         self.probe_pending = None
         self.next_probe = 0.0
         self.closed = False
@@ -79,7 +80,7 @@ class Session:
     def _reset(self):
         self.generation += 1
         self._hide()
-        self.slot = self.slot_icon = self.anchor = None
+        self.slot = self.slot_icon = self.slot_qty_sig = self.anchor = None
         self.probe_pending = None
         if self.worker:
             self.worker.close()
@@ -92,7 +93,7 @@ class Session:
     def _record_diag(self, *, ok, reason, request, retry, slot=None, lines=None, alt="",
                      stack_qty=None, bag_note="", item_id=None):
         self.last_diag = {
-            "version": "0.5.3",
+            "version": "0.6.0",
             "ts_utc": datetime.now(timezone.utc).isoformat(timespec="seconds"),
             "ok": ok,
             "reason": reason,
@@ -167,6 +168,11 @@ class Session:
             return
         hint = evaluate(self.store, item_id, self.price)
         self.last_problem = ""
+        if reason == "" and callable(getattr(self.worker, "learn_confirmed", None)):
+            try:
+                self.worker.learn_confirmed(item_id)
+            except Exception:
+                pass
         if reason == "spelling":
             hint = replace(hint, title=f"{hint.title} (표기 추정)")
         bag = self.worker.bag_note
@@ -187,19 +193,21 @@ class Session:
         self.border.show(slot, hint, current.bounds)
         self.slot = slot
         self.slot_icon = icon
+        self.slot_qty_sig = getattr(self.worker, "qty_sig", None)
         self.displayed = True
         self.until = now + VISIBLE
         self.next_probe = now + WATCH_INTERVAL
         self.probe_pending = None
 
     def _submit_probe(self, sample):
-        worker, slot, icon = self.worker, self.slot, self.slot_icon
+        worker, slot, icon, qty_sig = self.worker, self.slot, self.slot_icon, self.slot_qty_sig
         result = queue.SimpleQueue()
         self.probe_pending = (self.generation, result)
 
         def run():
             try:
-                result.put(bool(worker.probe_slot(slot, icon, hwnd=sample.hwnd, point=sample.point)))
+                result.put(bool(worker.probe_slot(slot, icon, hwnd=sample.hwnd, point=sample.point,
+                                                  qty_sig=qty_sig)))
             except Exception:
                 result.put(True)
 
@@ -223,7 +231,7 @@ class Session:
             if contains(self.slot, sample.point):
                 if now >= self.until:
                     self._hide()
-                    self.slot = self.slot_icon = None
+                    self.slot = self.slot_icon = self.slot_qty_sig = None
                     self.probe_pending = None
                     self.anchor = sample  # Re-arm only on fresh motion, even within this square.
                     return
@@ -235,9 +243,9 @@ class Session:
                         return
                     self.probe_pending = None
                     if gen == self.generation and not same:
-                        # The item under a stationary pointer changed (scrolled/looted); refresh immediately.
+                        # The item or quantity under a stationary pointer changed; refresh immediately.
                         self._hide()
-                        self.slot = self.slot_icon = None
+                        self.slot = self.slot_icon = self.slot_qty_sig = None
                         self.anchor = sample
                         self.generation += 1
                         self.due = now + DWELL
@@ -248,7 +256,7 @@ class Session:
                     self._submit_probe(sample)
                 return
             self._hide()
-            self.slot = self.slot_icon = self.anchor = None
+            self.slot = self.slot_icon = self.slot_qty_sig = self.anchor = None
             self.probe_pending = None
         if self.anchor is None or max(abs(a - b) for a, b in zip(sample.point, self.anchor.point)) > JITTER:
             self.anchor = sample

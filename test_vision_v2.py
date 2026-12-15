@@ -5,10 +5,16 @@ stdlib test runs remain 100% green.
 """
 
 import json
+from pathlib import Path
+import tempfile
+import time
 import unittest
 from unittest.mock import patch
 
-from grid import Slot
+import diag_ui
+from grid import Slot, scan_bag
+import hover_ocr
+from hover_target import Sample, capture_box
 from slot_scan import ICONS, decode_icons, signature
 from store import Store
 from tooltip_icons import TOOLTIPS
@@ -17,8 +23,8 @@ from vision_v2 import ENGINE_VERSION, HAS_OPENCV
 if HAS_OPENCV:
     import cv2
     import numpy as np
-    from vision_v2.benchmark import add_synthetic_badges, make_synthetic_qhd_case
-    from vision_v2.engine import VisionV2Engine
+    from vision_v2.benchmark import add_synthetic_badges, imread_unicode, make_synthetic_qhd_case
+    from vision_v2.engine import AsyncScreenAnalyzer, VisionV2Engine
     from vision_v2.geometry import detect_slot_grids, estimate_grid_geometry
     from vision_v2.landmarks import classify_regions
     from vision_v2.matcher import IconLibrary, build_icon_mask, legacy_signature_75
@@ -202,7 +208,137 @@ class VisionV2Tests(unittest.TestCase):
         overridden = engine.library.identify(bgr[529:609, 1014:1094])
         self.assertEqual(overridden.item_id, "dup1")
         self.assertEqual(overridden.source, "legacy_confirmed")
-        self.assertEqual(ENGINE_VERSION, "0.6.0-exp")
+        self.assertEqual(ENGINE_VERSION, "0.6.0")
+
+    def test_hybrid_two_stage_matcher_caching_async_and_readonly_diag(self):
+        # 1. Two-stage hybrid matcher (top_k=6 across 24 distinct templates) retains 100% accuracy under badges.
+        lib = IconLibrary(top_k=6)
+        patches = {}
+        for i in range(24):
+            p = np.full((80, 80, 3), 12, dtype=np.uint8)
+            color = (30 + (i * 37) % 200, 40 + (i * 59) % 190, 50 + (i * 83) % 180)
+            cx = 26 + (i % 4) * 7
+            cy = 26 + (i // 4) * 4
+            if i % 3 == 0:
+                cv2.circle(p, (cx, cy), 12, color, -1)
+            elif i % 3 == 1:
+                cv2.rectangle(p, (cx - 10, cy - 8), (cx + 12, cy + 10), color, -1)
+            else:
+                pts = np.array([[cx, cy - 12], [cx + 12, cy + 10], [cx - 12, cy + 10]], np.int32)
+                cv2.fillPoly(p, [pts], color)
+            iid = f"item_{i:02d}"
+            patches[iid] = p
+            self.assertTrue(lib.add_template(iid, p))
+        for iid in ("item_00", "item_07", "item_15", "item_23"):
+            res = lib.identify(add_synthetic_badges(patches[iid], hover_glow=True), is_hover=True)
+            self.assertEqual(res.item_id, iid)
+            self.assertEqual(res.source, "v2_template")
+
+        # 2. Layout & per-slot incremental cache re-analyzes ONLY changed slots + AsyncScreenAnalyzer discards stale jobs.
+        store = Store(":memory:")
+        self.addCleanup(store.db.close)
+        with store.db:
+            store.db.execute(
+                "INSERT INTO items(id,ko,en,base_ko,price,quests,active) VALUES('item_00','아이템0','Item 0','',1500,'[]',1)"
+            )
+        store.put("item_00", "stash", 3)
+
+        bgr = np.full((1080, 1920, 3), 14, dtype=np.uint8)
+        self._draw_bag_icon(bgr, 1014, 529, 1.0)
+        for i in range(4):
+            self._draw_slot(bgr, 1014 + i * 84, 529, 80)
+        bgr[529:609, 1014:1094] = patches["item_00"]
+        cv2.rectangle(bgr, (1014, 529), (1093, 608), (78, 78, 78), 1)
+
+        engine = VisionV2Engine(store, allow_ocr_fallback=False)
+        engine.library.add_template("item_00", patches["item_00"], persist=False)
+        first = engine.analyze_screen(bgr, use_cache=True)
+        self.assertFalse(first.cache_hit)
+        self.assertEqual(first.total_slots, 4)
+
+        bgr_changed = bgr.copy()
+        bgr_changed[529:609, 1014 + 84:1094 + 84] = patches["item_00"]
+        cv2.rectangle(bgr_changed, (1014 + 84, 529), (1093 + 84, 608), (78, 78, 78), 1)
+        second = engine.analyze_screen(bgr_changed, use_cache=True)
+        self.assertTrue(second.cache_hit)
+        self.assertEqual(second.reanalyzed_slots, 1)
+
+        # AsyncScreenAnalyzer discards stale generation results cleanly.
+        async_runner = AsyncScreenAnalyzer(engine)
+        self.addCleanup(async_runner.close)
+        async_runner.submit(bgr, use_cache=False)
+        gen2 = async_runner.submit(bgr_changed, use_cache=False)
+        got = None
+        deadline = time.monotonic() + 5.0
+        while time.monotonic() < deadline:
+            polled = async_runner.poll()
+            if polled is not None:
+                got = polled
+                break
+            time.sleep(0.01)
+        self.assertIsNotNone(got)
+        self.assertEqual(got[0], gen2)
+
+        # 3. Read-only diagnostic view model & legacy diagnostic NEVER modify personal inventory DB.
+        stock_before = store.db.execute("SELECT id, place, qty FROM stock ORDER BY id, place").fetchall()
+        report = diag_ui.format_v2_analysis(store, second, (1920, 1080))
+        self.assertEqual(report["screen_type"], "shop")
+        self.assertTrue(any(r["status"] == "matched" and r["item_id"] == "item_00" for r in report["rows"]))
+        with tempfile.TemporaryDirectory() as tmp:
+            img_path = Path(tmp) / "diag_sample.png"
+            cv2.imwrite(str(img_path), bgr_changed)
+            lrep = diag_ui.analyze_legacy_readonly(store, img_path)
+            self.assertEqual(lrep["region_counts"].get("bag"), (4, 0))
+        stock_after = store.db.execute("SELECT id, place, qty FROM stock ORDER BY id, place").fetchall()
+        self.assertEqual(stock_before, stock_after)
+
+    def test_real_original_standalone_and_field_container_regressions(self):
+        # Local regression against the two user-supplied original PNGs when present in %TEMP%.
+        temp_dir = Path(tempfile.gettempdir())
+        p_sa = temp_dir / "codex-clipboard-591eb3ae-50a2-4dc8-beb6-1932aeaa48b3.png"
+        p_fb = temp_dir / "codex-clipboard-1aa8430d-0057-44da-bd1c-e2491acbe306.png"
+        if not (p_sa.is_file() and p_fb.is_file()):
+            self.skipTest("Local original PNG regression files not present in Temp")
+
+        engine = VisionV2Engine(allow_ocr_fallback=False)
+        bgr_sa = imread_unicode(p_sa)
+        a_sa = engine.analyze_screen(bgr_sa, evaluate_hints=False, use_cache=False)
+        self.assertEqual(a_sa.screen_type, "standalone_inventory")
+        self.assertEqual(sum(len(g.cells) for g in a_sa.grids if g.region == "bag"), 18)
+        self.assertEqual(sum(len(g.cells) for g in a_sa.grids if g.region == "field_container"), 0)
+        self.assertEqual(a_sa.occluded_slots, 11)
+        bag_sa = [g for g in a_sa.grids if g.region == "bag"][0]
+        self.assertTrue(all(not c.empty for c in bag_sa.cells if c.occluded))
+
+        bgr_fb = imread_unicode(p_fb)
+        a_fb = engine.analyze_screen(bgr_fb, evaluate_hints=False, use_cache=False)
+        self.assertEqual(a_fb.screen_type, "field_container")
+        self.assertEqual(sum(len(g.cells) for g in a_fb.grids if g.region == "bag"), 18)
+        self.assertEqual(sum(len(g.cells) for g in a_fb.grids if g.region == "equipment"), 9)
+        self.assertEqual(sum(len(g.cells) for g in a_fb.grids if g.region == "field_container"), 2)
+        self.assertEqual(a_fb.occluded_slots, 12)
+
+        # Legacy scan_bag + HoverOCR(read_bag=True) must populate bag_note & x17 on both originals!
+        for p, cursor, exp_occ in ((p_sa, (114, 204), 11), (p_fb, (877, 588), 12)):
+            bgr = imread_unicode(p)
+            h, w = bgr.shape[:2]
+            rgb = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB).tobytes()
+            lslots = scan_bag(rgb, w, h)
+            self.assertEqual(len(lslots), 18)
+            self.assertEqual(sum(s.occluded for s in lslots), exp_occ)
+            self.assertTrue(all(not s.empty for s in lslots if s.occluded))
+
+        wkr = hover_ocr.HoverOCR(read_bag=True)
+        wkr.prepare()
+        self.addCleanup(wkr.close)
+        for p, cursor in ((p_sa, (114, 204)), (p_fb, (877, 588))):
+            bgr = imread_unicode(p)
+            h, w = bgr.shape[:2]
+            samp = Sample(0, (0, 0, w, h), cursor)
+            res = wkr.read(capture_box(samp, False), hwnd=None, point=cursor, path=str(p), bounds=samp.bounds)
+            self.assertIsNotNone(res)
+            self.assertEqual(wkr.stack_qty, 17)
+            self.assertTrue(wkr.bag_note.startswith("화면 가방"))
 
 
 if __name__ == "__main__":

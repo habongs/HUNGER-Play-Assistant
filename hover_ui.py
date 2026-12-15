@@ -14,10 +14,17 @@ from hover_border import Border
 from hover_ocr import HoverOCR
 from hover_target import WindowsTarget
 from loot_hint import COLORS, DEFAULT_PRICE, LEGEND
+from vision_v2 import HAS_OPENCV
 
 
 AUTO = "HUNGER 자동 선택"
 PRICE_KEY = "hover.price.v1"
+ENGINE_KEY = "vision.engine.v1"
+ENGINE_LABELS = {
+    "legacy": "기본 엔진 (v0.5.4)",
+    "opencv_v2": "OpenCV 엔진 (v0.6.0)",
+}
+LABEL_TO_ENGINE = {v: k for k, v in ENGINE_LABELS.items()}
 
 
 class HoverBar:
@@ -46,16 +53,25 @@ class HoverBar:
         ttk.Label(panel, text="동/개").grid(row=0, column=4)
         self.bag_toggle = ttk.Checkbutton(panel, text="가방 칸 함께 읽기", variable=self.bag)
         self.bag_toggle.grid(row=0, column=5, sticky="w", padx=(10, 0))
+        saved_engine = app.s.get(ENGINE_KEY, "legacy")
+        if saved_engine == "opencv_v2" and not HAS_OPENCV:
+            saved_engine = "legacy"
+        self.engine_var = tk.StringVar(value=ENGINE_LABELS.get(saved_engine, ENGINE_LABELS["legacy"]))
+        engine_choices = [ENGINE_LABELS["legacy"], ENGINE_LABELS["opencv_v2"]] if HAS_OPENCV else [ENGINE_LABELS["legacy"]]
+        self.engine_combo = ttk.Combobox(panel, state="readonly", width=18, values=engine_choices,
+                                         textvariable=self.engine_var)
+        self.engine_combo.grid(row=0, column=6, padx=(8, 0))
+        self.engine_combo.bind("<<ComboboxSelected>>", self.change_engine)
         self.diag_button = ttk.Button(panel, text="진단 저장", command=self.save_diag)
-        self.diag_button.grid(row=0, column=6, padx=(8, 0))
+        self.diag_button.grid(row=0, column=7, padx=(6, 0))
         key = tk.Frame(panel, bg="#132126", padx=4, pady=3)
-        key.grid(row=0, column=7, sticky="e", padx=(8, 0))
+        key.grid(row=0, column=8, sticky="e", padx=(8, 0))
         for kind, label in LEGEND.items():
             tk.Label(key, text=f"□ {label}", background="#132126", foreground=COLORS[kind],
                      font=("맑은 고딕", 10, "bold"), padx=3).pack(side="left")
-        panel.columnconfigure(7, weight=1)
-        ttk.Label(panel, textvariable=self.message, wraplength=830, foreground="#175f50").grid(
-            row=1, column=0, columnspan=8, sticky="w", pady=(4, 0))
+        panel.columnconfigure(8, weight=1)
+        ttk.Label(panel, textvariable=self.message, wraplength=920, foreground="#175f50").grid(
+            row=1, column=0, columnspan=9, sticky="w", pady=(4, 0))
         app.root.bind("<Unmap>", self.unmap, add=True)
         app.root.bind("<Escape>", lambda _: self.stop(), add=True)
 
@@ -86,6 +102,23 @@ class HoverBar:
         windows = WindowsTarget().choices()
         self.targets = {f"{w.title[:60]}  ·  {w.hwnd}": w for w in windows}
         self.combo.configure(values=[AUTO, *self.targets])
+
+    def selected_engine(self) -> str:
+        code = LABEL_TO_ENGINE.get(self.engine_var.get(), "legacy")
+        return code if (code != "opencv_v2" or HAS_OPENCV) else "legacy"
+
+    def change_engine(self, _event=None):
+        code = self.selected_engine()
+        try:
+            with self.app.s.db:
+                self.app.s.set(ENGINE_KEY, code)
+        except sqlite3.Error:
+            pass
+        if self.session:
+            self.stop()
+            self.start()
+        else:
+            self.status(f"인식 엔진 선택됨: {ENGINE_LABELS[code]} (재고 자동 저장 꺼짐)")
 
     def retarget(self, _):
         if self.session:
@@ -137,10 +170,16 @@ class HoverBar:
                 self.border = Border(self.app.root)
             if scan := self.app.tool("scan"):
                 scan.stop()
-            factory = partial(HoverOCR, read_bag=self.bag.get())
+            engine_code = self.selected_engine()
+            if engine_code == "opencv_v2" and HAS_OPENCV:
+                from vision_v2.hover_bridge import OpenCVHoverWorker
+                factory = partial(OpenCVHoverWorker, self.app.s, read_bag=self.bag.get())
+            else:
+                factory = partial(HoverOCR, read_bag=self.bag.get())
             self.session = Session(self.app.s, WindowsTarget(target), factory, self.border, int(raw), self.status)
             self.entry.configure(state="disabled")
             self.bag_toggle.configure(state="disabled")
+            self.engine_combo.configure(state="disabled")
             self.app.hud_button.configure(text="인식 중지 F6")
             self.poll()
         except (OSError, sqlite3.Error, tk.TclError) as exc:
@@ -170,6 +209,7 @@ class HoverBar:
             session.close()
             self.entry.configure(state="normal")
             self.bag_toggle.configure(state="normal")
+            self.engine_combo.configure(state="readonly")
             self.app.hud_button.configure(text="인식 시작 F6")
             count = len(session.identities)
             self.status(reason + (f"   ·   이번 세션 {count}종 인식" if count else ""))

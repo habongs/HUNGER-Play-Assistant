@@ -59,7 +59,7 @@ class App:
         self.hot_events = queue.Queue()
         self.hot_thread_id = None
         self.windows = {}
-        root.title("HUNGER Local Assistant · v0.5.3")
+        root.title("HUNGER Local Assistant · v0.6.0")
         root.geometry("1120x760")
         root.minsize(880, 620)
         style = ttk.Style(root)
@@ -78,6 +78,7 @@ class App:
         for label, fn in [
             ("툴팁 · 재고 OCR", self.open_scan),
             ("슬롯 분석", self.open_slots),
+            ("전체 슬롯 진단", self.open_diag),
             ("오버레이 F6", self.toggle_hud),
             ("파밍 플래너", self.open_planner),
             ("가방 · 기대가치", self.open_valuation),
@@ -230,6 +231,11 @@ class App:
         from slot_ui import SlotWindow
 
         self.open_tool("slots", SlotWindow)
+
+    def open_diag(self):
+        from diag_ui import SlotDiagWindow
+
+        self.open_tool("diag", SlotDiagWindow)
 
     def open_valuation(self):
         from valuation_ui import ValuationWindow
@@ -638,6 +644,8 @@ class App:
             return
         if self.tool("scan"):
             self.tool("scan").close()
+        if self.tool("diag"):
+            self.tool("diag").close()
         self.hover.close()
         if sys.platform == "win32" and self.hot_thread_id:
             ctypes.windll.user32.PostThreadMessageW(self.hot_thread_id, 0x12, 0, 0)
