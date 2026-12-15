@@ -41,8 +41,12 @@ class HoverRequestTests(unittest.TestCase):
             return hover_ocr._decode(json.dumps({**data, **updates}), region, point)
 
         self.assertEqual(decode(), (["이름"], bytes(data["icon"]), (-1000, -48, 80, 80)))
+        self.assertEqual(
+            hover_ocr._decode(json.dumps(dict(line=" 무기 ", x=-1000, y=-48, w=164, dim=True)), region, point),
+            (["무기"], None, (-1000, -48, 164, 80)),
+        )
         for updates in (dict(y=-90), dict(x=-990), dict(icon=[64]*75), dict(icon=[]),
-                        dict(x=0.0), dict(line=" ")):
+                        dict(w=120), dict(w=164), dict(x=0.0), dict(line=" ")):
             with self.subTest(updates=updates):
                 self.assertIsNone(decode(**updates))
 
@@ -55,6 +59,7 @@ class HoverWorkerTests(unittest.TestCase):
         cls.addClassCleanup(folder.cleanup)
         cls.image = Path(folder.name) / "마우스 ' 위치.png"
         cls.inventory = Path(folder.name) / "창고와 가방.png"
+        cls.standalone = Path(folder.name) / "단독 소지품.png"
         shell = Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
         render = """
         $ErrorActionPreference = 'Stop'
@@ -63,14 +68,15 @@ class HoverWorkerTests(unittest.TestCase):
         $g = [Drawing.Graphics]::FromImage($panel)
         $g.Clear([Drawing.Color]::Black)
         $font = [Drawing.Font]::new('Malgun Gothic', 15)
+        $small = [Drawing.Font]::new('Arial', 11, [Drawing.FontStyle]::Bold)
         function Draw-Panel($y, $x=180, $w=435, $name='밀가루') {
             $g.FillRectangle([Drawing.Brushes]::DarkSlateGray, $x, $y, $w, 1)
             $g.DrawString('재료', $font, [Drawing.Brushes]::Gray, ($x+20), ($y+14))
             $g.DrawString($name, $font, [Drawing.Brushes]::White, ($x+20), ($y+48))
         }
-        function Draw-Icon($x, $y, $border=[Drawing.Brushes]::LightYellow, $art=[Drawing.Brushes]::CornflowerBlue) {
-            $g.FillRectangle($border, $x, $y, 80, 80)
-            $g.FillRectangle([Drawing.Brushes]::Black, ($x+1), ($y+1), 78, 78)
+        function Draw-Icon($x, $y, $border=[Drawing.Brushes]::LightYellow, $art=[Drawing.Brushes]::CornflowerBlue, $w=80) {
+            $g.FillRectangle($border, $x, $y, $w, 80)
+            $g.FillRectangle([Drawing.Brushes]::Black, ($x+1), ($y+1), ($w-2), 78)
             $g.FillRectangle($art, ($x+17), ($y+18), 26, 31)
         }
         Draw-Panel 100
@@ -110,15 +116,44 @@ class HoverWorkerTests(unittest.TestCase):
         Draw-Panel 110 1047 550 '타작 바구니'
         Draw-Icon 1602 613
         $panel.Save($env:INVENTORY, [Drawing.Imaging.ImageFormat]::Png)
+        $g.Dispose()
+        $panel.Dispose()
+
+        $panel = [Drawing.Bitmap]::new(1920, 1080)
+        $g = [Drawing.Graphics]::FromImage($panel)
+        $g.Clear([Drawing.Color]::Black)
+        # Standalone top-left 12-column inventory (12 + 6 = 18 slots).
+        foreach ($x in 63, 72, 81) {
+            $g.FillRectangle([Drawing.Brushes]::White, $x, 141, 8, 8)
+        }
+        for ($i=0; $i -lt 18; $i++) {
+            $x = 76 + ($i % 12) * 84
+            $y = 183 + [Math]::Floor($i / 12) * 84
+            $g.FillRectangle([Drawing.Brushes]::Gray, $x, $y, 80, 80)
+            $g.FillRectangle([Drawing.Brushes]::Black, ($x+1), ($y+1), 78, 78)
+        }
+        # Slot (0,11) at (1000,183) highlighted with 2px thick top rule, 2px bright break and x5 badge.
+        Draw-Icon 1000 183
+        Draw-Panel 174 1085 435 '기본 앰풀'
+        $g.FillRectangle([Drawing.Brushes]::DarkSlateGray, 1085, 175, 435, 1)
+        $g.FillRectangle([Drawing.Brushes]::White, 1250, 174, 2, 2)
+        $g.FillRectangle([Drawing.Brushes]::White, 1225, 224, 34, 26)
+        $g.DrawString('x5', $small, [Drawing.Brushes]::Black, 1228, 228)
+        # Wide 164x80 weapon slot with tooltip to its left.
+        Draw-Panel 541 760 435 '밀가루'
+        Draw-Icon 1200 550 ([Drawing.Brushes]::LightYellow) ([Drawing.Brushes]::CornflowerBlue) 164
+        $panel.Save($env:STANDALONE, [Drawing.Imaging.ImageFormat]::Png)
         $dark.Dispose()
         $dim.Dispose()
+        $small.Dispose()
         $g.Dispose()
         $font.Dispose()
         $panel.Dispose()
         """
         subprocess.run(
             [str(shell), "-NoProfile", "-NonInteractive", "-Command", render],
-            env={**os.environ, "LABEL": str(cls.image), "INVENTORY": str(cls.inventory)},
+            env={**os.environ, "LABEL": str(cls.image), "INVENTORY": str(cls.inventory),
+                 "STANDALONE": str(cls.standalone)},
             check=True, timeout=15,
             creationflags=subprocess.CREATE_NO_WINDOW,
         )
@@ -204,6 +239,28 @@ class HoverWorkerTests(unittest.TestCase):
                 self.assertIsNone(self.worker.read(region, hwnd=None, point=point,
                                                    path=self.inventory, retry=True))
                 self.assertEqual(self.worker.last_reason, reason)
+
+    def test_standalone_bag_thick_broken_rule_badge_and_wide_slot(self):
+        sample = Sample(0, (0, 0, 1920, 1080), (1040, 223))
+        with patch.object(self.worker, "read_bag", True):
+            result = self.worker.read(capture_box(sample), hwnd=None, point=sample.point,
+                                      path=self.standalone, bounds=sample.bounds)
+        self.assertIsNotNone(result)
+        lines, icon, slot = result
+        self.assertEqual("".join(lines[0].split()), "기본앰풀")
+        self.assertEqual(slot, (1000, 183, 80, 80))
+        self.assertEqual(len(icon), 75)
+        self.assertEqual(self.worker.stack_qty, 5)
+        self.assertEqual(self.worker.bag_note, "화면 가방 1/18칸 · 현재 칸")
+
+        wide_sample = Sample(0, (0, 0, 1920, 1080), (1340, 590))
+        wide_result = self.worker.read(capture_box(wide_sample), hwnd=None, point=wide_sample.point,
+                                       path=self.standalone, bounds=wide_sample.bounds)
+        self.assertIsNotNone(wide_result)
+        wlines, wicon, wslot = wide_result
+        self.assertEqual("".join(wlines[0].split()), "밀가루")
+        self.assertIsNone(wicon)
+        self.assertEqual(wslot, (1200, 550, 164, 80))
 
     def test_invalid_foreground_aborts_before_capture(self):
         self.assertIsNone(self.worker.read((0, 0, 540, 120), point=(50, 60), hwnd=1))

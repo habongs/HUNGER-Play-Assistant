@@ -79,3 +79,35 @@ class BagPreviewTests(unittest.TestCase):
         self.assertEqual(self.read(self.icon, self.bag), "화면 가방 · 일부 가림 · 현재 칸 1개")
         self.fill(self.x - 13, self.y - 42, 26, 8, 0)
         self.assertEqual(self.read(self.icon, self.bag), "")
+
+    def test_standalone_top_left_bag_preview(self):
+        w, h = 1180, 537
+        offset = (22, 81)
+        full_size = (1920, 1080)
+        rgb = bytearray(w * h * 3)
+
+        def paint(x, y, rw, rh, level):
+            for row in range(y, y + rh):
+                s = (row * w + x) * 3
+                rgb[s:s + 3 * rw] = bytes([level]) * (3 * rw)
+
+        sx, sy = 76 - offset[0], 183 - offset[1]
+        for u in (-13, -4, 5):
+            paint(sx + u, sy - 42, 8, 8, 210)
+        for i in range(18):
+            cx, cy = sx + (i % 12) * PITCH, sy + (i // 12) * PITCH
+            paint(cx, cy, 80, 80, 80)
+            paint(cx + 1, cy + 1, 78, 78, 10)
+        paint(sx + 25, sy + 20, 25, 25, 100)
+        cells = scan_bag(rgb, w, h, offset=offset, full_size=full_size)
+        self.assertEqual(len(cells), 18)
+        icon = signature(rgb, w, cells[0])
+        self.assertEqual(
+            preview(bytes(rgb), w, h, offset, full_size, icon, (76, 183, 80, 80)),
+            "화면 가방 1/18칸 · 현재 칸",
+        )
+        # Wide slot outside ordinary bag still summarizes the standalone bag cleanly.
+        self.assertEqual(
+            preview(bytes(rgb), w, h, offset, full_size, None, (1300, 700, 164, 80)),
+            "화면 가방 1/18칸",
+        )

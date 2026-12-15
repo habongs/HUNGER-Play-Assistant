@@ -82,3 +82,16 @@ PASS: The 1913 x 1078 user image already had a detectable walnut tooltip and 18 
 PASS: Synthetic Windows panels with a faint border, 11 px gap, interrupted rule and 기본 앰풀 title, two comparison panels, a 550 px panel above and left of a bag cell, and low-contrast artwork. Missing borders and clipped panels were rejected. Disagreeing exact IDs were held. 기본 앰플 spelling preview did not teach an icon.
 PASS: In-memory right-hand crop and visible slot summary, current slot with quantity or separate marker, missing header and occlusion, optional bag reading, one retry, focus loss and no idle repetition.
 NOT TESTED: The user's second image shows the application's generic failure message only. The actual Basic Ampoule game tooltip, the original reason for its failure, live bag hover, other scales and FPS remain unverified. Visible slots may omit clipped or obscured cells. No automatic full stock replacement.
+
+v0.5.2 Windows verification (2026-12-15 KST)
+Environment: Python 3.13.17, Tk 8.6.15, SQLite 3.50.4, Windows PowerShell 5.1, ko/en Windows OCR (stdlib only; no OpenCV/Pillow/NumPy).
+PASS: Python compileall, 154 unittest cases (+5 new tests) and both original ZIP checks (verify.py, verify_planner.py).
+PASS: Replayed 3 private FHD tooltip PNGs (창고.png, 장착 가방.png, 상점.png) with simulated cursor positions, real Windows OCR and temporary SQLite:
+- 창고.png (부푼 자의 척추): both initial (2x) and retry (2x/3x) returned exact ID_Trophy_Bloat, stack_qty=2, top line '화면 가방 0/7칸 · 현재 묶음 ×2 (기준가 100동)' (~113 ms warm).
+- 장착 가방.png (타작 바구니): both initial and retry returned exact ID_HipBag_Uncommon02, stack_qty=None (capacity 5 excluded), full top-rule width 579 px (~86-88 ms warm).
+- 상점.png (천 방어판): both initial and retry returned exact ID_ArmorPatch_Common with zero 3x badge-edge artifact ('천 방어판 I' resolved by Clone crop), stack_qty=5, top line '화면 가방 0/7칸 · 현재 묶음 ×5 (기준가 275동)' (~79-80 ms warm).
+- Warm HoverOCR cold prepare took ~1.21 s; warm reads ~79-113 ms including stack badge OCR and bag header check.
+PASS: Verified 75-byte icon separability on the 114-slot merged stash (68 visual groups): MATCH=24 vs minimum pairwise distinct L1 distance 149 (6.2x margin); same_art hover vs plain residuals 41-83 vs nearest wrong group 183-398.
+PASS: User live-game screenshot (v0.5.1, split stash+inventory) confirmed Basic Ampoule (기본 앰풀) recognition in tool belt; standalone inventory screenshot (소지품) identified top-left 12-column ordinary bag layout (12+6=18 slots) and 164x80 wide weapon slots.
+PASS: Synthetic Windows tests for 10-second hover visibility hold (immediate hide on slot exit/focus loss, no idle polling), 2 px thick tooltip top rule deduplication, 2 px bright top-rule gap bridging, white xN stack badge OCR, 164x80 wide weapon slots (title-only, never learned as 80x80 icon), standalone top-left 12-column bag grid & preview, generalized 앰플->앰풀 preview-only matching, raw OCR text in failure messages, and opt-in metadata-only diagnostic JSON export.
+NOT TESTED: Live-game standalone inventory (소지품) 12-column bag capture at native FHD, live 164x80 tool-belt/stored-weapon hover, live 10-second tooltip dwell UX, QHD/4K or non-100% DPI scaling, in-game FPS/frame-time impact, and game policy approval. No automatic stock writes or simultaneous all-slot overlay.

@@ -160,6 +160,33 @@ class GridTests(unittest.TestCase):
         self.assertEqual(scan_bag(*args), [])
         self.assertEqual(scan_bag(*args, offset=(left + 1, top), full_size=(self.width, self.height)), [])
 
+    def test_standalone_top_left_twelve_column_bag(self):
+        x, y = 76, 183
+        for u in (-13, -4, 5):
+            self.fill(x + u, y - 42, 8, 8, 210)
+        for row, count in ((0, 12), (1, 6)):
+            for col in range(count):
+                self.frame(x + 84 * col, y + 84 * row)
+        self.fill(x + 25, y + 25, 16, 16)
+        self.fill(x + 43, y + 60, 9, 9, 210)
+        self.one(x - 8, y)
+        self.seven(x, y)
+        slots = self.scan(scan_bag)
+        self.assertEqual((len(slots), sum(s.empty for s in slots)), (18, 17))
+        self.assertEqual((slots[0].x, slots[0].y, slots[0].marker, slots[0].number), (x, y, "counter", 17))
+        self.assertEqual((slots[11].row, slots[11].col), (0, 11))
+        self.assertEqual((slots[12].row, slots[12].col), (1, 0))
+
+        left = max(0, self.width * 2 // 100 - 16)
+        top = max(0, self.height * 12 // 100 - 48)
+        right = min(self.width, self.width * 10 // 100 + 12 * 84 + 2)
+        bottom = min(self.height, self.height * 26 // 100 + 4 * 84 + 2)
+        crop = b"".join(self.rgb[(row * self.width + left) * 3:(row * self.width + right) * 3]
+                        for row in range(top, bottom))
+        found = scan_bag(crop, right - left, bottom - top,
+                         offset=(left, top), full_size=(self.width, self.height))
+        self.assertEqual(found, [replace(s, x=s.x - left, y=s.y - top) for s in slots])
+
     def test_non_inventory_or_bad_input(self):
         self.stash(rows=1)
         self.assertEqual(self.scan(), [])

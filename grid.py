@@ -115,14 +115,14 @@ def _frame(p, width, x, y):
     return True
 
 
-def _slots(rgb, p, width, height, x0, y0, rows):
+def _slots(rgb, p, width, height, x0, y0, rows, cols=COLS):
     result = []
     for row in range(rows):
         y = y0 + row * PITCH
         if y + SIZE + 2 > height:
             break
         line = []
-        for col in range(COLS):
+        for col in range(cols):
             x = x0 + col * PITCH
             if x + SIZE + 2 > width:
                 break
@@ -189,11 +189,29 @@ def scan_grid(rgb: bytes, width: int, height: int) -> list[Slot]:
     return slots if sum(not s.blocked for s in slots) >= 15 else []
 
 
+def _scan_bag_region(rgb, p, width, height, left, top, full_w, full_h, x_pct, y_pct, cols):
+    xs = range(max(9, full_w * x_pct[0] // 100 - left),
+               min(full_w * x_pct[1] // 100 - left, width - SIZE - 1))
+    for y in range(max(38, full_h * y_pct[0] // 100 - top),
+                   min(full_h * y_pct[1] // 100 - top, height - SIZE - 1)):
+        base = (y - 38) * width
+        for x in xs:
+            i = base + x
+            if (p[i] > 160 and p[i - 5] < 40 and p[i + 4] < 40
+                    and p[i - 9] > 160 and p[i + 9] > 160
+                    and p[i + 4 * width] < 40 and p[i + 13 * width] < 40):
+                slots = _slots(rgb, p, width, height, x, y, 4, cols=cols)
+                if sum(not s.blocked for s in slots[:cols]) >= 2:
+                    return slots
+    return []
+
+
 def scan_bag(rgb: bytes, width: int, height: int, *, offset=(0, 0), full_size=None) -> list[Slot]:
     """Read ordinary bag slots, returning coordinates relative to the supplied RGB.
 
-    For a crop, offset is its origin in the full game client. Only the header
-    search uses that client size. All pixel reads stay within the crop.
+    Supports both the split-screen right bag (10 columns) and the standalone
+    inventory screen's top-left bag (12 columns). For a crop, offset is its
+    origin in the full game client. All pixel reads stay within the crop.
     """
     left, top = offset
     full_w, full_h = full_size if full_size is not None else (width, height)
@@ -203,17 +221,9 @@ def scan_bag(rgb: bytes, width: int, height: int, *, offset=(0, 0), full_size=No
     p = rgb[1::3]
     # The header has three bright squares separated by dark 1 px lines.
     # Anchor there to avoid counting the tool belt and equipment rows.
-    xs = range(max(9, full_w * 47 // 100 - left),
-               min(full_w * 58 // 100 - left, width - SIZE - 1))
-    for y in range(max(38, full_h * 45 // 100 - top),
-                   min(full_h * 57 // 100 - top, height - SIZE - 1)):
-        base = (y - 38) * width
-        for x in xs:
-            i = base + x
-            if (p[i] > 160 and p[i - 5] < 40 and p[i + 4] < 40
-                    and p[i - 9] > 160 and p[i + 9] > 160
-                    and p[i + 4 * width] < 40 and p[i + 13 * width] < 40):
-                slots = _slots(rgb, p, width, height, x, y, 4)
-                if sum(not s.blocked for s in slots[:COLS]) >= 2:
-                    return slots
+    slots = _scan_bag_region(rgb, p, width, height, left, top, full_w, full_h, (47, 58), (45, 57), COLS)
+    if slots:
+        return slots
+    if full_w >= 1280 and full_h >= 720:
+        return _scan_bag_region(rgb, p, width, height, left, top, full_w, full_h, (2, 10), (12, 26), 12)
     return []

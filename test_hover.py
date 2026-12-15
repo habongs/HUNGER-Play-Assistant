@@ -2,14 +2,18 @@
 
 from dataclasses import replace
 import json
+from pathlib import Path
+import tempfile
 import threading
 import time
+import tkinter as tk
 from types import SimpleNamespace
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
-from hover import Session
-from hover_target import Sample, Target, WindowsTarget, bag_box, capture_box, contains
+from hover import Session, VISIBLE
+from hover_target import Sample, Target, WindowsTarget, bag_box, capture_box, contains, standalone_bag_box
+import hover_ui
 from slot_scan import ICONS, decode_icons
 from store import Store
 from tooltip_icons import identify, learn_hover, resolve_hover, TOOLTIPS
@@ -89,6 +93,7 @@ class HoverTests(unittest.TestCase):
         self.target = Mock(return_value=SAMPLE, reason="paused")
         self.worker, self.border, self.status = Mock(), Mock(), Mock()
         self.worker.bag_note = self.worker.last_reason = self.worker.alternative = ""
+        self.worker.stack_qty = None
         self.worker.read.return_value = MATCH
         self.factory = Mock(return_value=self.worker)
         self.session = Session(self.store, self.target, self.factory, self.border, 1000, self.status)
@@ -109,7 +114,9 @@ class HoverTests(unittest.TestCase):
         self.assertEqual(capture_box(replace(sample, point=(-1, 1079))), (-621, 669, 621, 411))
         self.assertEqual(capture_box(replace(sample, point=(-1, 1079)), True), (-851, 359, 851, 721))
         self.assertEqual(bag_box(SAMPLE.bounds), (-1034, 438, 1034, 515))
+        self.assertEqual(standalone_bag_box(SAMPLE.bounds), (-1898, 81, 1180, 537))
         self.assertIsNone(bag_box((0, 0, 600, 400)))
+        self.assertIsNone(standalone_bag_box((0, 0, 600, 400)))
         self.assertFalse(contains(SAMPLE.bounds, (0, 0)))
 
     def test_inactive_and_closed_never_read_pixels(self):
@@ -134,10 +141,13 @@ class HoverTests(unittest.TestCase):
         self.assertEqual((slot, bounds), (SLOT, SAMPLE.bounds))
         self.assertEqual(hint.kind, "valuable")
         self.assertIn("창고 2", hint.detail)
+        self.assertEqual(VISIBLE, 10.0)
         self.target.return_value = replace(SAMPLE, point=(-1470, 360))
         self.settle(1)
-        self.border.hide.assert_not_called()
         self.settle(4)
+        self.settle(9.5)
+        self.border.hide.assert_not_called()
+        self.settle(10.5)
         self.border.hide.assert_called_once()
         self.settle(60)
         self.worker.read.assert_called_once()
@@ -201,10 +211,12 @@ class HoverTests(unittest.TestCase):
 
     def test_basic_ampoule_spelling_is_preview_only(self):
         key = "ID_Med_Ampoule_Uncommon"
+        crude = "ID_Med_Ampoule_Common"
         with self.store.db:
-            self.store.db.execute(
-                "INSERT INTO items(id,ko,en,base_ko,quests) VALUES(?, '기본 앰풀','Basic Ampoule','','[]')",
-                (key,))
+            self.store.db.executemany(
+                "INSERT INTO items(id,ko,en,base_ko,quests) VALUES(?,?,?,'','[]')",
+                [(key, "기본 앰풀", "Basic Ampoule"), (crude, "조악한 앰풀", "Crude Ampoule")],
+            )
         self.worker.read.return_value = (["기본앰플"], ART, SLOT)
         self.settle(0)
         self.settle(0.4)
@@ -212,7 +224,39 @@ class HoverTests(unittest.TestCase):
         self.assertIn("기본 앰풀", hint.title)
         self.assertIn("표기 추정", hint.title)
         self.assertFalse(self.store.get(TOOLTIPS))
+        self.assertEqual(resolve_hover(self.store, ART, ["조악한 앰플"]), (crude, "spelling"))
+        self.assertFalse(self.store.get(TOOLTIPS))
         self.assertEqual(learn_hover(self.store, ART, ["기본 앰풀"]), key)
+
+    def test_wide_slot_stack_badge_and_diagnostics(self):
+        wide_slot = (-1580, 330, 164, 80)
+        self.worker.read.return_value = (["밀랍"], None, wide_slot)
+        self.worker.bag_note = "화면 가방 1/18칸"
+        self.worker.stack_qty = 5
+        self.settle(0)
+        self.settle(0.4)
+        slot, hint, _ = self.border.show.call_args.args
+        self.assertEqual(slot, wide_slot)
+        self.assertIn("화면 가방 1/18칸 · 현재 묶음 ×5 (기준가 6,000동)", hint.detail)
+        self.assertIn("넓은 칸", self.status.call_args.args[0])
+        self.assertFalse(self.store.get(TOOLTIPS))
+        self.assertIsNone(self.store.count("wax", "bag"))
+        self.assertEqual(self.session.last_diag["item_id"], "wax")
+        self.assertEqual(self.session.last_diag["stack_qty"], 5)
+        self.assertEqual(self.session.last_diag["slot"], list(wide_slot))
+        self.assertEqual(self.session.last_diag["visible_sec"], 10.0)
+
+        # Unknown OCR text is surfaced in the final failure message and diagnostics.
+        self.target.return_value = replace(SAMPLE, point=(-1300, 370))
+        self.worker.read.return_value = (["알수없는이름"], ART, (-1340, 330, 80, 80))
+        self.worker.stack_qty = None
+        self.settle(1.0)
+        self.settle(1.4)
+        self.settle(1.8)
+        self.assertIn("알수없는이름", self.status.call_args.args[0])
+        self.assertFalse(self.session.last_diag["ok"])
+        self.assertEqual(self.session.last_diag["reason"], "name")
+        self.assertEqual(self.session.last_diag["lines"], ["알수없는이름"])
 
     def test_ambiguous_name_never_guesses_or_retries(self):
         self.worker.read.return_value = (["초"], ART, SLOT)
@@ -298,3 +342,43 @@ class HoverTests(unittest.TestCase):
         self.settle(0.6)
         self.assertFalse(self.store.get(TOOLTIPS))
         self.border.show.assert_not_called()
+
+
+class HoverDiagExportTests(unittest.TestCase):
+    def test_opt_in_diagnostic_export_writes_metadata_only(self):
+        try:
+            root = tk.Tk()
+        except tk.TclError as exc:
+            self.skipTest(str(exc))
+        root.withdraw()
+        self.addCleanup(root.destroy)
+        store = Store(":memory:")
+        self.addCleanup(store.db.close)
+        app = SimpleNamespace(root=root, s=store, pending=False,
+                              hud_button=Mock(), hide_hud=Mock(), tool=Mock(return_value=None))
+        bar = hover_ui.HoverBar(app)
+        with patch.object(hover_ui.filedialog, "asksaveasfilename") as ask:
+            bar.save_diag()
+            ask.assert_not_called()
+        self.assertIn("진단 기록이 없습니다", bar.message.get())
+
+        sample_diag = {
+            "version": "0.5.2",
+            "ok": False,
+            "reason": "name",
+            "lines": ["알수없는이름"],
+            "point": [100, 100],
+            "bounds": [0, 0, 1920, 1080],
+        }
+        bar.last_diag = sample_diag
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "diag.json"
+            with patch.object(hover_ui.filedialog, "asksaveasfilename", return_value=""):
+                bar.save_diag()
+            self.assertFalse(out.exists())
+            with patch.object(hover_ui.filedialog, "asksaveasfilename", return_value=str(out)):
+                bar.save_diag()
+            saved = json.loads(out.read_text(encoding="utf-8"))
+            self.assertEqual(saved, sample_diag)
+            self.assertNotIn("pixels", saved)
+            self.assertNotIn("stock", saved)

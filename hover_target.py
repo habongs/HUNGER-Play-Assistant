@@ -46,6 +46,18 @@ def bag_box(bounds):
     return left + x, top + y, w - x, bottom - y
 
 
+def standalone_bag_box(bounds):
+    """Include the standalone inventory screen's top-left header and up to four rows at FHD."""
+    left, top, w, h = bounds
+    if not (1500 <= w <= 2304 and 800 <= h <= 1296):
+        return None
+    x = max(0, w * 2 // 100 - 16)
+    y = max(0, h * 12 // 100 - 48)
+    right = min(w, w * 10 // 100 + 12 * 84 + 2)
+    bottom = min(h, h * 26 // 100 + 4 * 84 + 2)
+    return left + x, top + y, right - x, bottom - y
+
+
 class CursorInfo(c.Structure):
     _fields_ = [("size", w.DWORD), ("flags", w.DWORD), ("cursor", w.HANDLE), ("pos", w.POINT)]
 

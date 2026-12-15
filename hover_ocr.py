@@ -5,7 +5,7 @@ import json
 import threading
 
 from bag_preview import preview
-from hover_target import bag_box
+from hover_target import bag_box, standalone_bag_box
 from win_ocr import _ERRORS, _OCR_CORE, _source_path, _start_worker
 
 
@@ -50,7 +50,7 @@ function Read-Hover($inputData) {
         # Refuse a clipped panel whose title might still match a shorter item.
         if ($box[0] -le 12 -or $box[5] -ge $image.Width) { return @{reason='clipped'} }
         if (-not $icon) { return @{reason='slot'} }
-        # Do not OCR the surrounding desktop, badge, description or quantities.
+        # Do not OCR the surrounding desktop, description or equipment stats.
         $title = [Drawing.Rectangle]::new($box[0], $box[1], $box[2], 39)
         $lines = @(Read-Label $image $title $false)
         $other = @()
@@ -60,10 +60,26 @@ function Read-Hover($inputData) {
             if ($lines.Count -ne 1) { $lines = $other }
         }
         if ($lines.Count -ne 1) { return @{reason='title'} }
-        $result = @{line=$lines[0]; x=$icon[-2]+$r[0]; y=$icon[-1]+$r[1]}
+        $result = @{line=$lines[0]}
+        if ($icon.Count -eq 3) {
+            $result.x = $icon[0] + $r[0]
+            $result.y = $icon[1] + $r[1]
+            $result.w = $icon[2]
+            $result.dim = $true
+        } else {
+            $result.x = $icon[-2] + $r[0]
+            $result.y = $icon[-1] + $r[1]
+            if ($icon.Count -eq 77) { $result.icon = $icon[0..74] }
+            else { $result.dim = $true }
+        }
         if ($other.Count -eq 1 -and $other[0] -ne $lines[0]) { $result.alt = $other[0] }
-        if ($icon.Count -eq 77) { $result.icon = $icon[0..74] }
-        else { $result.dim = $true }
+        if ($box[4] -gt 0) {
+            $badge = [Drawing.Rectangle]::new($box[3], $box[1]+9, $box[4], 24)
+            $qtyText = (Read-Label $image $badge $true) -join ''
+            if ($qtyText -match '^QTY\s*[x×]\s*([1-9][0-9]{0,3})$') {
+                $result.qty = [int]$Matches[1]
+            }
+        }
         return $result
     } finally {
         $image.Dispose()
@@ -77,20 +93,45 @@ while ($null -ne ($request = [Console]::ReadLine())) {
     $result = Read-Hover $job
     $pixels = $null
     if ($job.bag -and $result.line) {
-        # Read only the right inventory region, under the same focus and
-        # pointer checks as the tooltip. Never write a screenshot to disk.
+        # Read only the visible ordinary bag region (right split-screen first,
+        # then standalone top-left fallback), under the same focus and pointer
+        # checks as the tooltip. Never write a screenshot to disk.
         $r = $job.bag
         $p = $job.point
+        $fs = $job.full_size
         $job.region = $r
         $bag = Get-Frame $job {
             [Hunger.Target]::Check($job.hwnd, $r[0], $r[1], $r[2], $r[3], $p[0], $p[1])
         }
         if ($bag) {
             try {
-                $pixels = Get-ImageBytes $bag
-                $result.bytes = $pixels.Length
+                $raw = Get-ImageBytes $bag
+                $bo = $job.bag_origin
+                if ([Hunger.Tooltip]::HasBagHeader($raw, $bag.Width, $bag.Height, $bo[0], $bo[1], $fs[0], $fs[1], $false)) {
+                    $pixels = $raw
+                    $result.bytes = $pixels.Length
+                    $result.bag_side = 'right'
+                }
             } finally { $bag.Dispose() }
         } else { $result = @{reason='frame'} }
+        if ($result.line -and -not $pixels -and $job.bag_left) {
+            $r = $job.bag_left
+            $job.region = $r
+            $bag2 = Get-Frame $job {
+                [Hunger.Target]::Check($job.hwnd, $r[0], $r[1], $r[2], $r[3], $p[0], $p[1])
+            }
+            if ($bag2) {
+                try {
+                    $raw = Get-ImageBytes $bag2
+                    $lo = $job.bag_left_origin
+                    if ([Hunger.Tooltip]::HasBagHeader($raw, $bag2.Width, $bag2.Height, $lo[0], $lo[1], $fs[0], $fs[1], $true)) {
+                        $pixels = $raw
+                        $result.bytes = $pixels.Length
+                        $result.bag_side = 'left'
+                    }
+                } finally { $bag2.Dispose() }
+            } else { $result = @{reason='frame'} }
+        }
     }
     [Console]::WriteLine((ConvertTo-Json -InputObject $result -Compress))
     if ($pixels) {
@@ -107,16 +148,18 @@ def _decode(output, region, point):
     if not isinstance(data, dict):
         return None
     line, icon, x, y = (data.get(k) for k in ("line", "icon", "x", "y"))
+    sw = data.get("w", 80)
     left, top, w, h = region
     px, py = point
     dim = data.get("dim") is True and "icon" not in data
     if (isinstance(line, str) and 0 < len(line.strip()) <= 500
-            and (dim or (isinstance(icon, list) and len(icon) == 75
+            and type(sw) is int and sw in (80, 164)
+            and (dim or (sw == 80 and isinstance(icon, list) and len(icon) == 75
                          and all(type(c) is int and 0 <= c < 64 for c in icon)))
             and type(x) is int and type(y) is int
-            and left <= x <= px < x + 80 <= left + w
+            and left <= x <= px < x + sw <= left + w
             and top <= y <= py < y + 80 <= top + h):
-        return [line.strip()], None if dim else bytes(icon), (x, y, 80, 80)
+        return [line.strip()], None if dim else bytes(icon), (x, y, sw, 80)
     return None
 
 
@@ -129,6 +172,7 @@ class HoverOCR:
         self._lock = threading.Lock()
         self.read_bag = read_bag
         self.last_reason = self.bag_note = self.alternative = ""
+        self.stack_qty = None
 
     def _check(self):
         if self._closed.is_set():
@@ -165,7 +209,7 @@ class HoverOCR:
                 # binary crop. Avoid base64 or passing raw pixels to Tk.
                 pixels = None
                 if "bytes" in data:
-                    box = request.get("bag")
+                    box = request.get("bag_left") if data.get("bag_side") == "left" else request.get("bag")
                     if not box or type(data["bytes"]) is not int or data["bytes"] != 4 * box[2] * box[3]:
                         raise OSError()
                     pixels = process.stdout.read(data["bytes"])
@@ -189,6 +233,7 @@ class HoverOCR:
         """Recognize one highlighted slot. Tests may supply a file in image coordinates."""
         self._check()
         self.last_reason = self.bag_note = self.alternative = ""
+        self.stack_qty = None
         path = _source_path(path, region)
         if region is None or not isinstance(point, (list, tuple)) or len(point) != 2:
             raise ValueError("마우스 좌표와 인식 영역을 지정하세요.")
@@ -202,8 +247,17 @@ class HoverOCR:
             self.last_reason = "clipped"
             return None
         bag = bag_box(bounds) if self.read_bag and bounds else None
-        data, pixels = self._exchange(dict(path=path, region=region, point=point, hwnd=hwnd,
-                                          want_icon=True, retry=retry, bag=bag))
+        bag_left = standalone_bag_box(bounds) if self.read_bag and bounds else None
+        payload = dict(path=path, region=region, point=point, hwnd=hwnd,
+                       want_icon=True, retry=retry, bag=bag)
+        if bag and bounds:
+            left, top, width, height = bounds
+            payload["full_size"] = [width, height]
+            payload["bag_origin"] = [bag[0] - left, bag[1] - top]
+            if bag_left:
+                payload["bag_left"] = bag_left
+                payload["bag_left_origin"] = [bag_left[0] - left, bag_left[1] - top]
+        data, pixels = self._exchange(payload)
         result = _decode(data, region, point)
         if result is None:
             self.last_reason = data.get("reason", "title")
@@ -211,10 +265,14 @@ class HoverOCR:
         alt = data.get("alt")
         if retry and isinstance(alt, str) and 0 < len(alt.strip()) <= 500:
             self.alternative = alt.strip()
+        qty = data.get("qty")
+        if type(qty) is int and 1 <= qty <= 9999:
+            self.stack_qty = qty
         if pixels:
             _, icon, (sx, sy, sw, sh) = result
             left, top, width, height = bounds
-            bx, by, bw, bh = bag
+            chosen = bag_left if data.get("bag_side") == "left" else bag
+            bx, by, bw, bh = chosen
             rgb = bytearray(bw * bh * 3)
             rgb[0::3], rgb[1::3], rgb[2::3] = pixels[2::4], pixels[1::4], pixels[0::4]
             self._check()

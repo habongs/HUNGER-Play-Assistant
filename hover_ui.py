@@ -1,11 +1,13 @@
 """Opt-in hover mode, independent of the manual item editor and stock review."""
 
 from functools import partial
+import json
+from pathlib import Path
 import sqlite3
 import sys
 import time
 import tkinter as tk
-from tkinter import ttk
+from tkinter import filedialog, ttk
 
 from hover import Session
 from hover_border import Border
@@ -24,6 +26,7 @@ class HoverBar:
         self.mode = tk.BooleanVar(value=False)
         self.bag = tk.BooleanVar(value=True)
         self.session = self.border = self.timer = None
+        self.last_diag = None
         self.targets = {}
         self.message = tk.StringVar(value="마우스 인식 모드를 켜면 툴팁의 아이템 이름과 아이콘 특징을 이 PC에 연결합니다.")
         panel = ttk.Frame(app.root, padding=(12, 9, 12, 0))
@@ -43,16 +46,39 @@ class HoverBar:
         ttk.Label(panel, text="동/개").grid(row=0, column=4)
         self.bag_toggle = ttk.Checkbutton(panel, text="가방 칸 함께 읽기", variable=self.bag)
         self.bag_toggle.grid(row=0, column=5, sticky="w", padx=(10, 0))
+        self.diag_button = ttk.Button(panel, text="진단 저장", command=self.save_diag)
+        self.diag_button.grid(row=0, column=6, padx=(8, 0))
         key = tk.Frame(panel, bg="#132126", padx=4, pady=3)
-        key.grid(row=0, column=6, sticky="e", padx=(8, 0))
+        key.grid(row=0, column=7, sticky="e", padx=(8, 0))
         for kind, label in LEGEND.items():
             tk.Label(key, text=f"□ {label}", background="#132126", foreground=COLORS[kind],
                      font=("맑은 고딕", 10, "bold"), padx=3).pack(side="left")
-        panel.columnconfigure(6, weight=1)
+        panel.columnconfigure(7, weight=1)
         ttk.Label(panel, textvariable=self.message, wraplength=830, foreground="#175f50").grid(
-            row=1, column=0, columnspan=7, sticky="w", pady=(4, 0))
+            row=1, column=0, columnspan=8, sticky="w", pady=(4, 0))
         app.root.bind("<Unmap>", self.unmap, add=True)
         app.root.bind("<Escape>", lambda _: self.stop(), add=True)
+
+    def save_diag(self):
+        """Opt-in local diagnostic export: metadata only, never screenshots or inventory."""
+        diag = (self.session.last_diag if self.session and self.session.last_diag else self.last_diag)
+        if not diag:
+            self.status("저장할 직전 마우스 인식 진단 기록이 없습니다. 먼저 마우스 인식을 시도하세요.")
+            return
+        path = filedialog.asksaveasfilename(
+            parent=self.app.root,
+            title="직전 마우스 인식 진단 정보 저장 (이미지·재고 제외)",
+            defaultextension=".json",
+            initialfile="hover_diagnostic.json",
+            filetypes=[("JSON 진단 파일", "*.json")],
+        )
+        if not path:
+            return
+        try:
+            Path(path).write_text(json.dumps(diag, ensure_ascii=False, indent=2), encoding="utf-8")
+            self.status(f"직전 인식 진단 메타데이터를 저장했습니다 ({diag.get('reason', '')}).")
+        except OSError as exc:
+            self.status(f"진단 저장 실패 · {exc}")
 
     def choices(self):
         if sys.platform != "win32":
@@ -139,6 +165,8 @@ class HoverBar:
             self.timer = None
         if self.session:
             session, self.session = self.session, None
+            if session.last_diag:
+                self.last_diag = session.last_diag
             session.close()
             self.entry.configure(state="normal")
             self.bag_toggle.configure(state="normal")

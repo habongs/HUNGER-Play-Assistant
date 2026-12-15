@@ -36,16 +36,17 @@ def resolve_hover(store, icon, lines, alternative=""):
     reading = exact[0] if exact else readings[0]
     spelling = False
     if not reading.exact:
-        # The Korean patch spells Basic Ampoule with 풀. A common spelling
-        # with 플 can only display the current item, never teach an icon.
+        # The Korean patch spells Ampoule with 풀. Common OCR/spelling reads
+        # with 플 can only preview the unique active item, never teach an icon.
         if any(len(r.candidates) > 1 for r in readings):
             return None, "ambiguous"
-        candidate = next((r for r in readings if "".join(r.text.split()) == "기본앰플"
-                          and r.candidates == ("ID_Med_Ampoule_Uncommon",)), None)
-        if candidate:
-            canonical, = parse_lines(store, ["기본 앰풀"])
-            spelling = canonical.exact and canonical.candidates == candidate.candidates
-            reading = candidate
+        for r in readings:
+            if "앰플" in r.text:
+                canonical, = parse_lines(store, [r.text.replace("앰플", "앰풀")])
+                if canonical.exact and len(canonical.candidates) == 1:
+                    spelling = True
+                    reading = canonical
+                    break
         if not spelling:
             return None, "name"
     item_id, = reading.candidates
