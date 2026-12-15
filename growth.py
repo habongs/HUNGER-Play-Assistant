@@ -99,6 +99,19 @@ class MasteryScreenReading:
     recommendations: tuple[BuildStepEval, ...]
 
 
+@dataclass(frozen=True)
+class MasteryNodeMatch:
+    """Verified-node check result gating the opt-in growth guide click-through overlay."""
+
+    screen_kind: str                   # 'mastery_overview' | 'mastery_node' | 'inactive_window' | 'unknown'
+    can_show_overlay: bool
+    skill_id: str | None
+    detected_rank: int | None
+    remaining_points: int | None
+    card: MasteryHoverCard | None
+    reason: str
+
+
 def _validate_hex_color(color: str) -> str:
     c = (color or "").strip()
     if not re.fullmatch(r"#[0-9A-Fa-f]{6}", c):
@@ -128,6 +141,18 @@ class GrowthGuide:
             ).fetchall()
         return [dict(r) for r in rows]
 
+    def ensure_build_accessible(self, build_id: str, profile_id: int | None = None) -> dict:
+        """Verify that `build_id` is either a shared preset or owned by `profile_id`."""
+        pid = self._pid(profile_id)
+        row = self.db.execute("SELECT * FROM HA_Build WHERE build_id=?", (build_id,)).fetchone()
+        if row is None:
+            raise ValueError("선택한 빌드가 존재하지 않습니다.")
+        owner_pid = int(row["profile_id"])
+        is_preset = int(row["is_preset"])
+        if not ((owner_pid == 0 and is_preset == 1) or owner_pid == pid):
+            raise ValueError("다른 캐릭터 소유의 개인 빌드는 직접 선택하거나 수정할 수 없습니다.")
+        return dict(row)
+
     def list_builds(self, profile_id: int | None = None) -> list[dict]:
         pid = self._pid(profile_id)
         rows = self.db.execute(
@@ -135,8 +160,9 @@ class GrowthGuide:
                FROM HA_UserBuild ub
                JOIN HA_Build b ON b.build_id = ub.build_id
                WHERE ub.profile_id=?
+                 AND (b.profile_id=? OR (b.profile_id=0 AND b.is_preset=1))
                ORDER BY ub.is_active DESC, b.is_preset DESC, b.name ASC""",
-            (pid,),
+            (pid, pid),
         ).fetchall()
         return [dict(r) for r in rows]
 
@@ -189,9 +215,7 @@ class GrowthGuide:
 
     def set_active_build(self, build_id: str, profile_id: int | None = None) -> None:
         pid = self._pid(profile_id)
-        exists = self.db.execute("SELECT 1 FROM HA_Build WHERE build_id=?", (build_id,)).fetchone()
-        if not exists:
-            raise ValueError("선택한 빌드가 존재하지 않습니다.")
+        self.ensure_build_accessible(build_id, pid)
         with self.db:
             self.db.execute("UPDATE HA_UserBuild SET is_active=0 WHERE profile_id=?", (pid,))
             self.db.execute(
@@ -208,12 +232,46 @@ class GrowthGuide:
 
     def set_compare_visible(self, build_id: str, visible: bool, profile_id: int | None = None) -> None:
         pid = self._pid(profile_id)
+        self.ensure_build_accessible(build_id, pid)
         with self.db:
             self.db.execute(
                 """UPDATE HA_UserBuild SET compare_visible=?, updated_at=CURRENT_TIMESTAMP
                    WHERE profile_id=? AND build_id=?""",
                 (1 if visible else 0, pid, build_id),
             )
+
+    def clone_build(
+        self,
+        source_build_id: str,
+        target_profile_id: int,
+        *,
+        name: str | None = None,
+        color_hex: str | None = None,
+        description: str | None = None,
+        steps: list[tuple[str, int, str]] | None = None,
+        activate: bool = True,
+    ) -> str:
+        """Clone a build into a brand-new build_id & independent HA_BuildStep rows owned by target_profile_id."""
+        row = self.db.execute("SELECT * FROM HA_Build WHERE build_id=?", (source_build_id,)).fetchone()
+        if row is None:
+            raise ValueError("복사할 빌드를 찾을 수 없습니다.")
+        orig_steps = (
+            steps
+            if steps is not None
+            else [(s["skill_id"], s["target_rank"], s["reason"]) for s in self.build_steps(source_build_id)]
+        )
+        target_name = name if name is not None else row["name"]
+        target_color = color_hex if color_hex is not None else row["color_hex"]
+        target_desc = description if description is not None else row["description"]
+        return self.create_build(
+            target_name,
+            target_color,
+            orig_steps,
+            role_kind=row["role_kind"],
+            description=target_desc,
+            activate=activate,
+            profile_id=int(target_profile_id),
+        )
 
     def create_build(
         self,
@@ -274,9 +332,7 @@ class GrowthGuide:
         so other characters' presets remain intact.
         """
         pid = self._pid(profile_id)
-        row = self.db.execute("SELECT * FROM HA_Build WHERE build_id=?", (build_id,)).fetchone()
-        if row is None:
-            raise ValueError("수정할 빌드를 찾을 수 없습니다.")
+        row = self.ensure_build_accessible(build_id, pid)
         target_name = " ".join((name if name is not None else row["name"]).split())
         if not 1 <= len(target_name) <= 48:
             raise ValueError("빌드 이름은 1~48자로 입력하세요.")
@@ -285,19 +341,14 @@ class GrowthGuide:
 
         if int(row["profile_id"]) == 0 and int(row["is_preset"]) == 1:
             # Clone preset into a profile-scoped custom build cleanly and activate it
-            orig_steps = (
-                steps
-                if steps is not None
-                else [(s["skill_id"], s["target_rank"], s["reason"]) for s in self.build_steps(build_id)]
-            )
-            return self.create_build(
-                target_name,
-                target_color,
-                orig_steps,
-                role_kind=row["role_kind"],
+            return self.clone_build(
+                build_id,
+                pid,
+                name=target_name,
+                color_hex=target_color,
                 description=target_desc,
+                steps=steps,
                 activate=True,
-                profile_id=pid,
             )
 
         with self.db:
@@ -305,8 +356,8 @@ class GrowthGuide:
                 """UPDATE HA_Build
                    SET name=?, color_hex=?, description=?, verification_status='custom',
                        updated_at=CURRENT_TIMESTAMP
-                   WHERE build_id=?""",
-                (target_name, target_color, target_desc, build_id),
+                   WHERE build_id=? AND profile_id=?""",
+                (target_name, target_color, target_desc, build_id, pid),
             )
             if steps is not None:
                 self._write_steps(build_id, steps)
@@ -338,7 +389,7 @@ class GrowthGuide:
         pid = self._pid(profile_id)
         prof = self.store.profiles.get(pid) or self.store.profiles.active()
         binfo = (
-            dict(self.db.execute("SELECT * FROM HA_Build WHERE build_id=?", (build_id,)).fetchone())
+            self.ensure_build_accessible(build_id, pid)
             if build_id
             else self.active_build(pid)
         )
@@ -703,20 +754,11 @@ def _read_mastery_points_from_right_panel(bgr, cancel=None) -> int | None:
     return None
 
 
-def analyze_mastery_screen(path: str | Path, store, *, cancel=None) -> MasteryScreenReading:
-    """Inspect a Mastery / Character menu screenshot safely without guessing hidden nodes.
-
-    Specifically handles Attachment 3 ('숙련 개요', 0 remaining points):
-    - Identifies Mastery Overview from the 5 branch labels (기교/신체/생존/근접 전투/총기술)
-    - Reads remaining Mastery Points (e.g. 0)
-    - Returns '다음 포인트 획득 시 추천' + management window next-recommendation list
-    - Sets `can_match_nodes = False` so no node coordinates or invested ranks are ever guessed.
-    """
+def analyze_mastery_screen_bgr(bgr, store, *, cancel=None) -> MasteryScreenReading:
+    """Inspect an in-memory Mastery / Character menu BGR frame without guessing hidden nodes."""
     if not HAS_CV2:
         raise RuntimeError("숙련 화면 판별에는 OpenCV(cv2)가 필요합니다.")
-    p = Path(path)
-    bgr = cv2.imdecode(np.fromfile(str(p), dtype=np.uint8), cv2.IMREAD_COLOR)
-    if bgr is None:
+    if bgr is None or getattr(bgr, "size", 0) == 0:
         raise ValueError("이미지를 열지 못했습니다.")
 
     h, w = bgr.shape[:2]
@@ -785,3 +827,208 @@ def analyze_mastery_screen(path: str | Path, store, *, cancel=None) -> MasterySc
         False,
         recs,
     )
+
+
+def analyze_mastery_screen(path: str | Path, store, *, cancel=None) -> MasteryScreenReading:
+    """Inspect a Mastery / Character menu screenshot safely without guessing hidden nodes."""
+    if not HAS_CV2:
+        raise RuntimeError("숙련 화면 판별에는 OpenCV(cv2)가 필요합니다.")
+    p = Path(path)
+    bgr = cv2.imdecode(np.fromfile(str(p), dtype=np.uint8), cv2.IMREAD_COLOR)
+    if bgr is None:
+        raise ValueError("이미지를 열지 못했습니다.")
+    return analyze_mastery_screen_bgr(bgr, store, cancel=cancel)
+
+
+_MASTERY_CONTEXT_TOKENS = (
+    "숙련", "mastery", "rank", "랭크", "단계", "티어", "tier",
+    "기교", "신체", "생존", "cunning", "physical", "survival",
+)
+_RANK_RATIO_RE = re.compile(r"(?<!\d)(\d{1,2})\s*/\s*(\d{1,2})(?!\d)")
+
+
+def match_mastery_node_bgr(
+    bgr,
+    store,
+    *,
+    compare_mode: bool = False,
+    cancel=None,
+    ocr_lines_override: list[str] | None = None,
+) -> MasteryNodeMatch:
+    """Verify whether a Mastery menu node tooltip is unambiguously visible.
+
+    Strict safety rule:
+    - If Mastery Overview (3+ branch labels) is detected, NEVER opens overlay and NEVER guesses
+      node coordinates or invested ranks.
+    - Opens overlay (`can_show_overlay=True`) ONLY when Mastery context is present AND exactly
+      ONE non-combat allocatable Mastery skill matches uniquely.
+    """
+    guide = GrowthGuide(store)
+    if ocr_lines_override is None:
+        overview = analyze_mastery_screen_bgr(bgr, store, cancel=cancel)
+        if overview.screen_kind == "mastery_overview":
+            return MasteryNodeMatch(
+                screen_kind="mastery_overview",
+                can_show_overlay=False,
+                skill_id=None,
+                detected_rank=None,
+                remaining_points=overview.remaining_points,
+                card=None,
+                reason=overview.status_message,
+            )
+        if overview.screen_kind in ("profession", "xp"):
+            return MasteryNodeMatch(
+                screen_kind=overview.screen_kind,
+                can_show_overlay=False,
+                skill_id=None,
+                detected_rank=None,
+                remaining_points=None,
+                card=None,
+                reason=overview.status_message,
+            )
+        h, w = bgr.shape[:2]
+        scale = 2 if w < 1200 else 1
+        lines = _ocr_crop_simple(bgr, scale=scale, invert=False, cancel=cancel)
+        if not lines and scale == 1:
+            lines = _ocr_crop_simple(bgr, scale=2, invert=False, cancel=cancel)
+    else:
+        lines = list(ocr_lines_override)
+
+    joined = " ".join(lines)
+    joined_low = joined.lower()
+    joined_compact = re.sub(r"\s+", "", joined_low)
+
+    # Guard against Mastery overview text passed via override
+    branch_hits = sum(1 for b in MASTERY_BRANCHES if b["name_ko"] in joined)
+    if branch_hits >= 3:
+        return MasteryNodeMatch(
+            screen_kind="mastery_overview",
+            can_show_overlay=False,
+            skill_id=None,
+            detected_rank=None,
+            remaining_points=None,
+            card=None,
+            reason="숙련 개요 화면에서는 개별 노드가 보이지 않아 오버레이를 열지 않습니다.",
+        )
+
+    has_context = any(tok in joined_low for tok in _MASTERY_CONTEXT_TOKENS) or bool(
+        _RANK_RATIO_RE.search(joined)
+    )
+    if not has_context:
+        return MasteryNodeMatch(
+            screen_kind="unknown",
+            can_show_overlay=False,
+            skill_id=None,
+            detected_rank=None,
+            remaining_points=None,
+            card=None,
+            reason="숙련 메뉴/노드 툴팁 맥락이 확인되지 않아 오버레이를 열지 않았습니다. 관리창의 추천 목록을 참고하세요.",
+        )
+
+    skills = [sk for sk in guide.list_skills("mastery") if sk["allocatable"]]
+    matched: list[dict] = []
+    for sk in skills:
+        en_key = re.sub(r"\s+", "", (sk["name_en"] or "").lower())
+        ko_base = (sk["name_ko"] or "").split("(", 1)[0].strip()
+        ko_key = re.sub(r"\s+", "", ko_base.lower())
+        hit = (len(en_key) >= 4 and en_key in joined_compact) or (
+            len(ko_key) >= 2 and ko_key in joined_compact
+        )
+        if hit:
+            matched.append(sk)
+
+    if len(matched) != 1:
+        detail = (
+            "복수 노드 후보가 동시에 감지되어" if len(matched) > 1 else "일치하는 비전투 숙련 노드가 확인되지 않아"
+        )
+        return MasteryNodeMatch(
+            screen_kind="unknown",
+            can_show_overlay=False,
+            skill_id=None,
+            detected_rank=None,
+            remaining_points=None,
+            card=None,
+            reason=f"{detail} 오버레이를 열지 않았습니다. 관리창의 다음 추천 목록만 제공합니다.",
+        )
+
+    sk = matched[0]
+    sid = sk["skill_id"]
+    max_r = int(sk["max_rank"])
+    parsed_rank: int | None = None
+    for m in _RANK_RATIO_RE.finditer(joined):
+        cur_v, max_v = int(m.group(1)), int(m.group(2))
+        if max_v == max_r and 0 <= cur_v <= max_r:
+            parsed_rank = cur_v
+            break
+
+    card = guide.hover_card_for_skill(sid, compare_mode=compare_mode)
+    return MasteryNodeMatch(
+        screen_kind="mastery_node",
+        can_show_overlay=card is not None,
+        skill_id=sid,
+        detected_rank=parsed_rank,
+        remaining_points=None,
+        card=card,
+        reason=f"숙련 노드 확인됨: {sk['name_ko']}" + (f" (관측 랭크 {parsed_rank}/{max_r})" if parsed_rank is not None else ""),
+    )
+
+
+def match_mastery_node_path(
+    path: str | Path, store, *, compare_mode: bool = False, cancel=None
+) -> MasteryNodeMatch:
+    if not HAS_CV2:
+        raise RuntimeError("숙련 화면 판별에는 OpenCV(cv2)가 필요합니다.")
+    p = Path(path)
+    bgr = cv2.imdecode(np.fromfile(str(p), dtype=np.uint8), cv2.IMREAD_COLOR)
+    if bgr is None:
+        raise ValueError("이미지를 열지 못했습니다.")
+    return match_mastery_node_bgr(bgr, store, compare_mode=compare_mode, cancel=cancel)
+
+
+def capture_active_window_mastery_node(
+    store,
+    *,
+    target=None,
+    compare_mode: bool = False,
+    window_provider=None,
+    capture_fn=None,
+    cancel=None,
+) -> tuple[MasteryNodeMatch, tuple[int, int, int, int] | None, int | None]:
+    """One-shot active-window check for a verified Mastery node tooltip (zero polling)."""
+    from quest_ocr import capture_region_bgr, get_active_window_bounds
+
+    provider = window_provider or (lambda: get_active_window_bounds(target))
+    win_info = provider()
+    if win_info is None:
+        return (
+            MasteryNodeMatch(
+                screen_kind="inactive_window",
+                can_show_overlay=False,
+                skill_id=None,
+                detected_rank=None,
+                remaining_points=None,
+                card=None,
+                reason="대상 게임 창이 비활성 상태여서 숙련 오버레이를 열지 않았습니다.",
+            ),
+            None,
+            None,
+        )
+    hwnd, bounds = win_info
+    cap = capture_fn or capture_region_bgr
+    bgr = cap(bounds, expected_hwnd=hwnd, cancel=cancel)
+    if bgr is None:
+        return (
+            MasteryNodeMatch(
+                screen_kind="inactive_window",
+                can_show_overlay=False,
+                skill_id=None,
+                detected_rank=None,
+                remaining_points=None,
+                card=None,
+                reason="대상 게임 창이 비활성화되어 캡처를 중단했습니다.",
+            ),
+            None,
+            None,
+        )
+    match = match_mastery_node_bgr(bgr, store, compare_mode=compare_mode, cancel=cancel)
+    return match, bounds, hwnd

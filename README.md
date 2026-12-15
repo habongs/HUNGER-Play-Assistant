@@ -1,20 +1,20 @@
 # HUNGER Play Assistant · Local Assistant
 
-**v0.7.0 · 호버 수정 1 · 2026-12-15 · Windows 로컬 프로토타입**
+**v0.7.1 · 2026-12-15 · Windows 로컬 프로토타입**
 
-선택한 캐릭터 프로필의 **진행 중 퀘스트 부족분(`Q!`)을 시세·기준가보다 최우선으로 판단**하고, 일지·우측 추적기 OCR, 캐릭터별·빌드별 비전투 성장 가이드, 인터랙티브 로컬 파밍 지도를 제공합니다. 기본 모드는 별도 관리창이며 한글패치와 아이템 목록을 직접 가져오면 네트워크 없이 동작합니다.
+선택한 캐릭터 프로필의 **진행 중 퀘스트 부족분(`Q!`)을 시세·기준가보다 최우선으로 판단**하고, 일지·우측 추적기 1회 읽기 OCR(PNG 및 활성 게임 창), 캐릭터별·빌드별 비전투 성장 가이드(확인된 숙련 노드 클릭 통과 오버레이 포함), 인터랙티브 로컬 파밍 지도를 제공합니다. 기본 모드는 별도 관리창이며 한글패치와 아이템 목록을 직접 가져오면 네트워크 없이 동작합니다.
 
-**현재 상태**　v0.7.0은 **다중 캐릭터 프로필 + 버전별 안전 SQLite 이관(사전 자동 백업·무결성 검사·롤백 복구·기존 기록 1회 보존)**, **퀘스트 부족분 시세 최우선 공통 추천 엔진(`recommendation.py`)**, **일지(`일지`)·필드 우측 추적기(`우측 추적기`) 1회 읽기 OCR 및 변경 전후 검토·되돌리기**, **캐릭터별·빌드별 비전투 성장 가이드(`growth.py`/`growth_ui.py`, 숙련 개요 0포인트 판별 포함)**, **인터랙티브 로컬 파밍 지도(휠 확대/축소·드래그·층/6종 레이어·퀘스트/아이템 딥링크·호버 툴팁·동선·핀 JSON 입출력)**를 통합했습니다. `store.py`, 파밍 플래너, 호버, 가방 교체(`valuation.py`), 전체 슬롯 진단(`diag_ui.py`), 인터랙티브 지도가 모두 동일한 추천 엔진을 사용합니다. 자동 재고 저장은 계속 보류 상태이며, 실게임 라이브 검증·QHD·전체 슬롯 실시간 오버레이가 다음 단계입니다.
+**현재 상태**　v0.7.1은 v0.7.0 및 호버 깜빡임 수정(`v0.7.0 · 호버 수정 1`)의 모든 동작과 사용자 데이터를 보존한 상태에서, 독립 코드 리뷰에서 발견된 안정성·격리·이관 결함을 전면 수정하고 활성 게임 창 1회 읽기와 확인된 숙련 노드 오버레이를 연결했습니다. 완료·수동 확정 퀘스트 및 하위 목표의 OCR 덮어쓰기 차단, 단일 트랜잭션 적용·충돌 해제(재읽기 및 UI 수동 교정)·레거시 되돌리기 정리, 개인 빌드 소유권 강제·경제(`HA_raids`/`HA_professions`/`HA_recipe_jobs`)·재고 되돌리기(`HA_InventoryChange`) 프로필 격리, 이미 이관된 DB의 `HA_QuestObjective` 멱등 백필(Migration v4, 136건)과 한글 태그 변경 연속성, 활성 창 일지/우측 추적기 1회 읽기 및 확인된 숙련 노드 전용 클릭 통과 오버레이(`growth_overlay.py`)를 구현했습니다. 실시간 전체 슬롯 오버레이와 자동 재고 저장은 계속 보류 상태이며, 실게임 라이브 검증·QHD·게임사 정책 확인이 다음 단계입니다.
 
-- [x] 다중 캐릭터 프로필(생성·즉시 전환·프로필별 재고/퀘스트/빌드 격리·계정 공용 보관함 확인 합산·전환 시 OCR/캐시 무효화) 및 안전 SQLite 이관(`migrations.py`, 복합 인덱스 7종·배치 캐시)
+- [x] 다중 캐릭터 프로필(생성·즉시 전환·프로필별 재고/퀘스트/빌드/직업/출격/제작법/재고 되돌리기 완전 격리·계정 공용 보관함 확인 합산·전환 시 OCR/캐시 무효화) 및 안전 SQLite 이관 v4(`migrations.py`, 사전 자동 백업·복합 인덱스 9종·이미 이관된 DB `HA_QuestObjective` 백필·한글 태그 변경 1:1 연속성)
 - [x] 퀘스트 부족분 시세 최우선 공통 추천(`recommendation.py`): 참고 후보 분리, 초록 `Q!`(부족 확정) → 빨강 `Q?`(수량·재고·충돌 확인) → 확보·제출 대기(필요분만 보호) → 개인 목표(0이어도 퀘스트 유지) → 파랑 고가 → 회색 일반, 가방 가득 참 시 퀘스트 우선 최소 손실 교체
-- [x] 일지·필드 우측 추적기 1회 읽기 OCR(`quest_ocr.py`): 상대 영역·자모/의뢰인/목표 교차 검증·취소선 구분(완료 자동 처리 금지)·중복 병합·수동확정/완료/충돌 보호·검토 및 되돌리기
-- [x] 캐릭터별·빌드별 비전투 성장 가이드(`growth.py`/`growth_ui.py`): 편집 가능 빌드·색상 분리(성장 메뉴 전용)·선행 조건/Capstone/포인트 0 판별·숙련 개요(노드 미추정)·능력/경험치/직업 규칙·출처 메타데이터
-- [x] 인터랙티브 로컬 파밍 지도(`farming_map.py`): 휠 확대/축소(`25%~400%`)·드래그 이동·층/6종 레이어·퀘스트/아이템 집중 보기·호버 툴팁·부족분 `Q!` 링·동선·마커 JSON 입출력
-- [x] 커서가 멈춘 칸의 툴팁 인식(최대 10초 유지, 아이콘·수량 변경을 두 번 연속 확인한 뒤 갱신), 로컬 아이콘 기억, v0.6.1 OpenCV 하이브리드 엔진(`vision_v2/`) 및 읽기 전용 전체 슬롯 진단 UI(`전체 슬롯 진단`)
+- [x] 일지·필드 우측 추적기 1회 읽기 OCR(`quest_ocr.py`, `planner_ui.py`): PNG 및 활성 게임 창 1회 읽기(비활성·숨김·프로필 전환 시 즉시 중단), 상대 영역·자모/의뢰인/목표 교차 검증·취소선 구분·단일 트랜잭션 반영·완료/수동 확정 보호·충돌 해제(재읽기 및 플래너 UI 수동 교정)·되돌리기
+- [x] 캐릭터별·빌드별 비전투 성장 가이드(`growth.py`, `growth_ui.py`, `growth_overlay.py`): 소유권 격리 편집 가능 빌드·색상 분리(성장 메뉴 전용)·선행 조건/Capstone/포인트 0 판별·숙련 개요(노드 미추정)·확인된 숙련 노드 전용 클릭 통과 오버레이(Esc/비활성/프로필 전환 즉시 숨김)·능력/경험치/직업 규칙·출처 메타데이터
+- [x] 인터랙티브 로컬 파밍 지도(`farming_map.py`): 휠 확대/축소(`25%~400%`)·드래그 이동·층/6종 레이어·퀘스트/아이템 집중 보기·호버 툴팁·부족분 `Q!` 링·가까운 순 추천 경로(직선거리 기준·지형/층 이동 미반영)·마커 JSON 입출력
+- [x] 커서가 멈춘 칸의 툴팁 인식(최대 10초 유지, 테두리 안쪽 오프셋·아이콘+수량 2회 연속 확인 후 갱신으로 깜빡임 방지), 로컬 아이콘 기억, v0.6.1 OpenCV 하이브리드 엔진(`vision_v2/`) 및 읽기 전용 전체 슬롯 진단 UI(`전체 슬롯 진단`)
 - [ ] v0.7.5 창고·가방·필드 상자 실시간 전체 슬롯 우선순위 색상 테두리 오버레이 (공통 추천 엔진 연결)
 - [ ] v0.8.0 창고·가방 고신뢰도 자동 재고 동기화(중복 제거·변경 이력·복구·가림 보존 포함, 실게임 정확도 검증 후 활성화)
-- [ ] 실게임 라이브 일지·추적기·숙련 세부 노드·QHD 배율·클릭 전달·단축키·프레임 성능 및 게임사 정책 허용 여부 확인
+- [ ] 실게임 라이브 일지·추적기·숙련 세부 노드 오버레이·QHD 배율·클릭 전달·단축키·프레임 성능 및 게임사 정책 허용 여부 확인
 
 [기능 비교와 이용 범위](RESEARCH.md) · [테스트 결과](TEST_RESULTS.txt) · [로드맵](ROADMAP.md) · [변경 이력](CHANGELOG.md) · [DB 명세](Database/README.md)
 
@@ -129,7 +129,7 @@ Windows에 표시되는 커서, 온전히 보이는 강조 슬롯(80 × 80 px �
 
 한글 전용·한영 병기 패치의 키와 원문 해시가 같은 문자열에서 제목 후보를 찾습니다. 시험 ZIP에서 얻은 99개는 비품목 번역 쌍이며 공식 퀘스트 ID로 검증되지 않았습니다. 로컬 퀘스트 65개 중 36개에 제목이 연결됐습니다. 후보를 선택해 직접 연결하거나 해제할 수 있습니다. 진행 상태를 저장하는 원래 키는 유지합니다.
 
-- 퀘스트 저널: 원본 아이템 DB의 퀘스트 태그에서 65개 명칭 및 136개 아이템 연관을 구성합니다(제공된 EA 1.0-51930 입력 기준). 퀘스트 전체 목록·선행 조건·실시간 진행 상태는 아닙니다. 메인은 기본 추적, 반복은 직접 추적합니다. 상태는 현재 단일 프로필에 저장되며 번역된 퀘스트 이름을 키로 쓰므로 원본 DB 태그가 바뀌면 다시 확인해야 합니다.
+- 퀘스트 저널: 원본 아이템 DB의 퀘스트 태그에서 65개 명칭 및 136개 아이템 연관을 구성합니다(제공된 EA 1.0-51930 입력 기준). 퀘스트 전체 목록·선행 조건·실시간 진행 상태는 아닙니다. 메인 목록은 `참고 후보`로 분리되며 현재 캐릭터가 수락(`in_progress`/`pinned`)한 퀘스트만 `Q!` 추천에 반영됩니다. 상태와 목표 진행은 캐릭터 프로필별로 분리 저장하며, 한글 태그명이 바뀌더라도 정규 `item_id` 조합과 주기가 유일하게 1:1 일치하면 진행·제출·충돌 상태를 자동 승계합니다(모호한 경우 보존). 플래너 하단의 **목표 교정** 바에서 요구·제출·진행도를 직접 저장하고 OCR 충돌을 즉시 해제할 수 있습니다.
 - 필요 아이템: 추적 중 요구량의 합과 KB의 보수적 최소량 중 큰 값을 기본 목표로 사용합니다. 기존 개인 목표가 우선합니다. 링크된 메인 퀘스트를 모두 완료하면 해당 KB 최소량을 해제하되, 연결되지 않은 목표는 유지합니다. 수량 미표기 태그는 미확인으로 처리합니다. 창고와 반출 전 가방의 부족량을 분리합니다. 퀘스트별 실제 소모량·대체 조건은 인게임에서 확인하십시오.
 - 창고/가방 현황: 입력한 수량 및 관측 기준가 합계만 표시합니다. 미확인 수량을 0개로 단정하지 않습니다. 실제 판매나 버리기를 실행하지 않습니다.
 - 획득처: 기존 KB의 밀가루 포대/닭장 두 연결을 질적 정보로 제공합니다. 기타 획득처는 사용 권한을 확보한 데이터를 JSON으로 직접 가져옵니다. Companion 서버 요청, 비공개 API 접근, 데이터 복제는 하지 않습니다.
@@ -148,12 +148,12 @@ Windows에 표시되는 커서, 온전히 보이는 강조 슬롯(80 × 80 px �
 - `app.py`는 Tk 메인 창, HUD, 전역 단축키와 LocRes 감시를 담당합니다. `win_ocr.py`는 공통 이미지 처리와 수동 OCR을 담당합니다. `recognition.py`는 읽은 문자를 고유 ID로 대조하고 `inventory.py`는 미리보기·저장·취소를 처리합니다. `scan_ui.py`가 이 흐름을 연결합니다.
 - `hover_ui.py`와 `hover.py`는 모드·엔진 선택(`vision.engine.v1`: `legacy` / `opencv_v2`)·정지 시간·취소·10초 표시 유지·정지 커서 아이콘+수량 변경 감지(`probe_slot` + `QtySig`)와 선택적 진단 메타데이터 저장을 관리합니다. `hover_target.py`는 활성 창과 커서를 확인하고 캡처·가방 범위를 정합니다. `hover_ocr.py`는 활성 세션의 Windows OCR 프로세스를 재사용합니다. `bag_preview.py`는 가방 영역을 메모리에서만 분석합니다. `loot_hint.py`는 저장된 정보로 추천을 계산하고 `hover_border.py`는 클릭이 통과되는 작은 창을 표시합니다. `diag_ui.py`는 저장된 스크린샷과 관리창에서 전체 슬롯 인식·신뢰도·가림 상태를 검증하는 **읽기 전용 전체 슬롯 진단 창**을 제공합니다(사용자 재고 DB 무변경).
 - **OpenCV 비전 엔진 (`vision_v2/`, v0.6.1 본선 선택형 통합)**은 기존 v0.5.4 코드를 유지한 채 선택 가능하게 연결했습니다. `geometry.py`(FFT 자기상관 피치·슬롯 자동 추정, 2축 SIMD 상대 대비·boxFilter 경계 맵, 수량 판독), `landmarks.py`(전역 coarse-to-fine 3×3 `아이템` 랜드마크 검출, 랜드마크 기준 가방·장비·공구 벨트 복원 및 창고·필드 상자·상점 분리, 툴팁 가림 `occluded` 보존), `tooltip.py`(boxFilter 강조 슬롯 + 전체 툴팁 패널 하단 경계 검출), `matcher.py`(1차 75바이트 트리밍 L1 후보 검색 → 2차 사전 전처리 OpenCV/NumPy 마스킹 NCC 정밀 비교, 중복 방지·충돌 보류 자동 학습, 75바이트 DB 100% 호환), `ocr_adapter.py`(Windows OCR 우선 + 선택적 RapidOCR/PaddleOCR 지연 폴백), `engine.py`(레이아웃·슬롯 캐싱, 변경 슬롯 증분 재분석, GUI 스레드 분리 `AsyncScreenAnalyzer` 및 오래된 세대 결과 폐기), `hover_bridge.py`(실시간 `path=None` 메모리 패치/폴백 프레임 스트리밍 및 자동 템플릿 학습), `benchmark.py`(독립 정답셋 기반 실사/합성 분리 벤치마크)를 포함합니다. `.venv`에 `opencv-python-headless`·`numpy`가 없으면 자동으로 기본 엔진(표준 라이브러리 전용)으로 정상 동작합니다. [독립 정답셋 벤치마크 비교](RESEARCH.md)를 참고하세요. DB 스키마 변경은 없으며 기존 `settings`에 `vision.engine.v1`과 `vision_v2.templates.v1`을 분리 저장합니다.
-- `migrations.py`, `profiles.py`, `profile_ui.py`가 다중 캐릭터 프로필, 계정 공용 보관함(`profile_id=0`), 사전 자동 백업·무결성 검사·롤백 복구를 포함한 버전별 SQLite 이관을 담당합니다.
-- `recommendation.py`가 `store.py`, `planner.py`, `loot_hint.py`, `valuation.py`, `diag_ui.py`, `farming_map.py` 전체가 공유하는 단일 퀘스트 최우선 추천 엔진과 배치 캐시(`ProfileRecommendationCache`)를 제공합니다.
-- `quest_ocr.py`가 일지(`일지`)와 필드 우측 추적기(`우측 추적기`)의 상대 영역 OCR, 한글 자모+의뢰인+목표 교차 검증, 취소선 구분, 중복 병합, 변경 전후 검토 및 `HA_QuestChangeLog` 되돌리기를 담당합니다.
-- `growth_seed.py`, `growth.py`, `growth_ui.py`가 검증된 비전투 로컬 성장 시드(출처·확인일·빌드·권한·검증 상태 포함), 프로필별 편집 가능 빌드, 선행 조건·Capstone 검증, 숙련 개요(포인트 0) 화면 판별, 능력/경험치/직업 가이드를 제공합니다.
-- `farming_map.py`가 휠 확대/축소(`25%~400%`), 좌/우 드래그, 층/6종 레이어, 퀘스트·아이템 집중 보기 및 플래너/메인창 딥링크, 호버 툴팁, 최단 동선, 마커 JSON 입출력을 지원하는 인터랙티브 로컬 파밍 지도를 제공합니다.
-- 실행 DB는 `%LOCALAPPDATA%\HungerLocalAssistant\hunger.sqlite3`입니다. SQLite WAL을 사용하며 기존 v0.2 호환 테이블 10개를 유지하고, 런타임 `HA_` 테이블 21개(`HA_SchemaMigration`, `HA_UserProfile`, `HA_StashInventory`, `HA_ProfilePreference`, `HA_QuestObjective`, `HA_UserQuestProgress`, `HA_UserObjectiveProgress`, `HA_QuestChangeLog`, `HA_Skill`, `HA_SkillPrerequisite`, `HA_Build`, `HA_BuildStep`, `HA_UserSkill`, `HA_UserBuild`, `HA_MapBookmark`, `HA_InventoryChange`, `HA_quotes`, `HA_raids`, `HA_professions`, `HA_recipe_jobs`, `HA_map_pins`), 복합 인덱스 7개, `HA_V_` 뷰 3개(`HA_V_ProfileStockSummary`, `HA_V_ActiveObjectiveNeeds`, `HA_V_BuildNextSteps`)를 관리합니다. 모든 `HA_` 테이블과 `HA_V_` 뷰 DDL은 `Database/00_HungerAssistant_Schema_Master.sql`과 `test_schema.py`로 자동 동기화 검증합니다. [DB 명세](Database/README.md) · [DB 성능 벤치마크(`benchmark_db.py`)](TEST_RESULTS.txt)를 참고하세요.
+- `migrations.py`, `profiles.py`, `profile_ui.py`가 다중 캐릭터 프로필, 계정 공용 보관함(`profile_id=0`), 개인 빌드 소유권 격리, 사전 자동 백업·무결성 검사·롤백 복구를 포함한 버전별 SQLite 이관(v1~v4)을 담당합니다.
+- `recommendation.py`가 `store.py`, `planner.py`, `loot_hint.py`, `valuation.py`, `diag_ui.py`, `farming_map.py` 전체가 공유하는 단일 퀘스트 최우선 추천 엔진, 배치 캐시(`ProfileRecommendationCache`), 카탈로그 목표 백필 및 1:1 한글 태그 변경 연속성을 제공합니다.
+- `quest_ocr.py`와 `planner_ui.py`가 일지(`일지`)와 필드 우측 추적기(`우측 추적기`)의 PNG 및 활성 게임 창 1회 읽기 OCR(메모리 캡처·비활성/취소 시 즉시 중단), 한글 자모+의뢰인+목표 교차 검증, 취소선 구분, 완료·수동 확정 퀘스트/목표 보호, 단일 트랜잭션 적용, 충돌 해제(재읽기·UI 수동 교정) 및 `HA_QuestChangeLog` 되돌리기를 담당합니다.
+- `growth_seed.py`, `growth.py`, `growth_ui.py`, `growth_overlay.py`가 검증된 비전투 로컬 성장 시드(출처·확인일·빌드·권한·검증 상태 포함), 프로필별 소유권 격리 편집 가능 빌드, 선행 조건·Capstone 검증, 숙련 개요(포인트 0) 화면 판별, 확인된 숙련 노드 전용 클릭 통과·완전 숨김 오버레이(`GrowthOverlay`), 능력/경험치/직업 가이드를 제공합니다.
+- `farming_map.py`가 휠 확대/축소(`25%~400%`), 좌/우 드래그, 층/6종 레이어, 퀘스트·아이템 집중 보기 및 플래너/메인창 딥링크, 호버 툴팁, 가까운 순 추천 경로(직선거리 기준 · 지형/층 이동 미반영), 마커 JSON 입출력을 지원하는 인터랙티브 로컬 파밍 지도를 제공합니다.
+- 실행 DB는 `%LOCALAPPDATA%\HungerLocalAssistant\hunger.sqlite3`입니다. SQLite WAL을 사용하며 기존 v0.2 호환 테이블 10개를 유지하고, 런타임 `HA_` 테이블 21개(`HA_SchemaMigration`, `HA_UserProfile`, `HA_StashInventory`, `HA_ProfilePreference`, `HA_QuestObjective`, `HA_UserQuestProgress`, `HA_UserObjectiveProgress`, `HA_QuestChangeLog`, `HA_Skill`, `HA_SkillPrerequisite`, `HA_Build`, `HA_BuildStep`, `HA_UserSkill`, `HA_UserBuild`, `HA_MapBookmark`, `HA_InventoryChange`, `HA_quotes`, `HA_raids`, `HA_professions`, `HA_recipe_jobs`, `HA_map_pins`), 복합 인덱스 9개, `HA_V_` 뷰 3개(`HA_V_ProfileStockSummary`, `HA_V_ActiveObjectiveNeeds`, `HA_V_BuildNextSteps`)를 관리합니다. 모든 `HA_` 테이블과 `HA_V_` 뷰 DDL은 `Database/00_HungerAssistant_Schema_Master.sql`과 `test_schema.py`로 자동 동기화 검증합니다. [DB 명세](Database/README.md) · [DB 성능 벤치마크(`benchmark_db.py`)](TEST_RESULTS.txt)를 참고하세요.
 - GitHub 초기 설계의 [아키텍처](docs/ARCHITECTURE.md), [지식 베이스](docs/HUNGER_Knowledge_Base.md), [동기화 계획](docs/ROADMAP_AND_SYNC.md), [원래 README](https://github.com/habongs/HUNGER-Play-Assistant/blob/8fb270d5a5e0886f4e4b9acea8a6dacdefda3d53/README.md)를 보존했습니다. 설계용 마스터 SQL에는 기존 16개 테이블·3개 뷰와 신규 6개 테이블이 있습니다. Python 앱은 초기 설계의 웹 서버·npm 명령·외부 동기화·`.env` 설정을 실행하지 않습니다.
 - 현재 규모에서 Python/Tk와 SQLite를 유지합니다. Windows에서 907품목 기준 검색·필요 목록·목록 갱신은 각각 수~수십 ms 이내였고, Windows OCR은 작업 프로세스 시작을 포함해 한 번에 약 0.5초였습니다. 상시 분석에는 부적합해 호출 시에만 실행합니다. UI 스레드의 전체 목록 재구성과 추가 DB 조회, PowerShell 시작 비용은 큰 입력에서 다시 측정해야 합니다. [측정 조건과 한계](TEST_RESULTS.txt)를 참고하세요.
 

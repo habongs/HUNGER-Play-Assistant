@@ -14,15 +14,20 @@ Design rules:
 
 from __future__ import annotations
 
+from concurrent.futures import CancelledError
 from dataclasses import dataclass, field
 from difflib import SequenceMatcher
 import json
+import os
 from pathlib import Path
 import re
+import subprocess
+import sys
 import tempfile
 import uuid
 
 from locres import norm
+from planner import UNSET
 from quest_names import QuestNames
 from recommendation import ACTIVE_QUEST_STATUSES, parse_quest_tag
 
@@ -170,7 +175,7 @@ class SyncChange:
     label: str
     before_summary: str
     after_summary: str
-    action: str                       # 'update' | 'flag_conflict' | 'skip_protected' | 'needs_choice'
+    action: str                       # 'update' | 'clear_conflict' | 'flag_conflict' | 'skip_protected' | 'needs_choice'
     evidence: str
     proposed_status: str | None = None
     proposed_required_qty: int | None = None
@@ -187,6 +192,8 @@ class QuestSyncProposal:
     observations: tuple[MatchedQuestObservation, ...]
     changes: tuple[SyncChange, ...]
     warnings: tuple[str, ...] = ()
+    profile_epoch: int = 0
+    before_snapshots: tuple[tuple[str, str, str | None], ...] = ()
 
 
 def parse_objective_line(line: str, *, strikethrough: bool = False) -> ObservedObjective:
@@ -502,17 +509,14 @@ def _extract_journal_right_giver(bgr, parch_rect: tuple[int, int, int, int], can
     return ""
 
 
-def read_journal_screen(path: str | Path, cancel=None) -> tuple[str, list[ObservedQuest]]:
-    """Read a full Journal ('일지') screenshot using anchor & relative regions.
-
-    Returns (screen_type, list_of_ObservedQuest).
-    """
+def read_journal_bgr(bgr, cancel=None) -> tuple[str, list[ObservedQuest]]:
+    """Read a full Journal ('일지') BGR frame in memory using anchor & relative regions."""
     if not HAS_CV2:
         raise RuntimeError("일지 화면 구조 분석에는 OpenCV(cv2)가 필요합니다.")
-    p = Path(path)
-    bgr = cv2.imdecode(np.fromfile(str(p), dtype=np.uint8), cv2.IMREAD_COLOR)
-    if bgr is None:
+    if bgr is None or getattr(bgr, "size", 0) == 0:
         raise ValueError("이미지를 열지 못했습니다.")
+    if cancel is not None and cancel.is_set():
+        raise CancelledError("취소됨")
 
     parch = _find_parchment_box(bgr)
     if parch is None:
@@ -526,6 +530,8 @@ def read_journal_screen(path: str | Path, cancel=None) -> tuple[str, list[Observ
     selected_bound = False
 
     for x, y, cw, ch, is_selected in cards:
+        if cancel is not None and cancel.is_set():
+            raise CancelledError("취소됨")
         card_bgr = bgr[y:y + ch, x:x + cw]
         card_lines = _ocr_bgr_crop(card_bgr, scale=3, cancel=cancel)
         g_raw = ""
@@ -574,8 +580,25 @@ def read_journal_screen(path: str | Path, cancel=None) -> tuple[str, list[Observ
     return "journal", observed
 
 
-def read_field_tracker_screen(path: str | Path, cancel=None) -> tuple[str, list[ObservedQuest]]:
-    """Read ONLY the narrow right-side HUD quest tracker on a field screenshot.
+def read_journal_screen(path: str | Path, cancel=None) -> tuple[str, list[ObservedQuest]]:
+    """Read a full Journal ('일지') screenshot file using anchor & relative regions."""
+    if not HAS_CV2:
+        raise RuntimeError("일지 화면 구조 분석에는 OpenCV(cv2)가 필요합니다.")
+    p = Path(path)
+    bgr = cv2.imdecode(np.fromfile(str(p), dtype=np.uint8), cv2.IMREAD_COLOR)
+    if bgr is None:
+        raise ValueError("이미지를 열지 못했습니다.")
+    return read_journal_bgr(bgr, cancel=cancel)
+
+
+def read_field_tracker_bgr(
+    bgr,
+    cancel=None,
+    *,
+    is_already_cropped: bool = False,
+    full_height: int | None = None,
+) -> tuple[str, list[ObservedQuest]]:
+    """Read ONLY the narrow right-side HUD quest tracker from an in-memory BGR frame.
 
     Detects:
     - Quest title groups via horizontal white underlines beneath each title
@@ -584,18 +607,23 @@ def read_field_tracker_screen(path: str | Path, cancel=None) -> tuple[str, list[
     """
     if not HAS_CV2:
         raise RuntimeError("우측 추적기 분석에는 OpenCV(cv2)가 필요합니다.")
-    p = Path(path)
-    bgr = cv2.imdecode(np.fromfile(str(p), dtype=np.uint8), cv2.IMREAD_COLOR)
-    if bgr is None:
+    if bgr is None or getattr(bgr, "size", 0) == 0:
         raise ValueError("이미지를 열지 못했습니다.")
+    if cancel is not None and cancel.is_set():
+        raise CancelledError("취소됨")
 
-    h, w = bgr.shape[:2]
-    # Narrow right-edge tracker crop (relative coordinates, works across FHD/QHD/16:9)
-    rx0 = int(w * 0.72)
-    ry0 = int(h * 0.08)
-    ry1 = int(h * 0.65)
-    roi = bgr[ry0:ry1, rx0:w]
-    rh, rw = roi.shape[:2]
+    if is_already_cropped:
+        roi = bgr
+        rh, rw = roi.shape[:2]
+        h = int(full_height) if full_height else max(rh, int(round(rh / 0.57)))
+    else:
+        h, w = bgr.shape[:2]
+        # Narrow right-edge tracker crop (relative coordinates, works across FHD/QHD/16:9)
+        rx0 = int(w * 0.72)
+        ry0 = int(h * 0.08)
+        ry1 = int(h * 0.65)
+        roi = bgr[ry0:ry1, rx0:w]
+        rh, rw = roi.shape[:2]
 
     gray = cv2.cvtColor(roi, cv2.COLOR_BGR2GRAY)
     hsv = cv2.cvtColor(roi, cv2.COLOR_BGR2HSV)
@@ -757,6 +785,218 @@ def read_field_tracker_screen(path: str | Path, cancel=None) -> tuple[str, list[
     return ("field_tracker" if observed else "not_tracker"), observed
 
 
+def read_field_tracker_screen(path: str | Path, cancel=None) -> tuple[str, list[ObservedQuest]]:
+    """Read ONLY the narrow right-side HUD quest tracker on a saved screenshot file."""
+    if not HAS_CV2:
+        raise RuntimeError("우측 추적기 분석에는 OpenCV(cv2)가 필요합니다.")
+    p = Path(path)
+    bgr = cv2.imdecode(np.fromfile(str(p), dtype=np.uint8), cv2.IMREAD_COLOR)
+    if bgr is None:
+        raise ValueError("이미지를 열지 못했습니다.")
+    return read_field_tracker_bgr(bgr, cancel=cancel, is_already_cropped=False)
+
+
+# Constant local PowerShell script for one-shot foreground-checked in-memory capture (zero disk PNGs).
+_CAPTURE_REGION_PS = r"""
+$ErrorActionPreference = 'Stop'
+$data = ConvertFrom-Json -InputObject $env:HUNGER_CAP_INPUT
+Add-Type -AssemblyName System.Drawing
+Add-Type -AssemblyName System.Windows.Forms
+if (-not ("Hunger.CapWin" -as [type])) {
+    Add-Type -Name CapWin -Namespace Hunger -MemberDefinition '
+        [System.Runtime.InteropServices.DllImport("user32.dll")]
+        public static extern System.IntPtr SetThreadDpiAwarenessContext(System.IntPtr value);
+        [System.Runtime.InteropServices.DllImport("user32.dll")]
+        public static extern System.IntPtr GetForegroundWindow();'
+}
+[void][Hunger.CapWin]::SetThreadDpiAwarenessContext([IntPtr](-4))
+$expected = [long]$data.hwnd
+if ($expected -gt 0 -and [Hunger.CapWin]::GetForegroundWindow().ToInt64() -ne $expected) { exit 20 }
+$r = $data.region
+$rect = [Drawing.Rectangle]::new([int]$r[0], [int]$r[1], [int]$r[2], [int]$r[3])
+$bounds = [Windows.Forms.SystemInformation]::VirtualScreen
+if ($rect.Width -lt 32 -or $rect.Height -lt 32 -or -not $bounds.Contains($rect)) { exit 13 }
+if ($rect.Width * [long]$rect.Height -gt 16777216) { exit 12 }
+$bmp = [Drawing.Bitmap]::new($rect.Width, $rect.Height, [Drawing.Imaging.PixelFormat]::Format24bppRgb)
+$g = [Drawing.Graphics]::FromImage($bmp)
+try {
+    $g.CopyFromScreen($rect.Location, [Drawing.Point]::Empty, $rect.Size)
+    if ($expected -gt 0 -and [Hunger.CapWin]::GetForegroundWindow().ToInt64() -ne $expected) { exit 20 }
+    $ms = [IO.MemoryStream]::new()
+    try {
+        $bmp.Save($ms, [Drawing.Imaging.ImageFormat]::Png)
+        $bytes = $ms.ToArray()
+        $out = [Console]::OpenStandardOutput()
+        $out.Write($bytes, 0, $bytes.Length)
+        $out.Flush()
+    } finally {
+        $ms.Dispose()
+    }
+} finally {
+    $g.Dispose()
+    $bmp.Dispose()
+}
+"""
+
+
+def get_active_window_bounds(target=None) -> tuple[int, tuple[int, int, int, int]] | None:
+    """Return (hwnd, (left, top, width, height)) ONLY when the selected/HUNGER game window is foreground.
+
+    Uses public user32 window geometry only (no memory reads, no hooks, no game file access).
+    Returns None when the target window is inactive, minimized, hidden, or another app is focused.
+    """
+    if sys.platform != "win32":
+        return None
+    import ctypes as c
+    from ctypes import wintypes as w
+    from hover_target import WindowsTarget
+
+    wt = WindowsTarget(target)
+    u = wt.u
+    hwnd = u.GetForegroundWindow()
+    if not hwnd or not u.IsWindowVisible(hwnd) or u.IsIconic(hwnd):
+        return None
+    if target is not None:
+        if not u.IsWindow(target.hwnd) or hwnd != target.hwnd:
+            return None
+        current = wt._window(hwnd)
+        if not current or current != target:
+            return None
+    else:
+        current = wt._window(hwnd)
+        if not current:
+            return None
+        name = c.create_unicode_buffer(128)
+        u.GetClassNameW(hwnd, name, len(name))
+        if name.value != "UnrealWindow" or not re.match(r"^HUNGER\b", current.title, re.I):
+            return None
+
+    origin, rect = w.POINT(), w.RECT()
+    if not u.GetClientRect(hwnd, c.byref(rect)) or not u.ClientToScreen(hwnd, c.byref(origin)):
+        return None
+    if rect.right < 480 or rect.bottom < 270:
+        return None
+    return int(hwnd), (int(origin.x), int(origin.y), int(rect.right), int(rect.bottom))
+
+
+def capture_region_bgr(
+    region: tuple[int, int, int, int],
+    *,
+    expected_hwnd: int | None = None,
+    cancel=None,
+):
+    """Capture a screen rectangle into an in-memory BGR ndarray (zero disk files).
+
+    Returns None if the target window lost focus before/during capture.
+    """
+    if not HAS_CV2:
+        raise RuntimeError("화면 캡처 분석에는 OpenCV(cv2)가 필요합니다.")
+    if cancel is not None and cancel.is_set():
+        raise CancelledError("취소됨")
+    if sys.platform != "win32":
+        raise RuntimeError("활성 창 캡처는 Windows에서만 지원됩니다.")
+
+    x, y, w, h = (int(v) for v in region)
+    payload = json.dumps({"region": [x, y, w, h], "hwnd": int(expected_hwnd or 0)})
+    env = os.environ.copy()
+    env["HUNGER_CAP_INPUT"] = payload
+    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    proc = subprocess.Popen(
+        [
+            "powershell",
+            "-NoLogo",
+            "-NoProfile",
+            "-NonInteractive",
+            "-WindowStyle",
+            "Hidden",
+            "-Command",
+            _CAPTURE_REGION_PS,
+        ],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        env=env,
+        creationflags=flags,
+    )
+    try:
+        while proc.poll() is None:
+            if cancel is not None and cancel.is_set():
+                proc.terminate()
+                try:
+                    proc.wait(timeout=1.5)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                raise CancelledError("취소됨")
+            try:
+                out, err = proc.communicate(timeout=0.05)
+                break
+            except subprocess.TimeoutExpired:
+                continue
+        else:
+            out, err = proc.communicate()
+    except CancelledError:
+        raise
+    if proc.returncode == 20:
+        return None  # Target window became inactive/unfocused -> stop safely
+    if proc.returncode != 0 or not out:
+        msg = (err or b"").decode("utf-8", errors="replace").strip()
+        raise RuntimeError(f"활성 창 캡처 실패 (code={proc.returncode}): {msg[:180]}")
+    arr = np.frombuffer(out, dtype=np.uint8)
+    bgr = cv2.imdecode(arr, cv2.IMREAD_COLOR)
+    if bgr is None:
+        raise RuntimeError("캡처 이미지를 디코딩하지 못했습니다.")
+    return bgr
+
+
+def tracker_crop_region(bounds: tuple[int, int, int, int]) -> tuple[int, int, int, int]:
+    """Compute the narrow right-side HUD tracker screen region from a client rect."""
+    left, top, w, h = bounds
+    rx0 = int(w * 0.72)
+    ry0 = int(h * 0.08)
+    ry1 = int(h * 0.65)
+    return (left + rx0, top + ry0, max(32, w - rx0), max(32, ry1 - ry0))
+
+
+def capture_active_window_quest(
+    mode: str,
+    *,
+    target=None,
+    window_provider=None,
+    capture_fn=None,
+    cancel=None,
+) -> tuple[str, list[ObservedQuest]]:
+    """One-shot capture + OCR from the active foreground game window.
+
+    - `mode == 'journal'`: reads full active window client rect with journal anchors.
+    - `mode == 'tracker'`: captures ONLY the narrow right-side tracker strip.
+    - Strictly refuses to capture/OCR when window is inactive, minimized, hidden, or cancelled.
+    """
+    if mode not in ("journal", "tracker"):
+        raise ValueError("mode는 'journal' 또는 'tracker'여야 합니다.")
+    if cancel is not None and cancel.is_set():
+        raise CancelledError("취소됨")
+
+    provider = window_provider or (lambda: get_active_window_bounds(target))
+    win_info = provider()
+    if win_info is None:
+        return "inactive_window", []
+    hwnd, bounds = win_info
+    cap = capture_fn or capture_region_bgr
+    if cancel is not None and cancel.is_set():
+        raise CancelledError("취소됨")
+
+    if mode == "tracker":
+        region = tracker_crop_region(bounds)
+        bgr = cap(region, expected_hwnd=hwnd, cancel=cancel)
+        if bgr is None:
+            return "inactive_window", []
+        return read_field_tracker_bgr(bgr, cancel=cancel, is_already_cropped=True, full_height=bounds[3])
+
+    bgr = cap(bounds, expected_hwnd=hwnd, cancel=cancel)
+    if bgr is None:
+        return "inactive_window", []
+    return read_journal_bgr(bgr, cancel=cancel)
+
+
 def match_quest_observation(store, obs: ObservedQuest, names: QuestNames | None = None) -> MatchedQuestObservation:
     """Disambiguate an observed quest using title + giver + objective items + aliases.
 
@@ -889,6 +1129,24 @@ def match_quest_observation(store, obs: ObservedQuest, names: QuestNames | None 
     )
 
 
+def _snapshot_entity(store, pid: int, entity_type: str, entity_id: str) -> str | None:
+    """Capture canonical before-state JSON for optimistic concurrency verification before apply."""
+    if entity_type == "quest":
+        row = store.db.execute(
+            """SELECT status, manual_confirmed, repeat_count, last_source, conflict_note
+               FROM HA_UserQuestProgress WHERE profile_id=? AND quest_id=?""",
+            (pid, entity_id),
+        ).fetchone()
+    else:
+        row = store.db.execute(
+            """SELECT quest_id, required_qty, submitted_qty, game_progress_qty, status,
+                      manual_confirmed, conflict_flag, conflict_detail, last_source
+               FROM HA_UserObjectiveProgress WHERE profile_id=? AND objective_id=?""",
+            (pid, entity_id),
+        ).fetchone()
+    return json.dumps(dict(row), ensure_ascii=False, sort_keys=True) if row else None
+
+
 def plan_quest_sync(
     store,
     observations: list[ObservedQuest],
@@ -899,20 +1157,22 @@ def plan_quest_sync(
 
     Protections:
     - Deduplicates identical quests/objectives observed across Journal and Field Tracker.
-    - Never overwrites manual confirmations, completed states, or conflicting quantities automatically.
-    - Never marks hidden/unpinned quests as completed or abandoned.
-    - Never marks an entire quest completed from a single strikethrough objective line.
-    - Flags OCR vs local DB quantity mismatches for user recheck.
+    - Checks BOTH quest-level AND objective-level protection (completed / manual_confirmed):
+      protected quests block writes to ALL child objectives, emitting display-only observations.
+    - Never overwrites unprovided objective fields (submitted_qty / game_progress_qty / status).
+    - Re-reading accurate quantities after an earlier conflict emits a reviewable conflict-clear action.
+    - Captures profile_epoch and row snapshots for optimistic concurrency validation on apply.
     """
     pid = store.active_profile_id
+    epoch = getattr(store, "profile_epoch", 0)
     qnames = QuestNames(store)
     journal = qnames.journal
 
-    # Deduplicate observations matching the same quest_id (merge journal + tracker sightings!)
     matched_list = [match_quest_observation(store, obs, qnames) for obs in observations]
     merged_by_qid: dict[str, list[MatchedQuestObservation]] = {}
     changes: list[SyncChange] = []
     warnings: list[str] = []
+    snaps: dict[tuple[str, str], str | None] = {}
 
     for m in matched_list:
         if m.confidence != "confirmed" or not m.matched_quest_id:
@@ -937,6 +1197,7 @@ def plan_quest_sync(
         q = journal.get(qid)
         if q is None:
             continue
+        snaps[("quest", qid)] = _snapshot_entity(store, pid, "quest", qid)
         cur_state = q["state"]
         manual_confirmed = bool(q.get("manual_confirmed"))
         disp = qnames.label(qid)
@@ -944,6 +1205,9 @@ def plan_quest_sync(
         ev = " / ".join(dict.fromkeys(f"{m.observed.source}:{m.evidence}" for m in group))
 
         proposed_q_status = "pinned" if any_pinned else "in_progress"
+        quest_protected = (cur_state == "completed") or (
+            manual_confirmed and cur_state in ("excluded", "ready_to_turn_in", "satisfied")
+        )
         if cur_state == "completed":
             changes.append(
                 SyncChange(
@@ -953,12 +1217,12 @@ def plan_quest_sync(
                     item_id=None,
                     label=disp,
                     before_summary="완료(보호)",
-                    after_summary=f"관측됨({proposed_q_status}) — 자동 덮어쓰기 보류",
+                    after_summary=f"관측됨({proposed_q_status}) — 완료 퀘스트·하위 목표 쓰기 차단",
                     action="skip_protected",
                     evidence=ev,
                 )
             )
-        elif manual_confirmed and cur_state in ("excluded", "ready_to_turn_in", "satisfied"):
+        elif quest_protected:
             changes.append(
                 SyncChange(
                     entity_type="quest",
@@ -973,7 +1237,6 @@ def plan_quest_sync(
                 )
             )
         elif cur_state != proposed_q_status:
-            # Don't downgrade 'pinned' -> 'in_progress' merely because Journal view doesn't show HUD pin!
             if not (cur_state == "pinned" and proposed_q_status == "in_progress"):
                 changes.append(
                     SyncChange(
@@ -998,7 +1261,6 @@ def plan_quest_sync(
 
         seen_req_ids: set[str] = set()
         for req_id, req in q["requirements"].items():
-            # Find matching observed objective lines for this item requirement
             matching_obs = []
             for src, obj in all_objs:
                 rc_ko = norm(req["ko"]).replace(" ", "")
@@ -1011,8 +1273,13 @@ def plan_quest_sync(
             seen_req_ids.add(req_id)
 
             oid = req["objective_id"]
+            snaps[("objective", oid)] = _snapshot_entity(store, pid, "objective", oid)
             db_qty = req["qty"]
-            # Prefer non-uncertain journal observation over noisy tracker observation if both exist
+            obj_status = req.get("status", cur_state)
+            obj_manual = bool(req.get("manual_confirmed"))
+            obj_conflict = bool(req.get("conflict_flag"))
+            obj_protected = quest_protected or (obj_status == "completed") or obj_manual
+
             best_src, best_obj = sorted(
                 matching_obs,
                 key=lambda x: (x[1].qty_uncertain, x[0] != "journal_ocr", x[1].required_qty is None),
@@ -1021,8 +1288,25 @@ def plan_quest_sync(
             obs_prog = best_obj.game_progress_qty
             any_strike = any(o.strikethrough for _, o in matching_obs)
 
+            # Protected parent quest OR protected manual/completed objective: NEVER write! Display observation only.
+            if obj_protected:
+                if any_strike or best_obj.qty_uncertain or (obs_qty is not None and db_qty is not None and obs_qty != db_qty):
+                    changes.append(
+                        SyncChange(
+                            entity_type="objective",
+                            quest_id=qid,
+                            objective_id=oid,
+                            item_id=req_id,
+                            label=f"{disp} · {req['ko']}",
+                            before_summary=f"보호({obj_status} · 요구 {db_qty if db_qty is not None else '?'})",
+                            after_summary=f"관측 불일치('{best_obj.raw_text}') — 보호 대상 유지(쓰기 차단)",
+                            action="skip_protected",
+                            evidence=f"{best_src}: 보호된 퀘스트/목표이므로 자동 덮어쓰기 차단",
+                        )
+                    )
+                continue
+
             if any_strike:
-                # Strikethrough on a single objective line NEVER auto-completes the whole quest!
                 changes.append(
                     SyncChange(
                         entity_type="objective",
@@ -1030,16 +1314,15 @@ def plan_quest_sync(
                         objective_id=oid,
                         item_id=req_id,
                         label=f"{disp} · {req['ko']}",
-                        before_summary=f"목표 {req.get('status', cur_state)} (요구 {db_qty if db_qty is not None else '?'})",
-                        after_summary="취소선 관측 — 목표 충족(검토 후보, 퀘스트 완료 자동 처리 안 함)",
+                        before_summary=f"목표 {obj_status} (요구 {db_qty if db_qty is not None else '?'})",
+                        after_summary="취소선 관측 — 목표 충족 검토 후보 (퀘스트 완료 자동 처리 안 함)",
                         action="flag_conflict",
                         evidence=f"{best_src}: '{best_obj.raw_text}' (흐릿한 취소선 감지)",
-                        proposed_status="unknown",
+                        proposed_required_qty=None,
                         conflict_detail="우측 추적기 취소선 감지 · 퀘스트 완료 자동 처리 안 함(직접 확인 필요)",
                     )
                 )
             elif best_obj.qty_uncertain:
-                # OCR misread digit (e.g. '5' read as '『') -> NEVER fill 0/1; flag recheck!
                 changes.append(
                     SyncChange(
                         entity_type="objective",
@@ -1056,7 +1339,6 @@ def plan_quest_sync(
                     )
                 )
             elif obs_qty is not None and db_qty is not None and obs_qty != db_qty:
-                # Observed journal qty differs from local DB -> conflict for recheck, do not auto-overwrite!
                 changes.append(
                     SyncChange(
                         entity_type="objective",
@@ -1065,15 +1347,31 @@ def plan_quest_sync(
                         item_id=req_id,
                         label=f"{disp} · {req['ko']}",
                         before_summary=f"로컬 DB {db_qty}개",
-                        after_summary=f"일지 관측 {obs_qty}개 (불일치 — 재확인 대상)",
+                        after_summary=f"화면 관측 {obs_qty}개 (불일치 — 재확인 대상, 기존 제출/진행 보존)",
                         action="flag_conflict",
                         evidence=f"{best_src}: '{best_obj.raw_text}'",
                         proposed_required_qty=db_qty,
                         conflict_detail=f"화면 관측({obs_qty}개) ≠ 로컬 DB({db_qty}개) · 재확인 필요",
                     )
                 )
+            elif obj_conflict and obs_qty is not None and db_qty is not None and obs_qty == db_qty:
+                # Accurate re-read matches local DB -> offer reviewable conflict clearance back to Q!!
+                changes.append(
+                    SyncChange(
+                        entity_type="objective",
+                        quest_id=qid,
+                        objective_id=oid,
+                        item_id=req_id,
+                        label=f"{disp} · {req['ko']}",
+                        before_summary=f"충돌 표시 (로컬 DB {db_qty}개)",
+                        after_summary=f"충돌 해제 · 요구량 {obs_qty}개 재확인 일치",
+                        action="clear_conflict",
+                        evidence=f"{best_src}: '{best_obj.raw_text}' (DB {db_qty}개와 일치)",
+                        proposed_required_qty=obs_qty,
+                        proposed_game_progress=obs_prog,
+                    )
+                )
             elif obs_qty is not None and db_qty is None:
-                # Catalog had unknown qty; screen cleanly gave total required qty!
                 changes.append(
                     SyncChange(
                         entity_type="objective",
@@ -1085,7 +1383,6 @@ def plan_quest_sync(
                         after_summary=f"요구량 {obs_qty}개 확인",
                         action="update",
                         evidence=f"{best_src}: '{best_obj.raw_text}'",
-                        proposed_status=proposed_q_status,
                         proposed_required_qty=obs_qty,
                         proposed_game_progress=obs_prog,
                     )
@@ -1102,7 +1399,6 @@ def plan_quest_sync(
                         after_summary=f"게임 진행도 {obs_prog}/{db_qty or obs_qty}",
                         action="update",
                         evidence=f"{best_src}: '{best_obj.raw_text}'",
-                        proposed_status=proposed_q_status,
                         proposed_required_qty=db_qty if db_qty is not None else obs_qty,
                         proposed_game_progress=obs_prog,
                     )
@@ -1116,6 +1412,8 @@ def plan_quest_sync(
         observations=tuple(matched_list),
         changes=tuple(changes),
         warnings=tuple(warnings),
+        profile_epoch=epoch,
+        before_snapshots=tuple((et, eid, val) for (et, eid), val in sorted(snaps.items())),
     )
 
 
@@ -1126,73 +1424,134 @@ def apply_quest_sync(
     selected_choices: dict[int, str] | None = None,
     apply_conflicts: bool = True,
 ) -> tuple[str, int]:
-    """Apply an approved QuestSyncProposal inside one undoable HA_QuestChangeLog batch.
+    """Apply an approved QuestSyncProposal inside ONE atomic SQLite transaction.
 
-    Rejects cleanly if the active profile changed since the proposal was generated!
+    - Re-checks active_profile_id, profile_epoch, and target row snapshots right before writing.
+    - Re-checks quest & objective protection inside the transaction so protected items are never written.
+    - Preserves any objective fields (submitted_qty, game_progress_qty, status, manual_confirmed)
+      that OCR did not observe.
+    - Rolls back ALL writes, change logs, and invalidates caches cleanly on any failure.
     """
-    if proposal.profile_id != store.active_profile_id:
+    if (
+        proposal.profile_id != store.active_profile_id
+        or proposal.profile_epoch != getattr(store, "profile_epoch", 0)
+    ):
         raise ValueError("프로필이 전환되어 이전 OCR 관측 결과를 폐기했습니다. 현재 캐릭터에서 다시 읽어 주세요.")
 
+    db = store.db
+    pid = store.active_profile_id
     batch_id = uuid.uuid4().hex
     applied = 0
     choices = selected_choices or {}
+    snap_map = {(et, eid): val for et, eid, val in proposal.before_snapshots}
 
-    for idx, ch in enumerate(proposal.changes):
-        if ch.action == "skip_protected":
-            continue
-        if ch.action == "needs_choice":
-            chosen_qid = choices.get(idx)
-            if chosen_qid:
+    db.execute("BEGIN IMMEDIATE")
+    try:
+        # 1. Re-verify no concurrent modification happened to any observed quest/objective since planning!
+        for (et, eid), expected_json in snap_map.items():
+            cur_json = _snapshot_entity(store, pid, et, eid)
+            if cur_json != expected_json:
+                raise ValueError(
+                    "검토 도중 퀘스트 또는 목표 상태가 변경되어 반영을 취소했습니다. 최신 상태에서 다시 읽어 주세요."
+                )
+
+        # Track quests protected in DB so child objective writes are also blocked defensively
+        protected_quests: set[str] = set()
+        for r in db.execute(
+            "SELECT quest_id, status, manual_confirmed FROM HA_UserQuestProgress WHERE profile_id=?",
+            (pid,),
+        ).fetchall():
+            if r["status"] == "completed" or (
+                r["manual_confirmed"] and r["status"] in ("excluded", "ready_to_turn_in", "satisfied")
+            ):
+                protected_quests.add(r["quest_id"])
+
+        # 2. Apply all approved changes inside this single transaction
+        for idx, ch in enumerate(proposal.changes):
+            if ch.action == "skip_protected":
+                continue
+            if ch.action == "needs_choice":
+                chosen_qid = choices.get(idx)
+                if chosen_qid:
+                    if chosen_qid in protected_quests:
+                        continue
+                    store.planner.set_state(
+                        chosen_qid,
+                        "pinned" if proposal.source == "tracker_ocr" else "in_progress",
+                        manual_confirmed=True,
+                        source=proposal.source,
+                        evidence=f"사용자 선택 확정: {ch.evidence}",
+                        batch_id=batch_id,
+                        in_tx=True,
+                    )
+                    applied += 1
+                continue
+            if ch.entity_type == "quest" and ch.action == "update" and ch.proposed_status:
+                if ch.quest_id in protected_quests:
+                    continue
                 store.planner.set_state(
-                    chosen_qid,
-                    "pinned" if proposal.source == "tracker_ocr" else "in_progress",
-                    manual_confirmed=True,
-                    source=proposal.source,
-                    evidence=f"사용자 선택 확정: {ch.evidence}",
-                    batch_id=batch_id,
-                )
-                applied += 1
-            continue
-        if ch.entity_type == "quest" and ch.action == "update" and ch.proposed_status:
-            store.planner.set_state(
-                ch.quest_id,
-                ch.proposed_status,
-                manual_confirmed=False,
-                source=proposal.source,
-                evidence=ch.evidence,
-                batch_id=batch_id,
-            )
-            applied += 1
-        elif ch.entity_type == "objective":
-            if ch.action == "update":
-                store.planner.set_objective_progress(
                     ch.quest_id,
-                    ch.objective_id,
-                    item_id=ch.item_id,
-                    required_qty=ch.proposed_required_qty,
-                    game_progress_qty=ch.proposed_game_progress,
-                    status=ch.proposed_status or "in_progress",
+                    ch.proposed_status,
                     manual_confirmed=False,
-                    conflict_flag=False,
                     source=proposal.source,
                     evidence=ch.evidence,
                     batch_id=batch_id,
+                    in_tx=True,
                 )
                 applied += 1
-            elif ch.action == "flag_conflict" and apply_conflicts:
-                store.planner.set_objective_progress(
-                    ch.quest_id,
-                    ch.objective_id,
-                    item_id=ch.item_id,
-                    required_qty=ch.proposed_required_qty,
-                    status="in_progress",
-                    manual_confirmed=False,
-                    conflict_flag=True,
-                    conflict_detail=ch.conflict_detail,
-                    source=proposal.source,
-                    evidence=ch.evidence,
-                    batch_id=batch_id,
-                )
-                applied += 1
+            elif ch.entity_type == "objective":
+                if ch.quest_id in protected_quests:
+                    continue
+                # Defensive DB check on objective-level protection
+                cur_obj = db.execute(
+                    "SELECT status, manual_confirmed FROM HA_UserObjectiveProgress WHERE profile_id=? AND objective_id=?",
+                    (pid, ch.objective_id),
+                ).fetchone()
+                if cur_obj and (cur_obj["status"] == "completed" or cur_obj["manual_confirmed"]):
+                    continue
+                if ch.action in ("update", "clear_conflict"):
+                    store.planner.set_objective_progress(
+                        ch.quest_id,
+                        ch.objective_id,
+                        item_id=ch.item_id,
+                        required_qty=ch.proposed_required_qty if ch.proposed_required_qty is not None else UNSET,
+                        submitted_qty=UNSET,  # Never clobber submitted_qty from OCR!
+                        game_progress_qty=ch.proposed_game_progress if ch.proposed_game_progress is not None else UNSET,
+                        status=ch.proposed_status if ch.proposed_status is not None else UNSET,
+                        manual_confirmed=UNSET,
+                        conflict_flag=False,
+                        conflict_detail="",
+                        source=proposal.source,
+                        evidence=ch.evidence,
+                        batch_id=batch_id,
+                        in_tx=True,
+                    )
+                    applied += 1
+                elif ch.action == "flag_conflict" and apply_conflicts:
+                    store.planner.set_objective_progress(
+                        ch.quest_id,
+                        ch.objective_id,
+                        item_id=ch.item_id,
+                        required_qty=ch.proposed_required_qty if ch.proposed_required_qty is not None else UNSET,
+                        submitted_qty=UNSET,      # Preserve existing submitted_qty!
+                        game_progress_qty=UNSET,  # Preserve existing game_progress_qty!
+                        status=UNSET,             # Preserve existing objective status!
+                        manual_confirmed=UNSET,   # Preserve existing manual flag!
+                        conflict_flag=True,
+                        conflict_detail=ch.conflict_detail,
+                        source=proposal.source,
+                        evidence=ch.evidence,
+                        batch_id=batch_id,
+                        in_tx=True,
+                    )
+                    applied += 1
 
+        db.execute("COMMIT")
+    except Exception:
+        if db.in_transaction:
+            db.execute("ROLLBACK")
+        store.invalidate_caches()
+        raise
+
+    store.invalidate_caches()
     return batch_id, applied

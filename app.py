@@ -59,7 +59,7 @@ class App:
         self.hot_events = queue.Queue()
         self.hot_thread_id = None
         self.windows = {}
-        root.title("HUNGER Local Assistant · v0.7.0 · 호버 수정 1")
+        root.title("HUNGER Local Assistant · v0.7.1")
         root.geometry("1160x780")
         root.minsize(920, 640)
         style = ttk.Style(root)
@@ -263,6 +263,8 @@ class App:
             self.tool("slots").reset()
         if self.tool("planner"):
             self.tool("planner").stop_journal()
+        if self.tool("growth"):
+            self.tool("growth").hide_overlay()
         self._sync_profile_bar()
         prof = self.s.profiles.active()
         self.status.set(f"활성 캐릭터 전환됨: {prof.display_tag} (이전 캐릭터 캐시·OCR 무효화 완료)")
@@ -434,6 +436,8 @@ class App:
         self.hud_visible = False
         if self.tool("scan"):
             self.tool("scan").stop()
+        if self.tool("growth"):
+            self.tool("growth").hide_overlay()
 
     def toggle_hud(self):
         if self.hud_visible or self.hover.session:

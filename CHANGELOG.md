@@ -1,5 +1,26 @@
 # 변경 이력
 
+## v0.7.1 — 2026-12-15
+
+### 안정화, 프로필 완전 격리, 이관 v4 백필, 활성 창 1회 읽기 및 확인된 노드 성장 오버레이
+(`v0.7.0 · 호버 수정 1`의 테두리 안쪽 오프셋·2회 연속 변화 확인·10초 유지 동작과 기존 사용자 데이터·아이콘 학습 기록을 그대로 유지합니다.)
+
+- **1순위 · 퀘스트 진행 보호, 충돌 해제, 단일 트랜잭션 및 레거시 되돌리기 정리 (`planner.py`, `quest_ocr.py`, `planner_ui.py`)**:
+  - 완료(`completed`) 또는 수동 확정(`manual_confirmed=1`)된 퀘스트의 모든 하위 목표와 개별 수동 확정 목표에 대한 OCR 덮어쓰기를 차단했습니다(보호 대상 충돌은 DB를 변경하지 않는 읽기 전용 관측 메모 `skip_protected`로만 표시).
+  - OCR 반영 시 전달되지 않은 기존 `submitted_qty`·`game_progress_qty`·`status`·`manual_confirmed` 값을 `UNSET` 센티널로 보존하며, 반영 트랜잭션 내부에서 `profile_id`·`profile_epoch` 및 사전 스냅샷(`before_snapshots`)을 재검증해 동시 수동 수정이 발생한 오래된 제안을 안전하게 거부합니다.
+  - 오독 후 정확한 숫자를 재관측하면 `clear_conflict` 제안으로 충돌을 해제해 `Q!` 부족 추천을 즉시 복구하며, `PlannerWindow` 하단에 **목표 교정(요구·제출·진행도 저장 및 충돌 해제)** UI를 추가했습니다.
+  - `apply_quest_sync`를 단일 `BEGIN IMMEDIATE ... COMMIT` 트랜잭션으로 묶어 목표 기록 실패 시 퀘스트 상태·`HA_QuestChangeLog`·캐시가 전체 롤백되도록 수정하고, `undo_change_batch`가 레거시 프로필의 `quest_state` 잔여 행까지 함께 정리하도록 보완했습니다.
+- **2순위 · 빌드 소유권·경제·재고 되돌리기 프로필 격리 (`growth.py`, `profiles.py`, `profile_ui.py`, `economy.py`, `economy_ui.py`, `inventory.py`, `migrations.py`, `Database/00_HungerAssistant_Schema_Master.sql`)**:
+  - `GrowthGuide`와 `ProfileManager`에서 공유 프리셋(`profile_id=0, is_preset=1`)과 본인 소유 빌드만 선택·수정할 수 있도록 소유권 검사를 강제했습니다. `ProfileManagerDialog`는 선택 중인 프로필(`editing_id`) 기준으로 빌드 목록을 다시 불러오며, 다른 프로필의 개인 빌드를 바탕으로 새 프로필을 만들면 새 `build_id`와 독립 `HA_BuildStep`으로 복제합니다.
+  - `HA_InventoryChange`, `HA_raids`, `HA_professions`, `HA_recipe_jobs`에 `profile_id`를 도입(Migration v4)하고 `economy.py`의 제작법 조회·연결을 레거시 `preferences` 대신 프로필별 `HA_ProfilePreference`로 전환했으며, 직업 레벨을 `HA_UserProfile`과 양방향 동기화했습니다(`HA_quotes` 시세는 공용 유지). 다중 프로필 환경의 기존 미분류 기록은 `profile_id=0`으로 보존해 캐릭터 간 중복 복사를 막았습니다.
+- **3순위 · 이미 이관된 DB의 `HA_QuestObjective` 백필 및 한글 태그 변경 연속성 (`migrations.py`, `recommendation.py`)**:
+  - Migration v4가 이미 v3까지 이관된 실행 DB에서도 누락된 카탈로그 `HA_QuestObjective`를 멱등 백필합니다(실제 DB WAL 온라인 백업 복제본 기준 136건 복원, 기존 `submitted_qty`·`manual_confirmed`·`conflict_flag`·재고 보존).
+  - `items_db.json`의 한글 NPC/제목 태그가 바뀌어도 정규 `item_id` 집합과 주기가 1:1로 유일하게 일치하면(`예: 엘루아즈 · 최소한의 생필품 → 엘로이즈 · 꼭 필요한 것들`) `HA_UserQuestProgress`·`HA_UserObjectiveProgress` 진행과 제출 수량을 자동 승계합니다(모호한 경우 원상태 유지).
+- **4순위 · 활성 게임 창 1회 읽기, 확인된 숙련 노드 오버레이, 지도 문구 및 WAL 온라인 백업 (`quest_ocr.py`, `planner_ui.py`, `growth.py`, `growth_overlay.py`, `growth_ui.py`, `farming_map.py`, `benchmark_db.py`, `app.py`)**:
+  - `PlannerWindow`에 대상 게임 창 선택과 **활성 창 일지 1회 읽기**·**활성 창 추적기 1회 읽기**(우측 좁은 영역만 메모리 캡처, 디스크 PNG 미저장, 비활성·숨김·취소·프로필 전환 시 즉시 중단)를 추가했습니다.
+  - `GrowthOverlay` (`growth_overlay.py`)를 추가해 숙련 메뉴와 비전투 개별 노드가 유일하게 확인된 경우에만 빌드 색 테두리·우선순위·랭크·선행 조건을 클릭 통과·완전 숨김 오버레이로 표시합니다(숙련 개요 화면에서는 절대 열지 않으며 `Esc`·`F6`·비활성·프로필 전환 시 즉시 숨김).
+  - `farming_map.py` 경로 문구를 **`가까운 순 추천 경로 (직선거리 기준 · 지형/층 이동 미반영)`**으로 명확화하고, 테스트·벤치마크의 실행 DB 복제를 모두 SQLite 온라인 백업 API(`backup()`)로 전환했습니다.
+
 ## v0.7.0 · 호버 수정 1 — 2026-12-15
 
 - 색 테두리를 1픽셀 안쪽으로 옮겼습니다. 이미 확인한 80×80 아이콘은 유지 검사에서 중앙 그림과 수량을 비교합니다. 최초 툴팁 검출과 그림이 불분명한 칸·넓은 칸의 강조선 검사는 유지합니다.

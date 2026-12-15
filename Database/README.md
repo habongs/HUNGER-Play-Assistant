@@ -1,13 +1,17 @@
-# Local Assistant v0.7.0 데이터베이스 (`Database/`)
+# Local Assistant v0.7.1 데이터베이스 (`Database/`)
 
-실행 앱은 기존 v0.2~v0.6.1 SQLite 파일(`%LOCALAPPDATA%\HungerLocalAssistant\hunger.sqlite3`)을 그대로 열며, **`migrations.py`가 버전별 트랜잭션으로 안전하게 이관**합니다. **마스터 SQL(`00_HungerAssistant_Schema_Master.sql`) 전체를 개인 DB에 수동 실행하지 마십시오.**
+실행 앱은 기존 v0.2~v0.7.0 SQLite 파일(`%LOCALAPPDATA%\HungerLocalAssistant\hunger.sqlite3`)을 그대로 열며, **`migrations.py`가 버전별 트랜잭션(v1~v4)으로 안전하게 이관**합니다. **마스터 SQL(`00_HungerAssistant_Schema_Master.sql`) 전체를 개인 DB에 수동 실행하지 마십시오.**
 
 ## 1. 안전한 버전별 SQLite 이관 정책 (`migrations.py`)
 
-- 이관 전 자동 타임스탬프 백업(`hunger.sqlite3.bak_YYYYMMDD_HHMMSS`) 및 `PRAGMA integrity_check` 수행
+- 이관 전 자동 타임스탬프 백업(`hunger.sqlite3.bak_YYYYMMDD_HHMMSS`, SQLite 온라인 백업 API 사용) 및 `PRAGMA integrity_check` 수행
 - 버전별 명시적 트랜잭션(`BEGIN IMMEDIATE` / `COMMIT` / `ROLLBACK`) 및 재실행 멱등성 보장
 - 중간 버전 실패 시 롤백 및 사전 백업 자동 복원
 - 기존 개인 기록(`stock`, `preferences`, `quest_state`)은 **최초 1회만 기존 프로필(`is_legacy=1`)로 보존**하며 매핑 불가 행도 유지
+- **Migration v4 (`v0.7.1`)**:
+  - `HA_InventoryChange`, `HA_raids`, `HA_professions`, `HA_recipe_jobs`에 `profile_id`를 추가해 캐릭터별 완전 격리(단일 프로필이면 해당 프로필 귀속, 다중 프로필이면 `profile_id=0`으로 보존해 중복 복사 방지)
+  - 이미 v3까지 이관된 DB에서 누락된 카탈로그 `HA_QuestObjective`를 멱등 백필(기존 `submitted_qty`·`manual_confirmed`·`conflict_flag`·재고 무변경)
+  - `HA_UserProfile`의 주/보조 직업을 `HA_professions`에 비파괴 동기화
 - 외부/시드 동기화는 검토된 로컬 성장 시드(`HA_Skill`, `HA_SkillPrerequisite`, 미수정 프리셋 `HA_Build`)에만 적용하고 **개인화 테이블은 절대 덮어쓰지 않음**
 
 ## 2. 런타임 DB 객체 현황 (`HA_` 테이블 / `HA_V_` 뷰)
@@ -19,7 +23,7 @@
 | **퀘스트·목표·이력 (4종)** | `HA_QuestObjective`, `HA_UserQuestProgress`, `HA_UserObjectiveProgress`, `HA_QuestChangeLog` | 퀘스트 목표 정의(`collect`/`submit`/`hold`/`interact`, `consumable`), 프로필별 상태(`in_progress`/`pinned`/`satisfied`/`ready_to_turn_in`/`completed`/`excluded`/`unknown`/`reference_candidate`), 목표별 요구·제출·게임진행도·충돌 플래그, 검토·되돌리기 변경 로그 |
 | **성장 가이드 (6종)** | `HA_Skill`, `HA_SkillPrerequisite`, `HA_Build`, `HA_BuildStep`, `HA_UserSkill`, `HA_UserBuild` | 비전투 숙련·규칙 로컬 시드(출처·확인일·빌드·권한·검증 상태 포함), 선행 조건, 프로필별 편집 가능 빌드(이름·색상·순서·목표 랭크), 현재 랭크·활성/비교 빌드 |
 | **인터랙티브 지도 (2종)** | `HA_MapBookmark`, `HA_map_pins` | 프로필별·층별·분류별(`quest`/`item`/`container`/`key`/`extract`/`bookmark`) 인터랙티브 마커(퀘스트/아이템 연결·메모) 및 기존 호환 `HA_map_pins` |
-| **재고·경제 기록 (5종)** | `HA_InventoryChange`, `HA_quotes`, `HA_raids`, `HA_professions`, `HA_recipe_jobs` | 재고 동기화 되돌리기 이력, 상인별 단가, 출격 손익, 직업·제작법 연결 |
+| **재고·경제 기록 (5종)** | `HA_InventoryChange`, `HA_quotes`, `HA_raids`, `HA_professions`, `HA_recipe_jobs` | 프로필별 재고 동기화 되돌리기 이력(`profile_id`), 공용 상인 단가(`HA_quotes`), 프로필별 출격 손익·직업·제작법 연결(`profile_id`, 미분류 기존 기록 `profile_id=0` 보존) |
 | **런타임 뷰 (3종)** | `HA_V_ProfileStockSummary`, `HA_V_ActiveObjectiveNeeds`, `HA_V_BuildNextSteps` | 프로필 재고+사용가능 공용분 요약, 활성 퀘스트·목표 일괄 조회, 빌드 다음 투자 단계 조회 |
 
 `test_schema.py`는 런타임의 모든 `HA_` 테이블 및 `HA_V_` 뷰 DDL이 `Database/00_HungerAssistant_Schema_Master.sql`과 정확히 일치하는지 자동 검증합니다.
@@ -35,6 +39,8 @@
 | `IDX_HA_Stash_ProfileItemLoc` | `HA_StashInventory(profile_id, item_id, location)` | 프로필·공용 재고 일괄 조회 |
 | `IDX_HA_BuildStep_Order` | `HA_BuildStep(build_id, step_order)` | 빌드 투자 순서 조회 |
 | `IDX_HA_MapBookmark_ProfileMap` | `HA_MapBookmark(profile_id, map_key, category)` | 인터랙티브 지도 레이어·프로필 필터 |
+| `IDX_HA_InvChange_ProfileUndone` | `HA_InventoryChange(profile_id, undone)` | 프로필별 최근 재고 동기화 되돌리기 조회 |
+| `IDX_HA_Raids_Profile` | `HA_raids(profile_id, id)` | 프로필별 출격 일지 최신순 조회 |
 
 ---
 

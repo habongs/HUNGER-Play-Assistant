@@ -464,7 +464,7 @@ class MapWindow:
             side="left", padx=(6, 6)
         )
         self.route_var = tk.BooleanVar(self.win, True)
-        ttk.Checkbutton(layers, text="파밍 동선", variable=self.route_var, command=self.refresh).pack(side="left")
+        ttk.Checkbutton(layers, text="가까운 순 경로(직선)", variable=self.route_var, command=self.refresh).pack(side="left")
 
         # --- Main Paned Body ---
         body = ttk.Panedwindow(self.win, orient="horizontal")
@@ -992,5 +992,9 @@ class MapWindow:
         if self.point:
             self.mark(*self.point)
         prof = self.s.profiles.active()
-        route_msg = f"추천 경유지 {len(stops)}곳" if self.start else "출발점 지정 시 최단 동선 표시"
+        route_msg = (
+            f"가까운 순 추천 경로 {len(stops)}곳 (직선거리 기준 · 지형/층 이동 미반영)"
+            if self.start
+            else "출발점 지정 시 가까운 순 추천 경로 표시 (직선거리 기준 · 지형/층 이동 미반영)"
+        )
         self.status.set(f"[{prof.display_tag}] {self.map.map_name} · 표시 마커 {len(markers)}개 · {route_msg}")

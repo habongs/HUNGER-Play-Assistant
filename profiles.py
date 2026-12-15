@@ -126,6 +126,42 @@ class ProfileManager:
         with self.db:
             self.store.set("profile.setup_needed", "0")
 
+    def _validate_build_for_profile(self, build_id: str | None, profile_id: int | None) -> str | None:
+        if not build_id:
+            return None
+        row = self.db.execute(
+            "SELECT profile_id, is_preset FROM HA_Build WHERE build_id=?", (build_id,)
+        ).fetchone()
+        if row is None:
+            raise ValueError("선택한 빌드가 존재하지 않습니다.")
+        owner_pid = int(row["profile_id"])
+        is_preset = int(row["is_preset"])
+        if owner_pid == 0 and is_preset == 1:
+            return build_id
+        if profile_id is not None and owner_pid == int(profile_id):
+            return build_id
+        raise ValueError("다른 캐릭터 소유의 개인 빌드는 직접 선택하거나 연결할 수 없습니다.")
+
+    def _sync_profile_professions_in_tx(
+        self, profile_id: int, p1: str, p1l: int, p2: str, p2l: int
+    ) -> None:
+        has_tbl = self.db.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='HA_professions'"
+        ).fetchone()
+        if not has_tbl:
+            return
+        cols = {r[1] for r in self.db.execute("PRAGMA table_info(HA_professions)").fetchall()}
+        if "profile_id" not in cols:
+            return
+        for pname, plvl in ((p1, p1l), (p2, p2l)):
+            cleaned = (pname or "").strip()
+            if cleaned:
+                self.db.execute(
+                    """INSERT INTO HA_professions(profile_id, name, level) VALUES(?, ?, ?)
+                       ON CONFLICT(profile_id, name) DO UPDATE SET level=excluded.level""",
+                    (int(profile_id), cleaned, max(0, int(plvl))),
+                )
+
     def create(
         self,
         profile_name: str,
@@ -146,6 +182,11 @@ class ProfileManager:
         ckey = (character_key or "gabriel").strip().lower()
         if not ckey or len(ckey) > 32:
             raise ValueError("캐릭터 종류를 확인하세요.")
+        validated_build = self._validate_build_for_profile(active_build_id, None)
+        p1 = primary_profession.strip().lower()
+        p1l = max(0, int(primary_prof_level))
+        p2 = secondary_profession.strip().lower()
+        p2l = max(0, int(secondary_prof_level))
         with self.db:
             if activate:
                 self.db.execute("UPDATE HA_UserProfile SET is_active=0")
@@ -156,9 +197,8 @@ class ProfileManager:
                     secondary_profession, secondary_prof_level, is_legacy, is_active
                 ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)""",
                 (
-                    name, ckey, lvl, pts, active_build_id,
-                    primary_profession.strip().lower(), max(0, int(primary_prof_level)),
-                    secondary_profession.strip().lower(), max(0, int(secondary_prof_level)),
+                    name, ckey, lvl, pts, validated_build,
+                    p1, p1l, p2, p2l,
                     1 if activate else 0,
                 ),
             )
@@ -168,8 +208,9 @@ class ProfileManager:
                 self.db.execute(
                     """INSERT OR IGNORE INTO HA_UserBuild(profile_id, build_id, is_active, compare_visible)
                        VALUES(?, ?, ?, 0)""",
-                    (pid, bid, 1 if bid == active_build_id else 0),
+                    (pid, bid, 1 if bid == validated_build else 0),
                 )
+            self._sync_profile_professions_in_tx(pid, p1, p1l, p2, p2l)
             self.store.set("profile.setup_needed", "0")
             if activate:
                 self.store.set("profile.active_id", str(pid))
@@ -199,7 +240,11 @@ class ProfileManager:
         new_char = (character_key or current.character_key).strip().lower()
         new_lvl = _clean_level(character_level) if character_level is not None else current.character_level
         new_pts = _clean_points(mastery_points) if mastery_points is not None else current.mastery_points
-        new_build = active_build_id if active_build_id is not None else current.active_build_id
+        new_build = (
+            self._validate_build_for_profile(active_build_id, profile_id)
+            if active_build_id is not None
+            else current.active_build_id
+        )
         p1 = primary_profession.strip().lower() if primary_profession is not None else current.primary_profession
         p1l = max(0, int(primary_prof_level)) if primary_prof_level is not None else current.primary_prof_level
         p2 = secondary_profession.strip().lower() if secondary_profession is not None else current.secondary_profession
@@ -226,6 +271,7 @@ class ProfileManager:
                            is_active=1, updated_at=CURRENT_TIMESTAMP""",
                     (profile_id, new_build),
                 )
+            self._sync_profile_professions_in_tx(profile_id, p1, p1l, p2, p2l)
             self.store.set("profile.setup_needed", "0")
         self.store.invalidate_caches()
         return self.get(profile_id)
@@ -262,8 +308,26 @@ class ProfileManager:
                 "HA_UserSkill",
                 "HA_UserBuild",
                 "HA_MapBookmark",
+                "HA_InventoryChange",
+                "HA_raids",
+                "HA_professions",
+                "HA_recipe_jobs",
             ):
-                self.db.execute(f"DELETE FROM {tbl} WHERE profile_id=?", (profile_id,))
+                if self.db.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (tbl,)
+                ).fetchone():
+                    self.db.execute(f"DELETE FROM {tbl} WHERE profile_id=?", (profile_id,))
+            owned_bids = [
+                r[0]
+                for r in self.db.execute(
+                    "SELECT build_id FROM HA_Build WHERE profile_id=? AND is_preset=0",
+                    (profile_id,),
+                ).fetchall()
+            ]
+            for bid in owned_bids:
+                self.db.execute("DELETE FROM HA_BuildStep WHERE build_id=?", (bid,))
+                self.db.execute("DELETE FROM HA_UserBuild WHERE build_id=?", (bid,))
+                self.db.execute("DELETE FROM HA_Build WHERE build_id=?", (bid,))
             self.db.execute("DELETE FROM HA_UserProfile WHERE profile_id=?", (profile_id,))
             if self.store.active_profile_id == profile_id:
                 self.db.execute("UPDATE HA_UserProfile SET is_active=0")

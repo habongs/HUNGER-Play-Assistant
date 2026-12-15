@@ -9,15 +9,23 @@ CREATE TABLE IF NOT EXISTS HA_quotes(
     PRIMARY KEY(item_id, trader)
 );
 CREATE TABLE IF NOT EXISTS HA_raids(
-    id INTEGER PRIMARY KEY, seen TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    id INTEGER PRIMARY KEY,
+    profile_id INTEGER NOT NULL DEFAULT 1,
+    seen TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
     area TEXT NOT NULL, outcome TEXT NOT NULL CHECK(outcome IN ('탈출', '사망', '미확인')),
     revenue INTEGER CHECK(revenue >= 0), cost INTEGER CHECK(cost >= 0)
 );
 CREATE TABLE IF NOT EXISTS HA_professions(
-    name TEXT PRIMARY KEY COLLATE NOCASE, level INTEGER NOT NULL CHECK(level >= 0)
+    profile_id INTEGER NOT NULL DEFAULT 1,
+    name TEXT NOT NULL COLLATE NOCASE,
+    level INTEGER NOT NULL CHECK(level >= 0),
+    PRIMARY KEY(profile_id, name)
 );
 CREATE TABLE IF NOT EXISTS HA_recipe_jobs(
-    item_id TEXT PRIMARY KEY, profession TEXT NOT NULL COLLATE NOCASE
+    profile_id INTEGER NOT NULL DEFAULT 1,
+    item_id TEXT NOT NULL,
+    profession TEXT NOT NULL COLLATE NOCASE,
+    PRIMARY KEY(profile_id, item_id)
 );
 """
 OUTCOMES = ('미확인', '탈출', '사망')
@@ -51,11 +59,15 @@ def raid_summary(rows):
 
 class Economy:
     def __init__(self, store):
+        self.store = store
         self.db = store.db
         self.db.executescript(SCHEMA)
 
+    def _pid(self, profile_id=None):
+        return self.store.active_profile_id if profile_id is None else int(profile_id)
+
     def record_price(self, item_id, trader, price):
-        """Keep only the latest unit price for each item and trader."""
+        """Keep only the latest unit price for each item and trader (global market observation)."""
         with self.db:
             result = self.db.execute("""
                 INSERT INTO HA_quotes(item_id, trader, price)
@@ -75,55 +87,114 @@ class Economy:
     def record_raid(self, area, outcome, revenue, cost, raid_id=None):
         if outcome not in OUTCOMES:
             raise ValueError('출격 결과를 선택하세요.')
+        pid = self._pid()
         values = (_name(area), outcome,
                   _number(revenue) if revenue is not None else None,
                   _number(cost) if cost is not None else None)
         with self.db:
             if raid_id is None:
                 return self.db.execute("""
-                    INSERT INTO HA_raids(area, outcome, revenue, cost) VALUES(?, ?, ?, ?)
-                """, values).lastrowid
+                    INSERT INTO HA_raids(profile_id, area, outcome, revenue, cost) VALUES(?, ?, ?, ?, ?)
+                """, (pid, *values)).lastrowid
             result = self.db.execute("""
-                UPDATE HA_raids SET area=?, outcome=?, revenue=?, cost=? WHERE id=?
-            """, (*values, _number(raid_id)))
+                UPDATE HA_raids SET area=?, outcome=?, revenue=?, cost=? WHERE id=? AND profile_id=?
+            """, (*values, _number(raid_id), pid))
             if not result.rowcount:
                 raise ValueError('수정할 출격 기록을 찾을 수 없습니다.')
             return raid_id
 
-    def raids(self):
+    def raids(self, *, include_unassigned=False):
+        pid = self._pid()
+        if include_unassigned:
+            return self.db.execute("""
+                SELECT *, revenue - cost AS net FROM HA_raids
+                WHERE profile_id IN (?, 0) ORDER BY id DESC
+            """, (pid,)).fetchall()
         return self.db.execute("""
-            SELECT *, revenue - cost AS net FROM HA_raids ORDER BY id DESC
-        """).fetchall()
+            SELECT *, revenue - cost AS net FROM HA_raids
+            WHERE profile_id=? ORDER BY id DESC
+        """, (pid,)).fetchall()
 
     def recipes(self):
+        pid = self._pid()
         return self.db.execute("""
-            SELECT i.id, i.ko, j.profession FROM items i JOIN preferences p ON p.id=i.id
-            LEFT JOIN HA_recipe_jobs j ON j.item_id=i.id
+            SELECT i.id, i.ko, j.profession
+            FROM items i
+            JOIN HA_ProfilePreference p ON p.item_id=i.id AND p.profile_id=?
+            LEFT JOIN HA_recipe_jobs j ON j.item_id=i.id AND j.profile_id=?
             WHERE i.active=1 AND i.category='Recipes' AND p.recipe_known=1
             ORDER BY i.ko, i.id
-        """).fetchall()
+        """, (pid, pid)).fetchall()
 
     def professions(self):
-        return self.db.execute('SELECT name, level FROM HA_professions ORDER BY name').fetchall()
+        pid = self._pid()
+        return self.db.execute(
+            'SELECT name, level FROM HA_professions WHERE profile_id=? ORDER BY name',
+            (pid,),
+        ).fetchall()
 
     def save_profession(self, name, level, recipe_id=None):
-        """An optional link associates one known recipe with exactly one profession."""
+        """Save active profile's profession level, optionally linking one known recipe, and sync profile."""
+        pid = self._pid()
         name = _name(name)
+        lvl = _number(level)
         with self.db:
             self.db.execute("""
-                INSERT INTO HA_professions(name, level) VALUES(?, ?)
-                ON CONFLICT(name) DO UPDATE SET level=excluded.level
-            """, (name, _number(level)))
+                INSERT INTO HA_professions(profile_id, name, level) VALUES(?, ?, ?)
+                ON CONFLICT(profile_id, name) DO UPDATE SET level=excluded.level
+            """, (pid, name, lvl))
             if recipe_id is not None:
                 result = self.db.execute("""
-                    INSERT INTO HA_recipe_jobs(item_id, profession)
-                    SELECT i.id, ? FROM items i JOIN preferences p ON p.id=i.id
+                    INSERT INTO HA_recipe_jobs(profile_id, item_id, profession)
+                    SELECT ?, i.id, ?
+                    FROM items i
+                    JOIN HA_ProfilePreference p ON p.item_id=i.id AND p.profile_id=?
                     WHERE i.id=? AND i.active=1 AND i.category='Recipes' AND p.recipe_known=1
-                    ON CONFLICT(item_id) DO UPDATE SET profession=excluded.profession
-                """, (name, recipe_id))
+                    ON CONFLICT(profile_id, item_id) DO UPDATE SET profession=excluded.profession
+                """, (pid, name, pid, recipe_id))
                 if not result.rowcount:
                     raise ValueError('메인 화면에서 제작법 등록 여부를 저장한 뒤 새로 고침하세요.')
+            # Sync profession level with HA_UserProfile (primary/secondary slots)
+            prof_row = self.db.execute(
+                """SELECT primary_profession, secondary_profession
+                   FROM HA_UserProfile WHERE profile_id=?""",
+                (pid,),
+            ).fetchone()
+            if prof_row is not None:
+                norm_name = name.strip().lower()
+                p1 = (prof_row["primary_profession"] or "").strip()
+                p2 = (prof_row["secondary_profession"] or "").strip()
+                if not p1 or p1.lower() == norm_name:
+                    self.db.execute(
+                        """UPDATE HA_UserProfile
+                           SET primary_profession=?, primary_prof_level=?, updated_at=CURRENT_TIMESTAMP
+                           WHERE profile_id=?""",
+                        (norm_name, lvl, pid),
+                    )
+                elif not p2 or p2.lower() == norm_name:
+                    self.db.execute(
+                        """UPDATE HA_UserProfile
+                           SET secondary_profession=?, secondary_prof_level=?, updated_at=CURRENT_TIMESTAMP
+                           WHERE profile_id=?""",
+                        (norm_name, lvl, pid),
+                    )
 
     def unlink_recipe(self, recipe_id):
+        pid = self._pid()
         with self.db:
-            self.db.execute('DELETE FROM HA_recipe_jobs WHERE item_id=?', (recipe_id,))
+            self.db.execute(
+                'DELETE FROM HA_recipe_jobs WHERE profile_id=? AND item_id=?',
+                (pid, recipe_id),
+            )
+
+    def unassigned_legacy_counts(self):
+        """Return counts of preserved pre-v4 ambiguous records stored under profile_id=0."""
+        counts = {}
+        for tbl in ("HA_raids", "HA_professions", "HA_recipe_jobs", "HA_InventoryChange"):
+            if self.db.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (tbl,)
+            ).fetchone():
+                counts[tbl] = int(
+                    self.db.execute(f"SELECT COUNT(*) FROM {tbl} WHERE profile_id=0").fetchone()[0]
+                )
+        return counts

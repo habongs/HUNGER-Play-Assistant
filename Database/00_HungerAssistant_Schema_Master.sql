@@ -605,6 +605,7 @@ INSERT OR IGNORE INTO HA_AppSetting (setting_key, setting_value, description) VA
 
 CREATE TABLE IF NOT EXISTS HA_InventoryChange(
     batch TEXT NOT NULL,
+    profile_id INTEGER NOT NULL DEFAULT 1,
     place TEXT NOT NULL CHECK(place IN ('stash','bag')),
     item_id TEXT NOT NULL,
     before_qty INTEGER,
@@ -616,6 +617,7 @@ CREATE TABLE IF NOT EXISTS HA_InventoryChange(
     undone INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY(batch,item_id)
 );
+CREATE INDEX IF NOT EXISTS IDX_HA_InvChange_ProfileUndone ON HA_InventoryChange(profile_id, undone);
 
 
 CREATE TABLE IF NOT EXISTS HA_quotes(
@@ -624,15 +626,24 @@ CREATE TABLE IF NOT EXISTS HA_quotes(
     PRIMARY KEY(item_id, trader)
 );
 CREATE TABLE IF NOT EXISTS HA_raids(
-    id INTEGER PRIMARY KEY, seen TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    id INTEGER PRIMARY KEY,
+    profile_id INTEGER NOT NULL DEFAULT 1,
+    seen TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
     area TEXT NOT NULL, outcome TEXT NOT NULL CHECK(outcome IN ('탈출', '사망', '미확인')),
     revenue INTEGER CHECK(revenue >= 0), cost INTEGER CHECK(cost >= 0)
 );
+CREATE INDEX IF NOT EXISTS IDX_HA_Raids_Profile ON HA_raids(profile_id, id);
 CREATE TABLE IF NOT EXISTS HA_professions(
-    name TEXT PRIMARY KEY COLLATE NOCASE, level INTEGER NOT NULL CHECK(level >= 0)
+    profile_id INTEGER NOT NULL DEFAULT 1,
+    name TEXT NOT NULL COLLATE NOCASE,
+    level INTEGER NOT NULL CHECK(level >= 0),
+    PRIMARY KEY(profile_id, name)
 );
 CREATE TABLE IF NOT EXISTS HA_recipe_jobs(
-    item_id TEXT PRIMARY KEY, profession TEXT NOT NULL COLLATE NOCASE
+    profile_id INTEGER NOT NULL DEFAULT 1,
+    item_id TEXT NOT NULL,
+    profession TEXT NOT NULL COLLATE NOCASE,
+    PRIMARY KEY(profile_id, item_id)
 );
 
 

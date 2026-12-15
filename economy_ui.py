@@ -42,7 +42,8 @@ class EconomyWindow:
         self.win.geometry('940x570')
         self.win.minsize(780, 460)
         header = _bar(self.win)
-        ttk.Label(header, text='개인 기록', style='Heading.TLabel').pack(side='left')
+        self.heading_var = tk.StringVar(value='개인 기록')
+        ttk.Label(header, textvariable=self.heading_var, style='Heading.TLabel').pack(side='left')
         ttk.Button(header, text='새로 고침', command=self.refresh).pack(side='right')
         tabs = ttk.Notebook(self.win)
         tabs.pack(fill='both', expand=True, padx=10, pady=8)
@@ -60,6 +61,8 @@ class EconomyWindow:
             messagebox.showerror('기록 확인', str(exc), parent=self.win)
 
     def refresh(self):
+        prof = self.app.s.profiles.active()
+        self.heading_var.set(f'개인 기록 · [{prof.display_tag}]  (시세는 공용, 출격·직업·제작법은 캐릭터별 분리)')
         self._search(self.app.selected)
         self._load_raids()
         self._load_skills()

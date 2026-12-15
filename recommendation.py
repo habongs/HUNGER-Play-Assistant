@@ -413,11 +413,149 @@ class ProfileRecommendationCache:
         self._built_for = (pid, ver, chg)
 
 
-def sync_catalog_objectives(store) -> int:
-    """Upsert catalog quest tags from active items into HA_QuestObjective (without touching progress)."""
-    db = store.db
+def _reconcile_renamed_quests(
+    db,
+    new_by_qid: dict[str, dict[str, tuple[str, str, int | None, str, str]]],
+    new_cycle_by_qid: dict[str, str],
+) -> int:
+    """Safely carry quest/objective progress across unambiguous 1-to-1 Korean catalog tag renames.
+
+    Never auto-merges ambiguous candidates; unmapped or ambiguous quests remain untouched.
+    """
+    existing_rows = db.execute(
+        """SELECT quest_id, item_id, repeat_cycle
+           FROM HA_QuestObjective
+           WHERE objective_id LIKE 'cat:%' AND item_id IS NOT NULL"""
+    ).fetchall()
+    if not existing_rows:
+        return 0
+
+    old_items_by_qid: dict[str, set[str]] = defaultdict(set)
+    old_cycle_by_qid: dict[str, str] = {}
+    for r in existing_rows:
+        qid = str(r["quest_id"])
+        old_items_by_qid[qid].add(str(r["item_id"]))
+        old_cycle_by_qid[qid] = str(r["repeat_cycle"] or "unknown")
+
+    new_qids = set(new_by_qid.keys())
+    old_qids = set(old_items_by_qid.keys())
+    orphaned_old = old_qids - new_qids
+    added_new = new_qids - old_qids
+    if not orphaned_old or not added_new:
+        return 0
+
+    old_by_sig: dict[tuple[str, frozenset[str]], list[str]] = defaultdict(list)
+    for qid in sorted(orphaned_old):
+        sig = (old_cycle_by_qid.get(qid, "unknown"), frozenset(old_items_by_qid[qid]))
+        old_by_sig[sig].append(qid)
+
+    new_by_sig: dict[tuple[str, frozenset[str]], list[str]] = defaultdict(list)
+    for qid in sorted(added_new):
+        sig = (new_cycle_by_qid.get(qid, "unknown"), frozenset(new_by_qid[qid].keys()))
+        new_by_sig[sig].append(qid)
+
+    has_legacy_qs = bool(
+        db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='quest_state'").fetchone()
+    )
+    has_settings = bool(
+        db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='settings'").fetchone()
+    )
+    links: dict[str, str] = {}
+    links_changed = False
+    if has_settings:
+        raw_links = db.execute("SELECT v FROM settings WHERE k='quest_title_links'").fetchone()
+        if raw_links and raw_links[0]:
+            try:
+                links = json.loads(raw_links[0])
+            except (ValueError, TypeError):
+                links = {}
+
+    renamed = 0
+    for sig, old_list in old_by_sig.items():
+        new_list = new_by_sig.get(sig)
+        if not new_list or len(old_list) != 1 or len(new_list) != 1:
+            continue
+        old_qid = old_list[0]
+        new_qid = new_list[0]
+        # 1. Carry HA_UserQuestProgress rows without colliding with any pre-existing row for new_qid
+        for row in db.execute(
+            "SELECT profile_id FROM HA_UserQuestProgress WHERE quest_id=?", (old_qid,)
+        ).fetchall():
+            pid = int(row["profile_id"])
+            conflict = db.execute(
+                "SELECT 1 FROM HA_UserQuestProgress WHERE profile_id=? AND quest_id=?",
+                (pid, new_qid),
+            ).fetchone()
+            if conflict is None:
+                db.execute(
+                    """UPDATE HA_UserQuestProgress
+                       SET quest_id=?, updated_at=CURRENT_TIMESTAMP
+                       WHERE profile_id=? AND quest_id=?""",
+                    (new_qid, pid, old_qid),
+                )
+        # 2. Carry HA_UserObjectiveProgress rows (preserving submitted_qty, manual_confirmed, conflicts)
+        old_prefix = f"cat:{old_qid}:"
+        for row in db.execute(
+            "SELECT profile_id, objective_id FROM HA_UserObjectiveProgress WHERE quest_id=?",
+            (old_qid,),
+        ).fetchall():
+            pid = int(row["profile_id"])
+            old_oid = str(row["objective_id"])
+            if old_oid.startswith(old_prefix):
+                iid = old_oid[len(old_prefix) :]
+                new_oid = f"cat:{new_qid}:{iid}"
+            else:
+                new_oid = old_oid
+            conflict = db.execute(
+                "SELECT 1 FROM HA_UserObjectiveProgress WHERE profile_id=? AND objective_id=?",
+                (pid, new_oid),
+            ).fetchone()
+            if conflict is None:
+                db.execute(
+                    """UPDATE HA_UserObjectiveProgress
+                       SET quest_id=?, objective_id=?, updated_at=CURRENT_TIMESTAMP
+                       WHERE profile_id=? AND objective_id=?""",
+                    (new_qid, new_oid, pid, old_oid),
+                )
+        # 3. Carry legacy quest_state mirror row if present
+        if has_legacy_qs:
+            has_old = db.execute("SELECT 1 FROM quest_state WHERE qkey=?", (old_qid,)).fetchone()
+            has_new = db.execute("SELECT 1 FROM quest_state WHERE qkey=?", (new_qid,)).fetchone()
+            if has_old and not has_new:
+                db.execute("UPDATE quest_state SET qkey=? WHERE qkey=?", (new_qid, old_qid))
+        # 4. Carry manual patch title link if present
+        if old_qid in links and new_qid not in links:
+            links[new_qid] = links.pop(old_qid)
+            links_changed = True
+        # 5. Remove stale catalog objective rows for the renamed old_qid (new ones will be upserted)
+        db.execute(
+            "DELETE FROM HA_QuestObjective WHERE quest_id=? AND objective_id LIKE 'cat:%'",
+            (old_qid,),
+        )
+        renamed += 1
+
+    if links_changed and has_settings:
+        db.execute(
+            "INSERT OR REPLACE INTO settings(k, v) VALUES('quest_title_links', ?)",
+            (json.dumps(links, ensure_ascii=False),),
+        )
+    return renamed
+
+
+def sync_catalog_objectives_db(db) -> int:
+    """Upsert catalog quest tags from active items into HA_QuestObjective without touching personal progress."""
+    has_items = db.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='items'"
+    ).fetchone()
+    has_obj = db.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='HA_QuestObjective'"
+    ).fetchone()
+    if not has_items or not has_obj:
+        return 0
+
     rows = db.execute("SELECT id, ko, en, quests FROM items WHERE active=1").fetchall()
-    upserted = 0
+    new_by_qid: dict[str, dict[str, tuple[str, str, int | None, str, str]]] = defaultdict(dict)
+    new_cycle_by_qid: dict[str, str] = {}
     for row in rows:
         iid = row["id"]
         seen: dict[str, tuple[str, str, int | None]] = {}
@@ -433,9 +571,17 @@ def sync_catalog_objectives(store) -> int:
                 merged = max(prev[2], qty) if prev[2] is not None and qty is not None else None
                 seen[qid] = (cadence, giver or prev[1], merged)
         for qid, (cadence, giver, qty) in seen.items():
+            new_by_qid[qid][iid] = (cadence, giver, qty, row["ko"], row["en"])
+            new_cycle_by_qid[qid] = cadence_to_cycle(cadence)
+
+    _reconcile_renamed_quests(db, new_by_qid, new_cycle_by_qid)
+
+    upserted = 0
+    for qid, item_map in new_by_qid.items():
+        for iid, (cadence, giver, qty, ko, en) in item_map.items():
             oid = f"cat:{qid}:{iid}"
-            desc_ko = f"{row['ko']} {qty}개" if qty is not None else f"{row['ko']} (수량 미확인)"
-            desc_en = f"{row['en']} x{qty}" if qty is not None else f"{row['en']} (qty unknown)"
+            desc_ko = f"{ko} {qty}개" if qty is not None else f"{ko} (수량 미확인)"
+            desc_en = f"{en} x{qty}" if qty is not None else f"{en} (qty unknown)"
             db.execute(
                 """INSERT INTO HA_QuestObjective(
                     objective_id, quest_id, giver, item_id, condition_type, required_qty,
@@ -452,6 +598,11 @@ def sync_catalog_objectives(store) -> int:
             )
             upserted += 1
     return upserted
+
+
+def sync_catalog_objectives(store) -> int:
+    """Upsert catalog quest tags from active items into HA_QuestObjective (without touching progress)."""
+    return sync_catalog_objectives_db(store.db)
 
 
 def _short_name(text: str, limit: int = 16) -> str:

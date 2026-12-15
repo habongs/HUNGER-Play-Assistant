@@ -9,6 +9,7 @@ from pathlib import Path
 import sqlite3
 import zipfile
 
+from economy import SCHEMA as ECONOMY_SCHEMA
 from inventory import SCHEMA as INVENTORY_SCHEMA
 from locres import norm, parse, patch_sources, split_bilingual
 from migrations import migrate
@@ -71,7 +72,7 @@ class Store:
         self.path = path
         self.db = sqlite3.connect(path)
         self.db.row_factory = sqlite3.Row
-        self.db.executescript(SCHEMA + INVENTORY_SCHEMA)
+        self.db.executescript(SCHEMA + INVENTORY_SCHEMA + ECONOMY_SCHEMA)
         self.db.execute("PRAGMA journal_mode=WAL")
         self.planner = Planner(self)
         self.migration_info = migrate(self.db, path)

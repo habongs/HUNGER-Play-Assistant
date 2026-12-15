@@ -8,7 +8,7 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
-import shutil
+import sqlite3
 import statistics
 import tempfile
 import time
@@ -20,6 +20,17 @@ from store import Store
 
 
 LIVE_DB = Path(os.environ.get("LOCALAPPDATA", "")) / "HungerLocalAssistant" / "hunger.sqlite3"
+
+
+def sqlite_clone(src: Path, dst: Path) -> None:
+    """Safely clone a WAL-mode SQLite DB using SQLite's online backup API (never mutates source)."""
+    con_src = sqlite3.connect(str(src))
+    con_dst = sqlite3.connect(str(dst))
+    try:
+        con_src.backup(con_dst)
+    finally:
+        con_dst.close()
+        con_src.close()
 
 
 def explain_plans(db) -> dict[str, list[str]]:
@@ -102,6 +113,7 @@ def bench_store(store: Store, item_ids: list[str], label: str) -> dict:
     return {
         "label": label,
         "item_count": len(item_ids),
+        "scope_note": "DB/recommendation evaluation only (excludes screen capture, template matching, and OCR)",
         "cold_cache_load_ms": stats(cold_ms),
         "warm_hover_us": stats(warm_us),
         "full_114_slot_eval_ms": stats(frame_ms),
@@ -113,52 +125,54 @@ def bench_store(store: Store, item_ids: list[str], label: str) -> dict:
 
 def main():
     results = []
-    # 1. Real cloned personal DB benchmark (if present)
+    # 1. Real cloned personal DB benchmark via WAL-safe SQLite online backup API (if present)
     if LIVE_DB.is_file():
         with tempfile.TemporaryDirectory() as td:
             clone = Path(td) / "clone.sqlite3"
-            shutil.copy2(LIVE_DB, clone)
+            sqlite_clone(LIVE_DB, clone)
             s = Store(clone)
-            with s.db:
-                sync_catalog_objectives(s)
-            # Activate 10 realistic quests on profile 1
-            for qk in list(s.planner.journal().keys())[:10]:
-                s.planner.set_state(qk, "in_progress")
-            item_ids = [r[0] for r in s.db.execute("SELECT id FROM items WHERE active=1").fetchall()]
-            results.append(bench_store(s, item_ids, "cloned_personal_db_907_items"))
-            s.db.close()
+            try:
+                # Migration v4 backfills HA_QuestObjective automatically without manual call
+                for qk in list(s.planner.journal().keys())[:10]:
+                    s.planner.set_state(qk, "in_progress")
+                item_ids = [r[0] for r in s.db.execute("SELECT id FROM items WHERE active=1").fetchall()]
+                results.append(bench_store(s, item_ids, "cloned_personal_db_907_items"))
+            finally:
+                s.db.close()
 
-    # 2. Large synthetic scale DB: 5 profiles x 1,500 items x 120 quests x 360 objectives x 500 stock rows/profile
+    # 2. Large synthetic scale DB: 5 profiles x 1,500 items x 120 quests x 360 objectives x 1,000 stock rows/profile (5,000 total)
     with tempfile.TemporaryDirectory() as td:
         syn = Path(td) / "synthetic_scale.sqlite3"
         s = Store(syn)
-        with s.db:
-            for i in range(1500):
-                qtags = [f"[메인] NPC{i % 12} · 퀘스트{i % 120} ×{(i % 15) + 1}"] if i < 360 else []
-                s.db.execute(
-                    "INSERT INTO items VALUES(?,?,?,?,?,?,?,?,?,?,1)",
-                    (f"ID_Syn_{i:04d}", f"Item {i}", f"아이템 {i}", f"아이템 {i}", "Generic", "Common",
-                     (i % 25) * 100, 10, "C", json.dumps(qtags, ensure_ascii=False)),
-                )
-            sync_catalog_objectives(s)
-        for p_idx in range(5):
-            prof = s.profiles.create(f"캐릭터_{p_idx}", "gabriel", 20 + p_idx * 10, activate=True)
-            for q_idx in range(30):
-                qkey = f"[메인] NPC{q_idx % 12} · 퀘스트{q_idx}"
-                s.planner.set_state(qkey, "in_progress", allow_unknown_quest=True)
+        try:
             with s.db:
-                for i in range(500):
+                for i in range(1500):
+                    qtags = [f"[메인] NPC{i % 12} · 퀘스트{i % 120} ×{(i % 15) + 1}"] if i < 360 else []
                     s.db.execute(
-                        "INSERT OR REPLACE INTO HA_StashInventory(profile_id,item_id,location,owned_qty) VALUES(?,?,?,?)",
-                        (prof.profile_id, f"ID_Syn_{i:04d}", "stash", i % 12),
+                        "INSERT INTO items VALUES(?,?,?,?,?,?,?,?,?,?,1)",
+                        (f"ID_Syn_{i:04d}", f"Item {i}", f"아이템 {i}", f"아이템 {i}", "Generic", "Common",
+                         (i % 25) * 100, 10, "C", json.dumps(qtags, ensure_ascii=False)),
                     )
-                    s.db.execute(
-                        "INSERT OR REPLACE INTO HA_StashInventory(profile_id,item_id,location,owned_qty) VALUES(?,?,?,?)",
-                        (prof.profile_id, f"ID_Syn_{i:04d}", "bag", i % 4),
-                    )
-        item_ids = [f"ID_Syn_{i:04d}" for i in range(1500)]
-        results.append(bench_store(s, item_ids, "synthetic_scale_5prof_1500items_360obj"))
-        s.db.close()
+                sync_catalog_objectives(s)
+            for p_idx in range(5):
+                prof = s.profiles.create(f"캐릭터_{p_idx}", "gabriel", 20 + p_idx * 10, activate=True)
+                for q_idx in range(30):
+                    qkey = f"[메인] NPC{q_idx % 12} · 퀘스트{q_idx}"
+                    s.planner.set_state(qkey, "in_progress", allow_unknown_quest=True)
+                with s.db:
+                    for i in range(500):
+                        s.db.execute(
+                            "INSERT OR REPLACE INTO HA_StashInventory(profile_id,item_id,location,owned_qty) VALUES(?,?,?,?)",
+                            (prof.profile_id, f"ID_Syn_{i:04d}", "stash", i % 12),
+                        )
+                        s.db.execute(
+                            "INSERT OR REPLACE INTO HA_StashInventory(profile_id,item_id,location,owned_qty) VALUES(?,?,?,?)",
+                            (prof.profile_id, f"ID_Syn_{i:04d}", "bag", i % 4),
+                        )
+            item_ids = [f"ID_Syn_{i:04d}" for i in range(1500)]
+            results.append(bench_store(s, item_ids, "synthetic_scale_5prof_1500items_360obj_5000stock"))
+        finally:
+            s.db.close()
 
     print(json.dumps(results, ensure_ascii=False, indent=2))
 

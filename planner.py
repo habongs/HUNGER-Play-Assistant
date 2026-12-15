@@ -31,6 +31,8 @@ _LEGACY_STATE_MAP = {
     "ignored": "excluded",
 }
 
+UNSET = object()
+
 
 def parse_tag(tag):
     m = TAG.fullmatch(tag.strip())
@@ -140,6 +142,7 @@ class Planner:
                     "submitted_qty": int(op["submitted_qty"] or 0) if op else 0,
                     "game_progress_qty": op["game_progress_qty"] if op else None,
                     "status": op["status"] if op else st,
+                    "manual_confirmed": bool(op["manual_confirmed"]) if op else False,
                     "conflict_flag": bool(op["conflict_flag"]) if op else False,
                     "conflict_detail": op["conflict_detail"] if op else "",
                     "condition_type": "collect",
@@ -164,6 +167,70 @@ class Planner:
         self._cache_key = key_sig
         return result
 
+    def _write_quest_state_in_tx(
+        self,
+        key: str,
+        norm_state: str,
+        *,
+        manual_confirmed: bool,
+        source: str,
+        evidence: str,
+        batch: str,
+    ) -> None:
+        pid = self._pid()
+        before_row = self.db.execute(
+            """SELECT status, manual_confirmed, repeat_count, last_source, conflict_note
+               FROM HA_UserQuestProgress WHERE profile_id=? AND quest_id=?""",
+            (pid, key),
+        ).fetchone()
+        before_json = json.dumps(dict(before_row), ensure_ascii=False) if before_row else None
+        completed_expr = "CURRENT_TIMESTAMP" if norm_state == "completed" else "NULL"
+
+        self.db.execute(
+            f"""INSERT INTO HA_UserQuestProgress(
+                profile_id, quest_id, status, manual_confirmed, last_source,
+                completed_at, updated_at
+            ) VALUES(?, ?, ?, ?, ?, {completed_expr}, CURRENT_TIMESTAMP)
+            ON CONFLICT(profile_id, quest_id) DO UPDATE SET
+                status=excluded.status,
+                manual_confirmed=excluded.manual_confirmed,
+                last_source=excluded.last_source,
+                completed_at=CASE WHEN excluded.status='completed' THEN CURRENT_TIMESTAMP ELSE completed_at END,
+                updated_at=CURRENT_TIMESTAMP""",
+            (pid, key, norm_state, int(bool(manual_confirmed)), source),
+        )
+        after_row = self.db.execute(
+            """SELECT status, manual_confirmed, repeat_count, last_source, conflict_note
+               FROM HA_UserQuestProgress WHERE profile_id=? AND quest_id=?""",
+            (pid, key),
+        ).fetchone()
+        self.db.execute(
+            """INSERT INTO HA_QuestChangeLog(
+                batch_id, profile_id, entity_type, entity_id, before_json, after_json, evidence, source
+            ) VALUES(?, ?, 'quest', ?, ?, ?, ?, ?)""",
+            (
+                batch,
+                pid,
+                key,
+                before_json,
+                json.dumps(dict(after_row), ensure_ascii=False) if after_row else None,
+                evidence,
+                source,
+            ),
+        )
+        # Mirror legacy quest_state ONLY for legacy profile
+        if self.s.profiles.active().is_legacy:
+            if norm_state in ("in_progress", "pinned", "completed", "excluded"):
+                legacy_val = {
+                    "in_progress": "tracking",
+                    "pinned": "tracking",
+                    "completed": "completed",
+                    "excluded": "ignored",
+                }[norm_state]
+                self.db.execute("INSERT OR REPLACE INTO quest_state VALUES(?, ?)", (key, legacy_val))
+            elif norm_state == "reference_candidate":
+                self.db.execute("DELETE FROM quest_state WHERE qkey=?", (key,))
+
     def set_state(
         self,
         key: str,
@@ -174,91 +241,47 @@ class Planner:
         evidence: str = "",
         batch_id: str | None = None,
         allow_unknown_quest: bool = False,
+        in_tx: bool = False,
     ) -> str:
         """Update quest status for the active profile with change-log entry for undo."""
         norm_state = normalize_quest_status(state)
         if not allow_unknown_quest and key not in self.journal():
             raise ValueError("퀘스트 또는 상태 오류")
-        pid = self._pid()
         batch = batch_id or uuid.uuid4().hex
-        before_row = self.db.execute(
-            """SELECT status, manual_confirmed, repeat_count, last_source, conflict_note
-               FROM HA_UserQuestProgress WHERE profile_id=? AND quest_id=?""",
-            (pid, key),
-        ).fetchone()
-        before_json = json.dumps(dict(before_row), ensure_ascii=False) if before_row else None
-        completed_at = "CURRENT_TIMESTAMP" if norm_state == "completed" else None
-
+        if in_tx:
+            self._write_quest_state_in_tx(
+                key, norm_state, manual_confirmed=manual_confirmed,
+                source=source, evidence=evidence, batch=batch,
+            )
+            return batch
         with self.db:
-            self.db.execute(
-                f"""INSERT INTO HA_UserQuestProgress(
-                    profile_id, quest_id, status, manual_confirmed, last_source,
-                    completed_at, updated_at
-                ) VALUES(?, ?, ?, ?, ?, {completed_at or 'NULL'}, CURRENT_TIMESTAMP)
-                ON CONFLICT(profile_id, quest_id) DO UPDATE SET
-                    status=excluded.status,
-                    manual_confirmed=excluded.manual_confirmed,
-                    last_source=excluded.last_source,
-                    completed_at=CASE WHEN excluded.status='completed' THEN CURRENT_TIMESTAMP ELSE completed_at END,
-                    updated_at=CURRENT_TIMESTAMP""",
-                (pid, key, norm_state, int(bool(manual_confirmed)), source),
+            self._write_quest_state_in_tx(
+                key, norm_state, manual_confirmed=manual_confirmed,
+                source=source, evidence=evidence, batch=batch,
             )
-            after_row = self.db.execute(
-                """SELECT status, manual_confirmed, repeat_count, last_source, conflict_note
-                   FROM HA_UserQuestProgress WHERE profile_id=? AND quest_id=?""",
-                (pid, key),
-            ).fetchone()
-            self.db.execute(
-                """INSERT INTO HA_QuestChangeLog(
-                    batch_id, profile_id, entity_type, entity_id, before_json, after_json, evidence, source
-                ) VALUES(?, ?, 'quest', ?, ?, ?, ?, ?)""",
-                (
-                    batch,
-                    pid,
-                    key,
-                    before_json,
-                    json.dumps(dict(after_row), ensure_ascii=False) if after_row else None,
-                    evidence,
-                    source,
-                ),
-            )
-            # Mirror legacy quest_state for legacy profile backward compatibility
-            if self.s.profiles.active().is_legacy and norm_state in ("in_progress", "pinned", "completed", "excluded"):
-                legacy_val = {
-                    "in_progress": "tracking",
-                    "pinned": "tracking",
-                    "completed": "completed",
-                    "excluded": "ignored",
-                }[norm_state]
-                self.db.execute("INSERT OR REPLACE INTO quest_state VALUES(?, ?)", (key, legacy_val))
         self.s.invalidate_caches()
         return batch
 
-    def set_objective_progress(
+    def _write_objective_progress_in_tx(
         self,
         quest_id: str,
         objective_id: str,
         *,
-        item_id: str | None = None,
-        required_qty: int | None = None,
-        submitted_qty: int | None = None,
-        game_progress_qty: int | None = None,
-        status: str = "in_progress",
-        condition_type: str = "collect",
-        consumable: bool = True,
-        manual_confirmed: bool = True,
-        conflict_flag: bool = False,
-        conflict_detail: str = "",
-        source: str = "manual",
-        evidence: str = "",
-        batch_id: str | None = None,
-    ) -> str:
-        """Create/update per-objective quantities & state with full change logging."""
-        norm_st = normalize_quest_status(status)
-        if norm_st == "reference_candidate":
-            norm_st = "in_progress"
+        item_id: str | None,
+        required_qty,
+        submitted_qty,
+        game_progress_qty,
+        status,
+        condition_type: str,
+        consumable: bool,
+        manual_confirmed,
+        conflict_flag: bool,
+        conflict_detail: str,
+        source: str,
+        evidence: str,
+        batch: str,
+    ) -> None:
         pid = self._pid()
-        batch = batch_id or uuid.uuid4().hex
         before_row = self.db.execute(
             """SELECT quest_id, required_qty, submitted_qty, game_progress_qty, status,
                       manual_confirmed, conflict_flag, conflict_detail, last_source
@@ -267,78 +290,164 @@ class Planner:
         ).fetchone()
         before_json = json.dumps(dict(before_row), ensure_ascii=False) if before_row else None
 
-        with self.db:
-            # Ensure objective definition exists in HA_QuestObjective
-            exists = self.db.execute(
-                "SELECT 1 FROM HA_QuestObjective WHERE objective_id=?", (objective_id,)
-            ).fetchone()
-            if not exists:
-                self.db.execute(
-                    """INSERT INTO HA_QuestObjective(
-                        objective_id, quest_id, item_id, condition_type, required_qty,
-                        consumable, repeat_cycle
-                    ) VALUES(?, ?, ?, ?, ?, ?, 'main')""",
-                    (objective_id, quest_id, item_id, condition_type, required_qty, int(bool(consumable))),
-                )
-            else:
-                self.db.execute(
-                    """UPDATE HA_QuestObjective
-                       SET condition_type=?, consumable=?, updated_at=CURRENT_TIMESTAMP
-                       WHERE objective_id=?""",
-                    (condition_type, int(bool(consumable)), objective_id),
-                )
+        # Preserve any field not explicitly provided by the caller (prevents OCR clobbering!)
+        eff_req = (before_row["required_qty"] if before_row else None) if required_qty is UNSET else required_qty
+        eff_sub = (before_row["submitted_qty"] if before_row else 0) if submitted_qty is UNSET else submitted_qty
+        eff_prog = (before_row["game_progress_qty"] if before_row else None) if game_progress_qty is UNSET else game_progress_qty
+        if status is UNSET:
+            eff_st = before_row["status"] if before_row else "in_progress"
+        else:
+            eff_st = normalize_quest_status(status)
+            if eff_st == "reference_candidate":
+                eff_st = "in_progress"
+        eff_manual = (
+            bool(before_row["manual_confirmed"]) if before_row else False
+        ) if manual_confirmed is UNSET else bool(manual_confirmed)
+
+        exists = self.db.execute(
+            "SELECT 1 FROM HA_QuestObjective WHERE objective_id=?", (objective_id,)
+        ).fetchone()
+        if not exists:
             self.db.execute(
-                """INSERT INTO HA_UserObjectiveProgress(
-                    profile_id, objective_id, quest_id, required_qty, submitted_qty,
-                    game_progress_qty, status, manual_confirmed, conflict_flag,
-                    conflict_detail, last_source, updated_at
-                ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
-                ON CONFLICT(profile_id, objective_id) DO UPDATE SET
-                    required_qty=excluded.required_qty,
-                    submitted_qty=excluded.submitted_qty,
-                    game_progress_qty=excluded.game_progress_qty,
-                    status=excluded.status,
-                    manual_confirmed=excluded.manual_confirmed,
-                    conflict_flag=excluded.conflict_flag,
-                    conflict_detail=excluded.conflict_detail,
-                    last_source=excluded.last_source,
-                    updated_at=CURRENT_TIMESTAMP""",
-                (
-                    pid,
-                    objective_id,
-                    quest_id,
-                    required_qty,
-                    submitted_qty,
-                    game_progress_qty,
-                    norm_st,
-                    int(bool(manual_confirmed)),
-                    int(bool(conflict_flag)),
-                    conflict_detail,
-                    source,
-                ),
+                """INSERT INTO HA_QuestObjective(
+                    objective_id, quest_id, item_id, condition_type, required_qty,
+                    consumable, repeat_cycle
+                ) VALUES(?, ?, ?, ?, ?, ?, 'main')""",
+                (objective_id, quest_id, item_id, condition_type, eff_req, int(bool(consumable))),
             )
-            after_row = self.db.execute(
-                """SELECT quest_id, required_qty, submitted_qty, game_progress_qty, status,
-                          manual_confirmed, conflict_flag, conflict_detail, last_source
-                   FROM HA_UserObjectiveProgress WHERE profile_id=? AND objective_id=?""",
-                (pid, objective_id),
-            ).fetchone()
+        else:
             self.db.execute(
-                """INSERT INTO HA_QuestChangeLog(
-                    batch_id, profile_id, entity_type, entity_id, before_json, after_json, evidence, source
-                ) VALUES(?, ?, 'objective', ?, ?, ?, ?, ?)""",
-                (
-                    batch,
-                    pid,
-                    objective_id,
-                    before_json,
-                    json.dumps(dict(after_row), ensure_ascii=False) if after_row else None,
-                    evidence,
-                    source,
-                ),
+                """UPDATE HA_QuestObjective
+                   SET condition_type=?, consumable=?, updated_at=CURRENT_TIMESTAMP
+                   WHERE objective_id=?""",
+                (condition_type, int(bool(consumable)), objective_id),
+            )
+        self.db.execute(
+            """INSERT INTO HA_UserObjectiveProgress(
+                profile_id, objective_id, quest_id, required_qty, submitted_qty,
+                game_progress_qty, status, manual_confirmed, conflict_flag,
+                conflict_detail, last_source, updated_at
+            ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+            ON CONFLICT(profile_id, objective_id) DO UPDATE SET
+                required_qty=excluded.required_qty,
+                submitted_qty=excluded.submitted_qty,
+                game_progress_qty=excluded.game_progress_qty,
+                status=excluded.status,
+                manual_confirmed=excluded.manual_confirmed,
+                conflict_flag=excluded.conflict_flag,
+                conflict_detail=excluded.conflict_detail,
+                last_source=excluded.last_source,
+                updated_at=CURRENT_TIMESTAMP""",
+            (
+                pid,
+                objective_id,
+                quest_id,
+                eff_req,
+                eff_sub,
+                eff_prog,
+                eff_st,
+                int(eff_manual),
+                int(bool(conflict_flag)),
+                conflict_detail,
+                source,
+            ),
+        )
+        after_row = self.db.execute(
+            """SELECT quest_id, required_qty, submitted_qty, game_progress_qty, status,
+                      manual_confirmed, conflict_flag, conflict_detail, last_source
+               FROM HA_UserObjectiveProgress WHERE profile_id=? AND objective_id=?""",
+            (pid, objective_id),
+        ).fetchone()
+        self.db.execute(
+            """INSERT INTO HA_QuestChangeLog(
+                batch_id, profile_id, entity_type, entity_id, before_json, after_json, evidence, source
+            ) VALUES(?, ?, 'objective', ?, ?, ?, ?, ?)""",
+            (
+                batch,
+                pid,
+                objective_id,
+                before_json,
+                json.dumps(dict(after_row), ensure_ascii=False) if after_row else None,
+                evidence,
+                source,
+            ),
+        )
+
+    def set_objective_progress(
+        self,
+        quest_id: str,
+        objective_id: str,
+        *,
+        item_id: str | None = None,
+        required_qty=UNSET,
+        submitted_qty=UNSET,
+        game_progress_qty=UNSET,
+        status=UNSET,
+        condition_type: str = "collect",
+        consumable: bool = True,
+        manual_confirmed=UNSET,
+        conflict_flag: bool = False,
+        conflict_detail: str = "",
+        source: str = "manual",
+        evidence: str = "",
+        batch_id: str | None = None,
+        in_tx: bool = False,
+    ) -> str:
+        """Create/update per-objective quantities & state, preserving unprovided fields."""
+        batch = batch_id or uuid.uuid4().hex
+        if in_tx:
+            self._write_objective_progress_in_tx(
+                quest_id, objective_id, item_id=item_id,
+                required_qty=required_qty, submitted_qty=submitted_qty,
+                game_progress_qty=game_progress_qty, status=status,
+                condition_type=condition_type, consumable=consumable,
+                manual_confirmed=manual_confirmed, conflict_flag=conflict_flag,
+                conflict_detail=conflict_detail, source=source, evidence=evidence, batch=batch,
+            )
+            return batch
+        with self.db:
+            self._write_objective_progress_in_tx(
+                quest_id, objective_id, item_id=item_id,
+                required_qty=required_qty, submitted_qty=submitted_qty,
+                game_progress_qty=game_progress_qty, status=status,
+                condition_type=condition_type, consumable=consumable,
+                manual_confirmed=manual_confirmed, conflict_flag=conflict_flag,
+                conflict_detail=conflict_detail, source=source, evidence=evidence, batch=batch,
             )
         self.s.invalidate_caches()
         return batch
+
+    def resolve_objective_manual(
+        self,
+        quest_id: str,
+        objective_id: str,
+        *,
+        item_id: str | None,
+        required_qty: int | None,
+        submitted_qty: int = 0,
+        game_progress_qty: int | None = None,
+        clear_conflict: bool = True,
+    ) -> str:
+        """Explicit user correction for an objective's quantities & conflict resolution."""
+        if required_qty is not None and (type(required_qty) is not int or not 0 <= required_qty <= 1_000_000):
+            raise ValueError("요구 수량은 0~1,000,000 사이의 정수로 입력하세요.")
+        if type(submitted_qty) is not int or not 0 <= submitted_qty <= 1_000_000:
+            raise ValueError("제출 수량은 0~1,000,000 사이의 정수로 입력하세요.")
+        if game_progress_qty is not None and (type(game_progress_qty) is not int or not 0 <= game_progress_qty <= 1_000_000):
+            raise ValueError("게임 진행도는 0~1,000,000 사이의 정수로 입력하세요.")
+        return self.set_objective_progress(
+            quest_id,
+            objective_id,
+            item_id=item_id,
+            required_qty=required_qty,
+            submitted_qty=submitted_qty,
+            game_progress_qty=game_progress_qty,
+            manual_confirmed=True,
+            conflict_flag=not clear_conflict,
+            conflict_detail="" if clear_conflict else "사용자 검토 대기",
+            source="manual",
+            evidence="사용자 목표 수량 교정 및 충돌 해제" if clear_conflict else "사용자 목표 수량 교정",
+        )
 
     def last_change_batch(self) -> list[dict]:
         pid = self._pid()
@@ -375,7 +484,9 @@ class Planner:
         if not rows:
             return 0
         target_batch = rows[0]["batch_id"]
+        is_legacy = self.s.profiles.active().is_legacy
         with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
             for r in rows:
                 before = json.loads(r["before_json"]) if r["before_json"] else None
                 if r["entity_type"] == "quest":
@@ -384,6 +495,8 @@ class Planner:
                             "DELETE FROM HA_UserQuestProgress WHERE profile_id=? AND quest_id=?",
                             (pid, r["entity_id"]),
                         )
+                        if is_legacy:
+                            self.db.execute("DELETE FROM quest_state WHERE qkey=?", (r["entity_id"],))
                     else:
                         self.db.execute(
                             """INSERT OR REPLACE INTO HA_UserQuestProgress(
@@ -400,6 +513,21 @@ class Planner:
                                 before.get("conflict_note", ""),
                             ),
                         )
+                        if is_legacy:
+                            prev_st = before["status"]
+                            if prev_st in ("in_progress", "pinned", "completed", "excluded"):
+                                legacy_val = {
+                                    "in_progress": "tracking",
+                                    "pinned": "tracking",
+                                    "completed": "completed",
+                                    "excluded": "ignored",
+                                }[prev_st]
+                                self.db.execute(
+                                    "INSERT OR REPLACE INTO quest_state VALUES(?, ?)",
+                                    (r["entity_id"], legacy_val),
+                                )
+                            else:
+                                self.db.execute("DELETE FROM quest_state WHERE qkey=?", (r["entity_id"],))
                 elif r["entity_type"] == "objective":
                     if before is None:
                         self.db.execute(

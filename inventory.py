@@ -10,6 +10,7 @@ from recognition import parse_lines
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS HA_InventoryChange(
     batch TEXT NOT NULL,
+    profile_id INTEGER NOT NULL DEFAULT 1,
     place TEXT NOT NULL CHECK(place IN ('stash','bag')),
     item_id TEXT NOT NULL,
     before_qty INTEGER,
@@ -136,9 +137,9 @@ def apply(store, draft, *, automatic=False):
                 continue
             db.execute(
                 """INSERT INTO HA_InventoryChange
-                (batch,place,item_id,before_qty,before_seen,after_qty,seen,source,automatic)
-                VALUES (?,?,?,?,?,?,?,?,?)""",
-                (batch, draft.place, key, old, seen, qty, stamp, draft.source, int(automatic)),
+                (batch,profile_id,place,item_id,before_qty,before_seen,after_qty,seen,source,automatic)
+                VALUES (?,?,?,?,?,?,?,?,?,?)""",
+                (batch, pid, draft.place, key, old, seen, qty, stamp, draft.source, int(automatic)),
             )
             db.execute(
                 """INSERT INTO HA_StashInventory(
@@ -158,25 +159,31 @@ def apply(store, draft, *, automatic=False):
     return changed
 
 
-def last_batch(store):
+def last_batch(store, profile_id=None):
+    pid = store.active_profile_id if profile_id is None else int(profile_id)
     return list(
         store.db.execute(
-            """SELECT * FROM HA_InventoryChange WHERE batch=(
-        SELECT batch FROM HA_InventoryChange WHERE undone=0 ORDER BY rowid DESC LIMIT 1)
-        ORDER BY item_id"""
+            """SELECT * FROM HA_InventoryChange
+               WHERE profile_id=? AND batch=(
+                   SELECT batch FROM HA_InventoryChange
+                   WHERE profile_id=? AND undone=0
+                   ORDER BY rowid DESC LIMIT 1
+               )
+               ORDER BY item_id""",
+            (pid, pid),
         )
     )
 
 
 def undo(store, batch):
-    """Restore observed/unknown values and their original timestamps, or do nothing."""
+    """Restore observed/unknown values and their original timestamps for the active profile only."""
     db = store.db
     pid = store.active_profile_id
     is_legacy = store.profiles.active().is_legacy
     with db:
         db.execute("BEGIN IMMEDIATE")
-        rows = last_batch(store)
-        if not rows or rows[0]["batch"] != batch:
+        rows = last_batch(store, pid)
+        if not rows or rows[0]["batch"] != batch or int(rows[0]["profile_id"]) != pid:
             raise ValueError("최근 동기화 기록이 변경되었습니다.")
         for r in rows:
             key = r["item_id"], r["place"]
@@ -203,6 +210,9 @@ def undo(store, batch):
                         "INSERT OR REPLACE INTO stock(id,place,qty,seen) VALUES(?,?,?,?)",
                         (*key, r["before_qty"], r["before_seen"]),
                     )
-        db.execute("UPDATE HA_InventoryChange SET undone=1 WHERE batch=?", (batch,))
+        db.execute(
+            "UPDATE HA_InventoryChange SET undone=1 WHERE batch=? AND profile_id=?",
+            (batch, pid),
+        )
     store.invalidate_caches()
     return len(rows)

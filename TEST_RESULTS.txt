@@ -169,3 +169,28 @@ REPRODUCED — Ran the real hover session with a stationary synthetic cursor, a 
 PASS — Replayed saved stash, shop, equipped bag, standalone inventory and field container PNGs with each of five simulated overlay colors composited into the in-memory probe. Baseline had 15/25 false changes. Updated default and OpenCV worker paths each had 0/25 false changes. This tests slot stability only. The field-container OCR can still return a trailing bracket in the title.
 PASS — Offscreen Tk pixel positions and click-through styles, dark/obscured edges with known art, missing frames, one-step brightness drift, quantity-only and item changes, two-sample confirmation, exit and focus loss, original 10 s deadline and no further probes on expiry.
 NOT TESTED — Live HUNGER window composition, live scrolling/loot, scaled QHD/DPI and FPS impact. A simulated border does not establish whether every desktop capture includes the overlay.
+
+v0.7.1 Stabilization, Profile Isolation, Backfill & Live/Growth Overlay Verification (2026-12-15 KST)
+Environment: Python 3.13.17, Tk 8.6.15, SQLite 3.50.4, Windows PowerShell 5.1, ko/en Windows OCR; .venv with opencv-python-headless 5.1.0.95 + numpy 2.5.5 (plus pure stdlib Python check).
+BEFORE-FIX REPRODUCTION (on baseline 21a6c85, test_v071_regressions.py — 9/9 FAILED as expected):
+- test_1a: FAIL ('in_progress' != 'completed') — OCR misread overwrote completed quest's manual objective.
+- test_1b: FAIL (None != 0) — OCR conflict wiped submitted_qty to None; accurate re-read produced 0 clear_conflict proposals.
+- test_1c: FAIL ('in_progress' != 'reference_candidate') — objective INSERT failure left quest state + changelog committed; undo left 'tracking' in legacy quest_state.
+- test_1d: FAIL (ValueError not raised) — stale proposal overwrote concurrent manual completion.
+- test_2a: FAIL (ValueError not raised) — Profile B assigned and renamed Profile A's private custom build.
+- test_2b: ERROR (ValueError) — economy.py read legacy preferences instead of HA_ProfilePreference and leaked professions/raids/inventory undo across profiles.
+- test_3a: FAIL (0 != 3) — already-migrated v3 DB left HA_QuestObjective empty.
+- test_3b: FAIL ('reference_candidate' != 'in_progress') — Korean catalog tag rename orphaned quest progress.
+- test_3c: FAIL (0 != 136) — WAL-backed live DB clone had 0 HA_QuestObjective rows.
+AFTER-FIX VERIFICATION:
+- PASS: .venv compileall (root + vision_v2), 205/205 unittest cases in 63.86 s (0 failures/errors/skips; all 190 baseline + ChatGPT hover-flicker tests preserved + all 15 new v0.7.1 regression & feature tests passing).
+- PASS: verify.py (907 items / 11,398 strings / 896 mapped / 281 changed / 11 held) and verify_planner.py (65 quest labels / 136 requirements).
+- PASS: Pure stdlib Python 3.13 check (compileall OK + 56/56 schema/economy/inventory/hover/border/hover_ocr tests OK in 7.18 s).
+- PASS: test_schema.py — all 21 runtime HA_ tables (including profile_id-scoped HA_InventoryChange, HA_raids, HA_professions, HA_recipe_jobs) and 3 HA_V_ views match Database/00_HungerAssistant_Schema_Master.sql verbatim.
+- PASS: Real live DB WAL online backup clone (test_3c, live DB untouched & read-only PRAGMA integrity_check=ok, schema_ver=[1,2,3], 907 items): Migration v4 idempotently backfilled 136/136 HA_QuestObjective rows and returned 3/3 active objectives in HA_V_ActiveObjectiveNeeds for Eloise without altering personal records.
+- PASS: Multi-profile pre-v4 migration preserved ambiguous legacy raids/professions/inventory batches under profile_id=0 without duplicating across characters; ProfileManagerDialog reloaded builds per editing_id and independently cloned private builds.
+- PASS: Mocked live active-window one-shot quest capture (inactive -> 0 captures, cancelled -> CancelledError, tracker -> narrow right crop only, journal -> full client rect), PlannerWindow inline objective edit & conflict clearance restoring Q! +2, GrowthOverlay click-through verification (refuses Mastery Overview on both synthetic & original codex-clipboard-fbe5a041 PNG, opens ONLY for uniquely verified Mastery node, hides on Esc/inactive/hide, rejects non-growth cards), and farming_map.py wording ('가까운 순 추천 경로 (직선거리 기준 · 지형/층 이동 미반영)').
+- PASS: benchmark_db.py (DB/recommendation evaluation ONLY — explicitly excludes screen capture, template matching, and OCR; uses WAL-safe SQLite online backup API):
+  * Cloned personal DB (907 items, v4 auto-backfilled): cold cache mean 4.40 ms (P95 6.08 ms), warm hover evaluate_item mean 10.21 us (P95 11.6 us), 114-slot recommendation eval mean 1.12 ms (P95 1.39 ms), growth eval mean 0.16 ms (P95 0.20 ms), peak Python RAM 984.7 KB; all 5 query plans strictly index-backed.
+  * Synthetic scale DB (5 profiles x 1,500 items x 120 quests x 360 objectives x 1,000 stock rows/profile = 5,000 stock rows): cold cache mean 8.42 ms (P95 13.36 ms), warm hover mean 10.67 us (P95 12.3 us), 114-slot recommendation eval mean 1.30 ms (P95 2.04 ms), growth eval mean 0.17 ms (P95 0.24 ms), peak Python RAM 1,889.1 KB.
+NOT TESTED IN LIVE GAME: Live HUNGER active-window journal/tracker capture, live Mastery individual-node tooltip capture & click-through overlay composition over HUNGER, real-time full-slot overlay (deferred to v0.7.5), automatic inventory writes (intentionally disabled), live QHD/DPI scaling, in-game FPS/1% low impact, and game policy approval.

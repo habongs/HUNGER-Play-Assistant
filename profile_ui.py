@@ -117,12 +117,12 @@ class ProfileManagerDialog:
         ttk.Button(rbtns, text="닫기", command=self._close).pack(side="right")
 
         self._build_ids: list[str] = []
-        self._load_builds()
+        self._load_builds(self.s.active_profile_id)
         self._refresh_list()
 
-    def _load_builds(self):
+    def _load_builds(self, profile_id: int | None = None):
         guide = GrowthGuide(self.s)
-        builds = guide.list_builds()
+        builds = guide.list_builds(profile_id)
         self._build_ids = [b["build_id"] for b in builds]
         labels = [f"{b['name']} ({b['color_hex']})" for b in builds]
         self.build_combo["values"] = labels
@@ -154,6 +154,7 @@ class ProfileManagerDialog:
         if not p:
             return
         self.editing_id = pid
+        self._load_builds(pid)
         self.name_var.set(p.profile_name)
         ck = p.character_key.lower()
         if ck in _CHAR_KEYS:
@@ -213,19 +214,30 @@ class ProfileManagerDialog:
     def _create_new(self):
         try:
             name, ckey, lvl, pts, bid, p1, p1l, p2, p2l = self._read_form()
+            row = self.s.db.execute(
+                "SELECT profile_id, is_preset FROM HA_Build WHERE build_id=?", (bid,)
+            ).fetchone()
+            clone_source = None
+            initial_bid = bid
+            if row is not None and not (int(row["profile_id"]) == 0 and int(row["is_preset"]) == 1):
+                # Never share another profile's private build directly; clone independently after creation!
+                clone_source = bid
+                initial_bid = "preset_farming_efficiency"
             prof = self.s.profiles.create(
                 name,
                 ckey,
                 lvl,
                 mastery_points=pts,
-                active_build_id=bid,
+                active_build_id=initial_bid,
                 primary_profession=p1,
                 primary_prof_level=p1l,
                 secondary_profession=p2,
                 secondary_prof_level=p2l,
                 activate=True,
             )
-            self._load_builds()
+            if clone_source:
+                GrowthGuide(self.s).clone_build(clone_source, prof.profile_id, activate=True)
+            self._load_builds(prof.profile_id)
             self._refresh_list()
             self.app.on_profile_switched()
             self.hint_var.set(f"새 프로필 생성 및 활성화: {prof.display_tag}")

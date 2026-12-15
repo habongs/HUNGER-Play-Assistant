@@ -11,17 +11,28 @@ Strictly non-combat utility/farming/carry/crafting guidance:
 
 from __future__ import annotations
 
+from concurrent.futures import CancelledError
 from pathlib import Path
 from queue import Empty, SimpleQueue
+import sys
 from threading import Event, Thread
+import time
 import tkinter as tk
 from tkinter import colorchooser, filedialog, messagebox, ttk
 
-from growth import BUILD_COLOR_PRESETS, GrowthGuide, analyze_mastery_screen
+from growth import (
+    BUILD_COLOR_PRESETS,
+    GrowthGuide,
+    analyze_mastery_screen,
+    capture_active_window_mastery_node,
+    match_mastery_node_path,
+)
+from growth_overlay import GrowthOverlay
 from planner_ui import table
+from quest_ocr import get_active_window_bounds
 
 
-def _analyze_mastery_worker(path, db_path, profile_id, cancel, out_q):
+def _analyze_mastery_worker(path, db_path, profile_id, compare_mode, cancel, out_q):
     from store import Store
 
     st = None
@@ -29,9 +40,32 @@ def _analyze_mastery_worker(path, db_path, profile_id, cancel, out_q):
         st = Store(db_path)
         st.active_profile_id = profile_id
         res = analyze_mastery_screen(path, st, cancel=cancel)
-        out_q.put((res, None))
+        node = match_mastery_node_path(path, st, compare_mode=compare_mode, cancel=cancel)
+        out_q.put((res, node, None, None, None))
+    except CancelledError:
+        out_q.put((None, None, None, None, "cancelled"))
     except Exception as exc:
-        out_q.put((None, str(exc)))
+        out_q.put((None, None, None, None, str(exc)))
+    finally:
+        if st is not None:
+            st.db.close()
+
+
+def _live_mastery_node_worker(db_path, profile_id, target, compare_mode, cancel, out_q):
+    from store import Store
+
+    st = None
+    try:
+        st = Store(db_path)
+        st.active_profile_id = profile_id
+        node, bounds, hwnd = capture_active_window_mastery_node(
+            st, target=target, compare_mode=compare_mode, cancel=cancel
+        )
+        out_q.put((None, node, bounds, hwnd, None))
+    except CancelledError:
+        out_q.put((None, None, None, None, "cancelled"))
+    except Exception as exc:
+        out_q.put((None, None, None, None, str(exc)))
     finally:
         if st is not None:
             st.db.close()
@@ -52,16 +86,33 @@ class GrowthWindow:
 
         self._ocr_cancel = None
         self._ocr_timer = None
+        self._live_wait_timer = None
+        self._window_targets = []
+        self._last_node_match = None
+        self.overlay = GrowthOverlay(app.root)
         self._builds: list[dict] = []
         self._evals = []
         self._skills_alloc: list[dict] = []
+        self.win.bind("<Escape>", lambda _: self.hide_overlay())
+        self.win.bind("<Unmap>", lambda _: self._cancel_pending())
 
         header = ttk.Frame(self.win, padding=(12, 10, 12, 4))
         header.pack(fill="x")
         self.header_var = tk.StringVar()
         ttk.Label(header, textvariable=self.header_var, style="Heading.TLabel").pack(side="left")
-        ttk.Button(header, text="숙련 화면 PNG 판별 (1회)", command=self.inspect_mastery_png).pack(side="right", padx=4)
-        ttk.Button(header, text="새로 고침", command=self.refresh).pack(side="right")
+        ttk.Button(header, text="오버레이 숨김 (Esc)", command=self.hide_overlay).pack(side="right", padx=3)
+        self.live_node_btn = ttk.Button(
+            header, text="활성 창 숙련 노드 1회 읽기", command=self.inspect_live_mastery_node
+        )
+        self.live_node_btn.pack(side="right", padx=3)
+        ttk.Button(header, text="숙련 화면 PNG 판별 (1회)", command=self.inspect_mastery_png).pack(side="right", padx=3)
+        ttk.Button(header, text="새로 고침", command=self.refresh).pack(side="right", padx=3)
+        self.target_var = tk.StringVar(value="HUNGER 자동 선택")
+        self.target_combo = ttk.Combobox(
+            header, state="readonly", width=24, textvariable=self.target_var, values=["HUNGER 자동 선택"]
+        )
+        self.target_combo.pack(side="right", padx=6)
+        self.target_combo.bind("<Button-1>", self._refresh_window_targets)
 
         self.banner_var = tk.StringVar(
             value="빌드 색상은 성장 메뉴 전용이며 퀘스트 우선순위 테두리와 구분됩니다. 비전투 유틸·파밍·보관·제작 기준만 안내합니다."
@@ -463,58 +514,198 @@ class GrowthWindow:
         except Exception as exc:
             messagebox.showerror("빌드 생성 실패", str(exc), parent=self.win)
 
+    def _refresh_window_targets(self, *_):
+        if sys.platform != "win32":
+            return
+        try:
+            from hover_target import WindowsTarget
+
+            self._window_targets = WindowsTarget().choices()
+            self.target_combo["values"] = ["HUNGER 자동 선택"] + [t.title[:40] for t in self._window_targets]
+        except Exception:
+            pass
+
+    def _selected_target(self):
+        idx = self.target_combo.current()
+        if idx > 0 and idx - 1 < len(self._window_targets):
+            return self._window_targets[idx - 1]
+        return None
+
+    def _cancel_pending(self):
+        if self._live_wait_timer is not None:
+            try:
+                self.win.after_cancel(self._live_wait_timer)
+            except Exception:
+                pass
+            self._live_wait_timer = None
+        if self._ocr_timer is not None:
+            try:
+                self.win.after_cancel(self._ocr_timer)
+            except Exception:
+                pass
+            self._ocr_timer = None
+        if self._ocr_cancel is not None:
+            self._ocr_cancel.set()
+            self._ocr_cancel = None
+        if self.live_node_btn.winfo_exists():
+            self.live_node_btn.configure(state="normal")
+
+    def hide_overlay(self):
+        self._cancel_pending()
+        self.overlay.hide()
+
     def inspect_mastery_png(self):
         path = filedialog.askopenfilename(
             parent=self.win,
-            title="숙련 화면 PNG 선택 (1회 읽기 · 노드 좌표 추정 안 함)",
+            title="숙련 화면 PNG 선택 (1회 읽기 · 노드 확인 시에만 오버레이 표시)",
             filetypes=[("PNG 이미지", "*.png *.jpg")],
         )
         if not path:
             return
+        self.hide_overlay()
         self.screen_var.set("숙련 화면 판별 중…")
         cancel = self._ocr_cancel = Event()
         out_q = SimpleQueue()
         epoch = self.s.profile_epoch
         pid = self.s.active_profile_id
         db_path = self.s.path
+        compare = self.compare_var.get()
         if str(db_path) == ":memory:":
             try:
                 res = analyze_mastery_screen(path, self.s, cancel=cancel)
-                self._apply_screen_result(res)
+                node = match_mastery_node_path(path, self.s, compare_mode=compare, cancel=cancel)
+                self._apply_screen_result(res, node=node)
             except Exception as exc:
                 self.screen_var.set(f"판별 실패: {exc}")
             return
-        Thread(target=_analyze_mastery_worker, args=(path, db_path, pid, cancel, out_q), daemon=True).start()
+        Thread(
+            target=_analyze_mastery_worker, args=(path, db_path, pid, compare, cancel, out_q), daemon=True
+        ).start()
 
         def poll():
             self._ocr_timer = None
             if cancel.is_set() or not self.win.winfo_exists():
                 return
             try:
-                res, err = out_q.get_nowait()
+                res, node, bounds, hwnd, err = out_q.get_nowait()
             except Empty:
                 self._ocr_timer = self.win.after(80, poll)
                 return
             if epoch != self.s.profile_epoch:
                 self.screen_var.set("프로필이 전환되어 이전 숙련 화면 판별 결과를 폐기했습니다.")
                 return
+            if err == "cancelled":
+                return
             if err:
                 self.screen_var.set(f"판별 실패: {err}")
                 return
-            self._apply_screen_result(res)
+            self._apply_screen_result(res, node=node, bounds=bounds, hwnd=hwnd)
 
         self._ocr_timer = self.win.after(80, poll)
 
-    def _apply_screen_result(self, res):
-        top = next((r for r in res.recommendations if r.priority_rank == 1), None)
-        next_line = f"\n추천 1순위: {top.name_ko} ({top.action_label})" if top else ""
-        br_line = f"\n감지 계열: {', '.join(res.detected_branches)}" if res.detected_branches else ""
-        self.screen_var.set(f"{res.status_message}{br_line}{next_line}")
+    def inspect_live_mastery_node(self):
+        """Wait for target game window focus, then read once and show click-through overlay ONLY if a Mastery node is confirmed."""
+        if sys.platform != "win32":
+            messagebox.showinfo("숙련 오버레이", "활성 창 읽기는 Windows에서만 지원됩니다.", parent=self.win)
+            return
+        self.hide_overlay()
+        target = self._selected_target()
+        epoch = self.s.profile_epoch
+        pid = self.s.active_profile_id
+        db_path = self.s.path
+        compare = self.compare_var.get()
+        cancel = self._ocr_cancel = Event()
+        self.live_node_btn.configure(state="disabled")
+        self.screen_var.set(
+            "활성 게임 창 대기 중 — 15초 안에 숙련 메뉴의 노드 툴팁 화면을 활성화하세요. (개요 화면은 오버레이 미표시)"
+        )
+        deadline = time.monotonic() + 15.0
+
+        def launch():
+            out_q = SimpleQueue()
+            self.screen_var.set("활성 창 숙련 노드 확인 중…")
+            if str(db_path) == ":memory:":
+                try:
+                    node, bounds, hwnd = capture_active_window_mastery_node(
+                        self.s, target=target, compare_mode=compare, cancel=cancel
+                    )
+                    self._cancel_pending()
+                    if epoch == self.s.profile_epoch:
+                        self._apply_screen_result(None, node=node, bounds=bounds, hwnd=hwnd)
+                except Exception as exc:
+                    self._cancel_pending()
+                    self.screen_var.set(f"숙련 노드 확인 실패: {exc}")
+                return
+            Thread(
+                target=_live_mastery_node_worker,
+                args=(db_path, pid, target, compare, cancel, out_q),
+                daemon=True,
+            ).start()
+
+            def poll():
+                self._ocr_timer = None
+                if cancel.is_set() or not self.win.winfo_exists():
+                    return
+                try:
+                    _res, node, bounds, hwnd, err = out_q.get_nowait()
+                except Empty:
+                    self._ocr_timer = self.win.after(80, poll)
+                    return
+                self._cancel_pending()
+                if epoch != self.s.profile_epoch:
+                    self.screen_var.set("프로필이 전환되어 이전 숙련 오버레이 결과를 폐기했습니다.")
+                    return
+                if err == "cancelled":
+                    self.screen_var.set("숙련 노드 읽기가 취소되었습니다.")
+                    return
+                if err:
+                    self.screen_var.set(f"숙련 노드 확인 실패: {err}")
+                    return
+                self._apply_screen_result(None, node=node, bounds=bounds, hwnd=hwnd)
+
+            self._ocr_timer = self.win.after(80, poll)
+
+        def wait_fg():
+            self._live_wait_timer = None
+            if cancel.is_set() or not self.win.winfo_exists():
+                return
+            if epoch != self.s.profile_epoch:
+                self._cancel_pending()
+                self.screen_var.set("프로필 전환으로 숙련 노드 대기를 중단했습니다.")
+                return
+            if get_active_window_bounds(target) is not None:
+                launch()
+                return
+            if time.monotonic() >= deadline:
+                self._cancel_pending()
+                self.screen_var.set("15초 동안 대상 게임 창이 활성화되지 않아 읽기를 취소했습니다.")
+                return
+            self._live_wait_timer = self.win.after(150, wait_fg)
+
+        wait_fg()
+
+    def _apply_screen_result(self, res, *, node=None, bounds=None, hwnd=None):
+        self._last_node_match = node
+        if node is not None and node.can_show_overlay and node.card is not None:
+            prof = self.s.profiles.active()
+            self.overlay.show_card(node.card, bounds=bounds, hwnd=hwnd, profile_tag=prof.display_tag)
+            if node.skill_id and self.tree.exists(node.skill_id):
+                self.tree.selection_set(node.skill_id)
+                self._update_hover_preview()
+            self.screen_var.set(f"{node.reason}\n→ 숙련 전용 클릭 통과 오버레이 표시 중 (Esc·비활성·프로필 전환 시 즉시 숨김)")
+            return
+
+        self.overlay.hide()
+        if res is not None:
+            top = next((r for r in res.recommendations if r.priority_rank == 1), None)
+            next_line = f"\n추천 1순위: {top.name_ko} ({top.action_label})" if top else ""
+            br_line = f"\n감지 계열: {', '.join(res.detected_branches)}" if res.detected_branches else ""
+            self.screen_var.set(f"{res.status_message}{br_line}{next_line}")
+        elif node is not None:
+            self.screen_var.set(node.reason)
 
     def close(self):
-        if self._ocr_cancel is not None:
-            self._ocr_cancel.set()
-        if self._ocr_timer is not None:
-            self.win.after_cancel(self._ocr_timer)
+        self._cancel_pending()
+        self.overlay.close()
         if self.win.winfo_exists():
             self.win.destroy()

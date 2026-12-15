@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+from concurrent.futures import CancelledError
 from pathlib import Path
 from queue import Empty, SimpleQueue
+import sys
 from threading import Event, Thread
+import time
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 import webbrowser
@@ -13,6 +16,8 @@ from planner import loot_estimate
 from quest_names import QuestNames, journal_lines
 from quest_ocr import (
     apply_quest_sync,
+    capture_active_window_quest,
+    get_active_window_bounds,
     plan_quest_sync,
     read_field_tracker_screen,
     read_journal_screen,
@@ -32,6 +37,19 @@ def _read_quest_ocr_worker(path, mode, cancel, result):
         else:
             lines = journal_lines(path, cancel)
             result.put(("legacy_lines", lines, None))
+    except CancelledError:
+        result.put(("cancelled", None, None))
+    except Exception as error:
+        result.put((None, None, str(error)))
+
+
+def _capture_live_quest_worker(mode, target, cancel, result):
+    """One-shot capture + OCR from active foreground game window (no disk PNGs, no polling)."""
+    try:
+        stype, obs = capture_active_window_quest(mode, target=target, cancel=cancel)
+        result.put((stype, obs, None))
+    except CancelledError:
+        result.put(("cancelled", None, None))
     except Exception as error:
         result.put((None, None, str(error)))
 
@@ -97,6 +115,7 @@ class SyncReviewDialog:
         )
         action_labels = {
             "update": "반영 예정",
+            "clear_conflict": "충돌 해제",
             "flag_conflict": "재확인 표시",
             "skip_protected": "보호(유지)",
             "needs_choice": "후보 선택",
@@ -209,6 +228,9 @@ class PlannerWindow:
         self.ocr_lines = None
         self.ocr_cancel = None
         self.ocr_timer = None
+        self._live_wait_timer = None
+        self._window_targets = []
+        self._current_obj_list = []
         quest.bind("<Unmap>", self.stop_journal)
         quest.bind("<Destroy>", self.stop_journal)
 
@@ -216,7 +238,7 @@ class PlannerWindow:
         bar.pack(fill="x", padx=10, pady=5)
         ttk.Label(bar, text="검색").pack(side="left")
         self.query = tk.StringVar()
-        ttk.Entry(bar, textvariable=self.query, width=22).pack(side="left", fill="x", expand=True, padx=5)
+        ttk.Entry(bar, textvariable=self.query, width=20).pack(side="left", fill="x", expand=True, padx=5)
         self.query.trace_add("write", self.filter_quests)
 
         self.scope_var = tk.StringVar(value="전체")
@@ -233,9 +255,9 @@ class PlannerWindow:
         ttk.Button(bar, text="전체 보기", command=self.clear_filter).pack(side="left", padx=2)
         self.ocr_button = ttk.Button(bar, text="일지 PNG 대조", command=self.read_journal)
         self.ocr_button.pack(side="left", padx=2)
-        self.journal_sync_button = ttk.Button(bar, text="일지 1회 동기화", command=lambda: self.read_quest_png("journal"))
+        self.journal_sync_button = ttk.Button(bar, text="일지 PNG 동기화", command=lambda: self.read_quest_png("journal"))
         self.journal_sync_button.pack(side="left", padx=2)
-        self.tracker_button = ttk.Button(bar, text="우측 추적기 1회 읽기", command=lambda: self.read_quest_png("tracker"))
+        self.tracker_button = ttk.Button(bar, text="추적기 PNG 읽기", command=lambda: self.read_quest_png("tracker"))
         self.tracker_button.pack(side="left", padx=2)
         ttk.Button(bar, text="직전 변경 되돌리기", command=self.undo_last_sync).pack(side="left", padx=3)
         ttk.Button(
@@ -243,6 +265,31 @@ class PlannerWindow:
             text="Companion ↗",
             command=lambda: webbrowser.open("https://hunger-companion.com/ko/quests"),
         ).pack(side="left", padx=2)
+
+        live_bar = ttk.Frame(quest)
+        live_bar.pack(fill="x", padx=10, pady=2)
+        ttk.Label(live_bar, text="대상 게임 창").pack(side="left")
+        self.target_var = tk.StringVar(value="HUNGER 자동 선택")
+        self.target_combo = ttk.Combobox(
+            live_bar, state="readonly", width=30, textvariable=self.target_var, values=["HUNGER 자동 선택"]
+        )
+        self.target_combo.pack(side="left", padx=5)
+        self.target_combo.bind("<Button-1>", self._refresh_window_targets)
+        self.live_journal_btn = ttk.Button(
+            live_bar, text="활성 창 일지 1회 읽기", command=lambda: self.read_live_window("journal")
+        )
+        self.live_journal_btn.pack(side="left", padx=2)
+        self.live_tracker_btn = ttk.Button(
+            live_bar, text="활성 창 추적기 1회 읽기", command=lambda: self.read_live_window("tracker")
+        )
+        self.live_tracker_btn.pack(side="left", padx=2)
+        self.live_cancel_btn = ttk.Button(live_bar, text="읽기 취소", command=self.stop_journal)
+        self.live_cancel_btn.pack(side="left", padx=3)
+        ttk.Label(
+            live_bar,
+            text="클릭 후 게임 창을 활성화하면 1회만 읽고 대기 종료 (비활성·숨김·전환 시 즉시 중단)",
+            foreground="#2b5550",
+        ).pack(side="left", padx=6)
 
         bar2 = ttk.Frame(quest)
         bar2.pack(fill="x", padx=10, pady=3)
@@ -271,9 +318,26 @@ class PlannerWindow:
             height=9,
         )
         self.qdetails = tk.StringVar()
-        ttk.Label(quest, textvariable=self.qdetails, wraplength=1040, justify="left", padding=10).pack(fill="x")
+        ttk.Label(quest, textvariable=self.qdetails, wraplength=1040, justify="left", padding=(10, 6)).pack(fill="x")
         self.qt.bind("<<TreeviewSelect>>", self.quest_detail)
         self.qt.bind("<Double-1>", lambda _: self.quest_detail())
+
+        obj_bar = ttk.Frame(quest)
+        obj_bar.pack(fill="x", padx=10, pady=2)
+        ttk.Label(obj_bar, text="목표 교정").pack(side="left")
+        self.obj_combo = ttk.Combobox(obj_bar, state="readonly", width=34)
+        self.obj_combo.pack(side="left", padx=5)
+        self.obj_combo.bind("<<ComboboxSelected>>", self._on_select_objective)
+        ttk.Label(obj_bar, text="요구").pack(side="left")
+        self.obj_req_var = tk.StringVar()
+        ttk.Entry(obj_bar, textvariable=self.obj_req_var, width=5).pack(side="left", padx=(3, 6))
+        ttk.Label(obj_bar, text="제출").pack(side="left")
+        self.obj_sub_var = tk.StringVar()
+        ttk.Entry(obj_bar, textvariable=self.obj_sub_var, width=5).pack(side="left", padx=(3, 6))
+        ttk.Label(obj_bar, text="진행도").pack(side="left")
+        self.obj_prog_var = tk.StringVar()
+        ttk.Entry(obj_bar, textvariable=self.obj_prog_var, width=5).pack(side="left", padx=(3, 8))
+        ttk.Button(obj_bar, text="목표 저장 · 충돌 해제", command=self.save_objective_manual).pack(side="left")
 
         bar3 = ttk.Frame(quest)
         bar3.pack(fill="x", padx=10, pady=6)
@@ -430,20 +494,127 @@ class PlannerWindow:
         self.scope_var.set("전체")
         self.query.set("")
 
+    def _refresh_window_targets(self, *_):
+        if sys.platform != "win32":
+            return
+        try:
+            from hover_target import WindowsTarget
+
+            self._window_targets = WindowsTarget().choices()
+            labels = ["HUNGER 자동 선택"] + [t.title[:46] for t in self._window_targets]
+            self.target_combo["values"] = labels
+        except Exception:
+            pass
+
+    def _selected_target(self):
+        idx = self.target_combo.current()
+        if idx > 0 and idx - 1 < len(self._window_targets):
+            return self._window_targets[idx - 1]
+        return None
+
     def stop_journal(self, *_):
+        if self._live_wait_timer is not None:
+            self.app.root.after_cancel(self._live_wait_timer)
+            self._live_wait_timer = None
         if self.ocr_timer is not None:
             self.app.root.after_cancel(self.ocr_timer)
             self.ocr_timer = None
         if self.ocr_cancel is not None:
             self.ocr_cancel.set()
             self.ocr_cancel = None
-            for btn, lbl in (
-                (self.ocr_button, "일지 PNG 대조"),
-                (self.journal_sync_button, "일지 1회 동기화"),
-                (self.tracker_button, "우측 추적기 1회 읽기"),
-            ):
-                if btn.winfo_exists():
-                    btn.configure(state="normal", text=lbl)
+        for btn, lbl in (
+            (self.ocr_button, "일지 PNG 대조"),
+            (self.journal_sync_button, "일지 PNG 동기화"),
+            (self.tracker_button, "추적기 PNG 읽기"),
+            (self.live_journal_btn, "활성 창 일지 1회 읽기"),
+            (self.live_tracker_btn, "활성 창 추적기 1회 읽기"),
+        ):
+            if btn.winfo_exists():
+                btn.configure(state="normal", text=lbl)
+
+    def read_live_window(self, mode: str):
+        """Wait for target game window activation (zero capture/OCR while waiting), then read once."""
+        if sys.platform != "win32":
+            messagebox.showinfo("활성 창 읽기", "활성 창 캡처는 Windows에서만 지원됩니다.", parent=self.win)
+            return
+        self.stop_journal()
+        target = self._selected_target()
+        start_epoch = self.s.profile_epoch
+        cancel = self.ocr_cancel = Event()
+        deadline = time.monotonic() + 15.0
+
+        for btn in (
+            self.ocr_button,
+            self.journal_sync_button,
+            self.tracker_button,
+            self.live_journal_btn,
+            self.live_tracker_btn,
+        ):
+            btn.configure(state="disabled")
+
+        mode_ko = "일지" if mode == "journal" else "우측 추적기"
+        self.qdetails.set(
+            f"활성 게임 창 대기 중 ({mode_ko} 1회 읽기) — 15초 안에 HUNGER 게임 창을 활성화하세요. (대기 중 캡처·OCR 없음)"
+        )
+
+        def launch_capture():
+            result = SimpleQueue()
+            self.qdetails.set(f"활성 창 {mode_ko} 1회 읽는 중…")
+            Thread(
+                target=_capture_live_quest_worker, args=(mode, target, cancel, result), daemon=False
+            ).start()
+
+            def finish():
+                self.ocr_timer = None
+                if cancel.is_set() or not self.win.winfo_exists():
+                    return
+                try:
+                    stype, payload, error = result.get_nowait()
+                except Empty:
+                    self.ocr_timer = self.app.root.after(80, finish)
+                    return
+                self.stop_journal()
+                if start_epoch != self.s.profile_epoch:
+                    self.qdetails.set("프로필이 전환되어 이전 활성 창 퀘스트 OCR 결과를 폐기했습니다.")
+                    return
+                if stype == "cancelled":
+                    self.qdetails.set("활성 창 퀘스트 읽기가 취소되었습니다.")
+                    return
+                if stype == "inactive_window":
+                    self.qdetails.set("대상 게임 창이 비활성 상태여서 캡처를 중단했습니다.")
+                    return
+                if error is not None:
+                    messagebox.showerror("활성 창 퀘스트 읽기 실패", error, parent=self.win)
+                    return
+                if not payload:
+                    self.qdetails.set(f"활성 창에서 {mode_ko} 영역을 찾지 못했습니다.")
+                    return
+                proposal = plan_quest_sync(self.s, payload, screen_type=stype)
+                if not proposal.changes:
+                    self.qdetails.set(f"활성 창 {mode_ko} 관측 {len(proposal.observations)}건 확인 완료 — 변경 항목 없음.")
+                    return
+                SyncReviewDialog(self.win, self.s, proposal, self._after_sync_applied)
+
+            self.ocr_timer = self.app.root.after(80, finish)
+
+        def wait_foreground():
+            self._live_wait_timer = None
+            if cancel.is_set() or not self.win.winfo_exists():
+                return
+            if start_epoch != self.s.profile_epoch:
+                self.stop_journal()
+                self.qdetails.set("프로필 전환으로 활성 창 대기를 중단했습니다.")
+                return
+            if get_active_window_bounds(target) is not None:
+                launch_capture()
+                return
+            if time.monotonic() >= deadline:
+                self.stop_journal()
+                self.qdetails.set("15초 동안 대상 게임 창이 활성화되지 않아 읽기를 취소했습니다.")
+                return
+            self._live_wait_timer = self.app.root.after(150, wait_foreground)
+
+        wait_foreground()
 
     def read_journal(self):
         """Filter quest list by left-column titles only (non-mutating)."""
@@ -628,14 +799,75 @@ class PlannerWindow:
         else:
             self.title_options.set("패치 제목 선택" if self.title_tokens else "한글·한영 병기판이 함께 있는 ZIP을 가져오세요")
         reqs = []
+        self._current_obj_list = []
         for r in q["requirements"].values():
             extra = " [재확인 필요]" if r.get("conflict_flag") else ""
             sub = f" (제출 {r['submitted_qty']})" if r.get("submitted_qty") else ""
             reqs.append(f"{r['ko']} ×{fmt(r['qty'])}{sub}{extra} ({r['id']})")
+            self._current_obj_list.append(r)
         self.qdetails.set(
             f"원본  {key}  ·  {method}  ·  상태: {STATUS_LABELS_KO.get(q['state'], q['state'])}\n"
             + (" / ".join(reqs) if reqs else "연결된 아이템 목표 없음")
         )
+        obj_labels = [
+            f"{r['ko']} (요구 {fmt(r['qty'])}, 제출 {r.get('submitted_qty', 0)})"
+            + (" [충돌]" if r.get("conflict_flag") else "")
+            for r in self._current_obj_list
+        ]
+        self.obj_combo["values"] = obj_labels
+        if obj_labels:
+            # Prefer selecting first conflicted objective automatically for one-click resolution
+            c_idx = next((i for i, r in enumerate(self._current_obj_list) if r.get("conflict_flag")), 0)
+            self.obj_combo.current(c_idx)
+            self._on_select_objective()
+        else:
+            self.obj_combo.set("")
+            self.obj_req_var.set("")
+            self.obj_sub_var.set("")
+            self.obj_prog_var.set("")
+
+    def _on_select_objective(self, *_):
+        idx = self.obj_combo.current()
+        if not (0 <= idx < len(self._current_obj_list)):
+            return
+        r = self._current_obj_list[idx]
+        self.obj_req_var.set("" if r["qty"] is None else str(r["qty"]))
+        self.obj_sub_var.set(str(r.get("submitted_qty") or 0))
+        gp = r.get("game_progress_qty")
+        self.obj_prog_var.set("" if gp is None else str(gp))
+
+    def save_objective_manual(self):
+        sel = self.qt.selection()
+        idx = self.obj_combo.current()
+        if not sel or not (0 <= idx < len(self._current_obj_list)):
+            messagebox.showinfo("목표 교정", "교정할 퀘스트와 목표 품목을 선택하세요.", parent=self.win)
+            return
+        qkey = sel[0]
+        r = self._current_obj_list[idx]
+        try:
+            req_txt = self.obj_req_var.get().strip()
+            sub_txt = self.obj_sub_var.get().strip()
+            prog_txt = self.obj_prog_var.get().strip()
+            req_val = None if not req_txt else int(req_txt)
+            sub_val = 0 if not sub_txt else int(sub_txt)
+            prog_val = None if not prog_txt else int(prog_txt)
+            if (req_val is not None and req_val < 0) or sub_val < 0 or (prog_val is not None and prog_val < 0):
+                raise ValueError("수량은 0 이상의 정수로 입력하세요.")
+            self.p.resolve_objective_manual(
+                qkey,
+                r["objective_id"],
+                item_id=r["id"],
+                required_qty=req_val,
+                submitted_qty=sub_val,
+                game_progress_qty=prog_val,
+            )
+            self.refresh()
+            self.app.stock_changed()
+            self.qdetails.set(
+                f"목표 저장 및 충돌 해제 완료: {r['ko']} (요구 {fmt(req_val)}, 제출 {sub_val})"
+            )
+        except Exception as exc:
+            messagebox.showerror("목표 교정 오류", str(exc), parent=self.win)
 
     def change(self, state):
         sel = self.qt.selection()

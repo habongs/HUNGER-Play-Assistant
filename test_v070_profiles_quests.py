@@ -8,7 +8,6 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
-import shutil
 import sqlite3
 import tempfile
 import unittest
@@ -36,6 +35,16 @@ TEMP_DIR = Path(os.environ.get("LOCALAPPDATA", "")) / "Temp"
 ORIG_JOURNAL = TEMP_DIR / "codex-clipboard-5bec4a47-48f4-498f-8595-e7fd0a8dfa83.png"
 ORIG_TRACKER = TEMP_DIR / "codex-clipboard-0cdbf4c4-9fe4-459d-ad2a-68f50271df6d.png"
 LIVE_DB = Path(os.environ.get("LOCALAPPDATA", "")) / "HungerLocalAssistant" / "hunger.sqlite3"
+
+
+def _sqlite_clone(src: Path, dst: Path) -> None:
+    con_src = sqlite3.connect(str(src))
+    con_dst = sqlite3.connect(str(dst))
+    try:
+        con_src.backup(con_dst)
+    finally:
+        con_dst.close()
+        con_src.close()
 
 
 def _seed_regression_items(store: Store) -> None:
@@ -106,7 +115,7 @@ class MigrationSafetyTests(unittest.TestCase):
             store = Store(db_path)
             try:
                 info = store.migration_info
-                self.assertEqual(info["migrated"], [1, 2, 3])
+                self.assertEqual(info["migrated"], [1, 2, 3, 4])
                 self.assertEqual(info["integrity"], "ok")
                 self.assertTrue(Path(info["backup_path"]).is_file())
                 self.assertEqual(store.count("ID_A", "stash"), 7)
@@ -403,7 +412,7 @@ class OriginalScreenshotQuestOCRTests(unittest.TestCase):
     def test_original_journal_png_reads_five_quests_and_excludes_narrative(self):
         with tempfile.TemporaryDirectory() as td:
             clone = Path(td) / "clone.sqlite3"
-            shutil.copy2(LIVE_DB, clone)
+            _sqlite_clone(LIVE_DB, clone)
             s = Store(clone)
             try:
                 stype, obs = read_journal_screen(ORIG_JOURNAL)
@@ -428,7 +437,7 @@ class OriginalScreenshotQuestOCRTests(unittest.TestCase):
     def test_original_field_tracker_png_segments_groups_and_detects_strikethrough(self):
         with tempfile.TemporaryDirectory() as td:
             clone = Path(td) / "clone.sqlite3"
-            shutil.copy2(LIVE_DB, clone)
+            _sqlite_clone(LIVE_DB, clone)
             s = Store(clone)
             try:
                 stype, obs = read_field_tracker_screen(ORIG_TRACKER)

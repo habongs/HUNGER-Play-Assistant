@@ -20,7 +20,7 @@ import sqlite3
 from growth_seed import SEED_BUILDS, SEED_PREREQUISITES, SEED_SKILLS
 
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 
 # Exact HA_ table definitions shared verbatim with Database/00_HungerAssistant_Schema_Master.sql
 SCHEMA_TABLES = """
@@ -530,10 +530,126 @@ def _apply_v3_growth_seeds(db: sqlite3.Connection, backup_path: str) -> None:
     )
 
 
+def _has_column(db: sqlite3.Connection, table: str, column: str) -> bool:
+    if not _table_exists(db, table):
+        return False
+    return any(r[1] == column for r in db.execute(f"PRAGMA table_info({table})").fetchall())
+
+
+def _apply_v4_isolation_and_objective_backfill(db: sqlite3.Connection, backup_path: str) -> None:
+    """Version 4: Isolate HA_InventoryChange/HA_raids/HA_professions/HA_recipe_jobs per profile
+    and idempotently backfill missing HA_QuestObjective rows on already-migrated DBs.
+    """
+    from economy import SCHEMA as ECONOMY_SCHEMA
+    from inventory import SCHEMA as INVENTORY_SCHEMA
+    from recommendation import sync_catalog_objectives_db
+
+    profiles = [
+        int(r[0]) for r in db.execute("SELECT profile_id FROM HA_UserProfile ORDER BY profile_id").fetchall()
+    ]
+    # Single profile -> unambiguous owner; multiple profiles -> preserve under profile_id=0 (no duplication).
+    owner_pid = profiles[0] if len(profiles) == 1 else 0
+
+    # 1. HA_InventoryChange -> ensure profile_id column
+    if _table_exists(db, "HA_InventoryChange") and not _has_column(db, "HA_InventoryChange", "profile_id"):
+        db.execute("ALTER TABLE HA_InventoryChange RENAME TO HA_InventoryChange_v3_old")
+        for stmt in INVENTORY_SCHEMA.split(";"):
+            cleaned = stmt.strip()
+            if cleaned:
+                db.execute(cleaned)
+        db.execute(
+            """INSERT INTO HA_InventoryChange(
+                batch, profile_id, place, item_id, before_qty, before_seen,
+                after_qty, seen, source, automatic, undone
+            )
+            SELECT batch, ?, place, item_id, before_qty, before_seen,
+                   after_qty, seen, source, automatic, undone
+            FROM HA_InventoryChange_v3_old""",
+            (owner_pid,),
+        )
+        db.execute("DROP TABLE HA_InventoryChange_v3_old")
+    elif not _table_exists(db, "HA_InventoryChange"):
+        for stmt in INVENTORY_SCHEMA.split(";"):
+            cleaned = stmt.strip()
+            if cleaned:
+                db.execute(cleaned)
+
+    # 2. HA_raids, HA_professions, HA_recipe_jobs -> ensure profile_id column
+    need_rebuild = {}
+    for tbl in ("HA_raids", "HA_professions", "HA_recipe_jobs"):
+        if _table_exists(db, tbl) and not _has_column(db, tbl, "profile_id"):
+            db.execute(f"ALTER TABLE {tbl} RENAME TO {tbl}_v3_old")
+            need_rebuild[tbl] = True
+
+    for stmt in ECONOMY_SCHEMA.split(";"):
+        cleaned = stmt.strip()
+        if cleaned:
+            db.execute(cleaned)
+
+    if need_rebuild.get("HA_raids"):
+        db.execute(
+            """INSERT INTO HA_raids(id, profile_id, seen, area, outcome, revenue, cost)
+               SELECT id, ?, seen, area, outcome, revenue, cost FROM HA_raids_v3_old""",
+            (owner_pid,),
+        )
+        db.execute("DROP TABLE HA_raids_v3_old")
+
+    if need_rebuild.get("HA_professions"):
+        db.execute(
+            """INSERT INTO HA_professions(profile_id, name, level)
+               SELECT ?, name, level FROM HA_professions_v3_old""",
+            (owner_pid,),
+        )
+        db.execute("DROP TABLE HA_professions_v3_old")
+
+    if need_rebuild.get("HA_recipe_jobs"):
+        db.execute(
+            """INSERT INTO HA_recipe_jobs(profile_id, item_id, profession)
+               SELECT ?, item_id, profession FROM HA_recipe_jobs_v3_old""",
+            (owner_pid,),
+        )
+        db.execute("DROP TABLE HA_recipe_jobs_v3_old")
+
+    # 3. Profile-scoped indexes
+    db.execute(
+        "CREATE INDEX IF NOT EXISTS IDX_HA_InvChange_ProfileUndone ON HA_InventoryChange(profile_id, undone)"
+    )
+    db.execute("CREATE INDEX IF NOT EXISTS IDX_HA_Raids_Profile ON HA_raids(profile_id, id)")
+
+    # 4. Sync existing profile primary/secondary professions into HA_professions (non-destructive)
+    for row in db.execute(
+        """SELECT profile_id, primary_profession, primary_prof_level,
+                  secondary_profession, secondary_prof_level
+           FROM HA_UserProfile"""
+    ).fetchall():
+        pid = int(row[0])
+        for pname, plvl in ((row[1], row[2]), (row[3], row[4])):
+            cleaned = (pname or "").strip()
+            if cleaned:
+                db.execute(
+                    """INSERT OR IGNORE INTO HA_professions(profile_id, name, level)
+                       VALUES(?, ?, ?)""",
+                    (pid, cleaned, max(0, int(plvl or 0))),
+                )
+
+    # 5. Backfill missing HA_QuestObjective rows from active catalog items (preserves all user progress)
+    sync_catalog_objectives_db(db)
+
+    db.execute(
+        "INSERT INTO HA_SchemaMigration(version, name, backup_path, checksum) VALUES(4, ?, ?, ?)",
+        (
+            "v0.7.1_profile_isolation_and_objective_backfill",
+            backup_path,
+            _schema_checksum("v4_isolation_backfill"),
+        ),
+    )
+
+
 MIGRATIONS = (
     (1, _apply_v1_schema),
     (2, _apply_v2_legacy_migration),
     (3, _apply_v3_growth_seeds),
+    (4, _apply_v4_isolation_and_objective_backfill),
 )
 
 
