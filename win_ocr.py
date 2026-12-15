@@ -139,28 +139,42 @@ function Initialize-Tooltip {
             double foundScore = -1.0;
             int stride = width * 4;
             int minG = 24;
-            int maxG = hover ? 105 : 86;
+            int maxG = hover ? 135 : 86;
             for (int y = 0; y + 81 <= height; y++) {
                 int line = y * stride + 1;
                 for (int x = 0; x < width; x++) {
                     int left = x, sum = 0, gaps = 0;
                     while (x < width) {
-                        int g = pixels[line + x * 4];
-                        if (g < minG || g > maxG) {
-                            // A drawn rule can cross a brighter border or a tiny dark dip while
-                            // the interior 12 px below stays dark. Bridge up to 3 px breaks.
-                            if (!hover || x - left < 30 || gaps >= 10) break;
+                        int col0 = line + x * 4;
+                        int g = pixels[col0];
+                        int bg12 = pixels[col0 + 12 * stride];
+                        int nextBg12 = (x + 1 < width) ? pixels[col0 + 4 + 12 * stride] : 255;
+                        bool cornerOk = g <= 86 && nextBg12 < 22 && x + 1 < width
+                                        && pixels[col0 + 4] >= minG && pixels[col0 + 4] <= 86;
+                        bool ok = hover
+                            ? (g >= minG && g <= maxG
+                               && (bg12 < 22 || (bg12 < 42 && g - bg12 >= 12) || cornerOk))
+                            : (g >= minG && g <= maxG);
+                        if (!ok) {
+                            // A drawn rule over a 3D world or slot border can have short bright
+                            // or dark breaks while the interior 12 px below stays dark.
+                            if (!hover || x - left < 30 || gaps >= 12) break;
                             int bridge = 0;
-                            while (bridge < 3 && x + bridge < width) {
+                            while (bridge < 4 && x + bridge < width) {
                                 int col = line + (x + bridge) * 4;
                                 int bgp = pixels[col];
-                                if (bgp >= minG && bgp <= maxG) break;
-                                if (pixels[col + 12 * stride] >= 22) { bridge = 0; break; }
+                                int ibg = pixels[col + 12 * stride];
+                                bool rok = bgp >= minG && bgp <= maxG && (ibg < 22 || (ibg < 42 && bgp - ibg >= 12));
+                                if (rok) break;
+                                if (ibg >= 38) { bridge = 0; break; }
                                 bridge++;
                             }
-                            if (bridge == 0 || x + bridge >= width || gaps + bridge > 10) break;
-                            int resume = pixels[line + (x + bridge) * 4];
-                            if (resume < minG || resume > maxG) break;
+                            if (bridge == 0 || x + bridge >= width || gaps + bridge > 12) break;
+                            int rcol = line + (x + bridge) * 4;
+                            int resume = pixels[rcol];
+                            int rbg = pixels[rcol + 12 * stride];
+                            bool resumeOk = resume >= minG && resume <= maxG && (rbg < 22 || (rbg < 42 && resume - rbg >= 12));
+                            if (!resumeOk) break;
                             gaps += bridge;
                             x += bridge;
                             continue;
@@ -169,12 +183,13 @@ function Initialize-Tooltip {
                         x++;
                     }
                     int w = x - left;
-                    if (w < (hover ? 300 : 370) || w > (hover ? 740 : 520)
+                    if (w < (hover ? 260 : 370) || w > (hover ? 780 : 520)
                         || sum < w * (hover ? 35 : 44)) continue;
-                    int bg = 0, category = 0, right = 0, titleStart = x;
+                    int bg = 0, bg3 = 0, category = 0, right = 0, titleStart = x;
                     for (int i = left + 8; i < x - 8; i++) {
                         int col = line + i * 4;
                         bg += pixels[col + 12 * stride];
+                        bg3 += pixels[col + 3 * stride];
                         for (int j = 20; j < 39; j++)
                             if (pixels[col + j * stride] > 65) category++;
                         for (int j = 50; j < 77; j++)
@@ -183,8 +198,15 @@ function Initialize-Tooltip {
                                 if (i < titleStart) titleStart = i;
                             }
                     }
-                    if (bg > (w - 16) * (hover ? 20 : 13) || category < 20 || right < left + 32) continue;
-                    if (hover && (titleStart > left + 55 || right >= x - 10)) continue;
+                    double meanRule = (double)sum / w;
+                    double meanBg = (double)bg / (w - 16);
+                    double meanBg3 = (double)bg3 / (w - 16);
+                    bool darkInterior = hover
+                        ? ((meanBg <= 20.0 && meanBg3 <= 30.0)
+                           || (meanBg <= 34.0 && meanBg3 <= 36.0 && meanRule - meanBg >= 16.0 && meanRule - meanBg3 >= 14.0))
+                        : (bg <= (w - 16) * 13);
+                    if (!darkInterior || category < 20 || right < left + 32) continue;
+                    if (hover && (titleStart > left + 65 || right >= x - 6)) continue;
                     // A stack has a white badge beside the title. Ignore
                     // quantities in the description and equipment statistics.
                     int titleEnd = System.Math.Min(right + 15, x);
@@ -207,7 +229,7 @@ function Initialize-Tooltip {
                     int[] candidate = new int[]{left + 12, y + 42,
                         titleEnd - left - 12,
                         badgeX, size, x};
-                    double score = (double)sum / w;
+                    double score = meanRule - meanBg;
                     if (found != null) {
                         // Adjacent rows of the same panel top rule must not trigger a false overlap.
                         if (hover && System.Math.Abs(y - foundY) <= 4
@@ -249,7 +271,7 @@ function Initialize-Tooltip {
                             int right, int px, int py, int slotW) {
             int stride = width * 4, origin = -1;
             bool hover = px >= 0;
-            int first = hover ? System.Math.Max(0, System.Math.Max(top - 30, py - 79)) : top + 9;
+            int first = hover ? System.Math.Max(0, System.Math.Max(top - 60, py - 79)) : top + 9;
             int last = System.Math.Min(height - 80, hover ? py : top + 9);
             for (int side = 0; side < (hover ? 2 : 1); side++) {
                 int start = side == 0 ? left - slotW - 5 : right + 5;
@@ -307,21 +329,47 @@ function Initialize-Tooltip {
             return key;
         }
 
+        public static int[] SlotProbe(byte[] p, int width, int height) {
+            // Fast 75-byte signature + highlight check on an isolated single-slot crop.
+            if ((width != 80 && width != 164) || height != 80) return null;
+            int stride = width * 4;
+            bool lit = Edge(p, 0, 4, stride, true, width)
+                && Edge(p, 79 * stride, 4, -stride, true, width)
+                && Edge(p, 0, stride, 4, true, 80)
+                && Edge(p, (width - 1) * 4, stride, -4, true, 80);
+            if (!lit) return null;
+            if (width == 164) return new int[]{164};
+            int[] key = new int[75];
+            int n = 0;
+            for (int dy = 16; dy < 56; dy += 8)
+                for (int dx = 15; dx < 65; dx += 10)
+                    for (int c = 2; c >= 0; c--) {
+                        int sum = 0;
+                        for (int j = 1; j <= 7; j += 2)
+                            for (int i = 2; i <= 8; i += 2)
+                                sum += p[(dy + j) * stride + (dx + i) * 4 + c];
+                        key[n++] = sum / 64;
+                    }
+            return key;
+        }
+
         public static bool HasBagHeader(byte[] pixels, int width, int height, int left, int top,
                                         int fullW, int fullH, bool standalone) {
             if (width < 168 || height < 168) return false;
-            int x0 = System.Math.Max(9, (fullW * (standalone ? 2 : 47)) / 100 - left);
-            int x1 = System.Math.Min((fullW * (standalone ? 10 : 58)) / 100 - left, width - 81);
-            int y0 = System.Math.Max(38, (fullH * (standalone ? 12 : 45)) / 100 - top);
-            int y1 = System.Math.Min((fullH * (standalone ? 26 : 57)) / 100 - top, height - 81);
+            int x0 = System.Math.Max(9, (fullW * (standalone ? 2 : 45)) / 100 - left);
+            int x1 = System.Math.Min((fullW * (standalone ? 14 : 62)) / 100 - left, width - 81);
+            int y0 = System.Math.Max(38, (fullH * (standalone ? 10 : 38)) / 100 - top);
+            int y1 = System.Math.Min((fullH * (standalone ? 28 : 62)) / 100 - top, height - 81);
             int stride = width * 4;
             for (int y = y0; y < y1; y++) {
                 int row = (y - 38) * stride + 1;
                 for (int x = x0; x < x1; x++) {
                     int i = row + x * 4;
-                    if (pixels[i] > 160 && pixels[i - 20] < 40 && pixels[i + 16] < 40
-                        && pixels[i - 36] > 160 && pixels[i + 36] > 160
-                        && pixels[i + 4 * stride] < 40 && pixels[i + 13 * stride] < 40)
+                    int c = pixels[i];
+                    if (c <= 160 || pixels[i - 36] <= 160 || pixels[i + 36] <= 160) continue;
+                    int darkMax = System.Math.Min(95, c - 70);
+                    if (pixels[i - 20] <= darkMax && pixels[i + 16] <= darkMax
+                        && pixels[i + 4 * stride] <= darkMax && pixels[i + 13 * stride] <= darkMax)
                         return true;
                 }
             }

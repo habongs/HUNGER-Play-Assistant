@@ -258,6 +258,31 @@ class HoverTests(unittest.TestCase):
         self.assertEqual(self.session.last_diag["reason"], "name")
         self.assertEqual(self.session.last_diag["lines"], ["알수없는이름"])
 
+    def test_stationary_item_change_hides_and_refreshes_immediately(self):
+        self.worker.can_probe = True
+        self.worker.probe_slot.return_value = True
+        self.settle(0)
+        self.settle(0.4)
+        self.assertEqual(self.border.show.call_count, 1)
+        # Same item at t=1.0 -> stays visible up to 10s.
+        self.session.tick(1.0)
+        end = time.monotonic() + 2
+        while self.session.probe_pending and time.monotonic() < end:
+            time.sleep(0.001)
+            self.session.tick(1.0)
+        self.border.hide.assert_not_called()
+        # Item changes under stationary pointer at t=1.6 -> hides immediately and re-reads!
+        self.worker.probe_slot.return_value = False
+        self.session.tick(1.6)
+        end = time.monotonic() + 2
+        while self.session.probe_pending and time.monotonic() < end:
+            time.sleep(0.001)
+            self.session.tick(1.6)
+        self.border.hide.assert_called_once()
+        self.settle(2.0)
+        self.assertEqual(self.worker.read.call_count, 2)
+        self.assertEqual(self.border.show.call_count, 2)
+
     def test_ambiguous_name_never_guesses_or_retries(self):
         self.worker.read.return_value = (["초"], ART, SLOT)
         self.settle(0)

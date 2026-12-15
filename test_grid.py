@@ -187,6 +187,23 @@ class GridTests(unittest.TestCase):
                          offset=(left, top), full_size=(self.width, self.height))
         self.assertEqual(found, [replace(s, x=s.x - left, y=s.y - top) for s in slots])
 
+    def test_bright_3d_background_standalone_and_field_bag(self):
+        # Simulate semi-transparent raid / field container background (G=75 outside slots).
+        self.fill(0, 0, self.width, self.height, 75)
+        x, y = 76, 183
+        for u in (-13, -4, 5):
+            self.fill(x + u, y - 42, 8, 8, 225)
+        for row, count in ((0, 12), (1, 6)):
+            for col in range(count):
+                sx, sy = x + 84 * col, y + 84 * row
+                self.fill(sx, sy, 80, 80, 72)
+                self.fill(sx + 1, sy + 1, 78, 78, 12)
+        self.fill(x + 25, y + 25, 18, 18, 130)
+        slots = self.scan(scan_bag)
+        self.assertEqual(len(slots), 18)
+        self.assertEqual(sum(s.blocked for s in slots), 0)
+        self.assertEqual(sum(not s.empty for s in slots), 1)
+
     def test_non_inventory_or_bad_input(self):
         self.stash(rows=1)
         self.assertEqual(self.scan(), [])

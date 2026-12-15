@@ -86,10 +86,32 @@ function Read-Hover($inputData) {
     }
 }
 
+function Read-SlotProbe($inputData) {
+    $r = $inputData.region
+    $p = $inputData.point
+    $image = Get-Frame $inputData {
+        [Hunger.Target]::Check($inputData.hwnd, $r[0], $r[1], $r[2], $r[3], $p[0], $p[1])
+    }
+    if (-not $image) { return @{reason='frame'} }
+    try {
+        $bytes = Get-ImageBytes $image
+        $sig = [Hunger.Tooltip]::SlotProbe($bytes, $image.Width, $image.Height)
+        if (-not $sig) { return @{probe=$null} }
+        return @{probe=$sig}
+    } finally {
+        $image.Dispose()
+    }
+}
+
 [Console]::WriteLine('ready')
 $stream = [Console]::OpenStandardOutput()
 while ($null -ne ($request = [Console]::ReadLine())) {
     $job = ConvertFrom-Json -InputObject $request
+    if ($job.probe) {
+        $result = Read-SlotProbe $job
+        [Console]::WriteLine((ConvertTo-Json -InputObject $result -Compress))
+        continue
+    }
     $result = Read-Hover $job
     $pixels = $null
     if ($job.bag -and $result.line) {
@@ -166,6 +188,8 @@ def _decode(output, region, point):
 class HoverOCR:
     """Call prepare/read on a worker thread. close() may be called by the UI."""
 
+    can_probe = True
+
     def __init__(self, *, read_bag=False):
         self._process = None
         self._closed = threading.Event()
@@ -228,6 +252,27 @@ class HoverOCR:
     def prepare(self):
         """Optional warmup. No screenshot is taken."""
         self._exchange()
+
+    def probe_slot(self, slot, icon, *, hwnd, point, path=None):
+        """Check whether the currently displayed single slot still holds the same item. No OCR."""
+        self._check()
+        if self._process is None:
+            return True
+        x, y, w, h = slot
+        data, _ = self._exchange(dict(probe=True, path=_source_path(path, slot),
+                                      region=[x, y, w, h], point=list(point), hwnd=hwnd))
+        if data.get("reason") == "frame":
+            return False
+        current = data.get("probe")
+        if current is None:
+            return False
+        if w == 164:
+            return current == [164]
+        if not isinstance(current, list) or len(current) != 75:
+            return False
+        if icon is None or len(icon) != 75:
+            return True
+        return sum(abs(a - b) for a, b in zip(icon, current)) <= 36
 
     def read(self, region, *, hwnd, point, path=None, bounds=None, retry=False):
         """Recognize one highlighted slot. Tests may supply a file in image coordinates."""

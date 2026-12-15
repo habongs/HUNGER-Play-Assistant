@@ -14,6 +14,7 @@ DWELL = 0.32
 RETRY = 0.30
 JITTER = 5
 VISIBLE = 10.0
+WATCH_INTERVAL = 0.45
 PROBLEMS = {
     "frame": "창이나 마우스가 움직여 인식을 멈췄습니다. 칸 중앙에서 잠시 멈춰 주세요.",
     "panel": "커서 옆에 툴팁이 보이지 않습니다. 칸 중앙으로 옮겨 이름이 뜰 때까지 기다려 주세요.",
@@ -60,7 +61,9 @@ class Session:
     def __init__(self, store, target, factory, border, price, status):
         self.store, self.target, self.factory = store, target, factory
         self.border, self.price, self.status = border, price, status
-        self.worker = self.pending = self.anchor = self.slot = None
+        self.worker = self.pending = self.anchor = self.slot = self.slot_icon = None
+        self.probe_pending = None
+        self.next_probe = 0.0
         self.closed = False
         self.displayed = False
         self.generation = 0
@@ -76,7 +79,8 @@ class Session:
     def _reset(self):
         self.generation += 1
         self._hide()
-        self.slot = self.anchor = None
+        self.slot = self.slot_icon = self.anchor = None
+        self.probe_pending = None
         if self.worker:
             self.worker.close()
             self.worker = self.pending = None
@@ -88,7 +92,7 @@ class Session:
     def _record_diag(self, *, ok, reason, request, retry, slot=None, lines=None, alt="",
                      stack_qty=None, bag_note="", item_id=None):
         self.last_diag = {
-            "version": "0.5.2",
+            "version": "0.5.3",
             "ts_utc": datetime.now(timezone.utc).isoformat(timespec="seconds"),
             "ok": ok,
             "reason": reason,
@@ -182,8 +186,24 @@ class Session:
         self.status("   ·   ".join(s for s in (hint.title, top_line, f"이번 세션 {len(self.identities)}종 인식", mode) if s))
         self.border.show(slot, hint, current.bounds)
         self.slot = slot
+        self.slot_icon = icon
         self.displayed = True
         self.until = now + VISIBLE
+        self.next_probe = now + WATCH_INTERVAL
+        self.probe_pending = None
+
+    def _submit_probe(self, sample):
+        worker, slot, icon = self.worker, self.slot, self.slot_icon
+        result = queue.SimpleQueue()
+        self.probe_pending = (self.generation, result)
+
+        def run():
+            try:
+                result.put(bool(worker.probe_slot(slot, icon, hwnd=sample.hwnd, point=sample.point)))
+            except Exception:
+                result.put(True)
+
+        threading.Thread(target=run, daemon=True).start()
 
     def tick(self, now):
         if self.closed:
@@ -201,14 +221,35 @@ class Session:
             self._reset()
         if self.slot:
             if contains(self.slot, sample.point):
-                # A stationary pointer is not evidence that the underlying screen is unchanged.
                 if now >= self.until:
                     self._hide()
-                    self.slot = None
+                    self.slot = self.slot_icon = None
+                    self.probe_pending = None
                     self.anchor = sample  # Re-arm only on fresh motion, even within this square.
+                    return
+                if self.probe_pending:
+                    gen, res = self.probe_pending
+                    try:
+                        same = res.get_nowait()
+                    except queue.Empty:
+                        return
+                    self.probe_pending = None
+                    if gen == self.generation and not same:
+                        # The item under a stationary pointer changed (scrolled/looted); refresh immediately.
+                        self._hide()
+                        self.slot = self.slot_icon = None
+                        self.anchor = sample
+                        self.generation += 1
+                        self.due = now + DWELL
+                        self.tries = 0
+                        return
+                    self.next_probe = now + WATCH_INTERVAL
+                elif getattr(self.worker, "can_probe", False) is True and now >= self.next_probe:
+                    self._submit_probe(sample)
                 return
             self._hide()
-            self.slot = self.anchor = None
+            self.slot = self.slot_icon = self.anchor = None
+            self.probe_pending = None
         if self.anchor is None or max(abs(a - b) for a, b in zip(sample.point, self.anchor.point)) > JITTER:
             self.anchor = sample
             self.generation += 1

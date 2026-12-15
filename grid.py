@@ -100,7 +100,7 @@ def _read_number(rgb, width, x, y):
 
 
 def _frame(p, width, x, y):
-    """All four borders must be visible against dark gutters."""
+    """All four borders must be visible against dark gutters or dark slot interiors."""
     a = y * width + x
     b = a + (SIZE - 1) * (width + 1)
     for start, step, gap in ((a, 1, -2 * width), (b, -1, 2 * width),
@@ -108,7 +108,7 @@ def _frame(p, width, x, y):
         hits = 0
         for j in range(3, SIZE - 3, 4):
             i = start + j * step
-            if p[i] >= 29 and p[i + gap] <= 35:
+            if p[i] >= 29 and (p[i + gap] <= 35 or (p[i - gap] <= 35 and p[i] - p[i - gap] >= 12)):
                 hits += 1
         if hits < 13:
             return False
@@ -197,9 +197,12 @@ def _scan_bag_region(rgb, p, width, height, left, top, full_w, full_h, x_pct, y_
         base = (y - 38) * width
         for x in xs:
             i = base + x
-            if (p[i] > 160 and p[i - 5] < 40 and p[i + 4] < 40
-                    and p[i - 9] > 160 and p[i + 9] > 160
-                    and p[i + 4 * width] < 40 and p[i + 13 * width] < 40):
+            c = p[i]
+            if c <= 160 or p[i - 9] <= 160 or p[i + 9] <= 160:
+                continue
+            dark_max = min(95, c - 70)
+            if (p[i - 5] <= dark_max and p[i + 4] <= dark_max
+                    and p[i + 4 * width] <= dark_max and p[i + 13 * width] <= dark_max):
                 slots = _slots(rgb, p, width, height, x, y, 4, cols=cols)
                 if sum(not s.blocked for s in slots[:cols]) >= 2:
                     return slots
@@ -209,9 +212,10 @@ def _scan_bag_region(rgb, p, width, height, left, top, full_w, full_h, x_pct, y_
 def scan_bag(rgb: bytes, width: int, height: int, *, offset=(0, 0), full_size=None) -> list[Slot]:
     """Read ordinary bag slots, returning coordinates relative to the supplied RGB.
 
-    Supports both the split-screen right bag (10 columns) and the standalone
-    inventory screen's top-left bag (12 columns). For a crop, offset is its
-    origin in the full game client. All pixel reads stay within the crop.
+    Supports both the split-screen right bag (10 columns, including field
+    containers) and the standalone inventory screen's top-left bag (12 columns).
+    For a crop, offset is its origin in the full game client. All pixel reads
+    stay within the crop.
     """
     left, top = offset
     full_w, full_h = full_size if full_size is not None else (width, height)
@@ -221,9 +225,9 @@ def scan_bag(rgb: bytes, width: int, height: int, *, offset=(0, 0), full_size=No
     p = rgb[1::3]
     # The header has three bright squares separated by dark 1 px lines.
     # Anchor there to avoid counting the tool belt and equipment rows.
-    slots = _scan_bag_region(rgb, p, width, height, left, top, full_w, full_h, (47, 58), (45, 57), COLS)
+    slots = _scan_bag_region(rgb, p, width, height, left, top, full_w, full_h, (45, 62), (38, 62), COLS)
     if slots:
         return slots
     if full_w >= 1280 and full_h >= 720:
-        return _scan_bag_region(rgb, p, width, height, left, top, full_w, full_h, (2, 10), (12, 26), 12)
+        return _scan_bag_region(rgb, p, width, height, left, top, full_w, full_h, (2, 14), (10, 28), 12)
     return []

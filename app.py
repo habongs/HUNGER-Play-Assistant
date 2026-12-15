@@ -59,7 +59,7 @@ class App:
         self.hot_events = queue.Queue()
         self.hot_thread_id = None
         self.windows = {}
-        root.title("HUNGER Local Assistant · v0.5.2")
+        root.title("HUNGER Local Assistant · v0.5.3")
         root.geometry("1120x760")
         root.minsize(880, 620)
         style = ttk.Style(root)

@@ -142,7 +142,20 @@ class HoverWorkerTests(unittest.TestCase):
         # Wide 164x80 weapon slot with tooltip to its left.
         Draw-Panel 541 760 435 '밀가루'
         Draw-Icon 1200 550 ([Drawing.Brushes]::LightYellow) ([Drawing.Brushes]::CornflowerBlue) 164
+        # Field-container style narrow tooltip (290px) over bright 3D background (bg~28, rule~115).
+        $semiBg = [Drawing.SolidBrush]::new([Drawing.Color]::FromArgb(28, 28, 28))
+        $brightRule = [Drawing.SolidBrush]::new([Drawing.Color]::FromArgb(115, 115, 115))
+        $worldBg = [Drawing.SolidBrush]::new([Drawing.Color]::FromArgb(85, 85, 85))
+        $g.FillRectangle($worldBg, 60, 740, 520, 180)
+        Draw-Icon 100 790
+        $g.FillRectangle($semiBg, 185, 781, 290, 120)
+        $g.FillRectangle($brightRule, 185, 781, 290, 1)
+        $g.DrawString('재료', $font, [Drawing.Brushes]::Gray, 205, 795)
+        $g.DrawString('밀가루', $font, [Drawing.Brushes]::White, 205, 829)
         $panel.Save($env:STANDALONE, [Drawing.Imaging.ImageFormat]::Png)
+        $worldBg.Dispose()
+        $brightRule.Dispose()
+        $semiBg.Dispose()
         $dark.Dispose()
         $dim.Dispose()
         $small.Dispose()
@@ -261,6 +274,19 @@ class HoverWorkerTests(unittest.TestCase):
         self.assertEqual("".join(wlines[0].split()), "밀가루")
         self.assertIsNone(wicon)
         self.assertEqual(wslot, (1200, 550, 164, 80))
+
+        # Field-container narrow tooltip over bright semi-transparent 3D background + slot probe.
+        field_sample = Sample(0, (0, 0, 1920, 1080), (140, 830))
+        field_result = self.worker.read(capture_box(field_sample), hwnd=None, point=field_sample.point,
+                                        path=self.standalone, bounds=field_sample.bounds)
+        self.assertIsNotNone(field_result)
+        flines, ficon, fslot = field_result
+        self.assertEqual("".join(flines[0].split()), "밀가루")
+        self.assertEqual(fslot, (100, 790, 80, 80))
+        self.assertTrue(self.worker.probe_slot(fslot, ficon, hwnd=None, point=field_sample.point,
+                                               path=self.standalone))
+        self.assertFalse(self.worker.probe_slot(fslot, bytes(75), hwnd=None, point=field_sample.point,
+                                                path=self.standalone))
 
     def test_invalid_foreground_aborts_before_capture(self):
         self.assertIsNone(self.worker.read((0, 0, 540, 120), point=(50, 60), hwnd=1))
