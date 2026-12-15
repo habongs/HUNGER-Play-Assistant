@@ -1,11 +1,28 @@
-import sqlite3, json, zipfile, hashlib, collections
-from pathlib import Path
-from locres import parse, patch_sources, norm, split_bilingual
-from planner import Planner
-from quest_names import index_patch_titles
-from inventory import SCHEMA as INVENTORY_SCHEMA
+"""Local SQLite store with multi-character profiles, safe migrations, and unified recommendations."""
 
-# KB v1.0 QUEST table: conservative total floors; manually disable once no longer needed.
+from __future__ import annotations
+
+import collections
+import hashlib
+import json
+from pathlib import Path
+import sqlite3
+import zipfile
+
+from inventory import SCHEMA as INVENTORY_SCHEMA
+from locres import norm, parse, patch_sources, split_bilingual
+from migrations import migrate
+from planner import Planner
+from profiles import ProfileManager
+from quest_names import index_patch_titles
+from recommendation import (
+    DEFAULT_PRICE,
+    ProfileRecommendationCache,
+    evaluate_item,
+    sync_catalog_objectives,
+)
+
+# KB v1.0 QUEST table retained as non-binding reference catalog only.
 KB_TARGETS = {
     "Flour": 10,
     "Fresh Egg": 5,
@@ -36,6 +53,7 @@ KB_TARGETS = {
     "Drooler Jaw": 1,
     "Bronze Key": 1,
 }
+
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS items(id TEXT PRIMARY KEY,en TEXT NOT NULL,ko TEXT NOT NULL,base_ko TEXT NOT NULL,category TEXT,rarity TEXT,price INTEGER,stack INTEGER,tier TEXT,quests TEXT,active INTEGER DEFAULT 1);
 CREATE TABLE IF NOT EXISTS aliases(id TEXT,name TEXT,normalized TEXT,PRIMARY KEY(id,normalized));
@@ -50,11 +68,57 @@ CREATE TABLE IF NOT EXISTS translation_history(ts TEXT DEFAULT CURRENT_TIMESTAMP
 
 class Store:
     def __init__(self, path):
+        self.path = path
         self.db = sqlite3.connect(path)
         self.db.row_factory = sqlite3.Row
         self.db.executescript(SCHEMA + INVENTORY_SCHEMA)
         self.db.execute("PRAGMA journal_mode=WAL")
         self.planner = Planner(self)
+        self.migration_info = migrate(self.db, path)
+        self._cache_version = 0
+        self.profile_epoch = 0
+        self._profile_listeners = []
+        self.profiles = ProfileManager(self)
+        self.active_profile_id = self._restore_active_profile_id()
+        self._rec_cache = ProfileRecommendationCache(self)
+
+    def _restore_active_profile_id(self) -> int:
+        row = self.db.execute(
+            "SELECT profile_id FROM HA_UserProfile WHERE is_active=1 ORDER BY profile_id LIMIT 1"
+        ).fetchone()
+        if row is not None:
+            return int(row["profile_id"])
+        row = self.db.execute(
+            "SELECT profile_id FROM HA_UserProfile ORDER BY profile_id LIMIT 1"
+        ).fetchone()
+        if row is not None:
+            with self.db:
+                self.db.execute(
+                    "UPDATE HA_UserProfile SET is_active=1 WHERE profile_id=?", (row["profile_id"],)
+                )
+            return int(row["profile_id"])
+        return 1
+
+    def on_profile_change(self, callback) -> None:
+        if callback not in self._profile_listeners:
+            self._profile_listeners.append(callback)
+
+    def _on_profile_changed(self, new_profile_id: int) -> None:
+        self.active_profile_id = int(new_profile_id)
+        self.profile_epoch += 1
+        self.invalidate_caches()
+        for cb in list(self._profile_listeners):
+            try:
+                cb(self.active_profile_id, self.profile_epoch)
+            except Exception:
+                pass
+
+    def invalidate_caches(self) -> None:
+        self._cache_version += 1
+        if hasattr(self, "_rec_cache") and self._rec_cache is not None:
+            self._rec_cache.invalidate()
+        if hasattr(self, "planner") and self.planner is not None:
+            self.planner.invalidate()
 
     def get(self, k, default=""):
         r = self.db.execute("SELECT v FROM settings WHERE k=?", (k,)).fetchone()
@@ -123,9 +187,10 @@ class Store:
                 )
                 for a in (en, ko, current, i.get("display_ko"), f"{current} ({en})"):
                     self.alias(id, a)
+            sync_catalog_objectives(self)
             self.set("item_source_sha", hashlib.sha256(raw).hexdigest())
             self.db.execute("INSERT INTO history(kind,detail) VALUES(?,?)", ("items", str(len(ids))))
-        self.planner.invalidate()
+        self.invalidate_caches()
         return len(ids)
 
     def import_patch(self, path, mode="korean"):
@@ -141,7 +206,6 @@ class Store:
         korean = records if active is sources.get("korean") else (
             parse(sources["korean"]) if "korean" in sources else None
         )
-        # A new bilingual file can seed keys too; never guess Korean-only keys from Korean names.
         if bi is None and sum(bool(split_bilingual(t)) for h, t in records.values()) > 500:
             bi = records
         allrows = list(self.db.execute("SELECT * FROM items WHERE active=1"))
@@ -172,7 +236,6 @@ class Store:
                 if not valid:
                     missing.append(en)
                     continue
-                # A name may have multiple localization keys; accept only unanimous display strings.
                 texts = {t for _, _, t in valid}
                 if len(texts) != 1:
                     ambiguous.append(en)
@@ -218,7 +281,7 @@ class Store:
                     ),
                 ),
             )
-        self.planner.invalidate()
+        self.invalidate_caches()
         return dict(
             entries=len(records),
             matched=matched,
@@ -246,87 +309,115 @@ class Store:
         )
 
     def count(self, id, place):
-        r = self.db.execute("SELECT qty FROM stock WHERE id=? AND place=?", (id, place)).fetchone()
-        return r[0] if r else None
+        """Read active character's stash/bag count (None = unknown, never 0)."""
+        if place == "shared_stash":
+            qty, _ = self.profiles.get_shared_stash(id)
+            return qty
+        r = self.db.execute(
+            "SELECT owned_qty FROM HA_StashInventory WHERE profile_id=? AND item_id=? AND location=?",
+            (self.active_profile_id, id, place),
+        ).fetchone()
+        if r is not None:
+            return int(r[0])
+        # Legacy fallback ONLY for legacy profile if raw SQL inserted into `stock`.
+        if self.profiles.active().is_legacy:
+            r2 = self.db.execute("SELECT qty FROM stock WHERE id=? AND place=?", (id, place)).fetchone()
+            if r2 is not None:
+                return int(r2[0])
+        return None
 
     def put(self, id, place, qty):
-        if place not in ("stash", "bag") or not 0 <= qty <= 1000000:
+        """Write active character's stash/bag count (or delete when qty is None)."""
+        if place not in ("stash", "bag"):
             raise ValueError("수량 오류")
+        if qty is not None and (type(qty) is not int or not 0 <= qty <= 1000000):
+            raise ValueError("수량 오류")
+        pid = self.active_profile_id
+        is_legacy = self.profiles.active().is_legacy
         with self.db:
-            self.db.execute("INSERT OR REPLACE INTO stock(id,place,qty) VALUES(?,?,?)", (id, place, qty))
+            if qty is None:
+                self.db.execute(
+                    "DELETE FROM HA_StashInventory WHERE profile_id=? AND item_id=? AND location=?",
+                    (pid, id, place),
+                )
+                if is_legacy:
+                    self.db.execute("DELETE FROM stock WHERE id=? AND place=?", (id, place))
+            else:
+                self.db.execute(
+                    """INSERT INTO HA_StashInventory(
+                        profile_id, item_id, location, owned_qty, shared_usable, source, updated_at
+                    ) VALUES(?, ?, ?, ?, 0, 'manual', CURRENT_TIMESTAMP)
+                    ON CONFLICT(profile_id, item_id, location) DO UPDATE SET
+                        owned_qty=excluded.owned_qty, updated_at=CURRENT_TIMESTAMP""",
+                    (pid, id, place, qty),
+                )
+                if is_legacy:
+                    self.db.execute("INSERT OR REPLACE INTO stock(id,place,qty) VALUES(?,?,?)", (id, place, qty))
+        self.invalidate_caches()
 
     def pref(self, id):
-        return self.db.execute("SELECT * FROM preferences WHERE id=?", (id,)).fetchone()
+        r = self.db.execute(
+            """SELECT item_id AS id, custom_target_qty AS target, locked, recipe_known
+               FROM HA_ProfilePreference WHERE profile_id=? AND item_id=?""",
+            (self.active_profile_id, id),
+        ).fetchone()
+        if r is not None:
+            return r
+        if self.profiles.active().is_legacy:
+            return self.db.execute("SELECT * FROM preferences WHERE id=?", (id,)).fetchone()
+        return None
 
     def save_pref(self, id, target, locked, known):
-        if target is not None and not 0 <= target <= 1000000:
+        if target is not None and (type(target) is not int or not 0 <= target <= 1000000):
             raise ValueError("목표 수량 오류")
+        pid = self.active_profile_id
+        is_legacy = self.profiles.active().is_legacy
         with self.db:
             self.db.execute(
-                "INSERT OR REPLACE INTO preferences VALUES(?,?,?,?)", (id, target, int(locked), int(known))
+                """INSERT INTO HA_ProfilePreference(
+                    profile_id, item_id, custom_target_qty, locked, recipe_known, manual_rule, updated_at
+                ) VALUES(?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+                ON CONFLICT(profile_id, item_id) DO UPDATE SET
+                    custom_target_qty=excluded.custom_target_qty,
+                    locked=excluded.locked,
+                    recipe_known=excluded.recipe_known,
+                    manual_rule=excluded.manual_rule,
+                    updated_at=CURRENT_TIMESTAMP""",
+                (pid, id, target, int(bool(locked)), int(bool(known)), "ALWAYS_KEEP" if locked else "AUTO"),
             )
+            if is_legacy:
+                self.db.execute(
+                    "INSERT OR REPLACE INTO preferences VALUES(?,?,?,?)",
+                    (id, target, int(bool(locked)), int(bool(known))),
+                )
+        self.invalidate_caches()
+
+    def recommend(self, item_id: str, high_price: int = DEFAULT_PRICE):
+        """Single unified recommendation API shared across UI, hover, swaps, and diagnostics."""
+        return evaluate_item(self, item_id, high_price)
 
     def target(self, i):
-        p = self.pref(i["id"])
-        if p and p["target"] is not None:
-            return p["target"], "개인 목표"
-        total, uncertain, refs = self.planner.quest_target(i["id"])
-        floor = 0
-        if (
-            i["en"] in KB_TARGETS
-            and self.db.execute("SELECT count(*) FROM items WHERE active=1 AND en=?", (i["en"],)).fetchone()[
-                0
-            ]
-            == 1
-        ):
-            main = [q for q, r in refs if q["cadence"] == "메인"]
-            # Unlinked KB targets remain protected; linked floors disappear only when all linked main quests completed.
-            if not main or not all(q["state"] == "completed" for q in main):
-                floor = KB_TARGETS[i["en"]]
-        if total or floor:
-            return max(total, floor), "추적 퀘스트 합계 / KB 보수적 목표 중 큰 값"
-        if uncertain:
-            return None, "수량 미확정 퀘스트"
-        if refs and all(q["state"] != "tracking" for q, r in refs):
-            return 0, "추적 대상 없음"
+        """Return (effective_goal, reason) using the shared recommendation engine.
+
+        Personal target = 0 NEVER erases an active in-progress quest's required quantity.
+        """
+        decision = evaluate_item(self, i["id"])
+        if decision.has_active_quest:
+            if decision.quest_uncertain:
+                return None, f"수량/충돌 확인 필요 ({decision.quest_reason})"
+            quest_req = decision.required_total or 0
+            if decision.personal_target is not None and decision.personal_target > quest_req:
+                return decision.personal_target, f"개인 목표 ({decision.quest_reason} 포함)"
+            return quest_req, f"진행 퀘스트 ({decision.quest_reason})"
+        if decision.personal_target is not None:
+            return decision.personal_target, "개인 목표"
+        if decision.quest_uncertain:
+            return None, "퀘스트 연결 확인 필요"
+        if decision.reference_candidates:
+            return 0, f"참고 후보(미수락): {decision.reference_candidates[0]}"
         return None, "미설정"
 
     def advice(self, i):
-        id = i["id"]
-        p = self.pref(id)
-        s = self.count(id, "stash")
-        b = self.count(id, "bag")
-        t, reason = self.target(i)
-        if p and p["locked"]:
-            return "보호", "사용자 잠금"
-        if t is not None and t > 0:
-            if s is None or b is None:
-                return "보관/확인", f"{reason}: {t}개, 보유량 일부 미확인"
-            if s + b < t:
-                return "필수 획득", f"{reason}: {t - s - b}개 부족 (가방 포함, 반출 미확정)"
-            if self.planner.quest_target(id)[1]:
-                return "보관/확인", "확정 목표 충족, 추가 퀘스트 수량 미확정"
-            return "목표 충족", f"{reason}: 창고 {s}, 가방 {b}; 초과분 별도 검토"
-        quests = json.loads(i["quests"])
-        _, uncertain, refs = self.planner.quest_target(id)
-        if uncertain:
-            return "보관/확인", "추적 퀘스트 수량 미확정"
-        if any(q["state"] == "tracking" for q, r in refs) and t is None:
-            return "보관/확인", "추적 퀘스트 연관"
-        if quests and not refs:
-            return "보관/확인", "해석되지 않은 퀘스트 표기"
-        if i["category"] in ("Keys", "Maps", "Quest"):
-            return "보관 권장", "LOOT-01/03/11: 열쇠·지도·퀘스트품"
-        if i["category"] == "Recipes" and not (p and p["recipe_known"]):
-            return "보관 권장", "LOOT-10: 등록 여부 확인"
-        if i["category"] in ("Food", "Drink", "Medicine", "ArmorPatches", "Ammunition"):
-            return "보급품", "LOOT-02: 출격 보급 필요량 확인"
-        if any(x in i["en"].lower() for x in (" bar", "bolt of ", "cloth", "scrap metal")):
-            return "직업 확인", "PROF-01/03: 스캐빈저 관련 가능성, 재료 확인"
-        if i["en"] in json.loads(self.get("loc_unresolved", "[]")):
-            return "확인 필요", "현재 번역 매핑 미확정"
-        if i["price"] is None or s is None or b is None:
-            return "확인 필요", "가격 또는 보유량 미확인"
-        if any(q["state"] == "tracking" for q, r in refs) and t != 0:
-            return "퀘스트 확인", "퀘스트/필요량 확인"
-        return "판매 비교 후보", "LOOT-06: 기준 단가×수량; 크기·실매입가 미반영, 자동 폐기 없음"
+        """Return (label, detail) backed directly by the shared recommendation engine."""
+        decision = evaluate_item(self, i["id"])
+        return decision.advice_label, decision.advice_detail

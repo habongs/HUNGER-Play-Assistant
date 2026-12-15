@@ -8,6 +8,7 @@ import unittest
 import economy
 import farming_map
 import inventory
+import migrations
 from store import Store
 
 
@@ -22,12 +23,16 @@ class SchemaTest(unittest.TestCase):
         self.assertFalse(db.execute("PRAGMA foreign_key_check").fetchall())
         runtime = sqlite3.connect(":memory:")
         self.addCleanup(runtime.close)
-        runtime.executescript(inventory.SCHEMA + economy.SCHEMA + farming_map.SCHEMA)
-        tables = runtime.execute("SELECT name,sql FROM sqlite_master WHERE type='table' AND name LIKE 'HA_%'")
-        for name, ddl in tables:
-            with self.subTest(name=name):
-                self.assertEqual(db.execute("SELECT sql FROM sqlite_master WHERE name=?", (name,)).fetchone(),
-                                 (ddl,))
+        runtime.executescript(inventory.SCHEMA + economy.SCHEMA + farming_map.SCHEMA + migrations.SCHEMA)
+        objects = runtime.execute(
+            "SELECT type, name, sql FROM sqlite_master WHERE type IN ('table', 'view') AND (name LIKE 'HA_%')"
+        )
+        for kind, name, ddl in objects:
+            with self.subTest(kind=kind, name=name):
+                self.assertEqual(
+                    db.execute("SELECT sql FROM sqlite_master WHERE type=? AND name=?", (kind, name)).fetchone(),
+                    (ddl,),
+                )
 
     def test_bad_catalog_does_not_corrupt_stock(self):
         with tempfile.TemporaryDirectory() as folder:

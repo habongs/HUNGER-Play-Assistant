@@ -97,7 +97,8 @@ class ValuationWindow:
             self.amount.set("1")
             self.free.set("")
             self.mean.set("1")
-        self.title.set(f'{item["ko"]}  ·  {item["en"]}')
+        prof = self.s.profiles.active()
+        self.title.set(f'{item["ko"]}  ·  {item["en"]}  [{prof.display_tag}]')
         goal, _ = self.s.target(item)
         stash, bag = self.s.count(key, "stash"), self.s.count(key, "bag")
         value = lambda n: "미확인" if n is None else f"{n:,}"
@@ -112,9 +113,11 @@ class ValuationWindow:
             except ValueError:
                 self.summary.set("획득 수량은 1 이상, 빈칸은 0 이상인 100만 이하 정수로 입력하세요.")
             else:
+                mode_tag = "퀘스트 우선 · " if getattr(plan, "quest_priority", False) else ""
+                loss_val = getattr(plan, "expected_loss", 0)
                 self.summary.set(
-                    f"교체 없이 {value(plan.fits)}   ·   교체 포함 {value(plan.take)}"
-                    f"   ·   교체로 늘어나는 기준가 {plan.gain:,}동\n{plan.note}"
+                    f"{mode_tag}교체 없이 {value(plan.fits)}   ·   교체 포함 {value(plan.take)}"
+                    f"   ·   예상 시세 손실 {loss_val:,}동   ·   기준가 순변동 {plan.gain:+,}동\n{plan.note}"
                 )
                 for swap in plan.swaps:
                     self.swaps.insert("", "end", values=(

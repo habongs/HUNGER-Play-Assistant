@@ -14,7 +14,9 @@ def test(items,patch):
     r=s.import_patch(patch)
     assert r['matched']==896 and len(r['ambiguous'])==11 and r['changed']==281
     egg=s.resolve('Fresh Egg')[0];id=egg['id'];assert s.resolve('신선한 달걀')[0]['id']==id
+    s.planner.set_state('[메인] 루이 · 가르동의 승부수','in_progress')
     s.put(id,'stash',3);s.put(id,'bag',1);assert s.advice(egg)[0]=='필수 획득'
+    s.planner.set_state('[메인] 루이 · 가르동의 승부수','completed')
     s.save_pref(id,5,True,False);assert s.advice(egg)[0]=='보호'
     # Old alias retained; current patch label searchable.
     rifle=s.resolve('Gunsmith Recipe - Exotic Ammunition')[0]

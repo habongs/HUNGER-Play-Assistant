@@ -320,6 +320,8 @@ class SlotDiagWindow:
         self._row_rects: dict[str, tuple[int, int, int, int]] = {}
 
     def refresh(self):
+        if self._async is not None:
+            self._async.cancel_pending()
         self.reload_library()
 
     def reload_library(self):
@@ -394,8 +396,9 @@ class SlotDiagWindow:
         occluded = sum(1 for r in rows if r["status"] == "occluded")
         empty = sum(1 for r in rows if r["status"] == "empty")
         stype = SCREEN_LABELS.get(report["screen_type"], report["screen_type"])
+        prof_tag = self.s.profiles.active().display_tag if hasattr(self.s, "profiles") else ""
         self.summary_var.set(
-            f"화면 유형: {stype}   |   {report['engine']}   |   처리시간 {report['elapsed_ms']:.1f} ms"
+            f"[{prof_tag}] 화면 유형: {stype}   |   {report['engine']}   |   처리시간 {report['elapsed_ms']:.1f} ms"
             f"   |   인식 {matched} · 미인식/불확실 {uncertain} · 가림 {occluded} · 빈칸 {empty}"
         )
         parts = []

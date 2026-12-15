@@ -1,0 +1,804 @@
+"""Single shared item recommendation engine (v0.7.0).
+
+Consumed identically by store.py, planner.py, loot_hint.py, valuation.py,
+diag_ui.py, and farming_map.py.
+
+Core priority order:
+  0. Lock / Protect = do-not-dispose rule (still displays quest deficit simultaneously!)
+  1. Green Q!  (essential)   : active character's in-progress/pinned quest with confirmed deficit > 0
+  2. Red   Q?  (quest)       : active quest needing qty/stock/link/conflict verification
+  3. Slate     (quest_ready) : active quest requirement met (stop extra-loot highlight; protect needed qty only)
+  4. Green     (essential)   : personal target > owned (when confirmed)
+  5. Blue      (valuable)    : catalog unit price >= high_price threshold
+  6. Gray      (neutral)     : general item (notes unaccepted reference candidates without activating Q!)
+
+Personal target = 0 NEVER erases an active in-progress quest's requirement.
+Price is always secondary metadata whenever a quest overlaps.
+Account shared stash (profile_id=0) is summed ONLY when shared_usable=1, and owned stock
+is allocated ONCE across multiple consumable quests demanding the same item.
+"""
+
+from __future__ import annotations
+
+from collections import defaultdict
+from dataclasses import dataclass
+import json
+import re
+
+
+DEFAULT_PRICE = 1_000  # Catalog unit price threshold in copper.
+
+ACTIVE_QUEST_STATUSES = frozenset({"in_progress", "pinned", "satisfied", "ready_to_turn_in"})
+ALL_QUEST_STATUSES = frozenset({
+    "in_progress",
+    "pinned",
+    "satisfied",
+    "ready_to_turn_in",
+    "completed",
+    "excluded",
+    "unknown",
+    "reference_candidate",
+})
+
+STATUS_LABELS_KO = {
+    "in_progress": "진행 중",
+    "pinned": "추적기 고정",
+    "satisfied": "목표 충족",
+    "ready_to_turn_in": "제출 대기",
+    "completed": "완료",
+    "excluded": "제외",
+    "unknown": "미확인",
+    "reference_candidate": "참고 후보",
+}
+
+LEGEND = {
+    "essential": "Q! 필수·보호",
+    "quest": "Q? 확인 필요",
+    "valuable": "고가",
+    "neutral": "일반·확보",
+}
+
+COLORS = {
+    "essential": "#53F291",   # 초록 (Q! 필수 획득 / 보호 / 개인 목표 부족)
+    "quest": "#FF6068",       # 빨강 (Q? 수량·재고·연결·충돌 확인 필요)
+    "quest_ready": "#94A3B8", # 슬레이트 (확보·제출 대기 — 추가 획득 강조 종료)
+    "valuable": "#53B4FF",    # 파랑 (고가 아이템)
+    "neutral": "#C0C9D1",     # 회색 (일반)
+}
+
+_TAG_RE = re.compile(r"^\[(메인|일간|주간|월간|서브|보조)\]\s*(.+?)(?:\s+×\s*(\d+))?$")
+
+
+def parse_quest_tag(tag: str) -> tuple[str, str, str, str, int | None] | None:
+    """Parse catalog quest tag into (quest_id, cadence, giver, title, required_qty)."""
+    m = _TAG_RE.fullmatch((tag or "").strip())
+    if not m:
+        return None
+    cadence, body, qty_s = m.groups()
+    quest_id = f"[{cadence}] {body}"
+    if " · " in body:
+        giver, title = body.split(" · ", 1)
+    else:
+        giver, title = "", body
+    return quest_id, cadence, giver.strip(), title.strip(), (int(qty_s) if qty_s else None)
+
+
+def cadence_to_cycle(cadence: str) -> str:
+    return {
+        "메인": "main",
+        "일간": "daily",
+        "주간": "weekly",
+        "월간": "monthly",
+        "서브": "side",
+        "보조": "side",
+    }.get(cadence, "unknown")
+
+
+@dataclass(frozen=True)
+class ActiveObjectiveNeed:
+    quest_id: str
+    quest_label: str
+    objective_id: str
+    giver: str
+    item_id: str
+    condition_type: str       # 'collect' | 'submit' | 'hold' | 'interact'
+    required_qty: int | None
+    submitted_qty: int
+    game_progress_qty: int | None
+    consumable: bool
+    quest_status: str
+    objective_status: str
+    conflict_flag: bool
+    conflict_detail: str
+
+
+@dataclass(frozen=True)
+class ItemDecision:
+    profile_id: int
+    profile_tag: str
+    item_id: str
+    name_ko: str
+    name_en: str
+    kind: str                  # 'essential' | 'quest' | 'quest_ready' | 'valuable' | 'neutral'
+    color: str
+    badge: str                 # e.g. 'Q! 필수 획득', 'Q? 확인 필요', '확보·제출 대기', '개인 보호', '고가 · 획득 추천', '일반'
+    advice_label: str          # concise label for Store.advice()
+    advice_detail: str
+    card_title: str
+    card_detail: str
+    quest_names: tuple[str, ...]
+    quest_reason: str
+    reference_candidates: tuple[str, ...]
+    required_total: int | None
+    consumable_required: int
+    hold_required: int
+    submitted_total: int
+    stash_qty: int | None
+    bag_qty: int | None
+    shared_qty: int | None
+    shared_usable: bool
+    extracted_qty: int | None
+    total_known_qty: int | None
+    additional_needed: int | None
+    extracted_deficit: int | None
+    personal_target: int | None
+    protected_qty: int
+    locked: bool
+    recipe_known: bool
+    has_active_quest: bool
+    quest_uncertain: bool
+    stock_uncertain: bool
+    do_not_dispose: bool
+    allow_sell_or_discard: bool
+    unextracted_bag_note: str
+    price: int | None
+    stack: int
+    category: str
+
+
+class ProfileRecommendationCache:
+    """Batch-loaded per-profile cache invalidated only on writes or profile switches.
+
+    Eliminates per-hover / per-slot quest table scans and N+1 SQL queries.
+    """
+
+    def __init__(self, store):
+        self.store = store
+        self._built_for: tuple[int, int] | None = None  # (profile_id, cache_version)
+        self.profile_id: int = 1
+        self.profile_tag: str = ""
+        self.is_legacy: bool = False
+        self.items: dict[str, dict] = {}
+        self.quest_status: dict[str, str] = {}
+        self.quest_display: dict[str, str] = {}
+        self.active_objectives_by_item: dict[str, list[ActiveObjectiveNeed]] = defaultdict(list)
+        self.reference_quests_by_item: dict[str, list[str]] = defaultdict(list)
+        self.completed_quests_by_item: dict[str, list[str]] = defaultdict(list)
+        self.unparsed_quest_items: set[str] = set()
+        self.stock: dict[str, dict[str, int]] = defaultdict(dict)  # item_id -> {'stash': n, 'bag': n}
+        self.shared_stash: dict[str, tuple[int, bool]] = {}        # item_id -> (qty, usable)
+        self.prefs: dict[str, dict] = {}
+        self.unresolved_en: set[str] = set()
+
+    def invalidate(self) -> None:
+        self._built_for = None
+
+    def ensure_loaded(self) -> None:
+        pid = self.store.active_profile_id
+        ver = self.store._cache_version
+        chg = self.store.db.total_changes
+        if self._built_for == (pid, ver, chg):
+            return
+        self._load(pid, ver, chg)
+
+    def _build_quest_display_map(self) -> dict[str, str]:
+        """Resolve patch-localized Korean display titles without scanning every hover."""
+        display: dict[str, str] = {}
+        try:
+            titles = json.loads(self.store.get("quest_titles", "{}") or "{}")
+            manual = json.loads(self.store.get("quest_title_links", "{}") or "{}")
+        except (ValueError, TypeError):
+            return display
+        if not titles:
+            return display
+        from quest_names import _KB, _compact, _title
+
+        names_idx: dict[str, set[str]] = defaultdict(set)
+        for token, t in titles.items():
+            for label in (t.get("ko", ""), t.get("en", ""), *t.get("aliases", ())):
+                if label:
+                    names_idx[_compact(label)].add(token)
+        # Apply manual links first
+        for qkey, token in manual.items():
+            if token in titles:
+                display[qkey] = titles[token]["ko"]
+        # Apply unique KB / exact title matches
+        for qkey, (_en_item, en_title) in _KB.items():
+            if qkey not in display:
+                opts = names_idx.get(_compact(en_title), set())
+                if len(opts) == 1:
+                    display[qkey] = titles[next(iter(opts))]["ko"]
+        return display
+
+    def _load(self, pid: int, ver: int, chg: int) -> None:
+        db = self.store.db
+        prof = self.store.profiles.active()
+        self.profile_id = prof.profile_id
+        self.profile_tag = prof.display_tag
+        self.is_legacy = prof.is_legacy
+
+        # 1. Batch-load active items (1 query)
+        self.items = {}
+        self.unparsed_quest_items = set()
+        catalog_reqs: dict[str, list[tuple[str, str, str, int | None]]] = defaultdict(list)
+        all_catalog_quests: dict[str, str] = {}  # quest_id -> cadence
+
+        for row in db.execute(
+            "SELECT id, en, ko, base_ko, category, rarity, price, stack, tier, quests, active FROM items WHERE active=1"
+        ).fetchall():
+            iid = row["id"]
+            quests_raw = json.loads(row["quests"] or "[]")
+            self.items[iid] = {
+                "id": iid,
+                "en": row["en"],
+                "ko": row["ko"],
+                "base_ko": row["base_ko"],
+                "category": row["category"] or "",
+                "rarity": row["rarity"] or "",
+                "price": row["price"],
+                "stack": int(row["stack"] or 1),
+                "tier": row["tier"] or "",
+                "quests": quests_raw,
+                "active": int(row["active"]),
+            }
+            seen_per_item: dict[str, tuple[str, str, int | None]] = {}
+            for tag in quests_raw:
+                parsed = parse_quest_tag(tag)
+                if parsed is None:
+                    self.unparsed_quest_items.add(iid)
+                    continue
+                qid, cadence, giver, _title_s, qty = parsed
+                all_catalog_quests[qid] = cadence
+                prev = seen_per_item.get(qid)
+                if prev is None:
+                    seen_per_item[qid] = (cadence, giver, qty)
+                else:
+                    merged_qty = (
+                        max(prev[2], qty)
+                        if prev[2] is not None and qty is not None
+                        else None
+                    )
+                    seen_per_item[qid] = (cadence, giver or prev[1], merged_qty)
+            for qid, (cadence, giver, qty) in seen_per_item.items():
+                catalog_reqs[iid].append((qid, cadence, giver, qty))
+
+        # 2. Batch-load profile quest progress (1 indexed query on IDX_HA_UserQuest_ProfileStatus)
+        self.quest_status = {}
+        for r in db.execute(
+            "SELECT quest_id, status FROM HA_UserQuestProgress WHERE profile_id=?", (pid,)
+        ).fetchall():
+            self.quest_status[r["quest_id"]] = r["status"]
+
+        # 3. Batch-load active objective needs from DB (1 indexed query via HA_V_ActiveObjectiveNeeds)
+        self.quest_display = self._build_quest_display_map()
+        self.active_objectives_by_item = defaultdict(list)
+        seen_obj_keys: set[tuple[str, str]] = set()
+
+        for r in db.execute(
+            """SELECT quest_id, quest_status, objective_id, giver, item_id, condition_type,
+                      required_qty, submitted_qty, game_progress_qty, consumable,
+                      objective_status, conflict_flag, conflict_detail
+               FROM HA_V_ActiveObjectiveNeeds
+               WHERE profile_id=?""",
+            (pid,),
+        ).fetchall():
+            iid = r["item_id"]
+            if not iid:
+                continue
+            qid = r["quest_id"]
+            obj_st = r["objective_status"] or r["quest_status"]
+            if obj_st in ("completed", "excluded"):
+                seen_obj_keys.add((qid, iid))
+                continue
+            qlabel = self.quest_display.get(qid) or qid.split("] ", 1)[-1].rsplit(" · ", 1)[-1]
+            self.active_objectives_by_item[iid].append(
+                ActiveObjectiveNeed(
+                    quest_id=qid,
+                    quest_label=qlabel,
+                    objective_id=r["objective_id"],
+                    giver=r["giver"] or "",
+                    item_id=iid,
+                    condition_type=r["condition_type"] or "collect",
+                    required_qty=r["required_qty"],
+                    submitted_qty=int(r["submitted_qty"] or 0),
+                    game_progress_qty=r["game_progress_qty"],
+                    consumable=bool(r["consumable"]),
+                    quest_status=r["quest_status"],
+                    objective_status=obj_st,
+                    conflict_flag=bool(r["conflict_flag"]),
+                    conflict_detail=r["conflict_detail"] or "",
+                )
+            )
+            seen_obj_keys.add((qid, iid))
+
+        # Merge active catalog quests whose HA_QuestObjective rows weren't pre-synced
+        # (e.g. direct raw INSERT INTO items in tests) and classify reference candidates.
+        self.reference_quests_by_item = defaultdict(list)
+        self.completed_quests_by_item = defaultdict(list)
+        for iid, entries in catalog_reqs.items():
+            for qid, cadence, giver, qty in entries:
+                st = self.quest_status.get(
+                    qid, "reference_candidate" if cadence == "메인" else "excluded"
+                )
+                qlabel = self.quest_display.get(qid) or qid.split("] ", 1)[-1].rsplit(" · ", 1)[-1]
+                if st in ACTIVE_QUEST_STATUSES:
+                    if (qid, iid) not in seen_obj_keys:
+                        self.active_objectives_by_item[iid].append(
+                            ActiveObjectiveNeed(
+                                quest_id=qid,
+                                quest_label=qlabel,
+                                objective_id=f"cat:{qid}:{iid}",
+                                giver=giver,
+                                item_id=iid,
+                                condition_type="collect",
+                                required_qty=qty,
+                                submitted_qty=0,
+                                game_progress_qty=None,
+                                consumable=True,
+                                quest_status=st,
+                                objective_status=st,
+                                conflict_flag=False,
+                                conflict_detail="",
+                            )
+                        )
+                        seen_obj_keys.add((qid, iid))
+                elif st == "reference_candidate":
+                    self.reference_quests_by_item[iid].append(qlabel)
+                elif st == "completed":
+                    self.completed_quests_by_item[iid].append(qlabel)
+
+        # 4. Batch-load profile stock + account shared stash (1 indexed query on IDX_HA_Stash_ProfileItemLoc)
+        self.stock = defaultdict(dict)
+        self.shared_stash = {}
+        for r in db.execute(
+            """SELECT profile_id, item_id, location, owned_qty, shared_usable
+               FROM HA_StashInventory
+               WHERE profile_id IN (?, 0)""",
+            (pid,),
+        ).fetchall():
+            rpid = int(r["profile_id"])
+            iid = r["item_id"]
+            loc = r["location"]
+            qty = int(r["owned_qty"])
+            if rpid == 0 and loc == "shared_stash":
+                self.shared_stash[iid] = (qty, bool(r["shared_usable"]))
+            elif rpid == pid and loc in ("stash", "bag"):
+                self.stock[iid][loc] = qty
+
+        # Legacy fallback ONLY for legacy profile if a caller inserted directly into legacy `stock`
+        if self.is_legacy:
+            for r in db.execute("SELECT id, place, qty FROM stock").fetchall():
+                iid, loc, qty = r["id"], r["place"], int(r["qty"])
+                if loc in ("stash", "bag") and loc not in self.stock[iid]:
+                    self.stock[iid][loc] = qty
+
+        # 5. Batch-load profile preferences (1 query)
+        self.prefs = {}
+        for r in db.execute(
+            """SELECT item_id, custom_target_qty, locked, recipe_known, manual_rule
+               FROM HA_ProfilePreference WHERE profile_id=?""",
+            (pid,),
+        ).fetchall():
+            self.prefs[r["item_id"]] = {
+                "target": r["custom_target_qty"],
+                "locked": bool(r["locked"]),
+                "recipe_known": bool(r["recipe_known"]),
+                "manual_rule": r["manual_rule"] or "AUTO",
+            }
+        if self.is_legacy:
+            for r in db.execute("SELECT id, target, locked, recipe_known FROM preferences").fetchall():
+                if r["id"] not in self.prefs:
+                    self.prefs[r["id"]] = {
+                        "target": r["target"],
+                        "locked": bool(r["locked"]),
+                        "recipe_known": bool(r["recipe_known"]),
+                        "manual_rule": "ALWAYS_KEEP" if r["locked"] else "AUTO",
+                    }
+
+        try:
+            self.unresolved_en = set(json.loads(self.store.get("loc_unresolved", "[]") or "[]"))
+        except (ValueError, TypeError):
+            self.unresolved_en = set()
+
+        self._built_for = (pid, ver, chg)
+
+
+def sync_catalog_objectives(store) -> int:
+    """Upsert catalog quest tags from active items into HA_QuestObjective (without touching progress)."""
+    db = store.db
+    rows = db.execute("SELECT id, ko, en, quests FROM items WHERE active=1").fetchall()
+    upserted = 0
+    for row in rows:
+        iid = row["id"]
+        seen: dict[str, tuple[str, str, int | None]] = {}
+        for tag in json.loads(row["quests"] or "[]"):
+            parsed = parse_quest_tag(tag)
+            if parsed is None:
+                continue
+            qid, cadence, giver, _title_s, qty = parsed
+            prev = seen.get(qid)
+            if prev is None:
+                seen[qid] = (cadence, giver, qty)
+            else:
+                merged = max(prev[2], qty) if prev[2] is not None and qty is not None else None
+                seen[qid] = (cadence, giver or prev[1], merged)
+        for qid, (cadence, giver, qty) in seen.items():
+            oid = f"cat:{qid}:{iid}"
+            desc_ko = f"{row['ko']} {qty}개" if qty is not None else f"{row['ko']} (수량 미확인)"
+            desc_en = f"{row['en']} x{qty}" if qty is not None else f"{row['en']} (qty unknown)"
+            db.execute(
+                """INSERT INTO HA_QuestObjective(
+                    objective_id, quest_id, giver, item_id, condition_type, required_qty,
+                    consumable, description_ko, description_en, repeat_cycle, step_order, is_unmapped
+                ) VALUES(?, ?, ?, ?, 'collect', ?, 1, ?, ?, ?, 1, 0)
+                ON CONFLICT(objective_id) DO UPDATE SET
+                    giver=excluded.giver,
+                    required_qty=excluded.required_qty,
+                    description_ko=excluded.description_ko,
+                    description_en=excluded.description_en,
+                    repeat_cycle=excluded.repeat_cycle,
+                    updated_at=CURRENT_TIMESTAMP""",
+                (oid, qid, giver, iid, qty, desc_ko, desc_en, cadence_to_cycle(cadence)),
+            )
+            upserted += 1
+    return upserted
+
+
+def _short_name(text: str, limit: int = 16) -> str:
+    clean = " ".join((text or "").split())
+    return clean if len(clean) <= limit else clean[: limit - 1] + "…"
+
+
+def evaluate_item(store, item_id: str, high_price: int = DEFAULT_PRICE) -> ItemDecision:
+    """Single source of truth for item recommendation across all windows and overlays."""
+    if type(high_price) is not int or high_price < 1:
+        raise ValueError("고가 기준은 1동 이상의 정수로 입력하세요.")
+
+    cache: ProfileRecommendationCache = store._rec_cache
+    cache.ensure_loaded()
+    item = cache.items.get(item_id)
+    if item is None:
+        raise ValueError("활성 아이템을 찾을 수 없습니다.")
+
+    # Stock counts (None = unknown; NEVER coerce None -> 0!)
+    loc_map = cache.stock.get(item_id, {})
+    stash_qty: int | None = loc_map.get("stash")
+    bag_qty: int | None = loc_map.get("bag")
+    shared_entry = cache.shared_stash.get(item_id)
+    shared_qty: int | None = shared_entry[0] if shared_entry is not None else None
+    shared_usable: bool = shared_entry[1] if shared_entry is not None else False
+    usable_shared = shared_qty if (shared_usable and shared_qty is not None) else 0
+
+    extracted_qty: int | None = None if stash_qty is None else (stash_qty + usable_shared)
+    total_known_qty: int | None = (
+        None if (stash_qty is None or bag_qty is None) else (extracted_qty + bag_qty)
+    )
+    stock_uncertain = stash_qty is None or bag_qty is None
+
+    # Profile preferences
+    pref = cache.prefs.get(item_id)
+    personal_target: int | None = pref["target"] if pref else None
+    locked: bool = bool(pref["locked"]) if pref else False
+    recipe_known: bool = bool(pref["recipe_known"]) if pref else False
+
+    # Active quest objectives for this character ONLY
+    objectives = cache.active_objectives_by_item.get(item_id, [])
+    has_unparsed = item_id in cache.unparsed_quest_items
+    refs_cand = tuple(dict.fromkeys(cache.reference_quests_by_item.get(item_id, [])))
+    refs_done = tuple(dict.fromkeys(cache.completed_quests_by_item.get(item_id, [])))
+    is_unlinked_quest_cat = (
+        item["category"] == "Quest"
+        and not objectives
+        and not refs_cand
+        and not refs_done
+    )
+
+    has_active_quest = bool(objectives)
+    quest_uncertain = has_unparsed or is_unlinked_quest_cat
+    consumable_required = 0
+    hold_required = 0
+    submitted_total = 0
+    quest_names_list: list[str] = []
+    reason_parts: list[str] = []
+
+    for obj in objectives:
+        if obj.quest_label not in quest_names_list:
+            quest_names_list.append(obj.quest_label)
+        if obj.conflict_flag:
+            quest_uncertain = True
+            reason_parts.append(f"{obj.quest_label}(수량 충돌 재확인)")
+            continue
+        if obj.required_qty is None:
+            quest_uncertain = True
+            reason_parts.append(f"{obj.quest_label}(수량 미확인)")
+            continue
+        submitted_total += obj.submitted_qty
+        unsubmitted = max(0, obj.required_qty - obj.submitted_qty)
+        # Check game_progress_qty mismatch without double-subtracting stock!
+        if obj.game_progress_qty is not None and obj.game_progress_qty > obj.required_qty:
+            quest_uncertain = True
+            reason_parts.append(f"{obj.quest_label}(진행도 불일치)")
+            continue
+        if obj.consumable and obj.condition_type in ("collect", "submit"):
+            consumable_required += unsubmitted
+        elif obj.condition_type == "hold" or not obj.consumable:
+            hold_required = max(hold_required, unsubmitted)
+        else:
+            consumable_required += unsubmitted
+        if obj.submitted_qty > 0:
+            reason_parts.append(f"{obj.quest_label}({obj.required_qty} 중 {obj.submitted_qty} 제출)")
+        else:
+            reason_parts.append(f"{obj.quest_label} ×{obj.required_qty}")
+
+    # Combine consumable sum + non-consumable hold safely, allocating stock ONCE.
+    required_total: int | None
+    if has_active_quest and not quest_uncertain:
+        required_total = consumable_required + hold_required
+    elif has_active_quest:
+        required_total = (consumable_required + hold_required) or None
+    else:
+        required_total = None
+
+    additional_needed: int | None = None
+    extracted_deficit: int | None = None
+    unextracted_bag_note = ""
+
+    if has_active_quest and not quest_uncertain and required_total is not None:
+        if total_known_qty is not None:
+            additional_needed = max(0, required_total - total_known_qty)
+        if extracted_qty is not None:
+            extracted_deficit = max(0, required_total - extracted_qty)
+        if bag_qty is not None and bag_qty > 0:
+            if additional_needed == 0 and (extracted_deficit is None or extracted_deficit > 0):
+                unextracted_bag_note = f"가방 {bag_qty}개 반출 후 충족 예정 (완료 자동 처리 안 함)"
+            elif additional_needed is not None and additional_needed > 0:
+                unextracted_bag_note = f"가방 {bag_qty}개는 반출 전 (확정 창고 {extracted_qty if extracted_qty is not None else '미등록'})"
+
+    quest_names = tuple(quest_names_list)
+    quest_reason = ", ".join(reason_parts)
+    price = item["price"]
+
+    # Determine protected quantity (only needed amount for satisfied quests!)
+    protected_qty = 0
+    if has_active_quest and required_total is not None:
+        protected_qty = max(protected_qty, required_total)
+    if personal_target is not None and personal_target > 0:
+        protected_qty = max(protected_qty, personal_target)
+
+    # Personal target deficit (computed ONLY after active quest evaluation; personal_target=0 NEVER erases active quest!)
+    personal_deficit: int | None = None
+    if personal_target is not None and personal_target > 0 and total_known_qty is not None:
+        personal_deficit = max(0, personal_target - total_known_qty)
+
+    # --- Unified Priority Decision ---
+    # 1. Active quest confirmed deficit > 0 -> Green Q! (even if locked or personal_target == 0 or high price!)
+    if has_active_quest and not quest_uncertain and not stock_uncertain and additional_needed is not None and additional_needed > 0:
+        kind = "essential"
+        badge = "Q! 필수 획득 · 보호" if locked else "Q! 필수 획득"
+        advice_label = "필수 획득"
+        extra_bag = f" · {unextracted_bag_note}" if unextracted_bag_note else ""
+        advice_detail = f"[{cache.profile_tag}] {quest_reason} · 추가 {additional_needed}개 우선 획득{extra_bag}"
+    # 2. Active quest uncertain (unknown stock, missing qty, OCR/count conflict, or unparsed quest tag) -> Red Q?
+    elif (has_active_quest and (quest_uncertain or stock_uncertain)) or has_unparsed or is_unlinked_quest_cat:
+        kind = "quest"
+        badge = "Q? 확인 필요 · 보호" if locked else "Q? 확인 필요"
+        advice_label = "보관/확인"
+        if has_unparsed or is_unlinked_quest_cat:
+            why = "퀘스트 연결 확인 필요"
+        elif quest_uncertain:
+            why = f"{quest_reason} · 수량 확인 요청 (과잉 판매·폐기 금지)"
+        else:
+            why = f"{quest_reason} · 창고/가방 보유량 확인 요청 (과잉 판매·폐기 금지)"
+        advice_detail = f"[{cache.profile_tag}] {why}"
+    # 3. Active quest requirement met -> 확보·제출 대기 (stop Q! extra-loot emphasis; protect needed qty only!)
+    elif has_active_quest and required_total is not None and additional_needed == 0:
+        if locked:
+            kind = "essential"
+            badge = "개인 보호 · 확보·제출 대기"
+            advice_label = "보호"
+        elif personal_deficit is not None and personal_deficit > 0:
+            kind = "essential"
+            badge = f"목표 {personal_deficit}개 부족"
+            advice_label = "필수 획득"
+        else:
+            kind = "quest_ready"
+            badge = "확보·제출 대기"
+            advice_label = "확보·제출 대기"
+        if unextracted_bag_note:
+            advice_detail = f"[{cache.profile_tag}] {quest_reason} · 추가 획득 0개 · {unextracted_bag_note}"
+        else:
+            surplus = (total_known_qty - required_total) if total_known_qty is not None else 0
+            surplus_note = f" (필요분 {required_total}개만 보호 · 초과 {surplus}개)" if surplus > 0 else f" (필요분 {required_total}개 보호)"
+            advice_detail = f"[{cache.profile_tag}] {quest_reason} · 확보·제출 대기{surplus_note}"
+    # 4. Locked without active quest -> Protected (do-not-dispose)
+    elif locked:
+        kind = "essential"
+        badge = "개인 보호"
+        advice_label = "보호"
+        advice_detail = f"[{cache.profile_tag}] 사용자 잠금 (처분 금지)"
+    # 5. Personal target > 0
+    elif personal_target is not None and personal_target > 0:
+        if stock_uncertain:
+            kind = "neutral"
+            badge = "목표 재고 확인"
+            advice_label = "보관/확인"
+            advice_detail = f"[{cache.profile_tag}] 개인 목표 {personal_target}개 · 보유량 미확인"
+        elif personal_deficit and personal_deficit > 0:
+            kind = "essential"
+            badge = f"목표 {personal_deficit}개 부족"
+            advice_label = "필수 획득"
+            advice_detail = f"[{cache.profile_tag}] 개인 목표 {personal_target}개 · {personal_deficit}개 부족"
+        else:
+            kind = "valuable" if (price is not None and price >= high_price) else "neutral"
+            badge = "목표 충족"
+            advice_label = "목표 충족"
+            advice_detail = f"[{cache.profile_tag}] 개인 목표 {personal_target}개 충족 (창고 {stash_qty}, 가방 {bag_qty})"
+    # 6. High value catalog unit price (ONLY when no active quest took precedence)
+    elif price is not None and price >= high_price:
+        kind = "valuable"
+        badge = "고가 · 획득 추천"
+        advice_label = _non_quest_advice(item, recipe_known, cache.unresolved_en, stock_uncertain)[0]
+        advice_detail = f"[{cache.profile_tag}] 기준가 {price:,}동 (고가 기준 {high_price:,}동 이상)"
+    # 7. Neutral / category advice
+    else:
+        kind = "neutral"
+        badge = "일반"
+        advice_label, base_detail = _non_quest_advice(item, recipe_known, cache.unresolved_en, stock_uncertain)
+        advice_detail = f"[{cache.profile_tag}] {base_detail}"
+
+    # Do-not-dispose & safe-sell flags
+    special_cat = item["category"] in ("Keys", "Maps", "Quest") or (
+        item["category"] == "Recipes" and not recipe_known
+    )
+    do_not_dispose = bool(
+        locked
+        or has_active_quest
+        or quest_uncertain
+        or (personal_target is not None and personal_target > 0)
+        or special_cat
+    )
+    allow_sell_or_discard = bool(
+        not do_not_dispose
+        and not stock_uncertain
+        and price is not None
+        and item["en"] not in cache.unresolved_en
+        and advice_label == "판매 비교 후보"
+    )
+
+    # Compose compact card lines for hover / overlay / diagnostics
+    cost_str = "미확인" if price is None else f"{price:,}동"
+    stash_str = "미등록" if stash_qty is None else f"{stash_qty}개"
+    bag_str = "미등록" if bag_qty is None else f"{bag_qty}개"
+    shared_str = ""
+    if shared_qty is not None:
+        shared_str = f" · 공용 {shared_qty}개" + ("(합산)" if shared_usable else "(미확인·제외)")
+
+    line1 = f"[{cache.profile_tag}] 창고 {stash_str} · 가방 {bag_str}{shared_str} · 기준가 {cost_str}"
+
+    if has_active_quest:
+        if kind == "essential" and additional_needed is not None:
+            q_line = f"퀘스트: {quest_reason} · 추가 {additional_needed}개 필요"
+            if unextracted_bag_note:
+                q_line += f" ({unextracted_bag_note})"
+        elif kind == "quest_ready":
+            q_line = f"퀘스트: {quest_reason} · 확보·제출 대기"
+            if unextracted_bag_note:
+                q_line += f" ({unextracted_bag_note})"
+        else:
+            q_line = f"퀘스트: {quest_reason or '연결 확인'} · 수량/보유량 확인 필요"
+        if personal_target is not None and personal_target > 0:
+            q_line += f" · 개인 목표 {personal_target}개"
+    elif has_unparsed or is_unlinked_quest_cat:
+        q_line = "퀘스트 연결 확인 필요 (임의 판매·폐기 금지)"
+    elif personal_target is not None:
+        q_line = f"개인 목표 {personal_target}개" if personal_target > 0 else "개인 목표 해제"
+        if refs_cand:
+            q_line += f" · 참고 후보({refs_cand[0]})"
+    elif refs_cand:
+        q_line = f"참고 후보(미수락 메인): {', '.join(refs_cand[:2])}"
+    elif refs_done:
+        q_line = f"완료 퀘스트: {', '.join(refs_done[:2])}"
+    else:
+        q_line = "진행 중인 퀘스트 연결 없음"
+
+    if locked:
+        q_line += " · [보호]"
+
+    card_title = f"{_short_name(item['ko'])} · {badge}"
+    card_detail = f"{line1}\n{q_line}"
+
+    return ItemDecision(
+        profile_id=cache.profile_id,
+        profile_tag=cache.profile_tag,
+        item_id=item_id,
+        name_ko=item["ko"],
+        name_en=item["en"],
+        kind=kind,
+        color=COLORS[kind],
+        badge=badge,
+        advice_label=advice_label,
+        advice_detail=advice_detail,
+        card_title=card_title,
+        card_detail=card_detail,
+        quest_names=quest_names,
+        quest_reason=quest_reason,
+        reference_candidates=refs_cand,
+        required_total=required_total,
+        consumable_required=consumable_required,
+        hold_required=hold_required,
+        submitted_total=submitted_total,
+        stash_qty=stash_qty,
+        bag_qty=bag_qty,
+        shared_qty=shared_qty,
+        shared_usable=shared_usable,
+        extracted_qty=extracted_qty,
+        total_known_qty=total_known_qty,
+        additional_needed=additional_needed,
+        extracted_deficit=extracted_deficit,
+        personal_target=personal_target,
+        protected_qty=protected_qty,
+        locked=locked,
+        recipe_known=recipe_known,
+        has_active_quest=has_active_quest,
+        quest_uncertain=quest_uncertain,
+        stock_uncertain=stock_uncertain,
+        do_not_dispose=do_not_dispose,
+        allow_sell_or_discard=allow_sell_or_discard,
+        unextracted_bag_note=unextracted_bag_note,
+        price=price,
+        stack=item["stack"],
+        category=item["category"],
+    )
+
+
+def _non_quest_advice(item: dict, recipe_known: bool, unresolved_en: set[str], stock_uncertain: bool) -> tuple[str, str]:
+    cat = item["category"]
+    if cat in ("Keys", "Maps", "Quest"):
+        return "보관 권장", "LOOT-01/03/11: 열쇠·지도·퀘스트품"
+    if cat == "Recipes" and not recipe_known:
+        return "보관 권장", "LOOT-10: 등록 여부 확인"
+    if cat in ("Food", "Drink", "Medicine", "ArmorPatches", "Ammunition"):
+        return "보급품", "LOOT-02: 출격 보급 필요량 확인"
+    if any(x in item["en"].lower() for x in (" bar", "bolt of ", "cloth", "scrap metal")):
+        return "직업 확인", "PROF-01/03: 채집·제작 재료 가능성 확인"
+    if item["en"] in unresolved_en:
+        return "확인 필요", "현재 번역 매핑 미확정"
+    if item["price"] is None or stock_uncertain:
+        return "확인 필요", "가격 또는 보유량 미확인"
+    return "판매 비교 후보", "LOOT-06: 기준 단가×수량; 크기·실매입가 미반영, 자동 폐기 없음"
+
+
+def evaluate_all_needed(store, high_price: int = DEFAULT_PRICE) -> list[ItemDecision]:
+    """Return all active-profile items with active quest need, uncertainty, or personal target."""
+    cache: ProfileRecommendationCache = store._rec_cache
+    cache.ensure_loaded()
+    needed_ids = (
+        set(cache.active_objectives_by_item.keys())
+        | {iid for iid, pref in cache.prefs.items() if pref["target"] is not None and pref["target"] > 0}
+        | cache.unparsed_quest_items
+    )
+    decisions = [
+        evaluate_item(store, iid, high_price)
+        for iid in needed_ids
+        if iid in cache.items
+    ]
+    # Priority order: Q! essential deficit desc -> Q? uncertain -> quest_ready -> personal target -> name
+    rank = {"essential": 0, "quest": 1, "quest_ready": 2, "valuable": 3, "neutral": 4}
+    decisions.sort(
+        key=lambda d: (
+            rank.get(d.kind, 9),
+            -(d.additional_needed or 0),
+            d.name_ko,
+        )
+    )
+    return decisions

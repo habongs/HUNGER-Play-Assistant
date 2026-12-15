@@ -87,3 +87,20 @@
 | **합성 배지(`!`/수량/내구도)+호버 광원 변형 (34칸)** | 11.8% (4/34) | **100.0% (34/34)** (+88.2%p) | 2단계 하이브리드 필터로 정확도 손실 0% |
 
 **통합 판단**: v0.6.0 OpenCV 하이브리드 엔진은 독립 정답셋 기준 모든 정확도·성능 목표(≤ 300 ms / ≤ 100 ms / ≤ 1 ms)를 정확도 희생 없이 달성했습니다. 기존 v0.5.4 엔진을 기본값으로 유지하면서 OpenCV v0.6.0 엔진을 선택 가능하게 본선 통합하고, 저장 이미지·관리창용 **읽기 전용 전체 슬롯 진단 모드(`diag_ui.py`)**를 우선 제공하며, 자동 재고 저장은 실게임 다수 표본 검증 이후 단계로 보류합니다.
+
+---
+
+## v0.7.0 캐릭터 성장 체계·직업·인터랙티브 지도 조사 기록 (2026-12-15)
+
+적용 게임 빌드: **HUNGER Early Access 1.0 Hotfix 2 (Steam Build 27261870, 2026-12-10)** · 확인일: **2026-12-15**
+
+> **사용 권한 및 권리 경계**: `hunger-companion.com/legal` 및 공개 고지에 따라 게임 자산·이미지·상표의 권리는 Good Fun Corporation에 있으며, 제3자 팬 사이트(HUNGER Companion, TH.GL 등)는 비공식 공개 열람 리소스입니다. 본 프로젝트는 허가 없는 이미지·설명문·지도 타일·좌표 DB·빌드 데이터셋 복제 및 비공개 API 접근을 일절 수행하지 않으며, 공개 확인된 게임 규칙 요약과 독자 작성 비전투 추천만 로컬 시드(`growth_seed.py`)로 보관합니다. (참고: 이번 세션에서 Chrome DevTools MCP 브라우저가 비활성 상태였으므로 `search_web` 공개 검색 결과 + 로컬 지식 베이스 + 사용자 제공 원본 스크린샷 3장으로 교차 확인했습니다.)
+
+| 구분 | 확인 내용 (게임 규칙 vs 추천 후보 분리) | 검증 상태 | 출처 URL |
+|---|---|---|---|
+| **플레이어블 캐릭터 (The Living)** | 6인(`Gabriel`, `Hugo`, `Eva`, `Marie`, `Otto`, `Serine`). **능력(Abilities)**은 Lv.3(패시브), Lv.6(전술 Q), Lv.9(궁극 E)에 **자동 해금**(포인트 배분 항목 아님). Lv.100 프레스티지 후 타 캐릭터 능력 교차 장착 가능(창고·직업·평판 유지, 레벨·숙련 초기화) | `rule` (공식/다중 교차 검증) | https://store.steampowered.com/app/1752080/HUNGER/ · https://steamcommunity.com/app/1752080/allnews/ |
+| **숙련(Mastery) 규칙** | 5개 계열(한패: `기교/Cunning`, `신체/Physiology`, `생존/Survival`, `근접 전투/Arms`, `총기술/Martial`), 각 8티어. **Lv.10 첫 포인트 획득 후 레벨당 +1 (Lv.100 최대 91pt)**. 다음 티어 해금에 이전 티어 5pt 누적 필요. Tier 8 Capstone은 **해당 계열 35pt 누적(최단 Lv.45)** 필수, 계열당 1개 / 전체 최대 2개 제한 | `rule` | https://hunger.th.gl/skill-planner · https://hunger-companion.com/mastery |
+| **비전투 핵심 숙련 검증** | `Discerning`(기교 T1, 선행 없음, 최대 5랭크, 컨테이너 수색 속도 랭크당 +20% / 최대 +100%), `Alternate Escape`(기교 T1, 비밀 탈출구), `Softly Softly`(기교 T2, 기교 5pt 선행, 문/상자 소음 감소), `Hidden Sherpa`(기교 **T8 Capstone, 기교 35pt 누적 필수 — 첫 투자 불가**, 락박스 보호 슬롯 +2칸), `Iron Spine`(신체 T1, 최대 5랭크, 일반 휴대 칸 +5), `Steel Spine`(신체 T5, `Iron Spine` 5랭크 + 신체 20pt 선행, 추가 +5칸), `Endurance`(신체 T1, 최대 5랭크), `Catching Breath`(신체 T2, 신체 5pt 선행) | `verified` (선행 조건 포함) | https://hunger.th.gl/skill-planner |
+| **비전투 검토 후보 숙련** | `Efficient`(기교 T2, 희귀도 자동 정리), `Pinpoint`(기교 T3, 10pt 선행), `Bloodhound`(기교 T7, 30pt 선행), `Detect Trap`(생존 T1) — 세부 수치·패치 변경 여부는 인게임 툴팁 확인 필요 | `candidate` | https://hunger.th.gl/skill-planner · https://hunger-companion.com/mastery |
+| **직업(Professions) 체계** | `Making Dough(반죽 만들기)` 완료 후 샤토에서 50은으로 해금, 캐릭터당 **2개(채집 1 + 제작 1 권장)**. 채집 3종(`Scavenger`→Outfitter/Metallurgist, `Naturalist`→Physician/Cook, `Conservator`→Artificer/Gunsmith), 제작 6종(`Outfitter`, `Metallurgist`, `Gunsmith`, `Artificer`, `Physician`, `Cook`). 등급 해금: Apprentice(1) / Journeyman(75) / Expert(150) / Artisan(225) / Mastercrafter(300) | `verified` | https://hunger.th.gl/guides/all-professions · https://hunger-companion.com/professions/advisor |
+| **인터랙티브 지도 UX 패턴** | [식은 죽 먹기(Child's Play) · 굵은 나뭇가지](https://hunger-companion.com/ko/quests/louis/child-s-play#items/thick-branch) 참조: 퀘스트→목표 아이템→지역(예: Sombre Forest / Kindling Piles) 레이어 필터·검색·확대/축소·마커 팝업·동선 패턴을 저작권 타일/좌표 복제 없이 **로컬 PNG 지도 + 개인 프로필 마커(`HA_MapBookmark`)**로 구현 | UX 참조 완료 (자산 비복제) | https://hunger-companion.com/ko/quests/louis/child-s-play#items/thick-branch |

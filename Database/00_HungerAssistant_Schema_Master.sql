@@ -184,78 +184,211 @@ CREATE TABLE IF NOT EXISTS HA_SyncLog (
 
 
 -- -----------------------------------------------------------------------------
--- 2. 사용자 개인화·창고 추적 영역 (Local Personal — 외부 동기화 시 절대 덮어쓰지 않음)
+-- 2. 사용자 개인화·멀티 프로필·퀘스트 목표·성장 가이드 영역 (Local Personal & Reviewed Seeds)
+--    외부 동기화 시 개인화 테이블은 절대 덮어쓰거나 초기화하지 않음
 -- -----------------------------------------------------------------------------
 
--- 2-1. 사용자 프로필 (캐릭터, 직업, 현재 숙련도, 목표 설정)
-CREATE TABLE IF NOT EXISTS HA_UserProfile (
-    profile_id          INTEGER PRIMARY KEY AUTOINCREMENT,
-    profile_name        TEXT NOT NULL UNIQUE,           -- 예: '가브리엘 본캐'
-    character_key       TEXT NOT NULL DEFAULT 'gabriel',
-    character_level     INTEGER NOT NULL DEFAULT 1,
-    primary_profession  TEXT NOT NULL DEFAULT 'scavenger',
-    primary_prof_level  INTEGER NOT NULL DEFAULT 1,
-    secondary_profession TEXT,
-    secondary_prof_level INTEGER NOT NULL DEFAULT 0,
-    preferred_lang      TEXT NOT NULL DEFAULT 'kr_patch', -- 'kr_patch' | 'metaforge_ko' | 'en'
-    is_active           INTEGER NOT NULL DEFAULT 1,
-    updated_at          TEXT NOT NULL DEFAULT (datetime('now'))
+CREATE TABLE IF NOT EXISTS HA_SchemaMigration(
+    version INTEGER PRIMARY KEY,
+    name TEXT NOT NULL,
+    applied_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    backup_path TEXT,
+    checksum TEXT
+);
+CREATE TABLE IF NOT EXISTS HA_UserProfile(
+    profile_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    profile_name TEXT NOT NULL UNIQUE,
+    character_key TEXT NOT NULL DEFAULT 'gabriel',
+    character_level INTEGER NOT NULL DEFAULT 1 CHECK(character_level BETWEEN 1 AND 100),
+    mastery_points INTEGER NOT NULL DEFAULT 0 CHECK(mastery_points >= 0),
+    active_build_id TEXT,
+    primary_profession TEXT NOT NULL DEFAULT '',
+    primary_prof_level INTEGER NOT NULL DEFAULT 0 CHECK(primary_prof_level >= 0),
+    secondary_profession TEXT NOT NULL DEFAULT '',
+    secondary_prof_level INTEGER NOT NULL DEFAULT 0 CHECK(secondary_prof_level >= 0),
+    preferred_lang TEXT NOT NULL DEFAULT 'kr_patch',
+    is_legacy INTEGER NOT NULL DEFAULT 0 CHECK(is_legacy IN (0,1)),
+    is_active INTEGER NOT NULL DEFAULT 0 CHECK(is_active IN (0,1)),
+    updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE TABLE IF NOT EXISTS HA_StashInventory(
+    profile_id INTEGER NOT NULL,
+    item_id TEXT NOT NULL,
+    location TEXT NOT NULL CHECK(location IN ('stash','bag','shared_stash')),
+    owned_qty INTEGER NOT NULL CHECK(owned_qty >= 0),
+    shared_usable INTEGER NOT NULL DEFAULT 0 CHECK(shared_usable IN (0,1)),
+    source TEXT NOT NULL DEFAULT 'manual',
+    updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY(profile_id, item_id, location)
+);
+CREATE TABLE IF NOT EXISTS HA_ProfilePreference(
+    profile_id INTEGER NOT NULL,
+    item_id TEXT NOT NULL,
+    custom_target_qty INTEGER CHECK(custom_target_qty IS NULL OR custom_target_qty >= 0),
+    locked INTEGER NOT NULL DEFAULT 0 CHECK(locked IN (0,1)),
+    recipe_known INTEGER NOT NULL DEFAULT 0 CHECK(recipe_known IN (0,1)),
+    manual_rule TEXT NOT NULL DEFAULT 'AUTO',
+    memo TEXT NOT NULL DEFAULT '',
+    updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY(profile_id, item_id)
+);
+CREATE TABLE IF NOT EXISTS HA_QuestObjective(
+    objective_id TEXT PRIMARY KEY,
+    quest_id TEXT NOT NULL,
+    giver TEXT NOT NULL DEFAULT '',
+    item_id TEXT,
+    condition_type TEXT NOT NULL DEFAULT 'collect' CHECK(condition_type IN ('collect','submit','hold','interact')),
+    required_qty INTEGER CHECK(required_qty IS NULL OR required_qty >= 0),
+    consumable INTEGER NOT NULL DEFAULT 1 CHECK(consumable IN (0,1)),
+    description_ko TEXT NOT NULL DEFAULT '',
+    description_en TEXT NOT NULL DEFAULT '',
+    repeat_cycle TEXT NOT NULL DEFAULT 'main' CHECK(repeat_cycle IN ('main','daily','weekly','monthly','side','unknown')),
+    step_order INTEGER NOT NULL DEFAULT 1,
+    is_unmapped INTEGER NOT NULL DEFAULT 0 CHECK(is_unmapped IN (0,1)),
+    updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE TABLE IF NOT EXISTS HA_UserQuestProgress(
+    profile_id INTEGER NOT NULL,
+    quest_id TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'reference_candidate' CHECK(status IN ('in_progress','pinned','satisfied','ready_to_turn_in','completed','excluded','unknown','reference_candidate')),
+    manual_confirmed INTEGER NOT NULL DEFAULT 0 CHECK(manual_confirmed IN (0,1)),
+    repeat_count INTEGER NOT NULL DEFAULT 0 CHECK(repeat_count >= 0),
+    last_source TEXT NOT NULL DEFAULT 'catalog',
+    conflict_note TEXT NOT NULL DEFAULT '',
+    completed_at TEXT,
+    updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY(profile_id, quest_id)
+);
+CREATE TABLE IF NOT EXISTS HA_UserObjectiveProgress(
+    profile_id INTEGER NOT NULL,
+    objective_id TEXT NOT NULL,
+    quest_id TEXT NOT NULL,
+    required_qty INTEGER CHECK(required_qty IS NULL OR required_qty >= 0),
+    submitted_qty INTEGER CHECK(submitted_qty IS NULL OR submitted_qty >= 0),
+    game_progress_qty INTEGER CHECK(game_progress_qty IS NULL OR game_progress_qty >= 0),
+    status TEXT NOT NULL DEFAULT 'in_progress' CHECK(status IN ('in_progress','pinned','satisfied','ready_to_turn_in','completed','excluded','unknown')),
+    manual_confirmed INTEGER NOT NULL DEFAULT 0 CHECK(manual_confirmed IN (0,1)),
+    conflict_flag INTEGER NOT NULL DEFAULT 0 CHECK(conflict_flag IN (0,1)),
+    conflict_detail TEXT NOT NULL DEFAULT '',
+    last_source TEXT NOT NULL DEFAULT 'catalog',
+    updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY(profile_id, objective_id)
+);
+CREATE TABLE IF NOT EXISTS HA_QuestChangeLog(
+    change_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    batch_id TEXT NOT NULL,
+    profile_id INTEGER NOT NULL,
+    entity_type TEXT NOT NULL CHECK(entity_type IN ('quest','objective')),
+    entity_id TEXT NOT NULL,
+    before_json TEXT,
+    after_json TEXT,
+    evidence TEXT NOT NULL DEFAULT '',
+    source TEXT NOT NULL DEFAULT 'manual',
+    reverted INTEGER NOT NULL DEFAULT 0 CHECK(reverted IN (0,1)),
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE TABLE IF NOT EXISTS HA_Skill(
+    skill_id TEXT PRIMARY KEY,
+    branch TEXT NOT NULL,
+    menu_kind TEXT NOT NULL DEFAULT 'mastery' CHECK(menu_kind IN ('mastery','ability','xp_unlock','profession')),
+    tier INTEGER NOT NULL DEFAULT 1 CHECK(tier >= 0),
+    max_rank INTEGER NOT NULL DEFAULT 1 CHECK(max_rank >= 1),
+    allocatable INTEGER NOT NULL DEFAULT 1 CHECK(allocatable IN (0,1)),
+    character_restriction TEXT NOT NULL DEFAULT '',
+    name_en TEXT NOT NULL,
+    name_ko TEXT NOT NULL,
+    effect_summary TEXT NOT NULL,
+    min_branch_points INTEGER NOT NULL DEFAULT 0 CHECK(min_branch_points >= 0),
+    min_level INTEGER NOT NULL DEFAULT 1 CHECK(min_level >= 1),
+    is_capstone INTEGER NOT NULL DEFAULT 0 CHECK(is_capstone IN (0,1)),
+    source_url TEXT NOT NULL DEFAULT '',
+    verified_date TEXT NOT NULL DEFAULT '',
+    game_build TEXT NOT NULL DEFAULT '',
+    license_note TEXT NOT NULL DEFAULT '',
+    verification_status TEXT NOT NULL DEFAULT 'candidate' CHECK(verification_status IN ('verified','candidate','rule'))
+);
+CREATE TABLE IF NOT EXISTS HA_SkillPrerequisite(
+    skill_id TEXT NOT NULL,
+    prereq_skill_id TEXT NOT NULL,
+    min_rank INTEGER NOT NULL DEFAULT 1 CHECK(min_rank >= 1),
+    PRIMARY KEY(skill_id, prereq_skill_id)
+);
+CREATE TABLE IF NOT EXISTS HA_Build(
+    build_id TEXT PRIMARY KEY,
+    profile_id INTEGER NOT NULL DEFAULT 0,
+    name TEXT NOT NULL,
+    role_kind TEXT NOT NULL DEFAULT 'farming',
+    color_hex TEXT NOT NULL DEFAULT '#14B8A6',
+    character_type TEXT NOT NULL DEFAULT '',
+    description TEXT NOT NULL DEFAULT '',
+    is_preset INTEGER NOT NULL DEFAULT 0 CHECK(is_preset IN (0,1)),
+    source_url TEXT NOT NULL DEFAULT '',
+    verified_date TEXT NOT NULL DEFAULT '',
+    game_build TEXT NOT NULL DEFAULT '',
+    verification_status TEXT NOT NULL DEFAULT 'candidate' CHECK(verification_status IN ('verified','candidate','custom')),
+    updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE TABLE IF NOT EXISTS HA_BuildStep(
+    build_id TEXT NOT NULL,
+    step_order INTEGER NOT NULL CHECK(step_order >= 1),
+    skill_id TEXT NOT NULL,
+    target_rank INTEGER NOT NULL DEFAULT 1 CHECK(target_rank >= 1),
+    reason TEXT NOT NULL DEFAULT '',
+    PRIMARY KEY(build_id, step_order)
+);
+CREATE TABLE IF NOT EXISTS HA_UserSkill(
+    profile_id INTEGER NOT NULL,
+    skill_id TEXT NOT NULL,
+    current_rank INTEGER NOT NULL DEFAULT 0 CHECK(current_rank >= 0),
+    updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY(profile_id, skill_id)
+);
+CREATE TABLE IF NOT EXISTS HA_UserBuild(
+    profile_id INTEGER NOT NULL,
+    build_id TEXT NOT NULL,
+    is_active INTEGER NOT NULL DEFAULT 0 CHECK(is_active IN (0,1)),
+    compare_visible INTEGER NOT NULL DEFAULT 0 CHECK(compare_visible IN (0,1)),
+    updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY(profile_id, build_id)
+);
+CREATE TABLE IF NOT EXISTS HA_MapBookmark(
+    bookmark_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    profile_id INTEGER NOT NULL DEFAULT 0,
+    map_key TEXT NOT NULL,
+    floor_level INTEGER NOT NULL DEFAULT 0,
+    category TEXT NOT NULL DEFAULT 'bookmark' CHECK(category IN ('quest','item','container','key','extract','bookmark')),
+    label TEXT NOT NULL,
+    color_hex TEXT NOT NULL DEFAULT '#EF4444',
+    pos_x REAL NOT NULL,
+    pos_y REAL NOT NULL,
+    related_item_id TEXT,
+    related_quest_id TEXT,
+    route_order INTEGER,
+    memo TEXT NOT NULL DEFAULT '',
+    source TEXT NOT NULL DEFAULT 'manual',
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
--- 2-2. 내 창고 및 보유 아이템 수량 추적 (핵심: "창고에 있으니 먹지 말자 / 부족하니 먹자")
-CREATE TABLE IF NOT EXISTS HA_StashInventory (
-    stash_id            INTEGER PRIMARY KEY AUTOINCREMENT,
-    profile_id          INTEGER NOT NULL REFERENCES HA_UserProfile(profile_id) ON DELETE CASCADE,
-    item_id             TEXT NOT NULL REFERENCES HA_Item(item_id) ON DELETE CASCADE,
-    owned_qty           INTEGER NOT NULL DEFAULT 0,     -- 현재 창고 보유 수량
-    custom_target_qty   INTEGER NOT NULL DEFAULT 0,     -- 퀘스트 외 내가 따로 목표한 수량 (보급·직업재료 등)
-    manual_rule         TEXT NOT NULL DEFAULT 'AUTO',   -- 'AUTO' | 'ALWAYS_KEEP' | 'IGNORE' | 'SELL'
-    memo                TEXT,                           -- 개인 메모 (예: 다음 출격용 예비 탄약)
-    updated_at          TEXT NOT NULL DEFAULT (datetime('now')),
-    UNIQUE(profile_id, item_id)
-);
-
-CREATE INDEX IF NOT EXISTS IDX_HA_Stash_ProfileItem ON HA_StashInventory(profile_id, item_id);
-
--- 2-3. 내 퀘스트 진행 상태 (완료 체크 → 해당 퀘스트 필요품 자동 제외)
-CREATE TABLE IF NOT EXISTS HA_UserQuestProgress (
-    progress_id         INTEGER PRIMARY KEY AUTOINCREMENT,
-    profile_id          INTEGER NOT NULL REFERENCES HA_UserProfile(profile_id) ON DELETE CASCADE,
-    quest_id            TEXT NOT NULL REFERENCES HA_Quest(quest_id) ON DELETE CASCADE,
-    status              TEXT NOT NULL DEFAULT 'ACTIVE', -- 'ACTIVE' | 'TRACKING' | 'COMPLETED' | 'SKIPPED'
-    track_repeatable    INTEGER NOT NULL DEFAULT 0,     -- 일간/주간/월간 반복 퀘스트 추적 여부
-    completed_at        TEXT,
-    updated_at          TEXT NOT NULL DEFAULT (datetime('now')),
-    UNIQUE(profile_id, quest_id)
-);
+CREATE INDEX IF NOT EXISTS IDX_HA_Stash_ProfileItemLoc ON HA_StashInventory(profile_id, item_id, location);
+CREATE INDEX IF NOT EXISTS IDX_HA_QuestObj_ItemQuest ON HA_QuestObjective(item_id, quest_id);
+CREATE INDEX IF NOT EXISTS IDX_HA_QuestObj_QuestItem ON HA_QuestObjective(quest_id, item_id);
+CREATE INDEX IF NOT EXISTS IDX_HA_UserQuest_ProfileStatus ON HA_UserQuestProgress(profile_id, status);
+CREATE INDEX IF NOT EXISTS IDX_HA_UserObj_ProfileStatus ON HA_UserObjectiveProgress(profile_id, status);
+CREATE INDEX IF NOT EXISTS IDX_HA_BuildStep_Order ON HA_BuildStep(build_id, step_order);
+CREATE INDEX IF NOT EXISTS IDX_HA_MapBookmark_ProfileMap ON HA_MapBookmark(profile_id, map_key, category);
 
 -- 2-4. 무기·방어구·가방·제작법 보유 & 목표 체크리스트
 CREATE TABLE IF NOT EXISTS HA_EquipmentChecklist (
     check_id            INTEGER PRIMARY KEY AUTOINCREMENT,
     profile_id          INTEGER NOT NULL REFERENCES HA_UserProfile(profile_id) ON DELETE CASCADE,
     item_id             TEXT NOT NULL REFERENCES HA_Item(item_id) ON DELETE CASCADE,
-    owned_count         INTEGER NOT NULL DEFAULT 0,     -- 창고/장착 보유 개수
-    is_recipe_unlocked  INTEGER NOT NULL DEFAULT 0,     -- 제작법(Schema/Recipe) 등록 완료 여부
-    is_wishlist         INTEGER NOT NULL DEFAULT 0,     -- 파밍/제작 목표(찜) 여부
-    priority_rank       INTEGER NOT NULL DEFAULT 3,     -- 1(최우선) ~ 5(낮음)
-    personal_note       TEXT,                           -- 개인 사용감·세팅 메모
+    owned_count         INTEGER NOT NULL DEFAULT 0,
+    is_recipe_unlocked  INTEGER NOT NULL DEFAULT 0,
+    is_wishlist         INTEGER NOT NULL DEFAULT 0,
+    priority_rank       INTEGER NOT NULL DEFAULT 3,
+    personal_note       TEXT,
     updated_at          TEXT NOT NULL DEFAULT (datetime('now')),
     UNIQUE(profile_id, item_id)
-);
-
--- 2-5. 사용자 커스텀 맵 북마크 및 파밍 경유지 (영구 북마크 ★)
-CREATE TABLE IF NOT EXISTS HA_MapBookmark (
-    bookmark_id         INTEGER PRIMARY KEY AUTOINCREMENT,
-    profile_id          INTEGER NOT NULL REFERENCES HA_UserProfile(profile_id) ON DELETE CASCADE,
-    map_key             TEXT NOT NULL,
-    floor_level         INTEGER NOT NULL DEFAULT 0,
-    label               TEXT NOT NULL,
-    color_hex           TEXT NOT NULL DEFAULT '#EF4444',
-    pos_x               REAL NOT NULL,
-    pos_y               REAL NOT NULL,
-    route_order         INTEGER,                        -- 파밍 동선 경유지 순번 (1~5, NULL이면 일반 북마크)
-    memo                TEXT,
-    created_at          TEXT NOT NULL DEFAULT (datetime('now'))
 );
 
 -- 2-6. 앱 동작·오버레이·듀얼모니터·단축키 설정
@@ -268,13 +401,13 @@ CREATE TABLE IF NOT EXISTS HA_AppSetting (
 
 
 -- -----------------------------------------------------------------------------
--- 3. 핵심 판단 뷰 (Smart Decision Views)
+-- 3. 핵심 판단 뷰 (Smart Decision Views — HA_V_ 접두사 통일)
 -- -----------------------------------------------------------------------------
 
--- 3-1. 미완료 퀘스트 기준 아이템별 필요 총량 집계 뷰
+-- 3-1. 미완료(실제 진행 중) 퀘스트 기준 아이템별 필요 총량 집계 뷰
 CREATE VIEW IF NOT EXISTS HA_V_QuestDeficit AS
 SELECT
-    p.profile_id,
+    uqp.profile_id,
     qr.item_id,
     SUM(qr.required_qty) AS total_quest_needed,
     GROUP_CONCAT(
@@ -283,21 +416,13 @@ SELECT
         ' x' || qr.required_qty,
         ' / '
     ) AS active_quests_summary
-FROM HA_UserProfile p
-JOIN HA_QuestRequirement qr ON 1 = 1
-JOIN HA_Quest q ON q.quest_id = qr.quest_id
-LEFT JOIN HA_UserQuestProgress uqp
-       ON uqp.profile_id = p.profile_id
-      AND uqp.quest_id = q.quest_id
-WHERE
-    COALESCE(uqp.status, 'ACTIVE') IN ('ACTIVE', 'TRACKING')
-    AND (
-        q.quest_type = 'main'
-        OR COALESCE(uqp.track_repeatable, 0) = 1
-    )
-GROUP BY p.profile_id, qr.item_id;
+FROM HA_UserQuestProgress uqp
+JOIN HA_Quest q ON q.quest_id = uqp.quest_id
+JOIN HA_QuestRequirement qr ON qr.quest_id = q.quest_id
+WHERE uqp.status IN ('in_progress', 'pinned', 'satisfied', 'ready_to_turn_in')
+GROUP BY uqp.profile_id, qr.item_id;
 
--- 3-2. 개인 맞춤형 루팅 판단 뷰 ("창고에 있으니 패스" vs "부족하니 필수 획득")
+-- 3-2. 개인 맞춤형 루팅 판단 뷰
 CREATE VIEW IF NOT EXISTS HA_V_LootDecision AS
 SELECT
     p.profile_id,
@@ -321,19 +446,18 @@ SELECT
     i.value_tier,
     COALESCE(s.owned_qty, 0) AS owned_qty,
     COALESCE(qd.total_quest_needed, 0) AS quest_needed_qty,
-    COALESCE(s.custom_target_qty, 0) AS custom_target_qty,
-    (COALESCE(qd.total_quest_needed, 0) + COALESCE(s.custom_target_qty, 0)) AS total_target_qty,
-    MAX(0, (COALESCE(qd.total_quest_needed, 0) + COALESCE(s.custom_target_qty, 0)) - COALESCE(s.owned_qty, 0)) AS deficit_qty,
-    COALESCE(s.manual_rule, 'AUTO') AS manual_rule,
+    COALESCE(pref.custom_target_qty, 0) AS custom_target_qty,
+    MAX(COALESCE(qd.total_quest_needed, 0), COALESCE(pref.custom_target_qty, 0)) AS total_target_qty,
+    MAX(0, MAX(COALESCE(qd.total_quest_needed, 0), COALESCE(pref.custom_target_qty, 0)) - COALESCE(s.owned_qty, 0)) AS deficit_qty,
+    COALESCE(pref.manual_rule, 'AUTO') AS manual_rule,
     qd.active_quests_summary,
     CASE
-        WHEN COALESCE(s.manual_rule, 'AUTO') = 'ALWAYS_KEEP' THEN 'KEEP_PINNED'
-        WHEN COALESCE(s.manual_rule, 'AUTO') = 'IGNORE'      THEN 'SKIP_IGNORED'
-        WHEN COALESCE(s.manual_rule, 'AUTO') = 'SELL'        THEN 'SELL_PRIORITY'
-        WHEN (COALESCE(qd.total_quest_needed, 0) + COALESCE(s.custom_target_qty, 0)) > COALESCE(s.owned_qty, 0)
+        WHEN COALESCE(qd.total_quest_needed, 0) > COALESCE(s.owned_qty, 0)
             THEN 'MUST_LOOT'
-        WHEN (COALESCE(qd.total_quest_needed, 0) + COALESCE(s.custom_target_qty, 0)) > 0
-             AND COALESCE(s.owned_qty, 0) >= (COALESCE(qd.total_quest_needed, 0) + COALESCE(s.custom_target_qty, 0))
+        WHEN COALESCE(pref.locked, 0) = 1 OR COALESCE(pref.manual_rule, 'AUTO') = 'ALWAYS_KEEP'
+            THEN 'KEEP_PINNED'
+        WHEN COALESCE(qd.total_quest_needed, 0) > 0
+             AND COALESCE(s.owned_qty, 0) >= COALESCE(qd.total_quest_needed, 0)
             THEN 'STASH_SUFFICIENT'
         WHEN i.value_tier IN ('S', 'A')
             THEN 'HIGH_VALUE_SELL'
@@ -344,6 +468,10 @@ CROSS JOIN HA_Item i
 LEFT JOIN HA_StashInventory s
        ON s.profile_id = p.profile_id
       AND s.item_id = i.item_id
+      AND s.location = 'stash'
+LEFT JOIN HA_ProfilePreference pref
+       ON pref.profile_id = p.profile_id
+      AND pref.item_id = i.item_id
 LEFT JOIN HA_V_QuestDeficit qd
        ON qd.profile_id = p.profile_id
       AND qd.item_id = i.item_id;
@@ -385,6 +513,73 @@ LEFT JOIN HA_ArmorSpec a ON a.item_id = i.item_id
 LEFT JOIN HA_EquipmentChecklist ec
        ON ec.profile_id = p.profile_id
       AND ec.item_id = i.item_id;
+
+-- 3-4. v0.7.0 런타임 통합 뷰 (migrations.py와 동일)
+CREATE VIEW IF NOT EXISTS HA_V_ProfileStockSummary AS
+SELECT
+    p.profile_id,
+    s.item_id,
+    MAX(CASE WHEN s.profile_id = p.profile_id AND s.location = 'stash' THEN s.owned_qty END) AS stash_qty,
+    MAX(CASE WHEN s.profile_id = p.profile_id AND s.location = 'bag' THEN s.owned_qty END) AS bag_qty,
+    MAX(CASE WHEN s.profile_id = 0 AND s.location = 'shared_stash' AND s.shared_usable = 1 THEN s.owned_qty END) AS shared_usable_qty
+FROM HA_UserProfile p
+JOIN HA_StashInventory s
+  ON (s.profile_id = p.profile_id AND s.location IN ('stash', 'bag'))
+  OR (s.profile_id = 0 AND s.location = 'shared_stash' AND s.shared_usable = 1)
+GROUP BY p.profile_id, s.item_id;
+
+CREATE VIEW IF NOT EXISTS HA_V_ActiveObjectiveNeeds AS
+SELECT
+    uqp.profile_id,
+    uqp.quest_id,
+    uqp.status AS quest_status,
+    uqp.manual_confirmed AS quest_manual_confirmed,
+    qo.objective_id,
+    qo.giver,
+    qo.item_id,
+    qo.condition_type,
+    COALESCE(uop.required_qty, qo.required_qty) AS required_qty,
+    COALESCE(uop.submitted_qty, 0) AS submitted_qty,
+    uop.game_progress_qty,
+    qo.consumable,
+    qo.description_ko,
+    qo.repeat_cycle,
+    COALESCE(uop.status, uqp.status) AS objective_status,
+    COALESCE(uop.conflict_flag, 0) AS conflict_flag,
+    COALESCE(uop.conflict_detail, '') AS conflict_detail
+FROM HA_UserQuestProgress uqp
+JOIN HA_QuestObjective qo ON qo.quest_id = uqp.quest_id
+LEFT JOIN HA_UserObjectiveProgress uop
+       ON uop.profile_id = uqp.profile_id
+      AND uop.objective_id = qo.objective_id
+WHERE uqp.status IN ('in_progress', 'pinned', 'satisfied', 'ready_to_turn_in');
+
+CREATE VIEW IF NOT EXISTS HA_V_BuildNextSteps AS
+SELECT
+    ub.profile_id,
+    ub.build_id,
+    ub.is_active,
+    b.name AS build_name,
+    b.color_hex,
+    bs.step_order,
+    bs.skill_id,
+    sk.branch,
+    sk.tier,
+    sk.name_ko,
+    sk.name_en,
+    sk.max_rank,
+    sk.min_branch_points,
+    sk.is_capstone,
+    bs.target_rank,
+    COALESCE(us.current_rank, 0) AS current_rank,
+    bs.reason
+FROM HA_UserBuild ub
+JOIN HA_Build b ON b.build_id = ub.build_id
+JOIN HA_BuildStep bs ON bs.build_id = b.build_id
+JOIN HA_Skill sk ON sk.skill_id = bs.skill_id
+LEFT JOIN HA_UserSkill us
+       ON us.profile_id = ub.profile_id
+      AND us.skill_id = bs.skill_id;
 
 -- -----------------------------------------------------------------------------
 -- 4. 기본 프로필 및 초기 설정 시드 (최초 실행 시 안전 삽입)

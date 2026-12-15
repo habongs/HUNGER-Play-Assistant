@@ -55,6 +55,7 @@ class ValuationTests(unittest.TestCase):
         self.add("target", stash=10)
         self.s.save_pref("target", 3, False, False)
         self.add("quest", quests=["[메인] 수집 ×1"])
+        self.s.planner.set_state("[메인] 수집", "in_progress")
         self.s.save_pref("quest", 0, False, False)
         self.add("unknown", quests=["unparsed"])
         self.add("unknown_price", price=None)
@@ -75,6 +76,7 @@ class ValuationTests(unittest.TestCase):
         self.add("no_stash", stash=None, price=100)
         self.add("no_price", price=None)
         self.add("uncertain", quests=["[메인] 확인"], price=100)
+        self.s.planner.set_state("[메인] 확인", "in_progress")
         self.assertIsNone(plan_bag(self.s, "no_bag", 10, 0).fits)
         for key in ("no_stash", "no_price", "uncertain"):
             self.assertFalse(plan_bag(self.s, key, 10, 0).swaps)

@@ -59,20 +59,29 @@ class App:
         self.hot_events = queue.Queue()
         self.hot_thread_id = None
         self.windows = {}
-        root.title("HUNGER Local Assistant · v0.6.1")
-        root.geometry("1120x760")
-        root.minsize(880, 620)
+        root.title("HUNGER Local Assistant · v0.7.0")
+        root.geometry("1160x780")
+        root.minsize(920, 640)
         style = ttk.Style(root)
         style.theme_use("clam")
         style.configure("Treeview", rowheight=26)
         style.configure("Heading.TLabel", font=("맑은 고딕", 15, "bold"))
         root.option_add("*Font", ("맑은 고딕", 10))
-        header = ttk.Frame(root, padding=12)
+        header = ttk.Frame(root, padding=(12, 10, 12, 6))
         header.pack(fill="x")
         ttk.Label(header, text="HUNGER  /  LOCAL ASSISTANT", style="Heading.TLabel").pack(side="left")
-        ttk.Label(header, text="로컬 전용  ·  화면 인식 기본 꺼짐  ·  게임 중 사용 허용 여부 미확인").pack(
-            side="right"
-        )
+
+        prof_bar = ttk.Frame(header)
+        prof_bar.pack(side="right")
+        ttk.Label(prof_bar, text="활성 캐릭터").pack(side="left", padx=(0, 4))
+        self.profile_var = tk.StringVar()
+        self.profile_combo = ttk.Combobox(prof_bar, state="readonly", width=26, textvariable=self.profile_var)
+        self.profile_combo.pack(side="left", padx=(0, 4))
+        self.profile_combo.bind("<<ComboboxSelected>>", self.switch_profile_from_bar)
+        ttk.Button(prof_bar, text="프로필 관리", command=self.open_profiles).pack(side="left")
+        self._profile_ids = []
+        self._sync_profile_bar()
+
         buttons = ttk.Frame(root, padding=(12, 0))
         buttons.pack(fill="x")
         for label, fn in [
@@ -82,8 +91,9 @@ class App:
             ("오버레이 F6", self.toggle_hud),
             ("파밍 플래너", self.open_planner),
             ("가방 · 기대가치", self.open_valuation),
+            ("성장 가이드", self.open_growth),
             ("상인 · 출격 · 직업", self.open_economy),
-            ("파밍 지도", self.open_map),
+            ("인터랙티브 지도", self.open_map),
         ]:
             button = ttk.Button(buttons, text=label, command=fn)
             button.pack(side="left", padx=2)
@@ -149,22 +159,32 @@ class App:
         form = ttk.Frame(right)
         form.pack(fill="x", pady=12)
         for j, (key, label) in enumerate(
-            [("stash", "창고 보유량"), ("bag", "가방 보유량"), ("target", "개인 목표 수량")]
+            [
+                ("stash", "개인 창고 보유량"),
+                ("bag", "가방 보유량"),
+                ("shared", "공용 보관함 (계정)"),
+                ("target", "개인 목표 수량"),
+            ]
         ):
-            ttk.Label(form, text=label).grid(row=j, column=0, sticky="w", pady=4)
+            ttk.Label(form, text=label).grid(row=j, column=0, sticky="w", pady=3)
             v = tk.StringVar()
             self.fields[key] = v
             ttk.Entry(form, textvariable=v, width=14).grid(row=j, column=1, sticky="w", padx=8)
         ttk.Label(
             right,
-            text="빈칸 = 미확인 / 목표는 기본 규칙 적용. 0 = 직접 확인한 0개 또는 목표 해제.",
+            text="빈칸 = 미확인. 개인 목표 0이어도 진행 중 퀘스트 필요량은 유지됩니다. 공용 보관함은 확인 체크 시에만 합산.",
             wraplength=350,
         ).pack(anchor="w")
+        self.shared_usable = tk.BooleanVar()
         self.lock = tk.BooleanVar()
         self.known = tk.BooleanVar()
-        ttk.Checkbutton(right, text="개인 보호 (판매 추천 제외)", variable=self.lock).pack(anchor="w")
+        ttk.Checkbutton(right, text="공용 보관함 현재 캐릭터 사용 가능 확인", variable=self.shared_usable).pack(anchor="w")
+        ttk.Checkbutton(right, text="개인 보호 (처분 금지 · 퀘스트 부족과 병기)", variable=self.lock).pack(anchor="w")
         ttk.Checkbutton(right, text="제작법 이미 등록", variable=self.known).pack(anchor="w")
-        ttk.Button(right, text="수동 보유량 및 설정 저장", command=self.save).pack(anchor="w", pady=9)
+        act_row = ttk.Frame(right)
+        act_row.pack(fill="x", pady=8)
+        ttk.Button(act_row, text="수동 보유량 및 설정 저장", command=self.save).pack(side="left")
+        ttk.Button(act_row, text="지도에서 보기", command=self.open_selected_on_map).pack(side="left", padx=(6, 0))
         self.advice = tk.StringVar()
         ttk.Label(
             right,
@@ -207,6 +227,61 @@ class App:
         self.root.after(100, self.poll_hotkeys)
         self.root.after(250, self.poll_results)
         self.root.after(1500, self.watch)
+        if self.s.profiles.needs_setup():
+            self.root.after(200, self._maybe_first_run_profile)
+
+    def _maybe_first_run_profile(self):
+        try:
+            if self.root.winfo_exists() and self.root.winfo_viewable() and self.s.profiles.needs_setup():
+                self.open_profiles(first_run=True)
+        except tk.TclError:
+            pass
+
+    def _sync_profile_bar(self):
+        profiles = self.s.profiles.list_profiles()
+        self._profile_ids = [p.profile_id for p in profiles]
+        self.profile_combo["values"] = [p.display_tag for p in profiles]
+        if self.s.active_profile_id in self._profile_ids:
+            self.profile_combo.current(self._profile_ids.index(self.s.active_profile_id))
+        elif self._profile_ids:
+            self.profile_combo.current(0)
+
+    def switch_profile_from_bar(self, *_):
+        idx = self.profile_combo.current()
+        if 0 <= idx < len(self._profile_ids):
+            pid = self._profile_ids[idx]
+            if pid != self.s.active_profile_id:
+                self.s.profiles.switch(pid)
+                self.on_profile_switched()
+
+    def on_profile_switched(self):
+        """Invalidate pending OCR/caches and refresh all open windows on character profile switch."""
+        self.hover.stop("프로필 전환으로 이전 마우스 인식을 중지했습니다. F6으로 다시 시작하세요.")
+        if self.tool("scan"):
+            self.tool("scan").reset()
+        if self.tool("slots"):
+            self.tool("slots").reset()
+        if self.tool("planner"):
+            self.tool("planner").stop_journal()
+        self._sync_profile_bar()
+        prof = self.s.profiles.active()
+        self.status.set(f"활성 캐릭터 전환됨: {prof.display_tag} (이전 캐릭터 캐시·OCR 무효화 완료)")
+        if self.selected:
+            self.choose()
+        for name in ("planner", "valuation", "map", "economy", "growth", "diag"):
+            window = self.tool(name)
+            if window:
+                window.refresh()
+
+    def open_profiles(self, *, first_run: bool = False):
+        from profile_ui import ProfileManagerDialog
+
+        ProfileManagerDialog(self, first_run=first_run)
+
+    def open_growth(self):
+        from growth_ui import GrowthWindow
+
+        self.open_tool("growth", GrowthWindow)
 
     def tool(self, name):
         window = self.windows.get(name)
@@ -247,10 +322,17 @@ class App:
 
         self.open_tool("economy", EconomyWindow)
 
-    def open_map(self):
+    def open_map(self, *, focus_quest: str | None = None, focus_item: str | None = None):
         from farming_map import MapWindow
 
         self.open_tool("map", MapWindow)
+        win = self.tool("map")
+        if win and (focus_quest or focus_item):
+            win.focus_target(quest_id=focus_quest, item_id=focus_item)
+
+    def open_selected_on_map(self):
+        if self.selected:
+            self.open_map(focus_item=self.selected)
 
     def display_item(self, key):
         if not self.tree.exists(key):
@@ -264,7 +346,7 @@ class App:
     def stock_changed(self):
         if self.selected:
             self.choose()
-        for name in ("planner", "valuation", "map"):
+        for name in ("planner", "valuation", "map", "diag"):
             window = self.tool(name)
             if window:
                 window.refresh()
@@ -565,15 +647,14 @@ class App:
         self.hudtext.configure(text="아이템 선택 후 F6")
         for field in self.fields.values():
             field.set("")
+        self.shared_usable.set(False)
         self.lock.set(False)
         self.known.set(False)
 
     def stock_snapshot(self):
         return {
-            k: (qty, seen)
-            for k, qty, seen in self.s.db.execute(
-                "SELECT place,qty,seen FROM stock WHERE id=?", (self.selected,)
-            )
+            k: (self.s.count(self.selected, k), None)
+            for k in ("stash", "bag")
         }
 
     def choose(self, *_):
@@ -583,7 +664,8 @@ class App:
         self.selected = ids[0]
         i = self.s.db.execute("SELECT * FROM items WHERE id=?", (self.selected,)).fetchone()
         p = self.s.pref(self.selected)
-        self.title.set(f"{i['ko']}\n{i['en']}")
+        prof = self.s.profiles.active()
+        self.title.set(f"{i['ko']}\n{i['en']}  [{prof.display_tag}]")
         import json
 
         quests = "\n".join(json.loads(i["quests"])) or "기록 없음"
@@ -597,13 +679,16 @@ class App:
         for k in ("stash", "bag"):
             n = self.snapshot.get(k, (None, None))[0]
             self.fields[k].set("" if n is None else str(n))
+        shared_qty, shared_ok = self.s.profiles.get_shared_stash(self.selected)
+        self.fields["shared"].set("" if shared_qty is None else str(shared_qty))
+        self.shared_usable.set(bool(shared_ok))
         self.fields["target"].set("" if not p or p["target"] is None else str(p["target"]))
         self.lock.set(bool(p and p["locked"]))
         self.known.set(bool(p and p["recipe_known"]))
-        a, b = self.s.advice(i)
+        dec = self.s.recommend(self.selected)
         t, why = self.s.target(i)
-        self.advice.set(f"{a}\n{b}\n목표: {t if t is not None else '미설정'} ({why})")
-        self.hudtext.configure(text=f"{i['ko']}  |  {i['tier']}\n{price}\n{a} — {b}")
+        self.advice.set(f"{dec.badge}  ({dec.advice_label})\n{dec.advice_detail}\n목표: {t if t is not None else '미설정/확인 필요'} ({why})")
+        self.hudtext.configure(text=f"{dec.card_title}\n{dec.card_detail}")
 
     def save(self):
         if not self.selected:
@@ -612,28 +697,18 @@ class App:
             vals = {k: (int(v.get()) if v.get().strip() else None) for k, v in self.fields.items()}
             if any(v is not None and not 0 <= v <= 1000000 for v in vals.values()):
                 raise ValueError("0~1,000,000 사이의 정수")
-            # Blank clears knowledge, never silently becomes zero.
-            with self.s.db:
-                self.s.db.execute("BEGIN IMMEDIATE")
-                if self.stock_snapshot() != self.snapshot:
-                    self.choose()
-                    raise ValueError("재고가 변경되어 최신 수량을 불러왔습니다. 다시 확인하세요.")
-                for k in ("stash", "bag"):
-                    if vals[k] == self.snapshot.get(k, (None, None))[0]:
-                        continue
-                    if vals[k] is None:
-                        self.s.db.execute("DELETE FROM stock WHERE id=? AND place=?", (self.selected, k))
-                    else:
-                        self.s.db.execute(
-                            "INSERT OR REPLACE INTO stock(id,place,qty) VALUES(?,?,?)",
-                            (self.selected, k, vals[k]),
-                        )
-                self.s.db.execute(
-                    "INSERT OR REPLACE INTO preferences VALUES(?,?,?,?)",
-                    (self.selected, vals["target"], int(self.lock.get()), int(self.known.get())),
-                )
+            if self.stock_snapshot() != self.snapshot:
+                self.choose()
+                raise ValueError("재고가 변경되어 최신 수량을 불러왔습니다. 다시 확인하세요.")
+            for k in ("stash", "bag"):
+                if vals[k] != self.snapshot.get(k, (None, None))[0]:
+                    self.s.put(self.selected, k, vals[k])
+            self.s.profiles.set_shared_stash(
+                self.selected, vals["shared"], shared_usable=bool(self.shared_usable.get())
+            )
+            self.s.save_pref(self.selected, vals["target"], bool(self.lock.get()), bool(self.known.get()))
             self.stock_changed()
-            self.status.set("수동 보유량 및 개인 설정 저장 완료")
+            self.status.set(f"[{self.s.profiles.active().display_tag}] 수동 보유량 및 개인 설정 저장 완료")
         except Exception as e:
             messagebox.showerror("저장 실패", str(e))
 
@@ -646,6 +721,8 @@ class App:
             self.tool("scan").close()
         if self.tool("diag"):
             self.tool("diag").close()
+        if self.tool("growth"):
+            self.tool("growth").close()
         self.hover.close()
         if sys.platform == "win32" and self.hot_thread_id:
             ctypes.windll.user32.PostThreadMessageW(self.hot_thread_id, 0x12, 0, 0)

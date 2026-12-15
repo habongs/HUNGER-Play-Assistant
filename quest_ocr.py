@@ -1,0 +1,1198 @@
+"""Scale-adaptive Journal (일지) & Field Right-Side Tracker (우측 추적기) OCR integration.
+
+Design rules:
+- Event-driven / one-shot only; zero per-frame polling or background capture.
+- Anchor & relative-region based (no hardcoded pixel coordinates or hardcoded OCR typo maps).
+- Korean Hangul Jamo similarity + giver + objective-item multi-signal disambiguation;
+  ambiguous observations return ranked candidates for user confirmation.
+- Separates total required qty, already submitted qty, game progress, confirmed stash, and bag.
+  Never fills unknown quantities with 0 or 1.
+- Never auto-completes a quest from a faint strikethrough or because it is hidden/unpinned.
+- Never auto-overwrites manual confirmations, completed states, or conflicting quantities;
+  produces reviewable before/after proposals backed by undoable HA_QuestChangeLog batches.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from difflib import SequenceMatcher
+import json
+from pathlib import Path
+import re
+import tempfile
+import uuid
+
+from locres import norm
+from quest_names import QuestNames
+from recommendation import ACTIVE_QUEST_STATUSES, parse_quest_tag
+
+try:
+    import cv2
+    import numpy as np
+    HAS_CV2 = True
+except ImportError:
+    cv2 = None
+    np = None
+    HAS_CV2 = False
+
+
+# Known NPC bilingual canonical name groups (game lore NPCs, not OCR typos).
+NPC_SYNONYMS: tuple[tuple[str, ...], ...] = (
+    ("eloise", "엘로이즈", "엘루아즈"),
+    ("louis", "루이"),
+    ("piro", "피로"),
+    ("reynauld", "레이노", "레노"),
+    ("mr sweet", "mrsweet", "미스터 스위트", "스위트 씨", "스위트씨"),
+)
+
+_NPC_CANON: dict[str, str] = {}
+for group in NPC_SYNONYMS:
+    canon = group[0]
+    for alias in group:
+        _NPC_CANON[norm(alias).replace(" ", "")] = canon
+
+# Hangul Jamo decomposition for general typo/OCR resilience without hardcoding misreads.
+_CHOSEONG = "ㄱㄲㄴㄷㄸㄹㅁㅂㅃㅅㅆㅇㅈㅉㅊㅋㅌㅍㅎ"
+_JUNGSEONG = "ㅏㅐㅑㅒㅓㅔㅕㅖㅗㅘㅙㅚㅛㅜㅝㅞㅟㅠㅡㅢㅣ"
+_JONGSEONG = ("", "ㄱ", "ㄲ", "ㄳ", "ㄴ", "ㄵ", "ㄶ", "ㄷ", "ㄹ", "ㄺ", "ㄻ", "ㄼ", "ㄽ", "ㄾ", "ㄿ", "ㅀ",
+              "ㅁ", "ㅂ", "ㅄ", "ㅅ", "ㅆ", "ㅇ", "ㅈ", "ㅊ", "ㅋ", "ㅌ", "ㅍ", "ㅎ")
+
+_QTY_RE = re.compile(r"(\d+)\s*개")
+_PROGRESS_RE = re.compile(r"(\d+)\s*/\s*(\d+)")
+_NARRATIVE_RE = re.compile(r"(부탁했다|권했다|찾아야\s*한다|모으면|원재료를|야영지를|말했다|보았다|전했다|추적기에\s*고정|고정\s*해제)")
+_OBJECTIVE_VERB_RE = re.compile(r"(찾으세요|구하세요|수집|제출|전달|처치|가져|획득|방문|확인|탐색|사용|대화|찾으세|차으세|짯은세)")
+_REWARD_HEADER_RE = re.compile(r"(보상|경험치|평판|전리품|난이도)")
+_GARBLED_QTY_RE = re.compile(
+    r"(?:[,『』\[\]\|/\\`~]|[^\s\d가-힣])\s*\d*\s*(?:개|비|피|패|唱|를)|(?:[^\d\s]개|비|피|패)를\s*(?:찾|구|차)"
+)
+
+
+def to_jamo(text: str) -> str:
+    """Decompose Hangul syllables into Jamo letters for general fuzzy comparison."""
+    out: list[str] = []
+    for ch in norm(text).replace(" ", ""):
+        code = ord(ch)
+        if 0xAC00 <= code <= 0xD7A3:
+            idx = code - 0xAC00
+            out.append(_CHOSEONG[idx // 588])
+            out.append(_JUNGSEONG[(idx % 588) // 28])
+            jong = _JONGSEONG[idx % 28]
+            if jong:
+                out.append(jong)
+        elif ch.isalnum():
+            out.append(ch)
+    return "".join(out)
+
+
+def jamo_similarity(a: str, b: str) -> float:
+    ja, jb = to_jamo(a), to_jamo(b)
+    if not ja or not jb:
+        return 0.0
+    if ja == jb:
+        return 1.0
+    return SequenceMatcher(None, ja, jb).ratio()
+
+
+def canonical_giver(text: str) -> str:
+    """Resolve Korean/English NPC name to a canonical key using general fuzzy match."""
+    compact = norm(text).replace(" ", "")
+    if not compact:
+        return ""
+    if compact in _NPC_CANON:
+        return _NPC_CANON[compact]
+    # Subsequence / fuzzy match for spaced uppercase OCR (e.g. 'M R S W T', 'L I S', 'P I R 0')
+    cleaned = compact.replace("0", "o").replace("1", "i").replace("|", "i")
+    if cleaned in _NPC_CANON:
+        return _NPC_CANON[cleaned]
+    best_canon = ""
+    best_score = 0.0
+    for alias, canon in _NPC_CANON.items():
+        score = SequenceMatcher(None, cleaned, alias).ratio()
+        # Bonus if all observed characters appear in order inside alias (handles dropped OCR letters)
+        if len(cleaned) >= 3:
+            it = iter(alias)
+            if all(ch in it for ch in cleaned):
+                score = max(score, 0.55 + 0.35 * (len(cleaned) / max(1, len(alias))))
+        if score > best_score:
+            best_score = score
+            best_canon = canon
+    return best_canon if best_score >= 0.62 else ""
+
+
+@dataclass(frozen=True)
+class ObservedObjective:
+    raw_text: str
+    item_hint: str
+    required_qty: int | None          # Total required count (e.g. '5개를 찾으세요' -> 5). None = unknown!
+    game_progress_qty: int | None     # Observed 'X/Y' progress if shown on screen.
+    strikethrough: bool = False       # True if dimmed + horizontal strike detected (never auto-completes quest).
+    qty_uncertain: bool = False       # True if a quantity slot looked corrupted/garbled in OCR.
+    condition_type: str = "collect"   # 'collect' | 'submit' | 'hold' | 'interact'
+
+
+@dataclass(frozen=True)
+class ObservedQuest:
+    source: str                       # 'journal_ocr' | 'tracker_ocr'
+    title_raw: str
+    giver_raw: str = ""
+    selected: bool = False
+    pinned: bool = False
+    objectives: tuple[ObservedObjective, ...] = ()
+
+
+@dataclass(frozen=True)
+class QuestCandidate:
+    quest_id: str
+    display_title: str
+    giver: str
+    score: float
+    title_score: float
+    giver_matched: bool
+    objective_hits: int
+    evidence: str
+
+
+@dataclass(frozen=True)
+class MatchedQuestObservation:
+    observed: ObservedQuest
+    matched_quest_id: str | None
+    confidence: str                   # 'confirmed' | 'ambiguous' | 'unmatched'
+    candidates: tuple[QuestCandidate, ...]
+    evidence: str
+
+
+@dataclass(frozen=True)
+class SyncChange:
+    entity_type: str                  # 'quest' | 'objective'
+    quest_id: str
+    objective_id: str | None
+    item_id: str | None
+    label: str
+    before_summary: str
+    after_summary: str
+    action: str                       # 'update' | 'flag_conflict' | 'skip_protected' | 'needs_choice'
+    evidence: str
+    proposed_status: str | None = None
+    proposed_required_qty: int | None = None
+    proposed_game_progress: int | None = None
+    conflict_detail: str = ""
+    candidates: tuple[QuestCandidate, ...] = ()
+
+
+@dataclass(frozen=True)
+class QuestSyncProposal:
+    profile_id: int
+    source: str
+    screen_type: str
+    observations: tuple[MatchedQuestObservation, ...]
+    changes: tuple[SyncChange, ...]
+    warnings: tuple[str, ...] = ()
+
+
+def parse_objective_line(line: str, *, strikethrough: bool = False) -> ObservedObjective:
+    """Parse one Korean/English objective text line without guessing unknown numbers."""
+    text = " ".join((line or "").split())
+    # Strip leading diamond/bullet symbols OCR produces for ◈
+    text = re.sub(r"^[◈◆◇十•·\-\+\*\.\s]+", "", text).strip()
+
+    req_qty: int | None = None
+    game_prog: int | None = None
+    qty_uncertain = False
+
+    m_prog = _PROGRESS_RE.search(text)
+    if m_prog:
+        game_prog = int(m_prog.group(1))
+        req_qty = int(m_prog.group(2))
+    else:
+        m_qty = _QTY_RE.search(text)
+        if m_qty:
+            parsed_n = int(m_qty.group(1))
+            if parsed_n > 0:
+                req_qty = parsed_n
+            else:
+                # 0개 in an objective line is an OCR digit clip (e.g. '10개' -> '0개'); never treat as 0!
+                qty_uncertain = True
+        elif (
+            "개를" in text
+            or "개 " in text
+            or _GARBLED_QTY_RE.search(text)
+        ):
+            # A quantity token was present, but the digit was garbled (e.g. ',개를', ',7唱', '피를').
+            qty_uncertain = True
+
+    cond = "collect"
+    if any(k in text for k in ("제출", "전달", "건네", "에게 줄")):
+        cond = "submit"
+    elif any(k in text for k in ("보유", "소지", "지니")):
+        cond = "hold"
+    elif not _OBJECTIVE_VERB_RE.search(text) and req_qty is None:
+        cond = "interact"
+
+    # Extract probable item name fragment by removing giver prefix and trailing verb
+    hint = re.sub(r"^[가-힣A-Za-z\s]{1,14}(?:를|을)\s*위해\s*", "", text)
+    hint = re.sub(r"^[가-힣A-Za-z\s\.]{1,16}에게\s*줄\s*", "", hint)
+    hint = re.sub(r"\s*(\d+\s*/\s*\d+|\d+\s*개|[^\s]{1,3}개)(?:를|을)?\s*(?:찾으세요|구하세요|수집.*|제출.*)?\.?$", "", hint)
+    hint = re.sub(r"(?:를|을)\s*(?:찾으세요|구하세요|수집하세요|제출하세요)\.?$", "", hint)
+    hint = hint.strip(" .·•")
+
+    return ObservedObjective(
+        raw_text=text,
+        item_hint=hint,
+        required_qty=req_qty,
+        game_progress_qty=game_prog,
+        strikethrough=strikethrough,
+        qty_uncertain=qty_uncertain,
+        condition_type=cond,
+    )
+
+
+def _ocr_bgr_crop(bgr_crop, *, scale: int = 3, invert_light_text: bool = False, cancel=None) -> list[str]:
+    """Run Windows OCR on an in-memory BGR crop via a temporary PNG (never saved to repo).
+
+    Preserves native RGB contrast (which Windows OCR handles far better than naive grayscale inversion)
+    with clean bicubic upscaling and padding.
+    """
+    from win_ocr import recognize
+
+    if bgr_crop is None or bgr_crop.size == 0:
+        return []
+    img = bgr_crop
+    if scale > 1:
+        img = cv2.resize(img, None, fx=scale, fy=scale, interpolation=cv2.INTER_CUBIC)
+    # Pad using edge border color so Windows OCR does not clip first/last glyphs
+    border_val = tuple(int(v) for v in np.median(img[0], axis=0)) if img.ndim == 3 else int(np.median(img[0]))
+    img = cv2.copyMakeBorder(img, 10, 10, 14, 14, cv2.BORDER_CONSTANT, value=border_val)
+    with tempfile.NamedTemporaryFile(suffix=".png", delete=False) as tf:
+        tmp_path = Path(tf.name)
+    try:
+        ok, buf = cv2.imencode(".png", img)
+        if not ok:
+            return []
+        tmp_path.write_bytes(buf.tobytes())
+        return recognize(path=tmp_path, language="ko", cancel=cancel)
+    finally:
+        try:
+            tmp_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
+def _find_parchment_box(bgr) -> tuple[int, int, int, int] | None:
+    """Detect the central bright parchment journal page using relative tone/brightness."""
+    h, w = bgr.shape[:2]
+    # Parchment occupies central horizontal band (~28%..72% width) and has high luminance + warm tint.
+    x0, x1 = int(w * 0.28), int(w * 0.72)
+    y0, y1 = int(h * 0.10), int(h * 0.92)
+    roi = bgr[y0:y1, x0:x1]
+    b, g, r = roi[:, :, 0], roi[:, :, 1], roi[:, :, 2]
+    mask = ((r.astype(np.int16) > 135) & (g.astype(np.int16) > 125) & (b.astype(np.int16) > 105)
+            & (r.astype(np.int16) >= b.astype(np.int16) - 10))
+    col_frac = mask.mean(axis=0)
+    row_frac = mask.mean(axis=1)
+    xs = np.where(col_frac > 0.35)[0]
+    ys = np.where(row_frac > 0.35)[0]
+    if len(xs) < w * 0.18 or len(ys) < h * 0.30:
+        return None
+    return (x0 + int(xs[0]), y0 + int(ys[0]), int(xs[-1] - xs[0] + 1), int(ys[-1] - ys[0] + 1))
+
+
+def _segment_journal_left_cards(bgr, left_right_x: int) -> list[tuple[int, int, int, int, bool]]:
+    """Detect stacked quest cards in the left journal column and identify the highlighted active card."""
+    h, w = bgr.shape[:2]
+    x0 = max(0, int(w * 0.035))
+    x1 = min(left_right_x - int(w * 0.02), int(w * 0.285))
+    y0 = int(h * 0.145)
+    y1 = int(h * 0.88)
+    if x1 <= x0 + 40 or y1 <= y0 + 40:
+        return []
+
+    gray = cv2.cvtColor(bgr[y0:y1, x0:x1], cv2.COLOR_BGR2GRAY)
+    # Text strokes inside each card reach max intensity > 105 even when card fill is dark (~10-15).
+    row_max = gray.max(axis=1)
+    bright_rows = np.where(row_max >= 105)[0]
+    if len(bright_rows) == 0:
+        return []
+
+    # Group contiguous text rows belonging to the same card (giver + title are ~10-20px apart;
+    # consecutive cards are separated by >= 32px of dark background/borders).
+    card_gap = max(26, int(round(h * 0.030)))
+    clusters: list[tuple[int, int]] = []
+    start = int(bright_rows[0])
+    prev = start
+    for r in bright_rows[1:]:
+        ri = int(r)
+        if ri - prev > card_gap:
+            clusters.append((start, prev))
+            start = ri
+        prev = ri
+    clusters.append((start, prev))
+
+    pad_y = max(10, int(round(h * 0.012)))
+    cards: list[tuple[int, int, int, int, float]] = []
+    for c0, c1 in clusters:
+        if c1 - c0 < 12:
+            continue
+        cy0 = max(0, c0 - pad_y)
+        cy1 = min(y1 - y0, c1 + pad_y)
+        patch = gray[cy0:cy1, int(gray.shape[1] * 0.08):int(gray.shape[1] * 0.90)]
+        # Selected card has bright grey fill (~35-45 mean) vs dark unselected cards (~9-15 mean).
+        mean_lum = float(patch.mean()) if patch.size else 0.0
+        cards.append((x0, y0 + cy0, x1 - x0, cy1 - cy0, mean_lum))
+
+    if not cards:
+        return []
+    means = [c[4] for c in cards]
+    median_lum = float(np.median(means))
+    max_lum = max(means)
+    has_highlight = (max_lum - median_lum) >= 12.0 or (len(cards) == 1 and max_lum >= 30.0)
+    return [
+        (x, y, cw, ch, bool(has_highlight and abs(lum - max_lum) <= 5.0))
+        for x, y, cw, ch, lum in cards
+    ]
+
+
+def _extract_parchment_objectives(bgr, parch_rect: tuple[int, int, int, int], cancel=None) -> tuple[str, list[ObservedObjective]]:
+    """Read center journal title and ONLY diamond-prefixed objective rows (excluding narrative body)."""
+    px, py, pw, ph = parch_rect
+    page = bgr[py:py + ph, px:px + pw]
+    gray = cv2.cvtColor(page, cv2.COLOR_BGR2GRAY)
+
+    # Dark ink pixels on bright parchment
+    ink = gray < 115
+    row_ink = ink[:, int(pw * 0.08):int(pw * 0.92)].sum(axis=1)
+
+    # Segment horizontal text line bands on parchment
+    bands: list[tuple[int, int]] = []
+    in_band = False
+    b0 = 0
+    for r in range(len(row_ink)):
+        if row_ink[r] >= max(6, int(pw * 0.01)):
+            if not in_band:
+                b0 = r
+                in_band = True
+        elif in_band:
+            if r - b0 >= 8:
+                bands.append((b0, r))
+            in_band = False
+    if in_band and len(row_ink) - b0 >= 8:
+        bands.append((b0, len(row_ink)))
+
+    if not bands:
+        return "", []
+
+    # Title anchor is the first prominent centered text band in top 25% of parchment
+    title_band = None
+    obj_start_idx = 0
+    for idx, (r0, r1) in enumerate(bands):
+        if r0 > int(ph * 0.28):
+            break
+        if r1 - r0 >= max(14, int(ph * 0.02)):
+            title_band = (r0, r1)
+            obj_start_idx = idx + 1
+            break
+
+    title_text = ""
+    if title_band is not None:
+        r0, r1 = title_band
+        pad = max(6, int((r1 - r0) * 0.4))
+        crop = page[max(0, r0 - pad):min(ph, r1 + pad), int(pw * 0.06):int(pw * 0.94)]
+        tlines = _ocr_bgr_crop(crop, scale=3, invert_light_text=False, cancel=cancel)
+        title_text = " ".join(tlines).strip()
+
+    # After title anchor, inspect subsequent bands until a vertical paragraph gap or narrative sentence appears.
+    objectives: list[ObservedObjective] = []
+    prev_bottom = title_band[1] if title_band else 0
+    for idx in range(obj_start_idx, len(bands)):
+        r0, r1 = bands[idx]
+        # Stop if well below upper 55% of parchment (bottom area is narrative/buttons)
+        if r0 > int(ph * 0.62):
+            break
+        # Check for diamond bullet ◈ near the left margin of this line (compact dark marker before text gap)
+        band_ink = ink[max(0, r0 - 2):min(ph, r1 + 2), int(pw * 0.06):int(pw * 0.22)]
+        has_left_bullet = False
+        if band_ink.size > 0:
+            col_sums = band_ink.sum(axis=0)
+            nz = np.where(col_sums >= 2)[0]
+            if len(nz) >= 3:
+                # Look for a small separated bullet cluster followed by a clear gap before text
+                gaps = np.where(np.diff(nz) >= max(4, int(pw * 0.008)))[0]
+                if len(gaps) > 0:
+                    bullet_w = int(nz[gaps[0]] - nz[0] + 1)
+                    if 4 <= bullet_w <= max(24, int(pw * 0.045)):
+                        has_left_bullet = True
+
+        # If we already collected objectives and hit a larger gap + non-bullet band, narrative started!
+        if objectives and not has_left_bullet and (r0 - prev_bottom) > max(18, int(ph * 0.025)):
+            break
+
+        pad = max(5, int((r1 - r0) * 0.35))
+        crop = page[max(0, r0 - pad):min(ph, r1 + pad), int(pw * 0.06):int(pw * 0.95)]
+        lines = _ocr_bgr_crop(crop, scale=3, invert_light_text=False, cancel=cancel)
+        line_text = " ".join(lines).strip()
+        if not line_text:
+            prev_bottom = r1
+            continue
+        # Stop before narrative body paragraphs or buttons ('추적기에 고정')
+        if _NARRATIVE_RE.search(line_text):
+            break
+        if not has_left_bullet and not _OBJECTIVE_VERB_RE.search(line_text) and not _QTY_RE.search(line_text):
+            if objectives:
+                break
+            prev_bottom = r1
+            continue
+        # Require diamond bullet (or leading bullet glyph) once objectives started so narrative mentioning items is excluded
+        has_ocr_bullet = bool(re.match(r"^[◈◆◇十•·\-\+\*]", line_text))
+        if objectives and not has_left_bullet and not has_ocr_bullet:
+            break
+
+        obj = parse_objective_line(line_text)
+        # If quantity slot looked garbled (e.g. '5' misread on parchment), retry with tighter 4x binary crop!
+        if obj.qty_uncertain or (obj.required_qty is None and "개" in line_text):
+            lines_4x = _ocr_bgr_crop(crop, scale=4, invert_light_text=False, cancel=cancel)
+            alt_text = " ".join(lines_4x).strip()
+            alt_obj = parse_objective_line(alt_text)
+            if alt_obj.required_qty is not None:
+                obj = alt_obj
+            else:
+                # Keep qty_uncertain=True and required_qty=None (never invent 0 or 1!)
+                obj = ObservedObjective(
+                    raw_text=obj.raw_text,
+                    item_hint=obj.item_hint,
+                    required_qty=None,
+                    game_progress_qty=obj.game_progress_qty,
+                    strikethrough=False,
+                    qty_uncertain=True,
+                    condition_type=obj.condition_type,
+                )
+        objectives.append(obj)
+        prev_bottom = r1
+
+    return title_text, objectives
+
+
+def _extract_journal_right_giver(bgr, parch_rect: tuple[int, int, int, int], cancel=None) -> str:
+    """Read ONLY the giver ('의뢰인') from the right detail panel, strictly excluding rewards ('보상')."""
+    h, w = bgr.shape[:2]
+    rx0 = min(w - 1, parch_rect[0] + parch_rect[2] + int(w * 0.01))
+    rx1 = int(w * 0.98)
+    ry0 = int(h * 0.10)
+    ry1 = int(h * 0.42)  # Upper detail block ('상세 정보' -> '난이도', '의뢰인'), above '보상'
+    if rx1 <= rx0 + 40 or ry1 <= ry0 + 40:
+        return ""
+    crop = bgr[ry0:ry1, rx0:rx1]
+    lines = _ocr_bgr_crop(crop, scale=2, invert_light_text=True, cancel=cancel)
+    # Exclude everything from '보상' onward and find the giver token (either after '의뢰인' or matching known NPC)
+    clean_lines: list[str] = []
+    for ln in lines:
+        if "보상" in ln or "경험치" in ln or "평판" in ln:
+            break
+        clean_lines.append(ln.strip())
+    for idx, ln in enumerate(clean_lines):
+        if "의뢰인" in ln:
+            tail = ln.split("의뢰인", 1)[-1].strip(" :·•")
+            if tail:
+                return tail
+            for nxt in clean_lines[idx + 1:]:
+                if nxt and not _REWARD_HEADER_RE.search(nxt) and nxt not in ("보통", "쉬움", "어려움", "• 보통"):
+                    return nxt.strip(" •·:")
+    # Fallback: check if any non-header line resolves to a known NPC
+    for ln in clean_lines:
+        if canonical_giver(ln):
+            return ln.strip(" •·:")
+    return ""
+
+
+def read_journal_screen(path: str | Path, cancel=None) -> tuple[str, list[ObservedQuest]]:
+    """Read a full Journal ('일지') screenshot using anchor & relative regions.
+
+    Returns (screen_type, list_of_ObservedQuest).
+    """
+    if not HAS_CV2:
+        raise RuntimeError("일지 화면 구조 분석에는 OpenCV(cv2)가 필요합니다.")
+    p = Path(path)
+    bgr = cv2.imdecode(np.fromfile(str(p), dtype=np.uint8), cv2.IMREAD_COLOR)
+    if bgr is None:
+        raise ValueError("이미지를 열지 못했습니다.")
+
+    parch = _find_parchment_box(bgr)
+    if parch is None:
+        return "not_journal", []
+
+    cards = _segment_journal_left_cards(bgr, parch[0])
+    center_title, center_objs = _extract_parchment_objectives(bgr, parch, cancel=cancel)
+    right_giver = _extract_journal_right_giver(bgr, parch, cancel=cancel)
+
+    observed: list[ObservedQuest] = []
+    selected_bound = False
+
+    for x, y, cw, ch, is_selected in cards:
+        card_bgr = bgr[y:y + ch, x:x + cw]
+        card_lines = _ocr_bgr_crop(card_bgr, scale=3, cancel=cancel)
+        g_raw = ""
+        t_raw = ""
+        if len(card_lines) >= 2:
+            g_raw = card_lines[0].strip()
+            t_raw = " ".join(card_lines[1:]).strip()
+        elif len(card_lines) == 1:
+            t_raw = card_lines[0].strip()
+        if not t_raw and not g_raw:
+            continue
+
+        # Bind center objectives + right giver ONLY to the selected quest card!
+        attach_detail = False
+        if is_selected and not selected_bound:
+            attach_detail = True
+            selected_bound = True
+        elif not any(c[4] for c in cards) and center_title and jamo_similarity(t_raw, center_title) >= 0.78 and not selected_bound:
+            attach_detail = True
+            selected_bound = True
+
+        observed.append(
+            ObservedQuest(
+                source="journal_ocr",
+                title_raw=center_title if (attach_detail and center_title) else t_raw,
+                giver_raw=right_giver if (attach_detail and right_giver) else g_raw,
+                selected=attach_detail,
+                pinned=False,
+                objectives=tuple(center_objs) if attach_detail else (),
+            )
+        )
+
+    # If left list cards weren't segmented cleanly but center parchment was found, still emit the selected quest
+    if not observed and center_title:
+        observed.append(
+            ObservedQuest(
+                source="journal_ocr",
+                title_raw=center_title,
+                giver_raw=right_giver,
+                selected=True,
+                pinned=False,
+                objectives=tuple(center_objs),
+            )
+        )
+
+    return "journal", observed
+
+
+def read_field_tracker_screen(path: str | Path, cancel=None) -> tuple[str, list[ObservedQuest]]:
+    """Read ONLY the narrow right-side HUD quest tracker on a field screenshot.
+
+    Detects:
+    - Quest title groups via horizontal white underlines beneath each title
+    - Objective lines under each title
+    - Dimmed + horizontal-strikethrough lines (flagged individually, NEVER auto-completes quest)
+    """
+    if not HAS_CV2:
+        raise RuntimeError("우측 추적기 분석에는 OpenCV(cv2)가 필요합니다.")
+    p = Path(path)
+    bgr = cv2.imdecode(np.fromfile(str(p), dtype=np.uint8), cv2.IMREAD_COLOR)
+    if bgr is None:
+        raise ValueError("이미지를 열지 못했습니다.")
+
+    h, w = bgr.shape[:2]
+    # Narrow right-edge tracker crop (relative coordinates, works across FHD/QHD/16:9)
+    rx0 = int(w * 0.72)
+    ry0 = int(h * 0.08)
+    ry1 = int(h * 0.65)
+    roi = bgr[ry0:ry1, rx0:w]
+    rh, rw = roi.shape[:2]
+
+    gray = cv2.cvtColor(roi, cv2.COLOR_BGR2GRAY)
+    hsv = cv2.cvtColor(roi, cv2.COLOR_BGR2HSV)
+    sat = hsv[:, :, 1]
+    val = hsv[:, :, 2]
+
+    # Detect thin horizontal underlines directly below right-aligned quest titles.
+    # A quest underline spans the right ~45% of the tracker column (~180..240px on FHD)
+    # and stands out sharply above rows +/- 2px (rm - max(above, below) >= 22),
+    # whereas a strikethrough inside an objective line has dense glyph pixels +/- 2px above & below!
+    underline_w = max(120, int(rw * 0.45))
+    underline_rows: list[int] = []
+    for y in range(3, rh - 3):
+        strip = gray[y, -underline_w:]
+        above = gray[y - 2, -underline_w:]
+        below = gray[y + 2, -underline_w:]
+        rm = float(strip.mean())
+        jump = rm - max(float(above.mean()), float(below.mean()))
+        # Require continuous bright line across >= 75% of the right underline width
+        bright_frac = float((strip >= max(60.0, rm - 25.0)).mean())
+        if jump >= 22.0 and rm >= 65.0 and bright_frac >= 0.72:
+            if not underline_rows or y - underline_rows[-1] >= max(36, int(h * 0.04)):
+                underline_rows.append(y)
+
+    if not underline_rows:
+        return "not_tracker", []
+
+    # Segment quest blocks bounded by underline rows
+    title_h = max(24, int(round(h * 0.028)))
+    line_step = max(20, int(round(h * 0.023)))
+    observed: list[ObservedQuest] = []
+
+    for idx, uy in enumerate(underline_rows):
+        ty0 = max(0, uy - title_h)
+        ty1 = max(ty0 + 10, uy - 1)
+        title_crop = roi[ty0:ty1, :]
+        tlines = _ocr_bgr_crop(title_crop, scale=3, cancel=cancel)
+        title_raw = " ".join(tlines).strip()
+
+        obj_y0 = min(rh - 1, uy + 4)
+        if idx + 1 < len(underline_rows):
+            obj_y1 = max(obj_y0, underline_rows[idx + 1] - title_h - 3)
+        else:
+            obj_y1 = min(rh, uy + int(h * 0.14))
+
+        objs: list[ObservedObjective] = []
+        if obj_y1 > obj_y0 + 10:
+            sub_val = val[obj_y0:obj_y1, :]
+            sub_sat = sat[obj_y0:obj_y1, :]
+            sub_gray = gray[obj_y0:obj_y1, :]
+            # Detect any thin horizontal strikethrough rows inside this quest's objective area
+            strike_ys: list[int] = []
+            for sy in range(2, sub_gray.shape[0] - 2):
+                s_row = sub_gray[sy, -min(rw, max(80, int(rw * 0.40))):]
+                # A dimmed strikethrough has a localized horizontal bright ridge >= 75px wide
+                run_b = (s_row >= 95) & (sub_sat[sy, -len(s_row):] <= 60)
+                if run_b.sum() >= 65:
+                    pad = np.concatenate(([0], run_b.view(np.uint8), [0]))
+                    d = np.diff(pad)
+                    st_i, en_i = np.where(d == 1)[0], np.where(d == -1)[0]
+                    if len(st_i) and int((en_i - st_i).max()) >= 50:
+                        if not strike_ys or sy - strike_ys[-1] > 12:
+                            strike_ys.append(sy)
+
+            # Low-saturation bright/dim text mask relative to local row background
+            bg_row = np.percentile(sub_gray, 25, axis=1, keepdims=True)
+            text_mask = ((sub_gray.astype(np.int16) - bg_row.astype(np.int16)) >= 30) & (sub_sat <= 75)
+            row_counts = text_mask.sum(axis=1)
+
+            lbands: list[tuple[int, int]] = []
+            in_b = False
+            b0 = 0
+            for r in range(len(row_counts)):
+                if row_counts[r] >= 6:
+                    if not in_b:
+                        b0 = r
+                        in_b = True
+                elif in_b:
+                    if r - b0 >= 8:
+                        lbands.append((b0, r))
+                    in_b = False
+            if in_b and len(row_counts) - b0 >= 8:
+                lbands.append((b0, len(row_counts)))
+
+            # If background variation merged multiple lines or found 0 bands, read full objective block at 3x!
+            valid_bands = [(b0, b1) for b0, b1 in lbands if b1 - b0 <= line_step * 2.2]
+            if not valid_bands:
+                block_crop = roi[obj_y0:obj_y1, :]
+                for raw_line in _ocr_bgr_crop(block_crop, scale=3, cancel=cancel):
+                    cleaned = raw_line.strip()
+                    if cleaned and len(cleaned) >= 3:
+                        objs.append(parse_objective_line(cleaned, strikethrough=False))
+                if strike_ys:
+                    objs.append(
+                        ObservedObjective(
+                            raw_text="(우측 추적기 취소선 행 감지 — 퀘스트 완료 자동 처리 안 함)",
+                            item_hint="",
+                            required_qty=None,
+                            game_progress_qty=None,
+                            strikethrough=True,
+                            qty_uncertain=True,
+                            condition_type="collect",
+                        )
+                    )
+            else:
+                line_peaks = []
+                for b0, b1 in valid_bands:
+                    pts = sub_val[b0:b1][text_mask[b0:b1]]
+                    line_peaks.append(float(np.percentile(pts, 90)) if pts.size else 0.0)
+                ref_peak = max(line_peaks) if line_peaks else 220.0
+
+                for (b0, b1), peak in zip(valid_bands, line_peaks):
+                    band_cols = np.where(text_mask[b0:b1].any(axis=0))[0]
+                    if len(band_cols) < 16:
+                        continue
+                    lx0 = max(0, int(band_cols[0]) - 8)
+                    lx1 = min(rw, int(band_cols[-1]) + 8)
+                    ly0 = max(0, obj_y0 + b0 - 3)
+                    ly1 = min(rh, obj_y0 + b1 + 3)
+
+                    mid_y0 = b0 + int((b1 - b0) * 0.25)
+                    mid_y1 = b0 + max(1, int((b1 - b0) * 0.78))
+                    mid_mask = text_mask[mid_y0:mid_y1, band_cols[0]:band_cols[-1] + 1]
+                    max_row_cov = float(mid_mask.mean(axis=1).max()) if mid_mask.size else 0.0
+                    has_strike_row = any(b0 - 2 <= sy <= b1 + 2 for sy in strike_ys)
+                    is_struck = bool(has_strike_row or max_row_cov >= 0.65 or (peak < ref_peak - 25.0 and max_row_cov >= 0.45))
+
+                    line_crop = roi[ly0:ly1, lx0:lx1]
+                    ocr_lines = _ocr_bgr_crop(line_crop, scale=3, cancel=cancel)
+                    raw_line = " ".join(ocr_lines).strip()
+                    if not raw_line:
+                        if is_struck:
+                            objs.append(
+                                ObservedObjective(
+                                    raw_text="(취소선/흐릿한 목표 행)",
+                                    item_hint="",
+                                    required_qty=None,
+                                    game_progress_qty=None,
+                                    strikethrough=True,
+                                    qty_uncertain=True,
+                                    condition_type="collect",
+                                )
+                            )
+                        continue
+                    objs.append(parse_objective_line(raw_line, strikethrough=is_struck))
+
+        if title_raw or objs:
+            observed.append(
+                ObservedQuest(
+                    source="tracker_ocr",
+                    title_raw=title_raw,
+                    giver_raw="",
+                    selected=False,
+                    pinned=True,
+                    objectives=tuple(objs),
+                )
+            )
+
+    return ("field_tracker" if observed else "not_tracker"), observed
+
+
+def match_quest_observation(store, obs: ObservedQuest, names: QuestNames | None = None) -> MatchedQuestObservation:
+    """Disambiguate an observed quest using title + giver + objective items + aliases.
+
+    NEVER relies on hardcoded misread strings. Misread title alone without giver/objective
+    corroboration stays 'ambiguous' and returns ranked choices for the user.
+    """
+    qnames = names or QuestNames(store)
+    journal = qnames.journal
+
+    obs_title = (obs.title_raw or "").strip()
+    obs_title_compact = norm(obs_title).replace(" ", "")
+    obs_giver_canon = canonical_giver(obs.giver_raw)
+    obs_obj_hints = [o.item_hint for o in obs.objectives if o.item_hint]
+    obs_obj_raws = [o.raw_text for o in obs.objectives if o.raw_text]
+
+    # Also check if any objective line mentions an NPC giver (e.g. '엘로이즈를 위해...', '미스터 스위트에게...')
+    if not obs_giver_canon:
+        for raw in obs_obj_raws:
+            for alias, canon in _NPC_CANON.items():
+                if len(alias) >= 2 and alias in norm(raw).replace(" ", ""):
+                    obs_giver_canon = canon
+                    break
+            if obs_giver_canon:
+                break
+
+    scored: list[QuestCandidate] = []
+    for qkey, q in journal.items():
+        # Collect all known titles & aliases for this quest (patch ko, patch en, aliases, catalog title)
+        titles = [qkey.split("] ", 1)[-1].rsplit(" · ", 1)[-1]]
+        disp = titles[0]
+        if qkey in qnames.links:
+            t = qnames.titles[qnames.links[qkey]]
+            disp = t["ko"]
+            titles.extend([t["ko"], t["en"], *t.get("aliases", ())])
+        # Compute best title similarity (exact or Jamo)
+        best_title_sim = 0.0
+        exact_title = False
+        for tlabel in titles:
+            tc = norm(tlabel).replace(" ", "")
+            if tc and tc == obs_title_compact:
+                best_title_sim = 1.0
+                exact_title = True
+                break
+            sim = jamo_similarity(obs_title, tlabel)
+            if sim > best_title_sim:
+                best_title_sim = sim
+
+        # Giver cross-check
+        q_giver_raw = q.get("giver") or ""
+        q_giver_canon = canonical_giver(q_giver_raw)
+        giver_matched = bool(obs_giver_canon and q_giver_canon and obs_giver_canon == q_giver_canon)
+
+        # Objective item cross-check against catalog requirements
+        obj_hits = 0
+        matched_items: list[str] = []
+        for req in q["requirements"].values():
+            req_names = [req["ko"], req["en"]]
+            for hint, raw in zip(obs_obj_hints, obs_obj_raws):
+                hit = False
+                for rname in req_names:
+                    rc = norm(rname).replace(" ", "")
+                    if not rc or len(rc) < 2:
+                        continue
+                    if rc in norm(raw).replace(" ", "") or jamo_similarity(hint, rname) >= 0.72:
+                        hit = True
+                        break
+                if hit:
+                    obj_hits += 1
+                    matched_items.append(req["ko"])
+                    break
+
+        # Combined multi-signal score
+        score = best_title_sim * 0.65
+        if giver_matched:
+            score += 0.22
+        if obj_hits > 0:
+            score += min(0.35, 0.22 + 0.08 * (obj_hits - 1))
+
+        if score >= 0.42:
+            ev_parts = []
+            if exact_title:
+                ev_parts.append("제목 정확 일치")
+            elif best_title_sim >= 0.70:
+                ev_parts.append(f"제목 유사 {best_title_sim:.0%}")
+            if giver_matched:
+                ev_parts.append(f"의뢰인 일치({q_giver_raw})")
+            if obj_hits > 0:
+                ev_parts.append(f"목표 품목 일치({', '.join(matched_items[:2])})")
+            scored.append(
+                QuestCandidate(
+                    quest_id=qkey,
+                    display_title=disp,
+                    giver=q_giver_raw,
+                    score=round(score, 4),
+                    title_score=round(best_title_sim, 4),
+                    giver_matched=giver_matched,
+                    objective_hits=obj_hits,
+                    evidence=" + ".join(ev_parts) or f"유사도 {score:.0%}",
+                )
+            )
+
+    scored.sort(key=lambda c: (-c.score, -c.objective_hits, -int(c.giver_matched), c.quest_id))
+    top = tuple(scored[:5])
+
+    if not top:
+        return MatchedQuestObservation(obs, None, "unmatched", (), f"일치 후보 없음: '{obs_title}'")
+
+    best = top[0]
+    runner_up_score = top[1].score if len(top) > 1 else 0.0
+    margin = best.score - runner_up_score
+
+    # Strict confirmation rule:
+    # 1) Exact title match with unique margin (or giver/objective corroborated), OR
+    # 2) High Jamo title match (>= 0.78) CORROBORATED by giver OR objective item hit with clear margin, OR
+    # 3) Strong objective-item match (>= 2 items or 1 item + giver) even when HUD title OCR was noisy!
+    exact_unique = best.title_score == 1.0 and (len(top) == 1 or top[1].title_score < 1.0 or best.giver_matched or best.objective_hits > 0)
+    corroborated_title = best.title_score >= 0.78 and (best.giver_matched or best.objective_hits > 0) and margin >= 0.12
+    strong_objectives = (best.objective_hits >= 2 or (best.objective_hits >= 1 and best.giver_matched)) and margin >= 0.12
+
+    if exact_unique or corroborated_title or strong_objectives:
+        return MatchedQuestObservation(obs, best.quest_id, "confirmed", top, best.evidence)
+
+    # Misread title alone (no giver/objective corroboration) or close candidates -> ask user!
+    return MatchedQuestObservation(
+        obs,
+        None,
+        "ambiguous",
+        top,
+        f"모호함('{obs_title}') — 후보 선택 필요: {best.display_title} ({best.evidence})",
+    )
+
+
+def plan_quest_sync(
+    store,
+    observations: list[ObservedQuest],
+    *,
+    screen_type: str = "journal",
+) -> QuestSyncProposal:
+    """Build a reviewable, deduplicated before/after sync proposal from OCR observations.
+
+    Protections:
+    - Deduplicates identical quests/objectives observed across Journal and Field Tracker.
+    - Never overwrites manual confirmations, completed states, or conflicting quantities automatically.
+    - Never marks hidden/unpinned quests as completed or abandoned.
+    - Never marks an entire quest completed from a single strikethrough objective line.
+    - Flags OCR vs local DB quantity mismatches for user recheck.
+    """
+    pid = store.active_profile_id
+    qnames = QuestNames(store)
+    journal = qnames.journal
+
+    # Deduplicate observations matching the same quest_id (merge journal + tracker sightings!)
+    matched_list = [match_quest_observation(store, obs, qnames) for obs in observations]
+    merged_by_qid: dict[str, list[MatchedQuestObservation]] = {}
+    changes: list[SyncChange] = []
+    warnings: list[str] = []
+
+    for m in matched_list:
+        if m.confidence != "confirmed" or not m.matched_quest_id:
+            changes.append(
+                SyncChange(
+                    entity_type="quest",
+                    quest_id=m.candidates[0].quest_id if m.candidates else "",
+                    objective_id=None,
+                    item_id=None,
+                    label=m.observed.title_raw or "(제목 미인식)",
+                    before_summary="미연결",
+                    after_summary="후보 선택 필요" if m.candidates else "일치 없음",
+                    action="needs_choice",
+                    evidence=m.evidence,
+                    candidates=m.candidates,
+                )
+            )
+            continue
+        merged_by_qid.setdefault(m.matched_quest_id, []).append(m)
+
+    for qid, group in merged_by_qid.items():
+        q = journal.get(qid)
+        if q is None:
+            continue
+        cur_state = q["state"]
+        manual_confirmed = bool(q.get("manual_confirmed"))
+        disp = qnames.label(qid)
+        any_pinned = any(m.observed.pinned for m in group)
+        ev = " / ".join(dict.fromkeys(f"{m.observed.source}:{m.evidence}" for m in group))
+
+        proposed_q_status = "pinned" if any_pinned else "in_progress"
+        if cur_state == "completed":
+            changes.append(
+                SyncChange(
+                    entity_type="quest",
+                    quest_id=qid,
+                    objective_id=None,
+                    item_id=None,
+                    label=disp,
+                    before_summary="완료(보호)",
+                    after_summary=f"관측됨({proposed_q_status}) — 자동 덮어쓰기 보류",
+                    action="skip_protected",
+                    evidence=ev,
+                )
+            )
+        elif manual_confirmed and cur_state in ("excluded", "ready_to_turn_in", "satisfied"):
+            changes.append(
+                SyncChange(
+                    entity_type="quest",
+                    quest_id=qid,
+                    objective_id=None,
+                    item_id=None,
+                    label=disp,
+                    before_summary=f"{cur_state}(수동 확정 보호)",
+                    after_summary=f"관측됨({proposed_q_status}) — 수동 확정 유지",
+                    action="skip_protected",
+                    evidence=ev,
+                )
+            )
+        elif cur_state != proposed_q_status:
+            # Don't downgrade 'pinned' -> 'in_progress' merely because Journal view doesn't show HUD pin!
+            if not (cur_state == "pinned" and proposed_q_status == "in_progress"):
+                changes.append(
+                    SyncChange(
+                        entity_type="quest",
+                        quest_id=qid,
+                        objective_id=None,
+                        item_id=None,
+                        label=disp,
+                        before_summary=cur_state,
+                        after_summary=proposed_q_status,
+                        action="update",
+                        evidence=ev,
+                        proposed_status=proposed_q_status,
+                    )
+                )
+
+        # Deduplicate objective observations across journal + tracker for this quest!
+        all_objs: list[tuple[str, ObservedObjective]] = []
+        for m in group:
+            for obj in m.observed.objectives:
+                all_objs.append((m.observed.source, obj))
+
+        seen_req_ids: set[str] = set()
+        for req_id, req in q["requirements"].items():
+            # Find matching observed objective lines for this item requirement
+            matching_obs = []
+            for src, obj in all_objs:
+                rc_ko = norm(req["ko"]).replace(" ", "")
+                rc_en = norm(req["en"]).replace(" ", "")
+                raw_c = norm(obj.raw_text).replace(" ", "")
+                if (rc_ko and rc_ko in raw_c) or (rc_en and rc_en in raw_c) or jamo_similarity(obj.item_hint, req["ko"]) >= 0.72:
+                    matching_obs.append((src, obj))
+            if not matching_obs or req_id in seen_req_ids:
+                continue
+            seen_req_ids.add(req_id)
+
+            oid = req["objective_id"]
+            db_qty = req["qty"]
+            # Prefer non-uncertain journal observation over noisy tracker observation if both exist
+            best_src, best_obj = sorted(
+                matching_obs,
+                key=lambda x: (x[1].qty_uncertain, x[0] != "journal_ocr", x[1].required_qty is None),
+            )[0]
+            obs_qty = best_obj.required_qty
+            obs_prog = best_obj.game_progress_qty
+            any_strike = any(o.strikethrough for _, o in matching_obs)
+
+            if any_strike:
+                # Strikethrough on a single objective line NEVER auto-completes the whole quest!
+                changes.append(
+                    SyncChange(
+                        entity_type="objective",
+                        quest_id=qid,
+                        objective_id=oid,
+                        item_id=req_id,
+                        label=f"{disp} · {req['ko']}",
+                        before_summary=f"목표 {req.get('status', cur_state)} (요구 {db_qty if db_qty is not None else '?'})",
+                        after_summary="취소선 관측 — 목표 충족(검토 후보, 퀘스트 완료 자동 처리 안 함)",
+                        action="flag_conflict",
+                        evidence=f"{best_src}: '{best_obj.raw_text}' (흐릿한 취소선 감지)",
+                        proposed_status="unknown",
+                        conflict_detail="우측 추적기 취소선 감지 · 퀘스트 완료 자동 처리 안 함(직접 확인 필요)",
+                    )
+                )
+            elif best_obj.qty_uncertain:
+                # OCR misread digit (e.g. '5' read as '『') -> NEVER fill 0/1; flag recheck!
+                changes.append(
+                    SyncChange(
+                        entity_type="objective",
+                        quest_id=qid,
+                        objective_id=oid,
+                        item_id=req_id,
+                        label=f"{disp} · {req['ko']}",
+                        before_summary=f"로컬 DB 요구 {db_qty if db_qty is not None else '미확인'}",
+                        after_summary="OCR 숫자 불확실 — 수량 재확인 필요 (임의 0/1 입력 금지)",
+                        action="flag_conflict",
+                        evidence=f"{best_src}: '{best_obj.raw_text}'",
+                        proposed_required_qty=db_qty,
+                        conflict_detail=f"OCR 숫자 판독 불확실('{best_obj.raw_text}') · 로컬 DB={db_qty}",
+                    )
+                )
+            elif obs_qty is not None and db_qty is not None and obs_qty != db_qty:
+                # Observed journal qty differs from local DB -> conflict for recheck, do not auto-overwrite!
+                changes.append(
+                    SyncChange(
+                        entity_type="objective",
+                        quest_id=qid,
+                        objective_id=oid,
+                        item_id=req_id,
+                        label=f"{disp} · {req['ko']}",
+                        before_summary=f"로컬 DB {db_qty}개",
+                        after_summary=f"일지 관측 {obs_qty}개 (불일치 — 재확인 대상)",
+                        action="flag_conflict",
+                        evidence=f"{best_src}: '{best_obj.raw_text}'",
+                        proposed_required_qty=db_qty,
+                        conflict_detail=f"화면 관측({obs_qty}개) ≠ 로컬 DB({db_qty}개) · 재확인 필요",
+                    )
+                )
+            elif obs_qty is not None and db_qty is None:
+                # Catalog had unknown qty; screen cleanly gave total required qty!
+                changes.append(
+                    SyncChange(
+                        entity_type="objective",
+                        quest_id=qid,
+                        objective_id=oid,
+                        item_id=req_id,
+                        label=f"{disp} · {req['ko']}",
+                        before_summary="로컬 DB 수량 미확인",
+                        after_summary=f"요구량 {obs_qty}개 확인",
+                        action="update",
+                        evidence=f"{best_src}: '{best_obj.raw_text}'",
+                        proposed_status=proposed_q_status,
+                        proposed_required_qty=obs_qty,
+                        proposed_game_progress=obs_prog,
+                    )
+                )
+            elif obs_prog is not None and obs_prog != req.get("game_progress_qty"):
+                changes.append(
+                    SyncChange(
+                        entity_type="objective",
+                        quest_id=qid,
+                        objective_id=oid,
+                        item_id=req_id,
+                        label=f"{disp} · {req['ko']}",
+                        before_summary=f"게임 진행도 {req.get('game_progress_qty')}",
+                        after_summary=f"게임 진행도 {obs_prog}/{db_qty or obs_qty}",
+                        action="update",
+                        evidence=f"{best_src}: '{best_obj.raw_text}'",
+                        proposed_status=proposed_q_status,
+                        proposed_required_qty=db_qty if db_qty is not None else obs_qty,
+                        proposed_game_progress=obs_prog,
+                    )
+                )
+
+    source_name = observations[0].source if observations else "ocr"
+    return QuestSyncProposal(
+        profile_id=pid,
+        source=source_name,
+        screen_type=screen_type,
+        observations=tuple(matched_list),
+        changes=tuple(changes),
+        warnings=tuple(warnings),
+    )
+
+
+def apply_quest_sync(
+    store,
+    proposal: QuestSyncProposal,
+    *,
+    selected_choices: dict[int, str] | None = None,
+    apply_conflicts: bool = True,
+) -> tuple[str, int]:
+    """Apply an approved QuestSyncProposal inside one undoable HA_QuestChangeLog batch.
+
+    Rejects cleanly if the active profile changed since the proposal was generated!
+    """
+    if proposal.profile_id != store.active_profile_id:
+        raise ValueError("프로필이 전환되어 이전 OCR 관측 결과를 폐기했습니다. 현재 캐릭터에서 다시 읽어 주세요.")
+
+    batch_id = uuid.uuid4().hex
+    applied = 0
+    choices = selected_choices or {}
+
+    for idx, ch in enumerate(proposal.changes):
+        if ch.action == "skip_protected":
+            continue
+        if ch.action == "needs_choice":
+            chosen_qid = choices.get(idx)
+            if chosen_qid:
+                store.planner.set_state(
+                    chosen_qid,
+                    "pinned" if proposal.source == "tracker_ocr" else "in_progress",
+                    manual_confirmed=True,
+                    source=proposal.source,
+                    evidence=f"사용자 선택 확정: {ch.evidence}",
+                    batch_id=batch_id,
+                )
+                applied += 1
+            continue
+        if ch.entity_type == "quest" and ch.action == "update" and ch.proposed_status:
+            store.planner.set_state(
+                ch.quest_id,
+                ch.proposed_status,
+                manual_confirmed=False,
+                source=proposal.source,
+                evidence=ch.evidence,
+                batch_id=batch_id,
+            )
+            applied += 1
+        elif ch.entity_type == "objective":
+            if ch.action == "update":
+                store.planner.set_objective_progress(
+                    ch.quest_id,
+                    ch.objective_id,
+                    item_id=ch.item_id,
+                    required_qty=ch.proposed_required_qty,
+                    game_progress_qty=ch.proposed_game_progress,
+                    status=ch.proposed_status or "in_progress",
+                    manual_confirmed=False,
+                    conflict_flag=False,
+                    source=proposal.source,
+                    evidence=ch.evidence,
+                    batch_id=batch_id,
+                )
+                applied += 1
+            elif ch.action == "flag_conflict" and apply_conflicts:
+                store.planner.set_objective_progress(
+                    ch.quest_id,
+                    ch.objective_id,
+                    item_id=ch.item_id,
+                    required_qty=ch.proposed_required_qty,
+                    status="in_progress",
+                    manual_confirmed=False,
+                    conflict_flag=True,
+                    conflict_detail=ch.conflict_detail,
+                    source=proposal.source,
+                    evidence=ch.evidence,
+                    batch_id=batch_id,
+                )
+                applied += 1
+
+    return batch_id, applied

@@ -505,7 +505,7 @@ class VisionV2Tests(unittest.TestCase):
         self.assertEqual(store.count("ID_BackBag_Common02", "stash"), 2)
 
         diag1 = session.last_diag
-        self.assertEqual(diag1["version"], "0.6.1")
+        self.assertEqual(diag1["version"], "0.7.0")
         self.assertEqual(diag1["selected_engine"], "opencv_v2")
         self.assertEqual(diag1["executed_engine"], "legacy")
         self.assertEqual(diag1["ocr_ms"], 41.5)

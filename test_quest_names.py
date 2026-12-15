@@ -56,7 +56,7 @@ class QuestNameTests(unittest.TestCase):
         self.assertTrue(self.s.pref("fruit")["locked"])
         q = self.s.planner.journal()
         self.assertEqual(q[MAIN]["state"], "completed")
-        self.assertEqual(q[DAILY]["state"], "ignored")
+        self.assertEqual(q[DAILY]["state"], "excluded")
         self.assertEqual(q[MAIN]["requirements"]["fruit"]["qty"], 3)
         self.assertIsNone(q[DAILY]["requirements"]["fruit"]["qty"])
 

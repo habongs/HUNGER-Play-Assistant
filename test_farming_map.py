@@ -70,6 +70,7 @@ class FarmingMapTest(unittest.TestCase):
         self.assertEqual(len(self.map.pins()), 1)
 
     def test_only_known_deficits_one_stop_per_item(self):
+        self.s.planner.set_state("[메인] 수확", "in_progress")
         for item, x in zip("abcde", (10, 80, 1, 2, 3)):
             self.map.add(x, 0, "밭", item)
             self.s.save_pref(item, 5, False, False)

@@ -122,9 +122,18 @@ class Session:
         ocr_ms = _safe_num(wkr, "ocr_ms", 0.0)
         if total_ms is None:
             total_ms = _safe_num(wkr, "total_ms", 0.0)
+        prof_tag = ""
+        prof_id = getattr(self.store, "active_profile_id", 1)
+        if hasattr(self.store, "profiles"):
+            try:
+                prof_tag = self.store.profiles.active().display_tag
+            except Exception:
+                prof_tag = ""
         self.last_diag = {
-            "version": "0.6.1",
+            "version": "0.7.0",
             "ts_utc": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            "profile_id": prof_id,
+            "profile_tag": prof_tag,
             "ok": ok,
             "reason": reason,
             "retry": bool(retry),
@@ -157,7 +166,8 @@ class Session:
         worker, result = self.worker, queue.SimpleQueue()
         retry = sample is not None and self.tries > 1
         started = time.perf_counter()
-        self.pending = (self.generation, sample, retry, started, result)
+        epoch = getattr(self.store, "profile_epoch", 0)
+        self.pending = (self.generation, epoch, sample, retry, started, result)
 
         def run():
             try:
@@ -180,7 +190,7 @@ class Session:
             self.status(self.last_problem)
 
     def _receive(self, current, now):
-        generation, request, retry, started, result = self.pending
+        generation, epoch, request, retry, started, result = self.pending
         try:
             value = result.get_nowait()
         except queue.Empty:
@@ -188,7 +198,7 @@ class Session:
         self.pending = None
         if isinstance(value, Exception):
             raise value
-        if request is None or generation != self.generation:
+        if request is None or generation != self.generation or epoch != getattr(self.store, "profile_epoch", 0):
             return
         if not value:
             reason = self.worker.last_reason or "panel"
