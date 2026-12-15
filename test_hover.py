@@ -1,6 +1,7 @@
 """Deterministic cursor events, no OS input and no desktop capture."""
 
 from dataclasses import replace
+import gc
 import json
 from pathlib import Path
 import tempfile
@@ -262,7 +263,68 @@ class HoverTests(unittest.TestCase):
         self.assertEqual(self.session.last_diag["reason"], "name")
         self.assertEqual(self.session.last_diag["lines"], ["알수없는이름"])
 
-    def test_stationary_item_change_hides_and_refreshes_immediately(self):
+    def probe(self, now):
+        calls = self.worker.probe_slot.call_count
+        self.session.tick(now)
+        end = time.monotonic() + 2
+        while self.session.probe_pending:
+            if time.monotonic() > end:
+                self.fail("pending slot probe")
+            time.sleep(0.001)
+            self.session.tick(now)
+        self.assertEqual(self.worker.probe_slot.call_count, calls + 1)
+
+    def test_stationary_noise_does_not_blink_or_extend_the_ten_second_hold(self):
+        self.worker.can_probe = True
+        self.worker.probe_slot.side_effect = [False, True, False, None, False, True, OSError(), True] * 3
+        self.settle(0)
+        self.settle(0.4)
+        for step in range(1, 20):
+            self.probe(0.4 + step * 0.5)
+            self.border.hide.assert_not_called()
+        self.assertEqual(self.session.until, 10.4)
+        self.settle(10.41)
+        self.settle(12)
+        self.worker.read.assert_called_once()
+        self.border.show.assert_called_once()
+        self.border.hide.assert_called_once()
+        self.assertEqual(self.worker.probe_slot.call_count, 19)
+        stats = self.session.last_diag["session_probes"]
+        self.assertEqual(stats["checks"], 19)
+        self.assertGreater(stats["unavailable"], 0)
+        self.assertEqual(stats["refreshes"], 0)
+
+    def test_suspect_change_never_delays_focus_loss_or_slot_exit(self):
+        self.worker.can_probe = True
+        self.worker.probe_slot.return_value = False
+        self.settle(0)
+        self.settle(0.4)
+        self.probe(1)
+        self.border.hide.assert_not_called()
+        self.target.return_value = replace(SAMPLE, point=(-1459, 370))
+        self.settle(1.01)
+        self.border.hide.assert_called_once()
+        self.target.return_value = None
+        self.settle(2)
+        self.settle(12)
+        self.worker.probe_slot.assert_called_once()
+        self.worker.read.assert_called_once()
+
+    def test_focus_loss_during_confirmation_cancels_without_another_probe(self):
+        self.worker.can_probe = True
+        self.worker.probe_slot.return_value = False
+        self.settle(0)
+        self.settle(0.4)
+        self.probe(1)
+        self.target.return_value = None
+        self.settle(1.01)
+        self.border.hide.assert_called_once()
+        self.worker.close.assert_called_once()
+        self.settle(1.2)
+        self.worker.probe_slot.assert_called_once()
+        self.worker.read.assert_called_once()
+
+    def test_stationary_item_change_refreshes_after_short_confirmation(self):
         self.worker.can_probe = True
         self.worker.qty_sig = (0, 0, 0, 0, 10, 5, 12, 8, 14, 4, 10, 6, 0, 0, 0, 0)
         self.worker.probe_slot.return_value = True
@@ -270,24 +332,19 @@ class HoverTests(unittest.TestCase):
         self.settle(0.4)
         self.assertEqual(self.border.show.call_count, 1)
         # Same item and quantity at t=1.0 -> stays visible up to 10s, passing qty_sig to probe_slot.
-        self.session.tick(1.0)
-        end = time.monotonic() + 2
-        while self.session.probe_pending and time.monotonic() < end:
-            time.sleep(0.001)
-            self.session.tick(1.0)
+        self.probe(1.0)
         self.border.hide.assert_not_called()
         self.assertEqual(self.worker.probe_slot.call_args.kwargs["qty_sig"], self.worker.qty_sig)
-        # Item or stack quantity changes under stationary pointer at t=1.6 -> hides immediately and re-reads!
+        # Confirm in-place changes before withdrawing the existing card.
         self.worker.probe_slot.return_value = False
-        self.session.tick(1.6)
-        end = time.monotonic() + 2
-        while self.session.probe_pending and time.monotonic() < end:
-            time.sleep(0.001)
-            self.session.tick(1.6)
+        self.probe(1.6)
+        self.border.hide.assert_not_called()
+        self.probe(1.75)
         self.border.hide.assert_called_once()
         self.settle(2.0)
         self.assertEqual(self.worker.read.call_count, 2)
         self.assertEqual(self.border.show.call_count, 2)
+        self.assertEqual(self.session.last_diag["session_probes"]["refreshes"], 1)
 
     def test_ambiguous_name_never_guesses_or_retries(self):
         self.worker.read.return_value = (["초"], ART, SLOT)
@@ -382,6 +439,8 @@ class HoverDiagExportTests(unittest.TestCase):
         except tk.TclError as exc:
             self.skipTest(str(exc))
         root.withdraw()
+        # Collect Tk reference cycles here, before subsequent tests launch workers.
+        self.addCleanup(gc.collect)
         self.addCleanup(root.destroy)
         store = Store(":memory:")
         self.addCleanup(store.db.close)

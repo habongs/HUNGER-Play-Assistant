@@ -99,7 +99,10 @@ class Border:
         canvas = self.canvas
         canvas.delete("all")
         card = self._draw_card(hint, slot, bounds)
-        canvas.create_rectangle(x + 1, y + 1, x + w - 2, y + h - 2,
+        # Tk centers a 3 px stroke on the path. Keep ink at offsets 1..3
+        # so a composited capture still sees the game's edge (0), inner
+        # contrast reference (4) and bottom-right quantity pixels.
+        canvas.create_rectangle(x + 2, y + 2, x + w - 3, y + h - 3,
                                 outline=hint.color, width=3, tags="slot")
         canvas.create_rectangle(x + 3, y + 3, x + w - 4, y + h - 4, outline="#0c1416")
         # Allocate only the union of the card and slot, even across monitors.

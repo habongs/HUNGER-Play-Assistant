@@ -363,15 +363,17 @@ function Initialize-Tooltip {
             return bins;
         }
 
-        public static int[] SlotProbe(byte[] p, int width, int height) {
-            // Fast 75-byte icon signature + 16-bin quantity signature + highlight check.
+        public static int[] SlotProbe(byte[] p, int width, int height, bool requireHighlight) {
+            // For known artwork the interior is comparable even during a glow
+            // animation or when a layered window covers the slot outline.
             if ((width != 80 && width != 164) || height != 80) return null;
             int stride = width * 4;
-            bool lit = Edge(p, 0, 4, stride, true, width)
-                && Edge(p, 79 * stride, 4, -stride, true, width)
-                && Edge(p, 0, stride, 4, true, 80)
-                && Edge(p, (width - 1) * 4, stride, -4, true, 80);
-            if (!lit) return null;
+            if (requireHighlight || width == 164) {
+                if (!Edge(p, 0, 4, stride, true, width)
+                    || !Edge(p, 79 * stride, 4, -stride, true, width)
+                    || !Edge(p, 0, stride, 4, true, 80)
+                    || !Edge(p, (width - 1) * 4, stride, -4, true, 80)) return null;
+            }
             int[] q = QtySig(p, width, height, 0, 0, width);
             if (width == 164) {
                 int[] wideOut = new int[17];

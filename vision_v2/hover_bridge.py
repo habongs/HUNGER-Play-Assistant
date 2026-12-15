@@ -117,7 +117,7 @@ class OpenCVHoverWorker:
             raise CancelledError()
         self._inner.prepare()
 
-    def probe_slot(self, slot, icon, *, hwnd, point, path=None, qty_sig=None) -> bool:
+    def probe_slot(self, slot, icon, *, hwnd, point, path=None, qty_sig=None) -> bool | None:
         if self._closed.is_set():
             raise CancelledError()
         # Legacy single-slot C# probe expects 80x80 or 164x80; non-FHD scaled slots hold cleanly until exit/timeout.

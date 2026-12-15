@@ -117,7 +117,7 @@ function Read-SlotProbe($inputData) {
     if (-not $image) { return @{reason='frame'} }
     try {
         $bytes = Get-ImageBytes $image
-        $sig = [Hunger.Tooltip]::SlotProbe($bytes, $image.Width, $image.Height)
+        $sig = [Hunger.Tooltip]::SlotProbe($bytes, $image.Width, $image.Height, [bool]$inputData.require_highlight)
         if (-not $sig) { return @{probe=$null} }
         return @{probe=$sig}
     } finally {
@@ -345,16 +345,18 @@ class HoverOCR:
             return [s.strip() for s in lines if isinstance(s, str) and s.strip()], round(ocr_ms, 2)
         return [], round(ocr_ms, 2)
 
-    def probe_slot(self, slot, icon, *, hwnd, point, path=None, qty_sig=None):
-        """Check whether the currently displayed single slot still holds the same item and stack count. No OCR."""
+    def probe_slot(self, slot, icon, *, hwnd, point, path=None, qty_sig=None) -> bool | None:
+        """Compare one visible slot without OCR. None means no usable observation."""
         self._check()
         if self._process is None:
-            return True
+            return None
         x, y, w, h = slot
+        has_art = w == 80 and icon is not None and len(icon) == 75
         data, _, _, _ = self._exchange(dict(probe=True, path=_source_path(path, slot),
+                                            require_highlight=not has_art,
                                             region=[x, y, w, h], point=list(point), hwnd=hwnd))
         if data.get("reason") == "frame":
-            return False
+            return None
         current = data.get("probe")
         if current is None or not isinstance(current, list):
             return False
@@ -369,8 +371,11 @@ class HoverOCR:
                 cur_icon, cur_q = current, None
             else:
                 return False
-            if icon is not None and len(icon) == 75:
-                if sum(abs(a - b) for a, b in zip(icon, cur_icon)) > 36:
+            if has_art:
+                # A tiny lighting shift can move every quantized channel by
+                # one step, exceeding the total-distance limit on its own.
+                delta = [abs(a - b) for a, b in zip(icon, cur_icon)]
+                if max(delta) > 1 and sum(delta) > 36:
                     return False
         if qty_sig is not None and cur_q is not None and len(qty_sig) == 16 and len(cur_q) == 16:
             diffs = [abs(a - b) for a, b in zip(qty_sig, cur_q)]

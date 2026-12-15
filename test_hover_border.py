@@ -62,6 +62,12 @@ class BorderWindowTests(unittest.TestCase):
         self.assertTrue(dc)
         try:
             self.assertEqual(gdi.GetPixel(dc, a, b + 20), 0x89f918)
+            # The four outer edge samples and the 4 px inner samples must see
+            # the game through the transparent key, even on the quantity side.
+            for offset in (0, 4, 75, 79):
+                self.assertEqual(gdi.GetPixel(dc, a - 2 + offset, b + 20), 0xff00ff)
+                self.assertEqual(gdi.GetPixel(dc, a + 20, b - 2 + offset), 0xff00ff)
+            self.assertEqual(gdi.GetPixel(dc, a - 2 + 75, b - 2 + 75), 0xff00ff)
             self.assertEqual(gdi.GetPixel(dc, a + 40, b + 20), 0xff00ff)
             x, y, _, _ = canvas.bbox("card")
             self.assertEqual(gdi.GetPixel(dc, x + 3, y + 10), 0x89f918)
@@ -90,7 +96,7 @@ class BorderWindowTests(unittest.TestCase):
             self.assertEqual(canvas.winfo_width(), rect.right - rect.left)
             self.assertEqual(canvas.winfo_height(), rect.bottom - rect.top)
             a, b, _, _ = map(int, canvas.coords("slot"))
-            self.assertEqual((a + rect.left - 1, b + rect.top - 1), (x, y))
+            self.assertEqual((a + rect.left - 2, b + rect.top - 2), (x, y))
             self.assertEqual(canvas.itemcget("slot", "outline"), self.hint.color)
             self.assertTrue(canvas.find_withtag("card"))
             self.assert_painted(canvas, a, b)

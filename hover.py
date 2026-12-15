@@ -16,6 +16,7 @@ RETRY = 0.30
 JITTER = 5
 VISIBLE = 10.0
 WATCH_INTERVAL = 0.45
+PROBE_RECHECK = 0.10
 PROBLEMS = {
     "frame": "창이나 마우스가 움직여 인식을 멈췄습니다. 칸 중앙에서 잠시 멈춰 주세요.",
     "panel": "커서 옆에 툴팁이 보이지 않습니다. 칸 중앙으로 옮겨 이름이 뜰 때까지 기다려 주세요.",
@@ -86,6 +87,8 @@ class Session:
         self.worker = self.pending = self.anchor = self.slot = self.slot_icon = None
         self.slot_qty_sig = None
         self.probe_pending = None
+        self.probe_suspect = False
+        self.probe_stats = {"checks": 0, "unavailable": 0, "mismatches": 0, "refreshes": 0}
         self.next_probe = 0.0
         self.closed = False
         self.displayed = False
@@ -159,6 +162,7 @@ class Session:
             "bag_note": bag_note or "",
             "item_id": item_id,
             "visible_sec": VISIBLE,
+            "session_probes": self.probe_stats,
         }
 
     def _submit(self, sample):
@@ -276,6 +280,7 @@ class Session:
         self.until = now + VISIBLE
         self.next_probe = now + WATCH_INTERVAL
         self.probe_pending = None
+        self.probe_suspect = False
 
     def _submit_probe(self, sample):
         worker, slot, icon, qty_sig = self.worker, self.slot, self.slot_icon, self.slot_qty_sig
@@ -284,12 +289,49 @@ class Session:
 
         def run():
             try:
-                result.put(bool(worker.probe_slot(slot, icon, hwnd=sample.hwnd, point=sample.point,
-                                                  qty_sig=qty_sig)))
+                result.put(worker.probe_slot(slot, icon, hwnd=sample.hwnd, point=sample.point,
+                                             qty_sig=qty_sig))
             except Exception:
-                result.put(True)
+                result.put(None)
 
         threading.Thread(target=run, daemon=True).start()
+
+    def _watch_slot(self, sample, now):
+        if self.probe_pending is None:
+            if getattr(self.worker, "can_probe", False) is True and now >= self.next_probe:
+                self._submit_probe(sample)
+            return
+        generation, result = self.probe_pending
+        try:
+            same = result.get_nowait()
+        except queue.Empty:
+            return
+        self.probe_pending = None
+        if generation != self.generation:
+            return
+        self.probe_stats["checks"] += 1
+        if same is not False:
+            if same is None:
+                self.probe_stats["unavailable"] += 1
+            self.probe_suspect = False
+            self.next_probe = now + WATCH_INTERVAL
+            return
+
+        # A single animated frame must not withdraw the window or restart
+        # the 10 s deadline. Confirm against the original slot, without OCR.
+        self.probe_stats["mismatches"] += 1
+        if not self.probe_suspect:
+            self.probe_suspect = True
+            self.next_probe = now + PROBE_RECHECK
+            return
+        self.probe_stats["refreshes"] += 1
+        self._hide()
+        self.slot = self.slot_icon = self.slot_qty_sig = None
+        self.anchor = sample
+        self.generation += 1
+        self.tries = 0
+        # The pointer already dwelled. Let the overlay clear before capture.
+        self.due = now + 0.05
 
     def tick(self, now):
         if self.closed:
@@ -313,25 +355,7 @@ class Session:
                     self.probe_pending = None
                     self.anchor = sample  # Re-arm only on fresh motion, even within this square.
                     return
-                if self.probe_pending:
-                    gen, res = self.probe_pending
-                    try:
-                        same = res.get_nowait()
-                    except queue.Empty:
-                        return
-                    self.probe_pending = None
-                    if gen == self.generation and not same:
-                        # The item or quantity under a stationary pointer changed; refresh immediately.
-                        self._hide()
-                        self.slot = self.slot_icon = self.slot_qty_sig = None
-                        self.anchor = sample
-                        self.generation += 1
-                        self.due = now + DWELL
-                        self.tries = 0
-                        return
-                    self.next_probe = now + WATCH_INTERVAL
-                elif getattr(self.worker, "can_probe", False) is True and now >= self.next_probe:
-                    self._submit_probe(sample)
+                self._watch_slot(sample, now)
                 return
             self._hide()
             self.slot = self.slot_icon = self.slot_qty_sig = self.anchor = None

@@ -17,6 +17,19 @@ from win_ocr import _ERRORS
 
 
 class HoverRequestTests(unittest.TestCase):
+    def test_probe_distinguishes_unreadable_frame_from_change_and_ignores_small_brightness_drift(self):
+        worker = hover_ocr.HoverOCR()
+        icon = bytes([10, 20, 30, 40, 50] * 15)
+        with patch.object(worker, "_process", object()), patch.object(worker, "_exchange") as exchange:
+            def compare(reply):
+                exchange.return_value = (reply, None, None, None)
+                return worker.probe_slot((0, 0, 80, 80), icon, hwnd=1, point=(30, 30), qty_sig=(0,) * 16)
+
+            self.assertIsNone(compare({"reason": "frame"}))
+            self.assertIs(compare({"probe": [x + 1 for x in icon] + [0] * 16}), True)
+            self.assertIs(compare({"probe": [0] * 91}), False)
+            self.assertIs(compare({"probe": list(icon) + [0] * 15 + [12]}), False)
+
     def test_invalid_requests_and_close_do_not_start_worker(self):
         with patch.object(hover_ocr, "_start_worker") as start:
             worker = hover_ocr.HoverOCR()
@@ -82,6 +95,9 @@ class HoverWorkerTests(unittest.TestCase):
         Draw-Panel 100
         Draw-Icon 95 109
         Draw-Icon 620 173
+        # Same artwork behind an assistant-colored border and an unlit edge.
+        Draw-Icon 95 220 ([Drawing.Brushes]::Red)
+        Draw-Icon 95 310 ([Drawing.Brushes]::DimGray)
         Draw-Panel 320
         $panel.Save($env:LABEL, [Drawing.Imaging.ImageFormat]::Png)
         $g.Dispose()
@@ -197,6 +213,17 @@ class HoverWorkerTests(unittest.TestCase):
         self.assertEqual(result[:2], other[:2])
         self.assertEqual(len(result[1]), 75)
 
+    def test_visible_probe_uses_known_art_when_highlight_is_obscured(self):
+        _, icon, _ = self.read()
+        for y in (220, 310):
+            with self.subTest(y=y):
+                def check(art):
+                    return self.worker.probe_slot((95, y, 80, 80), art, hwnd=None, point=(135, y+40),
+                                                  path=self.image, qty_sig=self.worker.qty_sig)
+                self.assertTrue(check(icon))
+                self.assertFalse(check(bytes(75)))
+                self.assertFalse(check(None))
+
     def test_wrong_slot_truncation_and_multiple_panels_abstain(self):
         self.assertIsNone(self.read((175, 130)))
         self.assertIsNone(self.read((140, 188), (96, 80, 650, 200)))
@@ -274,6 +301,8 @@ class HoverWorkerTests(unittest.TestCase):
         self.assertEqual("".join(wlines[0].split()), "밀가루")
         self.assertIsNone(wicon)
         self.assertEqual(wslot, (1200, 550, 164, 80))
+        self.assertTrue(self.worker.probe_slot(wslot, wicon, hwnd=None, point=wide_sample.point,
+                                               path=self.standalone, qty_sig=self.worker.qty_sig))
 
         # Field-container narrow tooltip over bright semi-transparent 3D background + slot probe.
         field_sample = Sample(0, (0, 0, 1920, 1080), (140, 830))
