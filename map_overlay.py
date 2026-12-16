@@ -16,6 +16,7 @@ from __future__ import annotations
 import ctypes
 from ctypes import wintypes
 from dataclasses import dataclass
+import math
 from pathlib import Path
 import queue
 import sys
@@ -202,6 +203,46 @@ def detect_ingame_map(
     return DetectedInGameMap(map_id=map_id, map_rect=rect, title_raw=title_raw, elapsed_ms=elapsed)
 
 
+def declutter_pin_positions(
+    raw_coords: list[tuple[int, int]],
+    map_rect: tuple[int, int, int, int],
+    *,
+    min_dist: int = 28,
+    spread_radius: int = 18,
+) -> list[tuple[int, int]]:
+    """Radially spread overlapping pins sitting on the same building so numbers never hide each other."""
+    mx, my, mw, mh = map_rect
+    n = len(raw_coords)
+    if n <= 1:
+        return list(raw_coords)
+    visited = [False] * n
+    out = list(raw_coords)
+    md2 = min_dist * min_dist
+    for i in range(n):
+        if visited[i]:
+            continue
+        cluster = [i]
+        visited[i] = True
+        for j in range(i + 1, n):
+            if visited[j]:
+                continue
+            dx = raw_coords[j][0] - raw_coords[i][0]
+            dy = raw_coords[j][1] - raw_coords[i][1]
+            if dx * dx + dy * dy < md2:
+                cluster.append(j)
+                visited[j] = True
+        if len(cluster) > 1:
+            cx = sum(raw_coords[k][0] for k in cluster) / len(cluster)
+            cy = sum(raw_coords[k][1] for k in cluster) / len(cluster)
+            rad = spread_radius + (3 if len(cluster) >= 4 else 0)
+            for pos, k in enumerate(cluster):
+                ang = -math.pi / 2.0 + (2.0 * math.pi * pos / len(cluster))
+                nx = int(round(max(mx + 18, min(mx + mw - 18, cx + math.cos(ang) * rad))))
+                ny = int(round(max(my + 36, min(my + mh - 18, cy + math.sin(ang) * rad))))
+                out[k] = (nx, ny)
+    return out
+
+
 class MapQuestOverlayWindow:
     """Click-through transparent map pin overlay with interactive cursor-hover quest detail card."""
 
@@ -251,10 +292,11 @@ class MapQuestOverlayWindow:
         self._pins = list(pins)
         self._other_counts = dict(other_counts)
         self._hovered_idx = None
-        self._pin_coords = [
+        self._raw_pin_coords = [
             (mx + int(round(p.nx * mw)), my + int(round(p.ny * mh)))
             for p in self._pins
         ]
+        self._pin_coords = declutter_pin_positions(self._raw_pin_coords, map_screen_rect)
         self._redraw()
 
     def update_hover_point(self, cursor_xy: tuple[int, int]) -> int | None:
@@ -309,12 +351,19 @@ class MapQuestOverlayWindow:
         )
         canvas.tag_raise(tid)
 
-        # 2. Draw all pins
-        for idx, (pin, (spx, spy)) in enumerate(zip(self._pins, self._pin_coords)):
+        # 2. Draw all pins (with crisp connector tick back to true landmark when radially de-cluttered)
+        for idx, (pin, (spx, spy), (rpx, rpy)) in enumerate(
+            zip(self._pins, self._pin_coords, getattr(self, "_raw_pin_coords", self._pin_coords))
+        ):
             rx = spx - mx
             ry = spy - my
+            tx = rpx - mx
+            ty = rpy - my
             is_hov = (idx == self._hovered_idx)
-            color = "#53F291" if pin.is_active else "#EAB308"
+            color = "#FBBF24" if pin.precision == "user_bookmark" else ("#53F291" if pin.is_active else "#53B4FF")
+            if (rx - tx) ** 2 + (ry - ty) ** 2 > 9:
+                canvas.create_line(tx, ty, rx, ry, fill=color, width=1, dash=(2, 2), tags="pin")
+                canvas.create_oval(tx - 3, ty - 3, tx + 3, ty + 3, fill=color, outline="#111E24", width=1, tags="pin")
             rad = 13 if is_hov else (11 if pin.is_active else 9)
             if is_hov:
                 canvas.create_oval(

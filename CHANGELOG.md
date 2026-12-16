@@ -1,5 +1,22 @@
 # 변경 이력
 
+## v0.9.0 — 2026-12-16
+
+### 게이머 중심 UX/UI 전면 개편 및 단일 실행 통합 (Agile Sprints 1–3)
+- **Sprint 1 · `START.bat` 단일 실행 통합 & 초소형 다크 미니 컨트롤 바 (`companion_runtime.py`, `mini_bar.py`, `app.py`, `local_api.py`, `hover_ui.py`, `START_WEB.bat`)**:
+  - `START.bat` 1회 실행으로 데스크톱 오버레이·단축키 호스트와 내장 `127.0.0.1:4173` 로컬 웹 서버(`CompanionRuntime`, `integrated=True`, 포트 충돌 자동 회피)가 단일 프로세스로 기동되고 Edge/Chrome `--app` 무테두리 창이 자동 오픈됩니다.
+  - 기존 1160×780 회색 Tkinter 관리창은 기본 숨김(`⚙ 고급` 버튼 또는 `--legacy`로 언제든 열람 가능)으로 전환하고, 1줄 다크 미니 컨트롤 바(`F6 오버레이` · `F9 퀘스트` · `] 지도 핀` · `대시보드 열기` · `⚙ 고급`, `WDA_EXCLUDEFROMCAPTURE` 적용)로 대체했습니다. 미니 바를 닫으면 서버·오버레이·단축키가 동시에 깔끔히 종료됩니다.
+  - `START_WEB.bat`은 실행 중인 통합 서버를 감지해 웹 창만 포커스하거나 미실행 시 `START.bat`을 호출하는 단일 진입점으로 통일했습니다.
+- **Sprint 2 · 게임 루프 4탭 웹 UX 개편, 출격 브리핑 & 1클릭 지도 핀 보정 (`raid_briefing.py`, `core/api_service.py`, `local_api.py`, `web_ui/index.html`, `web_ui/styles.css`, `web_ui/api.js`, `web_ui/icons.js`, `web_ui/app.js`)**:
+  - 기존 7탭 ERP형 웹 화면을 익스트랙션 코어 루프에 맞춘 **4탭(`1. 출격 브리핑` · `2. 창고 & 루팅` · `3. 퀘스트 & 지도` · `4. 캐릭터 & 성장`)**으로 재설계하고, 오버레이 설정(고가 기준·미래 테두리 불투명도 슬라이더 10~100%·0.8초 컴팩트/상세 전환·인식 엔진)·프로필 생성·표본 수집(개발자 도구)은 좌하단 **`⚙ 설정 · 고급` 서랍**으로 완전 격리했습니다.
+  - **출격 브리핑 (`raid_briefing.py`, `GET /api/briefing`)**: 3개 원정 맵별 활성 퀘스트 묶음(지나간 선행 제외), 필요 열쇠(자크 폴리·납골당·은/청동 열쇠 등 실시간 창고 보유 여부 확인), 부족 파밍 품목 및 추천 1순위 맵을 한 화면에 집계합니다.
+  - **퀘스트 & 지도 1클릭 좌표 보정 (`GET /api/maps/<id>/pins`, `GET /api/maps/<id>/image`, `POST /api/maps/pin-override`, `POST /api/maps/pin-reset`)**: NPC 체인 타임라인(`#1→#10`, 완료/선행 자동 접기) 옆 인터랙티브 지도에서 핀 클릭 → `핀 위치 보정` → 지도 클릭만으로 `HA_MapBookmark` 좌표를 저장해 다음 `]` 인게임 오버레이에 즉시 반영합니다(경로 순회 차단 화이트리스트 적용).
+  - **실시간 오버레이 설정 (`GET/POST /api/settings/overlay`)**: 웹 `⚙ 설정`에서 조절한 불투명도·컴팩트 모드·고가 기준이 SQLite 변경 감지를 통해 실행 중인 데스크톱 오버레이에 자동 반영됩니다.
+- **Sprint 3 · 0.8초 Verdict 컴팩트 호버 HUD, 가방 꽉 참 실시간 교체 추천 & 지도 핀 겹침 분산 (`hover_border.py`, `loot_hint.py`, `hover.py`, `map_overlay.py`)**:
+  - `Border(compact=True)` 기본 0.8초 Verdict 모드로 핵심 3줄(교체/퀘스트/미래 퀘스트 → 중복 프로필 태그를 제거한 창고·가방·기준가 → 가방/묶음)만 간결하게 표시합니다(설정에서 전체 상세 모드 전환 가능).
+  - 화면 가방이 가득 찼을 때(`18/18칸` 등) `loot_hint.full_bag_swap_line()`이 안전한 교체 후보(`교체 추천(퀘스트)` 또는 `+N동 순증`)를 호버 카드 최상단에 1줄로 안내합니다(보호·퀘스트·미확인 품목 제외, 읽기 전용).
+  - `map_overlay.declutter_pin_positions()`로 같은 건물에 몰린 `]` 지도 핀들을 방사형(반경 18px + 점선 연결선)으로 자동 분산해 번호 가림을 없앴습니다(`test_v090_ux_redesign.py` 4건 포함 전체 **264/264 통과**).
+
 ## v0.8.3 — 2026-12-16
 
 ### 스토리 퀘스트 순서·선행 DAG SQLite DB화(Migration v5), 완료 탭 판별, 지도 퀘스트 핀 정밀 보정 및 미래 퀘스트 테두리 70% 조정

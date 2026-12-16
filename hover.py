@@ -11,7 +11,7 @@ from core.currency import format_currency
 from core.game_spec import GameSpec, get_active_game_spec
 from core.window_match import is_valid_slot_rect
 from hover_target import capture_box, contains
-from loot_hint import evaluate
+from loot_hint import evaluate, full_bag_swap_line
 from tooltip_icons import resolve_hover
 
 _LOG = get_logger("hover")
@@ -267,8 +267,10 @@ class Session:
             hint = replace(hint, title=f"{hint.title} (표기 추정)")
         bag = self.worker.bag_note
         top_line = _compose_top(self.store, item_id, bag, stack_qty)
-        if top_line:
-            hint = replace(hint, detail=f"{top_line}\n{hint.detail}")
+        swap_line = full_bag_swap_line(self.store, item_id, bag, stack_qty)
+        extra_prefix = "\n".join(s for s in (swap_line, top_line) if s)
+        if extra_prefix:
+            hint = replace(hint, detail=f"{extra_prefix}\n{hint.detail}")
         self.identities.add(item_id)
         if slot[2] != slot[3] and reason == "dim":
             mode = "넓은 칸 · 이름만 조회"

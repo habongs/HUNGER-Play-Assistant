@@ -29,13 +29,18 @@
         <nav class="nav-list" id="nav-list"></nav>
 
         <div class="sidebar-footer">
+          <button type="button" class="nav-item" id="btn-open-settings" title="오버레이 설정 · 프로필 · 고급/표본">
+            <span id="settings-icon-slot"></span>
+            <span>설정 · 고급</span>
+          </button>
           <div class="status-pill" id="engine-status-pill">
             <span class="dot dot-ok"></span>
             <span id="engine-status-text">127.0.0.1 연결 중...</span>
           </div>
           <div class="hotkey-hint">
-            <span><kbd>/</kbd> 빠른 검색</span>
-            <span><kbd>1</kbd>–<kbd>7</kbd> 탭 전환</span>
+            <span><kbd>1</kbd>–<kbd>4</kbd> 화면</span>
+            <span><kbd>/</kbd> 검색</span>
+            <span><kbd>,</kbd> 설정</span>
           </div>
         </div>
       </aside>
@@ -43,11 +48,14 @@
       <main class="main-area">
         <header class="topbar">
           <div>
-            <h1 class="page-title" id="page-title">대시보드</h1>
-            <p class="page-subtitle" id="page-subtitle">창고·퀘스트·장비 DB 통합 로컬 어시스턴트 (비전투 · 127.0.0.1 전용)</p>
+            <h1 class="page-title" id="page-title">출격 브리핑</h1>
+            <p class="page-subtitle" id="page-subtitle">원정 준비 · 루팅 판단 · 퀘스트 지도 통합 컴패니언</p>
           </div>
           <div class="topbar-actions">
-            <button type="button" class="btn btn-ghost" id="btn-refresh" title="새로고침">
+            <button type="button" class="btn btn-primary btn-sm" id="btn-top-quest-sync" title="활성 HUNGER 일지/우측 추적기 즉시 읽기 (F9)">
+              F9 퀘스트 동기화
+            </button>
+            <button type="button" class="btn btn-ghost btn-sm" id="btn-refresh" title="새로고침">
               새로고침
             </button>
           </div>

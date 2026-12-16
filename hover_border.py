@@ -74,7 +74,8 @@ def exclude_from_capture(user, hwnd: int) -> bool:
 class Border:
     """Call on the Tk thread with absolute physical screen coordinates."""
 
-    def __init__(self, root):
+    def __init__(self, root, *, compact: bool = True):
+        self.compact = bool(compact)
         self.win = tk.Toplevel(root, bg=_MASK, takefocus=False)
         self.win.withdraw()
         self.win.overrideredirect(True)
@@ -90,6 +91,8 @@ class Border:
     def _line_style(self, text: str, hint_color: str) -> tuple[tuple, str]:
         """Choose semantic font & color per hover-card line for instant peripheral readability."""
         t = text.strip()
+        if t.startswith("교체 추천"):
+            return ("맑은 고딕", -14, "bold"), "#34D399"
         if t.startswith("화면 가방") or t.startswith("현재 묶음"):
             return ("맑은 고딕", -13, "bold"), "#7DD3FC"
         if t.startswith("미래 퀘스트"):
@@ -107,6 +110,33 @@ class Border:
         if t.startswith("개인 목표"):
             return ("맑은 고딕", -14, "bold"), hint_color
         return ("맑은 고딕", -13), "#E2ECEF"
+
+    def _select_lines(self, detail: str) -> list[str]:
+        """In 0.8s Verdict Compact mode, keep only the highest-signal 3 lines (strip verbose prose)."""
+        raw_lines = [ln.strip() for ln in (detail or "").splitlines() if ln.strip()]
+        if not self.compact or len(raw_lines) <= 3:
+            return raw_lines
+        picked: list[str] = []
+        # 1. Always preserve swap advice, active quest, future quest, or personal target first
+        priority_prefixes = ("교체 추천", "퀘스트:", "퀘스트 연결 확인", "미래 퀘스트", "개인 목표")
+        for ln in raw_lines:
+            if ln.startswith(priority_prefixes) and ln not in picked:
+                picked.append(ln)
+                if len(picked) >= 2:
+                    break
+        # 2. Keep concise stock & price line (strip redundant '[프로필] ' prefix for glanceability)
+        for ln in raw_lines:
+            if ("창고 " in ln or "기준가 " in ln) and not ln.startswith(priority_prefixes) and not ln.startswith("화면 가방"):
+                clean = ln.split("] ", 1)[1] if ln.startswith("[") and "] " in ln else ln
+                if clean not in picked:
+                    picked.append(clean)
+                    break
+        # 3. Keep on-screen bag/bundle counter if room remains
+        for ln in raw_lines:
+            if (ln.startswith("화면 가방") or ln.startswith("현재 묶음")) and ln not in picked and len(picked) < 3:
+                picked.append(ln)
+                break
+        return picked[:3] or raw_lines[:3]
 
     def _draw_card(self, hint, slot, bounds):
         canvas = self.canvas
@@ -145,9 +175,7 @@ class Border:
 
         divider_y = y
         y += 5
-        for raw_line in (hint.detail or "").splitlines():
-            if not raw_line.strip():
-                continue
+        for raw_line in self._select_lines(hint.detail or ""):
             font, fg = self._line_style(raw_line, hint.color)
             line = canvas.create_text(
                 15, y, anchor="nw", text=raw_line, fill=fg, font=font,

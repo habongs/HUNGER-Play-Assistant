@@ -1,24 +1,13 @@
 @echo off
 setlocal
 cd /d "%~dp0"
-set "PORT=4173"
-set "URL=http://127.0.0.1:%PORT%"
+set "PY=python"
+if exist ".venv\Scripts\python.exe" set "PY=.venv\Scripts\python.exe"
 
-echo [Play Assistant] Starting local 127.0.0.1 companion server on %URL% ...
-if exist ".venv\Scripts\python.exe" (
-    start "HUNGER Local API" /min ".venv\Scripts\python.exe" local_api.py --port %PORT%
-) else (
-    start "HUNGER Local API" /min python local_api.py --port %PORT%
-)
+rem If the unified desktop companion (START.bat) is already running, just open/focus its browser window.
+"%PY%" -c "import sys; from companion_runtime import open_browser, running_url; u = running_url(4173); sys.exit(0 if (u and open_browser(u)) else 1)"
+if not errorlevel 1 exit /b 0
 
-timeout /t 1 /nobreak >nul
-
-rem Prefer borderless Edge/Chrome --app mode for clean dual-monitor companion look.
-if exist "%ProgramFiles(x86)%\Microsoft\Edge\Application\msedge.exe" (
-    start "" "%ProgramFiles(x86)%\Microsoft\Edge\Application\msedge.exe" --app=%URL%
-) else if exist "%ProgramFiles%\Google\Chrome\Application\chrome.exe" (
-    start "" "%ProgramFiles%\Google\Chrome\Application\chrome.exe" --app=%URL%
-) else (
-    start "" "%URL%"
-)
+rem Otherwise launch the unified START.bat runtime (overlays + local web dashboard in one process).
+call "%~dp0START.bat"
 endlocal

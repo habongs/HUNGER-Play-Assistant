@@ -72,4 +72,10 @@ export const api = {
   setSampleWatch: (payload) => request("POST", "/api/samples/watch", payload),
   importSampleFolder: (payload) => request("POST", "/api/samples/import-folder", payload),
   deleteSample: (id) => request("DELETE", `/api/samples/${encodeURIComponent(id)}`),
+  briefing: () => request("GET", "/api/briefing"),
+  mapPins: (map_id) => request("GET", `/api/maps/${encodeURIComponent(map_id)}/pins`),
+  saveMapPinOverride: (payload) => request("POST", "/api/maps/pin-override", payload),
+  resetMapPinOverride: (payload) => request("POST", "/api/maps/pin-reset", payload),
+  overlaySettings: () => request("GET", "/api/settings/overlay"),
+  updateOverlaySettings: (payload) => request("POST", "/api/settings/overlay", payload),
 };

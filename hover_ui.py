@@ -212,12 +212,14 @@ class HoverBar:
             self.message.set("마우스 인식 꺼짐 · F6은 선택한 아이템의 오버레이를 전환합니다.")
 
     def unmap(self, event):
-        if event.widget is self.app.root:
+        if event.widget is self.app.root and not self.app.is_host_active():
             self.stop()
 
     def status(self, text):
         if self.message.get() != text:
             self.message.set(text)
+        if getattr(self.app, "mini_bar", None) is not None:
+            self.app.mini_bar.set_status(text)
 
     def start(self):
         if self.session:
@@ -226,7 +228,7 @@ class HoverBar:
         if sys.platform != "win32":
             self.status("마우스 인식은 Windows 10/11에서 사용할 수 있습니다.")
             return
-        if not self.app.root.winfo_viewable() or self.app.pending:
+        if not self.app.is_host_active() or self.app.pending:
             self.status("관리창을 열고 번역 갱신이 끝나면 F6을 누르세요.")
             return
         if not self.app.s.db.execute("SELECT 1 FROM items WHERE active=1 LIMIT 1").fetchone():
@@ -259,6 +261,7 @@ class HoverBar:
             self.bag_toggle.configure(state="disabled")
             self.engine_combo.configure(state="disabled")
             self.app.hud_button.configure(text="인식 중지 F6")
+            self.app.sync_mini_bar()
             self.poll()
         except (OSError, sqlite3.Error, tk.TclError) as exc:
             self.stop()
@@ -433,10 +436,38 @@ class HoverBar:
                 is_busy_fn=lambda: bool((self.session and self.session.pending) or self.map_ctrl.visible),
             )
             self.status("전체 슬롯 색상 테두리 대기 중 · 창고/가방/상자를 열면 자동으로 우선순위 테두리를 표시합니다 (F6/Esc로 숨김).")
+            self.sync_live_overlay_settings()
+            self.app.sync_mini_bar()
             self._poll_full_slot()
         except (OSError, sqlite3.Error, tk.TclError) as exc:
             self.stop_full_slot()
             self.status(f"전체 슬롯 오버레이 시작 실패 · {exc}")
+
+    def sync_live_overlay_settings(self):
+        """Apply live overlay preferences saved via Web Companion Settings (opacity, compact card, price)."""
+        try:
+            s = self.app.s
+            raw_price = s.get(PRICE_KEY, "")
+            if raw_price and str(raw_price).isdecimal() and int(raw_price) >= 1:
+                new_price = int(raw_price)
+                if self.price.get() != str(new_price):
+                    self.price.set(str(new_price))
+                if self.session is not None:
+                    self.session.high_price = new_price
+                if self.full_session is not None:
+                    self.full_session.high_price = new_price
+            raw_pct = s.get("overlay.future_alpha.v1", "")
+            if raw_pct and str(raw_pct).isdecimal():
+                pct = max(10, min(100, int(raw_pct)))
+                alpha = max(25, min(255, int(round(pct * 2.55))))
+                if self.full_overlay is not None:
+                    self.full_overlay.future_alpha = alpha
+            raw_compact = s.get("overlay.hover_compact.v1", "1")
+            compact = str(raw_compact).strip().lower() not in ("0", "false", "no", "off")
+            if self.border is not None and hasattr(self.border, "compact"):
+                self.border.compact = compact
+        except Exception:
+            pass
 
     def _poll_full_slot(self):
         self.full_timer = None
@@ -461,6 +492,7 @@ class HoverBar:
             self.full_slot_var.set(False)
         if reason:
             self.status(reason)
+        self.app.sync_mini_bar()
 
     def stop(self, reason="마우스 인식 중지 · F6을 누르면 다시 시작합니다."):
         self.stop_full_slot()
@@ -482,6 +514,7 @@ class HoverBar:
             self.app.hud_button.configure(text="인식 시작 F6")
             count = len(session.identities)
             self.status(reason + (f"   ·   이번 세션 {count}종 인식" if count else ""))
+        self.app.sync_mini_bar()
 
     def close(self):
         self.auto_quest_var.set(False)

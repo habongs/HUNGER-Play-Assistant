@@ -38,6 +38,8 @@ _ITEM_PREF_RE = re.compile(r"^/api/items/([^/]+)/pref$")
 _ITEM_DETAIL_RE = re.compile(r"^/api/items/([^/]+)$")
 _SAMPLE_IMAGE_RE = re.compile(r"^/api/samples/([^/]+)/image$")
 _SAMPLE_ITEM_RE = re.compile(r"^/api/samples/([^/]+)$")
+_MAP_PINS_RE = re.compile(r"^/api/maps/([a-z_]+)/pins$")
+_MAP_IMAGE_RE = re.compile(r"^/api/maps/([a-z_]+)/image$")
 
 
 def _parse_bool(val: str | None) -> bool:
@@ -58,6 +60,7 @@ def create_local_api_server(
     spec: GameSpec | None = None,
     static_dir: str | Path | None = None,
     samples_dir: str | Path | None = None,
+    integrated: bool = False,
 ) -> ThreadingHTTPServer:
     """Create a loopback-only ThreadingHTTPServer serving the local Assistant API."""
     if host not in ("127.0.0.1", "localhost"):
@@ -168,7 +171,9 @@ def create_local_api_server(
 
             try:
                 if path == "/api/health":
-                    self._send_json(HTTPStatus.OK, service.health())
+                    payload = service.health()
+                    payload["integrated"] = bool(integrated)
+                    self._send_json(HTTPStatus.OK, payload)
                 elif path == "/api/summary":
                     hp = int(q1("high_price")) if q1("high_price") else None
                     self._send_json(HTTPStatus.OK, service.summary(high_price=hp))
@@ -230,6 +235,22 @@ def create_local_api_server(
                 elif path == "/api/samples":
                     limit = int(q1("limit", "80"))
                     self._send_json(HTTPStatus.OK, service.get_samples_overview(limit=limit))
+                elif path == "/api/briefing":
+                    self._send_json(HTTPStatus.OK, service.get_raid_briefing())
+                elif path == "/api/settings/overlay":
+                    self._send_json(HTTPStatus.OK, service.get_overlay_settings())
+                elif m := _MAP_PINS_RE.match(path):
+                    self._send_json(HTTPStatus.OK, service.get_map_pins(m.group(1)))
+                elif m := _MAP_IMAGE_RE.match(path):
+                    img_path = service.get_map_image_path(m.group(1))
+                    data = img_path.read_bytes()
+                    self.send_response(HTTPStatus.OK)
+                    self.send_header("Content-Type", "image/png")
+                    self.send_header("Content-Length", str(len(data)))
+                    self.send_header("Cache-Control", "private, max-age=300")
+                    self.send_header("X-Content-Type-Options", "nosniff")
+                    self.end_headers()
+                    self.wfile.write(data)
                 elif m := _SAMPLE_IMAGE_RE.match(path):
                     img_path = service.get_sample_image_path(unquote(m.group(1)))
                     data = img_path.read_bytes()
@@ -282,6 +303,12 @@ def create_local_api_server(
                     self._send_json(HTTPStatus.OK, service.commit_stock_sync_preview())
                 elif path == "/api/stash/sync-undo":
                     self._send_json(HTTPStatus.OK, service.undo_stock_sync())
+                elif path == "/api/maps/pin-override":
+                    self._send_json(HTTPStatus.OK, service.save_map_pin_override(body))
+                elif path == "/api/maps/pin-reset":
+                    self._send_json(HTTPStatus.OK, service.reset_map_pin_override(body))
+                elif path == "/api/settings/overlay":
+                    self._send_json(HTTPStatus.OK, service.update_overlay_settings(body))
                 elif path == "/api/samples/hotkey":
                     self._send_json(
                         HTTPStatus.OK,

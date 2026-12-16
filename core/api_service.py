@@ -42,10 +42,17 @@ from core.sample_collector import (
 from growth import GrowthGuide
 from quest_auto_sync import AutoQuestSyncController
 from quest_chain_seed import infer_passed_prerequisites_db, load_quest_chain_meta_db
+from quest_map_guide import EXPEDITION_MAPS, resolve_map_quest_pins
+from raid_briefing import build_raid_briefing
 from recommendation import DEFAULT_PRICE, evaluate_item
 from stash_planner import get_stash_config, plan_stash_cleanup, save_stash_config
 
-APP_VERSION = "0.8.3"
+APP_VERSION = "0.9.0"
+_MAP_IMAGE_FILES = {
+    "jacques_bridge": "Jacques Bridge.png",
+    "sarlat_farm": "Sarlat Farm.png",
+    "sombre_forest": "Sombre Forest.png",
+}
 EQUIPMENT_CATEGORIES = frozenset({"Weapons", "Armor", "Bags", "Recipes"})
 _UNSET = object()
 
@@ -792,3 +799,180 @@ class AssistantAPIService:
                 "message": f"최근 {place_ko} 재고 동기화를 되돌렸습니다 ({restored}종 복구).",
                 "stash_cleanup": self.get_stash_cleanup(),
             }
+
+    # ==================== v0.9.0 Raid Briefing, Map Pin Calibration & Overlay Settings ====================
+
+    def get_raid_briefing(self) -> dict[str, Any]:
+        with self._lock:
+            self._sync_external()
+            brief = build_raid_briefing(self.store)
+            brief["profile"] = _profile_to_dict(self.store.profiles.active())
+            return brief
+
+    def get_map_image_path(self, map_id: str) -> Path:
+        fname = _MAP_IMAGE_FILES.get((map_id or "").strip().lower())
+        if not fname:
+            raise KeyError(f"지원하지 않는 지도 ID입니다: {map_id}")
+        base = Path(__file__).resolve().parent.parent / "Import" / "지도"
+        target = (base / fname).resolve()
+        if not target.is_file() or not str(target).startswith(str(base.resolve())):
+            raise KeyError(f"로컬 지도 이미지가 없습니다: {fname}")
+        return target
+
+    def get_map_pins(self, map_id: str) -> dict[str, Any]:
+        mid = (map_id or "").strip().lower()
+        if mid not in EXPEDITION_MAPS:
+            raise KeyError(f"알 수 없는 원정 지도입니다: {map_id}")
+        with self._lock:
+            self._sync_external()
+            pins, other_counts = resolve_map_quest_pins(self.store, mid, include_reference_when_empty=True)
+            info = EXPEDITION_MAPS[mid]
+            try:
+                has_img = self.get_map_image_path(mid).is_file()
+            except KeyError:
+                has_img = False
+            return {
+                "map_id": mid,
+                "name_ko": info.name_ko,
+                "name_en": info.name_en,
+                "has_image": has_img,
+                "image_url": f"/api/maps/{mid}/image" if has_img else None,
+                "other_maps_active": other_counts,
+                "pins": [
+                    {
+                        "quest_id": p.quest_id,
+                        "title_ko": p.title_ko,
+                        "title_en": p.title_en,
+                        "giver": p.giver,
+                        "status": p.status,
+                        "is_active": p.is_active,
+                        "nx": p.nx,
+                        "ny": p.ny,
+                        "landmark_ko": p.landmark_ko,
+                        "landmark_en": p.landmark_en,
+                        "precision": p.precision,
+                        "chain_label": p.chain_label,
+                        "summary_ko": p.summary_ko,
+                        "stock_lines": list(p.stock_lines),
+                        "source_note": p.source_note,
+                    }
+                    for p in pins
+                ],
+            }
+
+    def save_map_pin_override(self, body: dict[str, Any]) -> dict[str, Any]:
+        mid = str(body.get("map_id") or "").strip().lower()
+        if mid not in EXPEDITION_MAPS:
+            raise ValueError(f"올바른 원정 지도 ID가 아닙니다: {mid}")
+        qid = str(body.get("quest_id") or "").strip()
+        if not qid:
+            raise ValueError("quest_id가 필요합니다.")
+        try:
+            nx = float(body.get("nx"))
+            ny = float(body.get("ny"))
+        except (TypeError, ValueError) as exc:
+            raise ValueError("nx, ny는 0~1 사이 숫자여야 합니다.") from exc
+        if not (0.01 <= nx <= 0.99 and 0.01 <= ny <= 0.99):
+            raise ValueError("좌표는 지도 영역(0.01 ~ 0.99) 안쪽이어야 합니다.")
+        label = str(body.get("label") or "").strip()[:80]
+        map_key = EXPEDITION_MAPS[mid].name_en
+
+        with self._lock:
+            self._sync_external()
+            pid = self.store.active_profile_id
+            with self.store.db:
+                existing = self.store.db.execute(
+                    """SELECT bookmark_id FROM HA_MapBookmark
+                       WHERE profile_id=? AND LOWER(map_key)=LOWER(?) AND related_quest_id=?
+                       LIMIT 1""",
+                    (pid, map_key, qid),
+                ).fetchone()
+                if existing is not None:
+                    self.store.db.execute(
+                        """UPDATE HA_MapBookmark
+                           SET pos_x=?, pos_y=?, label=CASE WHEN ?!='' THEN ? ELSE label END, source='user_calibrated'
+                           WHERE bookmark_id=?""",
+                        (nx, ny, label, label, int(existing["bookmark_id"])),
+                    )
+                else:
+                    self.store.db.execute(
+                        """INSERT INTO HA_MapBookmark(
+                            profile_id, map_key, floor_level, category, label, color_hex,
+                            pos_x, pos_y, related_quest_id, memo, source
+                        ) VALUES(?, ?, 0, 'quest', ?, '#53F291', ?, ?, ?, '웹 지도에서 직접 보정한 퀘스트 위치', 'user_calibrated')""",
+                        (pid, map_key, label or qid.split(" · ")[-1], nx, ny, qid),
+                    )
+            self.store.invalidate_caches()
+            _LOG.info("Map pin calibrated: map=%s qid=%s -> (%.3f, %.3f)", mid, qid, nx, ny)
+            return {
+                "ok": True,
+                "message": f"핀 위치가 보정되었습니다 ({nx:.3f}, {ny:.3f}) · 다음 ] 지도 표시부터 즉시 적용됩니다.",
+                "map": self.get_map_pins(mid),
+            }
+
+    def reset_map_pin_override(self, body: dict[str, Any]) -> dict[str, Any]:
+        mid = str(body.get("map_id") or "").strip().lower()
+        if mid not in EXPEDITION_MAPS:
+            raise ValueError(f"올바른 원정 지도 ID가 아닙니다: {mid}")
+        qid = str(body.get("quest_id") or "").strip()
+        if not qid:
+            raise ValueError("quest_id가 필요합니다.")
+        map_key = EXPEDITION_MAPS[mid].name_en
+        with self._lock:
+            self._sync_external()
+            pid = self.store.active_profile_id
+            with self.store.db:
+                cur = self.store.db.execute(
+                    """DELETE FROM HA_MapBookmark
+                       WHERE profile_id=? AND LOWER(map_key)=LOWER(?) AND related_quest_id=?""",
+                    (pid, map_key, qid),
+                )
+            self.store.invalidate_caches()
+            return {
+                "ok": True,
+                "deleted": int(cur.rowcount or 0),
+                "message": "기본 검증 좌표로 되돌렸습니다.",
+                "map": self.get_map_pins(mid),
+            }
+
+    def get_overlay_settings(self) -> dict[str, Any]:
+        with self._lock:
+            self._sync_external()
+            raw_price = self.store.get("hover.price.v1", str(DEFAULT_PRICE))
+            high_price = int(raw_price) if str(raw_price).isdecimal() and int(raw_price) >= 1 else DEFAULT_PRICE
+            raw_pct = self.store.get("overlay.future_alpha.v1", "70")
+            future_alpha_pct = int(raw_pct) if str(raw_pct).isdecimal() else 70
+            future_alpha_pct = max(10, min(100, future_alpha_pct))
+            raw_compact = self.store.get("overlay.hover_compact.v1", "1")
+            hover_compact = str(raw_compact).strip().lower() not in ("0", "false", "no", "off")
+            engine = self.store.get("vision.engine.v1", "opencv_v2")
+            return {
+                "high_price": high_price,
+                "future_alpha_pct": future_alpha_pct,
+                "hover_compact": hover_compact,
+                "vision_engine": engine,
+            }
+
+    def update_overlay_settings(self, body: dict[str, Any]) -> dict[str, Any]:
+        with self._lock:
+            self._sync_external()
+            with self.store.db:
+                if "high_price" in body:
+                    val = body["high_price"]
+                    if isinstance(val, bool) or not isinstance(val, int) or not 1 <= val <= 999_999_999:
+                        raise ValueError("high_price는 1~999,999,999 사이의 정수여야 합니다.")
+                    self.store.set("hover.price.v1", str(val))
+                if "future_alpha_pct" in body:
+                    pct = body["future_alpha_pct"]
+                    if isinstance(pct, bool) or not isinstance(pct, int) or not 10 <= pct <= 100:
+                        raise ValueError("future_alpha_pct는 10~100 사이의 정수(%)여야 합니다.")
+                    self.store.set("overlay.future_alpha.v1", str(pct))
+                if "hover_compact" in body:
+                    self.store.set("overlay.hover_compact.v1", "1" if bool(body["hover_compact"]) else "0")
+                if "vision_engine" in body:
+                    eng = str(body["vision_engine"]).strip()
+                    if eng not in ("legacy", "opencv_v2"):
+                        raise ValueError("vision_engine은 'legacy' 또는 'opencv_v2'여야 합니다.")
+                    self.store.set("vision.engine.v1", eng)
+            self.store.invalidate_caches()
+            return {"ok": True, "settings": self.get_overlay_settings()}

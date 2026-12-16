@@ -52,7 +52,7 @@ def detail_panel(pane):
 
 
 class App:
-    def __init__(self, root):
+    def __init__(self, root, *, start_companion: bool = False, open_dashboard: bool = True):
         self.root = root
         self.s = Store(DB)
         self.selected = None
@@ -64,7 +64,9 @@ class App:
         self.hot_events = queue.Queue()
         self.hot_thread_id = None
         self.windows = {}
-        root.title(f"{GAME_SPEC.app_title_prefix} · v0.8.3")
+        self.companion = None
+        self.mini_bar = None
+        root.title(f"{GAME_SPEC.app_title_prefix} · v0.9.0")
         root.geometry("1160x780")
         root.minsize(920, 640)
         style = ttk.Style(root)
@@ -234,8 +236,56 @@ class App:
         self.root.after(100, self.poll_hotkeys)
         self.root.after(250, self.poll_results)
         self.root.after(1500, self.watch)
-        if self.s.profiles.needs_setup():
+        if start_companion:
+            self._start_unified_companion(open_dashboard=open_dashboard)
+        elif self.s.profiles.needs_setup():
             self.root.after(200, self._maybe_first_run_profile)
+
+    def _start_unified_companion(self, *, open_dashboard: bool = True):
+        """Start embedded 127.0.0.1 Web Companion + sleek Mini Control Bar (single-launch v0.9.0)."""
+        from companion_runtime import CompanionRuntime
+        from mini_bar import MiniControlBar
+
+        try:
+            self.companion = CompanionRuntime(DB).start()
+        except Exception as exc:
+            _LOG.exception("Failed to start embedded CompanionRuntime")
+            self.companion = None
+            self.status.set(f"웹 대시보드 내장 서버 시작 실패: {exc}")
+
+        # Hide legacy 1160x780 Tkinter window by default; keep 1-click accessible via '⚙ 고급'
+        self.root.withdraw()
+        self.root.protocol("WM_DELETE_WINDOW", self.hide_advanced_window)
+        self.mini_bar = MiniControlBar(self)
+        self.hover.sync_live_overlay_settings()
+        if self.companion and open_dashboard:
+            self.companion.open_browser()
+            self.mini_bar.set_status(
+                f"통합 실행 완료 ({self.companion.url}) · F6 오버레이 · F9 퀘스트 · ] 지도 핀"
+            )
+
+    def is_host_active(self) -> bool:
+        """True while either the sleek Mini Control Bar or the legacy desktop window is open."""
+        if self.mini_bar is not None:
+            return bool(self.mini_bar.winfo_viewable() or self.root.winfo_viewable())
+        return bool(self.root.winfo_viewable())
+
+    def sync_mini_bar(self) -> None:
+        if self.mini_bar is not None:
+            try:
+                self.mini_bar.refresh()
+            except Exception:
+                pass
+
+    def show_advanced_window(self) -> None:
+        self.root.deiconify()
+        self.root.lift()
+        self.root.focus_force()
+        self.sync_mini_bar()
+
+    def hide_advanced_window(self) -> None:
+        self.root.withdraw()
+        self.sync_mini_bar()
 
     def _maybe_first_run_profile(self):
         try:
@@ -462,6 +512,9 @@ class App:
         self.root.after(100, self.poll_hotkeys)
 
     def show_main(self):
+        if self.mini_bar is not None:
+            self.mini_bar.show()
+            return
         self.root.deiconify()
         self.root.lift()
         self.root.focus_force()
@@ -479,8 +532,14 @@ class App:
         if self.hud_visible or self.hover.session or self.hover.full_session or self.hover.map_ctrl.visible:
             self.hide_hud()
             return
-        if self.hover.mode.get():
+        if self.hover.mode.get() or self.mini_bar is not None:
+            self.hover.mode.set(True)
             self.hover.start()
+            if self.mini_bar is not None and self.hover.full_slot_toggle["state"] != "disabled":
+                self.hover.full_slot_var.set(True)
+                self.hover.start_full_slot()
+            self.hover.sync_live_overlay_settings()
+            self.sync_mini_bar()
             return
         if not self.selected:
             self.status.set("아이템을 선택하거나 툴팁을 인식한 뒤 F6을 누르세요.")
@@ -633,7 +692,9 @@ class App:
         try:
             if self.s.sync_external_changes():
                 self._sync_profile_bar()
+                self.hover.sync_live_overlay_settings()
                 self.stock_changed()
+                self.sync_mini_bar()
             p = self.s.get("watch_path")
             if p and not self.pending:
                 path = Path(p)
@@ -788,6 +849,15 @@ class App:
         if self.tool("growth"):
             self.tool("growth").close()
         self.hover.close()
+        if self.mini_bar is not None:
+            bar, self.mini_bar = self.mini_bar, None
+            bar.destroy()
+        if self.companion is not None:
+            comp, self.companion = self.companion, None
+            try:
+                comp.close()
+            except Exception:
+                _LOG.exception("Error closing embedded CompanionRuntime")
         if sys.platform == "win32" and self.hot_thread_id:
             ctypes.windll.user32.PostThreadMessageW(self.hot_thread_id, 0x12, 0, 0)
         self.s.db.close()
@@ -804,5 +874,6 @@ if __name__ == "__main__":
             ctypes.windll.shcore.SetProcessDpiAwareness(2)
     root = tk.Tk()
     install_tk_exception_hook(root, _LOG)
-    app = App(root)
+    legacy_flag = "--legacy" in sys.argv
+    app = App(root, start_companion=not legacy_flag, open_dashboard=not legacy_flag)
     root.mainloop()
