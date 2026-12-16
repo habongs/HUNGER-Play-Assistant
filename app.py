@@ -4,14 +4,16 @@ import os, sys, ctypes, threading, queue, hashlib
 from pathlib import Path
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox
+from core.game_spec import get_active_game_spec
 from store import Store
 from locres import MAX
 from planner_ui import PlannerWindow
 from hover_ui import HoverBar
 
-ROOT = Path(os.getenv("LOCALAPPDATA", str(Path.home()))) / "HungerLocalAssistant"
+GAME_SPEC = get_active_game_spec()
+ROOT = Path(os.getenv("LOCALAPPDATA", str(Path.home()))) / GAME_SPEC.storage_dir_name
 ROOT.mkdir(parents=True, exist_ok=True)
-DB = ROOT / "hunger.sqlite3"
+DB = ROOT / GAME_SPEC.db_filename
 BG = "#152126"
 FG = "#e8eee9"
 ACC = "#8fd6ad"
@@ -59,7 +61,7 @@ class App:
         self.hot_events = queue.Queue()
         self.hot_thread_id = None
         self.windows = {}
-        root.title("HUNGER Local Assistant · v0.7.1")
+        root.title(f"{GAME_SPEC.app_title_prefix} · v0.7.2")
         root.geometry("1160x780")
         root.minsize(920, 640)
         style = ttk.Style(root)
@@ -69,7 +71,7 @@ class App:
         root.option_add("*Font", ("맑은 고딕", 10))
         header = ttk.Frame(root, padding=(12, 10, 12, 6))
         header.pack(fill="x")
-        ttk.Label(header, text="HUNGER  /  LOCAL ASSISTANT", style="Heading.TLabel").pack(side="left")
+        ttk.Label(header, text=f"{GAME_SPEC.display_name}  /  LOCAL ASSISTANT", style="Heading.TLabel").pack(side="left")
 
         prof_bar = ttk.Frame(header)
         prof_bar.pack(side="right")

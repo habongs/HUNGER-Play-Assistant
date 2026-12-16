@@ -25,8 +25,12 @@ from dataclasses import dataclass
 import json
 import re
 
+from core.decision_rules import cadence_to_cycle_with_spec, parse_quest_tag_with_spec
+from core.game_spec import GameSpec, get_active_game_spec
 
-DEFAULT_PRICE = 1_000  # Catalog unit price threshold in copper.
+_ACTIVE_SPEC = get_active_game_spec()
+
+DEFAULT_PRICE = _ACTIVE_SPEC.recommendation.default_high_price  # Catalog unit price threshold.
 
 ACTIVE_QUEST_STATUSES = frozenset({"in_progress", "pinned", "satisfied", "ready_to_turn_in"})
 ALL_QUEST_STATUSES = frozenset({
@@ -40,7 +44,7 @@ ALL_QUEST_STATUSES = frozenset({
     "reference_candidate",
 })
 
-STATUS_LABELS_KO = {
+STATUS_LABELS_KO = dict(_ACTIVE_SPEC.recommendation.status_labels) or {
     "in_progress": "진행 중",
     "pinned": "추적기 고정",
     "satisfied": "목표 충족",
@@ -51,14 +55,14 @@ STATUS_LABELS_KO = {
     "reference_candidate": "참고 후보",
 }
 
-LEGEND = {
+LEGEND = dict(_ACTIVE_SPEC.recommendation.legend) or {
     "essential": "Q! 필수·보호",
     "quest": "Q? 확인 필요",
     "valuable": "고가",
     "neutral": "일반·확보",
 }
 
-COLORS = {
+COLORS = dict(_ACTIVE_SPEC.recommendation.colors) or {
     "essential": "#53F291",   # 초록 (Q! 필수 획득 / 보호 / 개인 목표 부족)
     "quest": "#FF6068",       # 빨강 (Q? 수량·재고·연결·충돌 확인 필요)
     "quest_ready": "#94A3B8", # 슬레이트 (확보·제출 대기 — 추가 획득 강조 종료)
@@ -66,32 +70,16 @@ COLORS = {
     "neutral": "#C0C9D1",     # 회색 (일반)
 }
 
-_TAG_RE = re.compile(r"^\[(메인|일간|주간|월간|서브|보조)\]\s*(.+?)(?:\s+×\s*(\d+))?$")
 
-
-def parse_quest_tag(tag: str) -> tuple[str, str, str, str, int | None] | None:
+def parse_quest_tag(tag: str, *, spec: GameSpec | None = None) -> tuple[str, str, str, str, int | None] | None:
     """Parse catalog quest tag into (quest_id, cadence, giver, title, required_qty)."""
-    m = _TAG_RE.fullmatch((tag or "").strip())
-    if not m:
-        return None
-    cadence, body, qty_s = m.groups()
-    quest_id = f"[{cadence}] {body}"
-    if " · " in body:
-        giver, title = body.split(" · ", 1)
-    else:
-        giver, title = "", body
-    return quest_id, cadence, giver.strip(), title.strip(), (int(qty_s) if qty_s else None)
+    active = spec or get_active_game_spec()
+    return parse_quest_tag_with_spec(tag, active.quest_tags)
 
 
-def cadence_to_cycle(cadence: str) -> str:
-    return {
-        "메인": "main",
-        "일간": "daily",
-        "주간": "weekly",
-        "월간": "monthly",
-        "서브": "side",
-        "보조": "side",
-    }.get(cadence, "unknown")
+def cadence_to_cycle(cadence: str, *, spec: GameSpec | None = None) -> str:
+    active = spec or get_active_game_spec()
+    return cadence_to_cycle_with_spec(cadence, active.quest_tags)
 
 
 @dataclass(frozen=True)

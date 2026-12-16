@@ -6,6 +6,9 @@ import queue
 import threading
 import time
 
+from core.currency import format_currency
+from core.game_spec import GameSpec, get_active_game_spec
+from core.window_match import is_valid_slot_rect
 from hover_target import capture_box, contains
 from loot_hint import evaluate
 from tooltip_icons import resolve_hover
@@ -30,16 +33,9 @@ PROBLEMS = {
 }
 
 
-def valid_slot(sample, slot, *, allow_scaled=False):
-    x, y, w, h = slot
-    if allow_scaled:
-        is_sq = 36 <= h <= 160 and abs(w - h) <= max(3, h // 20)
-        is_wide = 36 <= h <= 160 and abs(w - (2 * h + max(2, h // 20))) <= max(6, h // 10)
-        size_ok = is_sq or is_wide
-    else:
-        size_ok = (w, h) in ((80, 80), (164, 80))
-    return (size_ok and contains(slot, sample.point)
-            and contains(sample.bounds, (x, y)) and contains(sample.bounds, (x + w - 1, y + h - 1)))
+def valid_slot(sample, slot, *, allow_scaled=False, spec: GameSpec | None = None):
+    active = spec or get_active_game_spec()
+    return is_valid_slot_rect(slot, sample.bounds, sample.point, active.vision, allow_scaled=allow_scaled)
 
 
 def _safe_str(obj, attr, default=""):
@@ -57,12 +53,13 @@ def _safe_int(obj, attr, default=None):
     return val if type(val) is int else default
 
 
-def _compose_top(store, item_id, bag, stack_qty):
+def _compose_top(store, item_id, bag, stack_qty, *, spec: GameSpec | None = None):
     if type(stack_qty) is not int or not 1 <= stack_qty <= 9999:
         return bag
+    active = spec or get_active_game_spec()
     row = store.db.execute("SELECT price FROM items WHERE id=?", (item_id,)).fetchone()
     price = row["price"] if row else None
-    total_cost = f" (기준가 {price * stack_qty:,}동)" if price is not None else ""
+    total_cost = f" (기준가 {format_currency(price * stack_qty, active.currency)})" if price is not None else ""
     if bag and f"현재 칸 {stack_qty}개" in bag:
         return bag.replace(f"현재 칸 {stack_qty}개", f"현재 칸 {stack_qty}개{total_cost}", 1)
     stack_note = f"현재 묶음 ×{stack_qty}{total_cost}"

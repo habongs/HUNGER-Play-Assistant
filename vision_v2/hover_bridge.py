@@ -20,35 +20,41 @@ import time
 import cv2
 import numpy as np
 
+from core.game_spec import GameSpec, get_active_game_spec
+from core.icon_first import IconCandidate, decide_icon_first_hover
+from core.vision_rules import qty_crop_bounds
 from hover_ocr import HoverOCR
 from vision_v2.geometry import estimate_grid_geometry
 from vision_v2.landmarks import analyze_layout
 from vision_v2.matcher import IconLibrary, legacy_signature_75_array, normalize_slot
 from vision_v2.ocr_adapter import HybridOCR
-from vision_v2.tooltip import detect_tooltip
+from vision_v2.tooltip import detect_tooltip, find_highlighted_slot
 
 
 ENGINE_LEGACY = "legacy"
 ENGINE_OPENCV = "opencv_v2"
+ENGINE_OPENCV_ICON_FIRST = "opencv_icon_first"
 ENGINE_KEY = "vision.engine.v1"
 
 _QTY_RE = re.compile(r"(?:QTY\s*)?[x×]\s*([1-9][0-9]{0,3})\b", re.IGNORECASE)
 
 
-def _compute_qty_sig(bgr_patch: np.ndarray) -> tuple[int, ...] | None:
-    """Compute the exact 16-bin bottom-right ink fingerprint matching win_ocr.Tooltip.QtySig."""
+def _compute_qty_sig(bgr_patch: np.ndarray, *, spec: GameSpec | None = None) -> tuple[int, ...] | None:
+    """Compute the bottom-right ink fingerprint from the active GameSpec's qty_region."""
     h, w = bgr_patch.shape[:2]
     if h < 24 or w < 24:
         return None
-    is_wide = w > int(round(h * 1.4))
-    target_w = 164 if is_wide else 80
-    if (w, h) != (target_w, 80):
-        interp = cv2.INTER_AREA if h > 80 else cv2.INTER_LINEAR
-        patch = cv2.resize(bgr_patch, (target_w, 80), interpolation=interp)
+    qspec = (spec or get_active_game_spec()).vision.qty_region
+    target_w, target_h, y0, y1, x0, x1 = qty_crop_bounds(w, h, qspec)
+    if (w, h) != (target_w, target_h):
+        interp = cv2.INTER_AREA if h > target_h else cv2.INTER_LINEAR
+        patch = cv2.resize(bgr_patch, (target_w, target_h), interpolation=interp)
     else:
         patch = bgr_patch
-    sub = patch[56:76, target_w - 36:target_w - 4]  # (20, 32, 3) -> 4x4 bins of 5x8
-    ink = (sub.min(axis=2) >= 115).reshape(4, 5, 4, 8).sum(axis=(1, 3))
+    sub = patch[y0:y1, x0:x1]
+    rh = (y1 - y0) // qspec.grid_rows
+    cw = (x1 - x0) // qspec.grid_cols
+    ink = (sub.min(axis=2) >= qspec.ink_min_channel).reshape(qspec.grid_rows, rh, qspec.grid_cols, cw).sum(axis=(1, 3))
     return tuple(int(v) for v in ink.ravel())
 
 
@@ -89,12 +95,18 @@ class OpenCVHoverWorker:
     can_learn_v2 = True
     selected_engine = ENGINE_OPENCV
 
-    def __init__(self, store=None, *, read_bag: bool = False):
+    def __init__(self, store=None, *, read_bag: bool = False, spec: GameSpec | None = None, icon_first: bool = True):
         self.store = store
         self.read_bag = read_bag
+        self.spec = spec or get_active_game_spec()
+        self.icon_first = bool(icon_first and self.spec.vision.icon_first.enabled)
         self._inner = HoverOCR(read_bag=read_bag, want_patch=True, want_fallback_frame=True)
-        # Load IconLibrary on the creator (Tk) thread; identify() is pure in-memory NumPy and thread-safe.
+        # Load IconLibrary & lightweight item metadata on creator (Tk) thread for lock-free worker reads.
         self._library = IconLibrary(store) if store is not None else None
+        self._item_meta: dict[str, tuple[str, str]] = {}
+        if store is not None:
+            for row in store.db.execute("SELECT id, ko, en, category FROM items WHERE active=1").fetchall():
+                self._item_meta[str(row["id"])] = (str(row["ko"] or row["en"]), str(row["category"] or ""))
         self._ocr = HybridOCR(allow_fallback=True)
         self._closed = threading.Event()
         self.last_reason = ""
@@ -103,6 +115,8 @@ class OpenCVHoverWorker:
         self.stack_qty = None
         self.qty_sig = None
         self.executed_engine = ENGINE_LEGACY
+        self.icon_first_reason = ""
+        self.icon_first_skipped_ocr = False
         self.ocr_ms = 0.0
         self.total_ms = 0.0
         self.match_confidence: float | None = None
@@ -153,6 +167,72 @@ class OpenCVHoverWorker:
         self.match_confidence = round(float(res.score), 4)
         self.match_source = res.source
 
+    def try_icon_first_on_frame(
+        self,
+        region_bgr: np.ndarray,
+        *,
+        local_pt: tuple[int, int],
+        region: tuple[int, int, int, int],
+        bounds: tuple[int, int, int, int] | None = None,
+        full_bgr: np.ndarray | None = None,
+    ):
+        """Fast Icon-First path: match highlighted slot icon in ~0.4 ms and skip OCR when safe."""
+        if not self.icon_first or self._library is None:
+            self.icon_first_reason = "disabled"
+            return None
+        rx, ry, _rw, _rh = region
+        viewport_w = bounds[2] if (bounds and len(bounds) == 4 and bounds[2] > 0) else None
+        geom = estimate_grid_geometry(region_bgr, viewport_width=viewport_w, spec=self.spec)
+        slot_local = find_highlighted_slot(region_bgr, geom, point=local_pt, spec=self.spec)
+        if slot_local is None:
+            self.icon_first_reason = "no_highlighted_slot"
+            return None
+
+        sx, sy, sw, sh = slot_local
+        is_sq = abs(sw - sh) <= max(2, int(round(sh * 0.05)))
+        patch = region_bgr[sy:sy + sh, sx:sx + sw]
+        if not is_sq:
+            decision = decide_icon_first_hover(None, self.spec.vision.icon_first, slot_is_square=False)
+            self.icon_first_reason = decision.reason
+            return None
+
+        norm_patch = normalize_slot(patch)
+        res = self._library.identify(norm_patch, is_hover=True)
+        meta = self._item_meta.get(res.item_id) if res.item_id else None
+        item_name, item_cat = meta if meta is not None else ("", "")
+        candidate = IconCandidate(
+            item_id=res.item_id,
+            score=float(res.score),
+            margin=float(res.margin),
+            uncertain=bool(res.uncertain),
+            source=res.source,
+        )
+        decision = decide_icon_first_hover(
+            candidate,
+            self.spec.vision.icon_first,
+            slot_is_square=True,
+            item_category=item_cat,
+        )
+        self.icon_first_reason = decision.reason
+        if not decision.skip_ocr or not item_name:
+            return None
+
+        sig75 = legacy_signature_75_array(norm_patch).tobytes()
+        screen_slot = (sx + rx, sy + ry, sw, sh)
+        self.executed_engine = ENGINE_OPENCV_ICON_FIRST
+        self.icon_first_skipped_ocr = True
+        self.match_confidence = round(decision.score, 4)
+        self.match_source = decision.source
+        self.qty_sig = _compute_qty_sig(patch, spec=self.spec)
+        self.last_patch = None  # Already confirmed in template library; no redundant write needed.
+        self.ocr_ms = 0.0
+        self.last_reason = ""
+        if self.read_bag and full_bgr is not None:
+            self.bag_note, self.bag_total_slots, self.bag_occluded_slots, self.screen_type = (
+                _bag_summary_from_layout(full_bgr, screen_slot)
+            )
+        return [item_name], sig75, screen_slot
+
     def read(self, region, *, hwnd, point, path=None, bounds=None, retry=False):
         t0 = time.perf_counter()
         if self._closed.is_set():
@@ -161,6 +241,8 @@ class OpenCVHoverWorker:
         self.stack_qty = None
         self.qty_sig = None
         self.executed_engine = ENGINE_LEGACY
+        self.icon_first_reason = ""
+        self.icon_first_skipped_ocr = False
         self.ocr_ms = 0.0
         self.total_ms = 0.0
         self.match_confidence = None
@@ -169,6 +251,24 @@ class OpenCVHoverWorker:
         self.bag_occluded_slots = None
         self.screen_type = "unknown"
         self.last_patch = None
+
+        # Path 0 (Icon-First on saved image/memory): skip Windows OCR entirely if a unique icon matches.
+        if path is not None and self.icon_first and self._library is not None and not retry:
+            rx, ry, rw, rh = region
+            buf = np.fromfile(str(path), dtype=np.uint8)
+            full_bgr = cv2.imdecode(buf, cv2.IMREAD_COLOR)
+            if full_bgr is not None and rx >= 0 and ry >= 0 and rx + rw <= full_bgr.shape[1] and ry + rh <= full_bgr.shape[0]:
+                region_bgr0 = full_bgr[ry:ry + rh, rx:rx + rw].copy()
+                fast_hit = self.try_icon_first_on_frame(
+                    region_bgr0,
+                    local_pt=(int(point[0] - rx), int(point[1] - ry)),
+                    region=region,
+                    bounds=bounds,
+                    full_bgr=full_bgr,
+                )
+                if fast_hit is not None:
+                    self.total_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+                    return fast_hit
 
         result = self._inner.read(region, hwnd=hwnd, point=point, path=path, bounds=bounds, retry=retry)
         self.last_reason = self._inner.last_reason
@@ -226,8 +326,19 @@ class OpenCVHoverWorker:
 
         self.executed_engine = ENGINE_OPENCV
         local_pt = (int(point[0] - rx), int(point[1] - ry))
+        if self.icon_first and self._library is not None and not retry:
+            fast_hit = self.try_icon_first_on_frame(
+                region_bgr,
+                local_pt=local_pt,
+                region=region,
+                bounds=bounds,
+            )
+            if fast_hit is not None:
+                self.total_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+                return fast_hit
+
         viewport_w = bounds[2] if (bounds and len(bounds) == 4 and bounds[2] > 0) else None
-        geom = estimate_grid_geometry(region_bgr, viewport_width=viewport_w)
+        geom = estimate_grid_geometry(region_bgr, viewport_width=viewport_w, spec=self.spec)
         tip = detect_tooltip(region_bgr, geom=geom, point=local_pt)
         if tip is None:
             self.total_ms = round((time.perf_counter() - t0) * 1000.0, 2)

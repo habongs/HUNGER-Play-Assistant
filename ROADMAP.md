@@ -96,6 +96,12 @@
 - [x] 활성 게임 창 1회 일지/우측 추적기 읽기(메모리 캡처·비활성/전환 즉시 중단), 확인된 숙련 노드 전용 클릭 통과·완전 숨김 오버레이(`growth_overlay.py`, 개요 화면 미표시), 지도 직선거리 안내 문구 보완 및 WAL 온라인 백업 복제
 - [ ] 실게임 활성 창 일지/우측 추적기 1회 읽기 및 숙련 세부 노드 툴팁 오버레이 실제 화면 검증
 
+## v0.7.2 · 범용 코어(`core/`) 분리, Icon-First 호버 및 모던 로컬 웹 UI 리뉴얼
+
+- [x] **1단계 · 범용 함수 집합(`core/`) & 선언적 게임 프로필(`games/hunger/game_spec.json`) 분리**: 창 매칭, 캡처/가방 크롭 비율, 슬롯 피치·넓은 칸, 강조색 BGR, 아이콘 배지 마스크, 3×3 모자이크 랜드마크, 수량 지문 영역, 통화 포맷, 퀘스트 태그 문법을 `GameSpec`으로 이관하고 `hover_target.py`·`hover.py`·`recommendation.py`·`vision_v2/`·`app.py` 연결 완료 (`test_core_game_spec.py`에서 타 게임 목 프로필 재사용 및 픽셀 단위 동등성 검증)
+- [x] **2단계 · `Icon-First` OpenCV 호버 엔진 전환 및 로컬 API 노출**: `core/icon_first.py` 정책 게이트와 `vision_v2/hover_bridge.py` 연결 완료(고유 학습 아이콘은 OCR 생략·`Recipes`/`LoreItems` 시각 중복 카테고리 및 충돌/넓은 칸은 자동 OCR 폴백), 무의존 `127.0.0.1:4173` 로컬 REST API(`core/api_service.py`, `local_api.py`) 구현 및 `test_step2_icon_first_and_api.py` 통과
+- [x] **3단계 · 모던 로컬 웹 UI 신설 (`web_ui/`, `START_WEB.bat`, 무의존 로컬 번들 전용)**: 외부 CDN·npm 의존성 0개(CSP `default-src 'self'`·인라인 MIT SVG 아이콘)로 듀얼 모니터용 6탭 다크 택티컬 대시보드(대시보드·창고/루팅·퀘스트·무기/방어구 DB·성장 가이드·프로필/시스템)와 슬라이드 상세 드로어·인라인 수량 스테퍼 구현 (게임 모니터 오버레이는 초경량 Win32/Tk 클릭통과 유지)
+
 ## 최우선 다음 단계 · 실게임 검증, v0.7.5 전체 슬롯 오버레이 및 자동 동기화
 
 - [ ] 실게임 원본 표본 검증 및 정책 확인: 실게임 일지·추적기·숙련 세부 노드 툴팁·다양한 필드 상자 크기(2×2~5×5)·실제 QHD(2560×1440)/DPI 배율·전투 없는 프레임 영향(FPS/1% low) 측정

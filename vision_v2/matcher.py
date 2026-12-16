@@ -10,17 +10,20 @@ import zlib
 import cv2
 import numpy as np
 
+from core.game_spec import GameSpec, get_active_game_spec
+from core.vision_rules import build_slot_mask_rows
 from slot_scan import ICONS as LEGACY_ICONS_KEY, MATCH as LEGACY_MATCH, decode_icons
 from tooltip_icons import TOOLTIPS as LEGACY_TOOLTIPS_KEY, same_art
 
+_ACTIVE_VSPEC = get_active_game_spec().vision
 
 TEMPLATES_V2_KEY = "vision_v2.templates.v1"
-CANONICAL = 80
-TEMPLATE_SIZE = 36
-MIN_NCC = 0.84
-MIN_MARGIN = 0.045
-MAX_COLOR_DIFF = 19.0
-HYBRID_TOP_K = 12
+CANONICAL = _ACTIVE_VSPEC.canonical_slot_size
+TEMPLATE_SIZE = _ACTIVE_VSPEC.template_size
+MIN_NCC = _ACTIVE_VSPEC.min_ncc
+MIN_MARGIN = _ACTIVE_VSPEC.min_margin
+MAX_COLOR_DIFF = _ACTIVE_VSPEC.max_color_diff
+HYBRID_TOP_K = _ACTIVE_VSPEC.hybrid_top_k
 
 
 @dataclass(frozen=True)
@@ -32,22 +35,11 @@ class MatchResult:
     uncertain: bool
 
 
-def build_icon_mask(size: int = CANONICAL) -> np.ndarray:
-    """Binary uint8 mask (255 = item art, 0 = excluded UI overlay regions).
-
-    Excludes:
-      - Outer 10px border / rarity & hover highlight glow
-      - Top-right badge corner (quest '!', lock, 'X', equip tag)
-      - Bottom-right quantity / capacity / ammo counter corner
-      - Bottom-left armor durability bar
-    """
-    mask = np.zeros((size, size), dtype=np.uint8)
-    m = max(4, int(round(size * 10 / 80)))
-    mask[m:size - m, m:size - m] = 255
-    mask[:int(round(size * 29 / 80)), int(round(size * 51 / 80)):] = 0
-    mask[int(round(size * 54 / 80)):, int(round(size * 38 / 80)):] = 0
-    mask[int(round(size * 62 / 80)):, :int(round(size * 26 / 80))] = 0
-    return mask
+def build_icon_mask(size: int = CANONICAL, *, spec: GameSpec | None = None) -> np.ndarray:
+    """Binary uint8 mask (255 = item art, 0 = excluded UI overlay regions) built from GameSpec."""
+    active = spec or get_active_game_spec()
+    rows = build_slot_mask_rows(size, active.vision.icon_mask)
+    return np.asarray(rows, dtype=np.uint8)
 
 
 _MASK_80 = build_icon_mask(CANONICAL)

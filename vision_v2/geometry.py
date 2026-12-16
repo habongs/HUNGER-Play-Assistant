@@ -7,6 +7,8 @@ from dataclasses import dataclass
 import cv2
 import numpy as np
 
+from core.game_spec import GameSpec, get_active_game_spec
+from core.vision_rules import expected_pitch_for_width, slot_size_from_pitch
 from grid import _DIGITS, _components
 
 
@@ -81,14 +83,16 @@ def _autocorr_peak(signal: np.ndarray, min_lag: int, max_lag: int) -> tuple[int,
 
 
 def estimate_grid_geometry(bgr: np.ndarray, *, gray: np.ndarray | None = None,
-                           viewport_width: int | None = None) -> GridGeometry:
+                           viewport_width: int | None = None,
+                           spec: GameSpec | None = None) -> GridGeometry:
     """Automatically estimate slot pitch and slot size from edge periodicity.
 
     Works across FHD (pitch~84, size~80), QHD (pitch~112, size~107), and
-    downscaled screenshots (e.g. 1024px wide -> pitch~45, size~43) without
-    hardcoding fixed pixel dimensions. When analyzing a bounded hover crop,
-    pass `viewport_width=bounds[2]` so expected pitch anchors to the true client width.
+    downscaled screenshots without hardcoding fixed pixel dimensions.
+    When analyzing a bounded hover crop, pass `viewport_width=bounds[2]`
+    so expected pitch anchors to the true client width.
     """
+    vspec = (spec or get_active_game_spec()).vision
     h, w = bgr.shape[:2]
     if gray is None:
         gray_u8 = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY)
@@ -109,7 +113,7 @@ def estimate_grid_geometry(bgr: np.ndarray, *, gray: np.ndarray | None = None,
     hy = np.mean(np.maximum(0, gy - 16), axis=1)
 
     ref_w = viewport_width if (viewport_width is not None and viewport_width > 0) else w
-    expected_pitch = max(24, int(round(ref_w * 84.0 / 1920.0)))
+    expected_pitch = expected_pitch_for_width(ref_w, vspec)
     min_lag = max(20, int(round(expected_pitch * 0.72)))
     max_lag = min(w // 3 if viewport_width else w // 4, int(round(expected_pitch * 1.35)))
 
@@ -132,9 +136,9 @@ def estimate_grid_geometry(bgr: np.ndarray, *, gray: np.ndarray | None = None,
         pitch = local_lag if local_score > 0.45 else expected_pitch
         conf = max(0.0, round(local_score, 3))
 
-    slot_size = max(16, int(round(pitch * 80.0 / 84.0)))
+    slot_size = slot_size_from_pitch(pitch, vspec)
     gutter = max(1, pitch - slot_size)
-    scale = slot_size / 80.0
+    scale = slot_size / float(vspec.canonical_slot_size)
     return GridGeometry(pitch=pitch, slot_size=slot_size, gutter=gutter, scale=scale, confidence=round(conf, 3))
 
 

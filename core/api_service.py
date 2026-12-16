@@ -1,0 +1,436 @@
+"""Thread-safe, game-agnostic local API service layer for Web UI & companion clients.
+
+Strict local-only guarantees:
+  - Read/write ONLY the user's local SQLite store (no external HTTP calls)
+  - Never accesses game processes, memory, packets, or game installation files
+  - All currency labels, colors, and thresholds come from the active GameSpec
+"""
+
+from __future__ import annotations
+
+from dataclasses import asdict
+import importlib.util
+import json
+import threading
+from typing import Any
+
+from core.currency import format_currency, value_per_slot
+from core.game_spec import GameSpec, get_active_game_spec
+from growth import GrowthGuide
+from recommendation import DEFAULT_PRICE, evaluate_item
+
+APP_VERSION = "0.7.2"
+EQUIPMENT_CATEGORIES = frozenset({"Weapons", "Armor", "Bags", "Recipes"})
+_UNSET = object()
+
+
+def _profile_to_dict(p) -> dict[str, Any]:
+    return {
+        "profile_id": p.profile_id,
+        "profile_name": p.profile_name,
+        "character_key": p.character_key,
+        "character_label": p.character_label,
+        "display_tag": p.display_tag,
+        "character_level": p.character_level,
+        "mastery_points": p.mastery_points,
+        "active_build_id": p.active_build_id,
+        "primary_profession": p.primary_profession,
+        "primary_prof_level": p.primary_prof_level,
+        "secondary_profession": p.secondary_profession,
+        "secondary_prof_level": p.secondary_prof_level,
+        "is_legacy": p.is_legacy,
+        "is_active": p.is_active,
+    }
+
+
+def _clean_optional_int(val: Any, field_name: str) -> int | None:
+    if val is None or val == "":
+        return None
+    if isinstance(val, bool) or not isinstance(val, int) or not 0 <= val <= 1_000_000:
+        raise ValueError(f"{field_name} 값은 0~1,000,000 사이의 정수 또는 null이어야 합니다.")
+    return val
+
+
+class AssistantAPIService:
+    """Serialized JSON facade over Store, Planner, ProfileManager, and recommendation."""
+
+    def __init__(self, store, *, spec: GameSpec | None = None):
+        self.store = store
+        self.spec = spec or get_active_game_spec()
+        self.growth = GrowthGuide(store)
+        self._lock = threading.RLock()
+
+    def _serialize_item_row(self, row, *, high_price: int) -> dict[str, Any]:
+        item_id = str(row["id"])
+        dec = evaluate_item(self.store, item_id, high_price)
+        pref = self.store.pref(item_id)
+        price = row["price"]
+        stack = int(row["stack"] or 1)
+        vps = value_per_slot(price, max_stack=stack, slot_size=1)
+        return {
+            "id": item_id,
+            "en": row["en"],
+            "ko": row["ko"],
+            "category": row["category"] or "",
+            "rarity": row["rarity"] or "",
+            "price": price,
+            "price_formatted": format_currency(price, self.spec.currency),
+            "stack": stack,
+            "value_per_slot": vps,
+            "value_per_slot_formatted": format_currency(vps, self.spec.currency),
+            "tier": row["tier"] or "",
+            "quests": json.loads(row["quests"] or "[]"),
+            "stash_qty": dec.stash_qty,
+            "bag_qty": dec.bag_qty,
+            "shared_qty": dec.shared_qty,
+            "shared_usable": dec.shared_usable,
+            "target": int(pref["target"]) if (pref is not None and pref["target"] is not None) else None,
+            "locked": bool(pref["locked"]) if pref is not None else False,
+            "recipe_known": bool(pref["recipe_known"]) if pref is not None else False,
+            "decision": {
+                "kind": dec.kind,
+                "color": dec.color,
+                "badge": dec.badge,
+                "advice_label": dec.advice_label,
+                "advice_detail": dec.advice_detail,
+                "card_title": dec.card_title,
+                "card_detail": dec.card_detail,
+                "quest_names": list(dec.quest_names),
+                "quest_reason": dec.quest_reason,
+                "reference_candidates": list(dec.reference_candidates),
+                "required_total": dec.required_total,
+                "submitted_total": dec.submitted_total,
+                "extracted_qty": dec.extracted_qty,
+                "deficit": getattr(dec, "stash_deficit", None),
+                "projected_deficit": getattr(dec, "projected_deficit", None),
+                "has_active_quest": dec.has_active_quest,
+                "quest_uncertain": dec.quest_uncertain,
+            },
+        }
+
+    def health(self) -> dict[str, Any]:
+        with self._lock:
+            active_prof = self.store.profiles.active()
+            total_items = int(self.store.db.execute("SELECT COUNT(*) FROM items WHERE active=1").fetchone()[0])
+            has_cv2 = importlib.util.find_spec("cv2") is not None
+            return {
+                "status": "ok",
+                "version": APP_VERSION,
+                "game": {
+                    "game_id": self.spec.game_id,
+                    "display_name": self.spec.display_name,
+                    "app_title_prefix": self.spec.app_title_prefix,
+                    "currency_symbol": self.spec.currency.base_unit_symbol,
+                    "default_high_price": self.spec.recommendation.default_high_price,
+                    "colors": dict(self.spec.recommendation.colors),
+                    "legend": dict(self.spec.recommendation.legend),
+                    "icon_first_enabled": self.spec.vision.icon_first.enabled,
+                    "always_ocr_categories": list(self.spec.vision.icon_first.always_ocr_categories),
+                },
+                "runtime": {
+                    "opencv_available": has_cv2,
+                    "active_profile_id": active_prof.profile_id,
+                    "active_profile_tag": active_prof.display_tag,
+                    "profile_epoch": int(getattr(self.store, "profile_epoch", 0)),
+                    "total_active_items": total_items,
+                },
+            }
+
+    def summary(self, *, high_price: int | None = None) -> dict[str, Any]:
+        hp = int(high_price) if high_price is not None else self.spec.recommendation.default_high_price
+        with self._lock:
+            prof = self.store.profiles.active()
+            rows = self.store.db.execute("SELECT id, category, price, stack FROM items WHERE active=1").fetchall()
+            counts = {"essential": 0, "quest": 0, "quest_ready": 0, "valuable": 0, "neutral": 0}
+            must_loot_items = []
+            for r in rows:
+                dec = evaluate_item(self.store, str(r["id"]), hp)
+                counts[dec.kind] = counts.get(dec.kind, 0) + 1
+                if dec.kind == "essential" and dec.has_active_quest:
+                    must_loot_items.append(
+                        {
+                            "id": dec.item_id,
+                            "ko": dec.name_ko,
+                            "en": dec.name_en,
+                            "badge": dec.badge,
+                            "color": dec.color,
+                            "stash_qty": dec.stash_qty,
+                            "bag_qty": dec.bag_qty,
+                            "required_total": dec.required_total,
+                            "quest_names": list(dec.quest_names),
+                        }
+                    )
+            journal = self.store.planner.journal()
+            active_quests = sum(1 for q in journal.values() if q["state"] in ("in_progress", "pinned"))
+            completed_quests = sum(1 for q in journal.values() if q["state"] == "completed")
+            v2_raw = self.store.get("vision_v2.templates.v1", "")
+            learned_v2 = 0
+            if v2_raw:
+                try:
+                    learned_v2 = len(json.loads(v2_raw))
+                except Exception:
+                    learned_v2 = 0
+            return {
+                "profile": _profile_to_dict(prof),
+                "total_items": len(rows),
+                "decision_counts": counts,
+                "quests": {
+                    "total": len(journal),
+                    "active": active_quests,
+                    "completed": completed_quests,
+                },
+                "learned_icons_v2": learned_v2,
+                "must_loot_top": must_loot_items[:20],
+            }
+
+    def list_profiles(self) -> dict[str, Any]:
+        with self._lock:
+            profs = self.store.profiles.list_profiles()
+            active = self.store.profiles.active()
+            return {
+                "active_profile_id": active.profile_id,
+                "profiles": [_profile_to_dict(p) for p in profs],
+            }
+
+    def create_profile(self, payload: dict[str, Any]) -> dict[str, Any]:
+        if not isinstance(payload, dict):
+            raise ValueError("JSON 객체 본문이 필요합니다.")
+        with self._lock:
+            prof = self.store.profiles.create(
+                str(payload.get("profile_name", "")),
+                character_key=str(payload.get("character_key", "gabriel")),
+                character_level=int(payload.get("character_level", 1)),
+                mastery_points=int(payload.get("mastery_points", 0)),
+                active_build_id=payload.get("active_build_id", "preset_farming_efficiency"),
+                primary_profession=str(payload.get("primary_profession", "")),
+                primary_prof_level=int(payload.get("primary_prof_level", 0)),
+                secondary_profession=str(payload.get("secondary_profession", "")),
+                secondary_prof_level=int(payload.get("secondary_prof_level", 0)),
+                activate=bool(payload.get("activate", True)),
+            )
+            return {"profile": _profile_to_dict(prof)}
+
+    def switch_profile(self, profile_id: int) -> dict[str, Any]:
+        if isinstance(profile_id, bool) or not isinstance(profile_id, int):
+            raise ValueError("profile_id는 정수여야 합니다.")
+        with self._lock:
+            prof = self.store.profiles.switch(profile_id)
+            return {
+                "active_profile_id": prof.profile_id,
+                "profile_epoch": int(getattr(self.store, "profile_epoch", 0)),
+                "profile": _profile_to_dict(prof),
+            }
+
+    def list_categories(self) -> dict[str, Any]:
+        with self._lock:
+            rows = self.store.db.execute(
+                "SELECT COALESCE(category, '') AS cat, COUNT(*) AS cnt FROM items WHERE active=1 GROUP BY cat ORDER BY cnt DESC, cat ASC"
+            ).fetchall()
+            return {"categories": [{"name": str(r["cat"]), "count": int(r["cnt"])} for r in rows if r["cat"]]}
+
+    def list_items(
+        self,
+        *,
+        q: str = "",
+        category: str = "",
+        tier: str = "",
+        only_needed: bool = False,
+        high_price: int | None = None,
+        limit: int = 200,
+    ) -> dict[str, Any]:
+        hp = int(high_price) if high_price is not None else self.spec.recommendation.default_high_price
+        safe_limit = max(1, min(1000, int(limit)))
+        cat_f = (category or "").strip()
+        tier_f = (tier or "").strip().upper()
+        with self._lock:
+            rows = self.store.search(q, limit=1000)
+            items = []
+            for row in rows:
+                if cat_f and (row["category"] or "") != cat_f:
+                    continue
+                if tier_f and (row["tier"] or "").upper() != tier_f:
+                    continue
+                entry = self._serialize_item_row(row, high_price=hp)
+                if only_needed and entry["decision"]["kind"] not in ("essential", "quest"):
+                    continue
+                items.append(entry)
+                if len(items) >= safe_limit:
+                    break
+            return {"total": len(items), "items": items}
+
+    def get_item(self, item_id: str, *, high_price: int | None = None) -> dict[str, Any]:
+        hp = int(high_price) if high_price is not None else self.spec.recommendation.default_high_price
+        with self._lock:
+            row = self.store.db.execute("SELECT * FROM items WHERE id=? AND active=1", (item_id,)).fetchone()
+            if row is None:
+                raise KeyError(f"아이템을 찾을 수 없습니다: {item_id}")
+            return {"item": self._serialize_item_row(row, high_price=hp)}
+
+    def update_item_stock(
+        self,
+        item_id: str,
+        *,
+        stash: Any = _UNSET,
+        bag: Any = _UNSET,
+    ) -> dict[str, Any]:
+        with self._lock:
+            row = self.store.db.execute("SELECT id FROM items WHERE id=? AND active=1", (item_id,)).fetchone()
+            if row is None:
+                raise KeyError(f"아이템을 찾을 수 없습니다: {item_id}")
+            if stash is not _UNSET:
+                self.store.put(item_id, "stash", _clean_optional_int(stash, "stash"))
+            if bag is not _UNSET:
+                self.store.put(item_id, "bag", _clean_optional_int(bag, "bag"))
+            return self.get_item(item_id)
+
+    def update_item_pref(
+        self,
+        item_id: str,
+        *,
+        target: Any = _UNSET,
+        locked: Any = _UNSET,
+        recipe_known: Any = _UNSET,
+    ) -> dict[str, Any]:
+        with self._lock:
+            row = self.store.db.execute("SELECT id FROM items WHERE id=? AND active=1", (item_id,)).fetchone()
+            if row is None:
+                raise KeyError(f"아이템을 찾을 수 없습니다: {item_id}")
+            existing = self.store.pref(item_id)
+            cur_target = int(existing["target"]) if (existing is not None and existing["target"] is not None) else None
+            cur_locked = bool(existing["locked"]) if existing is not None else False
+            cur_known = bool(existing["recipe_known"]) if existing is not None else False
+
+            new_target = cur_target if target is _UNSET else _clean_optional_int(target, "target")
+            new_locked = cur_locked if locked is _UNSET else bool(locked)
+            new_known = cur_known if recipe_known is _UNSET else bool(recipe_known)
+            self.store.save_pref(item_id, new_target, new_locked, new_known)
+            return self.get_item(item_id)
+
+    def list_quests(self, *, status: str = "", cadence: str = "") -> dict[str, Any]:
+        st_f = (status or "").strip()
+        cad_f = (cadence or "").strip()
+        with self._lock:
+            journal = self.store.planner.journal()
+            quests = []
+            for q in journal.values():
+                if st_f and q["state"] != st_f:
+                    continue
+                if cad_f and q["cadence"] != cad_f:
+                    continue
+                reqs = []
+                for req_item_id, req_info in q.get("requirements", {}).items():
+                    if isinstance(req_info, dict):
+                        reqs.append({"item_id": req_item_id, **req_info})
+                    else:
+                        reqs.append({"item_id": req_item_id, "required_qty": req_info})
+                quests.append(
+                    {
+                        "key": q["key"],
+                        "cadence": q["cadence"],
+                        "giver": q.get("giver", ""),
+                        "state": q["state"],
+                        "manual_confirmed": bool(q.get("manual_confirmed", False)),
+                        "repeat_count": int(q.get("repeat_count", 0)),
+                        "conflict_note": q.get("conflict_note", ""),
+                        "requirements": reqs,
+                    }
+                )
+            quests.sort(key=lambda x: (x["state"] not in ("in_progress", "pinned"), x["cadence"], x["key"]))
+            return {"total": len(quests), "quests": quests}
+
+    def update_quest_status(self, quest_key: str, state: str) -> dict[str, Any]:
+        if not quest_key or not state:
+            raise ValueError("quest_key와 state가 모두 필요합니다.")
+        with self._lock:
+            batch_id = self.store.planner.set_state(quest_key, state, manual_confirmed=True, source="local_api")
+            return {"ok": True, "quest_key": quest_key, "state": state, "batch_id": batch_id}
+
+    def list_equipment(
+        self,
+        *,
+        q: str = "",
+        category: str = "",
+        rarity: str = "",
+        only_owned_or_known: bool = False,
+        limit: int = 250,
+    ) -> dict[str, Any]:
+        cat_f = (category or "").strip()
+        rar_f = (rarity or "").strip().lower()
+        safe_limit = max(1, min(1000, int(limit)))
+        with self._lock:
+            rows = self.store.search(q, limit=1000)
+            result = []
+            for row in rows:
+                cat = row["category"] or ""
+                if cat not in EQUIPMENT_CATEGORIES:
+                    continue
+                if cat_f and cat != cat_f:
+                    continue
+                if rar_f and (row["rarity"] or "").lower() != rar_f:
+                    continue
+                entry = self._serialize_item_row(row, high_price=self.spec.recommendation.default_high_price)
+                owned = (entry["stash_qty"] or 0) + (entry["bag_qty"] or 0)
+                if only_owned_or_known and owned <= 0 and not entry["recipe_known"] and not entry["locked"]:
+                    continue
+                result.append(entry)
+                if len(result) >= safe_limit:
+                    break
+            return {"total": len(result), "items": result}
+
+    def get_growth(self) -> dict[str, Any]:
+        with self._lock:
+            prof = self.store.profiles.active()
+            builds = self.growth.list_builds(prof.profile_id)
+            active = self.growth.active_build(prof.profile_id)
+            evals = self.growth.evaluate_build(active["build_id"], profile_id=prof.profile_id) if active else []
+            return {
+                "profile": _profile_to_dict(prof),
+                "active_build_id": active["build_id"] if active else None,
+                "builds": [
+                    {
+                        "build_id": b["build_id"],
+                        "name": b["name"],
+                        "color_hex": b["color_hex"],
+                        "description": b.get("description") or "",
+                        "is_preset": bool(b.get("is_preset")),
+                        "is_active": bool(b.get("is_active")),
+                    }
+                    for b in builds
+                ],
+                "steps": [
+                    {
+                        "step_order": e.step_order,
+                        "skill_id": e.skill_id,
+                        "branch": e.branch,
+                        "branch_label": e.branch_label,
+                        "tier": e.tier,
+                        "name_ko": e.name_ko,
+                        "name_en": e.name_en,
+                        "current_rank": e.current_rank,
+                        "target_rank": e.target_rank,
+                        "max_rank": e.max_rank,
+                        "completed": e.completed,
+                        "prereq_met": e.prereq_met,
+                        "unmet_reasons": list(e.unmet_reasons),
+                        "reason": e.reason,
+                        "priority_rank": e.priority_rank,
+                        "action_label": e.action_label,
+                        "color_hex": e.color_hex,
+                    }
+                    for e in evals
+                ],
+            }
+
+    def set_active_build(self, build_id: str) -> dict[str, Any]:
+        if not build_id:
+            raise ValueError("build_id가 필요합니다.")
+        with self._lock:
+            self.growth.set_active_build(build_id)
+            return self.get_growth()
+
+    def set_skill_rank(self, skill_id: str, rank: int) -> dict[str, Any]:
+        if not skill_id or isinstance(rank, bool) or not isinstance(rank, int):
+            raise ValueError("skill_id와 정수 rank가 필요합니다.")
+        with self._lock:
+            self.growth.set_user_skill_rank(skill_id, rank)
+            return self.get_growth()

@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="ko">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self'; connect-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self';"
+    />
+    <title>Play Assistant · Local Companion</title>
+    <link rel="stylesheet" href="/styles.css" />
+  </head>
+  <body>
+    <div id="app" class="app-shell">
+      <aside class="sidebar" aria-label="주 탐색 메뉴">
+        <div class="brand">
+          <div class="brand-mark" id="brand-mark">H</div>
+          <div class="brand-text">
+            <div class="brand-title" id="brand-title">HUNGER</div>
+            <div class="brand-sub" id="brand-sub">LOCAL COMPANION</div>
+          </div>
+        </div>
+
+        <div class="profile-switcher">
+          <label for="profile-select" class="field-label">활성 캐릭터 프로필</label>
+          <select id="profile-select" class="select-input"></select>
+        </div>
+
+        <nav class="nav-list" id="nav-list"></nav>
+
+        <div class="sidebar-footer">
+          <div class="status-pill" id="engine-status-pill">
+            <span class="dot dot-ok"></span>
+            <span id="engine-status-text">127.0.0.1 연결 중...</span>
+          </div>
+          <div class="hotkey-hint">
+            <span><kbd>/</kbd> 빠른 검색</span>
+            <span><kbd>1</kbd>–<kbd>6</kbd> 탭 전환</span>
+          </div>
+        </div>
+      </aside>
+
+      <main class="main-area">
+        <header class="topbar">
+          <div>
+            <h1 class="page-title" id="page-title">대시보드</h1>
+            <p class="page-subtitle" id="page-subtitle">창고·퀘스트·장비 DB 통합 로컬 어시스턴트 (비전투 · 127.0.0.1 전용)</p>
+          </div>
+          <div class="topbar-actions">
+            <button type="button" class="btn btn-ghost" id="btn-refresh" title="새로고침">
+              새로고침
+            </button>
+          </div>
+        </header>
+
+        <section class="content-scroll" id="view-root">
+          <div class="empty-state">로컬 데이터를 불러오는 중...</div>
+        </section>
+      </main>
+    </div>
+
+    <div class="drawer-backdrop hidden" id="drawer-backdrop"></div>
+    <aside class="drawer hidden" id="item-drawer" aria-label="아이템 상세 정보">
+      <div class="drawer-header">
+        <div>
+          <div class="drawer-kicker" id="drawer-kicker">ITEM DETAIL</div>
+          <h2 class="drawer-title" id="drawer-title">아이템</h2>
+        </div>
+        <button type="button" class="icon-btn" id="drawer-close" aria-label="닫기">✕</button>
+      </div>
+      <div class="drawer-body" id="drawer-body"></div>
+    </aside>
+
+    <div class="toast-stack" id="toast-stack" aria-live="polite"></div>
+
+    <script type="module" src="/app.js"></script>
+  </body>
+</html>

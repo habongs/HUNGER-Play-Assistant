@@ -4,7 +4,14 @@ import ctypes as c
 from ctypes import wintypes as w
 from dataclasses import dataclass
 import os
-import re
+
+from core.game_spec import GameSpec, get_active_game_spec
+from core.window_match import (
+    compute_hover_capture_box,
+    compute_region_crop_box,
+    matches_game_window,
+    rect_contains,
+)
 
 
 @dataclass(frozen=True)
@@ -22,42 +29,25 @@ class Sample:
 
 
 def contains(rect, point):
-    x, y, width, height = rect
-    return x <= point[0] < x + width and y <= point[1] < y + height
+    return rect_contains(rect, point)
 
 
-def capture_box(sample, retry=False):
-    """Bound the label, the shifted panel near the bottom and its 80 px square."""
-    x, y = sample.point
-    left, top, width, height = sample.bounds
-    reach, above = (850, 720) if retry else (620, 410)
-    x1, y1 = max(x - reach, left), max(y - above, top)
-    x2, y2 = min(x + reach, left + width), min(y + 100, top + height)
-    return x1, y1, x2 - x1, y2 - y1
+def capture_box(sample, retry=False, *, spec: GameSpec | None = None):
+    """Bound the label, the shifted panel near the bottom and its slot square."""
+    active = spec or get_active_game_spec()
+    return compute_hover_capture_box(sample.bounds, sample.point, active.vision, retry=retry)
 
 
-def bag_box(bounds):
-    """Include the right-side '아이템' header and up to four rows (stash, shop, field container)."""
-    left, top, w, h = bounds
-    if not (1500 <= w <= 2304 and 800 <= h <= 1296):
-        return None
-    # Field container screens place the right inventory column at ~43.6% width (x~837 at FHD).
-    x = max(0, w * 40 // 100 - 24)
-    y = max(0, h * 36 // 100 - 48)
-    bottom = min(h, h * 60 // 100 + 4 * 84 + 2)
-    return left + x, top + y, w - x, bottom - y
+def bag_box(bounds, *, spec: GameSpec | None = None):
+    """Include the right-side inventory header and up to four rows (stash, shop, field container)."""
+    active = spec or get_active_game_spec()
+    return compute_region_crop_box(bounds, active.vision.region_crops.get("right_bag"))
 
 
-def standalone_bag_box(bounds):
-    """Include the standalone inventory screen's top-left header and up to four rows at FHD."""
-    left, top, w, h = bounds
-    if not (1500 <= w <= 2304 and 800 <= h <= 1296):
-        return None
-    x = max(0, w * 2 // 100 - 20)
-    y = max(0, h * 8 // 100 - 48)
-    right = min(w, w * 10 // 100 + 12 * 84 + 24)
-    bottom = min(h, h * 26 // 100 + 4 * 84 + 2)
-    return left + x, top + y, right - x, bottom - y
+def standalone_bag_box(bounds, *, spec: GameSpec | None = None):
+    """Include the standalone inventory screen's top-left header and up to four rows."""
+    active = spec or get_active_game_spec()
+    return compute_region_crop_box(bounds, active.vision.region_crops.get("standalone_bag"))
 
 
 class CursorInfo(c.Structure):
@@ -67,8 +57,9 @@ class CursorInfo(c.Structure):
 class WindowsTarget:
     """Bind one window per session. No input hooks or access to process memory."""
 
-    def __init__(self, target=None):
+    def __init__(self, target=None, *, spec: GameSpec | None = None):
         self.target = target
+        self.spec = spec or get_active_game_spec()
         self.reason = ""
         self.u = u = c.WinDLL("user32", use_last_error=True)
         u.GetForegroundWindow.restype = w.HWND
@@ -109,6 +100,7 @@ class WindowsTarget:
 
     def __call__(self):
         u = self.u
+        spec = getattr(self, "spec", None) or get_active_game_spec()
         hwnd = u.GetForegroundWindow()
         self.reason = "대상 창이 앞에 있을 때만 인식합니다."
         if self.target:
@@ -120,10 +112,10 @@ class WindowsTarget:
         if not current or u.IsIconic(hwnd):
             return None
         if not self.target:
-            self.reason = "HUNGER로 전환하세요. 자동 선택이 안 되면 목록에서 게임 창을 선택하세요."
+            self.reason = spec.window.switch_prompt
             name = c.create_unicode_buffer(128)
             u.GetClassNameW(hwnd, name, len(name))
-            if name.value != "UnrealWindow" or not re.match(r"^HUNGER\b", current.title, re.I):
+            if not matches_game_window(current.title, name.value, spec.window):
                 return None
             self.target = current
         elif current != self.target:
@@ -140,6 +132,10 @@ class WindowsTarget:
             return None
         bounds = origin.x, origin.y, rect.right, rect.bottom
         point = info.pos.x, info.pos.y
-        if contains(bounds, point) and rect.right >= 455 and rect.bottom >= 90:
+        if (
+            contains(bounds, point)
+            and rect.right >= spec.window.min_client_width
+            and rect.bottom >= spec.window.min_client_height
+        ):
             return Sample(hwnd, bounds, point)
         return None

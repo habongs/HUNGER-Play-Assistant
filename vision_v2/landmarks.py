@@ -7,6 +7,8 @@ from dataclasses import dataclass, replace
 import cv2
 import numpy as np
 
+from core.game_spec import GameSpec, get_active_game_spec
+from core.vision_rules import synthesize_mosaic_base
 from vision_v2.geometry import (
     DetectedCell,
     DetectedGrid,
@@ -32,37 +34,34 @@ class BagLandmark:
     side: str  # "right" or "left"
 
 
-_TMPL_CACHE: dict[int, np.ndarray] = {}
+_TMPL_CACHE: dict[tuple[str, int], np.ndarray] = {}
 
 
-def _bag_icon_template(scale: float) -> np.ndarray:
-    """Synthesize the HUNGER 3x3 mosaic '아이템' header icon at any UI scale (cached)."""
-    tw = max(11, int(round(28 * scale)))
-    cached = _TMPL_CACHE.get(tw)
+def _bag_icon_template(scale: float, *, spec: GameSpec | None = None) -> np.ndarray:
+    """Synthesize the game's mosaic inventory header landmark icon at any UI scale (cached)."""
+    active = spec or get_active_game_spec()
+    lm = active.vision.landmark
+    tw = max(11, int(round(lm.base_size * scale)))
+    cache_key = (active.game_id, tw)
+    cached = _TMPL_CACHE.get(cache_key)
     if cached is not None:
         return cached
-    base = np.full((28, 28), 15, dtype=np.float32)
-    bright_tiles = {(0, 0), (0, 1), (0, 2), (1, 1), (2, 0)}
-    for r in range(3):
-        for c in range(3):
-            y0, x0 = 1 + r * 9, 1 + c * 9
-            base[y0:y0 + 8, x0:x0 + 8] = 225.0 if (r, c) in bright_tiles else 45.0
+    base = np.asarray(synthesize_mosaic_base(lm), dtype=np.float32)
     tmpl = cv2.resize(base, (tw, tw), interpolation=cv2.INTER_AREA)
-    _TMPL_CACHE[tw] = tmpl
+    _TMPL_CACHE[cache_key] = tmpl
     return tmpl
 
 
 def find_bag_landmark(bgr: np.ndarray, geom: GridGeometry, *,
-                      gray_u8: np.ndarray | None = None) -> BagLandmark | None:
-    """Locate the '아이템' 3x3 mosaic icon anywhere in the UI body via coarse-to-fine NCC.
-
-    No brittle fixed X/Y column bounds: handles standalone top-left (~4% x),
-    field containers (~43.6% x), shops (~50.7% x), stash splits (~53% x), and QHD.
-    """
+                      gray_u8: np.ndarray | None = None,
+                      spec: GameSpec | None = None) -> BagLandmark | None:
+    """Locate the game's UI mosaic landmark icon anywhere in the UI body via coarse-to-fine NCC."""
+    active = spec or get_active_game_spec()
+    lm_spec = active.vision.landmark
     h, w = bgr.shape[:2]
     if gray_u8 is None:
         gray_u8 = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY)
-    tmpl = _bag_icon_template(geom.scale)
+    tmpl = _bag_icon_template(geom.scale, spec=active)
     th, tw = tmpl.shape[:2]
     y0, y1 = int(h * 0.06), int(h * 0.82)
     x0, x1 = 0, int(w * 0.88)
@@ -82,7 +81,7 @@ def find_bag_landmark(bgr: np.ndarray, geom: GridGeometry, *,
         best: BagLandmark | None = None
         for _ in range(3):
             _, mv, _, ml = cv2.minMaxLoc(rc)
-            if mv < 0.50:
+            if mv < lm_spec.coarse_threshold:
                 break
             cv2.rectangle(rc, (max(0, ml[0] - stw), max(0, ml[1] - sth)), (ml[0] + stw, ml[1] + sth), -1.0, -1)
             cx, cy = ml[0] * 2, ml[1] * 2
@@ -95,7 +94,7 @@ def find_bag_landmark(bgr: np.ndarray, geom: GridGeometry, *,
                 continue
             sub_res = cv2.matchTemplate(roi_u8[ry0:ry1, rx0:rx1].astype(np.float32), tmpl, cv2.TM_CCOEFF_NORMED)
             _, fval, _, floc = cv2.minMaxLoc(sub_res)
-            if fval < 0.62:
+            if fval < lm_spec.min_match_score:
                 continue
             mx = x0 + rx0 + floc[0]
             my = y0 + ry0 + floc[1]
@@ -104,7 +103,7 @@ def find_bag_landmark(bgr: np.ndarray, geom: GridGeometry, *,
                 continue
             cx_full = mx + tw // 2
             cy_full = my + th // 2
-            side = "left" if cx_full < int(w * 0.25) else "right"
+            side = "left" if cx_full < int(w * lm_spec.left_side_max_x_ratio) else "right"
             cand = BagLandmark(x=cx_full, y=cy_full, score=round(float(fval), 3), side=side)
             if best is None or cand.score > best.score:
                 best = cand
@@ -112,7 +111,7 @@ def find_bag_landmark(bgr: np.ndarray, geom: GridGeometry, *,
 
     res = cv2.matchTemplate(roi_u8.astype(np.float32), tmpl, cv2.TM_CCOEFF_NORMED)
     _, max_val, _, max_loc = cv2.minMaxLoc(res)
-    if max_val < 0.62:
+    if max_val < lm_spec.min_match_score:
         return None
     mx, my = x0 + max_loc[0], y0 + max_loc[1]
     patch = gray_u8[my:my + th, mx:mx + tw]

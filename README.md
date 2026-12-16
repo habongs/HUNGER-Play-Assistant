@@ -1,6 +1,6 @@
 # HUNGER Play Assistant · Local Assistant
 
-**v0.7.1 · 2026-12-15 · Windows 로컬 프로토타입**
+**v0.7.2 · 2026-12-16 · Windows 로컬 프로토타입 (범용 `core/` + `Icon-First` 호버 + 모던 다크 로컬 웹 대시보드)**
 
 선택한 캐릭터 프로필의 **진행 중 퀘스트 부족분(`Q!`)을 시세·기준가보다 최우선으로 판단**하고, 일지·우측 추적기 1회 읽기 OCR(PNG 및 활성 게임 창), 캐릭터별·빌드별 비전투 성장 가이드(확인된 숙련 노드 클릭 통과 오버레이 포함), 인터랙티브 로컬 파밍 지도를 제공합니다. 기본 모드는 별도 관리창이며 한글패치와 아이템 목록을 직접 가져오면 네트워크 없이 동작합니다.
 
@@ -12,6 +12,9 @@
 - [x] 캐릭터별·빌드별 비전투 성장 가이드(`growth.py`, `growth_ui.py`, `growth_overlay.py`): 소유권 격리 편집 가능 빌드·색상 분리(성장 메뉴 전용)·선행 조건/Capstone/포인트 0 판별·숙련 개요(노드 미추정)·확인된 숙련 노드 전용 클릭 통과 오버레이(Esc/비활성/프로필 전환 즉시 숨김)·능력/경험치/직업 규칙·출처 메타데이터
 - [x] 인터랙티브 로컬 파밍 지도(`farming_map.py`): 휠 확대/축소(`25%~400%`)·드래그 이동·층/6종 레이어·퀘스트/아이템 집중 보기·호버 툴팁·부족분 `Q!` 링·가까운 순 추천 경로(직선거리 기준·지형/층 이동 미반영)·마커 JSON 입출력
 - [x] 커서가 멈춘 칸의 툴팁 인식(최대 10초 유지, 테두리 안쪽 오프셋·아이콘+수량 2회 연속 확인 후 갱신으로 깜빡임 방지), 로컬 아이콘 기억, v0.6.1 OpenCV 하이브리드 엔진(`vision_v2/`) 및 읽기 전용 전체 슬롯 진단 UI(`전체 슬롯 진단`)
+- [x] 범용 함수 집합(`core/`) 및 선언적 게임 프로필(`games/hunger/game_spec.json`) 1단계 분리: 창 탐지·슬롯 비율·강조색·아이콘 배지 마스크·3×3 랜드마크·수량 영역·통화·퀘스트 태그 문법을 하드코딩에서 분리해 타 게임 확장 기반 확보(`test_core_game_spec.py` 검증)
+- [x] `Icon-First` OpenCV 호버 게이트(`core/icon_first.py`, `vision_v2/hover_bridge.py`) 및 무의존 로컬 전용 REST API(`core/api_service.py`, `local_api.py`) 2단계 구축: 고유 학습 아이콘은 0.4ms 매칭으로 OCR 생략, 시각 중복 카테고리(`Recipes`/`LoreItems`) 및 애매/넓은 칸은 자동 OCR 폴백, `127.0.0.1:4173` REST API 노출(`test_step2_icon_first_and_api.py` 검증)
+- [x] 모던 다크 로컬 웹 대시보드(`web_ui/`, `START_WEB.bat`) 3단계 구축: 외부 CDN·npm 의존성 0개(CSP `default-src 'self'`·인라인 MIT SVG 아이콘)로 듀얼 모니터용 6탭 통합 다크 UI(대시보드·창고/루팅·퀘스트·무기/방어구 DB·성장 가이드·프로필/엔진 상태) 구현 및 `START_WEB.bat` 원클릭 실행 지원
 - [ ] v0.7.5 창고·가방·필드 상자 실시간 전체 슬롯 우선순위 색상 테두리 오버레이 (공통 추천 엔진 연결)
 - [ ] v0.8.0 창고·가방 고신뢰도 자동 재고 동기화(중복 제거·변경 이력·복구·가림 보존 포함, 실게임 정확도 검증 후 활성화)
 - [ ] 실게임 라이브 일지·추적기·숙련 세부 노드 오버레이·QHD 배율·클릭 전달·단축키·프레임 성능 및 게임사 정책 허용 여부 확인
@@ -22,7 +25,7 @@
 
 Windows 10/11 x64, Python 3.11 이상과 Tcl/Tk가 필요합니다. 외부 Python 패키지는 필요 없습니다. 이미지·화면 OCR에는 Windows PowerShell 5.1과 해당 언어의 Windows OCR 기능이 필요합니다.
 
-1. 게임 폴더와 다른 곳에서 `START.bat`을 실행합니다. 명령창에서는 `py -3 app.py`도 가능합니다.
+1. 게임 폴더와 다른 곳에서 기존 오버레이·OCR 포함 관리창은 `START.bat`을, **듀얼 모니터용 모던 다크 웹 대시보드(`http://127.0.0.1:4173`)**는 `START_WEB.bat`(또는 `python local_api.py --port 4173`)을 실행합니다. 명령창에서는 `py -3 app.py`도 가능합니다.
 2. **데이터 관리 → 아이템 DB 가져오기**에서 이용 권한이 있는 `items_db.json` 또는 루트에 그 파일이 있는 ZIP을 선택합니다. EA 1.0-51930 입력을 회귀 시험에 사용했습니다. 앱은 다른 프로그램의 EXE나 한글패치 설치 스크립트를 실행하지 않습니다.
 3. **데이터 관리 → 한글패치 가져오기**에서 한글 전용과 한영 병기판이 함께 든 ZIP을 선택하고 사용할 표시 방식을 고릅니다. 최초 매핑 후 단독 `Game.locres` 갱신도 가능합니다.
 4. 아이템을 선택해 창고·가방 수량과 개인 목표, 보호, 제작법 등록 여부를 저장합니다. 수량 빈칸은 미확인, 0은 확인한 0개입니다. 개인 목표 빈칸은 기본 규칙 적용, 0은 기본 목표 해제입니다.
@@ -145,6 +148,8 @@ Windows에 표시되는 커서, 온전히 보이는 강조 슬롯(80 × 80 px �
 
 ## 구조와 유지보수
 
+- `core/` (`game_spec.py`, `currency.py`, `window_match.py`, `vision_rules.py`, `decision_rules.py`, `icon_first.py`, `api_service.py`)와 `games/hunger/` (`game_spec.json`, `__init__.py`)가 게임 무관 순수 함수 집합과 게임별 선언적 스펙을 분리합니다. `hover_target.py`, `hover.py`, `recommendation.py`, `app.py` 및 `vision_v2/` (`geometry.py`, `tooltip.py`, `landmarks.py`, `matcher.py`, `hover_bridge.py`)가 하드코딩 상수 대신 활성 `GameSpec`을 주입받아 동작하므로, 향후 다른 게임 추가 시 `games/<game_id>/game_spec.json`만 등록해 코어 함수를 재사용할 수 있습니다.
+- `local_api.py`와 `web_ui/` (`index.html`, `styles.css`, `icons.js`, `api.js`, `app.js`), `START_WEB.bat`은 Python 표준 라이브러리와 무의존 로컬 ES 모듈만으로 `127.0.0.1:4173` 전용 REST API(`/api/health`, `/api/summary`, `/api/profiles`, `/api/items`, `/api/quests`, `/api/equipment`, `/api/growth`) 및 다크 택티컬 웹 대시보드를 제공합니다. 외부 바인딩·외부 CORS·외부 CDN·외부 네트워크 통신을 원천 차단하며, 게임 모니터 클릭 통과 오버레이(`hover_border.py`, `growth_overlay.py`)는 초경량 Win32/Tk 창으로 분리 유지합니다.
 - `app.py`는 Tk 메인 창, HUD, 전역 단축키와 LocRes 감시를 담당합니다. `win_ocr.py`는 공통 이미지 처리와 수동 OCR을 담당합니다. `recognition.py`는 읽은 문자를 고유 ID로 대조하고 `inventory.py`는 미리보기·저장·취소를 처리합니다. `scan_ui.py`가 이 흐름을 연결합니다.
 - `hover_ui.py`와 `hover.py`는 모드·엔진 선택(`vision.engine.v1`: `legacy` / `opencv_v2`)·정지 시간·취소·10초 표시 유지·정지 커서 아이콘+수량 변경 감지(`probe_slot` + `QtySig`)와 선택적 진단 메타데이터 저장을 관리합니다. `hover_target.py`는 활성 창과 커서를 확인하고 캡처·가방 범위를 정합니다. `hover_ocr.py`는 활성 세션의 Windows OCR 프로세스를 재사용합니다. `bag_preview.py`는 가방 영역을 메모리에서만 분석합니다. `loot_hint.py`는 저장된 정보로 추천을 계산하고 `hover_border.py`는 클릭이 통과되는 작은 창을 표시합니다. `diag_ui.py`는 저장된 스크린샷과 관리창에서 전체 슬롯 인식·신뢰도·가림 상태를 검증하는 **읽기 전용 전체 슬롯 진단 창**을 제공합니다(사용자 재고 DB 무변경).
 - **OpenCV 비전 엔진 (`vision_v2/`, v0.6.1 본선 선택형 통합)**은 기존 v0.5.4 코드를 유지한 채 선택 가능하게 연결했습니다. `geometry.py`(FFT 자기상관 피치·슬롯 자동 추정, 2축 SIMD 상대 대비·boxFilter 경계 맵, 수량 판독), `landmarks.py`(전역 coarse-to-fine 3×3 `아이템` 랜드마크 검출, 랜드마크 기준 가방·장비·공구 벨트 복원 및 창고·필드 상자·상점 분리, 툴팁 가림 `occluded` 보존), `tooltip.py`(boxFilter 강조 슬롯 + 전체 툴팁 패널 하단 경계 검출), `matcher.py`(1차 75바이트 트리밍 L1 후보 검색 → 2차 사전 전처리 OpenCV/NumPy 마스킹 NCC 정밀 비교, 중복 방지·충돌 보류 자동 학습, 75바이트 DB 100% 호환), `ocr_adapter.py`(Windows OCR 우선 + 선택적 RapidOCR/PaddleOCR 지연 폴백), `engine.py`(레이아웃·슬롯 캐싱, 변경 슬롯 증분 재분석, GUI 스레드 분리 `AsyncScreenAnalyzer` 및 오래된 세대 결과 폐기), `hover_bridge.py`(실시간 `path=None` 메모리 패치/폴백 프레임 스트리밍 및 자동 템플릿 학습), `benchmark.py`(독립 정답셋 기반 실사/합성 분리 벤치마크)를 포함합니다. `.venv`에 `opencv-python-headless`·`numpy`가 없으면 자동으로 기본 엔진(표준 라이브러리 전용)으로 정상 동작합니다. [독립 정답셋 벤치마크 비교](RESEARCH.md)를 참고하세요. DB 스키마 변경은 없으며 기존 `settings`에 `vision.engine.v1`과 `vision_v2.templates.v1`을 분리 저장합니다.

@@ -1,0 +1,57 @@
+// Local-only API client talking exclusively to 127.0.0.1 relative endpoints.
+
+async function request(method, path, body = undefined) {
+  const opts = {
+    method,
+    headers: { "Content-Type": "application/json" },
+  };
+  if (body !== undefined) {
+    opts.body = JSON.stringify(body);
+  }
+  const resp = await fetch(path, opts);
+  const data = await resp.json().catch(() => ({}));
+  if (!resp.ok) {
+    throw new Error(data.error || `HTTP ${resp.status}`);
+  }
+  return data;
+}
+
+export const api = {
+  health: () => request("GET", "/api/health"),
+  summary: () => request("GET", "/api/summary"),
+  profiles: () => request("GET", "/api/profiles"),
+  createProfile: (payload) => request("POST", "/api/profiles", payload),
+  switchProfile: (profile_id) => request("POST", "/api/profiles/switch", { profile_id }),
+  categories: () => request("GET", "/api/categories"),
+  items: (params = {}) => {
+    const sp = new URLSearchParams();
+    for (const [k, v] of Object.entries(params)) {
+      if (v !== "" && v !== false && v !== null && v !== undefined) sp.set(k, String(v));
+    }
+    const qs = sp.toString();
+    return request("GET", `/api/items${qs ? `?${qs}` : ""}`);
+  },
+  itemDetail: (id) => request("GET", `/api/items/${encodeURIComponent(id)}`),
+  updateStock: (id, payload) => request("PATCH", `/api/items/${encodeURIComponent(id)}/stock`, payload),
+  updatePref: (id, payload) => request("PATCH", `/api/items/${encodeURIComponent(id)}/pref`, payload),
+  quests: (params = {}) => {
+    const sp = new URLSearchParams();
+    for (const [k, v] of Object.entries(params)) {
+      if (v) sp.set(k, String(v));
+    }
+    const qs = sp.toString();
+    return request("GET", `/api/quests${qs ? `?${qs}` : ""}`);
+  },
+  updateQuestStatus: (quest_key, state) => request("PATCH", "/api/quests/status", { quest_key, state }),
+  equipment: (params = {}) => {
+    const sp = new URLSearchParams();
+    for (const [k, v] of Object.entries(params)) {
+      if (v !== "" && v !== false && v !== null && v !== undefined) sp.set(k, String(v));
+    }
+    const qs = sp.toString();
+    return request("GET", `/api/equipment${qs ? `?${qs}` : ""}`);
+  },
+  growth: () => request("GET", "/api/growth"),
+  setActiveBuild: (build_id) => request("POST", "/api/growth/build", { build_id }),
+  setSkillRank: (skill_id, rank) => request("PATCH", "/api/growth/skill", { skill_id, rank }),
+};

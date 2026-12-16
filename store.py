@@ -68,9 +68,9 @@ CREATE TABLE IF NOT EXISTS translation_history(ts TEXT DEFAULT CURRENT_TIMESTAMP
 
 
 class Store:
-    def __init__(self, path):
+    def __init__(self, path, *, check_same_thread: bool = True):
         self.path = path
-        self.db = sqlite3.connect(path)
+        self.db = sqlite3.connect(path, check_same_thread=check_same_thread)
         self.db.row_factory = sqlite3.Row
         self.db.executescript(SCHEMA + INVENTORY_SCHEMA + ECONOMY_SCHEMA)
         self.db.execute("PRAGMA journal_mode=WAL")

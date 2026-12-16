@@ -1,0 +1,446 @@
+"""Game-agnostic core specification models and registry.
+
+All game-specific pixel ratios, window matching rules, currency formatting,
+icon exclusion masks, landmark patterns, and quest-tag grammars live in
+declarative GameSpec instances (e.g. ``games/hunger/game_spec.json``) rather
+than being hardcoded inside vision or domain functions.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+import json
+from pathlib import Path
+from typing import Any
+
+
+@dataclass(frozen=True)
+class WindowMatchSpec:
+    """Rules used to auto-detect a game window without touching process memory."""
+
+    title_regex: str
+    window_classes: tuple[str, ...] = ()
+    min_client_width: int = 455
+    min_client_height: int = 90
+    switch_prompt: str = "대상 게임 창으로 전환하세요. 자동 선택이 안 되면 목록에서 직접 선택하세요."
+
+
+@dataclass(frozen=True)
+class CurrencySpec:
+    """Currency display and unit-conversion specification."""
+
+    base_unit_name: str = "copper"
+    base_unit_symbol: str = "동"
+    display_template: str = "{amount:,}{symbol}"
+    sub_units: tuple[tuple[str, int], ...] = ()  # e.g. (("gold", 10000), ("silver", 100), ("copper", 1))
+
+
+@dataclass(frozen=True)
+class CaptureBoundsSpec:
+    """Relative pixel reach around the mouse cursor for bounded hover capture."""
+
+    reach_x: int = 620
+    above_y: int = 410
+    below_y: int = 100
+    retry_reach_x: int = 850
+    retry_above_y: int = 720
+    retry_below_y: int = 100
+
+
+@dataclass(frozen=True)
+class RegionCropSpec:
+    """Declarative fractional crop box for locating a UI inventory column/region."""
+
+    name: str
+    min_width: int
+    max_width: int
+    min_height: int
+    max_height: int
+    x_ratio: float
+    x_offset: int
+    y_ratio: float
+    y_offset: int
+    right_ratio: float | None = None
+    right_extra_px: int = 0
+    bottom_ratio: float = 1.0
+    bottom_extra_px: int = 0
+
+
+@dataclass(frozen=True)
+class MaskRect:
+    """Normalized [x0, y0, x1, y1] rectangle in 0.0..1.0 coordinates."""
+
+    x0: float
+    y0: float
+    x1: float
+    y1: float
+    label: str = ""
+
+
+@dataclass(frozen=True)
+class IconMaskSpec:
+    """Slot icon masking specification excluding borders and dynamic UI badges."""
+
+    border_margin_ratio: float = 0.125
+    min_border_px: int = 4
+    exclude_rects: tuple[MaskRect, ...] = ()
+
+
+@dataclass(frozen=True)
+class HighlightColorSpec:
+    """BGR range for locating the hovered/highlighted inventory slot."""
+
+    bgr_low: tuple[int, int, int] = (65, 130, 115)
+    bgr_high: tuple[int, int, int] = (255, 255, 255)
+    side_hit_ratio: float = 0.58
+
+
+@dataclass(frozen=True)
+class LandmarkSpec:
+    """Declarative synthetic mosaic template for anchoring UI inventory regions."""
+
+    name: str = "inventory_header"
+    base_size: int = 28
+    grid_rows: int = 3
+    grid_cols: int = 3
+    tile_step: int = 9
+    tile_size: int = 8
+    tile_offset: int = 1
+    bg_value: float = 15.0
+    dark_value: float = 45.0
+    bright_value: float = 225.0
+    bright_tiles: tuple[tuple[int, int], ...] = ()
+    min_match_score: float = 0.62
+    coarse_threshold: float = 0.50
+    left_side_max_x_ratio: float = 0.25
+
+
+@dataclass(frozen=True)
+class QtyRegionSpec:
+    """Normalized region inside a canonical slot used to fingerprint quantity text."""
+
+    canonical_h: int = 80
+    wide_canonical_w: int = 164
+    wide_aspect_threshold: float = 1.4
+    top_px: int = 56
+    bottom_px: int = 76
+    right_inset_start: int = 36
+    right_inset_end: int = 4
+    grid_rows: int = 4
+    grid_cols: int = 4
+    ink_min_channel: int = 115
+
+
+@dataclass(frozen=True)
+class IconFirstSpec:
+    """Policy controlling when OpenCV icon matching may safely skip tooltip OCR."""
+
+    enabled: bool = True
+    min_ncc: float = 0.88
+    min_margin: float = 0.06
+    require_square_slot: bool = True
+    always_ocr_categories: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class VisionGridSpec:
+    """Complete resolution-adaptive vision geometry and detection parameters."""
+
+    reference_width: int = 1920
+    reference_pitch: int = 84
+    reference_slot_size: int = 80
+    canonical_slot_size: int = 80
+    template_size: int = 36
+    wide_slot_multiplier: int = 2
+    min_scaled_slot_h: int = 36
+    max_scaled_slot_h: int = 160
+    min_ncc: float = 0.84
+    min_margin: float = 0.045
+    max_color_diff: float = 19.0
+    hybrid_top_k: int = 12
+    capture: CaptureBoundsSpec = field(default_factory=CaptureBoundsSpec)
+    region_crops: dict[str, RegionCropSpec] = field(default_factory=dict)
+    highlight: HighlightColorSpec = field(default_factory=HighlightColorSpec)
+    icon_mask: IconMaskSpec = field(default_factory=IconMaskSpec)
+    landmark: LandmarkSpec = field(default_factory=LandmarkSpec)
+    qty_region: QtyRegionSpec = field(default_factory=QtyRegionSpec)
+    icon_first: IconFirstSpec = field(default_factory=IconFirstSpec)
+
+    @property
+    def reference_gutter(self) -> int:
+        return max(1, self.reference_pitch - self.reference_slot_size)
+
+    @property
+    def reference_wide_width(self) -> int:
+        return self.reference_slot_size * self.wide_slot_multiplier + self.reference_gutter
+
+
+@dataclass(frozen=True)
+class QuestTagRuleSpec:
+    """Grammar for parsing catalog quest tags into structured quest metadata."""
+
+    tag_regex: str
+    giver_separator: str = " · "
+    cadence_to_cycle: dict[str, str] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class RecommendationSpec:
+    """Default valuation thresholds, status labels, and color semantics."""
+
+    default_high_price: int = 1_000
+    colors: dict[str, str] = field(default_factory=dict)
+    legend: dict[str, str] = field(default_factory=dict)
+    status_labels: dict[str, str] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class GameSpec:
+    """Top-level declarative specification for any supported game."""
+
+    game_id: str
+    display_name: str
+    app_title_prefix: str
+    storage_dir_name: str
+    db_filename: str
+    window: WindowMatchSpec
+    currency: CurrencySpec
+    vision: VisionGridSpec
+    quest_tags: QuestTagRuleSpec
+    recommendation: RecommendationSpec
+    metadata: dict[str, Any] = field(default_factory=dict)
+
+
+def _tuple3(values: list[int] | tuple[int, int, int]) -> tuple[int, int, int]:
+    if len(values) != 3:
+        raise ValueError(f"Expected 3-channel color tuple, got {values!r}")
+    return (int(values[0]), int(values[1]), int(values[2]))
+
+
+def game_spec_from_dict(data: dict[str, Any]) -> GameSpec:
+    """Build an immutable GameSpec from a JSON-compatible dictionary."""
+    win_d = data.get("window", {})
+    window = WindowMatchSpec(
+        title_regex=str(win_d["title_regex"]),
+        window_classes=tuple(str(c) for c in win_d.get("window_classes", ())),
+        min_client_width=int(win_d.get("min_client_width", 455)),
+        min_client_height=int(win_d.get("min_client_height", 90)),
+        switch_prompt=str(win_d.get("switch_prompt", WindowMatchSpec.switch_prompt)),
+    )
+
+    cur_d = data.get("currency", {})
+    sub_units = tuple((str(name), int(mult)) for name, mult in cur_d.get("sub_units", ()))
+    currency = CurrencySpec(
+        base_unit_name=str(cur_d.get("base_unit_name", "copper")),
+        base_unit_symbol=str(cur_d.get("base_unit_symbol", "")),
+        display_template=str(cur_d.get("display_template", "{amount:,}{symbol}")),
+        sub_units=sub_units,
+    )
+
+    vis_d = data.get("vision", {})
+    cap_d = vis_d.get("capture", {})
+    capture = CaptureBoundsSpec(
+        reach_x=int(cap_d.get("reach_x", 620)),
+        above_y=int(cap_d.get("above_y", 410)),
+        below_y=int(cap_d.get("below_y", 100)),
+        retry_reach_x=int(cap_d.get("retry_reach_x", 850)),
+        retry_above_y=int(cap_d.get("retry_above_y", 720)),
+        retry_below_y=int(cap_d.get("retry_below_y", 100)),
+    )
+
+    region_crops: dict[str, RegionCropSpec] = {}
+    for key, rc in vis_d.get("region_crops", {}).items():
+        region_crops[str(key)] = RegionCropSpec(
+            name=str(key),
+            min_width=int(rc.get("min_width", 0)),
+            max_width=int(rc.get("max_width", 99999)),
+            min_height=int(rc.get("min_height", 0)),
+            max_height=int(rc.get("max_height", 99999)),
+            x_ratio=float(rc.get("x_ratio", 0.0)),
+            x_offset=int(rc.get("x_offset", 0)),
+            y_ratio=float(rc.get("y_ratio", 0.0)),
+            y_offset=int(rc.get("y_offset", 0)),
+            right_ratio=(float(rc["right_ratio"]) if rc.get("right_ratio") is not None else None),
+            right_extra_px=int(rc.get("right_extra_px", 0)),
+            bottom_ratio=float(rc.get("bottom_ratio", 1.0)),
+            bottom_extra_px=int(rc.get("bottom_extra_px", 0)),
+        )
+
+    hl_d = vis_d.get("highlight", {})
+    highlight = HighlightColorSpec(
+        bgr_low=_tuple3(hl_d.get("bgr_low", (65, 130, 115))),
+        bgr_high=_tuple3(hl_d.get("bgr_high", (255, 255, 255))),
+        side_hit_ratio=float(hl_d.get("side_hit_ratio", 0.58)),
+    )
+
+    mask_d = vis_d.get("icon_mask", {})
+    exclude_rects = tuple(
+        MaskRect(
+            x0=float(r["x0"]),
+            y0=float(r["y0"]),
+            x1=float(r["x1"]),
+            y1=float(r["y1"]),
+            label=str(r.get("label", "")),
+        )
+        for r in mask_d.get("exclude_rects", ())
+    )
+    icon_mask = IconMaskSpec(
+        border_margin_ratio=float(mask_d.get("border_margin_ratio", 0.125)),
+        min_border_px=int(mask_d.get("min_border_px", 4)),
+        exclude_rects=exclude_rects,
+    )
+
+    lm_d = vis_d.get("landmark", {})
+    landmark = LandmarkSpec(
+        name=str(lm_d.get("name", "inventory_header")),
+        base_size=int(lm_d.get("base_size", 28)),
+        grid_rows=int(lm_d.get("grid_rows", 3)),
+        grid_cols=int(lm_d.get("grid_cols", 3)),
+        tile_step=int(lm_d.get("tile_step", 9)),
+        tile_size=int(lm_d.get("tile_size", 8)),
+        tile_offset=int(lm_d.get("tile_offset", 1)),
+        bg_value=float(lm_d.get("bg_value", 15.0)),
+        dark_value=float(lm_d.get("dark_value", 45.0)),
+        bright_value=float(lm_d.get("bright_value", 225.0)),
+        bright_tiles=tuple((int(t[0]), int(t[1])) for t in lm_d.get("bright_tiles", ())),
+        min_match_score=float(lm_d.get("min_match_score", 0.62)),
+        coarse_threshold=float(lm_d.get("coarse_threshold", 0.50)),
+        left_side_max_x_ratio=float(lm_d.get("left_side_max_x_ratio", 0.25)),
+    )
+
+    qty_d = vis_d.get("qty_region", {})
+    qty_region = QtyRegionSpec(
+        canonical_h=int(qty_d.get("canonical_h", 80)),
+        wide_canonical_w=int(qty_d.get("wide_canonical_w", 164)),
+        wide_aspect_threshold=float(qty_d.get("wide_aspect_threshold", 1.4)),
+        top_px=int(qty_d.get("top_px", 56)),
+        bottom_px=int(qty_d.get("bottom_px", 76)),
+        right_inset_start=int(qty_d.get("right_inset_start", 36)),
+        right_inset_end=int(qty_d.get("right_inset_end", 4)),
+        grid_rows=int(qty_d.get("grid_rows", 4)),
+        grid_cols=int(qty_d.get("grid_cols", 4)),
+        ink_min_channel=int(qty_d.get("ink_min_channel", 115)),
+    )
+
+    if_d = vis_d.get("icon_first", {})
+    icon_first = IconFirstSpec(
+        enabled=bool(if_d.get("enabled", True)),
+        min_ncc=float(if_d.get("min_ncc", 0.88)),
+        min_margin=float(if_d.get("min_margin", 0.06)),
+        require_square_slot=bool(if_d.get("require_square_slot", True)),
+        always_ocr_categories=tuple(str(c) for c in if_d.get("always_ocr_categories", ())),
+    )
+
+    vision = VisionGridSpec(
+        reference_width=int(vis_d.get("reference_width", 1920)),
+        reference_pitch=int(vis_d.get("reference_pitch", 84)),
+        reference_slot_size=int(vis_d.get("reference_slot_size", 80)),
+        canonical_slot_size=int(vis_d.get("canonical_slot_size", 80)),
+        template_size=int(vis_d.get("template_size", 36)),
+        wide_slot_multiplier=int(vis_d.get("wide_slot_multiplier", 2)),
+        min_scaled_slot_h=int(vis_d.get("min_scaled_slot_h", 36)),
+        max_scaled_slot_h=int(vis_d.get("max_scaled_slot_h", 160)),
+        min_ncc=float(vis_d.get("min_ncc", 0.84)),
+        min_margin=float(vis_d.get("min_margin", 0.045)),
+        max_color_diff=float(vis_d.get("max_color_diff", 19.0)),
+        hybrid_top_k=int(vis_d.get("hybrid_top_k", 12)),
+        capture=capture,
+        region_crops=region_crops,
+        highlight=highlight,
+        icon_mask=icon_mask,
+        landmark=landmark,
+        qty_region=qty_region,
+        icon_first=icon_first,
+    )
+
+    qt_d = data.get("quest_tags", {})
+    quest_tags = QuestTagRuleSpec(
+        tag_regex=str(qt_d.get("tag_regex", r"^\[([^\]]+)\]\s*(.+?)(?:\s+×\s*(\d+))?$")),
+        giver_separator=str(qt_d.get("giver_separator", " · ")),
+        cadence_to_cycle={str(k): str(v) for k, v in qt_d.get("cadence_to_cycle", {}).items()},
+    )
+
+    rec_d = data.get("recommendation", {})
+    recommendation = RecommendationSpec(
+        default_high_price=int(rec_d.get("default_high_price", 1_000)),
+        colors={str(k): str(v) for k, v in rec_d.get("colors", {}).items()},
+        legend={str(k): str(v) for k, v in rec_d.get("legend", {}).items()},
+        status_labels={str(k): str(v) for k, v in rec_d.get("status_labels", {}).items()},
+    )
+
+    return GameSpec(
+        game_id=str(data["game_id"]),
+        display_name=str(data["display_name"]),
+        app_title_prefix=str(data.get("app_title_prefix", data["display_name"])),
+        storage_dir_name=str(data.get("storage_dir_name", f"{data['game_id']}LocalAssistant")),
+        db_filename=str(data.get("db_filename", f"{data['game_id']}.sqlite3")),
+        window=window,
+        currency=currency,
+        vision=vision,
+        quest_tags=quest_tags,
+        recommendation=recommendation,
+        metadata=dict(data.get("metadata", {})),
+    )
+
+
+def load_game_spec(path: str | Path) -> GameSpec:
+    """Load and validate a GameSpec from a UTF-8 JSON file."""
+    raw = json.loads(Path(path).read_text(encoding="utf-8"))
+    if not isinstance(raw, dict):
+        raise ValueError(f"Game spec JSON must be an object: {path}")
+    return game_spec_from_dict(raw)
+
+
+_REGISTRY: dict[str, GameSpec] = {}
+_ACTIVE_GAME_ID: str | None = None
+
+
+def register_game_spec(spec: GameSpec, *, make_active: bool = False) -> GameSpec:
+    """Register a GameSpec by ``game_id`` so core modules can resolve it dynamically."""
+    global _ACTIVE_GAME_ID
+    _REGISTRY[spec.game_id] = spec
+    if make_active or _ACTIVE_GAME_ID is None:
+        _ACTIVE_GAME_ID = spec.game_id
+    return spec
+
+
+def list_registered_games() -> tuple[str, ...]:
+    _ensure_builtin_games()
+    return tuple(sorted(_REGISTRY.keys()))
+
+
+def get_game_spec(game_id: str) -> GameSpec:
+    _ensure_builtin_games()
+    if game_id not in _REGISTRY:
+        raise KeyError(f"Unknown game spec: {game_id!r}. Registered: {sorted(_REGISTRY.keys())}")
+    return _REGISTRY[game_id]
+
+
+def set_active_game_spec(game_id_or_spec: str | GameSpec) -> GameSpec:
+    """Switch the active GameSpec (accepts a registered game_id or a GameSpec object)."""
+    global _ACTIVE_GAME_ID
+    if isinstance(game_id_or_spec, GameSpec):
+        register_game_spec(game_id_or_spec, make_active=True)
+        return game_id_or_spec
+    spec = get_game_spec(game_id_or_spec)
+    _ACTIVE_GAME_ID = spec.game_id
+    return spec
+
+
+def get_active_game_spec() -> GameSpec:
+    """Return the active GameSpec, lazily loading built-in game profiles if needed."""
+    _ensure_builtin_games()
+    assert _ACTIVE_GAME_ID is not None
+    return _REGISTRY[_ACTIVE_GAME_ID]
+
+
+def _ensure_builtin_games() -> None:
+    if _REGISTRY:
+        return
+    # Lazy discovery of built-in game profiles under games/*/game_spec.json
+    root = Path(__file__).resolve().parent.parent / "games"
+    if not root.is_dir():
+        return
+    for spec_file in sorted(root.glob("*/game_spec.json")):
+        spec = load_game_spec(spec_file)
+        register_game_spec(spec, make_active=(spec.game_id == "hunger"))

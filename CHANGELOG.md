@@ -1,5 +1,36 @@
 # 변경 이력
 
+## v0.7.2 — 2026-12-16
+
+### 3단계: 모던 다크 로컬 웹 대시보드 (`web_ui/`, `START_WEB.bat`) 및 성장 가이드 API 확장
+- **외부 의존성 0개 · 로컬 전용 다크 택티컬 웹 UI (`web_ui/index.html`, `web_ui/styles.css`, `web_ui/icons.js`, `web_ui/api.js`, `web_ui/app.js`)**:
+  - 엄격한 CSP(`default-src 'self'`), 외부 CDN/폰트 0개, 인라인 MIT SVG 아이콘만으로 듀얼 모니터용 6탭 통합 대시보드(대시보드 · 창고/루팅 · 퀘스트 플래너 · 무기/방어구 DB · 성장 가이드 · 프로필/시스템)를 구축했습니다.
+  - `/` 빠른 검색 단축키, `1~6` 탭 전환, 인라인 창고/가방 `−/+` 수량 스테퍼, 슬라이드 아이템 상세 편집 드로어, 제작법 등록/보호 토글, 다중 캐릭터 프로필 생성·즉시 전환을 지원합니다.
+  - `START_WEB.bat`을 추가해 `local_api.py --port 4173` 기동 후 Edge/Chrome `--app=http://127.0.0.1:4173` 보더리스 컴패니언 창을 원클릭으로 열 수 있도록 구성했습니다(게임 모니터 오버레이는 초경량 Win32/Tk 유지).
+- **성장 가이드 API 확장 (`core/api_service.py`, `local_api.py`, `test_step2_icon_first_and_api.py`)**:
+  - `GET /api/growth`, `POST /api/growth/build`, `PATCH /api/growth/skill` 엔드포인트와 `web_ui/` 정적 자산 서빙 E2E 검증을 추가했습니다.
+
+### 2단계: `Icon-First` OpenCV 호버 게이트 및 로컬 전용 REST API (`127.0.0.1:4173`) 구축
+- **`Icon-First` 호버 결정 게이트 (`core/icon_first.py`, `core/game_spec.py`, `games/hunger/game_spec.json`, `vision_v2/hover_bridge.py`)**:
+  - `IconFirstSpec` (`min_ncc=0.88`, `min_margin=0.06`, `require_square_slot=True`, `always_ocr_categories=["Recipes", "LoreItems"]`)을 게임별 선언적 스펙에 추가했습니다.
+  - `OpenCVHoverWorker.try_icon_first_on_frame()`이 강조 슬롯에서 학습된 고유 아이콘을 0.4ms 매칭해 조건을 충족하면 Windows OCR을 완전히 생략(`opencv_icon_first`, `ocr_ms=0.0`)하고, 시각 중복 카테고리(`Recipes`/`LoreItems`)·충돌·낮은 신뢰도·넓은 무기 칸은 자동으로 툴팁 OCR로 폴백합니다.
+- **무의존 로컬 전용 REST API 서버 (`core/api_service.py`, `local_api.py`, `store.py`)**:
+  - `Store(..., check_same_thread=False)` 지원 및 `threading.RLock()` 직렬화 서비스(`AssistantAPIService`)를 추가했습니다.
+  - Python 표준 라이브러리(`ThreadingHTTPServer`)만으로 `127.0.0.1` 루프백 전용 API(`/api/health`, `/api/summary`, `/api/profiles`, `/api/profiles/switch`, `/api/categories`, `/api/items`, `/api/items/<id>/stock`, `/api/items/<id>/pref`, `/api/quests`, `/api/quests/status`, `/api/equipment`)와 `web_ui/dist/` 정적 파일 서빙을 제공합니다(비-루프백 바인딩 및 외부 Origin CORS 차단).
+- **통합 테스트 (`test_step2_icon_first_and_api.py`)**:
+  - `Icon-First` 6종 분기(고신뢰 스킵·제작법/문서 강제 OCR·충돌·저신뢰·저마진·넓은 칸) 및 실제 `127.0.0.1` HTTP 요청 E2E(프로필 격리·퀘스트 수락→창고 충족 판정 변화·장비 필터·CORS 보안) 검증 완료.
+
+### 1단계: 게임 무관 범용 함수 집합(`core/`) 및 선언적 게임 프로필(`games/hunger/`) 분리
+- **범용 코어 패키지 신설 (`core/game_spec.py`, `core/currency.py`, `core/window_match.py`, `core/vision_rules.py`, `core/decision_rules.py`)**:
+  - 모든 게임 종속 상수를 불변 `GameSpec` 데이터클래스 및 레지스트리(`load_game_spec`, `register_game_spec`, `get_active_game_spec`)로 추상화했습니다.
+  - 통화 포맷/분해(`format_currency`, `decompose_currency`, `value_per_slot`), 창 매칭·ROI/크롭·슬롯 검증(`matches_game_window`, `compute_hover_capture_box`, `compute_region_crop_box`, `is_valid_slot_rect`), 비전 피치·배지 마스크·랜드마크 모자이크·수량 영역(`expected_pitch_for_width`, `slot_size_from_pitch`, `build_slot_mask_rows`, `synthesize_mosaic_base`, `qty_crop_bounds`), 퀘스트 태그 파서(`parse_quest_tag_with_spec`, `cadence_to_cycle_with_spec`)를 순수 함수로 분리했습니다.
+- **HUNGER 선언적 프로필 분리 (`games/hunger/game_spec.json`, `games/hunger/__init__.py`)**:
+  - `UnrealWindow`/`^HUNGER\b`, 1920 기준 `84px` 피치/`80px` 슬롯/`164px` 넓은 무기 칸, 강조 테두리 BGR `(65,130,115)`, 3종 배지 제외 마스크, `아이템` 3×3 모자이크 타일, 가방 크롭 비율, `100C=1S=100S=1G` 통화, 한글 퀘스트 태그 정규식을 JSON 스펙으로 이관했습니다.
+- **기존 엔진 연결 및 하위 호환 유지 (`hover_target.py`, `hover.py`, `recommendation.py`, `app.py`, `vision_v2/geometry.py`, `vision_v2/tooltip.py`, `vision_v2/landmarks.py`, `vision_v2/matcher.py`, `vision_v2/hover_bridge.py`)**:
+  - 기존 API 시그니처와 HUNGER 기본 동작(픽셀 단위 마스크·크롭·DB 경로)을 100% 보존하면서 선택적 `spec: GameSpec | None = None` 주입으로 타 게임 재사용이 가능하도록 리팩토링했습니다.
+- **회귀·타 게임 확장 단위 테스트 추가 (`test_core_game_spec.py`)**:
+  - HUNGER 레거시 수식과의 비트/픽셀 동등성 및 완전히 다른 규칙(64px Unity 격자, Credits 통화, 영문 태그, 커스텀 마스크)을 가진 가상 2번째 게임이 코어 코드 수정 없이 동일 함수로 동작함을 검증했습니다.
+
 ## v0.7.1 — 2026-12-15
 
 ### 안정화, 프로필 완전 격리, 이관 v4 백필, 활성 창 1회 읽기 및 확인된 노드 성장 오버레이

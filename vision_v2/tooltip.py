@@ -7,6 +7,8 @@ from dataclasses import dataclass
 import cv2
 import numpy as np
 
+from core.game_spec import GameSpec, get_active_game_spec
+from core.vision_rules import compute_wide_slot_width
 from vision_v2.geometry import GridGeometry, _is_highlighted_slot, estimate_grid_geometry
 
 
@@ -21,11 +23,13 @@ class DetectedTooltip:
 
 
 def find_highlighted_slot(bgr: np.ndarray, geom: GridGeometry,
-                          point: tuple[int, int] | None = None) -> tuple[int, int, int, int] | None:
-    """Locate the highlighted square (1x1) or wide weapon (2x1) slot via fast OpenCV inRange."""
+                          point: tuple[int, int] | None = None,
+                          *, spec: GameSpec | None = None) -> tuple[int, int, int, int] | None:
+    """Locate the highlighted square (1x1) or wide (e.g. 2x1) slot via fast OpenCV inRange."""
+    vspec = (spec or get_active_game_spec()).vision
     h, w = bgr.shape[:2]
     sw = geom.slot_size
-    wide_w = sw * 2 + geom.gutter
+    wide_w = compute_wide_slot_width(sw, geom.gutter, vspec)
 
     if point is not None:
         px, py = point
@@ -42,7 +46,7 @@ def find_highlighted_slot(bgr: np.ndarray, geom: GridGeometry,
         return None
 
     # Single AVX2 OpenCV threshold (0 or 255 -> 0 or 1 via C++ SIMD).
-    mask255 = cv2.inRange(roi, (65, 130, 115), (255, 255, 255))
+    mask255 = cv2.inRange(roi, vspec.highlight.bgr_low, vspec.highlight.bgr_high)
     if cv2.countNonZero(mask255) < sw * 2:
         return None
     bright_h = np.zeros((rh, rw), dtype=np.uint8)
@@ -51,10 +55,11 @@ def find_highlighted_slot(bgr: np.ndarray, geom: GridGeometry,
     _, bright_v[:, :-1] = cv2.threshold(cv2.max(mask255[:, :-1], mask255[:, 1:]), 127, 1, cv2.THRESH_BINARY)
     g_ch = bgr[:, :, 1]
 
-    # Precompute vertical border sum ONCE (height is always sw for both 1x1 and 2x1 slots).
+    # Precompute vertical border sum ONCE (height is always sw for both 1x1 and wide slots).
+    hit_ratio = vspec.highlight.side_hit_ratio
     mv = max(3, sw // 16)
     span_v = sw - 2 * mv
-    min_hits_v = int(span_v * 0.58)
+    min_hits_v = int(span_v * hit_ratio)
     vsum = cv2.boxFilter(bright_v, cv2.CV_16U, (1, span_v), anchor=(0, 0),
                          normalize=False, borderType=cv2.BORDER_CONSTANT)
 
@@ -63,7 +68,7 @@ def find_highlighted_slot(bgr: np.ndarray, geom: GridGeometry,
             continue
         m = max(3, cand_w // 16)
         span = cand_w - 2 * m
-        min_hits = int(span * 0.58)
+        min_hits = int(span * hit_ratio)
         if point is not None:
             x_min = max(0, (point[0] - rx0) - cand_w + 1)
             x_max = min(rw - cand_w, point[0] - rx0)
