@@ -41,6 +41,12 @@ class SampleCollectorCoreTests(unittest.TestCase):
         png = encode_bgra_to_png(_sample_bgra(20, 14), 20, 14)
         self.assertTrue(png.startswith(b"\x89PNG\r\n\x1a\n"))
         self.assertEqual(read_image_dimensions(png), (20, 14))
+        # Minimal valid JPEG SOF0 header (1920x1080) works without Pillow
+        import struct
+        app0 = b"\xff\xe0" + struct.pack(">H", 16) + b"JFIF\x00\x01\x01\x00\x00\x01\x00\x01\x00\x00"
+        sof0 = b"\xff\xc0" + struct.pack(">HBHHB", 11, 8, 1080, 1920, 1) + b"\x01\x11\x00"
+        jpg = b"\xff\xd8" + app0 + sof0 + b"\xff\xd9"
+        self.assertEqual(read_image_dimensions(jpg, ".jpg"), (1920, 1080))
 
     def test_mode_a_foreground_guard_blocks_non_game_and_captures_game(self):
         # 1. Non-game window (Chrome) must be ignored completely

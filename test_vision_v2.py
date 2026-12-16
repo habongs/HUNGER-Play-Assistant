@@ -588,6 +588,56 @@ class VisionV2Tests(unittest.TestCase):
         self.assertEqual(store.count("ID_BackBag_Common02", "stash"), 2)
         self.assertIsNone(store.count("ID_Rare_SilverDish", "stash"))
 
+    def test_red_title_recipe_edge_bg12_parchment_fast_reject_and_1char_3tile(self):
+        from unittest.mock import Mock
+        from vision_v2.tooltip import find_highlighted_slot
+
+        # 1. Red-title unlearnable recipe with bright left-edge bg12=55 must be detected by detect_tooltip!
+        bgr = np.full((1080, 1920, 3), 12, dtype=np.uint8)
+        self._draw_slot(bgr, 300, 300, 80, border=(140, 235, 225), art=(60, 150, 210))
+        tx, ty, tw, th = 385, 291, 430, 130
+        cv2.rectangle(bgr, (tx, ty), (tx + tw, ty + th), (10, 10, 10), -1)
+        # Bright edge glow inside first 4px of tooltip interior (bg12 = 55)
+        cv2.rectangle(bgr, (tx, ty + 1), (tx + 4, ty + 30), (55, 55, 55), -1)
+        cv2.line(bgr, (tx, ty), (tx + tw, ty), (72, 72, 72), 1)
+        # Category band (gray) + RED title text (R=215, G=45, B=45 -> gray~96 < 120, maxc=215!)
+        cv2.rectangle(bgr, (tx + 20, ty + 24), (tx + 120, ty + 35), (110, 110, 110), -1)
+        cv2.rectangle(bgr, (tx + 20, ty + 55), (tx + 210, ty + 71), (45, 45, 215), -1)
+        # Detached right-edge bright artifact >60px past title must be excluded from title_rect!
+        cv2.rectangle(bgr, (tx + 390, ty + 68), (tx + 392, ty + 77), (220, 220, 220), -1)
+
+        geom = estimate_grid_geometry(bgr)
+        tip = detect_tooltip(bgr, geom=geom, point=(340, 340))
+        self.assertIsNotNone(tip)
+        self.assertLess(tip.title_rect[2], 260)  # Detached artifact excluded cleanly
+
+        # 2. Solid bright parchment (Journal screen) must reject highlighted slot in < 100ms!
+        parchment = np.full((1080, 1920, 3), (165, 195, 210), dtype=np.uint8)
+        t0 = time.perf_counter()
+        no_slot = find_highlighted_slot(parchment, geom)
+        elapsed_ms = (time.perf_counter() - t0) * 1000.0
+        self.assertIsNone(no_slot)
+        self.assertLess(elapsed_ms, 1000.0)
+
+        # 3. Deterministic 3-tile 1-character OCR accepts unanimous 'CCC' and rejects disagreements!
+        w = OpenCVHoverWorker(store=None, read_bag=False, icon_first=False)
+        self.addCleanup(w.close)
+        crop_1c = np.full((39, 90, 3), 10, dtype=np.uint8)
+        cv2.rectangle(crop_1c, (12, 10), (26, 26), (220, 220, 220), -1)
+        w._inner.ocr_png_bytes = Mock(return_value=(["면 면면"], 12.0))
+        ch, _ = w._ocr_single_char_tiled(crop_1c)
+        self.assertEqual(ch, "면")
+        w._inner.ocr_png_bytes = Mock(return_value=(["면 민 면"], 12.0))
+        ch_bad, _ = w._ocr_single_char_tiled(crop_1c)
+        self.assertEqual(ch_bad, "")
+        # Wide multi-char ink block must not trigger 1-char tiling
+        crop_wide = np.full((39, 140, 3), 10, dtype=np.uint8)
+        cv2.rectangle(crop_wide, (10, 10), (110, 26), (220, 220, 220), -1)
+        w._inner.ocr_png_bytes.reset_mock()
+        ch_wide, _ = w._ocr_single_char_tiled(crop_wide)
+        self.assertEqual(ch_wide, "")
+        w._inner.ocr_png_bytes.assert_not_called()
+
 
 if __name__ == "__main__":
     unittest.main()

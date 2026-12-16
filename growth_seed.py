@@ -263,7 +263,7 @@ SEED_SKILLS: tuple[dict, ...] = (
         "allocatable": 1,
         "character_restriction": "",
         "name_en": "Iron Spine",
-        "name_ko": "강철 척추 (Iron Spine)",
+        "name_ko": "무쇠 척추 (Iron Spine)",
         "effect_summary": "일반 인벤토리 휴대 칸 +1/랭크 (최대 +5칸). Tier 1로 선행 조건 없이 즉시 투자 가능.",
         "min_branch_points": 0,
         "min_level": 10,

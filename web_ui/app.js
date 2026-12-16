@@ -47,9 +47,55 @@ const state = {
   growth: null,
   // Samples (Mode A & Mode B)
   samplesData: null,
+  samplesPollTimer: null,
   // Drawer
   drawerItem: null,
 };
+
+function stopSamplesPolling() {
+  if (state.samplesPollTimer) {
+    clearInterval(state.samplesPollTimer);
+    state.samplesPollTimer = null;
+  }
+}
+
+function samplesFingerprint(d) {
+  if (!d) return "";
+  const a = d.mode_a_hotkey || {};
+  const b = d.mode_b_watch || {};
+  return `${d.total ?? 0}|${a.running ? 1 : 0}:${a.captured_total ?? 0}:${a.ignored_non_game ?? 0}:${a.last_error || ""}|${b.running ? 1 : 0}:${b.imported_total ?? 0}:${b.last_error || ""}`;
+}
+
+function syncSamplesPolling() {
+  const active =
+    state.view === "samples" &&
+    Boolean(state.samplesData?.mode_a_hotkey?.running || state.samplesData?.mode_b_watch?.running);
+  if (!active) {
+    stopSamplesPolling();
+    return;
+  }
+  if (state.samplesPollTimer) return;
+  state.samplesPollTimer = setInterval(async () => {
+    if (state.view !== "samples") {
+      stopSamplesPolling();
+      return;
+    }
+    try {
+      const prevFp = samplesFingerprint(state.samplesData);
+      const next = await api.samples();
+      const nextFp = samplesFingerprint(next);
+      state.samplesData = next;
+      if (nextFp !== prevFp) {
+        renderView();
+      }
+      if (!next?.mode_a_hotkey?.running && !next?.mode_b_watch?.running) {
+        stopSamplesPolling();
+      }
+    } catch {
+      // Transient polling errors stay silent; manual refresh still works.
+    }
+  }, 2000);
+}
 
 function esc(value) {
   return String(value ?? "")
@@ -965,6 +1011,7 @@ function renderView() {
   else if (state.view === "growth") renderGrowth(root);
   else if (state.view === "samples") renderSamples(root);
   else if (state.view === "settings") renderSettings(root);
+  syncSamplesPolling();
 }
 
 async function openItemDrawer(itemId) {

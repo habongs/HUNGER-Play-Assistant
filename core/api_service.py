@@ -32,7 +32,7 @@ from core.sample_collector import (
 from growth import GrowthGuide
 from recommendation import DEFAULT_PRICE, evaluate_item
 
-APP_VERSION = "0.7.2"
+APP_VERSION = "0.7.3"
 EQUIPMENT_CATEGORIES = frozenset({"Weapons", "Armor", "Bags", "Recipes"})
 _UNSET = object()
 

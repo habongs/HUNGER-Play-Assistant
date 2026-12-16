@@ -233,6 +233,51 @@ class HoverTests(unittest.TestCase):
         self.assertFalse(self.store.get(TOOLTIPS))
         self.assertEqual(learn_hover(self.store, ART, ["기본 앰풀"]), key)
 
+    def test_tutorial_disambiguation_recipe_bullet_zwsp_and_retry_jamo_preview(self):
+        from locres import clean_text, norm
+
+        # Zero-width spaces & trailing padding stripped cleanly
+        self.assertEqual(clean_text("침흘리개의 턱\u200b\u200b  "), "침흘리개의 턱")
+        self.assertEqual(norm("골탄\u200b "), "골탄")
+
+        with self.store.db:
+            self.store.db.executemany(
+                "INSERT INTO items(id,ko,en,base_ko,quests) VALUES(?,?,?,'','[]')",
+                [
+                    ("ID_Ammunition_03_Heavy", "대구경 탄약", "Heavy Ammunition"),
+                    ("Tutorial_ID_Ammunition_03_Heavy", "대구경 탄약", "Heavy Ammunition"),
+                    ("ID_Rec_Food_Soup", "요리사의 조리법 - 양배추 수프", "Cook Recipe - Cabbage Soup"),
+                    ("ID_Rare_Shellac", "셸락", "Shellac"),
+                    ("ID_PairA", "바늘", "Needle A"),
+                    ("ID_PairB", "바늘대", "Needle B"),
+                    ("ID_Amb1", "사과", "Apple 1"),
+                    ("ID_Amb2", "사가", "Apple 2"),
+                ],
+            )
+
+        # 1. Tutorial_ duplicate resolves uniquely to the real playable item!
+        self.assertEqual(resolve_hover(self.store, ART, ["대구경 탄약"]), ("ID_Ammunition_03_Heavy", ""))
+        # 2. Genuine non-tutorial duplicates remain strictly ambiguous!
+        self.assertEqual(resolve_hover(self.store, ART, ["초"]), (None, "ambiguous"))
+        # 3. Bullet/dot OCR substitution on recipe hyphen resolves exact!
+        self.assertEqual(
+            resolve_hover(self.store, None, ["요리사의 조리법 • 양배추 수프"]),
+            ("ID_Rec_Food_Soup", "dim"),
+        )
+        # 4. 1-Jamo preview requires retry (allow_fuzzy=True) AND never teaches an icon!
+        art_shellac = bytes([22, 11, 31, 14, 43] * 15)
+        self.assertEqual(resolve_hover(self.store, art_shellac, ["셀락"], allow_fuzzy=False), (None, "name"))
+        before_tips = self.store.get(TOOLTIPS)
+        self.assertEqual(
+            resolve_hover(self.store, art_shellac, ["셀락"], allow_fuzzy=True),
+            ("ID_Rare_Shellac", "spelling"),
+        )
+        self.assertEqual(self.store.get(TOOLTIPS), before_tips)
+        # Reusing an icon already taught to Heavy Ammunition must return conflict!
+        self.assertEqual(resolve_hover(self.store, ART, ["셀락"], allow_fuzzy=True), (None, "conflict"))
+        # 5. Ambiguous 1-Jamo query (matches both '사과' and '사가' via 1 Jamo) abstains!
+        self.assertEqual(resolve_hover(self.store, art_shellac, ["사거"], allow_fuzzy=True), (None, "name"))
+
     def test_wide_slot_stack_badge_and_diagnostics(self):
         wide_slot = (-1580, 330, 164, 80)
         self.worker.read.return_value = (["밀랍"], None, wide_slot)

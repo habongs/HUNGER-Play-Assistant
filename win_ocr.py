@@ -151,9 +151,10 @@ function Initialize-Tooltip {
                         int nextBg12 = (x + 1 < width) ? pixels[col0 + 4 + 12 * stride] : 255;
                         bool cornerOk = g <= 86 && nextBg12 < 22 && x + 1 < width
                                         && pixels[col0 + 4] >= minG && pixels[col0 + 4] <= 86;
+                        bool edgeOk = (x - left) < 6 && bg12 < 65 && g - bg12 >= 8;
                         bool ok = hover
                             ? (g >= minG && g <= maxG
-                               && (bg12 < 22 || (bg12 < 42 && g - bg12 >= 12) || cornerOk))
+                               && (bg12 < 22 || (bg12 < 42 && g - bg12 >= 12) || cornerOk || edgeOk))
                             : (g >= minG && g <= maxG);
                         if (!ok) {
                             // A drawn rule over a 3D world or slot border can have short bright
@@ -186,17 +187,29 @@ function Initialize-Tooltip {
                     if (w < (hover ? 260 : 370) || w > (hover ? 780 : 520)
                         || sum < w * (hover ? 35 : 44)) continue;
                     int bg = 0, bg3 = 0, category = 0, right = 0, titleStart = x;
+                    bool titleDone = false;
                     for (int i = left + 8; i < x - 8; i++) {
                         int col = line + i * 4;
                         bg += pixels[col + 12 * stride];
                         bg3 += pixels[col + 3 * stride];
                         for (int j = 20; j < 39; j++)
-                            if (pixels[col + j * stride] > 65) category++;
-                        for (int j = 50; j < 77; j++)
-                            if (pixels[col + j * stride] > 150) {
-                                right = i;
-                                if (i < titleStart) titleStart = i;
+                            if (pixels[col + j * stride] > 65 || pixels[col + j * stride + 1] > 65) category++;
+                        bool colTitle = false;
+                        for (int j = 50; j < 75; j++)
+                            if (pixels[col + j * stride] > 150 || pixels[col + j * stride + 1] > 150) {
+                                colTitle = true;
+                                break;
                             }
+                        if (colTitle && !titleDone) {
+                            if (titleStart == x) {
+                                titleStart = i;
+                                right = i;
+                            } else if (i - right <= 60) {
+                                right = i;
+                            } else {
+                                titleDone = true;
+                            }
+                        }
                     }
                     double meanRule = (double)sum / w;
                     double meanBg = (double)bg / (w - 16);
@@ -221,7 +234,7 @@ function Initialize-Tooltip {
                                                          || pixels[line + 72*stride + 4*(bLeft - 1)] > 90)) {
                                 bLeft--;
                             }
-                            titleEnd = System.Math.Max(left + 20, bLeft - 2);
+                            titleEnd = System.Math.Min(titleEnd, System.Math.Max(left + 20, bLeft - 2));
                             badgeX = start + 1;
                             size = i - start - 2;
                             break;
@@ -435,10 +448,12 @@ function Find-Tooltip($source, [ref]$icon, $px = -1, $py = -1) {
     return $box
 }
 
-function Read-Label($source, $crop, $badge, $scale = 2) {
+function Read-Label($source, $crop, $badge, $scale = 2, $pad = $false) {
     $offset = if ($badge) { 160 } else { 0 }
+    $padX = if ($badge -or -not $pad) { 0 } else { 18 }
+    $padY = if ($badge -or -not $pad) { 0 } else { 10 }
     $part = $source.Clone($crop, $format)
-    $label = [Drawing.Bitmap]::new($scale*$crop.Width+$offset, $scale*$crop.Height, $format)
+    $label = [Drawing.Bitmap]::new($scale*$crop.Width+$offset+2*$padX, $scale*$crop.Height+2*$padY, $format)
     try {
         $g = [Drawing.Graphics]::FromImage($label)
         try {
@@ -449,8 +464,11 @@ function Read-Label($source, $crop, $badge, $scale = 2) {
                 $font = [Drawing.Font]::new('Arial', 20, [Drawing.FontStyle]::Bold)
                 try { $g.DrawString('QTY', $font, [Drawing.Brushes]::Black, 95, 8) }
                 finally { $font.Dispose() }
+            } elseif ($pad) {
+                # Dark border padding rescues short 2-4 char Korean titles dropped by tight crops.
+                $g.Clear($part.GetPixel(0, 0))
             }
-            $dest = [Drawing.Rectangle]::new($offset, 0, $scale*$crop.Width, $scale*$crop.Height)
+            $dest = [Drawing.Rectangle]::new($offset+$padX, $padY, $scale*$crop.Width, $scale*$crop.Height)
             $src = [Drawing.Rectangle]::new(0, 0, $part.Width, $part.Height)
             $g.DrawImage($part, $dest, $src, [Drawing.GraphicsUnit]::Pixel)
         } finally { $g.Dispose() }
@@ -534,13 +552,25 @@ def _source_path(path, region):
     return path
 
 
+def _compact_ps_script(script: str) -> str:
+    """Keep PowerShell command line comfortably below Windows CreateProcess's 32,767-char cap."""
+    lines = []
+    for raw in script.splitlines():
+        s = raw.strip()
+        if not s or s.startswith("#") or s.startswith("//"):
+            continue
+        lines.append(s)
+    return "\n".join(lines)
+
+
 def _start_worker(script, request, *, interactive=False):
     if sys.platform != "win32":
         raise RuntimeError("화면 및 이미지 인식에는 Windows 10/11이 필요합니다.")
     shell = Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
+    compact = _compact_ps_script(script)
     try:
         return subprocess.Popen(
-            [str(shell), "-NoLogo", "-NoProfile", "-NonInteractive", "-Command", script],
+            [str(shell), "-NoLogo", "-NoProfile", "-NonInteractive", "-Command", compact],
             stdin=subprocess.PIPE if interactive else subprocess.DEVNULL,
             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
             env={**os.environ, "HUNGER_OCR_INPUT": request},

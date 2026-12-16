@@ -11,7 +11,7 @@ import zipfile
 
 from economy import SCHEMA as ECONOMY_SCHEMA
 from inventory import SCHEMA as INVENTORY_SCHEMA
-from locres import norm, parse, patch_sources, split_bilingual
+from locres import clean_text, norm, parse, patch_sources, split_bilingual
 from migrations import migrate
 from planner import Planner
 from profiles import ProfileManager
@@ -237,13 +237,13 @@ class Store:
                 if not valid:
                     missing.append(en)
                     continue
-                texts = {t for _, _, t in valid}
+                texts = {clean_text(t) for _, _, t in valid if clean_text(t)}
                 if len(texts) != 1:
                     ambiguous.append(en)
                     continue
                 display = next(iter(texts))
                 s = split_bilingual(display)
-                new = s[0] if s and norm(s[1]) == norm(en) else display
+                new = clean_text(s[0]) if s and norm(s[1]) == norm(en) else display
                 if not new.strip():
                     missing.append(en)
                     continue

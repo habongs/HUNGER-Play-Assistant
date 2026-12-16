@@ -12,7 +12,7 @@ def test(items,patch):
     a,b=parse(src['korean']),parse(src['bilingual'])
     assert len(a)==len(b)==11398 and a.keys()==b.keys()
     r=s.import_patch(patch)
-    assert r['matched']==896 and len(r['ambiguous'])==11 and r['changed']==281
+    assert r['matched']==907 and len(r['ambiguous'])==0 and r['changed']==290
     egg=s.resolve('Fresh Egg')[0];id=egg['id'];assert s.resolve('신선한 달걀')[0]['id']==id
     s.planner.set_state('[메인] 루이 · 가르동의 승부수','in_progress')
     s.put(id,'stash',3);s.put(id,'bag',1);assert s.advice(egg)[0]=='필수 획득'
@@ -34,5 +34,5 @@ def test(items,patch):
     else:raise AssertionError('corrupt input accepted')
     assert s.get('loc_hash')==before and s.count(id,'bag')==1
     s.db.close()
-    print('PASS: 907 items / 11,398 strings per version / 896 mapped / 281 changed / 11 held; aliases, ambiguous names, stock, lock, standalone import, corrupt-file rejection.')
+    print('PASS: 907 items / 11,398 strings per version / 907 mapped / 290 changed / 0 held; aliases, ambiguous names, stock, lock, standalone import, corrupt-file rejection.')
 if __name__=='__main__':test(*sys.argv[1:])

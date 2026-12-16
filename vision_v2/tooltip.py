@@ -54,14 +54,36 @@ def find_highlighted_slot(bgr: np.ndarray, geom: GridGeometry,
     bright_v = np.zeros((rh, rw), dtype=np.uint8)
     _, bright_v[:, :-1] = cv2.threshold(cv2.max(mask255[:, :-1], mask255[:, 1:]), 127, 1, cv2.THRESH_BINARY)
     g_ch = bgr[:, :, 1]
+    g_roi = roi[:, :, 1].astype(np.float32)
+    inward = max(3, int(round(sw * 0.06)))
+    in_bot = max(2, inward - 1)
+    gh2 = np.maximum(g_roi[:-1, :], g_roi[1:, :])
+    gv2 = np.maximum(g_roi[:, :-1], g_roi[:, 1:])
 
-    # Precompute vertical border sum ONCE (height is always sw for both 1x1 and wide slots).
+    top_diff = np.zeros((rh, rw), dtype=np.float32)
+    if rh - 1 > inward:
+        top_diff[:rh - 1 - inward, :] = gh2[:rh - 1 - inward, :] - g_roi[inward:rh - 1, :]
+    bot_diff = np.zeros((rh, rw), dtype=np.float32)
+    if rh - 1 > in_bot:
+        bot_diff[in_bot:rh - 1, :] = gh2[in_bot:, :] - g_roi[:rh - 1 - in_bot, :]
+    left_diff = np.zeros((rh, rw), dtype=np.float32)
+    if rw - 1 > inward:
+        left_diff[:, :rw - 1 - inward] = gv2[:, :rw - 1 - inward] - g_roi[:, inward:rw - 1]
+    right_diff = np.zeros((rh, rw), dtype=np.float32)
+    if rw - 1 > in_bot:
+        right_diff[:, in_bot:rw - 1] = gv2[:, in_bot:] - g_roi[:, :rw - 1 - in_bot]
+
+    # Precompute vertical border sum & inward contrast ONCE (height is always sw).
     hit_ratio = vspec.highlight.side_hit_ratio
     mv = max(3, sw // 16)
     span_v = sw - 2 * mv
     min_hits_v = int(span_v * hit_ratio)
     vsum = cv2.boxFilter(bright_v, cv2.CV_16U, (1, span_v), anchor=(0, 0),
                          normalize=False, borderType=cv2.BORDER_CONSTANT)
+    vl_con = cv2.boxFilter(left_diff, cv2.CV_32F, (1, span_v), anchor=(0, 0),
+                           normalize=True, borderType=cv2.BORDER_CONSTANT)
+    vr_con = cv2.boxFilter(right_diff, cv2.CV_32F, (1, span_v), anchor=(0, 0),
+                           normalize=True, borderType=cv2.BORDER_CONSTANT)
 
     for cand_w in (sw, wide_w):
         if cand_w > rw or sw > rh:
@@ -82,13 +104,29 @@ def find_highlighted_slot(bgr: np.ndarray, geom: GridGeometry,
 
         hsum = cv2.boxFilter(bright_h, cv2.CV_16U, (span, 1), anchor=(0, 0),
                              normalize=False, borderType=cv2.BORDER_CONSTANT)
+        ht_con = cv2.boxFilter(top_diff, cv2.CV_32F, (span, 1), anchor=(0, 0),
+                               normalize=True, borderType=cv2.BORDER_CONSTANT)
+        hb_con = cv2.boxFilter(bot_diff, cv2.CV_32F, (span, 1), anchor=(0, 0),
+                               normalize=True, borderType=cv2.BORDER_CONSTANT)
         nx = x_max - x_min + 1
         ny = y_max - y_min + 1
-        # Require all 4 sides to pass the fast box-sum filter before touching Python!
-        top_ok = hsum[y_min:y_min + ny, x_min + m:x_min + m + nx] >= min_hits
-        bot_ok = hsum[y_min + sw - 2:y_min + sw - 2 + ny, x_min + m:x_min + m + nx] >= min_hits
-        left_ok = vsum[y_min + mv:y_min + mv + ny, x_min:x_min + nx] >= min_hits_v
-        right_ok = vsum[y_min + mv:y_min + mv + ny, x_min + cand_w - 2:x_min + cand_w - 2 + nx] >= min_hits_v
+        # Require all 4 sides to pass both bright-hit and inward-contrast filters in C++ SIMD!
+        top_ok = (
+            (hsum[y_min:y_min + ny, x_min + m:x_min + m + nx] >= min_hits)
+            & (ht_con[y_min:y_min + ny, x_min + m:x_min + m + nx] >= 34.0)
+        )
+        bot_ok = (
+            (hsum[y_min + sw - 2:y_min + sw - 2 + ny, x_min + m:x_min + m + nx] >= min_hits)
+            & (hb_con[y_min + sw - 2:y_min + sw - 2 + ny, x_min + m:x_min + m + nx] >= 34.0)
+        )
+        left_ok = (
+            (vsum[y_min + mv:y_min + mv + ny, x_min:x_min + nx] >= min_hits_v)
+            & (vl_con[y_min + mv:y_min + mv + ny, x_min:x_min + nx] >= 34.0)
+        )
+        right_ok = (
+            (vsum[y_min + mv:y_min + mv + ny, x_min + cand_w - 2:x_min + cand_w - 2 + nx] >= min_hits_v)
+            & (vr_con[y_min + mv:y_min + mv + ny, x_min + cand_w - 2:x_min + cand_w - 2 + nx] >= 34.0)
+        )
         ys, xs = np.where(top_ok & bot_ok & left_ok & right_ok)
         if len(ys) == 0:
             continue
@@ -156,6 +194,8 @@ def detect_tooltip(bgr: np.ndarray, geom: GridGeometry | None = None,
     scale = geom.scale
     if gray is None:
         gray = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY).astype(np.float32)
+    maxc = bgr.max(axis=2).astype(np.float32)
+    edge_grace = max(4, int(round(6 * scale)))
 
     min_panel_w = max(130, int(round(260 * scale)))
     max_panel_w = min(w - 2, int(round(780 * scale)))
@@ -221,7 +261,12 @@ def detect_tooltip(bgr: np.ndarray, geom: GridGeometry | None = None,
                 while x < max_x:
                     g = row_rule[x]
                     bg12 = row_bg12[x]
-                    ok = g >= 22.0 and g <= 145.0 and (bg12 < 24.0 or (bg12 < 42.0 and g - bg12 >= 11.0))
+                    in_edge = (x - left) < edge_grace
+                    ok = g >= 22.0 and g <= 145.0 and (
+                        bg12 < 24.0
+                        or (bg12 < 42.0 and g - bg12 >= 11.0)
+                        or (in_edge and bg12 < 65.0 and g - bg12 >= 8.0)
+                    )
                     if not ok:
                         if x - left < max(16, int(round(30 * scale))) or gaps >= 12:
                             break
@@ -257,7 +302,12 @@ def detect_tooltip(bgr: np.ndarray, geom: GridGeometry | None = None,
                 while x >= min_x:
                     g = row_rule[x]
                     bg12 = row_bg12[x]
-                    ok = g >= 22.0 and g <= 145.0 and (bg12 < 24.0 or (bg12 < 42.0 and g - bg12 >= 11.0))
+                    in_edge = (right - 1 - x) < edge_grace
+                    ok = g >= 22.0 and g <= 145.0 and (
+                        bg12 < 24.0
+                        or (bg12 < 42.0 and g - bg12 >= 11.0)
+                        or (in_edge and bg12 < 65.0 and g - bg12 >= 8.0)
+                    )
                     if not ok:
                         if right - x < max(16, int(round(30 * scale))) or gaps >= 12:
                             break
@@ -290,15 +340,22 @@ def detect_tooltip(bgr: np.ndarray, geom: GridGeometry | None = None,
             if mean_bg12 > 36.0 or mean_bg3 > 38.0 or contrast < 15.0 or mean_rule - mean_bg3 < 12.0:
                 continue
 
-            cat_band = gray[y + cat_y0:y + cat_y1, left + pad:right - pad]
-            title_band = gray[y + title_text_y0:y + title_text_y1, left + pad:right - pad]
+            cat_band = maxc[y + cat_y0:y + cat_y1, left + pad:right - pad]
+            title_band = maxc[y + title_text_y0:y + title_text_y1, left + pad:right - pad]
             cat_ink = int(np.sum(cat_band > max(55.0, mean_bg12 + 40.0)))
             title_mask = title_band > max(120.0, mean_bg12 + 95.0)
             title_cols = np.where(np.any(title_mask, axis=0))[0]
             if cat_ink < max(8, int(round(18 * scale * scale))) or len(title_cols) < max(8, int(round(16 * scale))):
                 continue
             t_start = int(title_cols[0]) + pad
-            t_end = int(title_cols[-1]) + pad
+            max_title_gap = max(36, int(round(60 * scale)))
+            last_col = int(title_cols[0])
+            for tc in title_cols[1:]:
+                tci = int(tc)
+                if tci - last_col > max_title_gap:
+                    break
+                last_col = tci
+            t_end = last_col + pad
             if t_start > int(round(65 * scale)) or t_end >= pw - pad:
                 continue
 

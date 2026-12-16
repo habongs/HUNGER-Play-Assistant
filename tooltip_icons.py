@@ -4,7 +4,7 @@ from collections import defaultdict
 import json
 from statistics import median
 
-from recognition import parse_lines
+from recognition import _key, parse_lines
 from slot_scan import decode_icons, difference, ICONS, MATCH
 
 TOOLTIPS = "slot.tooltips.v1"
@@ -24,7 +24,56 @@ def learn_hover(store, icon, lines):
     return None if reason else item_id
 
 
-def resolve_hover(store, icon, lines, alternative=""):
+def _split_hangul_jamo(ch: str) -> tuple[int, int, int] | None:
+    code = ord(ch)
+    if 0xAC00 <= code <= 0xD7A3:
+        off = code - 0xAC00
+        return off // 588, (off % 588) // 28, off % 28
+    return None
+
+
+def _hangul_jamo_diff_is_one(a: str, b: str) -> bool:
+    """True iff two equal-length keys differ by exactly 1 Hangul Jamo component."""
+    if len(a) != len(b) or len(a) < 2:
+        return False
+    jamo_diffs = 0
+    for ca, cb in zip(a, b):
+        if ca == cb:
+            continue
+        ja = _split_hangul_jamo(ca)
+        jb = _split_hangul_jamo(cb)
+        if ja is None or jb is None:
+            return False
+        jamo_diffs += (ja[0] != jb[0]) + (ja[1] != jb[1]) + (ja[2] != jb[2])
+        if jamo_diffs > 1:
+            return False
+    return jamo_diffs == 1
+
+
+def _unique_jamo_preview_match(store, readings) -> str | None:
+    """Preview-only fallback: strictly 1 active item within 1 Hangul Jamo (never teaches icons)."""
+    rows = list(store.db.execute("SELECT id, ko FROM items WHERE active=1"))
+    hits: set[str] = set()
+    for r in readings:
+        k = _key(r.text)
+        if len(k) < 2:
+            continue
+        local_hits = {
+            str(item_id)
+            for item_id, ko in rows
+            if ko and _hangul_jamo_diff_is_one(k, _key(ko))
+        }
+        if len(local_hits) > 1:
+            non_tut = {i for i in local_hits if not i.startswith("Tutorial_")}
+            if len(non_tut) == 1:
+                local_hits = non_tut
+        if len(local_hits) > 1:
+            return None
+        hits.update(local_hits)
+    return next(iter(hits)) if len(hits) == 1 else None
+
+
+def resolve_hover(store, icon, lines, alternative="", *, allow_fuzzy: bool = False):
     """Distinguish a lookup from a new, reusable association."""
     if (len(lines) != 1 or not 0 < len(lines[0].strip()) <= 500
             or (icon is not None and (not isinstance(icon, bytes) or len(icon) != 75))):
@@ -35,6 +84,7 @@ def resolve_hover(store, icon, lines, alternative=""):
         return None, "ambiguous"
     reading = exact[0] if exact else readings[0]
     spelling = False
+    matched_id = None
     if not reading.exact:
         # The Korean patch spells Ampoule with 풀. Common OCR/spelling reads
         # with 플 can only preview the unique active item, never teach an icon.
@@ -47,9 +97,14 @@ def resolve_hover(store, icon, lines, alternative=""):
                     spelling = True
                     reading = canonical
                     break
+        if not spelling and allow_fuzzy:
+            fuzzy_id = _unique_jamo_preview_match(store, readings)
+            if fuzzy_id:
+                spelling = True
+                matched_id = fuzzy_id
         if not spelling:
             return None, "name"
-    item_id, = reading.candidates
+    item_id = matched_id if matched_id is not None else reading.candidates[0]
     if icon is None:
         return item_id, "spelling" if spelling else "dim"
     manual = decode_icons(store.get(ICONS, "{}"))

@@ -340,6 +340,49 @@ class HoverWorkerTests(unittest.TestCase):
         finally:
             timer.cancel()
 
+    def test_probe_tolerates_red_flash_and_purple_sweep_but_rejects_other_items(self):
+        # Structured 5x5 icon signature (values 0..63, RGB triples)
+        base = []
+        for r in range(5):
+            for c in range(5):
+                # Distinct diagonal/center armor silhouette
+                v = 36 if (1 <= r <= 3 and 1 <= c <= 3) else 8
+                if r == 2 and c == 2:
+                    v = 50
+                base.extend([v, max(4, v - 2), max(2, v - 5)])
+
+        # Additive red hover-corner flash + mild overall tint (L1 >> 36, structure intact)
+        red_flash = list(base)
+        for i in range(0, 75, 3):
+            red_flash[i] = min(63, red_flash[i] + 4)      # +R across slot
+            red_flash[i + 1] = min(63, red_flash[i + 1] + 1)
+        # Stronger red pulse on top-right & bottom-left cells
+        for cell in (3, 4, 20, 21):
+            red_flash[cell * 3] = min(63, red_flash[cell * 3] + 8)
+        self.assertGreater(sum(abs(a - b) for a, b in zip(base, red_flash)), 90)
+        self.assertTrue(hover_ocr._probe_icon_same(base, red_flash))
+
+        # Purple epic sweeping glow (uniform mild +R/+B)
+        purple_sweep = list(base)
+        for i in range(0, 75, 3):
+            purple_sweep[i] = min(63, purple_sweep[i] + 2)
+            purple_sweep[i + 2] = min(63, purple_sweep[i + 2] + 3)
+        self.assertGreater(sum(abs(a - b) for a, b in zip(base, purple_sweep)), 40)
+        self.assertTrue(hover_ocr._probe_icon_same(base, purple_sweep))
+
+        # Different item silhouette & flat black empty slot MUST be rejected!
+        other = [50 - v if i % 3 == 1 else max(0, 45 - v) for i, v in enumerate(base)]
+        self.assertFalse(hover_ocr._probe_icon_same(base, other))
+        self.assertFalse(hover_ocr._probe_icon_same(base, [0] * 75))
+
+    def test_compact_ps_script_stays_well_below_win32_command_limit(self):
+        from win_ocr import _compact_ps_script
+
+        compact = _compact_ps_script(hover_ocr._SCRIPT)
+        self.assertLess(len(compact), 25000)
+        self.assertIn("Read-Hover", compact)
+        self.assertIn("Read-SlotProbe", compact)
+
 
 if __name__ == "__main__":
     unittest.main()

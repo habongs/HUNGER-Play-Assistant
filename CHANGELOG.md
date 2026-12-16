@@ -1,5 +1,27 @@
 # 변경 이력
 
+## v0.7.3 — 2026-12-16
+
+### 실게임 애니메이션 깜빡임 제거, 65장 표본 OCR 41/41(100%) 개선, 한글패치 907/907 매핑 및 표본 수집기 보강
+- **호버 애니메이션 깜빡임 완전 제거 (`hover_ocr.py`, `test_hover_ocr.py`)**:
+  - 실게임 녹화(156프레임)에서 정지 커서 위 우상단/좌하단 빨간 깜빡임(L1 최대 175)과 보라색(에픽) 테두리 스윕(L1 최대 56)이 기존 L1 ≤ 36 임계값을 초과해 오버레이가 0.8~1.5초마다 끊기던 원인을 확인했습니다.
+  - `_probe_icon_same()`에 Gray/Green 25셀 제로-평균 상관계수(`NCC ≥ 0.96`)·표준편차 비율(`≥ 0.80`)·녹색 평균 편차(`≤ 3.5`) 결합 판정을 도입하고 `QtySig` 미세 반사광 여유(합 `> 10` 또는 최대 `> 5`)를 조정해, **빨간 깜빡임 132/132 끊김 → 0/132**, **보라 스윕 147/155 끊김 → 0/155**, 서로 다른 창고 아이템 **2,211쌍 오탐 0건**을 달성했습니다.
+- **실게임 툴팁 OCR·검출 정확도 개선 (`win_ocr.py`, `hover_ocr.py`, `vision_v2/tooltip.py`, `vision_v2/hover_bridge.py`)**:
+  - 미습득 붉은 제목 제작법(`요리사의 조리법 - 양배추 수프` 등)을 검출하도록 C# `Find()`(`G > 150 || R > 150`)와 `vision_v2/tooltip.py`(`maxc = max(B,G,R)`)를 확장했습니다.
+  - 툴팁 좌측 6px 밝은 슬롯 글로우(`bg12 < 65`) 허용 및 제목 우측 60px 초과 분리 아티팩트 차단(`화려한 은패` 우측 세로선 오독 제거)을 양쪽 엔진에 적용했습니다.
+  - `win_ocr.py` `Read-Label`은 기본 무패딩 2배 판독을 유지하면서, 판독 누락 또는 재시도 시 어두운 여백 패딩(`18×10px`) 2배/3배 교차 판독을 추가해 짧은 2~4자 제목(`곡괭이`, `롱소드`, `고운 줄`, `서양톱풀`, `마저럼`, `정제된 탄약`, `로마니 신발`, `공병의 흉갑`)을 복구했습니다.
+  - 1글자 한글 제목(`면`, `되`, `창`, `홀`) 전용 결정적 3-타일링(`_ocr_single_char_tiled`, 3개 복제본이 모두 동일 문자로 일치할 때만 채택)을 `OpenCVHoverWorker`에 추가했습니다.
+  - `vision_v2/tooltip.py::find_highlighted_slot()`에 C++ SIMD 내부 대비 사전 필터(`cv2.boxFilter`, `≥ 34.0`)를 추가해 밝은 양피지 일지 화면에서 발생하던 수십 초 지연을 `< 150 ms`로 제거했습니다.
+  - `win_ocr.py::_compact_ps_script()`로 PowerShell 워커 명령줄을 32,767자 상한 아래(~21KB)로 안전하게 압축하고, `OpenCVHoverWorker.learn_confirmed()`가 Icon-First 적중 후 중복/충돌 사유(`duplicate`/`conflict_template`)를 일관되게 반환하도록 수정했습니다.
+- **한글패치 907/907 매핑 및 이름 매칭 강화 (`locres.py`, `store.py`, `recognition.py`, `tooltip_icons.py`, `hover.py`, `verify.py`)**:
+  - `locres.clean_text()`/`norm()`에서 제로폭 공백(`\u200b\u200c\u200d\ufeff\u2060`)과 후행 공백을 제거해, 기존에 거짓 충돌로 보류되던 11종(`침흘리개의 턱`, `골탄`, `매머드 화약`, `조잡한 앰풀`, `납골당 열쇠`, `자크 폴리 열쇠` 및 제작법 5종)을 모두 정상 매핑했습니다(**907/907 매핑, 290건 변경, 보류 0건**).
+  - `recognition.py`에서 제작법 구분자 `•`/`·`/`∙`/`・`를 `-`로 정규화하고, `Tutorial_*` 더미와 실제 아이템이 겹칠 때(`대구경 탄약`) 실제 아이템 1건으로 자동 해소하도록 개선했습니다(실제 중복 11그룹은 계속 보류).
+  - `tooltip_icons.py::resolve_hover()`에 재시도 한정(`allow_fuzzy=retry`) 유일 1-자모 조회 전용 추정(`셀락` → `셸락`, `reason="spelling"`, 아이콘 자동 학습 절대 금지)을 추가했습니다.
+- **숙련 한글명, 표본 수집기 및 웹 UI 버그 수정 (`growth_seed.py`, `core/sample_collector.py`, `web_ui/app.js`, `START.bat`)**:
+  - 실게임 숙련 표본에 맞춰 `mastery_phys_iron_spine` 한글명을 `무쇠 척추 (Iron Spine)`로 갱신하고(`안목 (Discerning)`과 함께 실제 숙련 세부 화면 매칭 확인), `START.bat` 끝줄 오타(`1 `)를 제거했습니다.
+  - `core/sample_collector.py`에 순수 Python JPEG SOF 해상도 파서(스팀 `F12` `.jpg` `0x0` 해결), OpenCV 고속 PNG 인코딩 경로, 64비트 안전 Win32 `ctypes` 시그니처 및 Per-Monitor DPI v2(`SetThreadDpiAwarenessContext(-4)`)를 적용했습니다.
+  - `web_ui/app.js` 표본 수집 탭에서 방식 A/B 실행 중일 때만 2초 자동 갱신(상태 변화 시에만 DOM 갱신, 탭 이탈·중지 시 타이머 해제)을 추가했습니다.
+
 ## v0.7.2 — 2026-12-16
 
 ### 4단계 준비: 실게임 표본 수집기 방식 A (`F10` 원키 캡처) & 방식 B (스팀 `F12` 폴더 감시)

@@ -219,7 +219,7 @@ class Session:
         stack_qty = getattr(self.worker, "stack_qty", None)
         if type(stack_qty) is not int or not 1 <= stack_qty <= 9999:
             stack_qty = None
-        item_id, reason = resolve_hover(self.store, icon, lines, alt)
+        item_id, reason = resolve_hover(self.store, icon, lines, alt, allow_fuzzy=retry)
         if not item_id:
             elapsed = (time.perf_counter() - started) * 1000.0
             self._record_diag(ok=False, reason=reason, request=request, retry=retry,

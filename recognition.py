@@ -16,7 +16,7 @@ class Reading:
     reason: str
 
 
-_PUNCT = str.maketrans("’‘‐‑–—", "''----")
+_PUNCT = str.maketrans("’‘‐‑–—•·∙・", "''--------")
 _WIDTH = str.maketrans("０１２３４５６７８９ｘＸ：，", "0123456789xX:,")
 _COUNT = re.compile(r"(?:[0-9]{1,7}|[0-9]{1,3}(?:,[0-9]{3}){1,2})\s*개?")
 _LABEL = re.compile(
@@ -119,6 +119,10 @@ class _Catalog:
             if match and qty is None:
                 warning = "수량 형식 확인"
         ids = tuple(sorted(self.names.get(key, ())))
+        if len(ids) > 1:
+            non_tutorial = tuple(i for i in ids if not i.startswith("Tutorial_"))
+            if len(non_tutorial) == 1:
+                ids = non_tutorial
         if not ids:
             ids = self.suggestions(key)
             reason = "유사 이름 · 직접 확인" if ids else "일치 항목 없음"

@@ -52,9 +52,14 @@ def patch_sources(path):
     if p.stat().st_size>MAX: raise ValueError('locres too large')
     return {'active':p.read_bytes()}
 
-def norm(s): return ' '.join(unicodedata.normalize('NFKC',s).casefold().split())
+_ZERO_WIDTH = str.maketrans('', '', '\u200b\u200c\u200d\ufeff\u2060')
+
+def clean_text(s): return str(s or '').translate(_ZERO_WIDTH).strip()
+
+def norm(s): return ' '.join(unicodedata.normalize('NFKC',str(s or '').translate(_ZERO_WIDTH)).casefold().split())
 
 def split_bilingual(text):
+    text=clean_text(text)
     # Match final balanced parenthesis (English itself can contain parentheses).
     if not text.endswith(')'): return None
     level=0

@@ -3,6 +3,7 @@
 from concurrent.futures import CancelledError
 import base64
 import json
+import math
 import threading
 import time
 
@@ -58,9 +59,17 @@ function Read-Hover($inputData, [ref]$patchOut, [ref]$frameOut) {
         $title = [Drawing.Rectangle]::new($box[0], $box[1], $box[2], 39)
         $lines = @(Read-Label $image $title $false)
         $other = @()
+        if ($lines.Count -ne 1) {
+            $lines = @(Read-Label $image $title $false 2 $true)
+        }
+        if ($lines.Count -ne 1) {
+            $lines = @(Read-Label $image $title $false 3 $true)
+        }
         if ($inputData.retry) {
-            # Enlarge the same title, not a second observation of the screen.
-            $other = @(Read-Label $image $title $false 3)
+            $other = @(Read-Label $image $title $false 2 $true)
+            if ($other.Count -ne 1 -or ($lines.Count -eq 1 -and $other[0] -eq $lines[0])) {
+                $other = @(Read-Label $image $title $false 3 $true)
+            }
             if ($lines.Count -ne 1) { $lines = $other }
         }
         $swOcr.Stop()
@@ -230,6 +239,47 @@ def _decode(output, region, point):
     return None
 
 
+def _probe_icon_same(icon, cur_icon) -> bool:
+    """Compare 75-byte slot signatures while tolerating hover-corner flash and rarity border sweep.
+
+    Additive red corner flashes and purple epic sweeps shift raw RGB L1 well past 36
+    (up to ~175) while keeping zero-mean spatial structure (gray & green NCC) > 0.98.
+    Distinct items fail either NCC, contrast ratio, or green-mean shift.
+    """
+    delta = [abs(a - b) for a, b in zip(icon, cur_icon)]
+    raw_l1 = sum(delta)
+    if max(delta) <= 1 or raw_l1 <= 36:
+        return True
+    if raw_l1 > 210:
+        return False
+
+    def _ncc_stats(u: list[float], v: list[float]) -> tuple[float, float, float, float]:
+        mu = sum(u) / 25.0
+        mv = sum(v) / 25.0
+        du = [x - mu for x in u]
+        dv = [x - mv for x in v]
+        nu = math.sqrt(sum(x * x for x in du))
+        nv = math.sqrt(sum(x * x for x in dv))
+        if nu < 1e-6 or nv < 1e-6:
+            return 0.0, 0.0, 0.0, abs(mu - mv)
+        ncc = sum(x * y for x, y in zip(du, dv)) / (nu * nv)
+        return ncc, min(nu, nv) / 5.0, min(nu, nv) / max(nu, nv), abs(mu - mv)
+
+    ga = [(icon[i] + icon[i + 1] + icon[i + 2]) / 3.0 for i in range(0, 75, 3)]
+    gb = [(cur_icon[i] + cur_icon[i + 1] + cur_icon[i + 2]) / 3.0 for i in range(0, 75, 3)]
+    gra = [float(icon[i + 1]) for i in range(0, 75, 3)]
+    grb = [float(cur_icon[i + 1]) for i in range(0, 75, 3)]
+    ng, min_sg, r_sg, _ = _ncc_stats(ga, gb)
+    ngr, min_sgr, r_sgr, dm_gr = _ncc_stats(gra, grb)
+    return (
+        min(min_sg, min_sgr) >= 1.5
+        and ng >= 0.96
+        and ngr >= 0.96
+        and min(r_sg, r_sgr) >= 0.80
+        and dm_gr <= 3.5
+    )
+
+
 def _read_exact(stream, size: int) -> bytes:
     buf = bytearray()
     while len(buf) < size:
@@ -372,14 +422,11 @@ class HoverOCR:
             else:
                 return False
             if has_art:
-                # A tiny lighting shift can move every quantized channel by
-                # one step, exceeding the total-distance limit on its own.
-                delta = [abs(a - b) for a, b in zip(icon, cur_icon)]
-                if max(delta) > 1 and sum(delta) > 36:
+                if not _probe_icon_same(icon, cur_icon):
                     return False
         if qty_sig is not None and cur_q is not None and len(qty_sig) == 16 and len(cur_q) == 16:
             diffs = [abs(a - b) for a, b in zip(qty_sig, cur_q)]
-            if sum(diffs) > 8 or max(diffs) > 4:
+            if sum(diffs) > 10 or max(diffs) > 5:
                 return False
         return True
 

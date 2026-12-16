@@ -117,6 +117,7 @@ class OpenCVHoverWorker:
         self.executed_engine = ENGINE_LEGACY
         self.icon_first_reason = ""
         self.icon_first_skipped_ocr = False
+        self._icon_first_item_id: str | None = None
         self.ocr_ms = 0.0
         self.total_ms = 0.0
         self.match_confidence: float | None = None
@@ -143,8 +144,9 @@ class OpenCVHoverWorker:
         """OCR an in-memory BGR crop via the warm PowerShell worker (zero disk writes)."""
         if bgr_crop.size == 0:
             return "", 0.0
+        interp = cv2.INTER_LINEAR if (scale == 2 and not prefix_qty) else cv2.INTER_CUBIC
         up = cv2.resize(bgr_crop, (bgr_crop.shape[1] * scale, bgr_crop.shape[0] * scale),
-                        interpolation=cv2.INTER_CUBIC)
+                        interpolation=interp)
         if prefix_qty:
             # Add white canvas with bold 'QTY' baseline so isolated 'x17' is reliably read by Windows OCR.
             pad_w = 160
@@ -152,11 +154,49 @@ class OpenCVHoverWorker:
             cv2.putText(canvas, "QTY", (78, 34), cv2.FONT_HERSHEY_SIMPLEX, 1.0, (0, 0, 0), 2, cv2.LINE_AA)
             canvas[:up.shape[0], pad_w:pad_w + up.shape[1]] = up
             up = canvas
+        else:
+            bg = tuple(int(v) for v in np.median(bgr_crop[:3, :3].reshape(-1, 3), axis=0))
+            up = cv2.copyMakeBorder(up, 10, 10, 20, 20, cv2.BORDER_CONSTANT, value=bg)
         ok, enc = cv2.imencode(".png", up)
         if not ok:
             return "", 0.0
         lines, ms = self._inner.ocr_png_bytes(enc.tobytes())
         return " ".join(lines).strip(), ms
+
+    def _ocr_single_char_tiled(self, bgr_crop: np.ndarray) -> tuple[str, float]:
+        """Deterministic 3-tile rescue for 1-character Korean titles (e.g. '면', '되', '창', '홀').
+
+        Windows OCR drops isolated single Hangul glyphs. Tiling the exact captured glyph
+        3 times horizontally and accepting character C ONLY when all 3 tiled copies agree
+        ('CCC') yields 1-char recognition with zero guessing.
+        """
+        if bgr_crop.size == 0 or bgr_crop.shape[0] < 10 or bgr_crop.shape[1] < 8:
+            return "", 0.0
+        bg_arr = np.median(bgr_crop[:3, :3].reshape(-1, 3), axis=0)
+        bg = tuple(int(v) for v in bg_arr)
+        bg_lum = float(np.max(bg_arr))
+        ink = bgr_crop.max(axis=2) > max(110.0, bg_lum + 70.0)
+        ys, xs = np.where(ink)
+        if len(xs) < 12:
+            return "", 0.0
+        x0, x1 = int(xs.min()), int(xs.max())
+        y0, y1 = int(ys.min()), int(ys.max())
+        ink_w = x1 - x0 + 1
+        ink_h = y1 - y0 + 1
+        if not (5 <= ink_w <= 32 and 8 <= ink_h <= 36):
+            return "", 0.0
+        gx0 = max(0, x0 - 2)
+        gx1 = min(bgr_crop.shape[1], x1 + 3)
+        gy0 = max(0, y0 - 2)
+        gy1 = min(bgr_crop.shape[0], y1 + 3)
+        glyph = bgr_crop[gy0:gy1, gx0:gx1]
+        gap = np.full((glyph.shape[0], 3, 3), bg, dtype=np.uint8)
+        tiled = np.hstack([glyph, gap, glyph, gap, glyph])
+        text, ms = self._ocr_crop_warm(tiled, scale=3, prefix_qty=False)
+        compact = "".join(text.split())
+        if len(compact) == 3 and len(set(compact)) == 1:
+            return compact[0], ms
+        return "", ms
 
     def _evaluate_match_confidence(self, patch: np.ndarray | None) -> None:
         self.match_confidence = None
@@ -221,10 +261,11 @@ class OpenCVHoverWorker:
         screen_slot = (sx + rx, sy + ry, sw, sh)
         self.executed_engine = ENGINE_OPENCV_ICON_FIRST
         self.icon_first_skipped_ocr = True
+        self._icon_first_item_id = res.item_id
         self.match_confidence = round(decision.score, 4)
         self.match_source = decision.source
         self.qty_sig = _compute_qty_sig(patch, spec=self.spec)
-        self.last_patch = None  # Already confirmed in template library; no redundant write needed.
+        self.last_patch = None  # Already matched in IconLibrary; learn_confirmed reports duplicate/conflict without DB writes.
         self.ocr_ms = 0.0
         self.last_reason = ""
         if self.read_bag and full_bgr is not None:
@@ -243,6 +284,7 @@ class OpenCVHoverWorker:
         self.executed_engine = ENGINE_LEGACY
         self.icon_first_reason = ""
         self.icon_first_skipped_ocr = False
+        self._icon_first_item_id: str | None = None
         self.ocr_ms = 0.0
         self.total_ms = 0.0
         self.match_confidence = None
@@ -357,6 +399,11 @@ class OpenCVHoverWorker:
                 title_text = t3
             elif t3 and t3 != title_text:
                 alt_text = t3
+        if not title_text:
+            t1, ms_t1 = self._ocr_single_char_tiled(title_crop)
+            ocr_total += ms_t1
+            if t1:
+                title_text = t1
         if not title_text and self._ocr.allow_fallback:
             t_fb0 = time.perf_counter()
             fb = self._ocr.read_title_fallback(title_crop)
@@ -415,6 +462,13 @@ class OpenCVHoverWorker:
         if self._library is None:
             self.last_patch = None
             return False, "no_library"
+        if self.icon_first_skipped_ocr and self._icon_first_item_id is not None:
+            matched_id = self._icon_first_item_id
+            self._icon_first_item_id = None
+            self.last_patch = None
+            if matched_id == item_id:
+                return False, "duplicate"
+            return False, "conflict_template"
         if self.last_patch is None:
             return False, "no_patch"
         patch = self.last_patch

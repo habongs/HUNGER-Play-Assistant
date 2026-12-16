@@ -78,12 +78,23 @@ def default_samples_dir(spec: GameSpec | None = None, *, base_dir: str | Path | 
 
 
 def encode_bgra_to_png(bgra: bytes, width: int, height: int) -> bytes:
-    """Pure-Python lossless PNG encoder from top-down 32-bit BGRA bytes (zero external deps)."""
+    """Lossless PNG encoder from top-down 32-bit BGRA bytes (uses OpenCV when available, pure-Python fallback)."""
     if width <= 0 or height <= 0:
         raise ValueError("Invalid image dimensions")
     expected = width * height * 4
     if len(bgra) != expected:
         raise ValueError(f"Expected {expected} BGRA bytes, got {len(bgra)}")
+
+    try:
+        import cv2
+        import numpy as np
+
+        arr = np.frombuffer(bgra, dtype=np.uint8).reshape((height, width, 4))
+        ok, enc = cv2.imencode(".png", arr[:, :, :3])
+        if ok:
+            return enc.tobytes()
+    except Exception:
+        pass
 
     stride = width * 4
     raw_rows = bytearray()
@@ -107,6 +118,39 @@ def encode_bgra_to_png(bgra: bytes, width: int, height: int) -> bytes:
     return b"\x89PNG\r\n\x1a\n" + _chunk(b"IHDR", ihdr) + _chunk(b"IDAT", idat) + _chunk(b"IEND", b"")
 
 
+def _read_jpeg_dimensions(raw: bytes) -> tuple[int, int]:
+    """Pure-Python JPEG SOF marker parser (supports baseline/progressive Steam F12 JPEGs)."""
+    n = len(raw)
+    if n < 4 or raw[:2] != b"\xff\xd8":
+        return 0, 0
+    i = 2
+    sof_markers = {
+        0xC0, 0xC1, 0xC2, 0xC3, 0xC5, 0xC6, 0xC7,
+        0xC9, 0xCA, 0xCB, 0xCD, 0xCE, 0xCF,
+    }
+    while i < n:
+        while i < n and raw[i] == 0xFF:
+            i += 1
+        if i >= n:
+            break
+        marker = raw[i]
+        i += 1
+        if marker in (0xD8, 0xD9, 0x01) or 0xD0 <= marker <= 0xD7:
+            continue
+        if marker == 0xDA:  # Start of Scan
+            break
+        if i + 2 > n:
+            break
+        seg_len = struct.unpack(">H", raw[i:i + 2])[0]
+        if seg_len < 2 or i + seg_len > n:
+            break
+        if marker in sof_markers and seg_len >= 7:
+            h, w = struct.unpack(">HH", raw[i + 3:i + 7])
+            return int(w), int(h)
+        i += seg_len
+    return 0, 0
+
+
 def read_image_dimensions(raw: bytes, ext: str = ".png") -> tuple[int, int]:
     """Read (width, height) from PNG/BMP/JPEG bytes without requiring external libraries."""
     if raw[:8] == b"\x89PNG\r\n\x1a\n" and len(raw) >= 24:
@@ -115,7 +159,21 @@ def read_image_dimensions(raw: bytes, ext: str = ".png") -> tuple[int, int]:
     if raw[:2] == b"BM" and len(raw) >= 26:
         w, h = struct.unpack("<ii", raw[18:26])
         return abs(int(w)), abs(int(h))
-    # Fallback to Pillow if installed (handles JPEG etc.)
+    if raw[:2] == b"\xff\xd8":
+        w, h = _read_jpeg_dimensions(raw)
+        if w > 0 and h > 0:
+            return w, h
+    # Fallback to OpenCV or Pillow if installed
+    try:
+        import cv2
+        import numpy as np
+
+        arr = np.frombuffer(raw, dtype=np.uint8)
+        im = cv2.imdecode(arr, cv2.IMREAD_COLOR)
+        if im is not None:
+            return int(im.shape[1]), int(im.shape[0])
+    except Exception:
+        pass
     try:
         import io
         from PIL import Image
@@ -517,12 +575,71 @@ def capture_foreground_game_sample(
     )
 
 
+def _configure_win32_capture_api(user32: Any, gdi32: Any) -> None:
+    """Bind 64-bit-safe ctypes signatures so Win32 handles never truncate on x64 Windows."""
+    user32.GetForegroundWindow.argtypes = []
+    user32.GetForegroundWindow.restype = wintypes.HWND
+    user32.IsIconic.argtypes = [wintypes.HWND]
+    user32.IsIconic.restype = wintypes.BOOL
+    user32.GetWindowTextW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
+    user32.GetWindowTextW.restype = ctypes.c_int
+    user32.GetClassNameW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
+    user32.GetClassNameW.restype = ctypes.c_int
+    user32.GetClientRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
+    user32.GetClientRect.restype = wintypes.BOOL
+    user32.ClientToScreen.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.POINT)]
+    user32.ClientToScreen.restype = wintypes.BOOL
+    user32.GetCursorPos.argtypes = [ctypes.POINTER(wintypes.POINT)]
+    user32.GetCursorPos.restype = wintypes.BOOL
+    user32.GetDC.argtypes = [wintypes.HWND]
+    user32.GetDC.restype = wintypes.HDC
+    user32.ReleaseDC.argtypes = [wintypes.HWND, wintypes.HDC]
+    user32.ReleaseDC.restype = ctypes.c_int
+    try:
+        user32.GetDpiForWindow.argtypes = [wintypes.HWND]
+        user32.GetDpiForWindow.restype = wintypes.UINT
+    except AttributeError:
+        pass
+    try:
+        user32.SetThreadDpiAwarenessContext.argtypes = [ctypes.c_void_p]
+        user32.SetThreadDpiAwarenessContext.restype = ctypes.c_void_p
+    except AttributeError:
+        pass
+
+    gdi32.CreateCompatibleDC.argtypes = [wintypes.HDC]
+    gdi32.CreateCompatibleDC.restype = wintypes.HDC
+    gdi32.CreateCompatibleBitmap.argtypes = [wintypes.HDC, ctypes.c_int, ctypes.c_int]
+    gdi32.CreateCompatibleBitmap.restype = wintypes.HBITMAP
+    gdi32.SelectObject.argtypes = [wintypes.HDC, wintypes.HGDIOBJ]
+    gdi32.SelectObject.restype = wintypes.HGDIOBJ
+    gdi32.BitBlt.argtypes = [
+        wintypes.HDC, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int,
+        wintypes.HDC, ctypes.c_int, ctypes.c_int, wintypes.DWORD,
+    ]
+    gdi32.BitBlt.restype = wintypes.BOOL
+    gdi32.GetDIBits.argtypes = [
+        wintypes.HDC, wintypes.HBITMAP, wintypes.UINT, wintypes.UINT,
+        ctypes.c_void_p, ctypes.c_void_p, wintypes.UINT,
+    ]
+    gdi32.GetDIBits.restype = ctypes.c_int
+    gdi32.DeleteObject.argtypes = [wintypes.HGDIOBJ]
+    gdi32.DeleteObject.restype = wintypes.BOOL
+    gdi32.DeleteDC.argtypes = [wintypes.HDC]
+    gdi32.DeleteDC.restype = wintypes.BOOL
+
+
 def _windows_capture_snapshot() -> dict[str, Any] | None:
     """Read foreground window public geometry, DPI, cursor, and 1-shot BitBlt client bitmap."""
     if os.name != "nt":
         return None
     user32 = ctypes.WinDLL("user32", use_last_error=True)
     gdi32 = ctypes.WinDLL("gdi32", use_last_error=True)
+    _configure_win32_capture_api(user32, gdi32)
+    try:
+        # Per-Monitor DPI Aware v2 (-4) so QHD/4K DPI scaling captures physical client pixels.
+        user32.SetThreadDpiAwarenessContext(ctypes.c_void_p(-4))
+    except Exception:
+        pass
 
     hwnd = user32.GetForegroundWindow()
     if not hwnd or user32.IsIconic(hwnd):
@@ -688,7 +805,10 @@ class WindowsHotkeySampleCollector:
         self._stop.set()
         if os.name == "nt" and self._thread_id:
             try:
-                ctypes.WinDLL("user32", use_last_error=True).PostThreadMessageW(
+                user32 = ctypes.WinDLL("user32", use_last_error=True)
+                user32.PostThreadMessageW.argtypes = [wintypes.DWORD, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
+                user32.PostThreadMessageW.restype = wintypes.BOOL
+                user32.PostThreadMessageW(
                     self._thread_id, self.WM_QUIT, 0, 0
                 )
             except Exception:
@@ -702,6 +822,20 @@ class WindowsHotkeySampleCollector:
     def _loop(self, vk_code: int) -> None:
         user32 = ctypes.WinDLL("user32", use_last_error=True)
         kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.GetCurrentThreadId.argtypes = []
+        kernel32.GetCurrentThreadId.restype = wintypes.DWORD
+        user32.RegisterHotKey.argtypes = [wintypes.HWND, ctypes.c_int, wintypes.UINT, wintypes.UINT]
+        user32.RegisterHotKey.restype = wintypes.BOOL
+        user32.UnregisterHotKey.argtypes = [wintypes.HWND, ctypes.c_int]
+        user32.UnregisterHotKey.restype = wintypes.BOOL
+        user32.GetMessageW.argtypes = [ctypes.POINTER(wintypes.MSG), wintypes.HWND, wintypes.UINT, wintypes.UINT]
+        user32.GetMessageW.restype = wintypes.BOOL
+        try:
+            user32.SetThreadDpiAwarenessContext.argtypes = [ctypes.c_void_p]
+            user32.SetThreadDpiAwarenessContext.restype = ctypes.c_void_p
+            user32.SetThreadDpiAwarenessContext(ctypes.c_void_p(-4))
+        except Exception:
+            pass
         self._thread_id = int(kernel32.GetCurrentThreadId())
         MOD_NOREPEAT = 0x4000
         if not user32.RegisterHotKey(None, self.HOTKEY_ID, MOD_NOREPEAT, vk_code):
