@@ -1,0 +1,613 @@
+"""On-demand '[' hotkey character growth scanner & Mastery Skull / Sub-Skill priority overlay (v1.0.0).
+
+Workflow (strictly non-combat, EAC-safe, click-through, 0% CPU when hidden):
+  1. Player presses '[' on Attributes ('능력') or Professions ('직업'):
+     - One-shot in-memory capture + WinRT OCR reads level/character/professions and saves to active profile.
+     - Displays a sleek dark-glass summary card with scan confirmation + next Mastery priority.
+  2. Player presses '[' on Mastery Overview (Skull / '해골') screen:
+     - Locates exact pixel boxes of 기교 / 신체 / 생존 / 근접 전투 / 총기술 via WinRT OCR.
+     - Draws numbered priority rank badges (①, ②, ③) right next to each non-combat category around the skull
+       and '전투 제외' next to combat branches (AGENTS.md Rule #2).
+     - Displays a crisp dark-glass Roadmap Card on the open left canvas showing EVERY category's numbered
+       sub-skill upgrade order (adapting gracefully to already-invested / off-build points).
+     - Moving the mouse over any category on the skull highlights that category's sub-skill order live
+       using lightweight GetCursorPos() polling only (zero re-capture / zero OCR).
+  3. Player presses '[' inside a Mastery branch sub-tree ('기교'/'신체'/'생존'):
+     - Draws numbered priority badges next to uniquely OCR-located nodes and shows the branch's
+       complete numbered sub-skill upgrade order in the corner card.
+  4. Pressing '[', Esc, F6, losing game focus, or switching profiles immediately hides the overlay.
+"""
+
+from __future__ import annotations
+
+import ctypes
+from ctypes import wintypes
+import sys
+import threading
+import tkinter as tk
+from typing import Callable
+
+from core.app_log import get_logger
+from growth import BranchPriorityPlan, GrowthScanResult, SkillPriorityItem, scan_growth_screen_bgr
+from hover_border import _MASK, _window_api, exclude_from_capture
+from quest_auto_sync import capture_window_region_bgr_fast
+from quest_ocr import find_visible_game_window, get_active_window_bounds
+from vision_v2 import HAS_OPENCV
+
+_LOG = get_logger("growth_scan_overlay")
+
+_CARD_BG = "#0C151B"
+_CARD_SURFACE = "#13222B"
+_CARD_BORDER = "#29414E"
+_TEXT_FG = "#EFF7F8"
+_MUTED_FG = "#90A8B3"
+_DIM_FG = "#687E88"
+_OK_GREEN = "#53F291"
+_WARN_AMBER = "#FBBF24"
+_CIRCLED = ("①", "②", "③", "④", "⑤", "⑥", "⑦", "⑧", "⑨")
+
+
+def _circle_num(n: int | None) -> str:
+    if n is None or n < 1:
+        return "✔"
+    return _CIRCLED[n - 1] if n <= len(_CIRCLED) else f"#{n}"
+
+
+def _get_cursor_pos() -> tuple[int, int] | None:
+    if sys.platform != "win32":
+        return None
+    pt = wintypes.POINT()
+    if ctypes.windll.user32.GetCursorPos(ctypes.byref(pt)):
+        return int(pt.x), int(pt.y)
+    return None
+
+
+def _get_foreground_hwnd() -> int:
+    if sys.platform != "win32":
+        return 0
+    return int(ctypes.windll.user32.GetForegroundWindow() or 0)
+
+
+def _short(text: str, limit: int = 44) -> str:
+    s = " ".join((text or "").split())
+    return s if len(s) <= limit else s[: limit - 1] + "…"
+
+
+class GrowthScanOverlayWindow:
+    """Click-through Win32/Tk overlay showing Mastery Skull category ranks & sub-skill upgrade order."""
+
+    def __init__(self, root: tk.Misc):
+        self.root = root
+        self.win = tk.Toplevel(root, bg=_MASK, takefocus=False)
+        self.win.withdraw()
+        self.win.overrideredirect(True)
+        self.win.geometry("1x1")
+        self.canvas = tk.Canvas(self.win, bg=_MASK, highlightthickness=0, borderwidth=0)
+        self.canvas.pack(fill="both", expand=True)
+        self._visible = False
+        self._result: GrowthScanResult | None = None
+        self._bounds: tuple[int, int, int, int] = (0, 0, 1920, 1080)
+        self._hover_branch: str | None = None
+        self._branch_hit_rects: list[tuple[str, int, int, int, int]] = []
+        if sys.platform == "win32":
+            self.api = _window_api()
+            self.win.attributes("-transparentcolor", _MASK)
+            self.win.update_idletasks()
+        else:
+            self.api = None
+
+    @property
+    def visible(self) -> bool:
+        return self._visible
+
+    def show(self, result: GrowthScanResult, bounds: tuple[int, int, int, int]) -> None:
+        self._result = result
+        self._bounds = bounds
+        self._hover_branch = None
+        if sys.platform != "win32":
+            self._visible = True
+            return
+        bx, by, bw, bh = bounds
+        if bw < 240 or bh < 180:
+            self.hide()
+            return
+        self._render()
+        user = self.api
+        hwnd = user.GetAncestor(self.win.winfo_id(), 2)
+        if not hwnd:
+            self.hide()
+            return
+        required = 0x08000000 | 0x80000 | 0x80 | 0x20
+        user.SetWindowLongW(hwnd, -20, user.GetWindowLongW(hwnd, -20) | required)
+        if user.GetWindowLongW(hwnd, -20) & required != required:
+            self.hide()
+            raise RuntimeError("클릭 통과 스타일을 적용할 수 없어 성장 가이드 오버레이를 숨겼습니다.")
+        exclude_from_capture(user, hwnd)
+        user.SetWindowPos(hwnd, -1, bx, by, bw, bh, 0x10 | 0x40)
+        self._visible = True
+
+    def update_hover_cursor(self, cursor_xy: tuple[int, int] | None) -> None:
+        if not self._visible or self._result is None or cursor_xy is None:
+            return
+        if self._result.screen_kind != "mastery_overview":
+            return
+        cx, cy = cursor_xy
+        bx, by, _bw, _bh = self._bounds
+        lx, ly = cx - bx, cy - by
+        hit: str | None = None
+        for br, rx0, ry0, rx1, ry1 in self._branch_hit_rects:
+            if rx0 <= lx <= rx1 and ry0 <= ly <= ry1:
+                hit = br
+                break
+        if hit != self._hover_branch:
+            self._hover_branch = hit
+            self._render()
+
+    def _render(self) -> None:
+        res = self._result
+        if res is None:
+            return
+        bx, by, bw, bh = self._bounds
+        c = self.canvas
+        c.delete("all")
+        c.configure(width=bw, height=bh)
+        self._branch_hit_rects = []
+
+        accent = res.plan.color_hex or "#14B8A6"
+        if res.screen_kind == "mastery_overview":
+            self._draw_skull_badges(res, bw, bh, accent)
+            self._draw_overview_roadmap_card(res, bw, bh, accent)
+        elif res.screen_kind == "mastery_branch":
+            self._draw_branch_node_badges(res, bw, bh, accent)
+            self._draw_branch_card(res, bw, bh, accent)
+        else:
+            self._draw_scan_summary_card(res, bw, bh, accent)
+
+    def _draw_skull_badges(self, res: GrowthScanResult, bw: int, bh: int, accent: str) -> None:
+        c = self.canvas
+        plan_by_br = {b.branch: b for b in res.plan.branches}
+        for br, (x, y, w, h) in res.branch_boxes.items():
+            bp = plan_by_br.get(br)
+            if bp is None:
+                continue
+            cy = y + h // 2
+            if bp.excluded_combat:
+                # Place compact dim '전투 제외' pill without overlapping the skeleton/weapon
+                pill_w, pill_h = 74, 24
+                px = (x - pill_w - 10) if br == "arms" and x > pill_w + 20 else (x + w + 10)
+                px = max(8, min(bw - pill_w - 8, px))
+                py = max(8, min(bh - pill_h - 8, cy - pill_h // 2))
+                c.create_rectangle(px, py, px + pill_w, py + pill_h, fill="#0F171D", outline="#32434E", width=1)
+                c.create_text(
+                    px + pill_w // 2, py + pill_h // 2,
+                    text="전투 제외", fill=_DIM_FG, font=("맑은 고딕", -11, "bold"),
+                )
+                continue
+
+            is_top = bp.rank == 1
+            is_hovered = self._hover_branch == br
+            border_col = accent if (is_top or is_hovered) else "#4B6978"
+            border_w = 2 if (is_top or is_hovered) else 1
+            fill_col = "#12262D" if (is_top or is_hovered) else _CARD_BG
+            num_bg = accent if is_top else ("#254452" if bp.rank == 2 else "#1C2E38")
+            num_fg = "#071316" if is_top else _TEXT_FG
+
+            # Measure badge text: e.g. '1순위 · 안목 0→5'
+            if bp.top_skill is not None:
+                ts = bp.top_skill
+                detail = f"{bp.rank}순위 · {ts.name_ko} {ts.current_rank}→{ts.target_rank}"
+            else:
+                detail = f"{bp.rank}순위 · 목표 달성"
+
+            px = min(bw - 240, x + w + 12)
+            pill_h = 30
+            py = max(12, min(bh - pill_h - 12, cy - pill_h // 2))
+            tid = c.create_text(
+                px + 36, py + pill_h // 2, text=detail, anchor="w",
+                fill=_TEXT_FG if (is_top or is_hovered) else "#D4E4EA",
+                font=("맑은 고딕", -13 if is_top else -12, "bold"),
+            )
+            tb = c.bbox(tid) or (px + 36, py, px + 180, py + pill_h)
+            pill_w = max(128, (tb[2] - px) + 14)
+            if px + pill_w > bw - 10:
+                px = max(10, bw - pill_w - 10)
+                c.coords(tid, px + 36, py + pill_h // 2)
+
+            rect = c.create_rectangle(px, py, px + pill_w, py + pill_h, fill=fill_col, outline=border_col, width=border_w)
+            circle = c.create_oval(px + 5, py + 4, px + 27, py + 26, fill=num_bg, outline=border_col, width=1)
+            ntxt = c.create_text(px + 16, py + 15, text=str(bp.rank or ""), fill=num_fg, font=("맑은 고딕", -13, "bold"))
+            c.tag_raise(circle, rect)
+            c.tag_raise(ntxt, circle)
+            c.tag_raise(tid, rect)
+
+            # Register generous hit area covering both the game label and our badge for hover focus
+            self._branch_hit_rects.append((br, max(0, x - 16), max(0, y - 12), min(bw, px + pill_w + 8), min(bh, py + pill_h + 12)))
+
+    def _draw_overview_roadmap_card(self, res: GrowthScanResult, bw: int, bh: int, accent: str) -> None:
+        c = self.canvas
+        plan = res.plan
+        card_x = max(20, int(bw * 0.022))
+        card_y = max(92, int(bh * 0.115))
+        card_w = max(350, min(440, int(bw * 0.255)))
+        max_y = bh - 76
+
+        # Build rows first to size card height cleanly
+        y = card_y + 14
+        items_to_draw: list[tuple] = []
+
+        # Header block
+        items_to_draw.append(("header", f"{plan.build_name} · 숙련 우선순위", accent))
+        y += 26
+        items_to_draw.append(("sub", f"{plan.profile_tag} · {plan.point_status_label}", _OK_GREEN if plan.remaining_points > 0 else _WARN_AMBER))
+        y += 19
+        items_to_draw.append(("muted", _short(plan.profession_synergy_note, 48), _MUTED_FG))
+        y += 18
+        if plan.off_build_note:
+            items_to_draw.append(("muted", _short(plan.off_build_note, 48), _WARN_AMBER))
+            y += 18
+        y += 6
+
+        non_combat = [b for b in plan.branches if not b.excluded_combat]
+        for bp in non_combat:
+            if y > max_y - 60:
+                break
+            is_hi = self._hover_branch == bp.branch or (self._hover_branch is None and bp.rank == 1)
+            items_to_draw.append(("branch", bp, is_hi))
+            y += 26
+            limit = 5 if is_hi else 3
+            shown = 0
+            for sk in bp.skills:
+                if shown >= limit or y > max_y - 34:
+                    break
+                items_to_draw.append(("skill", sk, is_hi))
+                y += 20
+                if is_hi and shown == 0 and not sk.completed:
+                    note = sk.unmet_reasons[0] if sk.unmet_reasons else _short(sk.reason, 46)
+                    items_to_draw.append(("reason", f"   ↳ {note}", _MUTED_FG))
+                    y += 16
+                shown += 1
+            y += 6
+
+        card_h = min(max_y - card_y, (y - card_y) + 28)
+        # Card background + left accent bar
+        c.create_rectangle(card_x, card_y, card_x + card_w, card_y + card_h, fill=_CARD_BG, outline=accent, width=1)
+        c.create_rectangle(card_x, card_y, card_x + 4, card_y + card_h, fill=accent, outline="")
+
+        cy = card_y + 14
+        for entry in items_to_draw:
+            kind = entry[0]
+            if cy > card_y + card_h - 26:
+                break
+            if kind == "header":
+                c.create_text(card_x + 14, cy, text=entry[1], anchor="nw", fill=entry[2], font=("맑은 고딕", -14, "bold"))
+                cy += 24
+            elif kind == "sub":
+                c.create_text(card_x + 14, cy, text=entry[1], anchor="nw", fill=entry[2], font=("맑은 고딕", -11, "bold"))
+                cy += 19
+            elif kind == "muted":
+                c.create_text(card_x + 14, cy, text=entry[1], anchor="nw", fill=entry[2], font=("맑은 고딕", -11))
+                cy += 18
+            elif kind == "branch":
+                bp: BranchPriorityPlan = entry[1]
+                is_hi = entry[2]
+                row_bg = "#152B34" if is_hi else _CARD_SURFACE
+                row_ol = accent if is_hi else _CARD_BORDER
+                c.create_rectangle(card_x + 10, cy, card_x + card_w - 10, cy + 23, fill=row_bg, outline=row_ol, width=1)
+                hdr = f"{_circle_num(bp.rank)} {bp.name_ko} ({bp.name_en})"
+                pts_s = f"투자 {bp.invested_points}pt"
+                c.create_text(card_x + 18, cy + 11, text=hdr, anchor="w", fill=accent if is_hi else _TEXT_FG, font=("맑은 고딕", -12, "bold"))
+                c.create_text(card_x + card_w - 18, cy + 11, text=pts_s, anchor="e", fill=_MUTED_FG, font=("맑은 고딕", -10))
+                cy += 27
+            elif kind == "skill":
+                sk: SkillPriorityItem = entry[1]
+                is_hi = entry[2]
+                prefix = f"{sk.sub_rank}." if sk.sub_rank is not None else "✔"
+                rank_s = f"{sk.current_rank}→{sk.target_rank}" if not sk.completed else f"{sk.current_rank}/{sk.max_rank}"
+                fg = _DIM_FG if sk.completed else (_TEXT_FG if (is_hi and sk.prereq_met) else "#C6D8DF")
+                st_col = _OK_GREEN if sk.status_label == "즉시 투자" else (_WARN_AMBER if sk.status_label == "다음 포인트" else _DIM_FG)
+                c.create_text(card_x + 18, cy, text=f"{prefix} {sk.name_ko} ({rank_s})", anchor="nw", fill=fg, font=("맑은 고딕", -11, "bold" if (not sk.completed and sk.sub_rank == 1) else "normal"))
+                c.create_text(card_x + card_w - 16, cy, text=sk.status_label, anchor="ne", fill=st_col, font=("맑은 고딕", -10, "bold"))
+                cy += 20
+            elif kind == "reason":
+                c.create_text(card_x + 18, cy, text=entry[1], anchor="nw", fill=entry[2], font=("맑은 고딕", -10))
+                cy += 16
+
+        # Footer
+        c.create_line(card_x + 10, card_y + card_h - 24, card_x + card_w - 10, card_y + card_h - 24, fill=_CARD_BORDER)
+        c.create_text(
+            card_x + 14, card_y + card_h - 12,
+            text="[ 또는 Esc 닫기 · 근접 전투/총기술(전투) 제외 · 능력/직업 스캔 지원",
+            anchor="w", fill=_DIM_FG, font=("맑은 고딕", -10),
+        )
+
+    def _draw_branch_node_badges(self, res: GrowthScanResult, bw: int, bh: int, accent: str) -> None:
+        c = self.canvas
+        sk_map: dict[str, SkillPriorityItem] = {}
+        for bp in res.plan.branches:
+            for sk in bp.skills:
+                sk_map[sk.skill_id] = sk
+        for sid, (x, y, w, h) in res.node_boxes.items():
+            sk = sk_map.get(sid)
+            if sk is None:
+                continue
+            label = "✔" if sk.completed else str(sk.sub_rank or "")
+            bg = _OK_GREEN if (not sk.completed and sk.sub_rank == 1) else (accent if not sk.completed else "#1F3038")
+            fg = "#071316" if not sk.completed else _MUTED_FG
+            px = max(6, min(bw - 34, x - 30 if x > 36 else x + w + 6))
+            py = max(6, min(bh - 30, y + h // 2 - 12))
+            c.create_oval(px, py, px + 24, py + 24, fill=bg, outline="#0C151B", width=2)
+            c.create_text(px + 12, py + 12, text=label, fill=fg, font=("맑은 고딕", -12, "bold"))
+
+    def _draw_branch_card(self, res: GrowthScanResult, bw: int, bh: int, accent: str) -> None:
+        c = self.canvas
+        plan = res.plan
+        br = res.detected_branch
+        bp = next((b for b in plan.branches if b.branch == br), None)
+        card_x = max(20, int(bw * 0.022))
+        card_y = max(92, int(bh * 0.115))
+        card_w = max(360, min(450, int(bw * 0.26)))
+        skills = bp.skills if bp else ()
+        card_h = min(bh - card_y - 60, 128 + len(skills) * 38)
+
+        c.create_rectangle(card_x, card_y, card_x + card_w, card_y + card_h, fill=_CARD_BG, outline=accent, width=1)
+        c.create_rectangle(card_x, card_y, card_x + 4, card_y + card_h, fill=accent, outline="")
+
+        title = f"{_circle_num(bp.rank) if bp else ''} {bp.name_ko if bp else br} 하위 스킬 투자 순서"
+        c.create_text(card_x + 14, card_y + 12, text=title, anchor="nw", fill=accent, font=("맑은 고딕", -14, "bold"))
+        c.create_text(
+            card_x + 14, card_y + 36,
+            text=f"{plan.build_name} · {plan.point_status_label}",
+            anchor="nw", fill=_OK_GREEN if plan.remaining_points > 0 else _WARN_AMBER, font=("맑은 고딕", -11, "bold"),
+        )
+        if res.updates_applied:
+            c.create_text(
+                card_x + 14, card_y + 56,
+                text=_short(" · ".join(res.updates_applied), 48),
+                anchor="nw", fill=_OK_GREEN, font=("맑은 고딕", -10),
+            )
+            cy = card_y + 78
+        else:
+            cy = card_y + 62
+
+        for sk in skills:
+            if cy > card_y + card_h - 42:
+                break
+            prefix = f"{_circle_num(sk.sub_rank)}" if not sk.completed else "✔"
+            fg = _DIM_FG if sk.completed else _TEXT_FG
+            c.create_text(
+                card_x + 14, cy,
+                text=f"{prefix} {sk.name_ko} ({sk.current_rank}→{sk.target_rank})",
+                anchor="nw", fill=fg, font=("맑은 고딕", -12, "bold" if (not sk.completed and sk.sub_rank == 1) else "normal"),
+            )
+            st_col = _OK_GREEN if sk.status_label == "즉시 투자" else (_WARN_AMBER if sk.status_label == "다음 포인트" else _DIM_FG)
+            c.create_text(card_x + card_w - 14, cy, text=sk.status_label, anchor="ne", fill=st_col, font=("맑은 고딕", -10, "bold"))
+            sub_txt = sk.unmet_reasons[0] if sk.unmet_reasons else _short(sk.reason, 48)
+            c.create_text(card_x + 24, cy + 17, text=sub_txt, anchor="nw", fill=_MUTED_FG, font=("맑은 고딕", -10))
+            cy += 36
+
+        c.create_line(card_x + 10, card_y + card_h - 24, card_x + card_w - 10, card_y + card_h - 24, fill=_CARD_BORDER)
+        c.create_text(card_x + 14, card_y + card_h - 12, text="[ 또는 Esc 닫기 · 0% 백그라운드 부하", anchor="w", fill=_DIM_FG, font=("맑은 고딕", -10))
+
+    def _draw_scan_summary_card(self, res: GrowthScanResult, bw: int, bh: int, accent: str) -> None:
+        c = self.canvas
+        plan = res.plan
+        card_x = max(20, int(bw * 0.022))
+        card_y = max(92, int(bh * 0.115))
+        card_w = max(380, min(480, int(bw * 0.28)))
+
+        kind_titles = {
+            "ability": "능력 스캔 · 캐릭터 성장 요약",
+            "profession": "직업 스캔 · 채집/제작 시너지",
+            "xp": "경험치 · 다음 해금 구간",
+            "unknown": "캐릭터 성장 가이드 요약",
+        }
+        title = kind_titles.get(res.screen_kind, "캐릭터 성장 가이드")
+        lines = list(res.summary_lines[:5])
+        non_combat = [b for b in plan.branches if not b.excluded_combat]
+        card_h = min(bh - card_y - 60, 140 + len(lines) * 20 + len(non_combat) * 22 + (22 if res.updates_applied else 0))
+
+        c.create_rectangle(card_x, card_y, card_x + card_w, card_y + card_h, fill=_CARD_BG, outline=accent, width=1)
+        c.create_rectangle(card_x, card_y, card_x + 4, card_y + card_h, fill=accent, outline="")
+        c.create_text(card_x + 14, card_y + 12, text=title, anchor="nw", fill=accent, font=("맑은 고딕", -14, "bold"))
+        cy = card_y + 38
+
+        if res.updates_applied:
+            c.create_text(
+                card_x + 14, cy,
+                text="✔ " + _short(" · ".join(res.updates_applied), 52),
+                anchor="nw", fill=_OK_GREEN, font=("맑은 고딕", -11, "bold"),
+            )
+            cy += 22
+
+        for ln in lines:
+            c.create_text(card_x + 14, cy, text=_short(ln, 54), anchor="nw", fill=_TEXT_FG, font=("맑은 고딕", -11))
+            cy += 20
+
+        cy += 6
+        c.create_line(card_x + 12, cy, card_x + card_w - 12, cy, fill=_CARD_BORDER)
+        cy += 10
+        c.create_text(card_x + 14, cy, text=f"숙련 탭 우선순위 ({plan.build_name})", anchor="nw", fill=accent, font=("맑은 고딕", -11, "bold"))
+        cy += 20
+        for bp in non_combat:
+            c.create_text(card_x + 16, cy, text=f"{bp.name_ko}: {bp.badge_text}", anchor="nw", fill="#D6E6EC", font=("맑은 고딕", -11))
+            cy += 20
+
+        c.create_line(card_x + 10, card_y + card_h - 24, card_x + card_w - 10, card_y + card_h - 24, fill=_CARD_BORDER)
+        c.create_text(card_x + 14, card_y + card_h - 12, text="[ 또는 Esc 닫기 · 숙련(해골) 화면에서 [ 누르면 순위 배지 표시", anchor="w", fill=_DIM_FG, font=("맑은 고딕", -10))
+
+    def hide(self) -> None:
+        self._visible = False
+        self._result = None
+        self._hover_branch = None
+        self._branch_hit_rects = []
+        try:
+            self.win.withdraw()
+        except tk.TclError:
+            pass
+
+    def destroy(self) -> None:
+        self.hide()
+        try:
+            self.win.destroy()
+        except tk.TclError:
+            pass
+
+
+class GrowthScanOverlayController:
+    """One-shot '[' growth scan + overlay lifecycle controller (0% background CPU when hidden)."""
+
+    def __init__(
+        self,
+        root: tk.Misc,
+        store,
+        *,
+        on_status: Callable[[str], None] | None = None,
+        on_profile_updated: Callable[[], None] | None = None,
+    ):
+        self.root = root
+        self.store = store
+        self.on_status = on_status or (lambda _s: None)
+        self.on_profile_updated = on_profile_updated or (lambda: None)
+        self.overlay = GrowthScanOverlayWindow(root)
+        self._hwnd: int | None = None
+        self._bounds: tuple[int, int, int, int] | None = None
+        self._poll_job: str | None = None
+        self._busy = False
+        self._generation = 0
+
+    @property
+    def visible(self) -> bool:
+        return self.overlay.visible
+
+    def toggle(self, target=None, *, from_button: bool = False) -> bool:
+        """Toggle '[' character growth scan & Mastery priority overlay. Returns True when opening/scanning."""
+        if self.overlay.visible:
+            self.hide("성장 가이드 오버레이를 숨겼습니다.")
+            return False
+        if self._busy:
+            return True
+        if not HAS_OPENCV:
+            self.on_status("OpenCV(cv2)가 없어 캐릭터 성장 스캔 오버레이를 실행할 수 없습니다.")
+            return False
+
+        win_info = get_active_window_bounds(target)
+        if win_info is None and from_button:
+            win_info = find_visible_game_window(target)
+        if win_info is None:
+            self.on_status("HUNGER 게임 창이 활성 상태일 때 [ 키를 눌러 성장 스캔·숙련 순위를 표시하세요.")
+            return False
+
+        hwnd, bounds = win_info
+        self._busy = True
+        self._generation += 1
+        gen = self._generation
+        self.on_status("캐릭터 성장 화면 스캔 중… (능력 / 직업 / 숙련)")
+
+        def _worker():
+            try:
+                bgr = capture_window_region_bgr_fast(bounds, expected_hwnd=None if from_button else hwnd)
+                if bgr is None:
+                    self.root.after(0, lambda: self._finish_error(gen, "게임 화면 캡처를 중단했습니다 (창 비활성)."))
+                    return
+                # OCR boxes run off the Tk thread; SQLite updates & priority plan happen safely on Tk main thread!
+                from growth import _ocr_bgr_boxes, _read_mastery_points_from_right_panel
+
+                boxes = _ocr_bgr_boxes(bgr, scale=1, language="ko")
+                pts_hint = None
+                body_joined = " ".join(b["text"] for b in boxes)
+                if sum(1 for kw in ("기교", "신체", "생존", "근접 전투", "총기술") if kw in body_joined) >= 3:
+                    pts_hint = _read_mastery_points_from_right_panel(bgr)
+                self.root.after(0, lambda: self._finish_ok(gen, hwnd, bounds, bgr, boxes, pts_hint))
+            except Exception as exc:
+                _LOG.warning("Growth '[' scan failed: %s", exc)
+                self.root.after(0, lambda: self._finish_error(gen, f"성장 스캔 실패 · {exc}"))
+
+        threading.Thread(target=_worker, name="GrowthScanWorker", daemon=True).start()
+        return True
+
+    def _finish_error(self, gen: int, msg: str) -> None:
+        if gen == self._generation:
+            self._busy = False
+            self.on_status(msg)
+
+    def _finish_ok(self, gen: int, hwnd: int, bounds: tuple[int, int, int, int], bgr, boxes: list[dict], pts_hint: int | None) -> None:
+        if gen != self._generation:
+            return
+        self._busy = False
+        try:
+            res = scan_growth_screen_bgr(
+                bgr, self.store, persist_scan=True, ocr_boxes_override=boxes,
+            )
+            if pts_hint is not None and res.screen_kind == "mastery_overview" and res.remaining_points != pts_hint:
+                prof = self.store.profiles.active()
+                if prof.mastery_points != pts_hint:
+                    self.store.profiles.update(prof.profile_id, mastery_points=pts_hint)
+                from growth import GrowthGuide
+
+                plan2 = GrowthGuide(self.store).compute_mastery_priority_plan(remaining_points_override=pts_hint)
+                res = GrowthScanResult(
+                    screen_kind=res.screen_kind,
+                    detected_branch=res.detected_branch,
+                    branch_boxes=res.branch_boxes,
+                    node_boxes=res.node_boxes,
+                    remaining_points=pts_hint,
+                    scanned_character_key=res.scanned_character_key,
+                    scanned_level=res.scanned_level,
+                    scanned_professions=res.scanned_professions,
+                    scanned_skill_ranks=res.scanned_skill_ranks,
+                    updates_applied=res.updates_applied,
+                    plan=plan2,
+                    summary_lines=res.summary_lines,
+                    status_message=f"숙련 개요(해골) 우선순위 표시 · {plan2.build_name} ({plan2.point_status_label})",
+                )
+            if res.updates_applied:
+                self.on_profile_updated()
+            self._hwnd = hwnd
+            self._bounds = bounds
+            self.overlay.show(res, bounds)
+            self.on_status(res.status_message)
+            self._schedule_poll()
+        except Exception as exc:
+            _LOG.warning("Growth '[' overlay render failed: %s", exc)
+            self.hide(f"성장 오버레이 표시 실패 · {exc}")
+
+    def _schedule_poll(self) -> None:
+        if self._poll_job is not None:
+            try:
+                self.root.after_cancel(self._poll_job)
+            except tk.TclError:
+                pass
+            self._poll_job = None
+        if not self.overlay.visible:
+            return
+        self._poll_job = self.root.after(80, self._poll)
+
+    def _poll(self) -> None:
+        self._poll_job = None
+        if not self.overlay.visible:
+            return
+        # Auto-hide immediately when game loses foreground (0% background CPU!)
+        if sys.platform == "win32" and self._hwnd is not None:
+            fg = _get_foreground_hwnd()
+            if fg and fg != self._hwnd:
+                self.hide()
+                return
+        self.overlay.update_hover_cursor(_get_cursor_pos())
+        self._schedule_poll()
+
+    def hide(self, reason: str | None = None) -> None:
+        self._generation += 1
+        self._busy = False
+        if self._poll_job is not None:
+            try:
+                self.root.after_cancel(self._poll_job)
+            except tk.TclError:
+                pass
+            self._poll_job = None
+        self.overlay.hide()
+        if reason:
+            self.on_status(reason)
+
+    def destroy(self) -> None:
+        self.hide()
+        self.overlay.destroy()

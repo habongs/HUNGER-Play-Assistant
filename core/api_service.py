@@ -39,7 +39,9 @@ from core.sample_collector import (
     list_samples,
     resolve_sample_image_path,
 )
-from growth import GrowthGuide
+from economy import Economy
+from growth import GrowthGuide, mastery_plan_to_dict
+from growth_seed import PROFESSION_PAIRS, PROFESSION_TIERS
 from quest_auto_sync import AutoQuestSyncController
 from quest_chain_seed import infer_passed_prerequisites_db, load_quest_chain_meta_db
 from quest_map_guide import EXPEDITION_MAPS, resolve_map_quest_pins
@@ -47,7 +49,7 @@ from raid_briefing import build_raid_briefing
 from recommendation import DEFAULT_PRICE, evaluate_item
 from stash_planner import get_stash_config, plan_stash_cleanup, save_stash_config
 
-APP_VERSION = "0.9.0"
+APP_VERSION = "1.0.0"
 _MAP_IMAGE_FILES = {
     "jacques_bridge": "Jacques Bridge.png",
     "sarlat_farm": "Sarlat Farm.png",
@@ -91,6 +93,7 @@ class AssistantAPIService:
         self.store = store
         self.spec = spec or get_active_game_spec()
         self.growth = GrowthGuide(store)
+        self.economy = Economy(store)
         self.samples_dir = Path(samples_dir) if samples_dir is not None else default_samples_dir(self.spec)
         self.hotkey_collector = WindowsHotkeySampleCollector(self.samples_dir, spec=self.spec)
         self.folder_watcher = FolderWatchSampleCollector(self.samples_dir, spec=self.spec)
@@ -118,8 +121,9 @@ class AssistantAPIService:
         dec = evaluate_item(self.store, item_id, high_price)
         pref = self.store.pref(item_id)
         price = row["price"]
+        eff_price = dec.effective_unit_price if dec.effective_unit_price is not None else price
         stack = int(row["stack"] or 1)
-        vps = value_per_slot(price, max_stack=stack, slot_size=1)
+        vps = value_per_slot(eff_price, max_stack=stack, slot_size=1)
         return {
             "id": item_id,
             "en": row["en"],
@@ -128,9 +132,16 @@ class AssistantAPIService:
             "rarity": row["rarity"] or "",
             "price": price,
             "price_formatted": format_currency(price, self.spec.currency),
+            "best_trader": dec.best_trader,
+            "best_trader_price": dec.best_trader_price,
+            "best_trader_price_formatted": format_currency(dec.best_trader_price, self.spec.currency) if dec.best_trader_price is not None else "",
+            "effective_unit_price": eff_price,
+            "effective_price_formatted": format_currency(eff_price, self.spec.currency),
             "stack": stack,
             "value_per_slot": vps,
             "value_per_slot_formatted": format_currency(vps, self.spec.currency),
+            "profession_material": dec.profession_material,
+            "profession_note": dec.profession_note,
             "tier": row["tier"] or "",
             "quests": json.loads(row["quests"] or "[]"),
             "stash_qty": dec.stash_qty,
@@ -357,7 +368,18 @@ class AssistantAPIService:
             row = self.store.db.execute("SELECT * FROM items WHERE id=? AND active=1", (item_id,)).fetchone()
             if row is None:
                 raise KeyError(f"아이템을 찾을 수 없습니다: {item_id}")
-            return {"item": self._serialize_item_row(row, high_price=hp)}
+            item_dict = self._serialize_item_row(row, high_price=hp)
+            quotes = [
+                {
+                    "trader": r["trader"],
+                    "price": int(r["price"]),
+                    "price_formatted": format_currency(int(r["price"]), self.spec.currency),
+                    "seen": r["seen"],
+                }
+                for r in self.economy.prices(item_id)
+            ]
+            item_dict["quotes"] = quotes
+            return {"item": item_dict}
 
     def update_item_stock(
         self,
@@ -519,6 +541,16 @@ class AssistantAPIService:
                     }
                     for b in builds
                 ],
+                "mastery_plan": mastery_plan_to_dict(self.growth.compute_mastery_priority_plan()),
+                "professions": self._list_professions_unlocked(),
+                "profession_catalog": [
+                    {
+                        "key": k,
+                        "kind": meta["kind"],
+                        "partners": list(meta["partners"]),
+                    }
+                    for k, meta in PROFESSION_PAIRS.items()
+                ],
                 "steps": [
                     {
                         "step_order": e.step_order,
@@ -542,6 +574,77 @@ class AssistantAPIService:
                     for e in evals
                 ],
             }
+
+    def _list_professions_unlocked(self) -> list[dict[str, Any]]:
+        rows = self.economy.professions()
+        out = []
+        for r in rows:
+            name = str(r["name"])
+            lvl = int(r["level"])
+            meta = PROFESSION_PAIRS.get(name.lower(), {})
+            cur_tier = PROFESSION_TIERS[0][1]
+            next_tier = None
+            for tlvl, tname in PROFESSION_TIERS:
+                if lvl >= tlvl:
+                    cur_tier = tname
+                elif next_tier is None:
+                    next_tier = {"level": tlvl, "name": tname, "remaining": tlvl - lvl}
+            mats = meta.get("materials_by_tier", {})
+            mat_hint = mats.get(max((k for k in mats if lvl >= k), default=1), "") if mats else ""
+            out.append({
+                "name": name,
+                "level": lvl,
+                "kind": meta.get("kind", "기타"),
+                "partners": list(meta.get("partners", ())),
+                "tier_label": cur_tier,
+                "next_tier": next_tier,
+                "material_hint": mat_hint,
+            })
+        return out
+
+    def get_mastery_plan(self) -> dict[str, Any]:
+        with self._lock:
+            self._sync_external()
+            return mastery_plan_to_dict(self.growth.compute_mastery_priority_plan())
+
+    def record_trader_quote(self, body: dict[str, Any]) -> dict[str, Any]:
+        item_id = str(body.get("item_id") or "").strip()
+        trader = str(body.get("trader") or "").strip()
+        price = body.get("price")
+        if not item_id or not trader:
+            raise ValueError("item_id와 trader(상인명)가 필요합니다.")
+        if isinstance(price, bool) or not isinstance(price, int) or price < 0:
+            raise ValueError("price는 0 이상의 정수(동 단위)여야 합니다.")
+        with self._lock:
+            self._sync_external()
+            self.economy.record_price(item_id, trader, price)
+            self.store.invalidate_caches()
+            return {"ok": True, **self.get_item(item_id)}
+
+    def list_professions(self) -> dict[str, Any]:
+        with self._lock:
+            self._sync_external()
+            return {
+                "profile": _profile_to_dict(self.store.profiles.active()),
+                "professions": self._list_professions_unlocked(),
+                "catalog": [
+                    {"key": k, "kind": m["kind"], "partners": list(m["partners"])}
+                    for k, m in PROFESSION_PAIRS.items()
+                ],
+            }
+
+    def save_profession_entry(self, body: dict[str, Any]) -> dict[str, Any]:
+        name = str(body.get("name") or "").strip()
+        level = body.get("level")
+        if not name:
+            raise ValueError("직업명(name)을 입력하세요.")
+        if isinstance(level, bool) or not isinstance(level, int) or not 0 <= level <= 300:
+            raise ValueError("직업 레벨은 0~300 사이의 정수여야 합니다.")
+        with self._lock:
+            self._sync_external()
+            self.economy.save_profession(name, level)
+            self.store.invalidate_caches()
+            return {"ok": True, "growth": self.get_growth()}
 
     def set_active_build(self, build_id: str) -> dict[str, Any]:
         if not build_id:
@@ -945,11 +1048,16 @@ class AssistantAPIService:
             future_alpha_pct = max(10, min(100, future_alpha_pct))
             raw_compact = self.store.get("overlay.hover_compact.v1", "1")
             hover_compact = str(raw_compact).strip().lower() not in ("0", "false", "no", "off")
+            raw_prot_prof = self.store.get("overlay.protect_prof_mats.v1", "0")
+            protect_prof_mats = str(raw_prot_prof).strip().lower() in ("1", "true", "yes", "on")
+            onboarding_dismissed = str(self.store.get("onboarding.dismissed.v1", "0")).strip().lower() in ("1", "true", "yes", "on")
             engine = self.store.get("vision.engine.v1", "opencv_v2")
             return {
                 "high_price": high_price,
                 "future_alpha_pct": future_alpha_pct,
                 "hover_compact": hover_compact,
+                "protect_prof_mats": protect_prof_mats,
+                "onboarding_dismissed": onboarding_dismissed,
                 "vision_engine": engine,
             }
 
@@ -969,6 +1077,10 @@ class AssistantAPIService:
                     self.store.set("overlay.future_alpha.v1", str(pct))
                 if "hover_compact" in body:
                     self.store.set("overlay.hover_compact.v1", "1" if bool(body["hover_compact"]) else "0")
+                if "protect_prof_mats" in body:
+                    self.store.set("overlay.protect_prof_mats.v1", "1" if bool(body["protect_prof_mats"]) else "0")
+                if "onboarding_dismissed" in body:
+                    self.store.set("onboarding.dismissed.v1", "1" if bool(body["onboarding_dismissed"]) else "0")
                 if "vision_engine" in body:
                     eng = str(body["vision_engine"]).strip()
                     if eng not in ("legacy", "opencv_v2"):

@@ -53,8 +53,12 @@ export const api = {
     return request("GET", `/api/equipment${qs ? `?${qs}` : ""}`);
   },
   growth: () => request("GET", "/api/growth"),
+  masteryPlan: () => request("GET", "/api/growth/mastery-plan"),
   setActiveBuild: (build_id) => request("POST", "/api/growth/build", { build_id }),
   setSkillRank: (skill_id, rank) => request("PATCH", "/api/growth/skill", { skill_id, rank }),
+  recordQuote: (payload) => request("POST", "/api/economy/quotes", payload),
+  professions: () => request("GET", "/api/professions"),
+  saveProfession: (payload) => request("POST", "/api/professions", payload),
   stashCleanup: (params = {}) => {
     const sp = new URLSearchParams();
     for (const [k, v] of Object.entries(params)) {

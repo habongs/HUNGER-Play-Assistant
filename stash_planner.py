@@ -47,6 +47,8 @@ class CleanupCandidate:
     tier: int                     # 0 = loot/surplus, 1 = supplies, 2 = gear
     reason: str
     caution: str
+    best_trader: str = ""
+    profession_note: str = ""
 
 
 @dataclass(frozen=True)
@@ -216,23 +218,26 @@ def plan_stash_cleanup(
             future_quest_slots += occ_slots
 
         # 1. Hard full-item protection rules
+        eff_price = dec.effective_unit_price if dec.effective_unit_price is not None else item["price"]
         hard_reason = ""
         if dec.locked:
             hard_reason = "개인 보호(잠금)"
         elif dec.quest_uncertain:
             hard_reason = "퀘스트 수량·연결 미확인"
+        elif cache.protect_prof_mats and dec.profession_material:
+            hard_reason = dec.profession_note or "직업 제작 재료 보호"
         elif item["category"] in ("Keys", "Maps", "Quest"):
             hard_reason = "열쇠·지도·퀘스트 전용"
         elif item["category"] == "Recipes" and not dec.recipe_known:
             hard_reason = "미등록 제작법"
         elif item["en"] in cache.unresolved_en:
             hard_reason = "번역 미확정"
-        elif item["price"] is None:
+        elif eff_price is None:
             hard_reason = "기준가 미확인"
         elif prot_future and dec.future_qty_uncertain:
             hard_reason = "미래 퀘스트 수량 미확인"
-        elif prot_high and item["price"] >= high_price:
-            hard_reason = f"고가 품목 보호 ({item['price']:,}동 ≥ {high_price:,}동)"
+        elif prot_high and eff_price >= high_price:
+            hard_reason = f"고가 품목 보호 ({eff_price:,}동 ≥ {high_price:,}동)"
 
         if hard_reason:
             protected_slot_count += occ_slots
@@ -284,7 +289,7 @@ def plan_stash_cleanup(
             continue
 
         # 3. Build 1-slot freeable chunks (partial tail slot first -> cheapest copper per freed slot!)
-        unit_price = int(item["price"])
+        unit_price = int(eff_price)
         tier, caution = _category_tier(item["category"])
         if quest_keep > 0:
             if active_keep > 0 and future_keep > 0:
@@ -298,11 +303,11 @@ def plan_stash_cleanup(
         elif item["category"] == "Recipes" and dec.recipe_known:
             reason = "등록 완료 제작법"
         elif tier == 1:
-            reason = "보급품 (칸당 기준가 순)"
+            reason = "보급품 (칸당 실매입/기준가 순)"
         elif tier == 2:
             reason = "장비·장신구 (칸 크기·성능 확인)"
         else:
-            reason = "일반 정리 후보 (칸당 기준가 순)"
+            reason = f"일반 정리 후보 ({dec.best_trader} 실매입 반영)" if dec.best_trader else "일반 정리 후보 (칸당 기준가 순)"
 
         item_meta[iid] = {
             "name_ko": item["ko"],
@@ -317,6 +322,8 @@ def plan_stash_cleanup(
             "tier": tier,
             "reason": reason,
             "caution": caution,
+            "best_trader": dec.best_trader,
+            "profession_note": dec.profession_note,
         }
 
         tail = stash_qty % stack
@@ -369,6 +376,8 @@ def plan_stash_cleanup(
                     tier=m["tier"],
                     reason=m["reason"],
                     caution=m["caution"],
+                    best_trader=m["best_trader"],
+                    profession_note=m["profession_note"],
                 )
             )
         return tuple(out)

@@ -18,8 +18,14 @@ from tooltip_icons import TOOLTIPS as LEGACY_TOOLTIPS_KEY, same_art
 _ACTIVE_VSPEC = get_active_game_spec().vision
 
 TEMPLATES_V2_KEY = "vision_v2.templates.v1"
+WIDE_TEMPLATES_V2_KEY = "vision_v2.wide_templates.v1"
 CANONICAL = _ACTIVE_VSPEC.canonical_slot_size
+WIDE_CANONICAL_W = _ACTIVE_VSPEC.reference_wide_width
+WIDE_CANONICAL_H = _ACTIVE_VSPEC.canonical_slot_size
 TEMPLATE_SIZE = _ACTIVE_VSPEC.template_size
+WIDE_TEMPLATE_W = TEMPLATE_SIZE * 2
+WIDE_TEMPLATE_H = TEMPLATE_SIZE
+WIDE_ASPECT_RATIO = 1.4
 MIN_NCC = _ACTIVE_VSPEC.min_ncc
 MIN_MARGIN = _ACTIVE_VSPEC.min_margin
 MAX_COLOR_DIFF = _ACTIVE_VSPEC.max_color_diff
@@ -46,6 +52,67 @@ _MASK_80 = build_icon_mask(CANONICAL)
 _MASK_36 = build_icon_mask(TEMPLATE_SIZE)
 _MASK_36_BOOL = _MASK_36 > 0
 _MASK_PIXEL_COUNT = int(np.sum(_MASK_36_BOOL))
+
+
+def build_wide_icon_mask(w: int = WIDE_TEMPLATE_W, h: int = WIDE_TEMPLATE_H) -> np.ndarray:
+    """Binary uint8 mask (255 = weapon art, 0 = excluded border/rarity dots/hand icon/ammo text)."""
+    mask = np.zeros((h, w), dtype=np.uint8)
+    bx = max(2, int(round(w * 0.045)))
+    by = max(2, int(round(h * 0.085)))
+    mask[by:h - by, bx:w - bx] = 255
+    # Top-left rarity dots
+    mask[:int(round(h * 0.28)), :int(round(w * 0.14))] = 0
+    # Top-right weapon-hand / equip icon
+    mask[:int(round(h * 0.34)), int(round(w * 0.78)):] = 0
+    # Bottom-right loaded/reserve ammo counter ('● 0/264', '● 1/110')
+    mask[int(round(h * 0.64)):, int(round(w * 0.56)):] = 0
+    # Bottom-left corner
+    mask[int(round(h * 0.80)):, :int(round(w * 0.10))] = 0
+    return mask
+
+
+_WIDE_MASK_72x36 = build_wide_icon_mask(WIDE_TEMPLATE_W, WIDE_TEMPLATE_H)
+_WIDE_MASK_BOOL = _WIDE_MASK_72x36 > 0
+_WIDE_MASK_PIXEL_COUNT = int(np.sum(_WIDE_MASK_BOOL))
+
+
+def is_wide_patch(bgr_patch: np.ndarray) -> bool:
+    if bgr_patch is None or bgr_patch.ndim < 2 or bgr_patch.shape[0] <= 0:
+        return False
+    return (bgr_patch.shape[1] / float(bgr_patch.shape[0])) >= WIDE_ASPECT_RATIO
+
+
+def normalize_wide_slot(bgr_patch: np.ndarray) -> np.ndarray:
+    """Resize any wide 2:1 weapon slot patch to canonical 164x80 BGR."""
+    if bgr_patch.shape[0] == WIDE_CANONICAL_H and bgr_patch.shape[1] == WIDE_CANONICAL_W:
+        return bgr_patch
+    interp = cv2.INTER_AREA if bgr_patch.shape[1] > WIDE_CANONICAL_W else cv2.INTER_LINEAR
+    return cv2.resize(bgr_patch, (WIDE_CANONICAL_W, WIDE_CANONICAL_H), interpolation=interp)
+
+
+def extract_wide_template(bgr_patch: np.ndarray) -> np.ndarray:
+    """Extract a compact 72x36 BGR template for masked wide weapon NCC matching."""
+    patch = normalize_wide_slot(bgr_patch)
+    return cv2.resize(patch, (WIDE_TEMPLATE_W, WIDE_TEMPLATE_H), interpolation=cv2.INTER_AREA)
+
+
+def _preprocess_wide_template(tmpl: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    raw = tmpl[_WIDE_MASK_BOOL].astype(np.float32)
+    zm = raw - raw.mean(axis=0, keepdims=True)
+    flat = zm.ravel()
+    norm = float(np.linalg.norm(flat))
+    unit = flat / norm if norm > 1e-6 else np.zeros_like(flat)
+    return raw, unit
+
+
+def decode_wide_template(text: str) -> np.ndarray | None:
+    try:
+        raw = zlib.decompress(base64.b64decode(text.encode("ascii")))
+        if len(raw) != WIDE_TEMPLATE_H * WIDE_TEMPLATE_W * 3:
+            return None
+        return np.frombuffer(raw, dtype=np.uint8).reshape((WIDE_TEMPLATE_H, WIDE_TEMPLATE_W, 3)).copy()
+    except Exception:
+        return None
 
 # Precomputed index arrays for vectorized byte-for-byte slot_scan.signature() parity.
 _SIG_YS = np.array([dy + j for dy in range(16, 56, 8) for j in (1, 3, 5, 7)], dtype=np.intp)
@@ -138,6 +205,7 @@ class IconLibrary:
         self.version = 0
         self.active: set[str] = set()
         self.v2_templates: list[tuple[str, np.ndarray]] = []
+        self.v2_wide_templates: list[tuple[str, np.ndarray]] = []
         self.legacy_confirmed: dict[bytes, str] = {}
         self.legacy_tooltips: dict[bytes, str] = {}
         self.legacy_refs: dict[bytes, str] = dict(references or {})
@@ -147,6 +215,9 @@ class IconLibrary:
         self._v2_sig_25x3: np.ndarray | None = None   # (N, 25, 3) int16 for Stage-1 trimmed L1
         self._v2_unit: np.ndarray | None = None       # (N, 3*M) float32 for Stage-2 BLAS NCC
         self._v2_raw: np.ndarray | None = None        # (N, M, 3) float32 for Stage-2 chroma check
+        self._wide_ids: list[str] = []
+        self._wide_unit: np.ndarray | None = None     # (W, 3*Mw) float32 for wide weapon BLAS NCC
+        self._wide_raw: np.ndarray | None = None      # (W, Mw, 3) float32 for wide weapon chroma check
         self._conf_keys: list[bytes] = []
         self._conf_ids: list[str] = []
         self._conf_mat: np.ndarray | None = None
@@ -185,21 +256,35 @@ class IconLibrary:
         if not self.v2_templates:
             self._v2_ids = []
             self._v2_sig_25x3 = self._v2_unit = self._v2_raw = None
-            return
+        else:
+            n = len(self.v2_templates)
+            self._v2_ids = [iid for iid, _ in self.v2_templates]
+            sig_arr = np.empty((n, 25, 3), dtype=np.int16)
+            raw_arr = np.empty((n, _MASK_PIXEL_COUNT, 3), dtype=np.float32)
+            unit_arr = np.empty((n, _MASK_PIXEL_COUNT * 3), dtype=np.float32)
+            for i, (_, tmpl) in enumerate(self.v2_templates):
+                sig_arr[i] = _sig75_from_template(tmpl).reshape(25, 3)
+                raw, unit = _preprocess_template(tmpl)
+                raw_arr[i] = raw
+                unit_arr[i] = unit
+            self._v2_sig_25x3 = sig_arr
+            self._v2_raw = raw_arr
+            self._v2_unit = unit_arr
 
-        n = len(self.v2_templates)
-        self._v2_ids = [iid for iid, _ in self.v2_templates]
-        sig_arr = np.empty((n, 25, 3), dtype=np.int16)
-        raw_arr = np.empty((n, _MASK_PIXEL_COUNT, 3), dtype=np.float32)
-        unit_arr = np.empty((n, _MASK_PIXEL_COUNT * 3), dtype=np.float32)
-        for i, (_, tmpl) in enumerate(self.v2_templates):
-            sig_arr[i] = _sig75_from_template(tmpl).reshape(25, 3)
-            raw, unit = _preprocess_template(tmpl)
-            raw_arr[i] = raw
-            unit_arr[i] = unit
-        self._v2_sig_25x3 = sig_arr
-        self._v2_raw = raw_arr
-        self._v2_unit = unit_arr
+        if not self.v2_wide_templates:
+            self._wide_ids = []
+            self._wide_unit = self._wide_raw = None
+        else:
+            nw = len(self.v2_wide_templates)
+            self._wide_ids = [iid for iid, _ in self.v2_wide_templates]
+            w_raw = np.empty((nw, _WIDE_MASK_PIXEL_COUNT, 3), dtype=np.float32)
+            w_unit = np.empty((nw, _WIDE_MASK_PIXEL_COUNT * 3), dtype=np.float32)
+            for i, (_, tmpl) in enumerate(self.v2_wide_templates):
+                raw, unit = _preprocess_wide_template(tmpl)
+                w_raw[i] = raw
+                w_unit[i] = unit
+            self._wide_raw = w_raw
+            self._wide_unit = w_unit
 
     def reload(self) -> None:
         if self.store is None:
@@ -225,7 +310,77 @@ class IconLibrary:
                             self.v2_templates.append((entry["id"], tmpl))
         except (ValueError, TypeError):
             self.v2_templates = []
+        self.v2_wide_templates = []
+        try:
+            raw_w = json.loads(self.store.get(WIDE_TEMPLATES_V2_KEY, "[]"))
+            if isinstance(raw_w, list):
+                for entry in raw_w:
+                    if isinstance(entry, dict) and entry.get("id") in self.active:
+                        tmpl = decode_wide_template(entry.get("t", ""))
+                        if tmpl is not None:
+                            self.v2_wide_templates.append((entry["id"], tmpl))
+        except (ValueError, TypeError):
+            self.v2_wide_templates = []
         self._rebuild_index()
+
+    def _learn_wide_template(self, item_id: str, bgr_patch: np.ndarray, *, persist: bool = False) -> tuple[bool, str]:
+        patch = normalize_wide_slot(bgr_patch)
+        green = patch[10:70, 14:146, 1]
+        if float(np.std(green)) < 3.5 or int(green.max()) - int(green.min()) < 16:
+            return False, "low_contrast"
+        tmpl = extract_wide_template(patch)
+        q_raw, q_unit = _preprocess_wide_template(tmpl)
+        if self._wide_unit is not None and len(self._wide_ids) > 0:
+            nccs = self._wide_unit @ q_unit
+            for idx in np.where(nccs >= 0.90)[0]:
+                gi = int(idx)
+                delta = q_raw - self._wide_raw[gi]
+                tint = np.median(delta, axis=0)
+                cdiff = float(np.mean(np.abs(delta - tint)))
+                existing_id = self._wide_ids[gi]
+                if existing_id != item_id and cdiff <= 14.0:
+                    return False, "conflict_template"
+                if existing_id == item_id and float(nccs[gi]) >= 0.94 and cdiff <= 10.0:
+                    return False, "duplicate"
+        self.v2_wide_templates.append((item_id, tmpl))
+        self._rebuild_index()
+        if persist and self.store is not None:
+            payload = [{"id": iid, "t": encode_template(t)} for iid, t in self.v2_wide_templates[:600]]
+            with self.store.db:
+                self.store.set(WIDE_TEMPLATES_V2_KEY, json.dumps(payload, separators=(",", ":")))
+        return True, "learned"
+
+    def _identify_wide(self, bgr_patch: np.ndarray) -> MatchResult:
+        if self._wide_unit is None or not self._wide_ids:
+            return MatchResult(None, 0.0, 0.0, "uncertain", True)
+        tmpl = extract_wide_template(bgr_patch)
+        q_raw, q_unit = _preprocess_wide_template(tmpl)
+        nccs = self._wide_unit @ q_unit
+        scores_by_id: dict[str, float] = {}
+        for gi, ncc_val in enumerate(nccs):
+            ncc = float(ncc_val)
+            if not np.isfinite(ncc) or ncc < 0.72:
+                continue
+            delta_c = q_raw - self._wide_raw[gi]
+            tint_c = np.median(delta_c, axis=0)
+            cdiff = float(np.mean(np.abs(delta_c - tint_c)))
+            tint_mag = float(np.max(np.abs(tint_c)))
+            if tint_mag > 38.0:
+                cdiff += (tint_mag - 38.0) * 0.5
+            if cdiff > MAX_COLOR_DIFF:
+                continue
+            combined = ncc - max(0.0, cdiff - 8.0) * 0.008
+            iid = self._wide_ids[gi]
+            if iid not in scores_by_id or combined > scores_by_id[iid]:
+                scores_by_id[iid] = combined
+        if scores_by_id:
+            ranked = sorted(scores_by_id.items(), key=lambda kv: kv[1], reverse=True)
+            top_id, top_score = ranked[0]
+            second_score = ranked[1][1] if len(ranked) > 1 else 0.0
+            margin = top_score - second_score
+            if top_score >= MIN_NCC and margin >= MIN_MARGIN:
+                return MatchResult(top_id, round(top_score, 4), round(margin, 4), "v2_wide_template", False)
+        return MatchResult(None, 0.0, 0.0, "uncertain", True)
 
     def learn_template(self, item_id: str, bgr_patch: np.ndarray, *, persist: bool = False) -> tuple[bool, str]:
         """Register a unique, non-conflicting masked template and return (learned_new, status_reason).
@@ -240,6 +395,8 @@ class IconLibrary:
         """
         if self.store is not None and self.active and item_id not in self.active:
             return False, "invalid_item"
+        if is_wide_patch(bgr_patch):
+            return self._learn_wide_template(item_id, bgr_patch, persist=persist)
         patch = normalize_slot(bgr_patch)
         green = patch[10:70, 10:70, 1]
         if float(np.std(green)) < 4.0 or int(green.max()) - int(green.min()) < 18:
@@ -304,10 +461,13 @@ class IconLibrary:
     def identify(self, bgr_patch: np.ndarray, *, is_hover: bool = False,
                  sig75_arr: np.ndarray | None = None) -> MatchResult:
         """Two-stage hybrid identification:
+          0. Wide 2:1 weapon slots -> dedicated masked 72x36 NCC weapon template library.
           1. Confirmed manual 75-byte overrides (highest authority).
           2. Stage-1 vectorized trimmed-75-byte candidate screening -> Stage-2 masked NCC + chroma check.
           3. Fallback to legacy 75-byte tooltip memory & optional local reference hints.
         """
+        if is_wide_patch(bgr_patch):
+            return self._identify_wide(bgr_patch)
         patch = normalize_slot(bgr_patch)
         if sig75_arr is None:
             sig75_arr = legacy_signature_75_array(patch)

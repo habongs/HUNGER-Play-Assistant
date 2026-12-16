@@ -446,6 +446,8 @@ class OriginalScreenshotQuestOCRTests(unittest.TestCase):
                 # Strikethrough line detected inside Under the Skin without auto-completing quest
                 any_strike = any(o.strikethrough for q in obs for o in q.objectives)
                 self.assertTrue(any_strike)
+                # Ensure the temporary clone starts from an active state even if the user already completed it live
+                s.planner.set_state("[메인] 피로 · 피부 아래", "in_progress")
                 prop = plan_quest_sync(s, obs, screen_type=stype)
                 apply_quest_sync(s, prop)
                 self.assertNotEqual(s.planner.journal()["[메인] 피로 · 피부 아래"]["state"], "completed")

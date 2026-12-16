@@ -66,7 +66,7 @@ class App:
         self.windows = {}
         self.companion = None
         self.mini_bar = None
-        root.title(f"{GAME_SPEC.app_title_prefix} · v0.9.0")
+        root.title(f"{GAME_SPEC.app_title_prefix} · v1.0.0")
         root.geometry("1160x780")
         root.minsize(920, 640)
         style = ttk.Style(root)
@@ -231,6 +231,7 @@ class App:
         root.bind_all("<F8>", lambda _: self.scan_once() if 602 not in self.hotkeys else None)
         root.bind("<F9>", lambda _: self.hover.sync_quests_now(from_button=True) if 603 not in self.hotkeys else None)
         root.bind("<bracketright>", lambda _: self.hover.toggle_map_overlay(from_button=True) if 604 not in self.hotkeys else None)
+        root.bind("<bracketleft>", lambda _: self.hover.toggle_growth_overlay(from_button=True) if 605 not in self.hotkeys else None)
         self.register_hotkeys()
         self.refresh()
         self.root.after(100, self.poll_hotkeys)
@@ -464,6 +465,13 @@ class App:
                 err_br = ctypes.get_last_error()
                 _LOG.warning("Global ] registration failed (win_err=%d)", err_br)
                 self.hot_events.put(-4)
+            # Optional [ (VK_OEM_4 = 0xDB) character growth scan & Mastery priority overlay toggle.
+            if u.RegisterHotKey(None, 605, 0x4000, 0xDB):
+                self.hotkeys.append(605)
+                _LOG.info("Global hotkey registered: [ (id=605)")
+            else:
+                err_bl = ctypes.get_last_error()
+                _LOG.warning("Global [ registration failed (win_err=%d)", err_bl)
             try:
                 while u.GetMessageW(ctypes.byref(m), None, 0, 0) > 0:
                     if m.message == 0x312:
@@ -499,6 +507,9 @@ class App:
                 elif event == 604:
                     _LOG.info("Global hotkey ] pressed")
                     self.hover.toggle_map_overlay(from_button=False)
+                elif event == 605:
+                    _LOG.info("Global hotkey [ pressed")
+                    self.hover.toggle_growth_overlay(from_button=False)
                 elif event == -3:
                     self.hover.status("전역 F9 단축키가 다른 프로그램과 충돌했습니다 · [퀘스트 지금 읽기] 버튼 또는 자동 추적을 사용하세요.")
                 elif event == -4:

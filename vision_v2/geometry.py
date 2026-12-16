@@ -8,7 +8,7 @@ import cv2
 import numpy as np
 
 from core.game_spec import GameSpec, get_active_game_spec
-from core.vision_rules import expected_pitch_for_width, slot_size_from_pitch
+from core.vision_rules import compute_wide_slot_width, expected_pitch_for_width, slot_size_from_pitch
 from grid import _DIGITS, _components
 
 
@@ -242,10 +242,16 @@ def _cell_occupancy(bgr: np.ndarray, x: int, y: int, sw: int, sh: int) -> tuple[
 
 
 def read_slot_quantity(bgr: np.ndarray, x: int, y: int, sw: int, sh: int) -> tuple[int | None, str, int | None]:
-    """Fast scale-adaptive quantity/capacity/counter reader on only the bottom-right corner."""
+    """Fast scale-adaptive quantity/capacity/counter reader on only the bottom-right corner.
+
+    Wide 2:1 weapon slots (e.g., 164x80 in Weapon Locker / Tool Belt) display loaded/reserve
+    ammo counters like '0/110' rather than stack counts; every occupied weapon slot holds 1 unit.
+    """
     h, w = bgr.shape[:2]
     if x < 0 or y < 0 or x + sw > w or y + sh > h or sw < 24 or sh < 24:
         return None, "", None
+    if sw / float(sh) >= 1.4:
+        return 1, "", None
     if sw == 80 and sh == 80:
         corner = bgr[y + 58:y + 77, x + 39:x + 76]
     else:
@@ -518,6 +524,200 @@ def _find_lattice_grids(bgr: np.ndarray, gray_u8: np.ndarray, geom: GridGeometry
                     cell_h=size,
                     pitch=pitch,
                 ))
+    return grids
+
+
+def _fast_rect_cell_ok(
+    h_sum_w: np.ndarray,
+    v_sum: np.ndarray,
+    h: int,
+    w: int,
+    x: int,
+    y: int,
+    cw: int,
+    ch: int,
+) -> tuple[bool, float]:
+    """Verify all 4 borders of a rectangular (e.g. 164x80 wide weapon) slot using precomputed sums."""
+    if x < 2 or y < 2 or x + cw >= w - 1 or y + ch >= h - 1:
+        return False, 0.0
+    mx = max(2, cw // 16)
+    my = max(2, ch // 16)
+    span_x = cw - 2 * mx
+    span_y = ch - 2 * my
+    if span_x < 6 or span_y < 6:
+        return False, 0.0
+    min_hx = int(span_x * 0.56)
+    min_vy = int(span_y * 0.56)
+    xm = x + mx
+    t_hits = max(int(h_sum_w[y, xm]), int(h_sum_w[y - 1, xm]))
+    if t_hits < min_hx:
+        return False, 0.0
+    b_hits = max(int(h_sum_w[y + ch - 1, xm]), int(h_sum_w[y + ch - 2, xm]))
+    if b_hits < min_hx:
+        return False, 0.0
+    ym = y + my
+    l_hits = max(int(v_sum[ym, x]), int(v_sum[ym, x - 1]))
+    if l_hits < min_vy:
+        return False, 0.0
+    r_hits = max(int(v_sum[ym, x + cw - 1]), int(v_sum[ym, x + cw - 2]))
+    if r_hits < min_vy:
+        return False, 0.0
+    score = 0.25 * ((t_hits + b_hits) / float(span_x) + (l_hits + r_hits) / float(span_y))
+    return True, float(score)
+
+
+def _find_wide_lattice_grids(
+    bgr: np.ndarray,
+    gray_u8: np.ndarray,
+    geom: GridGeometry,
+    maps: tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray],
+    x_bounds: tuple[int, int],
+    y_bounds: tuple[int, int],
+    *,
+    read_qty: bool = True,
+    max_x_phases: int = 2,
+    max_y_phases: int = 3,
+    spec: GameSpec | None = None,
+) -> list[DetectedGrid]:
+    """Detect regular wide 2:1 weapon-slot grids (e.g., Weapon Locker 5x6 of 164x80px at FHD)."""
+    h, w = gray_u8.shape
+    x0, x1 = max(2, x_bounds[0]), min(w - 2, x_bounds[1])
+    y0, y1 = max(2, y_bounds[0]), min(h - 2, y_bounds[1])
+    vspec = (spec or get_active_game_spec()).vision
+    slot_h = geom.slot_size
+    wide_w = compute_wide_slot_width(slot_h, geom.gutter, vspec)
+    pitch_x = geom.pitch * vspec.wide_slot_multiplier
+    pitch_y = geom.pitch
+    if x1 - x0 < wide_w + 4 or y1 - y0 < slot_h + 4 or pitch_x <= 0 or pitch_y <= 0:
+        return []
+
+    h_edge, v_edge, _, v_sum = maps
+    mx = max(2, wide_w // 16)
+    span_w = max(6, wide_w - 2 * mx)
+    h_sum_w = cv2.boxFilter(
+        h_edge, cv2.CV_16U, (span_w, 1), anchor=(0, 0),
+        normalize=False, borderType=cv2.BORDER_CONSTANT,
+    )
+
+    v_score = v_edge[y0:y1, x0:x1].sum(axis=0, dtype=np.int32).astype(np.float64)
+    h_score = h_edge[y0:y1, x0:x1].sum(axis=1, dtype=np.int32).astype(np.float64)
+
+    edge_span_x = wide_w - 2
+    edge_span_y = slot_h - 2
+    nx = len(v_score) - edge_span_x
+    ny = len(h_score) - edge_span_y
+    if nx <= 0 or ny <= 0:
+        return []
+
+    x_phases = np.bincount(
+        np.arange(nx) % pitch_x,
+        weights=v_score[:nx] + v_score[edge_span_x:edge_span_x + nx],
+        minlength=pitch_x,
+    )
+    y_phases = np.bincount(
+        np.arange(ny) % pitch_y,
+        weights=h_score[:ny] + h_score[edge_span_y:edge_span_y + ny],
+        minlength=pitch_y,
+    )
+
+    def top_phases(arr: np.ndarray, period: int, k: int) -> list[int]:
+        order = np.argsort(arr)[::-1]
+        picked: list[int] = []
+        min_sep = max(2, period // 14)
+        for idx in order:
+            p = int(idx)
+            if arr[p] <= 0:
+                break
+            if all(min((p - q) % period, (q - p) % period) > min_sep for q in picked):
+                picked.append(p)
+                if len(picked) >= k:
+                    break
+        return picked
+
+    used_rects: list[tuple[int, int, int, int]] = []
+    grids: list[DetectedGrid] = []
+
+    for xp in top_phases(x_phases, pitch_x, max_x_phases):
+        for yp in top_phases(y_phases, pitch_y, max_y_phases):
+            valid_coords: dict[tuple[int, int], tuple[int, int, float]] = {}
+            xs = list(range(x0 + xp, x1 - wide_w + 1, pitch_x))
+            ys = list(range(y0 + yp, y1 - slot_h + 1, pitch_y))
+            if not xs or not ys:
+                continue
+            for r, cy in enumerate(ys):
+                for c, cx in enumerate(xs):
+                    ok, score = _fast_rect_cell_ok(h_sum_w, v_sum, h, w, cx, cy, wide_w, slot_h)
+                    sx, sy = cx, cy
+                    if not ok:
+                        for dx, dy in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+                            ok2, s2 = _fast_rect_cell_ok(h_sum_w, v_sum, h, w, cx + dx, cy + dy, wide_w, slot_h)
+                            if ok2 and s2 > score:
+                                ok, score, sx, sy = True, s2, cx + dx, cy + dy
+                    if ok:
+                        valid_coords[(r, c)] = (sx, sy, score)
+            if len(valid_coords) < 2:
+                continue
+            remaining = set(valid_coords)
+            while remaining:
+                seed = min(remaining)
+                comp = set()
+                stack = [seed]
+                while stack:
+                    cur = stack.pop()
+                    if cur not in remaining:
+                        continue
+                    remaining.remove(cur)
+                    comp.add(cur)
+                    r, c = cur
+                    # Connect horizontally across tooltip gaps (up to 3 wide cols) and vertically.
+                    for dr, dc in ((0, -1), (0, 1), (0, -2), (0, 2), (0, -3), (0, 3), (-1, 0), (1, 0)):
+                        nxt = (r + dr, c + dc)
+                        if nxt in remaining:
+                            stack.append(nxt)
+                if len(comp) < 2:
+                    continue
+                min_r = min(r for r, _ in comp)
+                max_r = max(r for r, _ in comp)
+                min_c = min(c for _, c in comp)
+                max_c = max(c for _, c in comp)
+                ox = int(round(np.median([valid_coords[(r, c)][0] - (c - min_c) * pitch_x for r, c in comp])))
+                oy = int(round(np.median([valid_coords[(r, c)][1] - (r - min_r) * pitch_y for r, c in comp])))
+                n_rows = max_r - min_r + 1
+                n_cols = max_c - min_c + 1
+                comp_rect = (ox, oy, n_cols * pitch_x, n_rows * pitch_y)
+                if any(_overlap_ratio(comp_rect, prev) > 0.35 for prev in used_rects):
+                    continue
+                cells: list[DetectedCell] = []
+                for rr in range(n_rows):
+                    for cc in range(n_cols):
+                        key = (min_r + rr, min_c + cc)
+                        sx = ox + cc * pitch_x
+                        sy = oy + rr * pitch_y
+                        if key in comp:
+                            sx, sy, score = valid_coords[key]
+                            cells.append(
+                                make_visible_cell(bgr, sx, sy, wide_w, slot_h, rr, cc, score, read_qty=read_qty)
+                            )
+                        else:
+                            cells.append(
+                                DetectedCell(sx, sy, wide_w, slot_h, rr, cc, False, True, False, 0.0, 0.0, occluded=True)
+                            )
+                while cells and cells[-1].blocked:
+                    cells.pop()
+                if sum(not cell.blocked for cell in cells) < 2:
+                    continue
+                used_rects.append(comp_rect)
+                grids.append(
+                    DetectedGrid(
+                        cells=tuple(cells),
+                        origin=(ox, oy),
+                        rows=n_rows,
+                        cols=n_cols,
+                        cell_w=wide_w,
+                        cell_h=slot_h,
+                        pitch=pitch_x,
+                    )
+                )
     return grids
 
 

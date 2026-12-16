@@ -106,8 +106,8 @@ function Read-Hover($inputData, [ref]$patchOut, [ref]$frameOut) {
             }
         }
         $result.ocr_ms = [Math]::Round($swOcr.Elapsed.TotalMilliseconds, 2)
-        if ($inputData.want_patch -and $sw -eq 80 -and $sx -ge 0 -and $sy -ge 0 -and ($sx + 80) -le $image.Width -and ($sy + 80) -le $image.Height) {
-            $pCrop = $image.Clone([Drawing.Rectangle]::new($sx, $sy, 80, 80), $format)
+        if ($inputData.want_patch -and ($sw -eq 80 -or $sw -eq 164) -and $sx -ge 0 -and $sy -ge 0 -and ($sx + $sw) -le $image.Width -and ($sy + 80) -le $image.Height) {
+            $pCrop = $image.Clone([Drawing.Rectangle]::new($sx, $sy, $sw, 80), $format)
             try { $patchOut.Value = Get-ImageBytes $pCrop }
             finally { $pCrop.Dispose() }
         }

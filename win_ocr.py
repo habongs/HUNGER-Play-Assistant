@@ -127,6 +127,47 @@ function Read-Image($source) {
     }
 }
 
+function Read-ImageBoxes($source) {
+    $bytes = Get-ImageBytes $source
+    $buffer = [Runtime.InteropServices.WindowsRuntime.WindowsRuntimeBufferExtensions]::AsBuffer($bytes)
+    $pixels = $bitmap::CreateCopyFromBuffer($buffer, [Windows.Graphics.Imaging.BitmapPixelFormat]::Bgra8,
+                                           $source.Width, $source.Height,
+                                           [Windows.Graphics.Imaging.BitmapAlphaMode]::Ignore)
+    try {
+        $asTask = [System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object {
+            $_.Name -eq 'AsTask' -and $_.IsGenericMethod -and $_.GetParameters().Count -eq 1 -and
+            $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1'
+        } | Select-Object -First 1
+        $task = $asTask.MakeGenericMethod($resultType).Invoke($null, @($engine.RecognizeAsync($pixels)))
+        $result = $task.GetAwaiter().GetResult()
+        $items = @()
+        foreach ($line in $result.Lines) {
+            $words = @($line.Words)
+            if ($words.Count -eq 0) { continue }
+            $x0 = [double]::PositiveInfinity; $y0 = [double]::PositiveInfinity
+            $x1 = [double]::NegativeInfinity; $y1 = [double]::NegativeInfinity
+            foreach ($wd in $words) {
+                $r = $wd.BoundingRect
+                if ($r.X -lt $x0) { $x0 = $r.X }
+                if ($r.Y -lt $y0) { $y0 = $r.Y }
+                if (($r.X + $r.Width) -gt $x1) { $x1 = $r.X + $r.Width }
+                if (($r.Y + $r.Height) -gt $y1) { $y1 = $r.Y + $r.Height }
+            }
+            if ([double]::IsInfinity($x0)) { continue }
+            $items += @{
+                text = $line.Text
+                x = [int][Math]::Round($x0)
+                y = [int][Math]::Round($y0)
+                w = [int][Math]::Max(1, [Math]::Round($x1 - $x0))
+                h = [int][Math]::Max(1, [Math]::Round($y1 - $y0))
+            }
+        }
+        return $items
+    } finally {
+        $pixels.Dispose()
+    }
+}
+
 # Locate an FHD tooltip by its top rule, dark interior and two text rows.
 # Scan native bytes instead of calling GetPixel once per pixel in PowerShell.
 function Initialize-Tooltip {
@@ -540,6 +581,16 @@ try {
 }
 """
 
+_BOXES_SCRIPT = _OCR_CORE + r"""
+$image = Get-Frame $inputData
+try {
+    $boxes = @(Read-ImageBoxes $image)
+    [Console]::WriteLine((ConvertTo-Json -InputObject @{boxes=$boxes} -Depth 4 -Compress))
+} finally {
+    $image.Dispose()
+}
+"""
+
 _LANGUAGES = {"auto": "auto", "ko": "ko", "ko-kr": "ko", "en": "en", "en-us": "en"}
 _ERRORS = {
     10: "선택한 OCR 언어를 찾지 못했습니다. Windows 언어 설정에서 문자 인식 기능을 확인하세요.",
@@ -661,3 +712,61 @@ def recognize(*, path=None, region=None, language="auto", cancel=None,
     except (UnicodeDecodeError, json.JSONDecodeError):
         pass
     raise RuntimeError("Windows OCR 응답을 읽지 못했습니다.")
+
+
+def recognize_boxes(*, path=None, region=None, language="auto", cancel=None) -> list[dict]:
+    """Read text lines together with pixel bounding boxes {text, x, y, w, h} using WinRT OCR."""
+    if cancel is not None and cancel.is_set():
+        raise CancelledError()
+    path = _source_path(path, region)
+    lang = _LANGUAGES.get(str(language).lower())
+    if lang is None:
+        raise ValueError("OCR 언어는 자동, 한국어 또는 영어를 선택하세요.")
+    request = json.dumps({"path": path, "region": region, "language": lang})
+    process = _start_worker(_BOXES_SCRIPT, request)
+    deadline = time.monotonic() + 20
+    with process:
+        try:
+            while True:
+                if cancel is not None and cancel.is_set():
+                    raise CancelledError()
+                if time.monotonic() >= deadline:
+                    raise RuntimeError("OCR 시간이 초과되었습니다.")
+                try:
+                    output, _ = process.communicate(timeout=0.1)
+                    break
+                except subprocess.TimeoutExpired:
+                    continue
+        finally:
+            if process.poll() is None:
+                process.kill()
+                process.communicate()
+    if cancel is not None and cancel.is_set():
+        raise CancelledError()
+    if process.returncode:
+        raise RuntimeError(_ERRORS.get(
+            process.returncode, "Windows OCR 실패. 이미지, 화면 영역 및 OCR 언어 설치를 확인하세요."
+        ))
+    try:
+        parsed = json.loads(output.decode("utf-8-sig"))
+        raw_boxes = parsed.get("boxes", []) if isinstance(parsed, dict) else []
+        if isinstance(raw_boxes, dict):
+            raw_boxes = [raw_boxes]
+        out: list[dict] = []
+        for item in raw_boxes:
+            if not isinstance(item, dict):
+                continue
+            text = str(item.get("text") or "").strip()
+            if not text:
+                continue
+            out.append({
+                "text": text,
+                "x": int(item.get("x", 0)),
+                "y": int(item.get("y", 0)),
+                "w": max(1, int(item.get("w", 1))),
+                "h": max(1, int(item.get("h", 1))),
+            })
+        return out
+    except (UnicodeDecodeError, json.JSONDecodeError, TypeError, ValueError):
+        pass
+    raise RuntimeError("Windows OCR 박스 응답을 읽지 못했습니다.")

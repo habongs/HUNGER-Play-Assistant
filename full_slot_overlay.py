@@ -44,7 +44,7 @@ else:
     VisionV2Engine = None  # type: ignore[misc,assignment]
 
 
-_INVENTORY_SCREENS = frozenset({"stash_split", "standalone_inventory", "field_container"})
+_INVENTORY_SCREENS = frozenset({"stash_split", "weapon_locker", "standalone_inventory", "field_container"})
 
 
 @dataclass(frozen=True)

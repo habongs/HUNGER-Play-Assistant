@@ -366,16 +366,19 @@ class OpenCVHoverWorker:
         self.bag_occluded_slots = self._inner.bag_occluded_slots
         self.screen_type = self._inner.screen_type
 
-        # Path 1: Legacy HoverOCR succeeded — extract 80x80 patch directly from in-memory BGRA (works for path=None!).
+        # Path 1: Legacy HoverOCR succeeded — extract 80x80 or 164x80 patch directly from in-memory BGRA.
         if result is not None:
             self.executed_engine = ENGINE_LEGACY
             raw_patch = self._inner.slot_patch_bgra
             if raw_patch is not None and len(raw_patch) == 4 * 80 * 80:
                 bgra = np.frombuffer(raw_patch, dtype=np.uint8).reshape((80, 80, 4))
                 self.last_patch = bgra[:, :, :3].copy()
+            elif raw_patch is not None and len(raw_patch) == 4 * 164 * 80:
+                bgra = np.frombuffer(raw_patch, dtype=np.uint8).reshape((80, 164, 4))
+                self.last_patch = bgra[:, :, :3].copy()
             elif path is not None:
                 _, _, slot = result
-                if slot[2] == 80 and slot[3] == 80:
+                if slot[2] in (80, 164) and slot[3] == 80:
                     buf = np.fromfile(str(path), dtype=np.uint8)
                     bgr_file = cv2.imdecode(buf, cv2.IMREAD_COLOR)
                     if bgr_file is not None:
@@ -474,6 +477,7 @@ class OpenCVHoverWorker:
         sx, sy, sw, sh = tip.slot_rect
         patch = region_bgr[sy:sy + sh, sx:sx + sw]
         is_sq = abs(sw - sh) <= max(2, int(round(sh * 0.05)))
+        is_wide = sh > 0 and (sw / float(sh)) >= 1.4
         norm_patch = normalize_slot(patch) if is_sq else None
         raw_sig75 = legacy_signature_75_array(norm_patch).tobytes() if norm_patch is not None else None
         sig75 = raw_sig75
@@ -483,7 +487,10 @@ class OpenCVHoverWorker:
             if max(green_sig) - min(green_sig) < 6:
                 sig75 = None
         self.probe_icon = _slot_probe_sig75(patch) or raw_sig75
-        self.last_patch = norm_patch.copy() if (norm_patch is not None and sig75 is not None) else None
+        self.last_patch = (
+            norm_patch.copy() if (norm_patch is not None and sig75 is not None)
+            else (patch.copy() if is_wide else None)
+        )
         self.qty_sig = _compute_qty_sig(patch)
         self.alternative = alt_text
         self._evaluate_match_confidence(self.last_patch)

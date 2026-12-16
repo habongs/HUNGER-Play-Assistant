@@ -36,10 +36,10 @@ class MiniControlBar:
     def __init__(self, app):
         self.app = app
         self.win = tk.Toplevel(app.root, bg=_BG)
-        self.win.title("HUNGER Assistant · v0.9.0")
+        self.win.title("HUNGER Assistant · v1.0.0")
         self.win.resizable(False, False)
         self.win.configure(bg=_BG)
-        self.win.geometry("760x74+24+24")
+        self.win.geometry("870x74+24+24")
         self.win.protocol("WM_DELETE_WINDOW", self._on_close)
 
         top = tk.Frame(self.win, bg=_BG, padx=10, pady=7)
@@ -82,7 +82,12 @@ class MiniControlBar:
         self.btn_map = self._make_btn(
             mid, "] 지도 핀", lambda: app.hover.toggle_map_overlay(from_button=True), fg=_FG, bg=_SURFACE
         )
-        self.btn_map.pack(side="left")
+        self.btn_map.pack(side="left", padx=(0, 6))
+
+        self.btn_growth = self._make_btn(
+            mid, "[ 성장 가이드", lambda: app.hover.toggle_growth_overlay(from_button=True), fg=_FG, bg=_SURFACE
+        )
+        self.btn_growth.pack(side="left")
 
         # Right: dashboard + advanced legacy window
         right = tk.Frame(top, bg=_BG)
@@ -100,7 +105,7 @@ class MiniControlBar:
 
         # Bottom subtle 1-line status strip
         self.status_var = tk.StringVar(
-            value="준비됨 · F6 오버레이 시작/숨김 · F9 퀘스트 동기화 · ] 인게임 지도 핀"
+            value="준비됨 · F6 오버레이 · F9 퀘스트 · ] 지도 핀 · [ 능력·직업 스캔 & 숙련 순위"
         )
         bar_line = tk.Frame(self.win, bg=_BORDER, height=1)
         bar_line.pack(fill="x")

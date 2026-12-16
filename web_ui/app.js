@@ -336,7 +336,38 @@ function renderBriefing(root) {
     `
     : "";
 
+  const showOnboarding = !state.overlaySettings?.onboarding_dismissed;
+  const totalItems = state.health?.runtime?.total_active_items ?? 0;
+  const onboardingHtml = showOnboarding
+    ? `
+      <div class="panel" style="margin-bottom:14px; border-color:rgba(83,180,255,0.35); background:linear-gradient(135deg, rgba(16,44,64,0.45), rgba(14,24,29,0.9))">
+        <div class="row-between" style="margin-bottom:10px">
+          <div>
+            <span class="badge badge-valuable">3-STEP QUICK START</span>
+            <strong style="margin-left:8px; font-size:14.5px">처음 오셨나요? 30초 세팅 가이드</strong>
+          </div>
+          <button type="button" class="btn btn-ghost btn-sm" id="btn-dismiss-onboarding">가이드 닫기</button>
+        </div>
+        <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(210px, 1fr)); gap:10px">
+          <div class="chain-step-row" style="flex-direction:column; align-items:flex-start; gap:4px; padding:10px">
+            <strong>1. 프로필 & 직업</strong>
+            <div class="muted" style="font-size:12px">상단에서 캐릭터를 선택하거나, 게임 내 능력/직업 화면에서 <kbd>[</kbd> 키를 눌러 자동 스캔하세요.</div>
+          </div>
+          <div class="chain-step-row" style="flex-direction:column; align-items:flex-start; gap:4px; padding:10px">
+            <strong>2. 아이템 DB (${totalItems > 0 ? `${totalItems}종 완료` : "미등록"})</strong>
+            <div class="muted" style="font-size:12px">${totalItems > 0 ? "아이템 DB와 한글패치가 준비되었습니다." : "미니 바 [⚙ 고급]에서 어시스턴트 ZIP과 한글패치를 불러오세요."}</div>
+          </div>
+          <div class="chain-step-row" style="flex-direction:column; align-items:flex-start; gap:4px; padding:10px">
+            <strong>3. 핵심 단축키 4개</strong>
+            <div class="muted" style="font-size:12px"><kbd>F6</kbd> 오버레이 · <kbd>F9</kbd> 퀘스트 동기화 · <kbd>]</kbd> 지도 핀 · <kbd>[</kbd> 성장/숙련 순위</div>
+          </div>
+        </div>
+      </div>
+    `
+    : "";
+
   root.innerHTML = `
+    ${onboardingHtml}
     <div class="briefing-hero">
       <div>
         <div class="briefing-kicker">PRE-RAID TACTICAL BRIEFING</div>
@@ -375,6 +406,15 @@ function renderBriefing(root) {
     </div>
   `;
 
+  root.querySelector("#btn-dismiss-onboarding")?.addEventListener("click", async () => {
+    try {
+      const res = await api.updateOverlaySettings({ onboarding_dismissed: true });
+      state.overlaySettings = res.settings;
+      renderView();
+    } catch (err) {
+      toast(err.message, "err");
+    }
+  });
   root.querySelectorAll("[data-bmap]").forEach((btn) => {
     btn.addEventListener("click", () => {
       state.selectedBriefingMap = btn.dataset.bmap;
@@ -510,6 +550,15 @@ function renderStash(root) {
             d.future_quests?.length && !d.has_active_quest
               ? `<span class="badge" style="background:rgba(251,191,36,0.16); color:#FBBF24">미래 ×${d.future_required_total ?? "?"}</span>`
               : "";
+          const profBadge = it.profession_material
+            ? `<span class="badge badge-neutral" style="border-color:rgba(249,115,22,0.45); color:#FDBA74">${esc(it.profession_note || "직업 재료")}</span>`
+            : "";
+          const priceMain = it.best_trader
+            ? `<div><strong>${esc(it.best_trader_price_formatted)}</strong> <span class="muted" style="font-size:11px">(${esc(it.best_trader)})</span></div>`
+            : `<div>${esc(it.price_formatted)}</div>`;
+          const vpsSub = it.stack > 1 && it.value_per_slot
+            ? `<div class="muted" style="font-size:11px">칸당 ${esc(it.value_per_slot_formatted)} (×${it.stack})</div>`
+            : "";
           return `
             <tr>
               <td data-open-item="${esc(it.id)}" style="cursor:pointer">
@@ -520,6 +569,7 @@ function renderStash(root) {
                 <div class="chip-row" style="gap:4px">
                   <span class="badge ${badgeClass(d.kind)}">${esc(d.badge)}</span>
                   ${futureBadge}
+                  ${profBadge}
                 </div>
               </td>
               <td>
@@ -536,7 +586,7 @@ function renderStash(root) {
                   <button type="button" data-step="${esc(it.id)}" data-place="bag" data-delta="1" data-cur="${it.bag_qty ?? 0}">+</button>
                 </div>
               </td>
-              <td class="mono">${esc(it.price_formatted)}</td>
+              <td class="mono">${priceMain}${vpsSub}</td>
             </tr>
           `;
         })
@@ -1001,16 +1051,118 @@ function renderGrowth(root) {
     )
     .join("");
 
+  const mp = g.mastery_plan;
+  const circled = ["①", "②", "③", "④", "⑤"];
+  const branchRankCards = (mp?.branches || [])
+    .filter((br) => !br.excluded_combat)
+    .map((br) => {
+      const sym = circled[(br.rank || 1) - 1] || `#${br.rank}`;
+      const subRows = (br.skills || [])
+        .map(
+          (sk) => `
+          <div class="row-between" style="padding:4px 0; border-bottom:1px solid rgba(255,255,255,0.05); font-size:12.5px">
+            <div>
+              <span class="mono" style="color:${sk.completed ? "var(--text-2)" : mp.color_hex}; font-weight:700">${sk.completed ? "✔" : `${sk.sub_rank}.`}</span>
+              <span style="margin-left:5px; ${sk.completed ? "text-decoration:line-through; color:var(--text-2)" : "font-weight:600"}">${esc(sk.name_ko)}</span>
+              <span class="muted mono" style="margin-left:4px">${sk.current_rank}→${sk.target_rank}</span>
+            </div>
+            <span class="badge ${sk.status_label === "즉시 투자" ? "badge-essential" : sk.status_label === "다음 포인트" ? "badge-valuable" : "badge-neutral"}" style="font-size:10.5px">${esc(sk.status_label)}</span>
+          </div>
+        `
+        )
+        .join("");
+      return `
+        <div class="panel" style="padding:12px; border-color:${br.rank === 1 ? mp.color_hex : "var(--border-0)"}">
+          <div class="row-between" style="margin-bottom:8px">
+            <strong style="font-size:14px; color:${br.rank === 1 ? mp.color_hex : "var(--text-0)"}">${sym} ${esc(br.name_ko)} (${esc(br.name_en)})</strong>
+            <span class="muted mono" style="font-size:11.5px">투자 ${br.invested_points}pt</span>
+          </div>
+          ${subRows || `<div class="muted">스킬 없음</div>`}
+        </div>
+      `;
+    })
+    .join("");
+
+  const PROF_KO = {
+    scavenger: "스캐빈저 (채집)",
+    naturalist: "자연학자 (채집)",
+    conservator: "보존가 (채집)",
+    outfitter: "장비 제작자 (제작)",
+    physician: "의사 (제작)",
+    cook: "요리사 (제작)",
+    artificer: "기술자 (제작)",
+    metallurgist: "금속공 (제작)",
+    gunsmith: "총기 장인 (제작)",
+  };
+  const profListHtml = (g.professions || []).length
+    ? g.professions
+        .map(
+          (p) => `
+          <div class="key-row">
+            <div>
+              <strong>${esc(PROF_KO[p.name.toLowerCase()] || p.name)}</strong>
+              <div class="muted" style="font-size:12px">${esc(p.tier_label)}${p.material_hint ? ` · 재료: ${esc(p.material_hint)}` : ""}</div>
+            </div>
+            <span class="badge badge-valuable mono">Lv.${p.level}</span>
+          </div>
+        `
+        )
+        .join("")
+    : `<div class="muted" style="padding:6px 0">등록된 직업이 없습니다. 인게임 직업 탭에서 <kbd>[</kbd> 키로 자동 스캔하거나 아래에서 직접 추가하세요.</div>`;
+
   root.innerHTML = `
     <div class="map-selector-row">${buildCards}</div>
+
+    <div class="panel" style="margin-bottom:14px">
+      <div class="panel-header">
+        <div>
+          <h2 class="panel-title">숙련(해골) 카테고리 순위 & 하위 스킬 투자 순서</h2>
+          <div class="muted" style="font-size:12px">${esc(mp?.point_status_label || "")} · ${esc(mp?.profession_synergy_note || "")}${mp?.off_build_note ? ` · ${esc(mp.off_build_note)}` : ""}</div>
+        </div>
+        <span class="badge badge-valuable">인게임 <kbd>[</kbd> 키로 해골 화면 위에 바로 표시</span>
+      </div>
+      <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(250px, 1fr)); gap:10px; margin-top:8px">
+        ${branchRankCards}
+      </div>
+      <div class="muted" style="font-size:11.5px; margin-top:8px">※ 근접 전투·총기술 계열은 비전투 원칙에 따라 추천 순위에서 제외됩니다. 이미 잘못 찍은 스킬이 있어도 남은 스킬 기준으로 자동 재계산합니다.</div>
+    </div>
+
+    <div class="panel" style="margin-bottom:14px">
+      <div class="panel-header">
+        <h2 class="panel-title">내 직업 & 제작 재료 연동</h2>
+        <span class="muted" style="font-size:12px">설정에서 [직업 제작 재료 자동 보호] 켜기 가능</span>
+      </div>
+      ${profListHtml}
+      <div class="toolbar" style="margin-top:10px; gap:8px; flex-wrap:wrap">
+        <select id="prof-add-name" class="select-input" style="min-width:190px">
+          ${Object.entries(PROF_KO).map(([k, v]) => `<option value="${k}">${v}</option>`).join("")}
+        </select>
+        <input id="prof-add-lvl" class="text-input mono" type="number" min="1" max="300" value="1" style="width:90px" placeholder="레벨" />
+        <button type="button" class="btn btn-primary btn-sm" id="btn-save-prof">직업 저장</button>
+      </div>
+    </div>
+
     <div class="panel">
       <div class="panel-header">
-        <h2 class="panel-title">비전투 숙련 추천 순서 · ${esc(g.profile?.display_tag || "")}</h2>
+        <h2 class="panel-title">활성 빌드 세부 단계 · ${esc(g.profile?.display_tag || "")}</h2>
         <span class="badge badge-valuable">잔여 포인트 ${g.profile?.mastery_points ?? 0}</span>
       </div>
       ${stepRows || `<div class="empty-state">등록된 빌드 단계가 없습니다.</div>`}
     </div>
   `;
+
+  root.querySelector("#btn-save-prof")?.addEventListener("click", async () => {
+    try {
+      const name = document.getElementById("prof-add-name").value;
+      const level = Number(document.getElementById("prof-add-lvl").value || 1);
+      const res = await api.saveProfession({ name, level });
+      state.growth = res.growth;
+      toast("직업 정보를 저장했습니다 · 재료 추천에 즉시 반영됩니다.");
+      renderView();
+    } catch (err) {
+      toast(err.message, "err");
+    }
+  });
 
   root.querySelectorAll("[data-build-id]").forEach((btn) => {
     btn.addEventListener("click", async () => {
@@ -1066,13 +1218,32 @@ async function openItemDrawer(itemId) {
     document.getElementById("drawer-title").textContent = item.ko;
     document.getElementById("drawer-body").innerHTML = `
       <div class="settings-section">
-        <div class="chip-row" style="gap:6px; margin-bottom:8px">
+        <div class="chip-row" style="gap:6px; margin-bottom:8px; flex-wrap:wrap">
           <span class="badge ${badgeClass(d.kind)}">${esc(d.badge)}</span>
           <span class="badge badge-neutral">${esc(item.category || "-")}</span>
-          <span class="badge badge-neutral mono">${esc(item.price_formatted)}</span>
+          <span class="badge badge-neutral mono">기준 ${esc(item.price_formatted)}</span>
+          ${item.best_trader ? `<span class="badge badge-valuable mono">최고 ${esc(item.best_trader)} ${esc(item.best_trader_price_formatted)}</span>` : ""}
+          ${item.value_per_slot ? `<span class="badge badge-neutral mono">칸당 ${esc(item.value_per_slot_formatted)}</span>` : ""}
+          ${item.profession_material ? `<span class="badge badge-neutral" style="color:#FDBA74">${esc(item.profession_note)}</span>` : ""}
         </div>
         <div class="muted" style="font-size:12px; margin-bottom:6px">${esc(item.en)} · ${esc(item.id)}</div>
         <div style="white-space:pre-line; font-size:13px">${esc(d.card_detail)}</div>
+      </div>
+
+      <div class="settings-section">
+        <h3>상인 실매입가 기록 (시세·칸당 가치 반영)</h3>
+        ${
+          (item.quotes || []).length
+            ? `<div style="margin-bottom:8px">${item.quotes
+                .map((q) => `<div class="row-between" style="font-size:12.5px; padding:3px 0"><span>${esc(q.trader)}</span><strong class="mono">${esc(q.price_formatted)}</strong></div>`)
+                .join("")}</div>`
+            : `<div class="muted" style="font-size:12px; margin-bottom:8px">기록된 상인 매입가가 없습니다.</div>`
+        }
+        <div style="display:grid; grid-template-columns:1fr 96px auto; gap:6px">
+          <input id="dr-q-trader" class="text-input" placeholder="상인명 (예: 루이)" />
+          <input id="dr-q-price" class="text-input mono" type="number" min="0" placeholder="동" />
+          <button type="button" class="btn btn-ghost btn-sm" id="btn-dr-quote">기록</button>
+        </div>
       </div>
 
       <div class="settings-section">
@@ -1089,6 +1260,21 @@ async function openItemDrawer(itemId) {
         <button type="button" class="btn btn-primary" id="btn-dr-save" style="width:100%">저장</button>
       </div>
     `;
+    document.getElementById("btn-dr-quote")?.addEventListener("click", async () => {
+      try {
+        const trader = document.getElementById("dr-q-trader").value.trim();
+        const priceRaw = document.getElementById("dr-q-price").value.trim();
+        if (!trader || priceRaw === "") throw new Error("상인명과 금액(동)을 입력하세요.");
+        await api.recordQuote({ item_id: item.id, trader, price: Number(priceRaw) });
+        toast(`${trader} 매입가 ${Number(priceRaw).toLocaleString()}동을 기록했습니다.`);
+        await loadCoreState();
+        await loadCurrentViewData();
+        renderView();
+        await openItemDrawer(item.id);
+      } catch (err) {
+        toast(err.message, "err");
+      }
+    });
     document.getElementById("btn-dr-save").addEventListener("click", async () => {
       try {
         const parseOpt = (id) => {
@@ -1152,6 +1338,11 @@ async function openSettingsDrawer() {
           <span><strong>0.8초 컴팩트 Verdict 호버 카드</strong> (핵심 결론 우선)</span>
         </label>
 
+        <label style="display:flex; align-items:center; gap:8px; cursor:pointer; margin-bottom:12px">
+          <input id="set-prot-prof" type="checkbox" ${ov.protect_prof_mats ? "checked" : ""} />
+          <span><strong>내 직업 제작 재료 자동 보호</strong> (창고 정리·처분 후보 제외)</span>
+        </label>
+
         <label class="field-label" style="display:block; margin-bottom:12px">
           인식 엔진
           <select id="set-engine" class="select-input" style="margin-top:4px; width:100%">
@@ -1208,6 +1399,7 @@ async function openSettingsDrawer() {
           high_price: Number(document.getElementById("set-high-price").value),
           future_alpha_pct: Number(rng.value),
           hover_compact: document.getElementById("set-compact").checked,
+          protect_prof_mats: document.getElementById("set-prot-prof").checked,
           vision_engine: document.getElementById("set-engine").value,
         });
         state.overlaySettings = res.settings;

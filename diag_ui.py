@@ -28,6 +28,7 @@ LOCAL_IMPORT = Path(__file__).resolve().parent / "Import"
 
 SCREEN_LABELS = {
     "stash_split": "창고 + 소지품",
+    "weapon_locker": "무기 보관함 + 소지품",
     "standalone_inventory": "단독 소지품",
     "field_container": "필드 상자 (전리품)",
     "shop": "상점",
@@ -37,6 +38,7 @@ SCREEN_LABELS = {
 
 REGION_LABELS = {
     "stash": "창고",
+    "weapon_locker": "무기 보관함",
     "bag": "가방",
     "field_container": "전리품",
     "shop": "상점",

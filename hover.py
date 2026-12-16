@@ -248,7 +248,13 @@ class Session:
         legacy_learned = bool(icon is not None and reason == "")
         opencv_learned = False
         learn_reason = ""
-        if reason != "":
+        can_learn_wide = bool(
+            slot[2] != slot[3]
+            and reason == "dim"
+            and getattr(self.worker, "can_learn_v2", False) is True
+            and callable(getattr(self.worker, "learn_confirmed", None))
+        )
+        if reason != "" and not can_learn_wide:
             learn_reason = "held:wide_slot" if (slot[2] != slot[3] and reason == "dim") else f"held:{reason}"
         elif getattr(self.worker, "can_learn_v2", False) is True and callable(getattr(self.worker, "learn_confirmed", None)):
             try:
@@ -273,7 +279,7 @@ class Session:
             hint = replace(hint, detail=f"{extra_prefix}\n{hint.detail}")
         self.identities.add(item_id)
         if slot[2] != slot[3] and reason == "dim":
-            mode = "넓은 칸 · 이름만 조회"
+            mode = "넓은 칸 · OpenCV 학습" if opencv_learned else "넓은 칸 · 이름만 조회"
         elif reason:
             mode = "이름만 조회 · 그림 기억 보류"
         elif opencv_learned:

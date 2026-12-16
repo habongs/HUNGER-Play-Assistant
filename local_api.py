@@ -214,6 +214,10 @@ def create_local_api_server(
                     )
                 elif path == "/api/growth":
                     self._send_json(HTTPStatus.OK, service.get_growth())
+                elif path == "/api/growth/mastery-plan":
+                    self._send_json(HTTPStatus.OK, service.get_mastery_plan())
+                elif path == "/api/professions":
+                    self._send_json(HTTPStatus.OK, service.list_professions())
                 elif path == "/api/stash/cleanup":
                     cap = int(q1("capacity")) if q1("capacity") else None
                     obs = int(q1("observed_used")) if q1("observed_used") else None
@@ -287,6 +291,10 @@ def create_local_api_server(
                     self._send_json(HTTPStatus.OK, service.switch_profile(body.get("profile_id")))
                 elif path == "/api/growth/build":
                     self._send_json(HTTPStatus.OK, service.set_active_build(str(body.get("build_id", ""))))
+                elif path == "/api/economy/quotes":
+                    self._send_json(HTTPStatus.OK, service.record_trader_quote(body))
+                elif path == "/api/professions":
+                    self._send_json(HTTPStatus.OK, service.save_profession_entry(body))
                 elif path == "/api/stash/config":
                     self._send_json(HTTPStatus.OK, service.update_stash_config(body))
                 elif path == "/api/quests/auto-sync":

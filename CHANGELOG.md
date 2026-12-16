@@ -1,5 +1,24 @@
 # 변경 이력
 
+## v1.0.0 — 2026-12-16
+
+### 무기 보관함 인식, `[` 키 캐릭터 성장 스캔·숙련 해골 순위 오버레이 및 Sprint 4 상인 시세·직업 재료·온보딩 통합
+- **무기 보관함(`무기 보관함` / `weapon_locker`) 전면 지원 (`vision_v2/geometry.py`, `vision_v2/landmarks.py`, `vision_v2/matcher.py`, `vision_v2/hover_bridge.py`, `vision_v2/engine.py`, `hover_ocr.py`, `hover.py`, `full_slot_overlay.py`, `auto_stock_sync.py`, `diag_ui.py`)**:
+  - 좌측 5열×6행 넓은 2:1 무기 슬롯(`164×80px`, 가로 피치 `2×pitch`, 해상도 비례)을 고속 SIMD 테두리 맵으로 자동 검출(`_find_wide_lattice_grids`)해 기존에 `shop`으로 오분류되던 무기 보관함을 `weapon_locker`로 정확히 분류했습니다(실제 스팀 스크린샷 `24/30` 슬롯·가방 `0/22` 100% 일치, 웜 캐시 `9.86ms`).
+  - 총기 우하단 탄약 표기(`0/110`, `0/264`)를 스택 수량으로 오독하지 않도록 넓은 무기 슬롯을 `qty=1` 고정 + 우하단 탄약·우상단 손 아이콘·좌상단 등급 점 마스킹(`_WIDE_MASK_72x36`) 처리했습니다.
+  - 전용 `72×36` 마스킹 NCC 무기 템플릿 저장소(`vision_v2.wide_templates.v1`)와 실시간 호버 `164×80` 메모리 패치 스트리밍 자동 학습을 추가해 기존 정사각형 템플릿·75바이트 DB를 100% 보존하면서 무기 보관함 전체 슬롯 색상 테두리(`full_slot_overlay`) 및 일반 보관함+무기 보관함 다중 탭 창고 재고 동기화(`StashPageAccumulator`)를 지원합니다.
+- **`[` 키 캐릭터 성장 스캔 & 숙련(해골) 카테고리·하위 스킬 순위 오버레이 (`win_ocr.py`, `growth.py`, `growth_scan_overlay.py`, `app.py`, `hover_ui.py`, `mini_bar.py`)**:
+  - `win_ocr.recognize_boxes()`로 WinRT OCR 줄 단위 픽셀 바운딩 박스를 반환해 해상도에 무관하게 게임 UI 텍스트 좌표를 정확히 복원합니다.
+  - 전역 단축키 **`[` (`VK_OEM_4 = 0xDB`, id=605)** 및 미니 컨트롤 바 `[ 성장 가이드` 버튼 추가:
+    - `능력` 탭: 캐릭터명·레벨(`Lv.1~100`) 스캔 후 활성 프로필 자동 갱신 + Lv.3/6/9 해금 요약 표시.
+    - `직업` 탭: 채집/제작 직업 2종 및 레벨(`1~300`) 스캔 후 `HA_professions`·프로필 자동 저장 + 시너지/재료 구간 안내.
+    - `숙련 개요(해골)` 탭: `기교`·`신체`·`생존`·`근접 전투`·`총기술` 5개 계열 실좌표 및 잔여 숙련 포인트 자동 판별, 이미 투자했거나 빌드 외로 잘못 찍은 스킬이 있어도 남은 스킬·계열 누적 포인트를 반영해 비전투 계열 옆에 **`①②③` 순위 배지**를, 좌측 여백에 **카테고리별 하위 스킬 투자 순서(`1→2→3...`) 로드맵 카드**를 표시합니다(마우스 호버 시 해당 계열 실시간 강조 · `근접 전투`/`총기술`은 `전투 제외` 명시 배제 · `WDA_EXCLUDEFROMCAPTURE` + 클릭 통과 + 비표시 시 0% CPU).
+    - `숙련 세부 계열` 탭: 관측된 노드 옆 순위 배지·`X/Y` 랭크 반영 및 해당 계열 전체 하위 투자 순서 카드 표시.
+- **Sprint 4 · 상인 실매입가, `동/칸`, 선택 직업 제작 재료 연동 & 3단계 온보딩 (`recommendation.py`, `stash_planner.py`, `core/api_service.py`, `local_api.py`, `web_ui/api.js`, `web_ui/app.js`)**:
+  - `ProfileRecommendationCache`가 `HA_quotes`(최고 매입 상인/단가), `HA_professions`, `HA_recipe_jobs`를 배치 로드해 `ItemDecision`과 `plan_stash_cleanup()`에 `best_trader`, `best_trader_price`, `effective_unit_price`, `value_per_slot(동/칸)`, `profession_material`, `profession_note`를 반영합니다(진행 중 `Q!` 최우선 원칙 유지).
+  - 옵트인 설정 **`내 직업 제작 재료 자동 보호`(`overlay.protect_prof_mats.v1`)** 추가: 활성화 시 선택 직업 재료의 처분·판매 추천을 차단하고 보호 대상으로 분류합니다.
+  - REST API 확장(`GET /api/growth/mastery-plan`, `POST /api/economy/quotes`, `GET/POST /api/professions`) 및 웹 UI 통합(`출격 브리핑` 3단계 온보딩 가이드 · `창고 & 루팅` 실매입가/`동/칸`/직업 재료 배지 · `아이템 상세` 인라인 매입가 기록 · `캐릭터 & 성장` 해골 카테고리/하위 스킬 순위 및 직업 관리 · `⚙ 설정` 직업 재료 보호 토글).
+
 ## v0.9.0 — 2026-12-16
 
 ### 게이머 중심 UX/UI 전면 개편 및 단일 실행 통합 (Agile Sprints 1–3)

@@ -351,8 +351,9 @@ class VisionV2Engine:
 
         learned_v2 = False
         learned_legacy = bool(persist and sig75 is not None and reason == "")
-        if is_square and reason in ("", "dim"):
-            if reason == "" or (not persist and reason == "dim"):
+        is_wide = sh > 0 and (sw / float(sh)) >= 1.4
+        if (is_square or is_wide) and reason in ("", "dim"):
+            if reason == "" or is_wide or (not persist and reason == "dim"):
                 learned_v2 = self.library.add_template(item_id, slot_patch, persist=persist)
                 if persist and sig75 is not None:
                     self.library.reload()

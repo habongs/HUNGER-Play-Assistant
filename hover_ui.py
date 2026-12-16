@@ -14,6 +14,7 @@ from tkinter import filedialog, ttk
 
 from core.app_log import get_logger
 from full_slot_overlay import FullSlotOverlaySession, FullSlotOverlayWindow, OverlayToastWindow
+from growth_scan_overlay import GrowthScanOverlayController
 from hover import Session
 from hover_border import Border
 from hover_ocr import HoverOCR
@@ -49,6 +50,9 @@ class HoverBar:
         self.full_overlay = self.full_session = self.full_timer = None
         self.toast = None
         self.map_ctrl = MapQuestOverlayController(app, self.status, self._show_toast)
+        self.growth_ctrl = GrowthScanOverlayController(
+            app.root, app.s, on_status=self.status, on_profile_updated=self._on_growth_profile_updated,
+        )
         self.quest_sync = AutoQuestSyncController(app.s, cooldown_sec=12.0)
         self._quest_queue = queue.SimpleQueue()
         self._quest_busy = False
@@ -86,6 +90,8 @@ class HoverBar:
                    command=lambda: self.sync_quests_now(from_button=True)).pack(side="left")
         ttk.Button(actions, text="지도 핀 ]", state=cv_state,
                    command=lambda: self.toggle_map_overlay(from_button=True)).pack(side="left", padx=(6, 0))
+        ttk.Button(actions, text="성장 [", state=cv_state,
+                   command=lambda: self.toggle_growth_overlay(from_button=True)).pack(side="left", padx=(6, 0))
         ttk.Button(actions, text="재고 동기화", command=self.open_stock_sync).pack(side="left", padx=(6, 0))
         self.options_button = ttk.Button(actions, text="인식 설정 ▾", command=self.toggle_options)
         self.options_button.pack(side="left", padx=(6, 0))
@@ -291,12 +297,28 @@ class HoverBar:
         if win and hasattr(win, "select_sync_tab"):
             win.select_sync_tab()
 
+    def _on_growth_profile_updated(self):
+        try:
+            self.app.refresh()
+            self.app.sync_mini_bar()
+        except Exception:
+            pass
+
     def toggle_map_overlay(self, *, from_button: bool = False):
         if not HAS_OPENCV:
             self.status("OpenCV(cv2)가 없어 맵 퀘스트 오버레이를 실행할 수 없습니다.")
             return
+        self.growth_ctrl.hide()
         target = self.targets.get(self.combo.get()) if self.combo.get() != AUTO else None
         self.map_ctrl.toggle(target=target, allow_visible=from_button)
+
+    def toggle_growth_overlay(self, *, from_button: bool = False):
+        if not HAS_OPENCV:
+            self.status("OpenCV(cv2)가 없어 캐릭터 성장 스캔 오버레이를 실행할 수 없습니다.")
+            return
+        self.map_ctrl.hide()
+        target = self.targets.get(self.combo.get()) if self.combo.get() != AUTO else None
+        self.growth_ctrl.toggle(target=target, from_button=from_button)
 
     def _show_toast(self, text: str, *, bounds=None, color: str = "#53F291", duration_ms: int = 2600):
         if sys.platform != "win32":
@@ -497,6 +519,7 @@ class HoverBar:
     def stop(self, reason="마우스 인식 중지 · F6을 누르면 다시 시작합니다."):
         self.stop_full_slot()
         self.map_ctrl.hide()
+        self.growth_ctrl.hide()
         self.quest_sync.reset_for_profile_switch()
         if self.toast:
             self.toast.hide()
@@ -525,6 +548,7 @@ class HoverBar:
         if self.full_overlay:
             self.full_overlay.destroy()
         self.map_ctrl.destroy()
+        self.growth_ctrl.destroy()
         if self.toast:
             self.toast.destroy()
         if self.border:

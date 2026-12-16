@@ -162,6 +162,12 @@ class ItemDecision:
     future_qty_uncertain: bool = False
     future_additional_needed: int | None = None
     combined_quest_required: int | None = None
+    best_trader: str = ""
+    best_trader_price: int | None = None
+    effective_unit_price: int | None = None
+    value_per_slot: int | None = None
+    profession_material: bool = False
+    profession_note: str = ""
 
 
 class ProfileRecommendationCache:
@@ -188,6 +194,10 @@ class ProfileRecommendationCache:
         self.shared_stash: dict[str, tuple[int, bool]] = {}        # item_id -> (qty, usable)
         self.prefs: dict[str, dict] = {}
         self.unresolved_en: set[str] = set()
+        self.best_quotes: dict[str, tuple[str, int]] = {}
+        self.active_professions: set[str] = set()
+        self.recipe_professions: dict[str, str] = {}
+        self.protect_prof_mats: bool = False
 
     def invalidate(self) -> None:
         self._built_for = None
@@ -442,6 +452,48 @@ class ProfileRecommendationCache:
             self.unresolved_en = set(json.loads(self.store.get("loc_unresolved", "[]") or "[]"))
         except (ValueError, TypeError):
             self.unresolved_en = set()
+
+        # 6. Batch-load trader buy quotes (HA_quotes) & active character's professions/recipes (v1.0.0)
+        self.best_quotes = {}
+        try:
+            if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='HA_quotes'").fetchone():
+                for r in db.execute(
+                    "SELECT item_id, trader, price FROM HA_quotes ORDER BY price DESC, seen DESC, trader"
+                ).fetchall():
+                    iid = str(r["item_id"])
+                    if iid not in self.best_quotes:
+                        self.best_quotes[iid] = (str(r["trader"]), int(r["price"]))
+        except Exception:
+            self.best_quotes = {}
+
+        self.active_professions = set()
+        try:
+            if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='HA_professions'").fetchone():
+                for r in db.execute(
+                    "SELECT name FROM HA_professions WHERE profile_id=?", (pid,)
+                ).fetchall():
+                    key = str(r["name"] or "").strip().lower()
+                    if key:
+                        self.active_professions.add(key)
+        except Exception:
+            pass
+        for pk in (prof.primary_profession, prof.secondary_profession):
+            key = (pk or "").strip().lower()
+            if key:
+                self.active_professions.add(key)
+
+        self.recipe_professions = {}
+        try:
+            if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='HA_recipe_jobs'").fetchone():
+                for r in db.execute(
+                    "SELECT item_id, profession FROM HA_recipe_jobs WHERE profile_id=?", (pid,)
+                ).fetchall():
+                    self.recipe_professions[str(r["item_id"])] = str(r["profession"] or "").strip().lower()
+        except Exception:
+            self.recipe_professions = {}
+
+        raw_prot = str(self.store.get("overlay.protect_prof_mats.v1", "0") or "0").strip().lower()
+        self.protect_prof_mats = raw_prot in ("1", "true", "yes", "on")
 
         self._built_for = (pid, ver, chg)
 
@@ -779,6 +831,17 @@ def evaluate_item(store, item_id: str, high_price: int = DEFAULT_PRICE) -> ItemD
     quest_names = tuple(quest_names_list)
     quest_reason = ", ".join(reason_parts)
     price = item["price"]
+    quote_hit = cache.best_quotes.get(item_id)
+    best_trader = quote_hit[0] if quote_hit is not None else ""
+    best_trader_price: int | None = quote_hit[1] if quote_hit is not None else None
+    effective_unit_price: int | None = best_trader_price if best_trader_price is not None else price
+    item_stack = max(1, int(item["stack"] or 1))
+    val_per_slot: int | None = (
+        int(effective_unit_price) * item_stack if effective_unit_price is not None else None
+    )
+    prof_mat, prof_note = _match_profession_material(
+        item, cache.active_professions, cache.recipe_professions
+    )
 
     # Determine protected quantity (only needed amount for satisfied quests!)
     protected_qty = 0
@@ -851,16 +914,28 @@ def evaluate_item(store, item_id: str, high_price: int = DEFAULT_PRICE) -> ItemD
             advice_label = "필수 획득"
             advice_detail = f"[{cache.profile_tag}] 개인 목표 {personal_target}개 · {personal_deficit}개 부족"
         else:
-            kind = "valuable" if (price is not None and price >= high_price) else "neutral"
+            kind = "valuable" if (effective_unit_price is not None and effective_unit_price >= high_price) else "neutral"
             badge = "목표 충족"
             advice_label = "목표 충족"
             advice_detail = f"[{cache.profile_tag}] 개인 목표 {personal_target}개 충족 (창고 {stash_qty}, 가방 {bag_qty})"
-    # 6. High value catalog unit price (ONLY when no active quest took precedence)
-    elif price is not None and price >= high_price:
+    # 5b. Opt-in profession crafting material protection (NEVER overrides active quests or locks)
+    elif cache.protect_prof_mats and prof_mat:
+        kind = "essential"
+        badge = "직업 재료 · 보호"
+        advice_label = "보호"
+        advice_detail = f"[{cache.profile_tag}] {prof_note} (직업 재료 보호 켜짐)"
+    # 6. High value unit price (uses recorded best trader quote when available, else catalog price)
+    elif effective_unit_price is not None and effective_unit_price >= high_price:
         kind = "valuable"
         badge = "고가 · 획득 추천"
         advice_label = _non_quest_advice(item, recipe_known, cache.unresolved_en, stock_uncertain)[0]
-        advice_detail = f"[{cache.profile_tag}] 기준가 {price:,}동 (고가 기준 {high_price:,}동 이상)"
+        if best_trader_price is not None:
+            advice_detail = (
+                f"[{cache.profile_tag}] 최고 매입 {best_trader} {best_trader_price:,}동 "
+                f"(고가 기준 {high_price:,}동 이상)"
+            )
+        else:
+            advice_detail = f"[{cache.profile_tag}] 기준가 {price:,}동 (고가 기준 {high_price:,}동 이상)"
     # 7. Neutral / category advice (or upcoming future main quest highlight)
     else:
         kind = "neutral"
@@ -884,25 +959,32 @@ def evaluate_item(store, item_id: str, high_price: int = DEFAULT_PRICE) -> ItemD
         or has_active_quest
         or quest_uncertain
         or (personal_target is not None and personal_target > 0)
+        or (cache.protect_prof_mats and prof_mat)
         or special_cat
     )
     allow_sell_or_discard = bool(
         not do_not_dispose
         and not stock_uncertain
-        and price is not None
+        and effective_unit_price is not None
         and item["en"] not in cache.unresolved_en
         and advice_label == "판매 비교 후보"
     )
 
     # Compose compact card lines for hover / overlay / diagnostics
-    cost_str = "미확인" if price is None else f"{price:,}동"
+    if best_trader_price is not None:
+        cost_str = f"{best_trader} {best_trader_price:,}동"
+        if price is not None and price != best_trader_price:
+            cost_str += f" (기준 {price:,}동)"
+    else:
+        cost_str = "미확인" if price is None else f"{price:,}동"
     stash_str = "미등록" if stash_qty is None else f"{stash_qty}개"
     bag_str = "미등록" if bag_qty is None else f"{bag_qty}개"
     shared_str = ""
     if shared_qty is not None:
         shared_str = f" · 공용 {shared_qty}개" + ("(합산)" if shared_usable else "(미확인·제외)")
 
-    line1 = f"[{cache.profile_tag}] 창고 {stash_str} · 가방 {bag_str}{shared_str} · 기준가 {cost_str}"
+    price_label = "실매입" if best_trader_price is not None else "기준가"
+    line1 = f"[{cache.profile_tag}] 창고 {stash_str} · 가방 {bag_str}{shared_str} · {price_label} {cost_str}"
 
     def _format_future_summary() -> str:
         if not future_objs:
@@ -949,6 +1031,8 @@ def evaluate_item(store, item_id: str, high_price: int = DEFAULT_PRICE) -> ItemD
     else:
         q_line = "진행 중인 퀘스트 연결 없음"
 
+    if prof_mat and prof_note:
+        q_line += f" · [{prof_note}]"
     if locked:
         q_line += " · [보호]"
 
@@ -1004,7 +1088,74 @@ def evaluate_item(store, item_id: str, high_price: int = DEFAULT_PRICE) -> ItemD
         future_qty_uncertain=future_qty_uncertain,
         future_additional_needed=future_additional_needed,
         combined_quest_required=combined_quest_required,
+        best_trader=best_trader,
+        best_trader_price=best_trader_price,
+        effective_unit_price=effective_unit_price,
+        value_per_slot=val_per_slot,
+        profession_material=prof_mat,
+        profession_note=prof_note,
     )
+
+
+_PROF_LABELS_KO = {
+    "scavenger": "스캐빈저",
+    "naturalist": "자연학자",
+    "conservator": "보존가",
+    "outfitter": "장비 제작자",
+    "physician": "의사",
+    "cook": "요리사",
+    "artificer": "기술자",
+    "metallurgist": "금속공",
+    "gunsmith": "총기 장인",
+}
+
+_PROF_MATERIAL_RULES: tuple[tuple[frozenset[str], frozenset[str], tuple[str, ...]], ...] = (
+    (
+        frozenset({"scavenger", "outfitter", "metallurgist"}),
+        frozenset(),
+        ("ore", "ingot", "bar", "bolt of", "cloth", "linen", "burlap", "cotton", "wool", "silk", "leather", "hide", "thread", "scrap metal"),
+    ),
+    (
+        frozenset({"naturalist", "physician", "cook"}),
+        frozenset({"Herbal", "Spice"}),
+        ("herb", "root", "leaf", "flower", "salve", "tincture", "reagent", "saltpeter", "tallow", "mushroom", "seed", "berry"),
+    ),
+    (
+        frozenset({"conservator", "artificer", "gunsmith"}),
+        frozenset({"Mechanisms"}),
+        ("spring", "gear", "cog", "mechanism", "gunpowder", "powder", "primer", "casing", "lens", "wire", "screw", "coil"),
+    ),
+)
+
+
+def _match_profession_material(
+    item: dict,
+    active_professions: set[str],
+    recipe_professions: dict[str, str],
+) -> tuple[bool, str]:
+    """Identify whether an item is a crafting/gathering material for the active profile's professions."""
+    if not active_professions:
+        return False, ""
+    iid = item["id"]
+    if iid in recipe_professions:
+        p = recipe_professions[iid]
+        if p in active_professions:
+            return True, f"직업 제작법 ({_PROF_LABELS_KO.get(p, p)})"
+    cat = item["category"]
+    en_low = (item["en"] or "").lower()
+    matched: list[str] = []
+    for prof_set, cats, keywords in _PROF_MATERIAL_RULES:
+        overlap = sorted(active_professions & prof_set)
+        if not overlap:
+            continue
+        if (cat in cats) or any(kw in en_low for kw in keywords):
+            for p in overlap:
+                lbl = _PROF_LABELS_KO.get(p, p)
+                if lbl not in matched:
+                    matched.append(lbl)
+    if matched:
+        return True, f"직업 재료 ({'·'.join(matched[:2])})"
+    return False, ""
 
 
 def _non_quest_advice(item: dict, recipe_known: bool, unresolved_en: set[str], stock_uncertain: bool) -> tuple[str, str]:

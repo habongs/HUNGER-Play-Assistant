@@ -77,16 +77,25 @@ class StockSyncPreview:
     note: str
 
 
-def _extract_region_rows(analysis: ScreenAnalysis, region: str) -> list[tuple[GridRowCell, ...]]:
-    """Extract ordered grid rows for a single region ('stash' or 'bag') from ScreenAnalysis."""
-    target_grid = next((g for g in analysis.grids if g.region == region), None)
+def _extract_region_rows(
+    analysis: ScreenAnalysis,
+    region: str,
+) -> tuple[list[tuple[GridRowCell, ...]], str]:
+    """Extract ordered grid rows for a region ('stash' includes 'weapon_locker'; 'bag')."""
+    if region == "stash":
+        target_grid = next((g for g in analysis.grids if g.region == "stash"), None)
+        if target_grid is None:
+            target_grid = next((g for g in analysis.grids if g.region == "weapon_locker"), None)
+    else:
+        target_grid = next((g for g in analysis.grids if g.region == region), None)
     if target_grid is None or not target_grid.cells:
-        return []
+        return [], ""
+    actual_region = target_grid.region
 
     id_by_xy = {
         (slot.cell.x, slot.cell.y): slot
         for slot in analysis.identified
-        if slot.region == region
+        if slot.region == actual_region
     }
     by_row: dict[int, list[GridRowCell]] = defaultdict(list)
     for cell in target_grid.cells:
@@ -121,7 +130,7 @@ def _extract_region_rows(analysis: ScreenAnalysis, region: str) -> list[tuple[Gr
     rows: list[tuple[GridRowCell, ...]] = []
     for r_idx in sorted(by_row):
         rows.append(tuple(sorted(by_row[r_idx], key=lambda c: c.col)))
-    return rows
+    return rows, actual_region
 
 
 def _rows_compatible(r1: tuple[GridRowCell, ...], r2: tuple[GridRowCell, ...]) -> tuple[int, int]:
@@ -216,32 +225,45 @@ def merge_scrolled_rows(
 
 
 class StashPageAccumulator:
-    """Multi-page scrolled stash accumulator for high-confidence deduplicated stock sync."""
+    """Multi-page scrolled stash (일반 보관함 + 무기 보관함) & bag accumulator for deduplicated stock sync."""
 
     def __init__(self, place: str = "stash"):
         if place not in ("stash", "bag"):
             raise ValueError("place는 'stash' 또는 'bag'여야 합니다.")
         self.place = place
         self.rows: list[tuple[GridRowCell, ...]] = []
+        self.rows_by_tab: dict[str, list[tuple[GridRowCell, ...]]] = {}
         self.pages: int = 0
 
     def reset(self) -> None:
         self.rows = []
+        self.rows_by_tab = {}
         self.pages = 0
 
+    def _rebuild_rows(self) -> None:
+        combined: list[tuple[GridRowCell, ...]] = []
+        for tab in ("stash", "weapon_locker", "bag"):
+            combined.extend(self.rows_by_tab.get(tab, ()))
+        self.rows = combined
+
     def add_analysis(self, analysis: ScreenAnalysis) -> tuple[bool, str]:
-        page_rows = _extract_region_rows(analysis, self.place)
+        page_rows, actual_region = _extract_region_rows(analysis, self.place)
         if not page_rows:
             return False, f"현재 화면에서 '{self.place}' 영역 슬롯을 찾지 못했습니다."
         if self.place == "bag":
             # Ordinary bag does not scroll vertically across pages; replace with latest clean snapshot.
-            self.rows = list(page_rows)
+            self.rows_by_tab["bag"] = list(page_rows)
+            self._rebuild_rows()
             self.pages = 1
             return True, f"가방 {sum(len(r) for r in page_rows)}칸 분석 완료."
-        ok, merged, msg = merge_scrolled_rows(self.rows, page_rows)
+        existing = self.rows_by_tab.get(actual_region, [])
+        ok, merged, msg = merge_scrolled_rows(existing, page_rows)
         if ok:
-            self.rows = merged
+            self.rows_by_tab[actual_region] = merged
+            self._rebuild_rows()
             self.pages += 1
+            if actual_region == "weapon_locker":
+                msg = f"[무기 보관함] {msg}"
         return ok, msg
 
 

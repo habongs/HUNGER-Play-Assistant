@@ -16,6 +16,7 @@ from vision_v2.geometry import (
     _bottom_border_ratio,
     _fast_cell_ok,
     _find_lattice_grids,
+    _find_wide_lattice_grids,
     _is_highlighted_slot,
     _overlap_ratio,
     _precompute_border_maps,
@@ -455,6 +456,7 @@ def analyze_layout(bgr: np.ndarray, *, geom: GridGeometry | None = None,
 
     classified: list[DetectedGrid] = []
     has_stash = False
+    has_weapon_locker = False
     has_bag = False
     has_field = False
     has_shop = False
@@ -520,9 +522,33 @@ def analyze_layout(bgr: np.ndarray, *, geom: GridGeometry | None = None,
                 classified.append(replace(g, region="shop"))
                 has_shop = True
 
+        # Weapon Locker ('무기 보관함'): left external panel displays a 5x6 (or 4+x3+) wide 2:1 grid
+        # whenever the player switches stash tabs from '일반 보관함' to '무기 보관함'.
+        if not has_stash:
+            wide_left = _find_wide_lattice_grids(
+                bgr, gray_u8, geom, maps,
+                (2, split_x), (int(h * 0.10), h - 2),
+                read_qty=read_qty, max_x_phases=2, max_y_phases=3,
+            )
+            for wg in sorted(wide_left, key=lambda item: len(item.cells), reverse=True):
+                if any(_overlap_ratio(wg.bounds, prev.bounds) > 0.35 for prev in dedup_left):
+                    continue
+                if wg.cols >= 4 and wg.rows >= 3:
+                    classified.append(replace(wg, region="weapon_locker"))
+                    dedup_left.append(wg)
+                    has_weapon_locker = True
+                elif not has_field and not has_shop and len(wg.cells) >= 2:
+                    reg = "field_container" if bx0 < int(w * 0.475) else "shop"
+                    classified.append(replace(wg, region=reg))
+                    dedup_left.append(wg)
+                    if reg == "field_container":
+                        has_field = True
+                    else:
+                        has_shop = True
+
         # Merchant screens may show a single square item (e.g. beside a 164x80 wide weapon),
         # which a >=2-cell lattice detector does not emit on its own.
-        if not has_stash and not has_field and not has_shop and bx0 >= int(w * 0.475):
+        if not has_stash and not has_weapon_locker and not has_field and not has_shop and bx0 >= int(w * 0.475):
             if tooltip is not None:
                 sx, sy, sw_t, sh_t = tooltip.slot_rect
                 if sx + sw_t <= split_x and abs(sw_t - sh_t) <= max(2, int(round(sh_t * 0.06))):
@@ -536,6 +562,8 @@ def analyze_layout(bgr: np.ndarray, *, geom: GridGeometry | None = None,
         classified = _apply_tooltip_occlusion(classified, tooltip)
         if has_stash:
             screen_type = "stash_split"
+        elif has_weapon_locker:
+            screen_type = "weapon_locker"
         elif has_field or bx0 < int(w * 0.475):
             screen_type = "field_container"
         elif has_shop:
@@ -546,7 +574,7 @@ def analyze_layout(bgr: np.ndarray, *, geom: GridGeometry | None = None,
             screen_type = "unknown"
         return screen_type, geom, classified, lm, tooltip
 
-    # Fallback when no '아이템' landmark is visible at all (e.g., stash-only crop).
+    # Fallback when no '아이템' landmark is visible at all (e.g., stash-only or weapon-locker crop).
     all_grids = _find_lattice_grids(bgr, gray_u8, geom, maps, (2, w - 2), (int(h * 0.10), h - 2), read_qty=read_qty)
     mid_x = w * 0.48
     for g in all_grids:
@@ -559,8 +587,19 @@ def analyze_layout(bgr: np.ndarray, *, geom: GridGeometry | None = None,
             has_field = True
         else:
             classified.append(replace(g, region="unknown"))
+    if not has_stash:
+        wide_all = _find_wide_lattice_grids(bgr, gray_u8, geom, maps, (2, int(w * 0.60)), (int(h * 0.10), h - 2), read_qty=read_qty)
+        for wg in wide_all:
+            if any(_overlap_ratio(wg.bounds, prev.bounds) > 0.35 for prev in classified):
+                continue
+            if wg.cols >= 4 and wg.rows >= 3:
+                classified.append(replace(wg, region="weapon_locker"))
+                has_weapon_locker = True
     classified = _apply_tooltip_occlusion(classified, tooltip)
-    screen_type = "stash_split" if has_stash else ("field_container" if has_field else "unknown")
+    screen_type = (
+        "stash_split" if has_stash
+        else ("weapon_locker" if has_weapon_locker else ("field_container" if has_field else "unknown"))
+    )
     return screen_type, geom, classified, None, tooltip
 
 
