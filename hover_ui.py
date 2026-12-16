@@ -23,6 +23,7 @@ from loot_hint import COLORS, DEFAULT_PRICE, LEGEND
 from map_overlay import MapQuestOverlayController
 from quest_auto_sync import AutoQuestSyncController
 from quest_ocr import get_active_window_bounds
+from radial_menu import DEFAULT_RADIAL_KEY, RADIAL_KEY_SETTING, RadialMenuController, RadialSlice, normalize_radial_key
 from recommendation import FUTURE_COLOR
 from vision_v2 import HAS_OPENCV
 
@@ -52,6 +53,12 @@ class HoverBar:
         self.map_ctrl = MapQuestOverlayController(app, self.status, self._show_toast)
         self.growth_ctrl = GrowthScanOverlayController(
             app.root, app.s, on_status=self.status, on_profile_updated=self._on_growth_profile_updated,
+        )
+        self.radial_ctrl = RadialMenuController(
+            app.root,
+            slices_provider=self._radial_slices,
+            on_action=self._run_radial_action,
+            on_status=self.status,
         )
         self.quest_sync = AutoQuestSyncController(app.s, cooldown_sec=12.0)
         self._quest_queue = queue.SimpleQueue()
@@ -320,6 +327,54 @@ class HoverBar:
         target = self.targets.get(self.combo.get()) if self.combo.get() != AUTO else None
         self.growth_ctrl.toggle(target=target, from_button=from_button)
 
+    def _radial_slices(self) -> tuple[RadialSlice, ...]:
+        overlay_on = bool(self.session or self.full_session)
+        return (
+            RadialSlice(
+                "overlay",
+                "오버레이 끄기" if overlay_on else "오버레이 켜기",
+                "숨김" if overlay_on else "시작",
+                "●",
+                "#FBBF24" if overlay_on else "#53F291",
+                "F6",
+            ),
+            RadialSlice("map_pins", "지도 핀", "원정 지도", "◈", "#38BDF8", "]"),
+            RadialSlice("growth", "성장·숙련", "해골 순위", "✦", "#14B8A6", "["),
+            RadialSlice("dashboard", "대시보드", "웹 열기", "▤", "#A855F7", "Web"),
+            RadialSlice("stock_sync", "창고 스캔", "재고 동기화", "◫", "#F97316", "Sync"),
+            RadialSlice("quest_sync", "퀘스트 동기화", "일지·추적기", "↻", "#53F291", "F9"),
+        )
+
+    def _run_radial_action(self, action_id: str) -> None:
+        if action_id == "overlay":
+            if self.session or self.full_session:
+                self.stop("라디얼 휠로 오버레이를 숨겼습니다.")
+            else:
+                self.mode.set(True)
+                self.start()
+                if self.full_slot_toggle["state"] != "disabled":
+                    self.full_slot_var.set(True)
+                    self.start_full_slot()
+            self.app.sync_mini_bar()
+        elif action_id == "map_pins":
+            self.toggle_map_overlay(from_button=False)
+        elif action_id == "growth":
+            self.toggle_growth_overlay(from_button=False)
+        elif action_id == "dashboard":
+            if self.app.companion and self.app.companion.url:
+                self.app.companion.open_browser()
+                self.status(f"웹 대시보드 열기 ({self.app.companion.url})")
+            else:
+                self.app.show_main()
+        elif action_id == "stock_sync":
+            self.open_stock_sync()
+        elif action_id == "quest_sync":
+            self.sync_quests_now(from_button=False)
+
+    def trigger_radial_menu(self) -> None:
+        key_name = normalize_radial_key(self.app.s.get(RADIAL_KEY_SETTING, DEFAULT_RADIAL_KEY))
+        self.radial_ctrl.trigger(key_name)
+
     def _show_toast(self, text: str, *, bounds=None, color: str = "#53F291", duration_ms: int = 2600):
         if sys.platform != "win32":
             return
@@ -455,7 +510,12 @@ class HoverBar:
                 self.full_overlay,
                 int(raw),
                 self.status,
-                is_busy_fn=lambda: bool((self.session and self.session.pending) or self.map_ctrl.visible),
+                is_busy_fn=lambda: bool(
+                    (self.session and self.session.pending)
+                    or self.map_ctrl.visible
+                    or self.growth_ctrl.visible
+                    or self.radial_ctrl.visible
+                ),
             )
             self.status("전체 슬롯 색상 테두리 대기 중 · 창고/가방/상자를 열면 자동으로 우선순위 테두리를 표시합니다 (F6/Esc로 숨김).")
             self.sync_live_overlay_settings()
@@ -488,6 +548,8 @@ class HoverBar:
             compact = str(raw_compact).strip().lower() not in ("0", "false", "no", "off")
             if self.border is not None and hasattr(self.border, "compact"):
                 self.border.compact = compact
+            if hasattr(self.app, "reload_radial_hotkey"):
+                self.app.reload_radial_hotkey(s.get(RADIAL_KEY_SETTING, DEFAULT_RADIAL_KEY))
         except Exception:
             pass
 
@@ -520,6 +582,7 @@ class HoverBar:
         self.stop_full_slot()
         self.map_ctrl.hide()
         self.growth_ctrl.hide()
+        self.radial_ctrl.hide()
         self.quest_sync.reset_for_profile_switch()
         if self.toast:
             self.toast.hide()
@@ -549,6 +612,7 @@ class HoverBar:
             self.full_overlay.destroy()
         self.map_ctrl.destroy()
         self.growth_ctrl.destroy()
+        self.radial_ctrl.destroy()
         if self.toast:
             self.toast.destroy()
         if self.border:

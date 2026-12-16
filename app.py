@@ -6,6 +6,7 @@ import tkinter as tk
 from tkinter import ttk, filedialog, messagebox
 from core.app_log import close_file_handlers, get_logger, install_tk_exception_hook, setup_logging
 from core.game_spec import get_active_game_spec
+from radial_menu import DEFAULT_RADIAL_KEY, RADIAL_KEY_PRESETS, RADIAL_KEY_SETTING, normalize_radial_key
 from store import Store
 from locres import MAX
 from planner_ui import PlannerWindow
@@ -66,7 +67,7 @@ class App:
         self.windows = {}
         self.companion = None
         self.mini_bar = None
-        root.title(f"{GAME_SPEC.app_title_prefix} · v1.0.0")
+        root.title(f"{GAME_SPEC.app_title_prefix} · v1.0.1")
         root.geometry("1160x780")
         root.minsize(920, 640)
         style = ttk.Style(root)
@@ -232,6 +233,7 @@ class App:
         root.bind("<F9>", lambda _: self.hover.sync_quests_now(from_button=True) if 603 not in self.hotkeys else None)
         root.bind("<bracketright>", lambda _: self.hover.toggle_map_overlay(from_button=True) if 604 not in self.hotkeys else None)
         root.bind("<bracketleft>", lambda _: self.hover.toggle_growth_overlay(from_button=True) if 605 not in self.hotkeys else None)
+        self._radial_key_active = normalize_radial_key(self.s.get(RADIAL_KEY_SETTING, DEFAULT_RADIAL_KEY))
         self.register_hotkeys()
         self.refresh()
         self.root.after(100, self.poll_hotkeys)
@@ -472,6 +474,14 @@ class App:
             else:
                 err_bl = ctypes.get_last_error()
                 _LOG.warning("Global [ registration failed (win_err=%d)", err_bl)
+            # Optional clickless 6-slice Radial Action Wheel trigger key (default `\` backslash).
+            r_preset = RADIAL_KEY_PRESETS.get(self._radial_key_active, RADIAL_KEY_PRESETS[DEFAULT_RADIAL_KEY])
+            if r_preset["vk"] > 0:
+                if u.RegisterHotKey(None, 606, 0x4000 | int(r_preset["mod"]), int(r_preset["vk"])):
+                    self.hotkeys.append(606)
+                    _LOG.info("Global hotkey registered: radial %s (id=606)", r_preset["short"])
+                else:
+                    _LOG.warning("Global radial %s registration failed (win_err=%d)", r_preset["short"], ctypes.get_last_error())
             try:
                 while u.GetMessageW(ctypes.byref(m), None, 0, 0) > 0:
                     if m.message == 0x312:
@@ -485,11 +495,43 @@ class App:
                         elif not m.wParam and 602 in self.hotkeys:
                             u.UnregisterHotKey(None, 602)
                             self.hotkeys.remove(602)
+                    elif m.message == 0x8002:
+                        if 606 in self.hotkeys:
+                            u.UnregisterHotKey(None, 606)
+                            self.hotkeys.remove(606)
+                        new_mod, new_vk = int(m.wParam), int(m.lParam)
+                        if new_vk > 0:
+                            if u.RegisterHotKey(None, 606, 0x4000 | new_mod, new_vk):
+                                self.hotkeys.append(606)
+                                _LOG.info("Global radial hotkey updated (vk=0x%X mod=0x%X)", new_vk, new_mod)
+                            else:
+                                _LOG.warning("Global radial hotkey update failed (win_err=%d)", ctypes.get_last_error())
             finally:
                 for id in self.hotkeys:
                     u.UnregisterHotKey(None, id)
 
         threading.Thread(target=loop, daemon=True).start()
+
+    def reload_radial_hotkey(self, key_name: str | None = None):
+        """Re-register global radial trigger key (id=606) live without restarting."""
+        target = normalize_radial_key(
+            key_name if key_name is not None else self.s.get(RADIAL_KEY_SETTING, DEFAULT_RADIAL_KEY)
+        )
+        if target == self._radial_key_active:
+            return
+        self._radial_key_active = target
+        preset = RADIAL_KEY_PRESETS[target]
+        if sys.platform == "win32" and self.hot_thread_id:
+            try:
+                ctypes.windll.user32.PostThreadMessageW(
+                    self.hot_thread_id, 0x8002, int(preset["mod"]), int(preset["vk"])
+                )
+            except Exception:
+                pass
+        if self.mini_bar and self.mini_bar.winfo_exists():
+            self.mini_bar.set_status(
+                f"라디얼 휠 키 변경됨: {preset['label']}" if preset["vk"] > 0 else "라디얼 휠 단축키 꺼짐"
+            )
 
     def poll_hotkeys(self):
         try:
@@ -510,6 +552,9 @@ class App:
                 elif event == 605:
                     _LOG.info("Global hotkey [ pressed")
                     self.hover.toggle_growth_overlay(from_button=False)
+                elif event == 606:
+                    _LOG.info("Global radial hotkey pressed (%s)", self._radial_key_active)
+                    self.hover.trigger_radial_menu()
                 elif event == -3:
                     self.hover.status("전역 F9 단축키가 다른 프로그램과 충돌했습니다 · [퀘스트 지금 읽기] 버튼 또는 자동 추적을 사용하세요.")
                 elif event == -4:

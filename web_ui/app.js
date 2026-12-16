@@ -358,8 +358,8 @@ function renderBriefing(root) {
             <div class="muted" style="font-size:12px">${totalItems > 0 ? "아이템 DB와 한글패치가 준비되었습니다." : "미니 바 [⚙ 고급]에서 어시스턴트 ZIP과 한글패치를 불러오세요."}</div>
           </div>
           <div class="chain-step-row" style="flex-direction:column; align-items:flex-start; gap:4px; padding:10px">
-            <strong>3. 핵심 단축키 4개</strong>
-            <div class="muted" style="font-size:12px"><kbd>F6</kbd> 오버레이 · <kbd>F9</kbd> 퀘스트 동기화 · <kbd>]</kbd> 지도 핀 · <kbd>[</kbd> 성장/숙련 순위</div>
+            <strong>3. 핵심 단축키 & 라디얼 휠</strong>
+            <div class="muted" style="font-size:12px"><kbd>\\</kbd> 길게 눌러 6방향 라디얼 휠 · <kbd>F6</kbd> 오버레이 · <kbd>F9</kbd> 퀘스트 · <kbd>]</kbd> 지도 · <kbd>[</kbd> 성장</div>
           </div>
         </div>
       </div>
@@ -1344,6 +1344,25 @@ async function openSettingsDrawer() {
         </label>
 
         <label class="field-label" style="display:block; margin-bottom:12px">
+          6방향 라디얼 휠 트리거 키 (클릭 없이 누르고 방향→떼기)
+          <select id="set-radial-key" class="select-input" style="margin-top:4px; width:100%">
+            ${(ov.radial_key_options || [
+              { key: "backslash", label: "\\ (백슬래시 · 기본)" },
+              { key: "grave", label: "~ / ` (물결 키)" },
+              { key: "alt_q", label: "Alt + Q" },
+              { key: "alt_e", label: "Alt + E" },
+              { key: "f4", label: "F4" },
+              { key: "off", label: "사용 안 함 (OFF)" },
+            ])
+              .map(
+                (opt) =>
+                  `<option value="${esc(opt.key)}" ${ov.radial_key === opt.key ? "selected" : ""}>${esc(opt.label)}</option>`
+              )
+              .join("")}
+          </select>
+        </label>
+
+        <label class="field-label" style="display:block; margin-bottom:12px">
           인식 엔진
           <select id="set-engine" class="select-input" style="margin-top:4px; width:100%">
             <option value="opencv_v2" ${ov.vision_engine === "opencv_v2" ? "selected" : ""}>OpenCV 하이브리드 (권장)</option>
@@ -1400,6 +1419,7 @@ async function openSettingsDrawer() {
           future_alpha_pct: Number(rng.value),
           hover_compact: document.getElementById("set-compact").checked,
           protect_prof_mats: document.getElementById("set-prot-prof").checked,
+          radial_key: document.getElementById("set-radial-key").value,
           vision_engine: document.getElementById("set-engine").value,
         });
         state.overlaySettings = res.settings;

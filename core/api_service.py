@@ -45,11 +45,12 @@ from growth_seed import PROFESSION_PAIRS, PROFESSION_TIERS
 from quest_auto_sync import AutoQuestSyncController
 from quest_chain_seed import infer_passed_prerequisites_db, load_quest_chain_meta_db
 from quest_map_guide import EXPEDITION_MAPS, resolve_map_quest_pins
+from radial_menu import DEFAULT_RADIAL_KEY, RADIAL_KEY_PRESETS, RADIAL_KEY_SETTING, normalize_radial_key
 from raid_briefing import build_raid_briefing
 from recommendation import DEFAULT_PRICE, evaluate_item
 from stash_planner import get_stash_config, plan_stash_cleanup, save_stash_config
 
-APP_VERSION = "1.0.0"
+APP_VERSION = "1.0.1"
 _MAP_IMAGE_FILES = {
     "jacques_bridge": "Jacques Bridge.png",
     "sarlat_farm": "Sarlat Farm.png",
@@ -1051,6 +1052,7 @@ class AssistantAPIService:
             raw_prot_prof = self.store.get("overlay.protect_prof_mats.v1", "0")
             protect_prof_mats = str(raw_prot_prof).strip().lower() in ("1", "true", "yes", "on")
             onboarding_dismissed = str(self.store.get("onboarding.dismissed.v1", "0")).strip().lower() in ("1", "true", "yes", "on")
+            radial_key = normalize_radial_key(self.store.get(RADIAL_KEY_SETTING, DEFAULT_RADIAL_KEY))
             engine = self.store.get("vision.engine.v1", "opencv_v2")
             return {
                 "high_price": high_price,
@@ -1058,6 +1060,11 @@ class AssistantAPIService:
                 "hover_compact": hover_compact,
                 "protect_prof_mats": protect_prof_mats,
                 "onboarding_dismissed": onboarding_dismissed,
+                "radial_key": radial_key,
+                "radial_key_options": [
+                    {"key": k, "label": v["label"], "short": v["short"]}
+                    for k, v in RADIAL_KEY_PRESETS.items()
+                ],
                 "vision_engine": engine,
             }
 
@@ -1081,6 +1088,11 @@ class AssistantAPIService:
                     self.store.set("overlay.protect_prof_mats.v1", "1" if bool(body["protect_prof_mats"]) else "0")
                 if "onboarding_dismissed" in body:
                     self.store.set("onboarding.dismissed.v1", "1" if bool(body["onboarding_dismissed"]) else "0")
+                if "radial_key" in body:
+                    rk = str(body["radial_key"]).strip().lower()
+                    if rk not in RADIAL_KEY_PRESETS:
+                        raise ValueError(f"지원하지 않는 라디얼 휠 키입니다: {rk}")
+                    self.store.set(RADIAL_KEY_SETTING, rk)
                 if "vision_engine" in body:
                     eng = str(body["vision_engine"]).strip()
                     if eng not in ("legacy", "opencv_v2"):

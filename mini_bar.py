@@ -1,127 +1,188 @@
-"""Compact 1-row dark gamer Mini Control Bar for unified single-launch mode (v0.9.0).
+"""Frameless dark gamer floating Mini Control Bar (v1.0.1).
 
-Replaces the cluttered 1160x780 legacy Tkinter desktop window as the default desktop shell
-while keeping the legacy window 1-click accessible via the '⚙ 고급' button.
-
-UX principles applied:
-  - Progressive Disclosure: only 5 high-frequency gamer actions on screen; dev/admin tools hidden
-  - Fitts's Law: generous pill targets for F6 (Overlay), F9 (Quest Sync), ] (Map Pins), Dashboard
-  - Zero self-capture: applies Win32 WDA_EXCLUDEFROMCAPTURE (0x11) so BitBlt never captures the bar
+Replaces standard OS window chrome (zero bright white title bar!) with a sleek
+1-row dark tactical pill bar that can be dragged freely across monitors, collapsed
+into a micro-pill, pinned always-on-top, and excluded from screen capture via
+Win32 WDA_EXCLUDEFROMCAPTURE (0x11).
 """
 
 from __future__ import annotations
 
+import ctypes
 import sys
 import tkinter as tk
 
 from hover_border import _window_api, exclude_from_capture
+from radial_menu import RADIAL_KEY_PRESETS, RADIAL_KEY_SETTING, DEFAULT_RADIAL_KEY
 
 
 _BG = "#0B1215"
-_SURFACE = "#131F24"
-_SURFACE_HOVER = "#1C2E36"
-_BORDER = "#243740"
+_SURFACE = "#132026"
+_SURFACE_HOVER = "#1C2F38"
+_BORDER = "#2B424D"
 _FG = "#ECF5F3"
 _MUTED = "#87A0A8"
+_DIM = "#647B84"
 _GREEN = "#53F291"
 _GREEN_BG = "#113624"
 _BLUE = "#53B4FF"
 _BLUE_BG = "#102C40"
 _AMBER = "#FBBF24"
+_DANGER = "#EF4444"
+_DANGER_BG = "#3B151A"
+
+_POS_KEY = "mini_bar.pos.v1"
+_TOPMOST_KEY = "mini_bar.topmost.v1"
+
+
+def _virtual_screen_rect() -> tuple[int, int, int, int]:
+    if sys.platform != "win32":
+        return 0, 0, 1920, 1080
+    try:
+        u = ctypes.windll.user32
+        vx = int(u.GetSystemMetrics(76))
+        vy = int(u.GetSystemMetrics(77))
+        vw = int(u.GetSystemMetrics(78)) or 1920
+        vh = int(u.GetSystemMetrics(79)) or 1080
+        return vx, vy, vw, vh
+    except Exception:
+        return 0, 0, 1920, 1080
 
 
 class MiniControlBar:
-    """Sleek dark single-row companion controller owning unified app lifecycle."""
+    """Frameless dark floating companion controller (zero OS white title bar)."""
 
     def __init__(self, app):
         self.app = app
-        self.win = tk.Toplevel(app.root, bg=_BG)
-        self.win.title("HUNGER Assistant · v1.0.0")
+        self.win = tk.Toplevel(app.root, bg=_BORDER)
+        self.win.title("HUNGER Assistant · v1.0.1")
+        self.win.overrideredirect(True)
         self.win.resizable(False, False)
-        self.win.configure(bg=_BG)
-        self.win.geometry("870x74+24+24")
         self.win.protocol("WM_DELETE_WINDOW", self._on_close)
 
-        top = tk.Frame(self.win, bg=_BG, padx=10, pady=7)
-        top.pack(fill="x")
+        self._collapsed = False
+        self._topmost = str(app.s.get(_TOPMOST_KEY, "0")).strip().lower() in ("1", "true", "yes", "on")
+        self._drag_origin: tuple[int, int, int, int] | None = None
 
-        # Left: live indicator + brand + active profile pill
-        brand = tk.Frame(top, bg=_BG)
-        brand.pack(side="left")
-        self.dot = tk.Label(brand, text="●", bg=_BG, fg=_GREEN, font=("맑은 고딕", 11, "bold"))
-        self.dot.pack(side="left", padx=(0, 5))
-        tk.Label(
-            brand, text="HUNGER", bg=_BG, fg=_FG, font=("맑은 고딕", 10, "bold")
-        ).pack(side="left")
+        # Outer 1px border frame -> inner dark surface
+        self.shell = tk.Frame(self.win, bg=_BG)
+        self.shell.pack(fill="both", expand=True, padx=1, pady=1)
+
+        # Left 3px live status accent stripe
+        self.accent_bar = tk.Frame(self.shell, bg=_AMBER, width=3)
+        self.accent_bar.pack(side="left", fill="y")
+
+        self.body = tk.Frame(self.shell, bg=_BG)
+        self.body.pack(side="left", fill="both", expand=True)
+
+        # Row 1: Drag handle + brand + actions + window controls
+        self.top = tk.Frame(self.body, bg=_BG, padx=8, pady=5)
+        self.top.pack(fill="x")
+
+        # Left drag grip + brand + active profile pill
+        self.brand = tk.Frame(self.top, bg=_BG, cursor="fleur")
+        self.brand.pack(side="left")
+        self.grip = tk.Label(self.brand, text="⋮⋮", bg=_BG, fg=_DIM, font=("맑은 고딕", 10, "bold"), cursor="fleur")
+        self.grip.pack(side="left", padx=(0, 4))
+        self.dot = tk.Label(self.brand, text="●", bg=_BG, fg=_AMBER, font=("맑은 고딕", 10, "bold"), cursor="fleur")
+        self.dot.pack(side="left", padx=(0, 4))
+        self.title_lbl = tk.Label(
+            self.brand, text="HUNGER", bg=_BG, fg=_FG, font=("맑은 고딕", 9, "bold"), cursor="fleur"
+        )
+        self.title_lbl.pack(side="left")
         self.profile_var = tk.StringVar(value="")
         self.profile_lbl = tk.Label(
-            brand,
+            self.brand,
             textvariable=self.profile_var,
             bg=_SURFACE,
             fg=_MUTED,
-            font=("맑은 고딕", 9),
-            padx=7,
+            font=("맑은 고딕", 8),
+            padx=6,
             pady=2,
+            cursor="fleur",
         )
-        self.profile_lbl.pack(side="left", padx=(8, 0))
+        self.profile_lbl.pack(side="left", padx=(6, 0))
 
-        # Center: high-frequency in-game overlay actions
-        mid = tk.Frame(top, bg=_BG)
-        mid.pack(side="left", padx=(14, 0))
+        # Center high-frequency in-game overlay actions (collapsible)
+        self.mid = tk.Frame(self.top, bg=_BG)
+        self.mid.pack(side="left", padx=(10, 0))
 
         self.btn_overlay = self._make_btn(
-            mid, "F6 오버레이 OFF", self._toggle_overlay, fg=_FG, bg=_SURFACE
+            self.mid, "F6 오버레이 OFF", self._toggle_overlay, fg=_FG, bg=_SURFACE
         )
-        self.btn_overlay.pack(side="left", padx=(0, 6))
+        self.btn_overlay.pack(side="left", padx=(0, 5))
 
         self.btn_quest = self._make_btn(
-            mid, "F9 퀘스트", lambda: app.hover.sync_quests_now(from_button=True), fg=_FG, bg=_SURFACE
+            self.mid, "F9 퀘스트", lambda: app.hover.sync_quests_now(from_button=True), fg=_FG, bg=_SURFACE
         )
-        self.btn_quest.pack(side="left", padx=(0, 6))
+        self.btn_quest.pack(side="left", padx=(0, 5))
 
         self.btn_map = self._make_btn(
-            mid, "] 지도 핀", lambda: app.hover.toggle_map_overlay(from_button=True), fg=_FG, bg=_SURFACE
+            self.mid, "] 지도 핀", lambda: app.hover.toggle_map_overlay(from_button=True), fg=_FG, bg=_SURFACE
         )
-        self.btn_map.pack(side="left", padx=(0, 6))
+        self.btn_map.pack(side="left", padx=(0, 5))
 
         self.btn_growth = self._make_btn(
-            mid, "[ 성장 가이드", lambda: app.hover.toggle_growth_overlay(from_button=True), fg=_FG, bg=_SURFACE
+            self.mid, "[ 성장", lambda: app.hover.toggle_growth_overlay(from_button=True), fg=_FG, bg=_SURFACE
         )
-        self.btn_growth.pack(side="left")
-
-        # Right: dashboard + advanced legacy window
-        right = tk.Frame(top, bg=_BG)
-        right.pack(side="right")
+        self.btn_growth.pack(side="left", padx=(0, 5))
 
         self.btn_web = self._make_btn(
-            right, "대시보드 열기", self._open_dashboard, fg=_BLUE, bg=_BLUE_BG
+            self.mid, "대시보드", self._open_dashboard, fg=_BLUE, bg=_BLUE_BG
         )
-        self.btn_web.pack(side="left", padx=(0, 6))
+        self.btn_web.pack(side="left", padx=(0, 5))
 
         self.btn_adv = self._make_btn(
-            right, "⚙ 고급", self._toggle_advanced, fg=_MUTED, bg=_SURFACE
+            self.mid, "⚙ 고급", self._toggle_advanced, fg=_MUTED, bg=_SURFACE
         )
         self.btn_adv.pack(side="left")
 
-        # Bottom subtle 1-line status strip
-        self.status_var = tk.StringVar(
-            value="준비됨 · F6 오버레이 · F9 퀘스트 · ] 지도 핀 · [ 능력·직업 스캔 & 숙련 순위"
+        # Right compact window chrome: Pin (topmost), Collapse pill, Close (×)
+        self.win_ctrl = tk.Frame(self.top, bg=_BG)
+        self.win_ctrl.pack(side="right", padx=(8, 0))
+
+        self.btn_pin = self._make_icon_btn(self.win_ctrl, "📌", self._toggle_topmost, fg=_MUTED)
+        self.btn_pin.pack(side="left", padx=(0, 3))
+
+        self.btn_collapse = self._make_icon_btn(self.win_ctrl, "◀", self._toggle_collapse, fg=_MUTED)
+        self.btn_collapse.pack(side="left", padx=(0, 3))
+
+        self.btn_close = self._make_icon_btn(
+            self.win_ctrl, "×", self._on_close, fg=_MUTED, hover_bg=_DANGER_BG, hover_fg=_DANGER
         )
-        bar_line = tk.Frame(self.win, bg=_BORDER, height=1)
-        bar_line.pack(fill="x")
-        tk.Label(
-            self.win,
+        self.btn_close.pack(side="left")
+
+        # Row 2: Subtle 1-line status strip (also draggable, hidden when collapsed)
+        self.status_sep = tk.Frame(self.body, bg=_BORDER, height=1)
+        self.status_sep.pack(fill="x")
+        self.status_var = tk.StringVar(value=self._default_status_hint())
+        self.status_lbl = tk.Label(
+            self.body,
             textvariable=self.status_var,
             bg=_BG,
             fg=_MUTED,
             anchor="w",
             font=("맑은 고딕", 8),
-            padx=12,
-            pady=3,
-        ).pack(fill="x")
+            padx=10,
+            pady=2,
+            cursor="fleur",
+        )
+        self.status_lbl.pack(fill="x")
+
+        # Bind smooth dragging across all non-button header widgets
+        for widget in (self.brand, self.grip, self.dot, self.title_lbl, self.profile_lbl, self.top, self.status_lbl):
+            widget.bind("<ButtonPress-1>", self._on_drag_start)
+            widget.bind("<B1-Motion>", self._on_drag_motion)
+            widget.bind("<ButtonRelease-1>", self._on_drag_end)
 
         self.win.bind("<Escape>", lambda _: app.hover.stop("Esc로 인식을 중지했습니다."))
         self.win.bind("<Unmap>", self._on_unmap)
+
+        # Position cleanly (restoring saved position clamped to virtual screen)
+        self._apply_topmost()
+        self.win.update_idletasks()
+        x, y = self._load_initial_position()
+        self.win.geometry(f"+{x}+{y}")
 
         if sys.platform == "win32":
             self.win.update_idletasks()
@@ -135,8 +196,52 @@ class MiniControlBar:
 
         self.refresh()
 
+    def _default_status_hint(self) -> str:
+        rk = str(self.app.s.get(RADIAL_KEY_SETTING, DEFAULT_RADIAL_KEY) or DEFAULT_RADIAL_KEY).strip().lower()
+        short = RADIAL_KEY_PRESETS.get(rk, RADIAL_KEY_PRESETS[DEFAULT_RADIAL_KEY])["short"]
+        wheel_part = f" · {short} 꾹 눌러 6방향 라디얼 휠" if short != "OFF" else ""
+        return f"준비됨{wheel_part} · F6 오버레이 · F9 퀘스트 · ] 지도 핀 · [ 성장"
+
+    def _load_initial_position(self) -> tuple[int, int]:
+        vx, vy, vw, vh = _virtual_screen_rect()
+        raw = str(self.app.s.get(_POS_KEY, "") or "").strip()
+        if "," in raw:
+            parts = raw.split(",", 1)
+            try:
+                px, py = int(parts[0]), int(parts[1])
+                cx = max(vx + 8, min(vx + vw - 220, px))
+                cy = max(vy + 8, min(vy + vh - 60, py))
+                return cx, cy
+            except ValueError:
+                pass
+        return vx + 24, vy + 24
+
+    def _save_position(self) -> None:
+        try:
+            px, py = int(self.win.winfo_x()), int(self.win.winfo_y())
+            with self.app.s.db:
+                self.app.s.set(_POS_KEY, f"{px},{py}")
+        except Exception:
+            pass
+
+    def _on_drag_start(self, event) -> None:
+        self._drag_origin = (int(event.x_root), int(event.y_root), int(self.win.winfo_x()), int(self.win.winfo_y()))
+
+    def _on_drag_motion(self, event) -> None:
+        if self._drag_origin is None:
+            return
+        sx, sy, wx, wy = self._drag_origin
+        nx = wx + (int(event.x_root) - sx)
+        ny = wy + (int(event.y_root) - sy)
+        self.win.geometry(f"+{nx}+{ny}")
+
+    def _on_drag_end(self, _event) -> None:
+        if self._drag_origin is not None:
+            self._drag_origin = None
+            self._save_position()
+
     def _make_btn(self, parent, text: str, command, *, fg: str, bg: str) -> tk.Button:
-        btn = tk.Button(
+        return tk.Button(
             parent,
             text=text,
             command=command,
@@ -148,17 +253,86 @@ class MiniControlBar:
             bd=0,
             highlightthickness=1,
             highlightbackground=_BORDER,
-            font=("맑은 고딕", 9, "bold"),
-            padx=10,
+            font=("맑은 고딕", 8, "bold"),
+            padx=8,
             pady=3,
             cursor="hand2",
         )
+
+    def _make_icon_btn(
+        self,
+        parent,
+        text: str,
+        command,
+        *,
+        fg: str,
+        hover_bg: str = _SURFACE_HOVER,
+        hover_fg: str = _FG,
+    ) -> tk.Button:
+        btn = tk.Button(
+            parent,
+            text=text,
+            command=command,
+            bg=_SURFACE,
+            fg=fg,
+            activebackground=hover_bg,
+            activeforeground=hover_fg,
+            relief="flat",
+            bd=0,
+            highlightthickness=1,
+            highlightbackground=_BORDER,
+            font=("맑은 고딕", 8, "bold"),
+            width=3,
+            pady=2,
+            cursor="hand2",
+        )
+        btn.bind("<Enter>", lambda _e: btn.configure(bg=hover_bg, fg=hover_fg))
+        btn.bind("<Leave>", lambda _e: self._style_icon_idle(btn, fg))
         return btn
+
+    def _style_icon_idle(self, btn: tk.Button, default_fg: str) -> None:
+        if btn is self.btn_pin and self._topmost:
+            btn.configure(bg=_BLUE_BG, fg=_BLUE, highlightbackground=_BLUE)
+        else:
+            btn.configure(bg=_SURFACE, fg=default_fg, highlightbackground=_BORDER)
+
+    def _apply_topmost(self) -> None:
+        try:
+            self.win.attributes("-topmost", bool(self._topmost))
+        except tk.TclError:
+            pass
+        if hasattr(self, "btn_pin"):
+            self._style_icon_idle(self.btn_pin, _MUTED)
+
+    def _toggle_topmost(self) -> None:
+        self._topmost = not self._topmost
+        self._apply_topmost()
+        try:
+            with self.app.s.db:
+                self.app.s.set(_TOPMOST_KEY, "1" if self._topmost else "0")
+        except Exception:
+            pass
+        self.set_status("미니 바 항상 위 고정 ON" if self._topmost else "미니 바 항상 위 고정 OFF")
+
+    def _toggle_collapse(self) -> None:
+        self._collapsed = not self._collapsed
+        if self._collapsed:
+            self.mid.pack_forget()
+            self.status_sep.pack_forget()
+            self.status_lbl.pack_forget()
+            self.btn_collapse.configure(text="▶")
+        else:
+            self.mid.pack(side="left", padx=(10, 0), before=self.win_ctrl)
+            self.status_sep.pack(fill="x")
+            self.status_lbl.pack(fill="x")
+            self.btn_collapse.configure(text="◀")
+        self.win.update_idletasks()
+        self.win.geometry("")  # Auto-fit tightly to collapsed/expanded width
 
     def _toggle_overlay(self) -> None:
         h = self.app.hover
         if h.session or h.full_session:
-            h.stop("오버레이 일시 중지 · F6 또는 버튼으로 재시작")
+            h.stop("오버레이 일시 중지 · F6 또는 라디얼 휠로 재시작")
         else:
             h.mode.set(True)
             h.start()
@@ -183,9 +357,10 @@ class MiniControlBar:
 
     def _on_unmap(self, event) -> None:
         if event.widget is self.win and not self.app.is_host_active():
-            self.app.hover.stop("미니 바가 최소화되어 인식을 중지했습니다.")
+            self.app.hover.stop("미니 바가 숨겨져 인식을 중지했습니다.")
 
     def _on_close(self) -> None:
+        self._save_position()
         self.app.close()
 
     def set_status(self, text: str) -> None:
@@ -213,17 +388,20 @@ class MiniControlBar:
                 text="F6 오버레이 ON", bg=_GREEN_BG, fg=_GREEN, highlightbackground=_GREEN
             )
             self.dot.configure(fg=_GREEN)
+            self.accent_bar.configure(bg=_GREEN)
         else:
             self.btn_overlay.configure(
                 text="F6 오버레이 OFF", bg=_SURFACE, fg=_FG, highlightbackground=_BORDER
             )
             self.dot.configure(fg=_AMBER)
+            self.accent_bar.configure(bg=_AMBER)
 
         adv_open = bool(self.app.root.winfo_exists() and self.app.root.winfo_viewable())
         self.btn_adv.configure(
-            text="⚙ 고급 닫기" if adv_open else "⚙ 고급",
+            text="⚙ 닫기" if adv_open else "⚙ 고급",
             fg=_FG if adv_open else _MUTED,
         )
+        self._style_icon_idle(self.btn_pin, _MUTED)
 
     def winfo_exists(self) -> bool:
         try:

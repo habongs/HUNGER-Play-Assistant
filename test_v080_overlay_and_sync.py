@@ -647,7 +647,7 @@ class TestV080HighConfidenceStockSyncAndAPI(unittest.TestCase):
             st, health = call("GET", "/api/health")
             self.assertEqual(st, 200)
             self.assertEqual(health["version"], APP_VERSION)
-            self.assertEqual(APP_VERSION, "1.0.0")
+            self.assertEqual(APP_VERSION, "1.0.1")
             self.assertTrue(health["runtime"].get("db_revision"))
 
             # Auto quest sync when window inactive -> clean JSON response (no 500)
