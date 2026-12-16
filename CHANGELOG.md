@@ -1,5 +1,20 @@
 # 변경 이력
 
+## v0.7.4 — 2026-12-16
+
+### 1단계: 미래 퀘스트 필요량 통합 계산 및 창고 여유 칸 기반 정리/처분 추천 계산기
+- **미래 퀘스트(미수락 메인 `reference_candidate`) 통합 계산 (`recommendation.py`, `app.py`)**:
+  - `FutureQuestNeed` 및 `ItemDecision` 확장 필드(`future_quests`, `future_required_total`, `future_known_qty_sum`, `future_qty_uncertain`, `future_additional_needed`, `combined_quest_required`)를 추가했습니다.
+  - 미수락 메인 퀘스트를 진행 중 `Q!`와 엄격히 분리(오활성화 방지)하면서도 호버 카드·관리창 상세·API·웹 UI에 예정 필요 총량·추가 보관 권장량·확보 후 초과량을 바로 표시합니다.
+- **창고 여유 칸 기반 안전 정리/처분 추천 계산기 (`stash_planner.py`, `valuation_ui.py`, `app.py`)**:
+  - 프로필별 창고 총 칸수(`stash.capacity.p{id}`), 목표 여유 칸(`stash.target_free.p{id}`), 미래 퀘스트 보호(`protect_future_quests`), 고가 보호(`protect_high_value`) 설정을 로컬 `settings`에 분리 저장합니다(DB 스키마 변경 없음).
+  - 진행 중 퀘스트 필요분, 미래 퀘스트 예정분(옵션), 개인 잠금, 개인 목표, 열쇠·지도·퀘스트 전용, 미등록 제작법, 수량/가격/번역 미확인 품목을 절대 보호하고, 실제 **1칸 이상 확보 가능한 초과 스택**(부분 잔여 스택 우선, 잡화→보급품→장비 순, 칸당 최저 기준가 순)만 처분 추천으로 계산합니다.
+  - 선택적 화면 표시 사용 칸(`observed_used`, 예: `132/136`) 입력 시 등록 재고 점유 칸과의 미등록 차이 및 부족 칸수를 투명하게 안내합니다.
+  - Tkinter `ValuationWindow`에 **창고 정리 · 칸수 계산** 탭(메인 아이템 미선택 상태에서도 즉시 계산)을 추가했습니다.
+- **로컬 REST API & 모던 다크 웹 UI 연동 (`core/api_service.py`, `local_api.py`, `web_ui/api.js`, `web_ui/app.js`, `test_stash_planner.py`)**:
+  - `GET /api/stash/cleanup`, `POST /api/stash/config` 엔드포인트와 `/api/summary`(`stash_overview`, `future_quest_items_count`)·`/api/items` 미래 퀘스트 필드를 추가했습니다.
+  - 웹 UI 대시보드에 미래 퀘스트/창고 칸수 KPI를 추가하고, **창고 · 루팅** 탭 상단에 인라인 창고 정리 계산기 및 품목별 `미래 ×N` 배지·상세 드로어 미래 퀘스트 섹션을 연결했습니다.
+
 ## v0.7.3 — 2026-12-16
 
 ### 실게임 애니메이션 깜빡임 제거, 65장 표본 OCR 41/41(100%) 개선, 한글패치 907/907 매핑 및 표본 수집기 보강

@@ -54,6 +54,15 @@ export const api = {
   growth: () => request("GET", "/api/growth"),
   setActiveBuild: (build_id) => request("POST", "/api/growth/build", { build_id }),
   setSkillRank: (skill_id, rank) => request("PATCH", "/api/growth/skill", { skill_id, rank }),
+  stashCleanup: (params = {}) => {
+    const sp = new URLSearchParams();
+    for (const [k, v] of Object.entries(params)) {
+      if (v !== "" && v !== null && v !== undefined) sp.set(k, String(v));
+    }
+    const qs = sp.toString();
+    return request("GET", `/api/stash/cleanup${qs ? `?${qs}` : ""}`);
+  },
+  saveStashConfig: (payload) => request("POST", "/api/stash/config", payload),
   samples: () => request("GET", "/api/samples"),
   setSampleHotkey: (payload) => request("POST", "/api/samples/hotkey", payload),
   setSampleWatch: (payload) => request("POST", "/api/samples/watch", payload),

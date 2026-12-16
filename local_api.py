@@ -206,6 +206,24 @@ def create_local_api_server(
                     )
                 elif path == "/api/growth":
                     self._send_json(HTTPStatus.OK, service.get_growth())
+                elif path == "/api/stash/cleanup":
+                    cap = int(q1("capacity")) if q1("capacity") else None
+                    obs = int(q1("observed_used")) if q1("observed_used") else None
+                    tgt = int(q1("target_free")) if q1("target_free") else None
+                    pf_s = q1("protect_future")
+                    ph_s = q1("protect_high_value")
+                    hp = int(q1("high_price")) if q1("high_price") else None
+                    self._send_json(
+                        HTTPStatus.OK,
+                        service.get_stash_cleanup(
+                            capacity=cap,
+                            observed_used=obs,
+                            target_free=tgt,
+                            protect_future_quests=_parse_bool(pf_s) if pf_s != "" else None,
+                            protect_high_value=_parse_bool(ph_s) if ph_s != "" else None,
+                            high_price=hp,
+                        ),
+                    )
                 elif path == "/api/samples":
                     limit = int(q1("limit", "80"))
                     self._send_json(HTTPStatus.OK, service.get_samples_overview(limit=limit))
@@ -244,6 +262,8 @@ def create_local_api_server(
                     self._send_json(HTTPStatus.OK, service.switch_profile(body.get("profile_id")))
                 elif path == "/api/growth/build":
                     self._send_json(HTTPStatus.OK, service.set_active_build(str(body.get("build_id", ""))))
+                elif path == "/api/stash/config":
+                    self._send_json(HTTPStatus.OK, service.update_stash_config(body))
                 elif path == "/api/samples/hotkey":
                     self._send_json(
                         HTTPStatus.OK,

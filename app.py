@@ -61,7 +61,7 @@ class App:
         self.hot_events = queue.Queue()
         self.hot_thread_id = None
         self.windows = {}
-        root.title(f"{GAME_SPEC.app_title_prefix} · v0.7.3")
+        root.title(f"{GAME_SPEC.app_title_prefix} · v0.7.4")
         root.geometry("1160x780")
         root.minsize(920, 640)
         style = ttk.Style(root)
@@ -92,7 +92,7 @@ class App:
             ("전체 슬롯 진단", self.open_diag),
             ("오버레이 F6", self.toggle_hud),
             ("파밍 플래너", self.open_planner),
-            ("가방 · 기대가치", self.open_valuation),
+            ("가방 · 창고정리", self.open_valuation),
             ("성장 가이드", self.open_growth),
             ("상인 · 출격 · 직업", self.open_economy),
             ("인터랙티브 지도", self.open_map),
@@ -693,7 +693,23 @@ class App:
         self.known.set(bool(p and p["recipe_known"]))
         dec = self.s.recommend(self.selected)
         t, why = self.s.target(i)
-        self.advice.set(f"{dec.badge}  ({dec.advice_label})\n{dec.advice_detail}\n목표: {t if t is not None else '미설정/확인 필요'} ({why})")
+        future_line = ""
+        if dec.future_quests:
+            f_qty = (
+                f"총 {dec.future_required_total}개 예정"
+                if (dec.future_required_total is not None and not dec.future_qty_uncertain)
+                else "수량 일부 미확인"
+            )
+            f_add = (
+                f" · 추가 {dec.future_additional_needed}개 보관 권장"
+                if (dec.future_additional_needed is not None and dec.future_additional_needed > 0)
+                else (" · 필요량 확보됨" if dec.future_additional_needed == 0 else "")
+            )
+            future_line = f"\n미래 퀘스트: {', '.join(dec.reference_candidates[:3])} ({f_qty}{f_add})"
+        self.advice.set(
+            f"{dec.badge}  ({dec.advice_label})\n{dec.advice_detail}{future_line}\n"
+            f"목표: {t if t is not None else '미설정/확인 필요'} ({why})"
+        )
         self.hudtext.configure(text=f"{dec.card_title}\n{dec.card_detail}")
 
     def save(self):

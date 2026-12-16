@@ -31,8 +31,9 @@ from core.sample_collector import (
 )
 from growth import GrowthGuide
 from recommendation import DEFAULT_PRICE, evaluate_item
+from stash_planner import get_stash_config, plan_stash_cleanup, save_stash_config
 
-APP_VERSION = "0.7.3"
+APP_VERSION = "0.7.4"
 EQUIPMENT_CATEGORIES = frozenset({"Weapons", "Armor", "Bags", "Recipes"})
 _UNSET = object()
 
@@ -118,11 +119,27 @@ class AssistantAPIService:
                 "quest_names": list(dec.quest_names),
                 "quest_reason": dec.quest_reason,
                 "reference_candidates": list(dec.reference_candidates),
+                "future_quests": [
+                    {
+                        "quest_id": fq.quest_id,
+                        "quest_label": fq.quest_label,
+                        "giver": fq.giver,
+                        "required_qty": fq.required_qty,
+                    }
+                    for fq in dec.future_quests
+                ],
+                "future_required_total": dec.future_required_total,
+                "future_known_qty_sum": dec.future_known_qty_sum,
+                "future_qty_uncertain": dec.future_qty_uncertain,
+                "future_additional_needed": dec.future_additional_needed,
+                "combined_quest_required": dec.combined_quest_required,
                 "required_total": dec.required_total,
                 "submitted_total": dec.submitted_total,
                 "extracted_qty": dec.extracted_qty,
-                "deficit": getattr(dec, "stash_deficit", None),
-                "projected_deficit": getattr(dec, "projected_deficit", None),
+                "additional_needed": dec.additional_needed,
+                "protected_qty": dec.protected_qty,
+                "deficit": dec.extracted_deficit,
+                "projected_deficit": dec.additional_needed,
                 "has_active_quest": dec.has_active_quest,
                 "quest_uncertain": dec.quest_uncertain,
             },
@@ -163,9 +180,12 @@ class AssistantAPIService:
             rows = self.store.db.execute("SELECT id, category, price, stack FROM items WHERE active=1").fetchall()
             counts = {"essential": 0, "quest": 0, "quest_ready": 0, "valuable": 0, "neutral": 0}
             must_loot_items = []
+            future_quest_items_count = 0
             for r in rows:
                 dec = evaluate_item(self.store, str(r["id"]), hp)
                 counts[dec.kind] = counts.get(dec.kind, 0) + 1
+                if dec.future_quests:
+                    future_quest_items_count += 1
                 if dec.kind == "essential" and dec.has_active_quest:
                     must_loot_items.append(
                         {
@@ -183,6 +203,7 @@ class AssistantAPIService:
             journal = self.store.planner.journal()
             active_quests = sum(1 for q in journal.values() if q["state"] in ("in_progress", "pinned"))
             completed_quests = sum(1 for q in journal.values() if q["state"] == "completed")
+            stash_plan = plan_stash_cleanup(self.store, high_price=hp)
             v2_raw = self.store.get("vision_v2.templates.v1", "")
             learned_v2 = 0
             if v2_raw:
@@ -194,6 +215,16 @@ class AssistantAPIService:
                 "profile": _profile_to_dict(prof),
                 "total_items": len(rows),
                 "decision_counts": counts,
+                "future_quest_items_count": future_quest_items_count,
+                "stash_overview": {
+                    "capacity": stash_plan.capacity,
+                    "registered_used_slots": stash_plan.registered_used_slots,
+                    "current_free_slots": stash_plan.current_free_slots,
+                    "target_free_slots": stash_plan.target_free_slots,
+                    "slots_to_free": stash_plan.slots_to_free,
+                    "recommended_free_slots": stash_plan.recommended_free_slots,
+                    "protected_slot_count": stash_plan.protected_slot_count,
+                },
                 "quests": {
                     "total": len(journal),
                     "active": active_quests,
@@ -508,3 +539,80 @@ class AssistantAPIService:
         with self._lock:
             delete_sample(self.samples_dir, sample_id)
             return {"ok": True, "deleted": sample_id}
+
+    # ------------------------------------------------------------------
+    # Stash Capacity & Cleanup Planner (v0.7.4 — read-only advice)
+    # ------------------------------------------------------------------
+    def get_stash_cleanup(
+        self,
+        *,
+        capacity: int | None = None,
+        observed_used: int | None = None,
+        target_free: int | None = None,
+        protect_future_quests: bool | None = None,
+        protect_high_value: bool | None = None,
+        high_price: int | None = None,
+    ) -> dict[str, Any]:
+        hp = int(high_price) if high_price is not None else self.spec.recommendation.default_high_price
+        with self._lock:
+            plan = plan_stash_cleanup(
+                self.store,
+                capacity=capacity,
+                observed_used=observed_used,
+                target_free=target_free,
+                protect_future_quests=protect_future_quests,
+                protect_high_value=protect_high_value,
+                high_price=hp,
+            )
+
+            def _cand(c) -> dict[str, Any]:
+                return {
+                    **asdict(c),
+                    "est_value_formatted": format_currency(c.est_value, self.spec.currency),
+                    "value_per_slot_formatted": format_currency(c.value_per_slot, self.spec.currency),
+                }
+
+            return {
+                "profile_id": plan.profile_id,
+                "profile_tag": plan.profile_tag,
+                "config": get_stash_config(self.store),
+                "capacity": plan.capacity,
+                "registered_used_slots": plan.registered_used_slots,
+                "observed_used_slots": plan.observed_used_slots,
+                "effective_used_slots": plan.effective_used_slots,
+                "unregistered_slot_gap": plan.unregistered_slot_gap,
+                "current_free_slots": plan.current_free_slots,
+                "target_free_slots": plan.target_free_slots,
+                "slots_to_free": plan.slots_to_free,
+                "recommended_free_slots": plan.recommended_free_slots,
+                "shortfall_slots": plan.shortfall_slots,
+                "total_est_value": plan.total_est_value,
+                "total_est_value_formatted": format_currency(plan.total_est_value, self.spec.currency),
+                "protect_future_quests": plan.protect_future_quests,
+                "protect_high_value": plan.protect_high_value,
+                "high_price": plan.high_price,
+                "active_quest_slots": plan.active_quest_slots,
+                "future_quest_slots": plan.future_quest_slots,
+                "protected_slot_count": plan.protected_slot_count,
+                "recommended": [_cand(c) for c in plan.recommended],
+                "all_candidates": [_cand(c) for c in plan.all_candidates],
+                "protected_items": [asdict(p) for p in plan.protected_items[:40]],
+                "note": plan.note,
+            }
+
+    def update_stash_config(self, payload: dict[str, Any]) -> dict[str, Any]:
+        if not isinstance(payload, dict):
+            raise ValueError("JSON 객체 본문이 필요합니다.")
+        with self._lock:
+            cap = _clean_optional_int(payload.get("capacity"), "capacity") if "capacity" in payload else None
+            tgt = _clean_optional_int(payload.get("target_free"), "target_free") if "target_free" in payload else None
+            pf = bool(payload["protect_future_quests"]) if "protect_future_quests" in payload else None
+            ph = bool(payload["protect_high_value"]) if "protect_high_value" in payload else None
+            cfg = save_stash_config(
+                self.store,
+                capacity=cap,
+                target_free=tgt,
+                protect_future_quests=pf,
+                protect_high_value=ph,
+            )
+            return {"config": cfg}

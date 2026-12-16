@@ -27,12 +27,14 @@ const state = {
   profiles: [],
   activeProfileId: null,
   categories: [],
-  // Stash filters
+  // Stash filters & cleanup planner
   stashQ: "",
   stashCategory: "",
   stashTier: "",
   stashOnlyNeeded: false,
   stashItems: [],
+  stashCleanup: null,
+  stashObservedUsed: "",
   // Quest filters
   questStatus: "in_progress",
   questCadence: "",
@@ -207,14 +209,20 @@ async function loadCurrentViewData() {
     state.summary = await api.summary();
     renderNav();
   } else if (state.view === "stash") {
-    const resp = await api.items({
-      q: state.stashQ,
-      category: state.stashCategory,
-      tier: state.stashTier,
-      only_needed: state.stashOnlyNeeded,
-      limit: 200,
-    });
+    const [resp, cleanup] = await Promise.all([
+      api.items({
+        q: state.stashQ,
+        category: state.stashCategory,
+        tier: state.stashTier,
+        only_needed: state.stashOnlyNeeded,
+        limit: 200,
+      }),
+      api.stashCleanup({
+        observed_used: state.stashObservedUsed !== "" ? state.stashObservedUsed : undefined,
+      }),
+    ]);
     state.stashItems = resp.items;
+    state.stashCleanup = cleanup;
   } else if (state.view === "quests") {
     const resp = await api.quests({
       status: state.questStatus === "ALL" ? "" : state.questStatus,
@@ -324,14 +332,14 @@ function renderDashboard(root) {
         <div class="kpi-meta">과잉 판매/폐기 주의 품목</div>
       </div>
       <div class="kpi-card" style="--kpi-color: var(--accent)">
-        <div class="kpi-label">진행 중 퀘스트</div>
+        <div class="kpi-label">진행 중 · 미래 퀘스트</div>
         <div class="kpi-value">${s.quests?.active ?? 0}</div>
-        <div class="kpi-meta">완료 ${s.quests?.completed ?? 0} / 전체 ${s.quests?.total ?? 0}</div>
+        <div class="kpi-meta">완료 ${s.quests?.completed ?? 0} / 전체 ${s.quests?.total ?? 0} · 미래 연관 ${s.future_quest_items_count ?? 0}종</div>
       </div>
       <div class="kpi-card" style="--kpi-color: var(--purple)">
-        <div class="kpi-label">OpenCV 학습 아이콘</div>
-        <div class="kpi-value">${s.learned_icons_v2 ?? 0}</div>
-        <div class="kpi-meta">등록 아이템 ${s.total_items ?? 0}종</div>
+        <div class="kpi-label">창고 칸수 · OpenCV 학습</div>
+        <div class="kpi-value">${s.stash_overview?.registered_used_slots ?? 0}/${s.stash_overview?.capacity ?? 114}</div>
+        <div class="kpi-meta">여유 ${s.stash_overview?.current_free_slots ?? 0}칸 (목표 ${s.stash_overview?.target_free_slots ?? 15}칸) · 학습 ${s.learned_icons_v2 ?? 0}종</div>
       </div>
     </div>
 
@@ -361,6 +369,30 @@ function renderDashboard(root) {
     state.stashOnlyNeeded = true;
     switchView("stash");
   });
+  root.querySelector("#btn-cl-apply")?.addEventListener("click", async () => {
+    try {
+      const cap = Number(root.querySelector("#cl-cap")?.value || 114);
+      const tgt = Number(root.querySelector("#cl-tgt")?.value || 15);
+      const obsRaw = (root.querySelector("#cl-obs")?.value || "").trim();
+      const pf = Boolean(root.querySelector("#cl-prot-future")?.checked);
+      const ph = Boolean(root.querySelector("#cl-prot-high")?.checked);
+      state.stashObservedUsed = obsRaw;
+      await api.saveStashConfig({
+        capacity: cap,
+        target_free: tgt,
+        protect_future_quests: pf,
+        protect_high_value: ph,
+      });
+      state.stashCleanup = await api.stashCleanup({
+        observed_used: obsRaw !== "" ? Number(obsRaw) : undefined,
+      });
+      toast("창고 정리 기준이 반영되었습니다.");
+      renderView();
+    } catch (err) {
+      toast(err.message, "err");
+    }
+  });
+
   root.querySelectorAll("[data-open-item]").forEach((el) => {
     el.addEventListener("click", () => openItemDrawer(el.dataset.openItem));
   });
@@ -377,16 +409,94 @@ function renderStash(root) {
     ),
   ].join("");
 
+  const cl = state.stashCleanup;
+  const clRowsData = cl ? (cl.recommended?.length ? cl.recommended : cl.all_candidates || []) : [];
+  const clRows = clRowsData.length
+    ? clRowsData
+        .slice(0, 20)
+        .map(
+          (c) => `
+          <tr>
+            <td class="item-name-cell" data-open-item="${esc(c.item_id)}">
+              <div class="item-name-ko">${esc(c.name_ko)}</div>
+              <div class="item-name-en">${esc(c.category)} · 보유 ${c.stash_qty}개 (${c.occupied_slots}칸)</div>
+            </td>
+            <td class="mono" style="color:var(--red); font-weight:700">−${c.remove_qty}개</td>
+            <td class="mono">${c.keep_after_qty}개 유지</td>
+            <td class="mono" style="color:var(--green); font-weight:700">+${c.freed_slots}칸</td>
+            <td class="mono">${esc(c.est_value_formatted)}</td>
+            <td class="muted">${esc(c.reason)}${c.caution ? ` · [${esc(c.caution)}]` : ""}</td>
+          </tr>
+        `
+        )
+        .join("")
+    : `<tr><td colspan="6" class="empty-state">${esc(cl?.note || "창고 수량을 등록하면 정리 추천 목록이 계산됩니다.")}</td></tr>`;
+
+  const cleanupPanel = cl
+    ? `
+      <div class="panel" style="margin-bottom:14px">
+        <div class="panel-header">
+          <div>
+            <h2 class="panel-title">창고 여유 칸 · 정리/처분 추천 계산기</h2>
+            <div class="muted">${esc(cl.note)}</div>
+          </div>
+          <span class="badge ${cl.slots_to_free > 0 ? "badge-quest" : "badge-essential"}">
+            ${cl.effective_used_slots}/${cl.capacity}칸 · 여유 ${cl.current_free_slots}칸${cl.slots_to_free > 0 ? ` · ${cl.slots_to_free}칸 정리 필요` : " · 여유 충족"}
+          </span>
+        </div>
+        <div class="toolbar" style="margin-bottom:10px; flex-wrap:wrap; gap:8px">
+          <label class="muted">총 칸수 <input id="cl-cap" class="text-input mono" type="number" min="1" max="10000" style="width:82px; margin-left:4px" value="${cl.capacity}" /></label>
+          <label class="muted">화면 사용(선택) <input id="cl-obs" class="text-input mono" type="number" min="0" max="10000" style="width:82px; margin-left:4px" value="${esc(state.stashObservedUsed)}" placeholder="${cl.registered_used_slots}" /></label>
+          <label class="muted">목표 여유 <input id="cl-tgt" class="text-input mono" type="number" min="0" max="10000" style="width:76px; margin-left:4px" value="${cl.target_free_slots}" /></label>
+          <label style="display:flex; align-items:center; gap:6px; cursor:pointer">
+            <input id="cl-prot-future" type="checkbox" ${cl.protect_future_quests ? "checked" : ""} /> 미래 퀘스트 보호
+          </label>
+          <label style="display:flex; align-items:center; gap:6px; cursor:pointer">
+            <input id="cl-prot-high" type="checkbox" ${cl.protect_high_value ? "checked" : ""} /> 고가 보호
+          </label>
+          <button type="button" class="btn btn-primary btn-sm" id="btn-cl-apply">계산 · 저장</button>
+          <span class="muted mono" style="margin-left:auto">
+            보호 ${cl.protected_slot_count}칸 (진행 퀘스트 ${cl.active_quest_slots}칸 · 미래 ${cl.future_quest_slots}칸) · 추천 회수 ${esc(cl.total_est_value_formatted)}
+          </span>
+        </div>
+        <div class="table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>${cl.recommended?.length ? "추천 정리 품목" : "안전 정리 후보 (여유 충족)"}</th>
+                <th>처분 수량</th>
+                <th>남길 수량</th>
+                <th>확보 칸</th>
+                <th>예상 기준가</th>
+                <th>사유 · 주의</th>
+              </tr>
+            </thead>
+            <tbody>${clRows}</tbody>
+          </table>
+        </div>
+      </div>
+    `
+    : "";
+
   const rows = state.stashItems.length
     ? state.stashItems
         .map(
-          (item) => `
+          (item) => {
+            const fqCount = item.decision?.future_quests?.length || 0;
+            const fqTag = fqCount
+              ? ` <span class="badge badge-neutral" title="미수락 미래 메인 퀘스트">미래 ${
+                  item.decision.future_required_total !== null && !item.decision.future_qty_uncertain
+                    ? `×${item.decision.future_required_total}`
+                    : "확인"
+                }</span>`
+              : "";
+            return `
           <tr>
             <td class="item-name-cell" data-open-item="${esc(item.id)}">
               <div class="item-name-ko">${esc(item.ko)} ${item.locked ? "🔒" : ""}</div>
               <div class="item-name-en">${esc(item.en)} · ${esc(item.category)}</div>
             </td>
-            <td>${badgeHtml(item.decision)}</td>
+            <td>${badgeHtml(item.decision)}${fqTag}</td>
             <td class="mono">
               <div class="stepper">
                 <button type="button" class="step-btn" data-step="${esc(item.id)}" data-place="stash" data-delta="-1" data-cur="${item.stash_qty ?? 0}">−</button>
@@ -405,12 +515,14 @@ function renderStash(root) {
             <td class="mono muted">${esc(item.value_per_slot_formatted)} (${esc(item.tier || "-")})</td>
             <td class="muted">${esc(item.decision.advice_detail || item.decision.advice_label)}</td>
           </tr>
-        `
+        `;
+          }
         )
         .join("")
     : `<tr><td colspan="7" class="empty-state">조건에 맞는 아이템이 없습니다. (빈 DB라면 기존 앱의 데이터 관리에서 아이템 DB를 먼저 가져오세요.)</td></tr>`;
 
   root.innerHTML = `
+    ${cleanupPanel}
     <div class="toolbar">
       <div class="search-wrap">
         <input id="stash-search" class="text-input" type="search" placeholder="아이템 검색 (한글 / 영문 / ID) — 단축키 /" value="${esc(state.stashQ)}" />
@@ -475,6 +587,30 @@ function renderStash(root) {
     await loadCurrentViewData();
     renderView();
   });
+  root.querySelector("#btn-cl-apply")?.addEventListener("click", async () => {
+    try {
+      const cap = Number(root.querySelector("#cl-cap")?.value || 114);
+      const tgt = Number(root.querySelector("#cl-tgt")?.value || 15);
+      const obsRaw = (root.querySelector("#cl-obs")?.value || "").trim();
+      const pf = Boolean(root.querySelector("#cl-prot-future")?.checked);
+      const ph = Boolean(root.querySelector("#cl-prot-high")?.checked);
+      state.stashObservedUsed = obsRaw;
+      await api.saveStashConfig({
+        capacity: cap,
+        target_free: tgt,
+        protect_future_quests: pf,
+        protect_high_value: ph,
+      });
+      state.stashCleanup = await api.stashCleanup({
+        observed_used: obsRaw !== "" ? Number(obsRaw) : undefined,
+      });
+      toast("창고 정리 기준이 반영되었습니다.");
+      renderView();
+    } catch (err) {
+      toast(err.message, "err");
+    }
+  });
+
   root.querySelectorAll("[data-open-item]").forEach((el) => {
     el.addEventListener("click", () => openItemDrawer(el.dataset.openItem));
   });
@@ -658,6 +794,30 @@ function renderEquipment(root) {
     await loadCurrentViewData();
     renderView();
   });
+  root.querySelector("#btn-cl-apply")?.addEventListener("click", async () => {
+    try {
+      const cap = Number(root.querySelector("#cl-cap")?.value || 114);
+      const tgt = Number(root.querySelector("#cl-tgt")?.value || 15);
+      const obsRaw = (root.querySelector("#cl-obs")?.value || "").trim();
+      const pf = Boolean(root.querySelector("#cl-prot-future")?.checked);
+      const ph = Boolean(root.querySelector("#cl-prot-high")?.checked);
+      state.stashObservedUsed = obsRaw;
+      await api.saveStashConfig({
+        capacity: cap,
+        target_free: tgt,
+        protect_future_quests: pf,
+        protect_high_value: ph,
+      });
+      state.stashCleanup = await api.stashCleanup({
+        observed_used: obsRaw !== "" ? Number(obsRaw) : undefined,
+      });
+      toast("창고 정리 기준이 반영되었습니다.");
+      renderView();
+    } catch (err) {
+      toast(err.message, "err");
+    }
+  });
+
   root.querySelectorAll("[data-open-item]").forEach((el) => {
     el.addEventListener("click", () => openItemDrawer(el.dataset.openItem));
   });
@@ -1030,6 +1190,21 @@ async function openItemDrawer(itemId) {
       <div class="panel" style="margin:0">
         <div style="font-weight:700; margin-bottom:4px">${esc(item.decision.advice_label)}</div>
         <div class="muted">${esc(item.decision.advice_detail)}</div>
+        ${
+          (item.decision.future_quests || []).length
+            ? `<div class="muted" style="margin-top:6px; color:var(--accent)">미래 퀘스트 예정: ${esc(
+                item.decision.future_quests
+                  .map((q) => `${q.quest_label}${q.required_qty != null ? ` ×${q.required_qty}` : " (수량 미확인)"}`)
+                  .join(", ")
+              )}${
+                item.decision.future_additional_needed != null && item.decision.future_additional_needed > 0
+                  ? ` · 추가 ${item.decision.future_additional_needed}개 보관 권장`
+                  : item.decision.future_additional_needed === 0
+                  ? " · 필요량 확보됨"
+                  : ""
+              }</div>`
+            : ""
+        }
       </div>
       <form id="drawer-form" class="form-grid">
         <div class="form-field">

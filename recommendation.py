@@ -101,6 +101,17 @@ class ActiveObjectiveNeed:
 
 
 @dataclass(frozen=True)
+class FutureQuestNeed:
+    """Unaccepted upcoming main quest ('reference_candidate') requirement for forward planning."""
+
+    quest_id: str
+    quest_label: str
+    cadence: str
+    giver: str
+    required_qty: int | None
+
+
+@dataclass(frozen=True)
 class ItemDecision:
     profile_id: int
     profile_tag: str
@@ -142,6 +153,12 @@ class ItemDecision:
     price: int | None
     stack: int
     category: str
+    future_quests: tuple[FutureQuestNeed, ...] = ()
+    future_required_total: int | None = None
+    future_known_qty_sum: int = 0
+    future_qty_uncertain: bool = False
+    future_additional_needed: int | None = None
+    combined_quest_required: int | None = None
 
 
 class ProfileRecommendationCache:
@@ -161,6 +178,7 @@ class ProfileRecommendationCache:
         self.quest_display: dict[str, str] = {}
         self.active_objectives_by_item: dict[str, list[ActiveObjectiveNeed]] = defaultdict(list)
         self.reference_quests_by_item: dict[str, list[str]] = defaultdict(list)
+        self.future_objectives_by_item: dict[str, list[FutureQuestNeed]] = defaultdict(list)
         self.completed_quests_by_item: dict[str, list[str]] = defaultdict(list)
         self.unparsed_quest_items: set[str] = set()
         self.stock: dict[str, dict[str, int]] = defaultdict(dict)  # item_id -> {'stash': n, 'bag': n}
@@ -312,6 +330,7 @@ class ProfileRecommendationCache:
         # Merge active catalog quests whose HA_QuestObjective rows weren't pre-synced
         # (e.g. direct raw INSERT INTO items in tests) and classify reference candidates.
         self.reference_quests_by_item = defaultdict(list)
+        self.future_objectives_by_item = defaultdict(list)
         self.completed_quests_by_item = defaultdict(list)
         for iid, entries in catalog_reqs.items():
             for qid, cadence, giver, qty in entries:
@@ -342,6 +361,15 @@ class ProfileRecommendationCache:
                         seen_obj_keys.add((qid, iid))
                 elif st == "reference_candidate":
                     self.reference_quests_by_item[iid].append(qlabel)
+                    self.future_objectives_by_item[iid].append(
+                        FutureQuestNeed(
+                            quest_id=qid,
+                            quest_label=qlabel,
+                            cadence=cadence,
+                            giver=giver,
+                            required_qty=qty,
+                        )
+                    )
                 elif st == "completed":
                     self.completed_quests_by_item[iid].append(qlabel)
 
@@ -634,6 +662,7 @@ def evaluate_item(store, item_id: str, high_price: int = DEFAULT_PRICE) -> ItemD
     objectives = cache.active_objectives_by_item.get(item_id, [])
     has_unparsed = item_id in cache.unparsed_quest_items
     refs_cand = tuple(dict.fromkeys(cache.reference_quests_by_item.get(item_id, [])))
+    future_objs = tuple(cache.future_objectives_by_item.get(item_id, ()))
     refs_done = tuple(dict.fromkeys(cache.completed_quests_by_item.get(item_id, [])))
     is_unlinked_quest_cat = (
         item["category"] == "Quest"
@@ -702,6 +731,33 @@ def evaluate_item(store, item_id: str, high_price: int = DEFAULT_PRICE) -> ItemD
                 unextracted_bag_note = f"가방 {bag_qty}개 반출 후 충족 예정 (완료 자동 처리 안 함)"
             elif additional_needed is not None and additional_needed > 0:
                 unextracted_bag_note = f"가방 {bag_qty}개는 반출 전 (확정 창고 {extracted_qty if extracted_qty is not None else '미등록'})"
+
+    # Future (unaccepted main 'reference_candidate') quest quantities — strictly separated from active Q!.
+    future_known_qty_sum = 0
+    future_qty_uncertain = False
+    future_parts: list[str] = []
+    for fq in future_objs:
+        if fq.required_qty is None:
+            future_qty_uncertain = True
+            future_parts.append(f"{fq.quest_label}(수량 미확인)")
+        else:
+            future_known_qty_sum += fq.required_qty
+            future_parts.append(f"{fq.quest_label} ×{fq.required_qty}")
+    if future_objs and not future_qty_uncertain:
+        future_required_total: int | None = future_known_qty_sum
+    elif future_objs and future_known_qty_sum > 0:
+        future_required_total = future_known_qty_sum
+    else:
+        future_required_total = None
+
+    if (has_active_quest or future_objs) and not quest_uncertain and not future_qty_uncertain:
+        combined_quest_required: int | None = (required_total or 0) + future_known_qty_sum
+    else:
+        combined_quest_required = None
+
+    future_additional_needed: int | None = None
+    if future_objs and not future_qty_uncertain and not quest_uncertain and total_known_qty is not None:
+        future_additional_needed = max(0, (required_total or 0) + future_known_qty_sum - total_known_qty)
 
     quest_names = tuple(quest_names_list)
     quest_reason = ", ".join(reason_parts)
@@ -824,6 +880,21 @@ def evaluate_item(store, item_id: str, high_price: int = DEFAULT_PRICE) -> ItemD
 
     line1 = f"[{cache.profile_tag}] 창고 {stash_str} · 가방 {bag_str}{shared_str} · 기준가 {cost_str}"
 
+    def _format_future_summary() -> str:
+        if not future_objs:
+            return ""
+        head = ", ".join(future_parts[:2]) + (f" 외 {len(future_parts) - 2}건" if len(future_parts) > 2 else "")
+        if future_qty_uncertain:
+            qty_tag = f"최소 {future_known_qty_sum}개+ (일부 미확인)" if future_known_qty_sum > 0 else "수량 미확인"
+            return f"미래 퀘스트(참고 후보): {head} · {qty_tag}"
+        if future_additional_needed is not None:
+            if future_additional_needed > 0:
+                return f"미래 퀘스트(참고 후보): {head} · 추가 {future_additional_needed}개 보관 권장"
+            surplus_f = max(0, (total_known_qty or 0) - ((required_total or 0) + future_known_qty_sum))
+            extra_s = f" (초과 {surplus_f}개)" if surplus_f > 0 else ""
+            return f"미래 퀘스트(참고 후보): {head} · 필요량 확보됨{extra_s}"
+        return f"미래 퀘스트(참고 후보): {head} (예정 총 {future_known_qty_sum}개)"
+
     if has_active_quest:
         if kind == "essential" and additional_needed is not None:
             q_line = f"퀘스트: {quest_reason} · 추가 {additional_needed}개 필요"
@@ -835,16 +906,20 @@ def evaluate_item(store, item_id: str, high_price: int = DEFAULT_PRICE) -> ItemD
                 q_line += f" ({unextracted_bag_note})"
         else:
             q_line = f"퀘스트: {quest_reason or '연결 확인'} · 수량/보유량 확인 필요"
+        if future_objs:
+            f_qty = f"+{future_known_qty_sum}개" if not future_qty_uncertain else "수량 미확인"
+            q_line += f" · 미래 퀘스트({refs_cand[0]} {f_qty})"
         if personal_target is not None and personal_target > 0:
             q_line += f" · 개인 목표 {personal_target}개"
     elif has_unparsed or is_unlinked_quest_cat:
         q_line = "퀘스트 연결 확인 필요 (임의 판매·폐기 금지)"
     elif personal_target is not None:
         q_line = f"개인 목표 {personal_target}개" if personal_target > 0 else "개인 목표 해제"
-        if refs_cand:
-            q_line += f" · 참고 후보({refs_cand[0]})"
-    elif refs_cand:
-        q_line = f"참고 후보(미수락 메인): {', '.join(refs_cand[:2])}"
+        if future_objs:
+            f_qty = f" ×{future_known_qty_sum}" if not future_qty_uncertain else ""
+            q_line += f" · 미래 참고 후보({refs_cand[0]}{f_qty})"
+    elif future_objs:
+        q_line = _format_future_summary()
     elif refs_done:
         q_line = f"완료 퀘스트: {', '.join(refs_done[:2])}"
     else:
@@ -897,6 +972,12 @@ def evaluate_item(store, item_id: str, high_price: int = DEFAULT_PRICE) -> ItemD
         price=price,
         stack=item["stack"],
         category=item["category"],
+        future_quests=future_objs,
+        future_required_total=future_required_total,
+        future_known_qty_sum=future_known_qty_sum,
+        future_qty_uncertain=future_qty_uncertain,
+        future_additional_needed=future_additional_needed,
+        combined_quest_required=combined_quest_required,
     )
 
 
