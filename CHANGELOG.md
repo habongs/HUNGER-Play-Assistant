@@ -10,7 +10,7 @@
   - 미습득 붉은 제목 제작법(`요리사의 조리법 - 양배추 수프` 등)을 검출하도록 C# `Find()`(`G > 150 || R > 150`)와 `vision_v2/tooltip.py`(`maxc = max(B,G,R)`)를 확장했습니다.
   - 툴팁 좌측 6px 밝은 슬롯 글로우(`bg12 < 65`) 허용 및 제목 우측 60px 초과 분리 아티팩트 차단(`화려한 은패` 우측 세로선 오독 제거)을 양쪽 엔진에 적용했습니다.
   - `win_ocr.py` `Read-Label`은 기본 무패딩 2배 판독을 유지하면서, 판독 누락 또는 재시도 시 어두운 여백 패딩(`18×10px`) 2배/3배 교차 판독을 추가해 짧은 2~4자 제목(`곡괭이`, `롱소드`, `고운 줄`, `서양톱풀`, `마저럼`, `정제된 탄약`, `로마니 신발`, `공병의 흉갑`)을 복구했습니다.
-  - 1글자 한글 제목(`면`, `되`, `창`, `홀`) 전용 결정적 3-타일링(`_ocr_single_char_tiled`, 3개 복제본이 모두 동일 문자로 일치할 때만 채택)을 `OpenCVHoverWorker`에 추가했습니다.
+  - 1글자 한글 제목(`면`, `되`, `창`, `홀`) 전용 결정적 5-타일링(`_ocr_single_char_tiled`, 최소 제목 폭 `16px → 10px` 완화 및 `4/5` 이상 합의 시 채택)을 `OpenCVHoverWorker`에 추가했습니다.
   - `vision_v2/tooltip.py::find_highlighted_slot()`에 C++ SIMD 내부 대비 사전 필터(`cv2.boxFilter`, `≥ 34.0`)를 추가해 밝은 양피지 일지 화면에서 발생하던 수십 초 지연을 `< 150 ms`로 제거했습니다.
   - `win_ocr.py::_compact_ps_script()`로 PowerShell 워커 명령줄을 32,767자 상한 아래(~21KB)로 안전하게 압축하고, `OpenCVHoverWorker.learn_confirmed()`가 Icon-First 적중 후 중복/충돌 사유(`duplicate`/`conflict_template`)를 일관되게 반환하도록 수정했습니다.
 - **한글패치 907/907 매핑 및 이름 매칭 강화 (`locres.py`, `store.py`, `recognition.py`, `tooltip_icons.py`, `hover.py`, `verify.py`)**:

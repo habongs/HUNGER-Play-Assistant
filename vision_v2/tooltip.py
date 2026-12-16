@@ -345,7 +345,7 @@ def detect_tooltip(bgr: np.ndarray, geom: GridGeometry | None = None,
             cat_ink = int(np.sum(cat_band > max(55.0, mean_bg12 + 40.0)))
             title_mask = title_band > max(120.0, mean_bg12 + 95.0)
             title_cols = np.where(np.any(title_mask, axis=0))[0]
-            if cat_ink < max(8, int(round(18 * scale * scale))) or len(title_cols) < max(8, int(round(16 * scale))):
+            if cat_ink < max(8, int(round(18 * scale * scale))) or len(title_cols) < max(6, int(round(10 * scale))):
                 continue
             t_start = int(title_cols[0]) + pad
             max_title_gap = max(36, int(round(60 * scale)))

@@ -218,7 +218,7 @@ function Initialize-Tooltip {
                         ? ((meanBg <= 20.0 && meanBg3 <= 30.0)
                            || (meanBg <= 34.0 && meanBg3 <= 36.0 && meanRule - meanBg >= 16.0 && meanRule - meanBg3 >= 14.0))
                         : (bg <= (w - 16) * 13);
-                    if (!darkInterior || category < 20 || right < left + 32) continue;
+                    if (!darkInterior || category < 20 || right < left + 26) continue;
                     if (hover && (titleStart > left + 65 || right >= x - 6)) continue;
                     // A stack has a white badge beside the title. Ignore
                     // quantities in the description and equipment statistics.

@@ -619,15 +619,28 @@ class VisionV2Tests(unittest.TestCase):
         self.assertIsNone(no_slot)
         self.assertLess(elapsed_ms, 1000.0)
 
-        # 3. Deterministic 3-tile 1-character OCR accepts unanimous 'CCC' and rejects disagreements!
+        # 3. Deterministic 5-tile 1-character OCR accepts unanimous/4-of-5 Hangul ('되', '면', '창', '홀')
+        # and also detects narrow 13-14px single-char titles (e.g. '되').
+        narrow_bgr = np.full((1080, 1920, 3), 12, dtype=np.uint8)
+        self._draw_slot(narrow_bgr, 300, 300, 80, border=(140, 235, 225), art=(60, 150, 210))
+        cv2.rectangle(narrow_bgr, (tx, ty), (tx + tw, ty + th), (10, 10, 10), -1)
+        cv2.line(narrow_bgr, (tx, ty), (tx + tw, ty), (72, 72, 72), 1)
+        cv2.rectangle(narrow_bgr, (tx + 20, ty + 24), (tx + 120, ty + 35), (110, 110, 110), -1)
+        cv2.rectangle(narrow_bgr, (tx + 20, ty + 55), (tx + 32, ty + 70), (225, 225, 225), -1)  # 13px wide!
+        self.assertIsNotNone(detect_tooltip(narrow_bgr, geom=geom, point=(340, 340)))
+
         w = OpenCVHoverWorker(store=None, read_bag=False, icon_first=False)
         self.addCleanup(w.close)
         crop_1c = np.full((39, 90, 3), 10, dtype=np.uint8)
-        cv2.rectangle(crop_1c, (12, 10), (26, 26), (220, 220, 220), -1)
-        w._inner.ocr_png_bytes = Mock(return_value=(["면 면면"], 12.0))
+        cv2.rectangle(crop_1c, (12, 10), (25, 25), (220, 220, 220), -1)
+        w._inner.ocr_png_bytes = Mock(return_value=(["되되되되되 1"], 12.0))
         ch, _ = w._ocr_single_char_tiled(crop_1c)
-        self.assertEqual(ch, "면")
-        w._inner.ocr_png_bytes = Mock(return_value=(["면 민 면"], 12.0))
+        self.assertEqual(ch, "되")
+        # Fallback to 2nd scale/gap (e.g. '홀') when 1st returns empty
+        w._inner.ocr_png_bytes = Mock(side_effect=[([], 10.0), (["홀홀홀홀홀"], 11.0)])
+        ch_hol, _ = w._ocr_single_char_tiled(crop_1c)
+        self.assertEqual(ch_hol, "홀")
+        w._inner.ocr_png_bytes = Mock(return_value=(["면 민 면 민 민"], 12.0))
         ch_bad, _ = w._ocr_single_char_tiled(crop_1c)
         self.assertEqual(ch_bad, "")
         # Wide multi-char ink block must not trigger 1-char tiling

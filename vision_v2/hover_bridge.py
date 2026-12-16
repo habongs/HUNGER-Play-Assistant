@@ -164,11 +164,11 @@ class OpenCVHoverWorker:
         return " ".join(lines).strip(), ms
 
     def _ocr_single_char_tiled(self, bgr_crop: np.ndarray) -> tuple[str, float]:
-        """Deterministic 3-tile rescue for 1-character Korean titles (e.g. '면', '되', '창', '홀').
+        """Deterministic 5-tile rescue for 1-character Korean titles ('면', '되', '창', '홀').
 
         Windows OCR drops isolated single Hangul glyphs. Tiling the exact captured glyph
-        3 times horizontally and accepting character C ONLY when all 3 tiled copies agree
-        ('CCC') yields 1-char recognition with zero guessing.
+        5 times horizontally and accepting Hangul character C ONLY when >=4 tiled copies
+        agree (or all 3 in a 3-char unanimous read) yields 1-char recognition with zero guessing.
         """
         if bgr_crop.size == 0 or bgr_crop.shape[0] < 10 or bgr_crop.shape[1] < 8:
             return "", 0.0
@@ -190,13 +190,32 @@ class OpenCVHoverWorker:
         gy0 = max(0, y0 - 2)
         gy1 = min(bgr_crop.shape[0], y1 + 3)
         glyph = bgr_crop[gy0:gy1, gx0:gx1]
-        gap = np.full((glyph.shape[0], 3, 3), bg, dtype=np.uint8)
-        tiled = np.hstack([glyph, gap, glyph, gap, glyph])
-        text, ms = self._ocr_crop_warm(tiled, scale=3, prefix_qty=False)
-        compact = "".join(text.split())
-        if len(compact) == 3 and len(set(compact)) == 1:
-            return compact[0], ms
-        return "", ms
+        total_ms = 0.0
+        for gap_w, sc in ((2, 3), (0, 2)):
+            if gap_w > 0:
+                gap = np.full((glyph.shape[0], gap_w, 3), bg, dtype=np.uint8)
+                tiled = np.hstack([glyph, gap, glyph, gap, glyph, gap, glyph, gap, glyph])
+            else:
+                tiled = np.hstack([glyph, glyph, glyph, glyph, glyph])
+            up = cv2.resize(
+                tiled,
+                (tiled.shape[1] * sc, tiled.shape[0] * sc),
+                interpolation=cv2.INTER_LINEAR,
+            )
+            up = cv2.copyMakeBorder(up, 12, 12, 24, 24, cv2.BORDER_CONSTANT, value=bg)
+            ok, enc = cv2.imencode(".png", up)
+            if not ok:
+                continue
+            lines, ms = self._inner.ocr_png_bytes(enc.tobytes())
+            total_ms += ms
+            text = " ".join(lines).strip()
+            hangul = [c for c in text if 0xAC00 <= ord(c) <= 0xD7A3]
+            if 3 <= len(hangul) <= 6:
+                top_char = max(set(hangul), key=hangul.count)
+                cnt = hangul.count(top_char)
+                if cnt >= 4 or (len(hangul) == 3 and cnt == 3):
+                    return top_char, round(total_ms, 2)
+        return "", round(total_ms, 2)
 
     def _evaluate_match_confidence(self, patch: np.ndarray | None) -> None:
         self.match_confidence = None
