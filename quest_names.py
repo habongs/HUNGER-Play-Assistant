@@ -9,14 +9,42 @@ import struct
 from locres import norm, split_bilingual
 
 
-# Project KB §05. Require the original tag AND the named objective before
-# considering an English title. Never infer a quest just from a shared item.
+# Project KB §05 & verified paired-patch catalog links. Require the original tag AND the
+# named objective item before considering an English patch title. Never infer from a shared item alone.
 _KB = {
     "[메인] 루이 · 가르동의 승부수": ("Fresh Egg", "Gardon's Gambit"),
     "[메인] 스위트 씨 · 길쭉한 녀석": ("Longboy", "A Long Boy"),
     "[메인] 루이 · 아이 장난": ("Thick Branch", "Child's Play"),
     "[메인] 엘루아즈 · 최소한의 생필품": ("Damp Rag", "Bare Necessities"),
     "[메인] 피로 · 조직과 혈액": ("Dreg Head", "Tissue and Blood"),
+    "[메인] 레이노 · 샤코 모자": ("Spanish Shako", "The Shako"),
+    "[메인] 루이 · 음울한 진실": ("Louis' Mother's Locket", "A Sombre Revelation"),
+    "[메인] 루이 · 잠든 눈 제분소": ("Going For Help", "Sleeping Eye Mill"),
+    "[메인] 스위트 씨 · 기묘한 목걸이": ("Agarwood Necklace", "An Unusual Necklace"),
+    "[메인] 스위트 씨 · 시체 수색": ("Golden Leaf Tobacco", "Golden Smoke"),
+    "[메인] 엘루아즈 · 그림자를 밀어내며": ("Votive Candle", "Pushing Back The Shadows"),
+    "[메인] 피로 · 선명한 시야": ("Piro's Lens", "Seeing Clearly"),
+    "[메인] 피로 · 옛 시대의 보존물": ("Preserved Hand", "The Preserves of Old"),
+    "[메인] 피로 · 표본 채취": ("Jacques Bridge Spring Sample", "Testing The Waters"),
+    "[월간] 레이노 · 피치스킨 처치하기": ("Pitchskin Foot", "Slay Pitchskin"),
+    "[월간] 엘루아즈 · 탈출 요원의 은닉처": ("Fresh Baguette", "The Extractor's Cache"),
+    "[일간] 루이 · 과묵한 친구 먹이기": ("Grey Ham", "Feed The Quiet One"),
+    "[일간] 스위트 씨 · 응석받이의 전리품": ("Spoiled Rum", "Spoils For The Spoiled"),
+    "[일간] 엘루아즈 · 덧대고 기우는 일": ("Canvas Patch", "Patchwork Duty"),
+    "[일간] 엘루아즈 · 아이들을 위하여": ("Toy Doll", "For The Children"),
+    "[일간] 엘루아즈 · 아직 호밀이 자라는 곳": ("Rye", "Where The Rye Still Grows"),
+    "[일간] 피로 · 때를 벗기고 갈아 내기": ("Chalkstone", "Grime and Grind"),
+    "[일간] 피로 · 사람의 틀": ("Rottenstone", "Moulds of Men"),
+    "[일간] 피로 · 산 자를 꿰매다": ("Seamstress Needle", "Patching the Living"),
+    "[일간] 피로 · 쓴 약 한 모금": ("Bezoar", "A Bitter Draught"),
+    "[일간] 피로 · 이 땅의 기름진 선물": ("Lard", "Lard of the Land"),
+    "[주간] 레이노 · 높으신 분들": ("Exotic Ammunition", "Brass Above"),
+    "[주간] 레이노 · 브루투스, 너마저?": ("Brute Foot", "Et Tu, Brute?"),
+    "[주간] 루이 · 베푸는 이를 위한 또 다른 선물": ("Cavalier", "More Gifts For The Giver"),
+    "[주간] 스위트 씨 · 비길 수 없는 촛불": ("Large Silver Candlestick", "Can't Hold a Candle"),
+    "[주간] 엘루아즈 · 빨래하는 날": ("Pumice Stone", "Wash Day"),
+    "[주간] 엘루아즈 · 포근한 자비": ("Wool Blanket", "Soft Mercy"),
+    "[주간] 피로 · 블로트 유인하기": ("Grey Ham", "Bait the Bloat"),
 }
 
 

@@ -42,7 +42,33 @@ def _window_api():
     user.SetWindowLongW.argtypes = [wintypes.HWND, ctypes.c_int, wintypes.LONG]
     user.SetWindowPos.argtypes = [wintypes.HWND, wintypes.HWND, ctypes.c_int, ctypes.c_int,
                                   ctypes.c_int, ctypes.c_int, wintypes.UINT]
+    try:
+        user.SetWindowDisplayAffinity.argtypes = [wintypes.HWND, wintypes.DWORD]
+        user.SetWindowDisplayAffinity.restype = wintypes.BOOL
+    except AttributeError:
+        pass
+    try:
+        user.SetLayeredWindowAttributes.argtypes = [
+            wintypes.HWND, wintypes.COLORREF, ctypes.c_ubyte, wintypes.DWORD,
+        ]
+        user.SetLayeredWindowAttributes.restype = wintypes.BOOL
+    except AttributeError:
+        pass
     return user
+
+
+def exclude_from_capture(user, hwnd: int) -> bool:
+    """Hide our own overlay window from BitBlt/screen capture (WDA_EXCLUDEFROMCAPTURE = 0x11).
+
+    Prevents self-capture feedback loops, tooltip OCR pollution, and DWM flicker while
+    remaining 100% visible to the user on screen (Windows 10 2004+ / Windows 11).
+    """
+    if not hwnd:
+        return False
+    try:
+        return bool(user.SetWindowDisplayAffinity(hwnd, 0x11))
+    except Exception:
+        return False
 
 
 class Border:
@@ -177,6 +203,7 @@ class Border:
         user.SetWindowLongW(hwnd, -20, user.GetWindowLongW(hwnd, -20) | required)
         if user.GetWindowLongW(hwnd, -20) & required != required:
             raise RuntimeError("클릭 통과를 설정할 수 없어 테두리를 숨겼습니다.")
+        exclude_from_capture(user, hwnd)
         # HWND_TOPMOST, SWP_NOACTIVATE | SWP_SHOWWINDOW. Tk geometry strings
         # would treat a negative coordinate as a distance from the far edge.
         if not user.SetWindowPos(hwnd, -1, ox, oy, ow, oh, 0x10 | 0x40):

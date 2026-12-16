@@ -1,5 +1,23 @@
 # 변경 이력
 
+## v0.8.2 — 2026-12-16
+
+### FPS/CPU 병목·오버레이 자가 꺼짐 해결, 미래 퀘스트 테두리 50% 반투명화, 다중 퀘스트 8~12배 고속 인식 및 `]` 인게임 지도 퀘스트 핀 오버레이
+- **FPS 하락·오버레이 자가 꺼짐 근본 원인 제거 (`hover_border.py`, `full_slot_overlay.py`, `quest_auto_sync.py`, `vision_v2/engine.py`, `vision_v2/tooltip.py`, `growth_overlay.py`, `app.py`, `hover_ui.py`)**:
+  - 실게임 로그(`desktop.log`) 및 녹화 영상 분석 결과, `CAPTUREBLT` BitBlt가 자체 오버레이 테두리를 재캡처해 `frame_fingerprint`를 깨뜨리며 0.75초마다 `12 ↔ 9` 마크 진동·300~592ms 연속 OpenCV 분석·Tk 메인 스레드 700KB 템플릿 재로드를 반복하고, 열린 게임 툴팁 위에 노란 테두리를 덮어 호버 OCR을 방해(`부푼 자의 척추 |`, `skipped:panel`)하던 원인을 확인했습니다.
+  - 모든 오버레이 창(`Border`, `FullSlotOverlayWindow` 2종, `OverlayToastWindow`, `MapQuestOverlayWindow`, `GrowthOverlay`, `app.hud`)에 Win32 `WDA_EXCLUDEFROMCAPTURE (0x11)`를 적용하고 `capture_window_region_bgr_fast()`에서 `CAPTUREBLT`를 제거(순수 `SRCCOPY`)해 자가 캡처 루프를 완전히 차단했습니다(정지 화면 OpenCV **0ms**).
+  - `vision_v2/engine.py::_layout_still_valid()`의 매 프레임 전체 화면 강조 슬롯 스캔(87ms)을 캐시 셀 직접 확인(`< 1ms`)으로 대체하고, `vision_v2/tooltip.py::detect_tooltip()`의 1920×1080 전체 `bgr.max(axis=2)` 할당(55ms)을 19×350px 헤더 슬라이스 계산(`0.05ms`)으로 축소해 실게임 녹화 프레임 웜 캐시 분석을 **169.7ms → 12.9ms(13.2배 단축)**로 개선했습니다.
+  - `FullSlotOverlaySession`에 `read_qty=False`, `store.db.total_changes` 기반 지연 `library.reload()`, 호버 OCR 중 일시 대기(`is_busy_fn`), 유휴 시 적응형 백오프(`0.95s → 1.8s`), 및 열린 게임 툴팁과 겹치는 슬롯(`inter_w > 4 and inter_h > 4`) 테두리 제외를 적용했습니다.
+- **미래 퀘스트 테두리 50% 반투명 전용 레이어 (`full_slot_overlay.py`)**:
+  - `FullSlotOverlayWindow`를 주 우선순위 레이어(100% 불투명도: `Q!`/`Q?`/`₩`/`보`)와 미래 퀘스트 전용 레이어(`FUTURE_LAYER_ALPHA = 128`, `SetLayeredWindowAttributes` `LWA_COLORKEY | LWA_ALPHA`, 정확히 50% 불투명도)로 분리했습니다.
+- **다중 퀘스트 인식률 확장 및 8~12배 고속화 (`quest_names.py`, `quest_ocr.py`, `quest_auto_sync.py`, `recognition.py`)**:
+  - 단일 상주 PowerShell WinRT OCR 워커(`_QuestOcrBatch`)를 도입해 매 `F9`당 11~14회 PowerShell 콜드 스타트를 1회로 통합했습니다(일지 `14.9s → 1.77s` **8.4배**, 필드 우측 추적기 `18.2s → 1.50s` **12.1배**).
+  - `quest_names.py` `_KB`를 5종 → 33종 검증 매핑으로 확장해 카탈로그 퀘스트 한글 연결을 **36/65 → 64/65(98.5%)**로 끌어올렸으며, 비품목 탐험/스토리 퀘스트(`자크 다리의 무덤들`, `감시탑을 따라`, `우물에서 마시기` 등)도 `[탐험] ...`으로 자동 매칭·동기화·되돌리기가 가능하게 했습니다.
+  - `recognition.py` `_PUNCT`에서 세로줄(`|¦`) 노이즈를 제거(`부푼 자의 척추 |` 1회 통과)하고, `quest_ocr.py::to_jamo()`에서 CJK 한자 오독(`무 떠보기蓍`)을 제거했습니다.
+- **`]` 키 인게임 지도 테두리 인식 & 퀘스트 위치 핀·호버 공략 오버레이 (`quest_map_guide.py`, `map_overlay.py`, `hover_ui.py`, `app.py`)**:
+  - 인게임 원정 지도(M)를 연 상태에서 전역 단축키 `]`(또는 관리창 **맵 퀘스트 핀 (])**)를 누르면 1회 캡처로 정사각형 양피지 지도 테두리(세로형 일지·어두운 창고 화면 자동 거절)와 좌상단 지역명(자크의 다리·사를라 농장·어두운 숲)을 자동 판별합니다(공식 지도 3종 1920×1080 테스트 오차 ≤ 1px).
+  - 현재 캐릭터의 진행 중 퀘스트 + 해당 원정 지도 퀘스트 위치에 번호 핀을 표시하고, 핀 위에 마우스를 올리면 클릭 통과 상세 공략 카드(의뢰인·진행 상태·단계별 공략 요약·목표 아이템 실시간 창고/가방 보유·부족량·출처)를 띄웁니다. 비표시 시 백그라운드 CPU 0%, `]`/`Esc`/`F6`/창 이탈/프로필 전환 시 즉시 완전 숨김됩니다(`test_v082_perf_and_map_overlay.py` 7건 포함 전체 256/256 통과).
+
 ## v0.8.1 — 2026-12-16
 
 ### 로컬 회전 로그 추가, F9/우측 추적기 버그 수정, 데스크톱↔웹 실시간 자동 동기화 및 비동기 창고 스캔

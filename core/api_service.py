@@ -44,7 +44,7 @@ from quest_auto_sync import AutoQuestSyncController
 from recommendation import DEFAULT_PRICE, evaluate_item
 from stash_planner import get_stash_config, plan_stash_cleanup, save_stash_config
 
-APP_VERSION = "0.8.1"
+APP_VERSION = "0.8.2"
 EQUIPMENT_CATEGORIES = frozenset({"Weapons", "Armor", "Bags", "Recipes"})
 _UNSET = object()
 

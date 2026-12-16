@@ -194,7 +194,6 @@ def detect_tooltip(bgr: np.ndarray, geom: GridGeometry | None = None,
     scale = geom.scale
     if gray is None:
         gray = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY).astype(np.float32)
-    maxc = bgr.max(axis=2).astype(np.float32)
     edge_grace = max(4, int(round(6 * scale)))
 
     min_panel_w = max(130, int(round(260 * scale)))
@@ -340,8 +339,8 @@ def detect_tooltip(bgr: np.ndarray, geom: GridGeometry | None = None,
             if mean_bg12 > 36.0 or mean_bg3 > 38.0 or contrast < 15.0 or mean_rule - mean_bg3 < 12.0:
                 continue
 
-            cat_band = maxc[y + cat_y0:y + cat_y1, left + pad:right - pad]
-            title_band = maxc[y + title_text_y0:y + title_text_y1, left + pad:right - pad]
+            cat_band = bgr[y + cat_y0:y + cat_y1, left + pad:right - pad].max(axis=2)
+            title_band = bgr[y + title_text_y0:y + title_text_y1, left + pad:right - pad].max(axis=2)
             cat_ink = int(np.sum(cat_band > max(55.0, mean_bg12 + 40.0)))
             title_mask = title_band > max(120.0, mean_bg12 + 95.0)
             title_cols = np.where(np.any(title_mask, axis=0))[0]

@@ -105,9 +105,9 @@ def capture_window_region_bgr_fast(
     hbmp = gdi32.CreateCompatibleBitmap(hdc_screen, w, h)
     old_obj = gdi32.SelectObject(hdc_mem, hbmp)
     SRCCOPY = 0x00CC0020
-    CAPTUREBLT = 0x40000000
     try:
-        if not gdi32.BitBlt(hdc_mem, 0, 0, w, h, hdc_screen, x, y, SRCCOPY | CAPTUREBLT):
+        # Pure SRCCOPY (without CAPTUREBLT) excludes layered overlay windows and avoids DWM stalls.
+        if not gdi32.BitBlt(hdc_mem, 0, 0, w, h, hdc_screen, x, y, SRCCOPY):
             return None
         # Post-capture guard
         if require_foreground and int(user32.GetForegroundWindow() or 0) != int(expected_hwnd):
@@ -204,6 +204,12 @@ def commit_quest_observations(
 
     proposal = plan_quest_sync(store, obs, screen_type=stype)
     confirmed_cnt = sum(1 for m in proposal.observations if m.confidence == "confirmed")
+    for m in proposal.observations:
+        _LOG.info(
+            "Quest obs: screen=%s title=%r giver=%r -> conf=%s qid=%s (%s)",
+            stype, m.observed.title_raw, m.observed.giver_raw,
+            m.confidence, m.matched_quest_id or "-", m.evidence,
+        )
     safe_updates = [
         ch for ch in proposal.changes
         if ch.action in ("update", "clear_conflict")
@@ -211,9 +217,9 @@ def commit_quest_observations(
     if not safe_updates:
         screen_ko = "일지" if stype == "journal" else "우측 추적기"
         msg = (
-            f"{screen_ko} 퀘스트 {confirmed_cnt}건 확인됨 (이미 최신 상태 또는 변경 없음)."
+            f"{screen_ko} 관측 {len(obs)}건 · 확정 {confirmed_cnt}건 (이미 최신 상태 또는 변경 없음)."
             if confirmed_cnt > 0
-            else f"{screen_ko}에서 확정 가능한 퀘스트 변경 사항이 없습니다."
+            else f"{screen_ko} 관측 {len(obs)}건 중 확정 가능한 퀘스트가 없습니다."
         )
         return AutoQuestSyncResult(
             ok=confirmed_cnt > 0,
@@ -240,7 +246,7 @@ def commit_quest_observations(
         confirmed_count=confirmed_cnt,
         applied_count=applied,
         batch_id=batch_id,
-        message=f"[{screen_ko} 자동 동기화] 확정 {confirmed_cnt}건 중 {applied}건 반영 완료 (되돌리기 가능)",
+        message=f"[{screen_ko} 자동 동기화] 관측 {len(obs)}건 · 확정 {confirmed_cnt}건 · {applied}건 반영",
         elapsed_ms=elapsed_ms,
     )
 

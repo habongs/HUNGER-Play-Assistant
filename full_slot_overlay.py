@@ -29,12 +29,13 @@ import tkinter as tk
 from typing import Any, Callable
 
 from core.app_log import get_logger
-from hover_border import _MASK, _window_api
+from hover_border import _MASK, _window_api, exclude_from_capture
 from quest_auto_sync import capture_window_region_bgr_fast, frame_fingerprint
 from recommendation import DEFAULT_PRICE, FUTURE_COLOR, evaluate_item
 from vision_v2 import HAS_OPENCV
 
 _LOG = get_logger("full_slot_overlay")
+FUTURE_LAYER_ALPHA = 128  # 50% opacity (128 / 255) for calm future-quest borders
 
 if HAS_OPENCV:
     from vision_v2.engine import ScreenAnalysis, VisionV2Engine
@@ -74,12 +75,20 @@ def build_slot_marks(
     if analysis is None or analysis.screen_type not in _INVENTORY_SCREENS:
         return ()
     ox, oy, _bw, _bh = bounds
+    tip_rect = analysis.tooltip.panel_rect if getattr(analysis, "tooltip", None) is not None else None
     marks: list[SlotOverlayMark] = []
     for slot_id in analysis.identified:
         cell = slot_id.cell
         match = slot_id.match
         if cell.empty or cell.blocked or cell.occluded:
             continue
+        # Never paint a slot border visually over an open game tooltip panel.
+        if tip_rect is not None:
+            tx, ty, tw, th = tip_rect
+            inter_w = min(cell.x + cell.w, tx + tw) - max(cell.x, tx)
+            inter_h = min(cell.y + cell.h, ty + th) - max(cell.y, ty)
+            if inter_w > 4 and inter_h > 4:
+                continue
         if not match.item_id or match.uncertain:
             continue
         try:
@@ -126,62 +135,75 @@ def build_slot_marks(
 
 
 class FullSlotOverlayWindow:
-    """Single click-through transparent Tk/Win32 canvas rendering all prioritized slot borders."""
+    """Two-layer click-through transparent Tk/Win32 overlay (WDA_EXCLUDEFROMCAPTURE):
+      - Primary layer (`win`, 100% alpha): urgent Q! / Q? / ₩ / 보 marks
+      - Future layer (`future_win`, 50% alpha = 128/255): calm future-quest ('미') yellow borders
+    """
 
-    def __init__(self, root: tk.Misc):
-        self.win = tk.Toplevel(root, bg=_MASK, takefocus=False)
-        self.win.withdraw()
-        self.win.overrideredirect(True)
-        self.win.geometry("1x1")
-        self.canvas = tk.Canvas(self.win, bg=_MASK, highlightthickness=0, borderwidth=0)
-        self.canvas.pack(fill="both", expand=True)
+    def __init__(self, root: tk.Misc, *, future_alpha: int = FUTURE_LAYER_ALPHA):
+        self.future_alpha = max(32, min(255, int(future_alpha)))
+        self.win, self.canvas = self._make_layer(root)
+        self.future_win, self.future_canvas = self._make_layer(root)
         self._visible = False
         self._last_signature: tuple | None = None
         if sys.platform == "win32":
             self.api = _window_api()
-            self.win.attributes("-transparentcolor", _MASK)
-            self.win.update_idletasks()
+            for w in (self.win, self.future_win):
+                w.attributes("-transparentcolor", _MASK)
+                w.update_idletasks()
         else:
             self.api = None
+
+    @staticmethod
+    def _make_layer(root: tk.Misc) -> tuple[tk.Toplevel, tk.Canvas]:
+        w = tk.Toplevel(root, bg=_MASK, takefocus=False)
+        w.withdraw()
+        w.overrideredirect(True)
+        w.geometry("1x1")
+        c = tk.Canvas(w, bg=_MASK, highlightthickness=0, borderwidth=0)
+        c.pack(fill="both", expand=True)
+        return w, c
 
     @property
     def visible(self) -> bool:
         return self._visible
 
-    def show(self, marks: tuple[SlotOverlayMark, ...], bounds: tuple[int, int, int, int]) -> None:
+    def _paint_layer(
+        self,
+        win: tk.Toplevel,
+        canvas: tk.Canvas,
+        marks: list[SlotOverlayMark],
+        bounds: tuple[int, int, int, int],
+        *,
+        alpha: int = 255,
+    ) -> bool:
         if not marks:
-            self.hide()
-            return
-        if sys.platform != "win32":
-            raise RuntimeError("전체 슬롯 오버레이는 Windows에서만 사용할 수 있습니다.")
+            try:
+                win.withdraw()
+            except tk.TclError:
+                pass
+            return False
+
         left, top, width, height = bounds
-        if width < 64 or height < 64:
-            self.hide()
-            return
-
-        sig = (bounds, tuple((m.x, m.y, m.w, m.h, m.color, m.tag) for m in marks))
-        if self._visible and sig == self._last_signature:
-            return
-
-        canvas = self.canvas
         canvas.delete("all")
         min_x = min(m.x for m in marks)
         min_y = min(m.y for m in marks)
         max_x = max(m.x + m.w for m in marks)
         max_y = max(m.y + m.h for m in marks)
-        # Clamp strictly to game client bounds
         ox = max(left, min_x)
         oy = max(top, min_y)
         ow = min(left + width, max_x) - ox
         oh = min(top + height, max_y) - oy
         if ow < 10 or oh < 10:
-            self.hide()
-            return
+            try:
+                win.withdraw()
+            except tk.TclError:
+                pass
+            return False
 
         for m in marks:
             rx = m.x - ox
             ry = m.y - oy
-            # Inset 2px colored outline leaving edge 0 and bottom-right quantity digits untouched.
             canvas.create_rectangle(
                 rx + 2, ry + 2, rx + m.w - 3, ry + m.h - 3,
                 outline=m.color, width=2, tags="mark",
@@ -199,7 +221,7 @@ class FullSlotOverlayWindow:
                 )
 
         user = self.api
-        hwnd = user.GetAncestor(self.win.winfo_id(), 2)
+        hwnd = user.GetAncestor(win.winfo_id(), 2)
         if not hwnd:
             raise ctypes.WinError(ctypes.get_last_error())
         # WS_EX_NOACTIVATE | WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_TRANSPARENT
@@ -208,25 +230,63 @@ class FullSlotOverlayWindow:
         if user.GetWindowLongW(hwnd, -20) & required != required:
             self.hide()
             raise RuntimeError("클릭 통과 스타일을 적용할 수 없어 전체 슬롯 오버레이를 숨겼습니다.")
+        # Combined color-key transparency + per-layer alpha (50% = 128 for future quests).
+        if alpha < 255:
+            try:
+                user.SetLayeredWindowAttributes(hwnd, 0x00FF00FF, int(alpha), 0x03)
+            except Exception:
+                pass
+        else:
+            try:
+                user.SetLayeredWindowAttributes(hwnd, 0x00FF00FF, 255, 0x01)
+            except Exception:
+                pass
+        exclude_from_capture(user, hwnd)
         if not user.SetWindowPos(hwnd, -1, ox, oy, ow, oh, 0x10 | 0x40):
             raise ctypes.WinError(ctypes.get_last_error())
-        self._visible = True
-        self._last_signature = sig
+        return True
+
+    def show(self, marks: tuple[SlotOverlayMark, ...], bounds: tuple[int, int, int, int]) -> None:
+        if not marks:
+            self.hide()
+            return
+        if sys.platform != "win32":
+            raise RuntimeError("전체 슬롯 오버레이는 Windows에서만 사용할 수 있습니다.")
+        left, top, width, height = bounds
+        if width < 64 or height < 64:
+            self.hide()
+            return
+
+        sig = (bounds, tuple((m.x, m.y, m.w, m.h, m.color, m.tag) for m in marks))
+        if self._visible and sig == self._last_signature:
+            return
+
+        future_marks = [m for m in marks if m.tag == "미"]
+        primary_marks = [m for m in marks if m.tag != "미"]
+
+        shown_primary = self._paint_layer(self.win, self.canvas, primary_marks, bounds, alpha=255)
+        shown_future = self._paint_layer(
+            self.future_win, self.future_canvas, future_marks, bounds, alpha=self.future_alpha,
+        )
+        self._visible = bool(shown_primary or shown_future)
+        self._last_signature = sig if self._visible else None
 
     def hide(self) -> None:
         self._visible = False
         self._last_signature = None
-        try:
-            self.win.withdraw()
-        except tk.TclError:
-            pass
+        for w in (self.win, self.future_win):
+            try:
+                w.withdraw()
+            except tk.TclError:
+                pass
 
     def destroy(self) -> None:
         self._visible = False
-        try:
-            self.win.destroy()
-        except tk.TclError:
-            pass
+        for w in (self.win, self.future_win):
+            try:
+                w.destroy()
+            except tk.TclError:
+                pass
 
 
 class OverlayToastWindow:
@@ -301,6 +361,7 @@ class OverlayToastWindow:
         if user.GetWindowLongW(hwnd, -20) & required != required:
             self.hide()
             return
+        exclude_from_capture(user, hwnd)
         user.SetWindowPos(hwnd, -1, ox, oy, tw, th, 0x10 | 0x40)
         self._visible = True
         if duration_ms > 0:
@@ -341,11 +402,13 @@ class FullSlotOverlaySession:
         high_price: int,
         status: Callable[[str], None],
         *,
-        interval_sec: float = 0.75,
+        interval_sec: float = 0.95,
+        idle_interval_sec: float = 1.8,
         show_neutral: bool = False,
         capture_fn: Callable[..., Any] | None = None,
         engine=None,
         on_analysis: Callable[[ScreenAnalysis, tuple[int, int, int, int]], None] | None = None,
+        is_busy_fn: Callable[[], bool] | None = None,
     ):
         self.store = store
         self.target = target
@@ -353,10 +416,12 @@ class FullSlotOverlaySession:
         self.high_price = high_price
         self.status = status
         self.interval_sec = max(0.35, float(interval_sec))
+        self.idle_interval_sec = max(self.interval_sec, float(idle_interval_sec))
         self.show_neutral = bool(show_neutral)
         self.capture_fn = capture_fn or capture_window_region_bgr_fast
         self.engine = engine or (VisionV2Engine(store, high_price=high_price, allow_ocr_fallback=False) if HAS_OPENCV else None)
         self.on_analysis = on_analysis
+        self.is_busy_fn = is_busy_fn
 
         self.closed = False
         self.generation = 0
@@ -365,6 +430,8 @@ class FullSlotOverlaySession:
         self._last_epoch = -1
         self._last_cache_ver = -1
         self._last_db_changes = -1
+        self._last_lib_changes = -1
+        self._unchanged_streak = 0
         self._pending: tuple[int, int, tuple[int, int, int, int], queue.SimpleQueue] | None = None
         self.last_analysis: ScreenAnalysis | None = None
         self.last_marks: tuple[SlotOverlayMark, ...] = ()
@@ -397,8 +464,11 @@ class FullSlotOverlaySession:
             or self.store.db.total_changes != self._last_db_changes
         )
 
-        # Reload learned templates on the main thread (SQLite check_same_thread=True safe).
-        self.engine.library.reload()
+        # Reload learned templates ONLY when SQLite actually changed (avoids 700KB JSON decode every tick!).
+        cur_changes = self.store.db.total_changes
+        if cur_changes != self._last_lib_changes:
+            self.engine.library.reload()
+            self._last_lib_changes = cur_changes
 
         def run() -> None:
             try:
@@ -410,7 +480,8 @@ class FullSlotOverlaySession:
                 if fp and fp == prev_fp and not force_reval:
                     q.put(("unchanged", None, fp))
                     return
-                analysis = self.engine.analyze_screen(bgr, evaluate_hints=False, use_cache=True)
+                # Skip 114-slot digit OCR (read_qty=False): borders only need item_id (~5x faster, <65ms!).
+                analysis = self.engine.analyze_screen(bgr, evaluate_hints=False, use_cache=True, read_qty=False)
                 q.put(("ok", analysis, fp))
             except Exception as exc:
                 q.put(("error", exc, ""))
@@ -438,9 +509,11 @@ class FullSlotOverlaySession:
         if kind == "unchanged":
             self.stats["captures"] += 1
             self.stats["skipped_unchanged"] += 1
+            self._unchanged_streak = min(10, self._unchanged_streak + 1)
             return
         if kind == "error":
             self.overlay.hide()
+            self._unchanged_streak = 0
             _LOG.error("Full-slot overlay worker error: %s", payload)
             self.status(f"전체 슬롯 분석 오류: {payload}")
             return
@@ -448,6 +521,7 @@ class FullSlotOverlaySession:
         analysis: ScreenAnalysis = payload
         self.stats["captures"] += 1
         self.stats["analyses"] += 1
+        self._unchanged_streak = 0
         self._last_fp = fp
         self._last_epoch = epoch
         self._last_cache_ver = getattr(self.store, "_cache_version", 0)
@@ -494,5 +568,10 @@ class FullSlotOverlaySession:
             self._receive(sample)
             return
         if now >= self._next_check:
-            self._next_check = now + self.interval_sec
+            if self.is_busy_fn is not None and self.is_busy_fn():
+                # Pause full-slot capture while Hover OCR is actively running to prevent CPU spikes.
+                self._next_check = now + 0.35
+                return
+            delay = self.idle_interval_sec if self._unchanged_streak >= 2 else self.interval_sec
+            self._next_check = now + delay
             self._submit(sample.hwnd, sample.bounds)

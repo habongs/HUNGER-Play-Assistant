@@ -24,6 +24,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import threading
 import uuid
 
 from locres import norm
@@ -84,6 +85,9 @@ def to_jamo(text: str) -> str:
             jong = _JONGSEONG[idx % 28]
             if jong:
                 out.append(jong)
+        elif 0x4E00 <= code <= 0x9FFF:
+            # Skip stray CJK Hanja glyphs misread from decorative HUD icons beside Korean text.
+            continue
         elif ch.isalnum():
             out.append(ch)
     return "".join(out)
@@ -253,11 +257,146 @@ def parse_objective_line(line: str, *, strikethrough: bool = False) -> ObservedO
     )
 
 
+_BATCH_OCR_PS = r"""
+$ErrorActionPreference = 'Stop'
+[Console]::InputEncoding = [System.Text.UTF8Encoding]::new($false)
+[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+Add-Type -AssemblyName System.Runtime.WindowsRuntime
+$asTask = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object {
+  $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1'
+})[0]
+function Await($op, $type) {
+  $t = $asTask.MakeGenericMethod($type).Invoke($null, @($op))
+  $t.Wait() | Out-Null
+  return $t.Result
+}
+$null = [Windows.Storage.StorageFile, Windows.Storage, ContentType=WindowsRuntime]
+$null = [Windows.Graphics.Imaging.BitmapDecoder, Windows.Graphics.Imaging, ContentType=WindowsRuntime]
+$null = [Windows.Media.Ocr.OcrEngine, Windows.Media.Ocr, ContentType=WindowsRuntime]
+$null = [Windows.Globalization.Language, Windows.Globalization, ContentType=WindowsRuntime]
+$engine = [Windows.Media.Ocr.OcrEngine]::TryCreateFromLanguage([Windows.Globalization.Language]::new('ko'))
+if ($null -eq $engine) { $engine = [Windows.Media.Ocr.OcrEngine]::TryCreateFromUserProfileLanguages() }
+while ($null -ne ($line = [Console]::In.ReadLine())) {
+  if ($line -eq '__EXIT__') { break }
+  try {
+    $file = Await ([Windows.Storage.StorageFile]::GetFileFromPathAsync($line)) ([Windows.Storage.StorageFile])
+    $stream = Await ($file.OpenAsync([Windows.Storage.FileAccessMode]::Read)) ([Windows.Storage.Streams.IRandomAccessStream])
+    try {
+      $dec = Await ([Windows.Graphics.Imaging.BitmapDecoder]::CreateAsync($stream)) ([Windows.Graphics.Imaging.BitmapDecoder])
+      $bmp = Await ($dec.GetSoftwareBitmapAsync()) ([Windows.Graphics.Imaging.SoftwareBitmap])
+      try {
+        $res = Await ($engine.RecognizeAsync($bmp)) ([Windows.Media.Ocr.OcrResult])
+        $texts = @($res.Lines | ForEach-Object { $_.Text })
+      } finally { $bmp.Dispose() }
+    } finally { $stream.Dispose() }
+    [Console]::Out.WriteLine((ConvertTo-Json -Compress -InputObject $texts))
+  } catch {
+    [Console]::Out.WriteLine('[]')
+  }
+  [Console]::Out.Flush()
+}
+"""
+
+_OCR_TLS = threading.local()
+
+
+class _QuestOcrBatch:
+    """Single-process persistent Windows WinRT OCR worker for one Journal/Tracker scan (~10x faster)."""
+
+    def __init__(self, cancel=None):
+        self.cancel = cancel
+        self.proc: subprocess.Popen | None = None
+        self._prev = None
+
+    def __enter__(self):
+        self._prev = getattr(_OCR_TLS, "batch", None)
+        if self._prev is None and sys.platform == "win32":
+            flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+            try:
+                self.proc = subprocess.Popen(
+                    [
+                        "powershell",
+                        "-NoLogo",
+                        "-NoProfile",
+                        "-NonInteractive",
+                        "-WindowStyle",
+                        "Hidden",
+                        "-Command",
+                        _BATCH_OCR_PS,
+                    ],
+                    stdin=subprocess.PIPE,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.DEVNULL,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    creationflags=flags,
+                )
+                _OCR_TLS.batch = self
+            except OSError:
+                self.proc = None
+        return self
+
+    def read_path(self, path: Path) -> list[str] | None:
+        if self.proc is None or self.proc.poll() is not None:
+            return None
+        if self.cancel is not None and self.cancel.is_set():
+            self.close()
+            raise CancelledError("취소됨")
+        assert self.proc.stdin is not None and self.proc.stdout is not None
+        try:
+            self.proc.stdin.write(str(path) + "\n")
+            self.proc.stdin.flush()
+            out_line = self.proc.stdout.readline()
+            if not out_line:
+                return None
+            data = json.loads(out_line)
+            if isinstance(data, list):
+                return [str(x) for x in data if str(x).strip()]
+            if isinstance(data, str) and data.strip():
+                return [data.strip()]
+            return []
+        except CancelledError:
+            raise
+        except Exception:
+            self.close()
+            return None
+
+    def close(self) -> None:
+        p, self.proc = self.proc, None
+        if p is not None:
+            try:
+                if p.stdin:
+                    p.stdin.write("__EXIT__\n")
+                    p.stdin.flush()
+            except Exception:
+                pass
+            try:
+                p.wait(timeout=0.8)
+            except Exception:
+                try:
+                    p.kill()
+                except Exception:
+                    pass
+            for pipe in (p.stdin, p.stdout):
+                if pipe is not None:
+                    try:
+                        pipe.close()
+                    except Exception:
+                        pass
+
+    def __exit__(self, *_exc):
+        if getattr(_OCR_TLS, "batch", None) is self:
+            _OCR_TLS.batch = self._prev
+        self.close()
+        return False
+
+
 def _ocr_bgr_crop(bgr_crop, *, scale: int = 3, invert_light_text: bool = False, cancel=None) -> list[str]:
     """Run Windows OCR on an in-memory BGR crop via a temporary PNG (never saved to repo).
 
-    Preserves native RGB contrast (which Windows OCR handles far better than naive grayscale inversion)
-    with clean bicubic upscaling and padding.
+    Reuses the active `_QuestOcrBatch` PowerShell worker when inside a Journal/Tracker scan
+    to eliminate ~1.3s/crop cold-start overhead (15-18s -> ~1.5-2.2s).
     """
     from win_ocr import recognize
 
@@ -266,7 +405,6 @@ def _ocr_bgr_crop(bgr_crop, *, scale: int = 3, invert_light_text: bool = False, 
     img = bgr_crop
     if scale > 1:
         img = cv2.resize(img, None, fx=scale, fy=scale, interpolation=cv2.INTER_CUBIC)
-    # Pad using edge border color so Windows OCR does not clip first/last glyphs
     border_val = tuple(int(v) for v in np.median(img[0], axis=0)) if img.ndim == 3 else int(np.median(img[0]))
     img = cv2.copyMakeBorder(img, 10, 10, 14, 14, cv2.BORDER_CONSTANT, value=border_val)
     with tempfile.NamedTemporaryFile(suffix=".png", delete=False) as tf:
@@ -276,6 +414,11 @@ def _ocr_bgr_crop(bgr_crop, *, scale: int = 3, invert_light_text: bool = False, 
         if not ok:
             return []
         tmp_path.write_bytes(buf.tobytes())
+        batch = getattr(_OCR_TLS, "batch", None)
+        if batch is not None:
+            res = batch.read_path(tmp_path)
+            if res is not None:
+                return res
         return recognize(path=tmp_path, language="ko", cancel=cancel)
     finally:
         try:
@@ -523,69 +666,70 @@ def read_journal_bgr(bgr, cancel=None) -> tuple[str, list[ObservedQuest]]:
         return "not_journal", []
 
     cards = _segment_journal_left_cards(bgr, parch[0])
-    center_title, center_objs = _extract_parchment_objectives(bgr, parch, cancel=cancel)
-    right_giver = _extract_journal_right_giver(bgr, parch, cancel=cancel)
+    with _QuestOcrBatch(cancel=cancel):
+        center_title, center_objs = _extract_parchment_objectives(bgr, parch, cancel=cancel)
+        right_giver = _extract_journal_right_giver(bgr, parch, cancel=cancel)
 
-    observed: list[ObservedQuest] = []
-    selected_bound = False
+        observed: list[ObservedQuest] = []
+        selected_bound = False
 
-    for x, y, cw, ch, is_selected in cards:
-        if cancel is not None and cancel.is_set():
-            raise CancelledError("취소됨")
-        card_bgr = bgr[y:y + ch, x:x + cw]
-        card_lines = _ocr_bgr_crop(card_bgr, scale=3, cancel=cancel)
-        g_raw = ""
-        t_raw = ""
-        if len(card_lines) >= 2:
-            g_raw = card_lines[0].strip()
-            t_raw = " ".join(card_lines[1:]).strip()
-        elif len(card_lines) == 1:
-            t_raw = card_lines[0].strip()
-        # General split when OCR merges the Latin/ASCII NPC header onto the same line as a Korean title
-        # (e.g. 'M R S W T 롱보이' or 'RE YNA IILD 무장' while card_lines[0] was a small marker digit).
-        if t_raw and not canonical_giver(g_raw):
-            m_mix = re.match(r"^([A-Za-z0-9\s\.\-']{3,}?)\s+([가-힣].*)$", t_raw)
-            if m_mix and canonical_giver(m_mix.group(1)):
-                g_raw = m_mix.group(1).strip()
-                t_raw = m_mix.group(2).strip()
-        # Strip isolated trailing single-digit/marker icon noise (e.g. '피부 아래 0' -> '피부 아래')
-        if t_raw:
-            t_raw = re.sub(r"\s+[0Oo◎●○]$", "", t_raw).strip()
-        if not t_raw and not g_raw:
-            continue
+        for x, y, cw, ch, is_selected in cards:
+            if cancel is not None and cancel.is_set():
+                raise CancelledError("취소됨")
+            card_bgr = bgr[y:y + ch, x:x + cw]
+            card_lines = _ocr_bgr_crop(card_bgr, scale=3, cancel=cancel)
+            g_raw = ""
+            t_raw = ""
+            if len(card_lines) >= 2:
+                g_raw = card_lines[0].strip()
+                t_raw = " ".join(card_lines[1:]).strip()
+            elif len(card_lines) == 1:
+                t_raw = card_lines[0].strip()
+            # General split when OCR merges the Latin/ASCII NPC header onto the same line as a Korean title
+            # (e.g. 'M R S W T 롱보이' or 'RE YNA IILD 무장' while card_lines[0] was a small marker digit).
+            if t_raw and not canonical_giver(g_raw):
+                m_mix = re.match(r"^([A-Za-z0-9\s\.\-']{3,}?)\s+([가-힣].*)$", t_raw)
+                if m_mix and canonical_giver(m_mix.group(1)):
+                    g_raw = m_mix.group(1).strip()
+                    t_raw = m_mix.group(2).strip()
+            # Strip isolated trailing single-digit/marker icon noise (e.g. '피부 아래 0' -> '피부 아래')
+            if t_raw:
+                t_raw = re.sub(r"\s+[0Oo◎●○]$", "", t_raw).strip()
+            if not t_raw and not g_raw:
+                continue
 
-        # Bind center objectives + right giver ONLY to the selected quest card!
-        attach_detail = False
-        if is_selected and not selected_bound:
-            attach_detail = True
-            selected_bound = True
-        elif not any(c[4] for c in cards) and center_title and jamo_similarity(t_raw, center_title) >= 0.78 and not selected_bound:
-            attach_detail = True
-            selected_bound = True
+            # Bind center objectives + right giver ONLY to the selected quest card!
+            attach_detail = False
+            if is_selected and not selected_bound:
+                attach_detail = True
+                selected_bound = True
+            elif not any(c[4] for c in cards) and center_title and jamo_similarity(t_raw, center_title) >= 0.78 and not selected_bound:
+                attach_detail = True
+                selected_bound = True
 
-        observed.append(
-            ObservedQuest(
-                source="journal_ocr",
-                title_raw=center_title if (attach_detail and center_title) else t_raw,
-                giver_raw=right_giver if (attach_detail and right_giver) else g_raw,
-                selected=attach_detail,
-                pinned=False,
-                objectives=tuple(center_objs) if attach_detail else (),
+            observed.append(
+                ObservedQuest(
+                    source="journal_ocr",
+                    title_raw=center_title if (attach_detail and center_title) else t_raw,
+                    giver_raw=right_giver if (attach_detail and right_giver) else g_raw,
+                    selected=attach_detail,
+                    pinned=False,
+                    objectives=tuple(center_objs) if attach_detail else (),
+                )
             )
-        )
 
-    # If left list cards weren't segmented cleanly but center parchment was found, still emit the selected quest
-    if not observed and center_title:
-        observed.append(
-            ObservedQuest(
-                source="journal_ocr",
-                title_raw=center_title,
-                giver_raw=right_giver,
-                selected=True,
-                pinned=False,
-                objectives=tuple(center_objs),
+        # If left list cards weren't segmented cleanly but center parchment was found, still emit the selected quest
+        if not observed and center_title:
+            observed.append(
+                ObservedQuest(
+                    source="journal_ocr",
+                    title_raw=center_title,
+                    giver_raw=right_giver,
+                    selected=True,
+                    pinned=False,
+                    objectives=tuple(center_objs),
+                )
             )
-        )
 
     return "journal", observed
 
@@ -666,7 +810,21 @@ def read_field_tracker_bgr(
     line_step = max(20, int(round(h * 0.023)))
     observed: list[ObservedQuest] = []
 
-    for idx, uy in enumerate(underline_rows):
+    with _QuestOcrBatch(cancel=cancel):
+        for idx, uy in enumerate(underline_rows):
+            observed_one = _read_one_tracker_block(
+                roi, gray, sat, val, rh, rw, h, uy, idx, underline_rows, title_h, line_step, cancel
+            )
+            if observed_one is not None:
+                observed.append(observed_one)
+
+    return ("field_tracker" if observed else "not_tracker"), observed
+
+
+def _read_one_tracker_block(
+    roi, gray, sat, val, rh, rw, h, uy, idx, underline_rows, title_h, line_step, cancel
+) -> ObservedQuest | None:
+    if True:
         ty0 = max(0, uy - title_h)
         ty1 = max(ty0 + 10, uy - 1)
         title_crop = roi[ty0:ty1, :]
@@ -781,18 +939,15 @@ def read_field_tracker_bgr(
                     objs.append(parse_objective_line(raw_line, strikethrough=is_struck))
 
         if title_raw or objs:
-            observed.append(
-                ObservedQuest(
-                    source="tracker_ocr",
-                    title_raw=title_raw,
-                    giver_raw="",
-                    selected=False,
-                    pinned=True,
-                    objectives=tuple(objs),
-                )
+            return ObservedQuest(
+                source="tracker_ocr",
+                title_raw=title_raw,
+                giver_raw="",
+                selected=False,
+                pinned=True,
+                objectives=tuple(objs),
             )
-
-    return ("field_tracker" if observed else "not_tracker"), observed
+    return None
 
 
 def read_field_tracker_screen(path: str | Path, cancel=None) -> tuple[str, list[ObservedQuest]]:
@@ -1170,6 +1325,10 @@ def match_quest_observation(store, obs: ObservedQuest, names: QuestNames | None 
     top = tuple(scored[:5])
 
     if not top:
+        # Fallback: match confirmed non-item exploration/story quests present in Korean patch `quest_titles`
+        patch_hit = _match_unlinked_patch_quest(obs, qnames, obs_title, obs_title_compact, obs_giver_canon)
+        if patch_hit is not None:
+            return patch_hit
         return MatchedQuestObservation(obs, None, "unmatched", (), f"일치 후보 없음: '{obs_title}'")
 
     best = top[0]
@@ -1187,6 +1346,12 @@ def match_quest_observation(store, obs: ObservedQuest, names: QuestNames | None 
     if exact_unique or corroborated_title or strong_objectives:
         return MatchedQuestObservation(obs, best.quest_id, "confirmed", top, best.evidence)
 
+    # Before marking ambiguous against a weak catalog hit, check if it EXACTLY matches a non-item patch quest!
+    if best.title_score < 0.85:
+        patch_hit = _match_unlinked_patch_quest(obs, qnames, obs_title, obs_title_compact, obs_giver_canon)
+        if patch_hit is not None and patch_hit.confidence == "confirmed":
+            return patch_hit
+
     # Misread title alone (no giver/objective corroboration) or close candidates -> ask user!
     return MatchedQuestObservation(
         obs,
@@ -1195,6 +1360,73 @@ def match_quest_observation(store, obs: ObservedQuest, names: QuestNames | None 
         top,
         f"모호함('{obs_title}') — 후보 선택 필요: {best.display_title} ({best.evidence})",
     )
+
+
+_GIVER_KO = {
+    "eloise": "엘루아즈",
+    "louis": "루이",
+    "piro": "피로",
+    "reynauld": "레이노",
+    "mr sweet": "스위트 씨",
+}
+
+
+def _match_unlinked_patch_quest(
+    obs: ObservedQuest,
+    qnames: QuestNames,
+    obs_title: str,
+    obs_title_compact: str,
+    obs_giver_canon: str,
+) -> MatchedQuestObservation | None:
+    """Match non-item exploration/story quests from paired Korean patch titles (strict exact or giver-corroborated)."""
+    if not obs_title_compact or len(obs_title_compact) < 2 or not qnames.titles:
+        return None
+    linked_tokens = set(qnames.links.values())
+    cands: list[QuestCandidate] = []
+    for token, t in qnames.titles.items():
+        if token in linked_tokens:
+            continue
+        labels = [t.get("ko", ""), t.get("en", ""), *t.get("aliases", ())]
+        best_sim = 0.0
+        exact = False
+        for lbl in labels:
+            lc = norm(lbl).replace(" ", "")
+            if lc and lc == obs_title_compact:
+                best_sim = 1.0
+                exact = True
+                break
+            sim = jamo_similarity(obs_title, lbl)
+            if sim > best_sim:
+                best_sim = sim
+        if best_sim >= 0.80:
+            ko_name = (t.get("ko") or "").strip()
+            g_ko = _GIVER_KO.get(obs_giver_canon, "")
+            qid = f"[탐험] {g_ko} · {ko_name}" if g_ko else f"[탐험] {ko_name}"
+            ev = "패치 퀘스트 제목 정확 일치" if exact else f"패치 퀘스트 제목 유사 {best_sim:.0%}"
+            if g_ko:
+                ev += f" + 의뢰인({g_ko})"
+            cands.append(
+                QuestCandidate(
+                    quest_id=qid,
+                    display_title=ko_name,
+                    giver=g_ko,
+                    score=round(best_sim * 0.75 + (0.20 if g_ko else 0.0), 4),
+                    title_score=round(best_sim, 4),
+                    giver_matched=bool(g_ko),
+                    objective_hits=0,
+                    evidence=ev,
+                )
+            )
+    if not cands:
+        return None
+    cands.sort(key=lambda c: (-c.score, c.quest_id))
+    best = cands[0]
+    margin = best.score - (cands[1].score if len(cands) > 1 else 0.0)
+    if best.title_score == 1.0 and (len(cands) == 1 or cands[1].title_score < 1.0):
+        return MatchedQuestObservation(obs, best.quest_id, "confirmed", tuple(cands[:3]), best.evidence)
+    if best.title_score >= 0.82 and best.giver_matched and margin >= 0.12:
+        return MatchedQuestObservation(obs, best.quest_id, "confirmed", tuple(cands[:3]), best.evidence)
+    return None
 
 
 def _snapshot_entity(store, pid: int, entity_type: str, entity_id: str) -> str | None:
@@ -1264,7 +1496,10 @@ def plan_quest_sync(
     for qid, group in merged_by_qid.items():
         q = journal.get(qid)
         if q is None:
-            continue
+            if qid.startswith("[탐험] "):
+                q = {"state": "reference_candidate", "manual_confirmed": False, "requirements": {}}
+            else:
+                continue
         snaps[("quest", qid)] = _snapshot_entity(store, pid, "quest", qid)
         cur_state = q["state"]
         manual_confirmed = bool(q.get("manual_confirmed"))
@@ -1564,6 +1799,7 @@ def apply_quest_sync(
                     source=proposal.source,
                     evidence=ch.evidence,
                     batch_id=batch_id,
+                    allow_unknown_quest=ch.quest_id.startswith("[탐험] "),
                     in_tx=True,
                 )
                 applied += 1

@@ -134,12 +134,20 @@ class VisionV2Engine:
             return False
 
         # 2. Verify tooltip appearance/disappearance/movement did not change occlusion.
-        hl = find_highlighted_slot(bgr, cache.geom)
+        # Fast-path: check cached grid cells first (< 1 ms) instead of scanning full 1920x1080 (87 ms).
+        hl = None
+        for g in cache.grids:
+            for c in g.cells:
+                if _is_highlighted_slot(bgr, c.x, c.y, c.w, c.h):
+                    hl = (c.x, c.y, c.w, c.h)
+                    break
+            if hl is not None:
+                break
         if hl is None:
             if cache.tooltip_rect is not None:
                 return False
         else:
-            tip = detect_tooltip(bgr, geom=cache.geom, slot=hl, gray=gray_u8.astype(np.float32))
+            tip = detect_tooltip(bgr, geom=cache.geom, slot=hl)
             cur_rect = tip.panel_rect if tip is not None else None
             if cur_rect != cache.tooltip_rect:
                 return False
@@ -154,7 +162,7 @@ class VisionV2Engine:
             return None
 
     def analyze_screen(self, bgr: np.ndarray, *, evaluate_hints: bool = True,
-                       use_cache: bool = True) -> ScreenAnalysis:
+                       use_cache: bool = True, read_qty: bool = True) -> ScreenAnalysis:
         """Analyze one frame: estimate geometry, classify regions, identify all visible items.
 
         When `use_cache=True` and the screen layout has not changed, re-analyzes ONLY
@@ -202,7 +210,10 @@ class VisionV2Engine:
                         cache.slot_results[key] = None
                         new_cells.append(new_cell)
                     else:
-                        qty, marker, number = read_slot_quantity(bgr, c.x, c.y, c.w, c.h)
+                        if read_qty:
+                            qty, marker, number = read_slot_quantity(bgr, c.x, c.y, c.w, c.h)
+                        else:
+                            qty, marker, number = None, "", None
                         new_cell = replace(c, empty=False, blocked=False, highlighted=lit,
                                            interior_std=std, occluded=False, qty=qty, marker=marker, number=number)
                         patch = bgr[c.y:c.y + c.h, c.x:c.x + c.w]
@@ -234,7 +245,7 @@ class VisionV2Engine:
             )
 
         # Full initial layout & slot analysis.
-        screen_type, geom, grids, landmark, tooltip = analyze_layout(bgr, gray_u8=gray_u8, detect_tip=True, read_qty=True)
+        screen_type, geom, grids, landmark, tooltip = analyze_layout(bgr, gray_u8=gray_u8, detect_tip=True, read_qty=read_qty)
         identified = []
         slot_thumbs: dict[tuple[str, int, int], np.ndarray] = {}
         slot_cells: dict[tuple[str, int, int], DetectedCell] = {}

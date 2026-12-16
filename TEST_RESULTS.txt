@@ -247,3 +247,22 @@ PASS: v0.8.1 unit & integration regressions:
 - OverlayToastWindow: Windows click-through WS_EX_TRANSPARENT|WS_EX_NOACTIVATE|WS_EX_LAYERED show/hide verified.
 - ValuationWindow async capture: executes capture & VisionV2Engine on daemon 'InventorySyncWorker' thread without blocking Tk main thread.
 NOT TESTED IN LIVE GAME AFTER v0.8.1 RESTART: Live in-game F9 click-through toast banner & automatic quest sync -> START_WEB 3-second live auto-refresh, live non-freezing dual-monitor/single-monitor stash page capture, desktop.log/web_api.log collection during gameplay, QHD/DPI scaling, FPS/1% low impact, and game policy approval.
+
+v0.8.2 FPS/CPU Optimization, Self-Capture Fix, 50% Future Border, Multi-Quest 8-12x Batch OCR & `]` In-Game Map Quest Pin Overlay (2026-12-16 KST)
+Environment: Python 3.13.17, Tk 8.6.15, SQLite 3.50.4, Windows PowerShell 5.1; .venv with opencv-python-headless 5.1.0.95 + numpy 2.5.5.
+PASS: compileall (., core, games, vision_v2), 256/256 unittest cases in 84.118 s (0 failures, 0 errors, 0 skips; includes 7 new v0.8.2 tests in test_v082_perf_and_map_overlay.py).
+PASS: verify.py (907 items / 11,398 strings per version / 907 mapped / 290 changed / 0 held) and verify_planner.py (65 quest labels / 136 requirements).
+PASS: Performance & bottleneck benchmarks (real gameplay video frame f_0024_0.80s.png, Import/일지/진행 중인 퀘스트.png, samples/.../cb223a/frame.jpg):
+- VisionV2 warm cached screen analysis: 169.7 ms -> 12.9 ms (13.2x faster; eliminated 87 ms full-frame highlight scan in _layout_still_valid and 55 ms full-frame bgr.max allocation in detect_tooltip); cold analysis 416.6 ms -> 306.2 ms.
+- Static-frame idle full-slot CPU: previously 300-592 ms continuous loop every 0.75 s due to CAPTUREBLT self-capture oscillation (12 <-> 9 marks); now 0.0 ms OpenCV via WDA_EXCLUDEFROMCAPTURE (0x11) + pure SRCCOPY BitBlt + lazy library.reload() + read_qty=False + is_busy_fn pause.
+- F9 single-session persistent PowerShell WinRT OCR batch (_QuestOcrBatch): Journal 14,893 ms -> 1,773 ms (8.4x faster, 5/5 confirmed); Field Right Tracker 18,179 ms -> 1,501 ms (12.1x faster).
+- Korean patch quest catalog linking: 36/65 (55.4%) -> 64/65 (98.5%) on cloned user DB + non-item exploration/story quests ('자크 다리의 무덤들' etc.) matched as '[탐험] ...' with transactional apply & undo.
+- In-game square map border & title detection on all 3 official expedition maps (Import/지도/*.png embedded in 1920x1080): detected (529, 110, 862, 860) vs truth (530, 110, 860, 860) (<= 1 px error), correctly identified jacques_bridge / sarlat_farm / sombre_forest, rejected portrait Journal parchment and dark Stash screens.
+PASS: test_v082_perf_and_map_overlay.py (7/7):
+- Tooltip-overlap slot border exclusion (adjacent hovered slot preserved; slots genuinely covered by open tooltip panel skipped).
+- Dedicated future-quest layered window verified via Win32 GetLayeredWindowAttributes: bAlpha == 128 (exact 50% opacity), LWA_COLORKEY | LWA_ALPHA (0x03).
+- FullSlotOverlaySession: pauses during active hover OCR (is_busy_fn), calls analyze_screen(read_qty=False), reloads library lazily only on DB change, skips unchanged fingerprints.
+- Vertical-bar '|' stripping ('부푼 자의 척추 |') & CJK Hanja stripping ('무 떠보기蓍') + non-item '[탐험]' quest sync & undo.
+- MapQuestOverlayWindow: Win32 click-through pin rendering, cursor-hover quest detail card with live stock/shortage lines, and full hide().
+PASS: Read-only integrity check on user's live DB (%LOCALAPPDATA%\HungerLocalAssistant\hunger.sqlite3): untouched, PRAGMA integrity_check = ok (907 active items, 2 profiles, 41 stock rows, 1 quest_prog, 132 OpenCV templates, 886 legacy tooltips).
+NOT TESTED IN LIVE GAME AFTER v0.8.2 RESTART: Live in-game FPS/1% low after WDA_EXCLUDEFROMCAPTURE + SRCCOPY fix, live hover stability on items that previously vanished, live 50% future-quest yellow border visual balance, live F9 multi-quest speed/accuracy on live Journal & Right Tracker, live `]` hotkey in-game map detection & pin hover detail card on all 3 maps, QHD/DPI scaling, and game policy approval.

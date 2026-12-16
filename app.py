@@ -64,7 +64,7 @@ class App:
         self.hot_events = queue.Queue()
         self.hot_thread_id = None
         self.windows = {}
-        root.title(f"{GAME_SPEC.app_title_prefix} · v0.8.1")
+        root.title(f"{GAME_SPEC.app_title_prefix} · v0.8.2")
         root.geometry("1160x780")
         root.minsize(920, 640)
         style = ttk.Style(root)
@@ -228,6 +228,7 @@ class App:
         root.bind("<F7>", lambda _: self.show_main() if 601 not in self.hotkeys else None)
         root.bind_all("<F8>", lambda _: self.scan_once() if 602 not in self.hotkeys else None)
         root.bind("<F9>", lambda _: self.hover.sync_quests_now(from_button=True) if 603 not in self.hotkeys else None)
+        root.bind("<bracketright>", lambda _: self.hover.toggle_map_overlay(from_button=True) if 604 not in self.hotkeys else None)
         self.register_hotkeys()
         self.refresh()
         self.root.after(100, self.poll_hotkeys)
@@ -405,6 +406,14 @@ class App:
                 err9 = ctypes.get_last_error()
                 _LOG.warning("Global F9 registration failed (win_err=%d)", err9)
                 self.hot_events.put(-3)
+            # Optional ] (VK_OEM_6 = 0xDD) in-game map quest pin overlay toggle.
+            if u.RegisterHotKey(None, 604, 0x4000, 0xDD):
+                self.hotkeys.append(604)
+                _LOG.info("Global hotkey registered: ] (id=604)")
+            else:
+                err_br = ctypes.get_last_error()
+                _LOG.warning("Global ] registration failed (win_err=%d)", err_br)
+                self.hot_events.put(-4)
             try:
                 while u.GetMessageW(ctypes.byref(m), None, 0, 0) > 0:
                     if m.message == 0x312:
@@ -437,8 +446,13 @@ class App:
                 elif event == 603:
                     _LOG.info("Global hotkey F9 pressed")
                     self.hover.sync_quests_now(from_button=False)
+                elif event == 604:
+                    _LOG.info("Global hotkey ] pressed")
+                    self.hover.toggle_map_overlay(from_button=False)
                 elif event == -3:
                     self.hover.status("전역 F9 단축키가 다른 프로그램과 충돌했습니다 · [퀘스트 지금 읽기] 버튼 또는 자동 추적을 사용하세요.")
+                elif event == -4:
+                    self.hover.status("전역 ] 단축키가 다른 프로그램과 충돌했습니다 · [맵 퀘스트 핀 (])] 버튼을 사용하세요.")
                 elif event == -2 and self.tool("scan"):
                     self.tool("scan").status.set("전역 F8 충돌 · 창 안의 영역 1회 인식 버튼을 사용하세요.")
                 elif event == -1:
@@ -462,7 +476,7 @@ class App:
             self.tool("growth").hide_overlay()
 
     def toggle_hud(self):
-        if self.hud_visible or self.hover.session or self.hover.full_session:
+        if self.hud_visible or self.hover.session or self.hover.full_session or self.hover.map_ctrl.visible:
             self.hide_hud()
             return
         if self.hover.mode.get():
@@ -483,6 +497,10 @@ class App:
             u.SetWindowLongW.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_long]
             h = u.GetParent(self.hud.winfo_id()) or self.hud.winfo_id()
             u.SetWindowLongW(h, -20, u.GetWindowLongW(h, -20) | 0x20 | 0x08000000 | 0x00080000)
+            try:
+                u.SetWindowDisplayAffinity(ctypes.c_void_p(h), ctypes.c_uint32(0x11))
+            except Exception:
+                pass
 
     def setup_downloads(self):
         if self.pending:

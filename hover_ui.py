@@ -19,6 +19,7 @@ from hover_border import Border
 from hover_ocr import HoverOCR
 from hover_target import WindowsTarget
 from loot_hint import COLORS, DEFAULT_PRICE, LEGEND
+from map_overlay import MapQuestOverlayController
 from quest_auto_sync import AutoQuestSyncController
 from quest_ocr import get_active_window_bounds
 from recommendation import FUTURE_COLOR
@@ -47,6 +48,7 @@ class HoverBar:
         self.session = self.border = self.timer = None
         self.full_overlay = self.full_session = self.full_timer = None
         self.toast = None
+        self.map_ctrl = MapQuestOverlayController(app, self.status, self._show_toast)
         self.quest_sync = AutoQuestSyncController(app.s, cooldown_sec=12.0)
         self._quest_queue = queue.SimpleQueue()
         self._quest_busy = False
@@ -117,6 +119,12 @@ class HoverBar:
             command=lambda: self.sync_quests_now(from_button=True),
             state="normal" if HAS_OPENCV else "disabled",
         ).pack(side="left", padx=(8, 0))
+        ttk.Button(
+            row2,
+            text="맵 퀘스트 핀 (])",
+            command=lambda: self.toggle_map_overlay(from_button=True),
+            state="normal" if HAS_OPENCV else "disabled",
+        ).pack(side="left", padx=(6, 0))
         ttk.Button(
             row2,
             text="창고·가방 재고 동기화 (v0.8.0)",
@@ -255,6 +263,13 @@ class HoverBar:
         if win and hasattr(win, "select_sync_tab"):
             win.select_sync_tab()
 
+    def toggle_map_overlay(self, *, from_button: bool = False):
+        if not HAS_OPENCV:
+            self.status("OpenCV(cv2)가 없어 맵 퀘스트 오버레이를 실행할 수 없습니다.")
+            return
+        target = self.targets.get(self.combo.get()) if self.combo.get() != AUTO else None
+        self.map_ctrl.toggle(target=target, allow_visible=from_button)
+
     def _show_toast(self, text: str, *, bounds=None, color: str = "#53F291", duration_ms: int = 2600):
         if sys.platform != "win32":
             return
@@ -390,6 +405,7 @@ class HoverBar:
                 self.full_overlay,
                 int(raw),
                 self.status,
+                is_busy_fn=lambda: bool(self.session and self.session.pending),
             )
             self.status("전체 슬롯 색상 테두리 대기 중 · 창고/가방/상자를 열면 자동으로 우선순위 테두리를 표시합니다 (F6/Esc로 숨김).")
             self._poll_full_slot()
@@ -423,6 +439,7 @@ class HoverBar:
 
     def stop(self, reason="마우스 인식 중지 · F6을 누르면 다시 시작합니다."):
         self.stop_full_slot()
+        self.map_ctrl.hide()
         self.quest_sync.reset_for_profile_switch()
         if self.toast:
             self.toast.hide()
@@ -449,6 +466,7 @@ class HoverBar:
         self.stop()
         if self.full_overlay:
             self.full_overlay.destroy()
+        self.map_ctrl.destroy()
         if self.toast:
             self.toast.destroy()
         if self.border:

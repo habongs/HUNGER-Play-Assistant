@@ -17,6 +17,8 @@ from ctypes import wintypes
 import sys
 import tkinter as tk
 
+from hover_border import exclude_from_capture
+
 
 _MASK = "#ff00ff"
 _CARD_BG = "#111c21"
@@ -40,6 +42,11 @@ def _win_user32():
     user.GetForegroundWindow.restype = wintypes.HWND
     user.IsWindowVisible.argtypes = [wintypes.HWND]
     user.IsIconic.argtypes = [wintypes.HWND]
+    try:
+        user.SetWindowDisplayAffinity.argtypes = [wintypes.HWND, wintypes.DWORD]
+        user.SetWindowDisplayAffinity.restype = wintypes.BOOL
+    except AttributeError:
+        pass
     return user
 
 
@@ -140,6 +147,7 @@ class GrowthOverlay:
                 # WS_EX_NOACTIVATE | WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_TRANSPARENT
                 required = 0x08000000 | 0x80000 | 0x80 | 0x20
                 user.SetWindowLongW(root_hwnd, -20, user.GetWindowLongW(root_hwnd, -20) | required)
+                exclude_from_capture(user, root_hwnd)
                 self.win.geometry(f"{cw}x{ch}+{ox}+{oy}")
                 self.win.deiconify()
                 # HWND_TOPMOST (-1), SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_FRAMECHANGED

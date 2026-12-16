@@ -16,7 +16,7 @@ class Reading:
     reason: str
 
 
-_PUNCT = str.maketrans("’‘‐‑–—•·∙・", "''--------")
+_PUNCT = str.maketrans("’‘‐‑–—•·∙・", "''--------", "|¦")
 _WIDTH = str.maketrans("０１２３４５６７８９ｘＸ：，", "0123456789xX:,")
 _COUNT = re.compile(r"(?:[0-9]{1,7}|[0-9]{1,3}(?:,[0-9]{3}){1,2})\s*개?")
 _LABEL = re.compile(
