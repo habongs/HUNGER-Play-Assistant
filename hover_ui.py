@@ -32,8 +32,8 @@ AUTO = "HUNGER 자동 선택"
 PRICE_KEY = "hover.price.v1"
 ENGINE_KEY = "vision.engine.v1"
 ENGINE_LABELS = {
-    "legacy": "기본 엔진 (v0.5.4)",
-    "opencv_v2": "OpenCV 엔진 (v0.6.1)",
+    "legacy": "기본 엔진",
+    "opencv_v2": "OpenCV 엔진",
 }
 LABEL_TO_ENGINE = {v: k for k, v in ENGINE_LABELS.items()}
 
@@ -56,82 +56,101 @@ class HoverBar:
         self._quest_timer = None
         self.last_diag = None
         self.targets = {}
-        self.message = tk.StringVar(value="마우스 인식 모드를 켜면 툴팁의 아이템 이름과 아이콘 특징을 이 PC에 연결합니다.")
-        panel = ttk.Frame(app.root, padding=(12, 9, 12, 0))
+        self.message = tk.StringVar(value="마우스 인식을 켜면 커서를 올린 아이템의 추천을 표시하고 아이콘을 이 PC에 기억합니다.")
+        self.panel = panel = ttk.Frame(app.root, padding=(12, 8, 12, 0))
         panel.pack(fill="x")
-        self.switch = ttk.Checkbutton(panel, text="마우스 인식 모드", variable=self.mode,
+        panel.columnconfigure(0, weight=1)
+        controls = ttk.Frame(panel)
+        controls.grid(row=0, column=0, sticky="ew")
+        controls.columnconfigure(0, weight=1)
+        modes = ttk.Frame(controls)
+        modes.grid(row=0, column=0, sticky="w")
+        self.switch = ttk.Checkbutton(modes, text="마우스 인식", variable=self.mode,
                                       command=self.change_mode)
-        self.switch.grid(row=0, column=0, sticky="w")
-        self.combo = ttk.Combobox(panel, state="readonly", width=16, values=[AUTO],
+        self.switch.pack(side="left")
+        cv_state = "normal" if HAS_OPENCV else "disabled"
+        self.full_slot_toggle = ttk.Checkbutton(
+            modes, text="전체 칸 테두리", variable=self.full_slot_var,
+            command=self.toggle_full_slot, state=cv_state,
+        )
+        self.full_slot_toggle.pack(side="left", padx=(12, 0))
+        self.auto_quest_toggle = ttk.Checkbutton(
+            modes, text="퀘스트 자동 추적", variable=self.auto_quest_var,
+            command=self.toggle_auto_quest, state=cv_state,
+        )
+        self.auto_quest_toggle.pack(side="left", padx=(12, 0))
+
+        actions = ttk.Frame(controls)
+        actions.grid(row=0, column=1, sticky="e")
+        ttk.Button(actions, text="퀘스트 지금 읽기 F9", state=cv_state,
+                   command=lambda: self.sync_quests_now(from_button=True)).pack(side="left")
+        ttk.Button(actions, text="지도 핀 ]", state=cv_state,
+                   command=lambda: self.toggle_map_overlay(from_button=True)).pack(side="left", padx=(6, 0))
+        ttk.Button(actions, text="재고 동기화", command=self.open_stock_sync).pack(side="left", padx=(6, 0))
+        self.options_button = ttk.Button(actions, text="인식 설정 ▾", command=self.toggle_options)
+        self.options_button.pack(side="left", padx=(6, 0))
+
+        self.options = options = ttk.Frame(panel, padding=(0, 6, 0, 0))
+        options.grid(row=1, column=0, sticky="ew")
+        options.grid_remove()
+        target = ttk.Frame(options)
+        target.pack(anchor="w")
+        ttk.Label(target, text="대상 창").pack(side="left")
+        self.combo = ttk.Combobox(target, state="readonly", width=21, values=[AUTO],
                                   postcommand=self.choices)
         self.combo.set(AUTO)
-        self.combo.grid(row=0, column=1, padx=8)
+        self.combo.pack(side="left", padx=(6, 16))
         self.combo.bind("<<ComboboxSelected>>", self.retarget)
-        ttk.Label(panel, text="고가 기준").grid(row=0, column=2)
-        self.price = tk.StringVar(value=app.s.get(PRICE_KEY, str(DEFAULT_PRICE)))
-        self.entry = ttk.Entry(panel, width=7, textvariable=self.price, justify="right")
-        self.entry.grid(row=0, column=3, padx=4)
-        ttk.Label(panel, text="동/개").grid(row=0, column=4)
-        self.bag_toggle = ttk.Checkbutton(panel, text="가방 칸 함께 읽기", variable=self.bag)
-        self.bag_toggle.grid(row=0, column=5, sticky="w", padx=(10, 0))
+        ttk.Label(target, text="인식 방식").pack(side="left")
         saved_engine = app.s.get(ENGINE_KEY, "legacy")
         if saved_engine == "opencv_v2" and not HAS_OPENCV:
             saved_engine = "legacy"
         self.engine_var = tk.StringVar(value=ENGINE_LABELS.get(saved_engine, ENGINE_LABELS["legacy"]))
         engine_choices = [ENGINE_LABELS["legacy"], ENGINE_LABELS["opencv_v2"]] if HAS_OPENCV else [ENGINE_LABELS["legacy"]]
-        self.engine_combo = ttk.Combobox(panel, state="readonly", width=18, values=engine_choices,
+        self.engine_combo = ttk.Combobox(target, state="readonly", width=15, values=engine_choices,
                                          textvariable=self.engine_var)
-        self.engine_combo.grid(row=0, column=6, padx=(8, 0))
+        self.engine_combo.pack(side="left", padx=(6, 12))
         self.engine_combo.bind("<<ComboboxSelected>>", self.change_engine)
-        self.diag_button = ttk.Button(panel, text="진단 저장", command=self.save_diag)
-        self.diag_button.grid(row=0, column=7, padx=(6, 0))
-        key = tk.Frame(panel, bg="#132126", padx=4, pady=3)
-        key.grid(row=0, column=8, sticky="e", padx=(8, 0))
+        self.diag_button = ttk.Button(target, text="진단 저장", command=self.save_diag)
+        self.diag_button.pack(side="left")
+        rules = ttk.Frame(options)
+        rules.pack(anchor="w", pady=(5, 0))
+        ttk.Label(rules, text="고가 기준").pack(side="left")
+        self.price = tk.StringVar(value=app.s.get(PRICE_KEY, str(DEFAULT_PRICE)))
+        self.entry = ttk.Entry(rules, width=9, textvariable=self.price, justify="right")
+        self.entry.pack(side="left", padx=5)
+        ttk.Label(rules, text="동/개").pack(side="left")
+        self.bag_toggle = ttk.Checkbutton(rules, text="가방 칸 함께 읽기", variable=self.bag)
+        self.bag_toggle.pack(side="left", padx=(16, 0))
+        key = tk.Frame(options, bg="#132126", padx=4, pady=3)
+        key.pack(anchor="w", pady=(5, 0))
         for kind, label in LEGEND.items():
             tk.Label(key, text=f"□ {label}", background="#132126", foreground=COLORS[kind],
                      font=("맑은 고딕", 10, "bold"), padx=3).pack(side="left")
         tk.Label(key, text="□ 미래 퀘스트", background="#132126", foreground=FUTURE_COLOR,
                  font=("맑은 고딕", 10, "bold"), padx=3).pack(side="left")
-        panel.columnconfigure(8, weight=1)
-        ttk.Label(panel, textvariable=self.message, wraplength=920, foreground="#175f50").grid(
-            row=1, column=0, columnspan=9, sticky="w", pady=(4, 0))
-        row2 = ttk.Frame(panel)
-        row2.grid(row=2, column=0, columnspan=9, sticky="w", pady=(4, 2))
-        self.full_slot_toggle = ttk.Checkbutton(
-            row2,
-            text="전체 슬롯 색상 테두리 (v0.7.5)",
-            variable=self.full_slot_var,
-            command=self.toggle_full_slot,
-            state="normal" if HAS_OPENCV else "disabled",
-        )
-        self.full_slot_toggle.pack(side="left")
-        self.auto_quest_toggle = ttk.Checkbutton(
-            row2,
-            text="퀘스트 자동 추적 (일지·추적기)",
-            variable=self.auto_quest_var,
-            command=self.toggle_auto_quest,
-            state="normal" if HAS_OPENCV else "disabled",
-        )
-        self.auto_quest_toggle.pack(side="left", padx=(10, 0))
-        ttk.Button(
-            row2,
-            text="퀘스트 지금 읽기 (F9)",
-            command=lambda: self.sync_quests_now(from_button=True),
-            state="normal" if HAS_OPENCV else "disabled",
-        ).pack(side="left", padx=(8, 0))
-        ttk.Button(
-            row2,
-            text="맵 퀘스트 핀 (])",
-            command=lambda: self.toggle_map_overlay(from_button=True),
-            state="normal" if HAS_OPENCV else "disabled",
-        ).pack(side="left", padx=(6, 0))
-        ttk.Button(
-            row2,
-            text="창고·가방 재고 동기화 (v0.8.0)",
-            command=self.open_stock_sync,
-        ).pack(side="left", padx=(8, 0))
+        status = ttk.Label(panel, textvariable=self.message, width=1, wraplength=860, foreground="#175f50")
+        status.grid(row=2, column=0, sticky="ew", pady=(4, 0))
+
+        def fit_controls(event):
+            # Measure rendered text so a larger Windows font can wrap the two groups.
+            stacked = modes.winfo_reqwidth() + actions.winfo_reqwidth() + 12 > event.width
+            if int(actions.grid_info()["row"]) != int(stacked):
+                actions.grid_configure(row=int(stacked), column=0 if stacked else 1,
+                                       sticky="w" if stacked else "e", pady=(4 if stacked else 0, 0))
+            status.configure(wraplength=max(100, event.width - 4))
+
+        controls.bind("<Configure>", fit_controls)
         app.root.bind("<Unmap>", self.unmap, add=True)
         app.root.bind("<Escape>", lambda _: self.stop(), add=True)
+
+    def toggle_options(self):
+        if self.options.grid_info():
+            self.options.grid_remove()
+            self.options_button.configure(text="인식 설정 ▾")
+        else:
+            self.options.grid()
+            self.options_button.configure(text="인식 설정 ▴")
 
     def save_diag(self):
         """Opt-in local diagnostic export: metadata only, never screenshots or inventory."""
@@ -250,12 +269,18 @@ class HoverBar:
         if not self.session:
             return
         try:
-            self.session.tick(time.monotonic())
+            if self.map_ctrl.visible:
+                # Pause item-tooltip hover scans while user inspects the in-game map pin overlay
+                if self.border:
+                    self.border.hide()
+            else:
+                self.session.tick(time.monotonic())
         except Exception as exc:
             self.stop(f"인식 중지 · {exc} · F6으로 다시 시작")
             return
         if self.session:
-            self.timer = self.app.root.after(50 if self.session.anchor else 180, self.poll)
+            delay = 220 if self.map_ctrl.visible else (50 if self.session.anchor else 180)
+            self.timer = self.app.root.after(delay, self.poll)
 
     def open_stock_sync(self):
         self.app.open_valuation()
@@ -405,7 +430,7 @@ class HoverBar:
                 self.full_overlay,
                 int(raw),
                 self.status,
-                is_busy_fn=lambda: bool(self.session and self.session.pending),
+                is_busy_fn=lambda: bool((self.session and self.session.pending) or self.map_ctrl.visible),
             )
             self.status("전체 슬롯 색상 테두리 대기 중 · 창고/가방/상자를 열면 자동으로 우선순위 테두리를 표시합니다 (F6/Esc로 숨김).")
             self._poll_full_slot()

@@ -27,6 +27,7 @@ import re
 
 from core.decision_rules import cadence_to_cycle_with_spec, parse_quest_tag_with_spec
 from core.game_spec import GameSpec, get_active_game_spec
+from quest_chain_seed import infer_passed_prerequisites_db
 
 _ACTIVE_SPEC = get_active_game_spec()
 
@@ -282,10 +283,15 @@ class ProfileRecommendationCache:
 
         # 2. Batch-load profile quest progress (1 indexed query on IDX_HA_UserQuest_ProfileStatus)
         self.quest_status = {}
+        self.quest_manual: set[str] = set()
         for r in db.execute(
-            "SELECT quest_id, status FROM HA_UserQuestProgress WHERE profile_id=?", (pid,)
+            "SELECT quest_id, status, manual_confirmed FROM HA_UserQuestProgress WHERE profile_id=?", (pid,)
         ).fetchall():
             self.quest_status[r["quest_id"]] = r["status"]
+            if r["manual_confirmed"]:
+                self.quest_manual.add(r["quest_id"])
+        # Strict prerequisite quests already superseded by an active/completed downstream quest
+        self.passed_prereqs: set[str] = infer_passed_prerequisites_db(db, pid)
 
         # 3. Batch-load active objective needs from DB (1 indexed query via HA_V_ActiveObjectiveNeeds)
         self.quest_display = self._build_quest_display_map()
@@ -304,6 +310,9 @@ class ProfileRecommendationCache:
             if not iid:
                 continue
             qid = r["quest_id"]
+            if qid in self.passed_prereqs and qid not in self.quest_manual:
+                seen_obj_keys.add((qid, iid))
+                continue
             obj_st = r["objective_status"] or r["quest_status"]
             if obj_st in ("completed", "excluded"):
                 seen_obj_keys.add((qid, iid))
@@ -340,6 +349,9 @@ class ProfileRecommendationCache:
                     qid, "reference_candidate" if cadence == "메인" else "excluded"
                 )
                 qlabel = self.quest_display.get(qid) or qid.split("] ", 1)[-1].rsplit(" · ", 1)[-1]
+                if qid in self.passed_prereqs and qid not in self.quest_manual and st != "completed":
+                    self.completed_quests_by_item[iid].append(f"{qlabel} (선행 완료 추정)")
+                    continue
                 if st in ACTIVE_QUEST_STATUSES:
                     if (qid, iid) not in seen_obj_keys:
                         self.active_objectives_by_item[iid].append(
@@ -362,6 +374,9 @@ class ProfileRecommendationCache:
                         )
                         seen_obj_keys.add((qid, iid))
                 elif st == "reference_candidate":
+                    if qid in self.passed_prereqs:
+                        self.completed_quests_by_item[iid].append(f"{qlabel} (선행 완료 추정)")
+                        continue
                     self.reference_quests_by_item[iid].append(qlabel)
                     self.future_objectives_by_item[iid].append(
                         FutureQuestNeed(

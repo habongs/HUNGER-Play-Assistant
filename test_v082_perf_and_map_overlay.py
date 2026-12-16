@@ -129,7 +129,7 @@ class TestV082PerfOpacityAndQuestSync(unittest.TestCase):
         try:
             ov = FullSlotOverlayWindow(root)
             self.assertEqual(ov.future_alpha, FUTURE_LAYER_ALPHA)
-            self.assertEqual(FUTURE_LAYER_ALPHA, 128)
+            self.assertEqual(FUTURE_LAYER_ALPHA, 179)
             analysis = _make_analysis_with_tooltip(None)
             marks = build_slot_marks(self.store, analysis, (100, 100, 1200, 800), high_price=1000)
             ov.show(marks, (100, 100, 1200, 800))
@@ -144,7 +144,7 @@ class TestV082PerfOpacityAndQuestSync(unittest.TestCase):
             f_hwnd = u.GetAncestor(ov.future_win.winfo_id(), 2)
             key, alpha, flags = wintypes.COLORREF(), ctypes.c_ubyte(), wintypes.DWORD()
             self.assertTrue(u.GetLayeredWindowAttributes(f_hwnd, ctypes.byref(key), ctypes.byref(alpha), ctypes.byref(flags)))
-            self.assertEqual(alpha.value, 128)        # 50% opacity!
+            self.assertEqual(alpha.value, 179)        # ~70% opacity!
             self.assertEqual(flags.value & 0x03, 0x03)  # LWA_COLORKEY | LWA_ALPHA
             ov.hide()
             self.assertFalse(ov.visible)

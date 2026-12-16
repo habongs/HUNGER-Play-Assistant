@@ -368,6 +368,29 @@ CREATE TABLE IF NOT EXISTS HA_MapBookmark(
     source TEXT NOT NULL DEFAULT 'manual',
     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
+CREATE TABLE IF NOT EXISTS HA_QuestChain(
+    quest_id TEXT PRIMARY KEY,
+    chain_key TEXT NOT NULL UNIQUE,
+    giver TEXT NOT NULL DEFAULT '',
+    chain_group TEXT NOT NULL,
+    chain_order INTEGER NOT NULL CHECK(chain_order >= 1),
+    title_en TEXT NOT NULL,
+    title_ko_patch TEXT NOT NULL DEFAULT '',
+    title_ko_companion TEXT NOT NULL DEFAULT '',
+    map_id TEXT NOT NULL DEFAULT 'multi',
+    source_url TEXT NOT NULL DEFAULT '',
+    verified_date TEXT NOT NULL DEFAULT '',
+    game_build TEXT NOT NULL DEFAULT '',
+    verification_status TEXT NOT NULL DEFAULT 'cross_checked',
+    updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE TABLE IF NOT EXISTS HA_QuestPrerequisite(
+    quest_id TEXT NOT NULL,
+    prereq_quest_id TEXT NOT NULL,
+    relation_type TEXT NOT NULL DEFAULT 'strict_chain' CHECK(relation_type IN ('strict_chain','unlock_branch')),
+    verified_date TEXT NOT NULL DEFAULT '',
+    PRIMARY KEY(quest_id, prereq_quest_id)
+);
 
 CREATE INDEX IF NOT EXISTS IDX_HA_Stash_ProfileItemLoc ON HA_StashInventory(profile_id, item_id, location);
 CREATE INDEX IF NOT EXISTS IDX_HA_QuestObj_ItemQuest ON HA_QuestObjective(item_id, quest_id);
@@ -376,6 +399,8 @@ CREATE INDEX IF NOT EXISTS IDX_HA_UserQuest_ProfileStatus ON HA_UserQuestProgres
 CREATE INDEX IF NOT EXISTS IDX_HA_UserObj_ProfileStatus ON HA_UserObjectiveProgress(profile_id, status);
 CREATE INDEX IF NOT EXISTS IDX_HA_BuildStep_Order ON HA_BuildStep(build_id, step_order);
 CREATE INDEX IF NOT EXISTS IDX_HA_MapBookmark_ProfileMap ON HA_MapBookmark(profile_id, map_key, category);
+CREATE INDEX IF NOT EXISTS IDX_HA_QuestChain_GiverOrder ON HA_QuestChain(giver, chain_group, chain_order);
+CREATE INDEX IF NOT EXISTS IDX_HA_QuestPrereq_Prereq ON HA_QuestPrerequisite(prereq_quest_id, quest_id);
 
 -- 2-4. 무기·방어구·가방·제작법 보유 & 목표 체크리스트
 CREATE TABLE IF NOT EXISTS HA_EquipmentChecklist (
@@ -580,6 +605,27 @@ JOIN HA_Skill sk ON sk.skill_id = bs.skill_id
 LEFT JOIN HA_UserSkill us
        ON us.profile_id = ub.profile_id
       AND us.skill_id = bs.skill_id;
+
+CREATE VIEW IF NOT EXISTS HA_V_QuestChainProgress AS
+SELECT
+    p.profile_id,
+    qc.quest_id,
+    qc.chain_key,
+    qc.giver,
+    qc.chain_group,
+    qc.chain_order,
+    qc.title_en,
+    qc.title_ko_patch,
+    qc.title_ko_companion,
+    qc.map_id,
+    COALESCE(uqp.status, 'reference_candidate') AS status,
+    COALESCE(uqp.manual_confirmed, 0) AS manual_confirmed,
+    COALESCE(uqp.last_source, 'catalog') AS last_source
+FROM HA_UserProfile p
+CROSS JOIN HA_QuestChain qc
+LEFT JOIN HA_UserQuestProgress uqp
+       ON uqp.profile_id = p.profile_id
+      AND uqp.quest_id = qc.quest_id;
 
 -- -----------------------------------------------------------------------------
 -- 4. 기본 프로필 및 초기 설정 시드 (최초 실행 시 안전 삽입)

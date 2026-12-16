@@ -266,3 +266,21 @@ PASS: test_v082_perf_and_map_overlay.py (7/7):
 - MapQuestOverlayWindow: Win32 click-through pin rendering, cursor-hover quest detail card with live stock/shortage lines, and full hide().
 PASS: Read-only integrity check on user's live DB (%LOCALAPPDATA%\HungerLocalAssistant\hunger.sqlite3): untouched, PRAGMA integrity_check = ok (907 active items, 2 profiles, 41 stock rows, 1 quest_prog, 132 OpenCV templates, 886 legacy tooltips).
 NOT TESTED IN LIVE GAME AFTER v0.8.2 RESTART: Live in-game FPS/1% low after WDA_EXCLUDEFROMCAPTURE + SRCCOPY fix, live hover stability on items that previously vanished, live 50% future-quest yellow border visual balance, live F9 multi-quest speed/accuracy on live Journal & Right Tracker, live `]` hotkey in-game map detection & pin hover detail card on all 3 maps, QHD/DPI scaling, and game policy approval.
+LIVE-GAME FEEDBACK ON v0.8.2 (2026-12-16 KST): User confirmed zero FPS drop, zero disappearing hover overlays, working F9 quest sync, and working `]` map overlay (requested +20%p future border opacity, Sarlat Farm Spring & map pin calibration, and quest chain prerequisite ordering in DB).
+
+v0.8.3 Story Quest Chain & Prerequisite DAG (Migration v5), Journal Completed Tab Detection, Calibrated Map Pins & 70% Future Border (2026-12-16 KST)
+Environment: Python 3.13.17, Tk 8.6.15, SQLite 3.50.4, Windows PowerShell 5.1; .venv with opencv-python-headless 5.1.0.95 + numpy 2.5.5.
+PASS: compileall (., core, games, vision_v2), 260/260 unittest cases in 79.566 s (0 failures, 0 errors, 0 skips; includes 4 new v0.8.3 integration tests in test_v083_quest_chain_and_map_pins.py and updated Master SQL verbatim parity in test_schema.py).
+PASS: verify.py (907 items / 11,398 strings per version / 907 mapped / 290 changed / 0 held) and verify_planner.py (65 quest labels / 136 requirements).
+PASS: Cloned live user DB verification (WAL online backup in temp dir; real live DB untouched, PRAGMA integrity_check = ok, applied_migrations=[1,2,3,4]):
+- Migration v5 applied cleanly: HA_QuestChain = 48 story quests, HA_QuestPrerequisite = 47 acyclic DAG edges, HA_V_QuestChainProgress = 48 rows/profile.
+- Catalog quest title linking: 74/74 (100.0%, including all 65/65 item quests after adding Sweet Secrets / 일기 챙기기).
+- Superseded past quests automatically excluded from recommendations & map pins: Flour (#2 반죽 만들기) -> neutral (no active/future highlight), Charcoal (#4 마지막 불씨) -> neutral, Damp Rag (#6 꼭 필요한 것들) -> active, Votive Candle (#8 어둠 밀어내기) -> future quest.
+- Sarlat Farm map pins: reduced to ONLY 1 active pin '물 떠보기 · 분위기를 살피다 (사를라 농장 샘)' at (0.275, 0.865) (반죽 만들기 excluded); Jacques Bridge -> 4 active pins; Sombre Forest -> 2 active pins.
+- Real Journal replay (Import/일지/진행 중인 퀘스트.png): 5/5 quests detected with observed_tab='active'.
+PASS: test_v083_quest_chain_and_map_pins.py (4/4):
+- Migration v5 48 story quests, 47 acyclic edges, HA_V_QuestChainProgress view.
+- Downstream active quest suppresses non-manual passed prerequisites across recommendation.py, quest_map_guide.py, and AssistantAPIService.list_quests().
+- Companion alias ('분위기를 살피다' -> Testing The Waters), apply_quest_sync(auto_complete_prereqs=True) + 1-click Undo, and Journal Completed tab (observed_tab='completed').
+- FUTURE_LAYER_ALPHA == 179 (~70% opacity via Win32 GetLayeredWindowAttributes), 3 spring coordinates verified, edge protrusion trimming in detect_ingame_map_rect(), and personal HA_MapBookmark coordinate override.
+NOT TESTED IN LIVE GAME AFTER v0.8.3 RESTART: Live 70% future-quest border visual balance, live `]` calibrated pin placement on Sarlat Farm (0.275, 0.865) / Jacques Bridge (0.415, 0.880) / Sombre Forest (0.815, 0.435), live Journal [✓] Completed tab scan, live QHD/DPI scaling, and game policy approval.

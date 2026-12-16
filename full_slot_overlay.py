@@ -35,7 +35,7 @@ from recommendation import DEFAULT_PRICE, FUTURE_COLOR, evaluate_item
 from vision_v2 import HAS_OPENCV
 
 _LOG = get_logger("full_slot_overlay")
-FUTURE_LAYER_ALPHA = 128  # 50% opacity (128 / 255) for calm future-quest borders
+FUTURE_LAYER_ALPHA = 179  # ~70% opacity (179 / 255) for balanced future-quest borders
 
 if HAS_OPENCV:
     from vision_v2.engine import ScreenAnalysis, VisionV2Engine

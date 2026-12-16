@@ -1,6 +1,6 @@
-# Local Assistant v0.7.1 데이터베이스 (`Database/`)
+# Local Assistant v0.8.3 데이터베이스 (`Database/`)
 
-실행 앱은 기존 v0.2~v0.7.0 SQLite 파일(`%LOCALAPPDATA%\HungerLocalAssistant\hunger.sqlite3`)을 그대로 열며, **`migrations.py`가 버전별 트랜잭션(v1~v4)으로 안전하게 이관**합니다. **마스터 SQL(`00_HungerAssistant_Schema_Master.sql`) 전체를 개인 DB에 수동 실행하지 마십시오.**
+실행 앱은 기존 v0.2~v0.8.2 SQLite 파일(`%LOCALAPPDATA%\HungerLocalAssistant\hunger.sqlite3`)을 그대로 열며, **`migrations.py`가 버전별 트랜잭션(v1~v5)으로 안전하게 이관**합니다. **마스터 SQL(`00_HungerAssistant_Schema_Master.sql`) 전체를 개인 DB에 수동 실행하지 마십시오.**
 
 ## 1. 안전한 버전별 SQLite 이관 정책 (`migrations.py`)
 
@@ -12,7 +12,9 @@
   - `HA_InventoryChange`, `HA_raids`, `HA_professions`, `HA_recipe_jobs`에 `profile_id`를 추가해 캐릭터별 완전 격리(단일 프로필이면 해당 프로필 귀속, 다중 프로필이면 `profile_id=0`으로 보존해 중복 복사 방지)
   - 이미 v3까지 이관된 DB에서 누락된 카탈로그 `HA_QuestObjective`를 멱등 백필(기존 `submitted_qty`·`manual_confirmed`·`conflict_flag`·재고 무변경)
   - `HA_UserProfile`의 주/보조 직업을 `HA_professions`에 비파괴 동기화
-- 외부/시드 동기화는 검토된 로컬 성장 시드(`HA_Skill`, `HA_SkillPrerequisite`, 미수정 프리셋 `HA_Build`)에만 적용하고 **개인화 테이블은 절대 덮어쓰지 않음**
+- **Migration v5 (`v0.8.3`)**:
+  - 스토리 퀘스트 순서·선행 관계 마스터 테이블 `HA_QuestChain`(5개 NPC 스토리 48종: 영문·한글패치·HUNGER Companion 별칭·순서·지역·출처 메타데이터), `HA_QuestPrerequisite`(비순환 선행 DAG 47간선), 복합 인덱스 2종(`IDX_HA_QuestChain_GiverOrder`, `IDX_HA_QuestPrereq_Prereq`), 및 뷰 `HA_V_QuestChainProgress`를 추가하고 시드(`quest_chain_seed.py`)를 멱등 업서트합니다(개인화 테이블 무변경).
+- 외부/시드 동기화는 검토된 로컬 시드(`HA_Skill`, `HA_SkillPrerequisite`, 미수정 프리셋 `HA_Build`, `HA_QuestChain`, `HA_QuestPrerequisite`)에만 적용하고 **개인화 테이블은 절대 덮어쓰지 않음**
 
 ## 2. 런타임 DB 객체 현황 (`HA_` 테이블 / `HA_V_` 뷰)
 
@@ -20,11 +22,11 @@
 |---|---|---|
 | **기존 호환 (10종)** | `items`, `aliases`, `loc_keys`, `stock`, `preferences`, `settings`, `history`, `translation_history`, `quest_state`, `loot_sources` | v0.2~v0.6.1 호환 카탈로그·번역 이력·설정·기존 백업 테이블 |
 | **이관·프로필 (4종)** | `HA_SchemaMigration`, `HA_UserProfile`, `HA_StashInventory`, `HA_ProfilePreference` | 버전 이력, 다중 캐릭터 프로필(동일 캐릭터 중복 생성 지원), 프로필별 `stash`/`bag` 및 계정 공용 `shared_stash`(`profile_id=0`, `shared_usable` 확인 시에만 합산), 프로필별 개인 목표·보호·제작법 |
-| **퀘스트·목표·이력 (4종)** | `HA_QuestObjective`, `HA_UserQuestProgress`, `HA_UserObjectiveProgress`, `HA_QuestChangeLog` | 퀘스트 목표 정의(`collect`/`submit`/`hold`/`interact`, `consumable`), 프로필별 상태(`in_progress`/`pinned`/`satisfied`/`ready_to_turn_in`/`completed`/`excluded`/`unknown`/`reference_candidate`), 목표별 요구·제출·게임진행도·충돌 플래그, 검토·되돌리기 변경 로그 |
+| **퀘스트·체인·목표·이력 (6종)** | `HA_QuestObjective`, `HA_UserQuestProgress`, `HA_UserObjectiveProgress`, `HA_QuestChangeLog`, `HA_QuestChain`, `HA_QuestPrerequisite` | 퀘스트 목표 정의(`collect`/`submit`/`hold`/`interact`, `consumable`), 프로필별 상태(`in_progress`/`pinned`/`satisfied`/`ready_to_turn_in`/`completed`/`excluded`/`unknown`/`reference_candidate`), 목표별 요구·제출·게임진행도·충돌 플래그, 검토·되돌리기 변경 로그, 48개 스토리 퀘스트 체인 순서·별칭(`HA_QuestChain`) 및 선행 DAG(`HA_QuestPrerequisite`) |
 | **성장 가이드 (6종)** | `HA_Skill`, `HA_SkillPrerequisite`, `HA_Build`, `HA_BuildStep`, `HA_UserSkill`, `HA_UserBuild` | 비전투 숙련·규칙 로컬 시드(출처·확인일·빌드·권한·검증 상태 포함), 선행 조건, 프로필별 편집 가능 빌드(이름·색상·순서·목표 랭크), 현재 랭크·활성/비교 빌드 |
 | **인터랙티브 지도 (2종)** | `HA_MapBookmark`, `HA_map_pins` | 프로필별·층별·분류별(`quest`/`item`/`container`/`key`/`extract`/`bookmark`) 인터랙티브 마커(퀘스트/아이템 연결·메모) 및 기존 호환 `HA_map_pins` |
 | **재고·경제 기록 (5종)** | `HA_InventoryChange`, `HA_quotes`, `HA_raids`, `HA_professions`, `HA_recipe_jobs` | 프로필별 재고 동기화 되돌리기 이력(`profile_id`), 공용 상인 단가(`HA_quotes`), 프로필별 출격 손익·직업·제작법 연결(`profile_id`, 미분류 기존 기록 `profile_id=0` 보존) |
-| **런타임 뷰 (3종)** | `HA_V_ProfileStockSummary`, `HA_V_ActiveObjectiveNeeds`, `HA_V_BuildNextSteps` | 프로필 재고+사용가능 공용분 요약, 활성 퀘스트·목표 일괄 조회, 빌드 다음 투자 단계 조회 |
+| **런타임 뷰 (4종)** | `HA_V_ProfileStockSummary`, `HA_V_ActiveObjectiveNeeds`, `HA_V_BuildNextSteps`, `HA_V_QuestChainProgress` | 프로필 재고+사용가능 공용분 요약, 활성 퀘스트·목표 일괄 조회, 빌드 다음 투자 단계 조회, 프로필별 스토리 퀘스트 체인 진행 현황 조회 |
 
 `test_schema.py`는 런타임의 모든 `HA_` 테이블 및 `HA_V_` 뷰 DDL이 `Database/00_HungerAssistant_Schema_Master.sql`과 정확히 일치하는지 자동 검증합니다.
 
@@ -41,6 +43,8 @@
 | `IDX_HA_MapBookmark_ProfileMap` | `HA_MapBookmark(profile_id, map_key, category)` | 인터랙티브 지도 레이어·프로필 필터 |
 | `IDX_HA_InvChange_ProfileUndone` | `HA_InventoryChange(profile_id, undone)` | 프로필별 최근 재고 동기화 되돌리기 조회 |
 | `IDX_HA_Raids_Profile` | `HA_raids(profile_id, id)` | 프로필별 출격 일지 최신순 조회 |
+| `IDX_HA_QuestChain_GiverOrder` | `HA_QuestChain(giver, chain_group, chain_order)` | NPC별 스토리 퀘스트 체인 순서 조회 |
+| `IDX_HA_QuestPrereq_Prereq` | `HA_QuestPrerequisite(prereq_quest_id, quest_id)` | 선행 퀘스트 DAG 역탐색·후행 판별 |
 
 ---
 

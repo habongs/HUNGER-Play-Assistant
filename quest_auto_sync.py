@@ -33,6 +33,7 @@ except ImportError:
 
 from core.app_log import get_logger
 from core.sample_collector import _configure_win32_capture_api
+from quest_chain_seed import get_strict_ancestors, load_quest_prereq_graph_db
 from quest_ocr import (
     _find_parchment_box,
     apply_quest_sync,
@@ -214,7 +215,32 @@ def commit_quest_observations(
         ch for ch in proposal.changes
         if ch.action in ("update", "clear_conflict")
     ]
-    if not safe_updates:
+    # Check if confirmed downstream quests have uncompleted strict prerequisites to advance
+    confirmed_qids = {
+        m.matched_quest_id
+        for m in proposal.observations
+        if m.confidence == "confirmed" and m.matched_quest_id
+    }
+    has_pending_prereqs = False
+    if confirmed_qids:
+        graph = load_quest_prereq_graph_db(store.db)
+        ancestors = get_strict_ancestors(graph, confirmed_qids) - confirmed_qids
+        if ancestors:
+            pid = store.active_profile_id
+            existing_map = {
+                str(r["quest_id"]): (str(r["status"]), bool(r["manual_confirmed"]))
+                for r in store.db.execute(
+                    "SELECT quest_id, status, manual_confirmed FROM HA_UserQuestProgress WHERE profile_id=?",
+                    (pid,),
+                ).fetchall()
+            }
+            has_pending_prereqs = any(
+                existing_map.get(aq, ("reference_candidate", False))[0] != "completed"
+                and not existing_map.get(aq, ("reference_candidate", False))[1]
+                for aq in ancestors
+            )
+
+    if not safe_updates and not has_pending_prereqs:
         screen_ko = "일지" if stype == "journal" else "우측 추적기"
         msg = (
             f"{screen_ko} 관측 {len(obs)}건 · 확정 {confirmed_cnt}건 (이미 최신 상태 또는 변경 없음)."
@@ -233,7 +259,9 @@ def commit_quest_observations(
             skipped_reason="already_up_to_date" if confirmed_cnt > 0 else "unconfirmed",
         )
 
-    batch_id, applied = apply_quest_sync(store, proposal, apply_conflicts=False)
+    batch_id, applied = apply_quest_sync(
+        store, proposal, apply_conflicts=False, auto_complete_prereqs=True
+    )
     screen_ko = "일지" if stype == "journal" else "우측 추적기"
     _LOG.info(
         "Quest auto-sync applied: screen=%s observed=%d confirmed=%d applied=%d batch=%s (%.1fms)",

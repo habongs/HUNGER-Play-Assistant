@@ -92,10 +92,11 @@ def detect_ingame_map_rect(bgr) -> tuple[int, int, int, int] | None:
 
     kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (7, 7))
     closed = cv2.morphologyEx(parch, cv2.MORPH_CLOSE, kernel)
-    num_labels, _labels, stats, _centroids = cv2.connectedComponentsWithStats(closed, connectivity=8)
+    num_labels, labels, stats, _centroids = cv2.connectedComponentsWithStats(closed, connectivity=8)
     if num_labels <= 1:
         return None
 
+    best_lbl = None
     best_rect = None
     best_area = 0
     min_h = int(sh * 0.42)
@@ -116,12 +117,27 @@ def detect_ingame_map_rect(bgr) -> tuple[int, int, int, int] | None:
             continue
         if area > best_area:
             best_area = area
+            best_lbl = lbl
             best_rect = (rx, ry, rw, rh)
 
-    if best_rect is None:
+    if best_rect is None or best_lbl is None:
         return None
 
+    # Trim sparse edge protrusions (stray bright HUD icons / paper tears touching the border)
+    # using row/column parchment occupancy >= 42% so pins stay tightly locked on the map frame.
     rx, ry, rw, rh = best_rect
+    comp_mask = (labels[ry:ry + rh, rx:rx + rw] == best_lbl)
+    row_cov = comp_mask.mean(axis=1)
+    col_cov = comp_mask.mean(axis=0)
+    good_rows = np.where(row_cov >= 0.42)[0]
+    good_cols = np.where(col_cov >= 0.42)[0]
+    if good_rows.size >= int(rh * 0.70) and good_cols.size >= int(rw * 0.70):
+        tx0, tx1 = int(good_cols[0]), int(good_cols[-1]) + 1
+        ty0, ty1 = int(good_rows[0]), int(good_rows[-1]) + 1
+        tw_trim, th_trim = tx1 - tx0, ty1 - ty0
+        if 0.88 <= (tw_trim / max(1.0, float(th_trim))) <= 1.15:
+            rx, ry, rw, rh = rx + tx0, ry + ty0, tw_trim, th_trim
+
     mx = max(0, int(round(rx / scale)))
     my = max(0, int(round(ry / scale)))
     mw = min(w - mx, int(round(rw / scale)))

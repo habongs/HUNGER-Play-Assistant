@@ -18,6 +18,7 @@ _KB = {
     "[메인] 엘루아즈 · 최소한의 생필품": ("Damp Rag", "Bare Necessities"),
     "[메인] 피로 · 조직과 혈액": ("Dreg Head", "Tissue and Blood"),
     "[메인] 레이노 · 샤코 모자": ("Spanish Shako", "The Shako"),
+    "[메인] 레이노 · 일기 챙기기": ("Filthy François' Secret Diary", "Sweet Secrets"),
     "[메인] 루이 · 음울한 진실": ("Louis' Mother's Locket", "A Sombre Revelation"),
     "[메인] 루이 · 잠든 눈 제분소": ("Going For Help", "Sleeping Eye Mill"),
     "[메인] 스위트 씨 · 기묘한 목걸이": ("Agarwood Necklace", "An Unusual Necklace"),

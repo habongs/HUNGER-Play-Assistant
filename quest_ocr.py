@@ -29,6 +29,12 @@ import uuid
 
 from locres import norm
 from planner import UNSET
+from quest_chain_seed import (
+    CHAIN_BY_QID,
+    get_strict_ancestors,
+    load_quest_chain_meta_db,
+    load_quest_prereq_graph_db,
+)
 from quest_names import QuestNames
 from recommendation import ACTIVE_QUEST_STATUSES, parse_quest_tag
 
@@ -147,6 +153,7 @@ class ObservedQuest:
     selected: bool = False
     pinned: bool = False
     objectives: tuple[ObservedObjective, ...] = ()
+    observed_tab: str = "active"      # 'active' | 'completed' (Journal tab detection)
 
 
 @dataclass(frozen=True)
@@ -652,6 +659,39 @@ def _extract_journal_right_giver(bgr, parch_rect: tuple[int, int, int, int], can
     return ""
 
 
+def _detect_journal_tab(bgr, parch: tuple[int, int, int, int], *, cancel=None) -> str:
+    """Distinguish Journal '[!]' (진행 중인 퀘스트) vs '[✓]' (완료한 퀘스트) tab relative to parchment."""
+    h, w = bgr.shape[:2]
+    px, py, _pw, _ph = parch
+    hx0 = int(w * 0.02)
+    hx1 = max(hx0 + 40, px - int(w * 0.03))
+    hy0 = max(0, py - int(h * 0.045))
+    hy1 = min(h, py + int(h * 0.015))
+    if hy1 - hy0 < 12 or hx1 - hx0 < 40:
+        return "active"
+    strip = bgr[hy0:hy1, hx0:hx1]
+    try:
+        lines = _ocr_bgr_crop(strip, scale=2, cancel=cancel)
+    except Exception:
+        lines = []
+    joined = norm(" ".join(lines))
+    if any(tok in joined for tok in ("완료", "completed", "finished")):
+        return "completed"
+    if any(tok in joined for tok in ("진행", "active", "ongoing")):
+        return "active"
+    # Fallback: compare brightness of left [!] toggle vs right [✓] toggle on the right end of header strip
+    sw = strip.shape[1]
+    right_part = cv2.cvtColor(strip[:, int(sw * 0.68):], cv2.COLOR_BGR2GRAY)
+    rw = right_part.shape[1]
+    if rw >= 24:
+        mid = rw // 2
+        left_hi = float(np.percentile(right_part[:, :mid], 90))
+        right_hi = float(np.percentile(right_part[:, mid:], 90))
+        if right_hi - left_hi >= 35.0:
+            return "completed"
+    return "active"
+
+
 def read_journal_bgr(bgr, cancel=None) -> tuple[str, list[ObservedQuest]]:
     """Read a full Journal ('일지') BGR frame in memory using anchor & relative regions."""
     if not HAS_CV2:
@@ -667,6 +707,7 @@ def read_journal_bgr(bgr, cancel=None) -> tuple[str, list[ObservedQuest]]:
 
     cards = _segment_journal_left_cards(bgr, parch[0])
     with _QuestOcrBatch(cancel=cancel):
+        journal_tab = _detect_journal_tab(bgr, parch, cancel=cancel)
         center_title, center_objs = _extract_parchment_objectives(bgr, parch, cancel=cancel)
         right_giver = _extract_journal_right_giver(bgr, parch, cancel=cancel)
 
@@ -715,6 +756,7 @@ def read_journal_bgr(bgr, cancel=None) -> tuple[str, list[ObservedQuest]]:
                     selected=attach_detail,
                     pinned=False,
                     objectives=tuple(center_objs) if attach_detail else (),
+                    observed_tab=journal_tab,
                 )
             )
 
@@ -728,6 +770,7 @@ def read_journal_bgr(bgr, cancel=None) -> tuple[str, list[ObservedQuest]]:
                     selected=True,
                     pinned=False,
                     objectives=tuple(center_objs),
+                    observed_tab=journal_tab,
                 )
             )
 
@@ -1245,15 +1288,21 @@ def match_quest_observation(store, obs: ObservedQuest, names: QuestNames | None 
             if obs_giver_canon:
                 break
 
+    chain_meta = load_quest_chain_meta_db(store.db)
     scored: list[QuestCandidate] = []
     for qkey, q in journal.items():
-        # Collect all known titles & aliases for this quest (patch ko, patch en, aliases, catalog title)
+        # Collect all known titles & aliases for this quest (patch ko, patch en, Companion ko, aliases, catalog title)
         titles = [qkey.split("] ", 1)[-1].rsplit(" · ", 1)[-1]]
         disp = titles[0]
         if qkey in qnames.links:
             t = qnames.titles[qnames.links[qkey]]
             disp = t["ko"]
             titles.extend([t["ko"], t["en"], *t.get("aliases", ())])
+        cinfo = chain_meta.get(qkey)
+        if cinfo:
+            for extra in (cinfo.get("title_ko_patch"), cinfo.get("title_ko_companion"), cinfo.get("title_en")):
+                if extra and extra not in titles:
+                    titles.append(extra)
         # Compute best title similarity (exact or Jamo)
         best_title_sim = 0.0
         exact_title = False
@@ -1348,7 +1397,9 @@ def match_quest_observation(store, obs: ObservedQuest, names: QuestNames | None 
 
     # Before marking ambiguous against a weak catalog hit, check if it EXACTLY matches a non-item patch quest!
     if best.title_score < 0.85:
-        patch_hit = _match_unlinked_patch_quest(obs, qnames, obs_title, obs_title_compact, obs_giver_canon)
+        patch_hit = _match_unlinked_patch_quest(
+            obs, qnames, obs_title, obs_title_compact, obs_giver_canon, chain_meta=chain_meta
+        )
         if patch_hit is not None and patch_hit.confidence == "confirmed":
             return patch_hit
 
@@ -1377,16 +1428,33 @@ def _match_unlinked_patch_quest(
     obs_title: str,
     obs_title_compact: str,
     obs_giver_canon: str,
+    *,
+    chain_meta: dict[str, dict] | None = None,
 ) -> MatchedQuestObservation | None:
     """Match non-item exploration/story quests from paired Korean patch titles (strict exact or giver-corroborated)."""
     if not obs_title_compact or len(obs_title_compact) < 2 or not qnames.titles:
         return None
     linked_tokens = set(qnames.links.values())
+    # Index non-item story chain entries by normalized English/Korean title so we preserve canonical quest_id
+    chain_by_norm: dict[str, dict] = {}
+    for qid_c, cinfo in (chain_meta or CHAIN_BY_QID).items():
+        if not qid_c.startswith("[탐험] "):
+            continue
+        for lbl in (cinfo.get("title_en", ""), cinfo.get("title_ko_patch", ""), cinfo.get("title_ko_companion", "")):
+            nc = norm(lbl).replace(" ", "")
+            if nc:
+                chain_by_norm[nc] = cinfo
     cands: list[QuestCandidate] = []
     for token, t in qnames.titles.items():
         if token in linked_tokens:
             continue
         labels = [t.get("ko", ""), t.get("en", ""), *t.get("aliases", ())]
+        cinfo = (
+            chain_by_norm.get(norm(t.get("en", "")).replace(" ", ""))
+            or chain_by_norm.get(norm(t.get("ko", "")).replace(" ", ""))
+        )
+        if cinfo and cinfo.get("title_ko_companion"):
+            labels.append(cinfo["title_ko_companion"])
         best_sim = 0.0
         exact = False
         for lbl in labels:
@@ -1401,7 +1469,11 @@ def _match_unlinked_patch_quest(
         if best_sim >= 0.80:
             ko_name = (t.get("ko") or "").strip()
             g_ko = _GIVER_KO.get(obs_giver_canon, "")
-            qid = f"[탐험] {g_ko} · {ko_name}" if g_ko else f"[탐험] {ko_name}"
+            if cinfo is not None:
+                qid = cinfo["quest_id"]
+                g_ko = g_ko or cinfo.get("giver", "")
+            else:
+                qid = f"[탐험] {g_ko} · {ko_name}" if g_ko else f"[탐험] {ko_name}"
             ev = "패치 퀘스트 제목 정확 일치" if exact else f"패치 퀘스트 제목 유사 {best_sim:.0%}"
             if g_ko:
                 ev += f" + 의뢰인({g_ko})"
@@ -1505,11 +1577,14 @@ def plan_quest_sync(
         manual_confirmed = bool(q.get("manual_confirmed"))
         disp = qnames.label(qid)
         any_pinned = any(m.observed.pinned for m in group)
+        all_completed_tab = all(getattr(m.observed, "observed_tab", "active") == "completed" for m in group)
         ev = " / ".join(dict.fromkeys(f"{m.observed.source}:{m.evidence}" for m in group))
 
-        proposed_q_status = "pinned" if any_pinned else "in_progress"
+        proposed_q_status = "completed" if all_completed_tab else ("pinned" if any_pinned else "in_progress")
         quest_protected = (cur_state == "completed") or (
-            manual_confirmed and cur_state in ("excluded", "ready_to_turn_in", "satisfied")
+            manual_confirmed and cur_state in ("excluded", "ready_to_turn_in", "satisfied", "in_progress", "pinned")
+            if all_completed_tab
+            else (manual_confirmed and cur_state in ("excluded", "ready_to_turn_in", "satisfied"))
         )
         if cur_state == "completed":
             changes.append(
@@ -1726,6 +1801,7 @@ def apply_quest_sync(
     *,
     selected_choices: dict[int, str] | None = None,
     apply_conflicts: bool = True,
+    auto_complete_prereqs: bool = False,
 ) -> tuple[str, int]:
     """Apply an approved QuestSyncProposal inside ONE atomic SQLite transaction.
 
@@ -1849,6 +1925,47 @@ def apply_quest_sync(
                         in_tx=True,
                     )
                     applied += 1
+
+        # 3. Optional chain-prerequisite auto-completion (inside same atomic tx + Undo batch)
+        if auto_complete_prereqs:
+            observed_qids = {
+                m.matched_quest_id
+                for m in proposal.observations
+                if m.confidence == "confirmed" and m.matched_quest_id
+            }
+            for chosen_qid in choices.values():
+                if chosen_qid:
+                    observed_qids.add(chosen_qid)
+            if observed_qids:
+                graph = load_quest_prereq_graph_db(db)
+                ancestors = get_strict_ancestors(graph, observed_qids) - observed_qids
+                if ancestors:
+                    existing_map = {
+                        str(r["quest_id"]): (str(r["status"]), bool(r["manual_confirmed"]))
+                        for r in db.execute(
+                            "SELECT quest_id, status, manual_confirmed FROM HA_UserQuestProgress WHERE profile_id=?",
+                            (pid,),
+                        ).fetchall()
+                    }
+                    downstream_labels = ", ".join(
+                        sorted(q.split("] ", 1)[-1].rsplit(" · ", 1)[-1] for q in observed_qids)[:3]
+                    )
+                    for prereq_qid in sorted(ancestors):
+                        cur_st, cur_man = existing_map.get(prereq_qid, ("reference_candidate", False))
+                        # Preserve already completed or manually confirmed quests; advance OCR-only/reference ancestors
+                        if cur_st == "completed" or cur_man:
+                            continue
+                        store.planner.set_state(
+                            prereq_qid,
+                            "completed",
+                            manual_confirmed=False,
+                            source="chain_inferred",
+                            evidence=f"후행 퀘스트({downstream_labels}) 확인으로 선행 자동 완료",
+                            batch_id=batch_id,
+                            allow_unknown_quest=True,
+                            in_tx=True,
+                        )
+                        applied += 1
 
         db.execute("COMMIT")
     except Exception:

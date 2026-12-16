@@ -41,10 +41,11 @@ from core.sample_collector import (
 )
 from growth import GrowthGuide
 from quest_auto_sync import AutoQuestSyncController
+from quest_chain_seed import infer_passed_prerequisites_db, load_quest_chain_meta_db
 from recommendation import DEFAULT_PRICE, evaluate_item
 from stash_planner import get_stash_config, plan_stash_cleanup, save_stash_config
 
-APP_VERSION = "0.8.2"
+APP_VERSION = "0.8.3"
 EQUIPMENT_CATEGORIES = frozenset({"Weapons", "Armor", "Bags", "Recipes"})
 _UNSET = object()
 
@@ -397,9 +398,17 @@ class AssistantAPIService:
         with self._lock:
             self._sync_external()
             journal = self.store.planner.journal()
+            chain_meta = load_quest_chain_meta_db(self.store.db)
+            passed_prereqs = infer_passed_prerequisites_db(self.store.db, self.store.active_profile_id)
             quests = []
             for q in journal.values():
-                if st_f and q["state"] != st_f:
+                eff_state = q["state"]
+                inferred_passed = bool(
+                    not q.get("manual_confirmed") and eff_state != "completed" and q["key"] in passed_prereqs
+                )
+                if inferred_passed:
+                    eff_state = "completed"
+                if st_f and eff_state != st_f:
                     continue
                 if cad_f and q["cadence"] != cad_f:
                     continue
@@ -409,19 +418,37 @@ class AssistantAPIService:
                         reqs.append({"item_id": req_item_id, **req_info})
                     else:
                         reqs.append({"item_id": req_item_id, "required_qty": req_info})
+                cinfo = chain_meta.get(q["key"])
                 quests.append(
                     {
                         "key": q["key"],
                         "cadence": q["cadence"],
-                        "giver": q.get("giver", ""),
-                        "state": q["state"],
+                        "giver": q.get("giver", "") or (cinfo["giver"] if cinfo else ""),
+                        "state": eff_state,
+                        "inferred_completed": inferred_passed or (q.get("last_source") == "chain_inferred"),
+                        "chain_group": cinfo["chain_group"] if cinfo else "",
+                        "chain_group_label": cinfo["chain_group_label"] if cinfo else "",
+                        "chain_order": cinfo["chain_order"] if cinfo else None,
+                        "chain_total": cinfo["chain_total"] if cinfo else None,
+                        "title_ko_patch": cinfo["title_ko_patch"] if cinfo else "",
+                        "title_ko_companion": cinfo["title_ko_companion"] if cinfo else "",
+                        "map_id": cinfo["map_id"] if cinfo else "",
                         "manual_confirmed": bool(q.get("manual_confirmed", False)),
                         "repeat_count": int(q.get("repeat_count", 0)),
                         "conflict_note": q.get("conflict_note", ""),
                         "requirements": reqs,
                     }
                 )
-            quests.sort(key=lambda x: (x["state"] not in ("in_progress", "pinned"), x["cadence"], x["key"]))
+            quests.sort(
+                key=lambda x: (
+                    x["state"] not in ("in_progress", "pinned"),
+                    x["state"] == "completed",
+                    x["chain_group"] or "zzz",
+                    x["chain_order"] or 999,
+                    x["cadence"],
+                    x["key"],
+                )
+            )
             return {"total": len(quests), "quests": quests}
 
     def update_quest_status(self, quest_key: str, state: str) -> dict[str, Any]:

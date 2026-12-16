@@ -64,7 +64,7 @@ class App:
         self.hot_events = queue.Queue()
         self.hot_thread_id = None
         self.windows = {}
-        root.title(f"{GAME_SPEC.app_title_prefix} · v0.8.2")
+        root.title(f"{GAME_SPEC.app_title_prefix} · v0.8.3")
         root.geometry("1160x780")
         root.minsize(920, 640)
         style = ttk.Style(root)

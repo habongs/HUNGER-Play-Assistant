@@ -707,16 +707,32 @@ function renderQuests(root) {
           const opts = QUEST_STATUS_OPTIONS.map(
             ([val, lbl]) => `<option value="${val}" ${q.state === val ? "selected" : ""}>${lbl}</option>`
           ).join("");
+          const chainBadge = q.chain_order
+            ? `<span class="badge badge-neutral">${esc(q.chain_group_label || q.giver)} #${esc(q.chain_order)}/${esc(q.chain_total || q.chain_order)}</span>`
+            : "";
+          const inferredBadge = q.inferred_completed
+            ? `<span class="badge badge-essential">선행 자동 완료</span>`
+            : "";
+          const aliasParts = [q.title_ko_patch, q.title_ko_companion].filter(
+            (v, idx, arr) => v && arr.indexOf(v) === idx && !String(q.key || "").includes(v)
+          );
+          const aliasLine = aliasParts.length
+            ? ` · 별칭: ${esc(aliasParts.join(" / "))}`
+            : "";
           return `
             <div class="quest-card">
               <div class="row-between">
-                <span class="badge badge-valuable">${esc(q.cadence)}</span>
+                <div class="chip-row" style="gap:6px">
+                  <span class="badge badge-valuable">${esc(q.cadence)}</span>
+                  ${chainBadge}
+                  ${inferredBadge}
+                </div>
                 <select class="select-input" style="width: 130px; padding: 4px 8px" data-quest-state="${esc(q.key)}">
                   ${opts}
                 </select>
               </div>
               <div class="item-name-ko">${esc(q.key)}</div>
-              <div class="muted">의뢰인: ${esc(q.giver || "-")}</div>
+              <div class="muted">의뢰인: ${esc(q.giver || "-")}${aliasLine}</div>
               <div class="chip-row">${reqTags || '<span class="muted">등록된 필요품 태그 없음</span>'}</div>
             </div>
           `;
