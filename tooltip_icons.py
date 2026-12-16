@@ -50,27 +50,53 @@ def _hangul_jamo_diff_is_one(a: str, b: str) -> bool:
     return jamo_diffs == 1
 
 
-def _unique_jamo_preview_match(store, readings) -> str | None:
-    """Preview-only fallback: strictly 1 active item within 1 Hangul Jamo (never teaches icons)."""
-    rows = list(store.db.execute("SELECT id, ko FROM items WHERE active=1"))
-    hits: set[str] = set()
-    for r in readings:
-        k = _key(r.text)
-        if len(k) < 2:
+def _dropped_coda_match(query: str, target: str) -> bool:
+    """True iff equal-length Hangul keys share identical cho+jung and query only dropped 1-2 codas (e.g. '고보' -> '곤봉')."""
+    if len(query) != len(target) or len(query) < 2:
+        return False
+    diffs = 0
+    for ca, cb in zip(query, target):
+        if ca == cb:
             continue
-        local_hits = {
-            str(item_id)
-            for item_id, ko in rows
-            if ko and _hangul_jamo_diff_is_one(k, _key(ko))
-        }
-        if len(local_hits) > 1:
-            non_tut = {i for i in local_hits if not i.startswith("Tutorial_")}
-            if len(non_tut) == 1:
-                local_hits = non_tut
-        if len(local_hits) > 1:
-            return None
-        hits.update(local_hits)
-    return next(iter(hits)) if len(hits) == 1 else None
+        ja = _split_hangul_jamo(ca)
+        jb = _split_hangul_jamo(cb)
+        if ja is None or jb is None:
+            return False
+        if ja[0] == jb[0] and ja[1] == jb[1] and ja[2] == 0 and jb[2] != 0:
+            diffs += 1
+            if diffs > 2:
+                return False
+        else:
+            return False
+    return 1 <= diffs <= 2
+
+
+def _unique_jamo_preview_match(store, readings) -> str | None:
+    """Preview-only fallback: strictly 1 active item within 1 Hangul Jamo or dropped codas (never teaches icons)."""
+    rows = list(store.db.execute("SELECT id, ko FROM items WHERE active=1"))
+    for matcher in (_hangul_jamo_diff_is_one, _dropped_coda_match):
+        hits: set[str] = set()
+        ambiguous = False
+        for r in readings:
+            k = _key(r.text)
+            if len(k) < 2:
+                continue
+            local_hits = {
+                str(item_id)
+                for item_id, ko in rows
+                if ko and matcher(k, _key(ko))
+            }
+            if len(local_hits) > 1:
+                non_tut = {i for i in local_hits if not i.startswith("Tutorial_")}
+                if len(non_tut) == 1:
+                    local_hits = non_tut
+            if len(local_hits) > 1:
+                ambiguous = True
+                break
+            hits.update(local_hits)
+        if not ambiguous and len(hits) == 1:
+            return next(iter(hits))
+    return None
 
 
 def resolve_hover(store, icon, lines, alternative="", *, allow_fuzzy: bool = False):

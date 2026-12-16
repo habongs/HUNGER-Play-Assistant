@@ -376,35 +376,53 @@ function Initialize-Tooltip {
             return bins;
         }
 
+        public static int[] SlotSig(byte[] p, int width, int height, int x, int y, int slotW) {
+            if (x < 0 || y < 0 || x + slotW > width || y + 80 > height || (slotW != 80 && slotW != 164))
+                return null;
+            int stride = width * 4;
+            int origin = y * stride + x * 4;
+            int xStart = slotW == 164 ? 25 : 15;
+            int xStep = slotW == 164 ? 22 : 10;
+            int[] key = new int[75];
+            int n = 0;
+            for (int r = 0; r < 5; r++) {
+                int dy = 16 + r * 8;
+                for (int col = 0; col < 5; col++) {
+                    int dx = xStart + col * xStep;
+                    for (int c = 2; c >= 0; c--) {
+                        int sum = 0;
+                        for (int j = 1; j <= 7; j += 2)
+                            for (int i = 2; i <= 8; i += 2)
+                                sum += p[origin + (dy + j) * stride + (dx + i) * 4 + c];
+                        key[n++] = sum / 64;
+                    }
+                }
+            }
+            return key;
+        }
+
         public static int[] SlotProbe(byte[] p, int width, int height, bool requireHighlight) {
-            // For known artwork the interior is comparable even during a glow
-            // animation or when a layered window covers the slot outline.
+            // For known artwork (including dim 80x80 and wide 164x80 weapon slots) the interior
+            // is comparable even during red/purple glow animations or layered overlay borders.
             if ((width != 80 && width != 164) || height != 80) return null;
             int stride = width * 4;
-            if (requireHighlight || width == 164) {
+            if (requireHighlight) {
                 if (!Edge(p, 0, 4, stride, true, width)
                     || !Edge(p, 79 * stride, 4, -stride, true, width)
                     || !Edge(p, 0, stride, 4, true, 80)
                     || !Edge(p, (width - 1) * 4, stride, -4, true, 80)) return null;
             }
             int[] q = QtySig(p, width, height, 0, 0, width);
-            if (width == 164) {
+            if (width == 164 && requireHighlight) {
                 int[] wideOut = new int[17];
                 wideOut[0] = 164;
                 for (int i = 0; i < 16; i++) wideOut[1 + i] = q[i];
                 return wideOut;
             }
+            int[] sig = SlotSig(p, width, height, 0, 0, width);
+            if (sig == null) return null;
             int[] key = new int[91];
-            int n = 0;
-            for (int dy = 16; dy < 56; dy += 8)
-                for (int dx = 15; dx < 65; dx += 10)
-                    for (int c = 2; c >= 0; c--) {
-                        int sum = 0;
-                        for (int j = 1; j <= 7; j += 2)
-                            for (int i = 2; i <= 8; i += 2)
-                                sum += p[(dy + j) * stride + (dx + i) * 4 + c];
-                        key[n++] = sum / 64;
-                    }
+            for (int i = 0; i < 75; i++) key[i] = sig[i];
             for (int i = 0; i < 16; i++) key[75 + i] = q[i];
             return key;
         }

@@ -39,6 +39,26 @@ ENGINE_KEY = "vision.engine.v1"
 _QTY_RE = re.compile(r"(?:QTY\s*)?[x×]\s*([1-9][0-9]{0,3})\b", re.IGNORECASE)
 
 
+def _slot_probe_sig75(bgr_patch: np.ndarray) -> bytes | None:
+    """Compute exact 75-byte interior probe signature matching C# SlotSig for 80x80 and 164x80."""
+    h, w = bgr_patch.shape[:2]
+    if h != 80 or w not in (80, 164):
+        return None
+    if w == 80:
+        return legacy_signature_75_array(bgr_patch).tobytes()
+    out = bytearray(75)
+    idx = 0
+    for r in range(5):
+        dy = 16 + r * 8
+        for col in range(5):
+            dx = 25 + col * 22
+            sub = bgr_patch[dy + 1:dy + 8:2, dx + 2:dx + 9:2]
+            for c in (2, 1, 0):
+                out[idx] = int(sub[:, :, c].sum()) // 64
+                idx += 1
+    return bytes(out)
+
+
 def _compute_qty_sig(bgr_patch: np.ndarray, *, spec: GameSpec | None = None) -> tuple[int, ...] | None:
     """Compute the bottom-right ink fingerprint from the active GameSpec's qty_region."""
     h, w = bgr_patch.shape[:2]
@@ -114,6 +134,7 @@ class OpenCVHoverWorker:
         self.alternative = ""
         self.stack_qty = None
         self.qty_sig = None
+        self.probe_icon = None
         self.executed_engine = ENGINE_LEGACY
         self.icon_first_reason = ""
         self.icon_first_skipped_ocr = False
@@ -284,6 +305,7 @@ class OpenCVHoverWorker:
         self.match_confidence = round(decision.score, 4)
         self.match_source = decision.source
         self.qty_sig = _compute_qty_sig(patch, spec=self.spec)
+        self.probe_icon = sig75
         self.last_patch = None  # Already matched in IconLibrary; learn_confirmed reports duplicate/conflict without DB writes.
         self.ocr_ms = 0.0
         self.last_reason = ""
@@ -300,6 +322,7 @@ class OpenCVHoverWorker:
         self.last_reason = self.bag_note = self.alternative = ""
         self.stack_qty = None
         self.qty_sig = None
+        self.probe_icon = None
         self.executed_engine = ENGINE_LEGACY
         self.icon_first_reason = ""
         self.icon_first_skipped_ocr = False
@@ -337,6 +360,7 @@ class OpenCVHoverWorker:
         self.alternative = self._inner.alternative
         self.stack_qty = self._inner.stack_qty
         self.qty_sig = self._inner.qty_sig
+        self.probe_icon = self._inner.probe_icon
         self.ocr_ms = self._inner.ocr_ms
         self.bag_total_slots = self._inner.bag_total_slots
         self.bag_occluded_slots = self._inner.bag_occluded_slots
@@ -451,12 +475,14 @@ class OpenCVHoverWorker:
         patch = region_bgr[sy:sy + sh, sx:sx + sw]
         is_sq = abs(sw - sh) <= max(2, int(round(sh * 0.05)))
         norm_patch = normalize_slot(patch) if is_sq else None
-        sig75 = legacy_signature_75_array(norm_patch).tobytes() if norm_patch is not None else None
+        raw_sig75 = legacy_signature_75_array(norm_patch).tobytes() if norm_patch is not None else None
+        sig75 = raw_sig75
         if sig75 is not None:
             # Match HoverOCR dim-art guard: never learn flat/dim descriptors.
             green_sig = sig75[1::3]
             if max(green_sig) - min(green_sig) < 6:
                 sig75 = None
+        self.probe_icon = _slot_probe_sig75(patch) or raw_sig75
         self.last_patch = norm_patch.copy() if (norm_patch is not None and sig75 is not None) else None
         self.qty_sig = _compute_qty_sig(patch)
         self.alternative = alt_text

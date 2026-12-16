@@ -264,6 +264,20 @@ def create_local_api_server(
                     self._send_json(HTTPStatus.OK, service.set_active_build(str(body.get("build_id", ""))))
                 elif path == "/api/stash/config":
                     self._send_json(HTTPStatus.OK, service.update_stash_config(body))
+                elif path == "/api/quests/auto-sync":
+                    self._send_json(HTTPStatus.OK, service.auto_sync_quests_live())
+                elif path == "/api/stash/sync-preview":
+                    self._send_json(
+                        HTTPStatus.OK,
+                        service.preview_stock_sync_live(
+                            place=str(body.get("place", "stash")),
+                            reset=bool(body.get("reset", False)),
+                        ),
+                    )
+                elif path == "/api/stash/sync-commit":
+                    self._send_json(HTTPStatus.OK, service.commit_stock_sync_preview())
+                elif path == "/api/stash/sync-undo":
+                    self._send_json(HTTPStatus.OK, service.undo_stock_sync())
                 elif path == "/api/samples/hotkey":
                     self._send_json(
                         HTTPStatus.OK,

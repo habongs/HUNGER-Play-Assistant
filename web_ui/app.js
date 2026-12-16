@@ -34,6 +34,7 @@ const state = {
   stashOnlyNeeded: false,
   stashItems: [],
   stashCleanup: null,
+  stashSyncPreview: null,
   stashObservedUsed: "",
   // Quest filters
   questStatus: "in_progress",
@@ -369,29 +370,6 @@ function renderDashboard(root) {
     state.stashOnlyNeeded = true;
     switchView("stash");
   });
-  root.querySelector("#btn-cl-apply")?.addEventListener("click", async () => {
-    try {
-      const cap = Number(root.querySelector("#cl-cap")?.value || 114);
-      const tgt = Number(root.querySelector("#cl-tgt")?.value || 15);
-      const obsRaw = (root.querySelector("#cl-obs")?.value || "").trim();
-      const pf = Boolean(root.querySelector("#cl-prot-future")?.checked);
-      const ph = Boolean(root.querySelector("#cl-prot-high")?.checked);
-      state.stashObservedUsed = obsRaw;
-      await api.saveStashConfig({
-        capacity: cap,
-        target_free: tgt,
-        protect_future_quests: pf,
-        protect_high_value: ph,
-      });
-      state.stashCleanup = await api.stashCleanup({
-        observed_used: obsRaw !== "" ? Number(obsRaw) : undefined,
-      });
-      toast("창고 정리 기준이 반영되었습니다.");
-      renderView();
-    } catch (err) {
-      toast(err.message, "err");
-    }
-  });
 
   root.querySelectorAll("[data-open-item]").forEach((el) => {
     el.addEventListener("click", () => openItemDrawer(el.dataset.openItem));
@@ -478,13 +456,53 @@ function renderStash(root) {
     `
     : "";
 
+  const sp = state.stashSyncPreview;
+  const syncRows = sp?.candidates?.length
+    ? sp.candidates
+        .slice(0, 15)
+        .map(
+          (c) => `
+          <tr>
+            <td>${esc(c.name_ko)}</td>
+            <td class="mono">${c.before_qty ?? "미등록"}</td>
+            <td class="mono" style="color:var(--accent); font-weight:700">${c.observed_qty}</td>
+            <td class="mono">${c.stack_count}칸</td>
+            <td class="mono">${Number(c.min_score).toFixed(2)}</td>
+            <td><span class="badge ${c.changed ? "badge-essential" : "badge-neutral"}">${c.changed ? "변경 예정" : "동일"}</span></td>
+          </tr>
+        `
+        )
+        .join("")
+    : "";
+  const syncPanel = `
+      <div class="panel" style="margin-bottom:14px">
+        <div class="panel-header">
+          <div>
+            <h2 class="panel-title">실시간 창고 · 가방 고신뢰 재고 동기화 (v0.8.0)</h2>
+            <div class="muted">${esc(sp?.note || "HUNGER 창고/가방을 연 상태에서 스캔하면 스크롤 중복을 제거해 고신뢰 수량만 합산합니다. 가림·미인식 항목은 기존 재고를 유지합니다.")}</div>
+          </div>
+          <div style="display:flex; gap:6px; flex-wrap:wrap">
+            <button type="button" class="btn btn-sm" id="btn-sync-stash">창고 페이지 추가</button>
+            <button type="button" class="btn btn-sm" id="btn-sync-bag">가방 1회 스캔</button>
+            <button type="button" class="btn btn-primary btn-sm" id="btn-sync-commit" ${sp?.can_commit ? "" : "disabled"}>고신뢰 반영</button>
+            <button type="button" class="btn btn-sm" id="btn-sync-undo">최근 되돌리기</button>
+          </div>
+        </div>
+        ${
+          syncRows
+            ? `<div class="table-wrap"><table class="data-table"><thead><tr><th>품목</th><th>기존</th><th>관측 합계</th><th>스택</th><th>최소신뢰</th><th>상태</th></tr></thead><tbody>${syncRows}</tbody></table></div>`
+            : ""
+        }
+      </div>
+    `;
+
   const rows = state.stashItems.length
     ? state.stashItems
         .map(
           (item) => {
             const fqCount = item.decision?.future_quests?.length || 0;
             const fqTag = fqCount
-              ? ` <span class="badge badge-neutral" title="미수락 미래 메인 퀘스트">미래 ${
+              ? ` <span class="badge" style="background:rgba(251,191,36,0.16); color:#FBBF24; border:1px solid rgba(251,191,36,0.45)" title="미수락 미래 메인 퀘스트">미래 ${
                   item.decision.future_required_total !== null && !item.decision.future_qty_uncertain
                     ? `×${item.decision.future_required_total}`
                     : "확인"
@@ -522,6 +540,7 @@ function renderStash(root) {
     : `<tr><td colspan="7" class="empty-state">조건에 맞는 아이템이 없습니다. (빈 DB라면 기존 앱의 데이터 관리에서 아이템 DB를 먼저 가져오세요.)</td></tr>`;
 
   root.innerHTML = `
+    ${syncPanel}
     ${cleanupPanel}
     <div class="toolbar">
       <div class="search-wrap">
@@ -586,6 +605,52 @@ function renderStash(root) {
     state.stashOnlyNeeded = !state.stashOnlyNeeded;
     await loadCurrentViewData();
     renderView();
+  });
+  root.querySelector("#btn-sync-stash")?.addEventListener("click", async () => {
+    try {
+      const res = await api.stashSyncPreview({ place: "stash", reset: false });
+      state.stashSyncPreview = res.preview || state.stashSyncPreview;
+      toast(res.message, res.ok ? "ok" : "err");
+      renderView();
+    } catch (err) {
+      toast(err.message, "err");
+    }
+  });
+  root.querySelector("#btn-sync-bag")?.addEventListener("click", async () => {
+    try {
+      const res = await api.stashSyncPreview({ place: "bag", reset: true });
+      state.stashSyncPreview = res.preview || null;
+      toast(res.message, res.ok ? "ok" : "err");
+      renderView();
+    } catch (err) {
+      toast(err.message, "err");
+    }
+  });
+  root.querySelector("#btn-sync-commit")?.addEventListener("click", async () => {
+    try {
+      const res = await api.stashSyncCommit();
+      state.stashSyncPreview = null;
+      toast(res.message);
+      state.summary = await api.summary();
+      renderNav();
+      await loadCurrentViewData();
+      renderView();
+    } catch (err) {
+      toast(err.message, "err");
+    }
+  });
+  root.querySelector("#btn-sync-undo")?.addEventListener("click", async () => {
+    try {
+      const res = await api.stashSyncUndo();
+      state.stashSyncPreview = null;
+      toast(res.message);
+      state.summary = await api.summary();
+      renderNav();
+      await loadCurrentViewData();
+      renderView();
+    } catch (err) {
+      toast(err.message, "err");
+    }
   });
   root.querySelector("#btn-cl-apply")?.addEventListener("click", async () => {
     try {
@@ -672,9 +737,23 @@ function renderQuests(root) {
           .map((c) => `<option value="${c}" ${state.questCadence === c ? "selected" : ""}>${c}</option>`)
           .join("")}
       </select>
+      <button type="button" class="btn btn-primary btn-sm" id="btn-quest-auto-sync">활성 창 퀘스트 자동 읽기</button>
     </div>
     <div class="card-grid">${cards}</div>
   `;
+
+  root.querySelector("#btn-quest-auto-sync")?.addEventListener("click", async () => {
+    try {
+      const res = await api.autoSyncQuests();
+      toast(res.message, res.ok ? "ok" : "err");
+      state.summary = await api.summary();
+      renderNav();
+      await loadCurrentViewData();
+      renderView();
+    } catch (err) {
+      toast(err.message, "err");
+    }
+  });
 
   root.querySelectorAll("[data-qstatus]").forEach((btn) => {
     btn.addEventListener("click", async () => {
@@ -793,6 +872,52 @@ function renderEquipment(root) {
     state.equipOnlyOwned = !state.equipOnlyOwned;
     await loadCurrentViewData();
     renderView();
+  });
+  root.querySelector("#btn-sync-stash")?.addEventListener("click", async () => {
+    try {
+      const res = await api.stashSyncPreview({ place: "stash", reset: false });
+      state.stashSyncPreview = res.preview || state.stashSyncPreview;
+      toast(res.message, res.ok ? "ok" : "err");
+      renderView();
+    } catch (err) {
+      toast(err.message, "err");
+    }
+  });
+  root.querySelector("#btn-sync-bag")?.addEventListener("click", async () => {
+    try {
+      const res = await api.stashSyncPreview({ place: "bag", reset: true });
+      state.stashSyncPreview = res.preview || null;
+      toast(res.message, res.ok ? "ok" : "err");
+      renderView();
+    } catch (err) {
+      toast(err.message, "err");
+    }
+  });
+  root.querySelector("#btn-sync-commit")?.addEventListener("click", async () => {
+    try {
+      const res = await api.stashSyncCommit();
+      state.stashSyncPreview = null;
+      toast(res.message);
+      state.summary = await api.summary();
+      renderNav();
+      await loadCurrentViewData();
+      renderView();
+    } catch (err) {
+      toast(err.message, "err");
+    }
+  });
+  root.querySelector("#btn-sync-undo")?.addEventListener("click", async () => {
+    try {
+      const res = await api.stashSyncUndo();
+      state.stashSyncPreview = null;
+      toast(res.message);
+      state.summary = await api.summary();
+      renderNav();
+      await loadCurrentViewData();
+      renderView();
+    } catch (err) {
+      toast(err.message, "err");
+    }
   });
   root.querySelector("#btn-cl-apply")?.addEventListener("click", async () => {
     try {
@@ -1280,6 +1405,7 @@ async function boot() {
   document.getElementById("profile-select").addEventListener("change", async (e) => {
     try {
       await api.switchProfile(Number(e.target.value));
+      state.stashSyncPreview = null;
       toast("활성 캐릭터 프로필을 전환했습니다.");
       await loadCoreState();
       await loadCurrentViewData();

@@ -15,6 +15,13 @@ from pathlib import Path
 import threading
 from typing import Any
 
+from auto_stock_sync import (
+    StashPageAccumulator,
+    build_stock_sync_preview,
+    capture_and_analyze_live_inventory,
+    commit_stock_sync,
+    undo_last_stock_sync,
+)
 from core.currency import format_currency, value_per_slot
 from core.game_spec import GameSpec, get_active_game_spec
 from core.sample_collector import (
@@ -30,10 +37,11 @@ from core.sample_collector import (
     resolve_sample_image_path,
 )
 from growth import GrowthGuide
+from quest_auto_sync import AutoQuestSyncController
 from recommendation import DEFAULT_PRICE, evaluate_item
 from stash_planner import get_stash_config, plan_stash_cleanup, save_stash_config
 
-APP_VERSION = "0.7.4"
+APP_VERSION = "0.8.0"
 EQUIPMENT_CATEGORIES = frozenset({"Weapons", "Armor", "Bags", "Recipes"})
 _UNSET = object()
 
@@ -75,6 +83,11 @@ class AssistantAPIService:
         self.samples_dir = Path(samples_dir) if samples_dir is not None else default_samples_dir(self.spec)
         self.hotkey_collector = WindowsHotkeySampleCollector(self.samples_dir, spec=self.spec)
         self.folder_watcher = FolderWatchSampleCollector(self.samples_dir, spec=self.spec)
+        self._quest_sync = AutoQuestSyncController(store)
+        self._stock_sync_acc = StashPageAccumulator("stash")
+        self._stock_sync_profile_id = store.active_profile_id
+        self._last_stock_preview = None
+        self._inventory_capture_provider = None
         self._lock = threading.RLock()
 
     def close(self) -> None:
@@ -266,6 +279,10 @@ class AssistantAPIService:
             raise ValueError("profile_id는 정수여야 합니다.")
         with self._lock:
             prof = self.store.profiles.switch(profile_id)
+            self._quest_sync.reset_for_profile_switch()
+            self._stock_sync_acc.reset()
+            self._stock_sync_profile_id = prof.profile_id
+            self._last_stock_preview = None
             return {
                 "active_profile_id": prof.profile_id,
                 "profile_epoch": int(getattr(self.store, "profile_epoch", 0)),
@@ -616,3 +633,106 @@ class AssistantAPIService:
                 protect_high_value=ph,
             )
             return {"config": cfg}
+
+    # ------------------------------------------------------------------
+    # Auto Quest Sync (v0.7.5) & High-Confidence Stock Sync (v0.8.0)
+    # ------------------------------------------------------------------
+    def auto_sync_quests_live(self) -> dict[str, Any]:
+        with self._lock:
+            res = self._quest_sync.sync_once(force=True)
+            return {
+                "ok": res.ok,
+                "screen_type": res.screen_type,
+                "observed_count": res.observed_count,
+                "confirmed_count": res.confirmed_count,
+                "applied_count": res.applied_count,
+                "batch_id": res.batch_id,
+                "message": res.message,
+                "elapsed_ms": res.elapsed_ms,
+                "skipped_reason": res.skipped_reason,
+            }
+
+    def _serialize_stock_preview(self, prev) -> dict[str, Any]:
+        return {
+            "profile_id": prev.profile_id,
+            "profile_tag": prev.profile_tag,
+            "place": prev.place,
+            "pages_merged": prev.pages_merged,
+            "total_visible_slots": prev.total_visible_slots,
+            "occupied_slots": prev.occupied_slots,
+            "occluded_slots": prev.occluded_slots,
+            "unidentified_slots": prev.unidentified_slots,
+            "held_items": [{"item_id": iid, "reason": rsn} for iid, rsn in prev.held_items],
+            "candidates": [asdict(c) for c in prev.candidates],
+            "can_commit": bool(prev.draft is not None and prev.candidates),
+            "note": prev.note,
+        }
+
+    def preview_stock_sync_live(self, *, place: str = "stash", reset: bool = False) -> dict[str, Any]:
+        if place not in ("stash", "bag"):
+            raise ValueError("place는 'stash' 또는 'bag'여야 합니다.")
+        with self._lock:
+            if (
+                reset
+                or self._stock_sync_acc.place != place
+                or self._stock_sync_profile_id != self.store.active_profile_id
+            ):
+                self._stock_sync_acc = StashPageAccumulator(place)
+                self._stock_sync_profile_id = self.store.active_profile_id
+                self._last_stock_preview = None
+
+            if self._inventory_capture_provider is not None:
+                analysis, cap_msg = self._inventory_capture_provider()
+            else:
+                analysis, cap_msg = capture_and_analyze_live_inventory(
+                    self.store,
+                    high_price=self.spec.recommendation.default_high_price,
+                )
+            if analysis is None:
+                return {"ok": False, "message": cap_msg, "preview": None}
+
+            ok, merge_msg = self._stock_sync_acc.add_analysis(analysis)
+            if not ok:
+                return {"ok": False, "message": merge_msg, "preview": None}
+
+            prev = build_stock_sync_preview(
+                self.store,
+                self._stock_sync_acc.rows,
+                place=self._stock_sync_acc.place,
+                pages_merged=self._stock_sync_acc.pages,
+                source="screen",
+            )
+            self._last_stock_preview = prev
+            return {
+                "ok": True,
+                "message": f"{merge_msg} {prev.note}".strip(),
+                "preview": self._serialize_stock_preview(prev),
+            }
+
+    def commit_stock_sync_preview(self) -> dict[str, Any]:
+        with self._lock:
+            if self._last_stock_preview is None or not self._last_stock_preview.candidates:
+                raise ValueError("반영할 고신뢰 동기화 미리보기가 없습니다. 먼저 화면을 스캔하세요.")
+            changed = commit_stock_sync(self.store, self._last_stock_preview)
+            place = self._last_stock_preview.place
+            self._last_stock_preview = None
+            self._stock_sync_acc.reset()
+            return {
+                "ok": True,
+                "place": place,
+                "changed": changed,
+                "message": f"고신뢰 재고 동기화 반영 완료 ({changed}종 갱신 · 되돌리기 가능).",
+                "stash_cleanup": self.get_stash_cleanup(),
+            }
+
+    def undo_stock_sync(self) -> dict[str, Any]:
+        with self._lock:
+            place, restored = undo_last_stock_sync(self.store)
+            place_ko = "창고" if place == "stash" else "가방"
+            return {
+                "ok": True,
+                "place": place,
+                "restored": restored,
+                "message": f"최근 {place_ko} 재고 동기화를 되돌렸습니다 ({restored}종 복구).",
+                "stash_cleanup": self.get_stash_cleanup(),
+            }

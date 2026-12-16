@@ -1,0 +1,392 @@
+"""v0.7.5 Real-time full-slot priority color border overlay (read-only, click-through, change-driven).
+
+Renders crisp color-coded inset borders + corner tags over every recognized Stash / Bag /
+Field Container slot using the shared `recommendation.evaluate_item()` engine:
+  - Green (#53F291, 'Q!') : active quest shortage or personal lock / target shortage
+  - Red   (#FF6068, 'Q?') : active quest needing qty/stock/conflict verification
+  - Amber (#FBBF24, '미') : upcoming future main quest ('reference_candidate') item
+  - Blue  (#53B4FF, '₩')  : high-value item (catalog unit price >= threshold)
+  - Gray  (optional)      : neutral/satisfied items (hidden by default to avoid clutter)
+
+Strictly non-combat & EAC-safe:
+  - Single transparent click-through Win32/Tk overlay (`WS_EX_TRANSPARENT | WS_EX_NOACTIVATE`)
+  - Immediately hides (`withdraw()`) and stops ALL capture/analysis when HUNGER is inactive,
+    minimized, or hidden via F6/Esc
+  - Frame-fingerprint change detection skips analysis completely on static screens
+  - Never writes to personal inventory DB
+"""
+
+from __future__ import annotations
+
+import ctypes
+from ctypes import wintypes
+from dataclasses import dataclass
+import queue
+import sys
+import threading
+import time
+import tkinter as tk
+from typing import Any, Callable
+
+from hover_border import _MASK, _window_api
+from quest_auto_sync import capture_window_region_bgr_fast, frame_fingerprint
+from recommendation import DEFAULT_PRICE, FUTURE_COLOR, evaluate_item
+from vision_v2 import HAS_OPENCV
+
+if HAS_OPENCV:
+    from vision_v2.engine import ScreenAnalysis, VisionV2Engine
+else:
+    ScreenAnalysis = Any  # type: ignore[misc,assignment]
+    VisionV2Engine = None  # type: ignore[misc,assignment]
+
+
+_INVENTORY_SCREENS = frozenset({"stash_split", "standalone_inventory", "field_container"})
+
+
+@dataclass(frozen=True)
+class SlotOverlayMark:
+    x: int              # Absolute physical screen X
+    y: int              # Absolute physical screen Y
+    w: int
+    h: int
+    region: str         # 'stash' | 'bag' | 'field_container'
+    item_id: str
+    name_ko: str
+    kind: str           # 'essential' | 'quest' | 'quest_ready' | 'valuable' | 'neutral'
+    color: str
+    tag: str            # 'Q!' | 'Q?' | '미' | '₩' | '보' | ''
+    qty: int | None
+    score: float
+
+
+def build_slot_marks(
+    store,
+    analysis: ScreenAnalysis,
+    bounds: tuple[int, int, int, int],
+    *,
+    high_price: int = DEFAULT_PRICE,
+    show_neutral: bool = False,
+) -> tuple[SlotOverlayMark, ...]:
+    """Convert a VisionV2 ScreenAnalysis into prioritized screen-space overlay marks."""
+    if analysis is None or analysis.screen_type not in _INVENTORY_SCREENS:
+        return ()
+    ox, oy, _bw, _bh = bounds
+    marks: list[SlotOverlayMark] = []
+    for slot_id in analysis.identified:
+        cell = slot_id.cell
+        match = slot_id.match
+        if cell.empty or cell.blocked or cell.occluded:
+            continue
+        if not match.item_id or match.uncertain:
+            continue
+        try:
+            dec = evaluate_item(store, match.item_id, high_price)
+        except ValueError:
+            continue
+
+        is_future = bool(dec.kind == "neutral" and dec.future_quests)
+        if dec.kind == "essential":
+            tag = "Q!" if dec.has_active_quest else "보"
+            color = dec.color
+        elif dec.kind == "quest":
+            tag = "Q?"
+            color = dec.color
+        elif is_future:
+            tag = "미"
+            color = FUTURE_COLOR
+        elif dec.kind == "valuable":
+            tag = "₩"
+            color = dec.color
+        elif show_neutral:
+            tag = ""
+            color = dec.color
+        else:
+            continue
+
+        marks.append(
+            SlotOverlayMark(
+                x=ox + int(cell.x),
+                y=oy + int(cell.y),
+                w=int(cell.w),
+                h=int(cell.h),
+                region=slot_id.region,
+                item_id=dec.item_id,
+                name_ko=dec.name_ko,
+                kind=dec.kind,
+                color=color,
+                tag=tag,
+                qty=cell.qty,
+                score=round(float(match.score), 3),
+            )
+        )
+    return tuple(marks)
+
+
+class FullSlotOverlayWindow:
+    """Single click-through transparent Tk/Win32 canvas rendering all prioritized slot borders."""
+
+    def __init__(self, root: tk.Misc):
+        self.win = tk.Toplevel(root, bg=_MASK, takefocus=False)
+        self.win.withdraw()
+        self.win.overrideredirect(True)
+        self.win.geometry("1x1")
+        self.canvas = tk.Canvas(self.win, bg=_MASK, highlightthickness=0, borderwidth=0)
+        self.canvas.pack(fill="both", expand=True)
+        self._visible = False
+        self._last_signature: tuple | None = None
+        if sys.platform == "win32":
+            self.api = _window_api()
+            self.win.attributes("-transparentcolor", _MASK)
+            self.win.update_idletasks()
+        else:
+            self.api = None
+
+    @property
+    def visible(self) -> bool:
+        return self._visible
+
+    def show(self, marks: tuple[SlotOverlayMark, ...], bounds: tuple[int, int, int, int]) -> None:
+        if not marks:
+            self.hide()
+            return
+        if sys.platform != "win32":
+            raise RuntimeError("전체 슬롯 오버레이는 Windows에서만 사용할 수 있습니다.")
+        left, top, width, height = bounds
+        if width < 64 or height < 64:
+            self.hide()
+            return
+
+        sig = (bounds, tuple((m.x, m.y, m.w, m.h, m.color, m.tag) for m in marks))
+        if self._visible and sig == self._last_signature:
+            return
+
+        canvas = self.canvas
+        canvas.delete("all")
+        min_x = min(m.x for m in marks)
+        min_y = min(m.y for m in marks)
+        max_x = max(m.x + m.w for m in marks)
+        max_y = max(m.y + m.h for m in marks)
+        # Clamp strictly to game client bounds
+        ox = max(left, min_x)
+        oy = max(top, min_y)
+        ow = min(left + width, max_x) - ox
+        oh = min(top + height, max_y) - oy
+        if ow < 10 or oh < 10:
+            self.hide()
+            return
+
+        for m in marks:
+            rx = m.x - ox
+            ry = m.y - oy
+            # Inset 2px colored outline leaving edge 0 and bottom-right quantity digits untouched.
+            canvas.create_rectangle(
+                rx + 2, ry + 2, rx + m.w - 3, ry + m.h - 3,
+                outline=m.color, width=2, tags="mark",
+            )
+            if m.tag:
+                pw = 22 if len(m.tag) >= 2 else 18
+                canvas.create_rectangle(
+                    rx + 3, ry + 3, rx + 3 + pw, ry + 19,
+                    fill="#0F1B20", outline=m.color, width=1, tags="mark",
+                )
+                canvas.create_text(
+                    rx + 3 + pw // 2, ry + 11,
+                    text=m.tag, fill=m.color,
+                    font=("맑은 고딕", -11, "bold"), tags="mark",
+                )
+
+        user = self.api
+        hwnd = user.GetAncestor(self.win.winfo_id(), 2)
+        if not hwnd:
+            raise ctypes.WinError(ctypes.get_last_error())
+        # WS_EX_NOACTIVATE | WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_TRANSPARENT
+        required = 0x08000000 | 0x80000 | 0x80 | 0x20
+        user.SetWindowLongW(hwnd, -20, user.GetWindowLongW(hwnd, -20) | required)
+        if user.GetWindowLongW(hwnd, -20) & required != required:
+            self.hide()
+            raise RuntimeError("클릭 통과 스타일을 적용할 수 없어 전체 슬롯 오버레이를 숨겼습니다.")
+        if not user.SetWindowPos(hwnd, -1, ox, oy, ow, oh, 0x10 | 0x40):
+            raise ctypes.WinError(ctypes.get_last_error())
+        self._visible = True
+        self._last_signature = sig
+
+    def hide(self) -> None:
+        self._visible = False
+        self._last_signature = None
+        try:
+            self.win.withdraw()
+        except tk.TclError:
+            pass
+
+    def destroy(self) -> None:
+        self._visible = False
+        try:
+            self.win.destroy()
+        except tk.TclError:
+            pass
+
+
+class FullSlotOverlaySession:
+    """Event/change-driven background analyzer + overlay coordinator for v0.7.5.
+
+    Tick from the Tk main loop (e.g. every 250ms). Zero work when HUNGER is inactive or screen is static.
+    """
+
+    def __init__(
+        self,
+        store,
+        target,
+        overlay: FullSlotOverlayWindow,
+        high_price: int,
+        status: Callable[[str], None],
+        *,
+        interval_sec: float = 0.75,
+        show_neutral: bool = False,
+        capture_fn: Callable[..., Any] | None = None,
+        engine=None,
+        on_analysis: Callable[[ScreenAnalysis, tuple[int, int, int, int]], None] | None = None,
+    ):
+        self.store = store
+        self.target = target
+        self.overlay = overlay
+        self.high_price = high_price
+        self.status = status
+        self.interval_sec = max(0.35, float(interval_sec))
+        self.show_neutral = bool(show_neutral)
+        self.capture_fn = capture_fn or capture_window_region_bgr_fast
+        self.engine = engine or (VisionV2Engine(store, high_price=high_price, allow_ocr_fallback=False) if HAS_OPENCV else None)
+        self.on_analysis = on_analysis
+
+        self.closed = False
+        self.generation = 0
+        self._next_check = 0.0
+        self._last_fp = ""
+        self._last_epoch = -1
+        self._last_cache_ver = -1
+        self._last_db_changes = -1
+        self._pending: tuple[int, int, tuple[int, int, int, int], queue.SimpleQueue] | None = None
+        self.last_analysis: ScreenAnalysis | None = None
+        self.last_marks: tuple[SlotOverlayMark, ...] = ()
+        self.stats = {"captures": 0, "skipped_unchanged": 0, "analyses": 0, "marks_shown": 0}
+
+    def close(self) -> None:
+        self.closed = True
+        self.generation += 1
+        self._pending = None
+        self.overlay.hide()
+
+    def _invalidate(self) -> None:
+        self.generation += 1
+        self._pending = None
+        self._last_fp = ""
+        self.overlay.hide()
+
+    def _submit(self, hwnd: int, bounds: tuple[int, int, int, int]) -> None:
+        if self.engine is None:
+            return
+        self.generation += 1
+        gen = self.generation
+        epoch = getattr(self.store, "profile_epoch", 0)
+        q: queue.SimpleQueue = queue.SimpleQueue()
+        self._pending = (gen, epoch, bounds, q)
+        prev_fp = self._last_fp
+        force_reval = (
+            epoch != self._last_epoch
+            or getattr(self.store, "_cache_version", 0) != self._last_cache_ver
+            or self.store.db.total_changes != self._last_db_changes
+        )
+
+        # Reload learned templates on the main thread (SQLite check_same_thread=True safe).
+        self.engine.library.reload()
+
+        def run() -> None:
+            try:
+                bgr = self.capture_fn(bounds, expected_hwnd=hwnd)
+                if bgr is None:
+                    q.put(("inactive", None, ""))
+                    return
+                fp = frame_fingerprint(bgr)
+                if fp and fp == prev_fp and not force_reval:
+                    q.put(("unchanged", None, fp))
+                    return
+                analysis = self.engine.analyze_screen(bgr, evaluate_hints=False, use_cache=True)
+                q.put(("ok", analysis, fp))
+            except Exception as exc:
+                q.put(("error", exc, ""))
+
+        threading.Thread(target=run, daemon=True, name="FullSlotOverlayWorker").start()
+
+    def _receive(self, active_sample) -> None:
+        assert self._pending is not None
+        gen, epoch, bounds, q = self._pending
+        try:
+            kind, payload, fp = q.get_nowait()
+        except queue.Empty:
+            return
+        self._pending = None
+
+        if self.closed or gen != self.generation or epoch != getattr(self.store, "profile_epoch", 0):
+            return
+        if active_sample is None or active_sample.bounds != bounds:
+            self.overlay.hide()
+            return
+
+        if kind == "inactive":
+            self.overlay.hide()
+            return
+        if kind == "unchanged":
+            self.stats["captures"] += 1
+            self.stats["skipped_unchanged"] += 1
+            return
+        if kind == "error":
+            self.overlay.hide()
+            self.status(f"전체 슬롯 분석 오류: {payload}")
+            return
+
+        analysis: ScreenAnalysis = payload
+        self.stats["captures"] += 1
+        self.stats["analyses"] += 1
+        self._last_fp = fp
+        self._last_epoch = epoch
+        self._last_cache_ver = getattr(self.store, "_cache_version", 0)
+        self._last_db_changes = self.store.db.total_changes
+        self.last_analysis = analysis
+
+        marks = build_slot_marks(
+            self.store,
+            analysis,
+            bounds,
+            high_price=self.high_price,
+            show_neutral=self.show_neutral,
+        )
+        self.last_marks = marks
+        if marks:
+            self.overlay.show(marks, bounds)
+            self.stats["marks_shown"] = len(marks)
+            q_cnt = sum(1 for m in marks if m.tag in ("Q!", "Q?"))
+            f_cnt = sum(1 for m in marks if m.tag == "미")
+            v_cnt = sum(1 for m in marks if m.tag == "₩")
+            self.status(
+                f"전체 슬롯 표시 중 ({analysis.screen_type}) · 강조 {len(marks)}칸 "
+                f"[Q {q_cnt} / 미래 {f_cnt} / 고가 {v_cnt}] · {analysis.elapsed_ms:.0f}ms"
+            )
+        else:
+            self.overlay.hide()
+            self.stats["marks_shown"] = 0
+        if self.on_analysis is not None:
+            self.on_analysis(analysis, bounds)
+
+    def tick(self, now: float) -> None:
+        if self.closed:
+            return
+        sample = self.target()
+        if sample is None:
+            if self.overlay.visible or self._pending is not None:
+                self._invalidate()
+            return
+        if self._pending is not None:
+            self._receive(sample)
+            return
+        if now >= self._next_check:
+            self._next_check = now + self.interval_sec
+            self._submit(sample.hwnd, sample.bounds)

@@ -271,7 +271,8 @@ class Session:
         self.status("   ·   ".join(s for s in (hint.title, top_line, f"이번 세션 {len(self.identities)}종 인식", mode) if s))
         self.border.show(slot, hint, current.bounds)
         self.slot = slot
-        self.slot_icon = icon
+        probe_art = getattr(self.worker, "probe_icon", None)
+        self.slot_icon = probe_art if (isinstance(probe_art, bytes) and len(probe_art) == 75) else icon
         self.slot_qty_sig = getattr(self.worker, "qty_sig", None)
         self.displayed = True
         self.until = now + VISIBLE

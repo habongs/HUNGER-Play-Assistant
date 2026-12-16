@@ -62,6 +62,8 @@ LEGEND = dict(_ACTIVE_SPEC.recommendation.legend) or {
     "neutral": "일반·확보",
 }
 
+FUTURE_COLOR = "#FBBF24"      # 주황·금색 (미래 퀘스트 예정 — 진행 중 Q!와 시각 구분)
+
 COLORS = dict(_ACTIVE_SPEC.recommendation.colors) or {
     "essential": "#53F291",   # 초록 (Q! 필수 획득 / 보호 / 개인 목표 부족)
     "quest": "#FF6068",       # 빨강 (Q? 수량·재고·연결·충돌 확인 필요)
@@ -844,10 +846,17 @@ def evaluate_item(store, item_id: str, high_price: int = DEFAULT_PRICE) -> ItemD
         badge = "고가 · 획득 추천"
         advice_label = _non_quest_advice(item, recipe_known, cache.unresolved_en, stock_uncertain)[0]
         advice_detail = f"[{cache.profile_tag}] 기준가 {price:,}동 (고가 기준 {high_price:,}동 이상)"
-    # 7. Neutral / category advice
+    # 7. Neutral / category advice (or upcoming future main quest highlight)
     else:
         kind = "neutral"
-        badge = "일반"
+        if future_objs:
+            badge = (
+                f"미래 퀘스트 ×{future_required_total}"
+                if (future_required_total is not None and not future_qty_uncertain)
+                else "미래 퀘스트"
+            )
+        else:
+            badge = "일반"
         advice_label, base_detail = _non_quest_advice(item, recipe_known, cache.unresolved_en, stock_uncertain)
         advice_detail = f"[{cache.profile_tag}] {base_detail}"
 
@@ -931,6 +940,8 @@ def evaluate_item(store, item_id: str, high_price: int = DEFAULT_PRICE) -> ItemD
     card_title = f"{_short_name(item['ko'])} · {badge}"
     card_detail = f"{line1}\n{q_line}"
 
+    card_color = FUTURE_COLOR if (kind == "neutral" and future_objs) else COLORS[kind]
+
     return ItemDecision(
         profile_id=cache.profile_id,
         profile_tag=cache.profile_tag,
@@ -938,7 +949,7 @@ def evaluate_item(store, item_id: str, high_price: int = DEFAULT_PRICE) -> ItemD
         name_ko=item["ko"],
         name_en=item["en"],
         kind=kind,
-        color=COLORS[kind],
+        color=card_color,
         badge=badge,
         advice_label=advice_label,
         advice_detail=advice_detail,

@@ -91,6 +91,10 @@ function Read-Hover($inputData, [ref]$patchOut, [ref]$frameOut) {
         $imgBytes = Get-ImageBytes $image
         $qsig = [Hunger.Tooltip]::QtySig($imgBytes, $image.Width, $image.Height, $sx, $sy, $sw)
         if ($qsig) { $result.qty_sig = $qsig }
+        if (-not $result.icon) {
+            $psig = [Hunger.Tooltip]::SlotSig($imgBytes, $image.Width, $image.Height, $sx, $sy, $sw)
+            if ($psig) { $result.probe_icon = $psig }
+        }
         if ($other.Count -eq 1 -and $other[0] -ne $lines[0]) { $result.alt = $other[0] }
         if ($box[4] -gt 0) {
             $swOcr.Start()
@@ -271,13 +275,21 @@ def _probe_icon_same(icon, cur_icon) -> bool:
     grb = [float(cur_icon[i + 1]) for i in range(0, 75, 3)]
     ng, min_sg, r_sg, _ = _ncc_stats(ga, gb)
     ngr, min_sgr, r_sgr, dm_gr = _ncc_stats(gra, grb)
-    return (
+    if (
         min(min_sg, min_sgr) >= 1.5
         and ng >= 0.96
         and ngr >= 0.96
         and min(r_sg, r_sgr) >= 0.80
         and dm_gr <= 3.5
-    )
+    ):
+        return True
+    # Low-contrast dark items (e.g. dark pistols like '되') have small std (< 2.0) where
+    # red hover-corner flash dominates R/B while green interior stays tightly anchored.
+    if min(min_sg, min_sgr) < 2.0 and max(icon[1::3]) > 0 and max(cur_icon[1::3]) > 0 and raw_l1 <= 160:
+        g_deltas = [abs(icon[i + 1] - cur_icon[i + 1]) for i in range(0, 75, 3)]
+        if sum(g_deltas) <= 14 and max(g_deltas) <= 2:
+            return True
+    return False
 
 
 def _read_exact(stream, size: int) -> bytes:
@@ -306,6 +318,7 @@ class HoverOCR:
         self.last_reason = self.bag_note = self.alternative = ""
         self.stack_qty = None
         self.qty_sig = None
+        self.probe_icon = None
         self.executed_engine = "legacy"
         self.ocr_ms = 0.0
         self.total_ms = 0.0
@@ -401,7 +414,7 @@ class HoverOCR:
         if self._process is None:
             return None
         x, y, w, h = slot
-        has_art = w == 80 and icon is not None and len(icon) == 75
+        has_art = w in (80, 164) and icon is not None and len(icon) == 75
         data, _, _, _ = self._exchange(dict(probe=True, path=_source_path(path, slot),
                                             require_highlight=not has_art,
                                             region=[x, y, w, h], point=list(point), hwnd=hwnd))
@@ -410,7 +423,7 @@ class HoverOCR:
         current = data.get("probe")
         if current is None or not isinstance(current, list):
             return False
-        if w == 164:
+        if w == 164 and not has_art:
             if len(current) != 17 or current[0] != 164:
                 return False
             cur_q = current[1:]
@@ -437,6 +450,7 @@ class HoverOCR:
         self.last_reason = self.bag_note = self.alternative = ""
         self.stack_qty = None
         self.qty_sig = None
+        self.probe_icon = None
         self.executed_engine = "legacy"
         self.ocr_ms = 0.0
         self.total_ms = 0.0
@@ -492,6 +506,11 @@ class HoverOCR:
         qsig = data.get("qty_sig")
         if isinstance(qsig, list) and len(qsig) == 16 and all(type(v) is int and 0 <= v <= 40 for v in qsig):
             self.qty_sig = tuple(qsig)
+        picon = data.get("probe_icon")
+        if result[1] is not None:
+            self.probe_icon = result[1]
+        elif isinstance(picon, list) and len(picon) == 75 and all(type(v) is int and 0 <= v < 64 for v in picon):
+            self.probe_icon = bytes(picon)
         if pixels:
             _, icon, (sx, sy, sw, sh) = result
             left, top, width, height = bounds

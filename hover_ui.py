@@ -4,17 +4,22 @@ from datetime import datetime
 from functools import partial
 import json
 from pathlib import Path
+import queue
 import sqlite3
 import sys
+import threading
 import time
 import tkinter as tk
 from tkinter import filedialog, ttk
 
+from full_slot_overlay import FullSlotOverlaySession, FullSlotOverlayWindow
 from hover import Session
 from hover_border import Border
 from hover_ocr import HoverOCR
 from hover_target import WindowsTarget
 from loot_hint import COLORS, DEFAULT_PRICE, LEGEND
+from quest_auto_sync import AutoQuestSyncController
+from recommendation import FUTURE_COLOR
 from vision_v2 import HAS_OPENCV
 
 
@@ -33,7 +38,14 @@ class HoverBar:
         self.app = app
         self.mode = tk.BooleanVar(value=False)
         self.bag = tk.BooleanVar(value=True)
+        self.full_slot_var = tk.BooleanVar(value=False)
+        self.auto_quest_var = tk.BooleanVar(value=False)
         self.session = self.border = self.timer = None
+        self.full_overlay = self.full_session = self.full_timer = None
+        self.quest_sync = AutoQuestSyncController(app.s, cooldown_sec=12.0)
+        self._quest_queue = queue.SimpleQueue()
+        self._quest_busy = False
+        self._quest_timer = None
         self.last_diag = None
         self.targets = {}
         self.message = tk.StringVar(value="마우스 인식 모드를 켜면 툴팁의 아이템 이름과 아이콘 특징을 이 PC에 연결합니다.")
@@ -70,9 +82,40 @@ class HoverBar:
         for kind, label in LEGEND.items():
             tk.Label(key, text=f"□ {label}", background="#132126", foreground=COLORS[kind],
                      font=("맑은 고딕", 10, "bold"), padx=3).pack(side="left")
+        tk.Label(key, text="□ 미래 퀘스트", background="#132126", foreground=FUTURE_COLOR,
+                 font=("맑은 고딕", 10, "bold"), padx=3).pack(side="left")
         panel.columnconfigure(8, weight=1)
         ttk.Label(panel, textvariable=self.message, wraplength=920, foreground="#175f50").grid(
             row=1, column=0, columnspan=9, sticky="w", pady=(4, 0))
+        row2 = ttk.Frame(panel)
+        row2.grid(row=2, column=0, columnspan=9, sticky="w", pady=(4, 2))
+        self.full_slot_toggle = ttk.Checkbutton(
+            row2,
+            text="전체 슬롯 색상 테두리 (v0.7.5)",
+            variable=self.full_slot_var,
+            command=self.toggle_full_slot,
+            state="normal" if HAS_OPENCV else "disabled",
+        )
+        self.full_slot_toggle.pack(side="left")
+        self.auto_quest_toggle = ttk.Checkbutton(
+            row2,
+            text="퀘스트 자동 추적 (일지·추적기)",
+            variable=self.auto_quest_var,
+            command=self.toggle_auto_quest,
+            state="normal" if HAS_OPENCV else "disabled",
+        )
+        self.auto_quest_toggle.pack(side="left", padx=(10, 0))
+        ttk.Button(
+            row2,
+            text="퀘스트 지금 읽기 (F9)",
+            command=self.sync_quests_now,
+            state="normal" if HAS_OPENCV else "disabled",
+        ).pack(side="left", padx=(8, 0))
+        ttk.Button(
+            row2,
+            text="창고·가방 재고 동기화 (v0.8.0)",
+            command=self.open_stock_sync,
+        ).pack(side="left", padx=(8, 0))
         app.root.bind("<Unmap>", self.unmap, add=True)
         app.root.bind("<Escape>", lambda _: self.stop(), add=True)
 
@@ -200,7 +243,145 @@ class HoverBar:
         if self.session:
             self.timer = self.app.root.after(50 if self.session.anchor else 180, self.poll)
 
+    def open_stock_sync(self):
+        self.app.open_valuation()
+        win = self.app.tool("valuation")
+        if win and hasattr(win, "select_sync_tab"):
+            win.select_sync_tab()
+
+    def _poll_quest_results(self):
+        self._quest_timer = None
+        processed = False
+        while True:
+            try:
+                kind, payload, force = self._quest_queue.get_nowait()
+            except queue.Empty:
+                break
+            processed = True
+            self._quest_busy = False
+            if kind == "err":
+                if force:
+                    self.status(f"퀘스트 자동 읽기 오류 · {payload}")
+                continue
+            res = self.quest_sync.commit_read_packet(payload)
+            if res.applied_count > 0:
+                self.status(res.message)
+                self.app.stock_changed()
+            elif force:
+                self.status(res.message)
+        if self._quest_busy or self.auto_quest_var.get():
+            if self.auto_quest_var.get() and not self._quest_busy and not processed:
+                self._launch_quest_sync(force=False)
+            self._quest_timer = self.app.root.after(1500 if self.auto_quest_var.get() else 200, self._poll_quest_results)
+
+    def _launch_quest_sync(self, *, force: bool):
+        if self._quest_busy or not HAS_OPENCV or sys.platform != "win32":
+            return
+        target = self.targets.get(self.combo.get()) if self.combo.get() != AUTO else None
+        pid = self.app.s.active_profile_id
+        epoch = getattr(self.app.s, "profile_epoch", 0)
+        self._quest_busy = True
+        if force:
+            self.status("활성 HUNGER 창에서 일지 / 우측 퀘스트 추적기를 읽는 중...")
+
+        def run():
+            try:
+                packet = self.quest_sync.capture_and_read_once(
+                    expected_profile_id=pid,
+                    expected_profile_epoch=epoch,
+                    target=target,
+                    force=force,
+                )
+                self._quest_queue.put(("ok", packet, force))
+            except Exception as exc:
+                self._quest_queue.put(("err", exc, force))
+
+        threading.Thread(target=run, daemon=True, name="AutoQuestSyncWorker").start()
+        if self._quest_timer is None:
+            self._quest_timer = self.app.root.after(200, self._poll_quest_results)
+
+    def sync_quests_now(self):
+        if not HAS_OPENCV:
+            self.status("OpenCV(cv2)가 없어 퀘스트 자동 읽기를 실행할 수 없습니다.")
+            return
+        self._launch_quest_sync(force=True)
+
+    def toggle_auto_quest(self):
+        if self.auto_quest_var.get():
+            self.status("퀘스트 자동 추적 켜짐 · HUNGER 활성 화면의 일지/우측 추적기 변화 시 자동 반영합니다.")
+            self._launch_quest_sync(force=False)
+        else:
+            if self._quest_timer is not None:
+                self.app.root.after_cancel(self._quest_timer)
+                self._quest_timer = None
+            self.status("퀘스트 자동 추적 꺼짐 · 필요할 때 [퀘스트 지금 읽기 (F9)]를 누르세요.")
+
+    def toggle_full_slot(self):
+        if self.full_slot_var.get():
+            self.start_full_slot()
+        else:
+            self.stop_full_slot("전체 슬롯 색상 테두리를 숨겼습니다.")
+
+    def start_full_slot(self):
+        if self.full_session:
+            return
+        if not HAS_OPENCV or sys.platform != "win32":
+            self.full_slot_var.set(False)
+            self.status("전체 슬롯 색상 테두리는 Windows + OpenCV 환경에서만 사용할 수 있습니다.")
+            return
+        raw = self.price.get().strip()
+        if not raw.isdecimal() or len(raw) > 9 or int(raw) < 1:
+            self.full_slot_var.set(False)
+            self.status("고가 기준은 1~999999999동 사이의 정수입니다.")
+            return
+        target = self.targets.get(self.combo.get())
+        if self.combo.get() != AUTO and not target:
+            self.full_slot_var.set(False)
+            self.status("대상 창을 다시 선택하세요.")
+            return
+        try:
+            if not self.full_overlay:
+                self.full_overlay = FullSlotOverlayWindow(self.app.root)
+            self.full_session = FullSlotOverlaySession(
+                self.app.s,
+                WindowsTarget(target),
+                self.full_overlay,
+                int(raw),
+                self.status,
+            )
+            self.status("전체 슬롯 색상 테두리 대기 중 · 창고/가방/상자를 열면 자동으로 우선순위 테두리를 표시합니다 (F6/Esc로 숨김).")
+            self._poll_full_slot()
+        except (OSError, sqlite3.Error, tk.TclError) as exc:
+            self.stop_full_slot()
+            self.status(f"전체 슬롯 오버레이 시작 실패 · {exc}")
+
+    def _poll_full_slot(self):
+        self.full_timer = None
+        if not self.full_session:
+            return
+        try:
+            self.full_session.tick(time.monotonic())
+        except Exception as exc:
+            self.stop_full_slot(f"전체 슬롯 오버레이 중지 · {exc}")
+            return
+        if self.full_session:
+            self.full_timer = self.app.root.after(220, self._poll_full_slot)
+
+    def stop_full_slot(self, reason: str | None = None):
+        if self.full_timer is not None:
+            self.app.root.after_cancel(self.full_timer)
+            self.full_timer = None
+        if self.full_session:
+            sess, self.full_session = self.full_session, None
+            sess.close()
+        if self.full_slot_var.get():
+            self.full_slot_var.set(False)
+        if reason:
+            self.status(reason)
+
     def stop(self, reason="마우스 인식 중지 · F6을 누르면 다시 시작합니다."):
+        self.stop_full_slot()
+        self.quest_sync.reset_for_profile_switch()
         if self.timer is not None:
             self.app.root.after_cancel(self.timer)
             self.timer = None
@@ -217,6 +398,12 @@ class HoverBar:
             self.status(reason + (f"   ·   이번 세션 {count}종 인식" if count else ""))
 
     def close(self):
+        self.auto_quest_var.set(False)
+        if self._quest_timer is not None:
+            self.app.root.after_cancel(self._quest_timer)
+            self._quest_timer = None
         self.stop()
+        if self.full_overlay:
+            self.full_overlay.destroy()
         if self.border:
             self.border.destroy()

@@ -61,28 +61,85 @@ class Border:
             # Tk creates the outer HWND while laying out the withdrawn window.
             self.win.update_idletasks()
 
+    def _line_style(self, text: str, hint_color: str) -> tuple[tuple, str]:
+        """Choose semantic font & color per hover-card line for instant peripheral readability."""
+        t = text.strip()
+        if t.startswith("화면 가방") or t.startswith("현재 묶음"):
+            return ("맑은 고딕", -13, "bold"), "#7DD3FC"
+        if t.startswith("미래 퀘스트"):
+            return ("맑은 고딕", -14, "bold"), "#FBBF24"
+        if t.startswith("퀘스트:"):
+            if "추가 " in t or "부족" in t:
+                return ("맑은 고딕", -14, "bold"), "#53F291"
+            if "확인 필요" in t or "충돌" in t:
+                return ("맑은 고딕", -14, "bold"), "#FF6B72"
+            return ("맑은 고딕", -14, "bold"), "#CBD5E1"
+        if t.startswith("퀘스트 연결 확인"):
+            return ("맑은 고딕", -14, "bold"), "#FF6B72"
+        if t.startswith("진행 중인 퀘스트") or t.startswith("완료 퀘스트"):
+            return ("맑은 고딕", -13), "#8FA6AE"
+        if t.startswith("개인 목표"):
+            return ("맑은 고딕", -14, "bold"), hint_color
+        return ("맑은 고딕", -13), "#E2ECEF"
+
     def _draw_card(self, hint, slot, bounds):
         canvas = self.canvas
-        width = min(bounds[2] - 30, 390)
+        width = min(bounds[2] - 30, 410)
         if width < 110:
             return None
         y = 9
-        for text, font, fg in (
-            (hint.title, ("맑은 고딕", -16, "bold"), "#f4faf7"),
-            (hint.detail, ("맑은 고딕", -14), "#d3dfdf"),
-        ):
-            line = canvas.create_text(15, y, anchor="nw", text=text, fill=fg, font=font,
-                                      width=width, tags="card")
-            y = canvas.bbox(line)[3] + 3
+        # Header: crisp white item name + colored priority badge on right/inline
+        if " · " in hint.title:
+            name_part, badge_part = hint.title.split(" · ", 1)
+            t_name = canvas.create_text(
+                15, y, anchor="nw", text=name_part, fill="#F8FAFC",
+                font=("맑은 고딕", -16, "bold"), width=width, tags="card",
+            )
+            nx1, ny1, nx2, ny2 = canvas.bbox(t_name)
+            badge_text = f" · {badge_part}"
+            if (nx2 - nx1) + len(badge_text) * 11 <= width:
+                t_badge = canvas.create_text(
+                    nx2 + 2, ny1 + 1, anchor="nw", text=badge_text, fill=hint.color,
+                    font=("맑은 고딕", -15, "bold"), tags="card",
+                )
+                y = max(ny2, canvas.bbox(t_badge)[3]) + 5
+            else:
+                y = ny2 + 2
+                t_badge = canvas.create_text(
+                    15, y, anchor="nw", text=badge_part, fill=hint.color,
+                    font=("맑은 고딕", -14, "bold"), width=width, tags="card",
+                )
+                y = canvas.bbox(t_badge)[3] + 5
+        else:
+            t_name = canvas.create_text(
+                15, y, anchor="nw", text=hint.title, fill="#F8FAFC",
+                font=("맑은 고딕", -16, "bold"), width=width, tags="card",
+            )
+            y = canvas.bbox(t_name)[3] + 5
+
+        divider_y = y
+        y += 5
+        for raw_line in (hint.detail or "").splitlines():
+            if not raw_line.strip():
+                continue
+            font, fg = self._line_style(raw_line, hint.color)
+            line = canvas.create_text(
+                15, y, anchor="nw", text=raw_line, fill=fg, font=font,
+                width=width, tags="card",
+            )
+            y = canvas.bbox(line)[3] + 4
+
         _, _, end_x, end_y = canvas.bbox("card")
-        cw, ch = end_x + 12, end_y + 10
+        cw, ch = end_x + 14, end_y + 10
         pos = _card_position(slot, bounds, (cw, ch))
         if pos is None:
             canvas.delete("card")
             return None
-        panel = canvas.create_rectangle(0, 0, cw - 1, ch - 1, fill=_CARD, outline="#42565c",
-                                        tags="card")
+        panel = canvas.create_rectangle(
+            0, 0, cw - 1, ch - 1, fill=_CARD, outline="#3B535B", tags="card",
+        )
         canvas.tag_lower(panel)
+        canvas.create_line(14, divider_y, cw - 12, divider_y, fill="#263B42", tags="card")
         canvas.create_rectangle(0, 0, 4, ch, fill=hint.color, outline="", tags="card")
         canvas.move("card", *pos)
         return (*pos, cw, ch)

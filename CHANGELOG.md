@@ -1,5 +1,20 @@
 # 변경 이력
 
+## v0.8.0 & v0.7.5 — 2026-12-16
+
+### 실게임 호버 피드백 3건 해결, 자동 퀘스트 동기화, 실시간 전체 슬롯 오버레이(v0.7.5) 및 고신뢰 창고·가방 재고 동기화(v0.8.0)
+- **실게임 호버 피드백 3건 수정 (`win_ocr.py`, `hover_ocr.py`, `hover.py`, `vision_v2/hover_bridge.py`, `tooltip_icons.py`, `recommendation.py`, `hover_border.py`, `hover_ui.py`)**:
+  - **1글자 어두운/넓은 무기 칸(`되` `ID_Weap_Pistol_Rare01`) 깜빡임 제거**: C# `SlotSig` 및 `_slot_probe_sig75()`로 `80×80` 저대비 슬롯과 `164×80` 넓은 무기 칸 모두에서 학습용 `icon`과 분리된 75바이트 내부 `probe_icon`을 추출하고(`icon=None` 유지로 저대비/넓은 칸 학습 차단 유지), `SlotProbe(requireHighlight=false)` 시 취약한 외곽선 검사를 생략하며 `_probe_icon_same()`에 저대비 슬롯 빨간 깜빡임 내성(녹색 채널 안정성 검사, `[0]*75`·타 아이콘 차단 유지)을 추가했습니다.
+  - **한글 종성 탈락 OCR 교정 (`곤봉` → `'고보'`)**: `tooltip_icons.py::_dropped_coda_match()`를 재시도 한정(`allow_fuzzy=True`) 조회 전용(`reason="spelling"`, 아이콘 학습 절대 금지)으로 추가해, 활성 907개 카탈로그 중 초성·중성이 일치하고 받침만 탈락한 유일 품목(`곤봉` `ID_Weap_2HMelee_Common01`)을 안전하게 표시합니다.
+  - **호버 카드 시인성(색상 코딩) 개선**: `recommendation.py`에 미래 퀘스트 주황/금색(`FUTURE_COLOR = "#FBBF24"`, 배지 `미래 퀘스트 ×N`, `kind="neutral"` 하위 호환 유지)을 추가하고, `hover_border.py` 카드 각 행을 의미별 색상(제목 백색 + 우선순위 색상 배지, 구분선, 가방/묶음 하늘색 `#7DD3FC`, 보유/기준가 밝은 회백색, 진행 중 `Q!` 초록·`Q?` 빨강·미래 퀘스트 주황/금색 강조)으로 재구성했습니다.
+- **2단계 (v0.7.5) · 자동 퀘스트 인식 (`quest_auto_sync.py`) 및 실시간 전체 슬롯 우선순위 색상 오버레이 (`full_slot_overlay.py`, `hover_ui.py`, `app.py`)**:
+  - **자동 퀘스트 동기화 (`quest_auto_sync.py`)**: 플래너 체크박스를 수동으로 누르지 않아도 `F9` 원키 또는 선택적 활성 창 자동 추적(12초 쿨다운 + 프레임 지문 중복 차단, 비활성 창 시 캡처 0회)으로 일지/우측 추적기를 자동 판별해 `confirmed` 비충돌 항목만 안전하게 반영합니다. 완료·수동 확정 퀘스트는 절대 덮어쓰지 않으며, 워커 스레드(BitBlt+OCR)와 메인 스레드(SQLite 반영)를 분리해 `check_same_thread=True` 안전성과 프로필 전환 폐기·되돌리기를 보장합니다.
+  - **실시간 전체 슬롯 색상 테두리 오버레이 (`full_slot_overlay.py`)**: 창고·가방·필드 상자 화면에서 인식된 모든 슬롯에 `recommendation.evaluate_item()` 기반 초록(`Q!`/`보`)·빨강(`Q?`)·주황(`미`)·파랑(`₩`) 테두리와 좌상단 태그를 단일 클릭 통과 Win32/Tk 캔버스(`WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_LAYERED`)로 표시합니다. 프레임 지문이 같으면 OpenCV 분석을 생략하며 `F6`/`Esc`/창 비활성/프로필 전환 시 즉시 숨기고 재고 DB를 변경하지 않습니다.
+- **3단계 (v0.8.0) · 고신뢰 창고·가방 재고 동기화 (`auto_stock_sync.py`, `valuation_ui.py`, `core/api_service.py`, `local_api.py`, `web_ui/api.js`, `web_ui/app.js`)**:
+  - 신뢰도 `≥ 0.86`(또는 수동 확인 아이콘 `legacy_confirmed`)이면서 수량이 명확한 슬롯(비중첩 `stack==1`은 `1`로 계산)만 다중 스택 합산하고, 저신뢰·스택 수량 미판독·특수 표식은 자동 보류합니다.
+  - 스크롤 창고 다중 페이지는 2줄 이상 일치하는 유일한 겹침 구간만 병합해 중복 합산을 차단하며(모호하거나 겹침 없으면 병합 보류, 새로 드러난 가림 칸은 복원), 화면에 안 보이거나 가려진 기존 재고는 절대 0으로 덮어쓰지 않습니다.
+  - Tkinter `ValuationWindow`의 **실시간 재고 동기화 (v0.8.0)** 탭, REST API(`POST /api/quests/auto-sync`, `POST /api/stash/sync-preview`, `POST /api/stash/sync-commit`, `POST /api/stash/sync-undo`) 및 다크 웹 UI(창고/퀘스트 탭 버튼)에 통합하고, `inventory.apply()`/`inventory.undo()` 기반 원자적 반영 및 1클릭 되돌리기를 연결했습니다(`test_v080_overlay_and_sync.py` 15건 포함 전체 244건 통과).
+
 ## v0.7.4 — 2026-12-16
 
 ### 1단계: 미래 퀘스트 필요량 통합 계산 및 창고 여유 칸 기반 정리/처분 추천 계산기

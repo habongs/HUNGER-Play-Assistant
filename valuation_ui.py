@@ -1,11 +1,19 @@
 """On-demand bag and container comparisons. No inventory writes or game input."""
 
 import tkinter as tk
-from tkinter import ttk
+from tkinter import filedialog, ttk
 
+from auto_stock_sync import (
+    StashPageAccumulator,
+    build_stock_sync_preview,
+    capture_and_analyze_live_inventory,
+    commit_stock_sync,
+    undo_last_stock_sync,
+)
 from planner_ui import table
 from stash_planner import get_stash_config, plan_stash_cleanup, save_stash_config
 from valuation import container_estimates, plan_bag
+from vision_v2 import HAS_OPENCV
 
 
 def _field(parent, label, initial):
@@ -31,12 +39,14 @@ class ValuationWindow:
         ttk.Label(top, textvariable=self.title, style="Heading.TLabel").pack(anchor="w")
         self.info = tk.StringVar(self.win)
         ttk.Label(top, textvariable=self.info, wraplength=760).pack(anchor="w")
-        tabs = ttk.Notebook(self.win)
+        self.tabs = tabs = ttk.Notebook(self.win)
         tabs.pack(fill="both", expand=True, padx=12, pady=(0, 12))
-        stash_tab, bag, sources = ttk.Frame(tabs), ttk.Frame(tabs), ttk.Frame(tabs)
+        stash_tab, sync_tab, bag, sources = ttk.Frame(tabs), ttk.Frame(tabs), ttk.Frame(tabs), ttk.Frame(tabs)
         tabs.add(stash_tab, text="창고 정리 · 칸수 계산")
+        tabs.add(sync_tab, text="실시간 재고 동기화 (v0.8.0)")
         tabs.add(bag, text="가방 교체")
         tabs.add(sources, text="컨테이너 기대값")
+        self._sync_tab = sync_tab
 
         # --- Tab 1: Stash Capacity & Cleanup Planner (read-only advice, per-profile config) ---
         scfg = get_stash_config(self.s)
@@ -72,6 +82,43 @@ class ValuationWindow:
             ("reason", "사유 · 주의", 270),
         ], height=9)
         self._stash_profile_id = scfg["profile_id"]
+
+        # --- Tab 2: v0.8.0 High-Confidence Stash/Bag Sync (scroll dedup + before/after + undo) ---
+        self._sync_place = tk.StringVar(self.win, value="stash")
+        self._sync_acc = StashPageAccumulator("stash")
+        self._sync_preview = None
+        sync_ctrl = ttk.Frame(sync_tab, padding=10)
+        sync_ctrl.pack(fill="x")
+        ttk.Radiobutton(sync_ctrl, text="창고(스크롤 누적)", variable=self._sync_place, value="stash",
+                        command=self._reset_sync_pages).pack(side="left", padx=(0, 8))
+        ttk.Radiobutton(sync_ctrl, text="가방(1회 스캔)", variable=self._sync_place, value="bag",
+                        command=self._reset_sync_pages).pack(side="left", padx=(0, 12))
+        ttk.Button(sync_ctrl, text="활성 창 페이지 추가", command=self._capture_sync_page,
+                   state="normal" if HAS_OPENCV else "disabled").pack(side="left", padx=2)
+        ttk.Button(sync_ctrl, text="PNG 파일 분석", command=self._import_sync_png,
+                   state="normal" if HAS_OPENCV else "disabled").pack(side="left", padx=2)
+        ttk.Button(sync_ctrl, text="페이지 초기화", command=self._reset_sync_pages).pack(side="left", padx=2)
+        ttk.Button(sync_ctrl, text="고신뢰 재고 반영", command=self._commit_sync).pack(side="right", padx=2)
+        ttk.Button(sync_ctrl, text="최근 동기화 되돌리기", command=self._undo_sync).pack(side="right", padx=2)
+        self.sync_status = tk.StringVar(
+            self.win,
+            value="HUNGER 창고/가방을 연 상태에서 [활성 창 페이지 추가] 또는 [PNG 파일 분석]을 누르세요. 가림·미인식 항목은 기존 재고를 유지합니다.",
+        )
+        ttk.Label(sync_tab, textvariable=self.sync_status, wraplength=920, padding=(10, 4),
+                  foreground="#196444").pack(fill="x")
+        ttk.Label(
+            sync_tab, padding=10, wraplength=920,
+            text="신뢰도 0.86 이상(또는 수동 확인 아이콘)이며 수량이 명확한 슬롯만 합산합니다. "
+                 "가려지거나 미인식된 칸은 절대 0으로 덮어쓰지 않으며, 반영 후 [최근 동기화 되돌리기]로 1클릭 복구할 수 있습니다.",
+        ).pack(side="bottom", fill="x")
+        self.sync_table = table(sync_tab, [
+            ("name", "인식 품목", 190),
+            ("before", "기존 재고", 85),
+            ("after", "관측 합계", 85),
+            ("stacks", "스택 수", 70),
+            ("score", "최소 신뢰도", 85),
+            ("status", "변경 여부", 120),
+        ], height=9)
 
         controls = ttk.Frame(bag, padding=10)
         controls.pack(fill="x")
@@ -118,6 +165,102 @@ class ValuationWindow:
         self.summary.set("현재 빈칸을 입력하고 교체 비교를 누르세요.")
         self.source_note.set("기대값 계산을 누르세요.")
 
+    def select_sync_tab(self):
+        try:
+            self.tabs.select(self._sync_tab)
+        except tk.TclError:
+            pass
+
+    def _reset_sync_pages(self):
+        self._sync_acc = StashPageAccumulator(self._sync_place.get())
+        self._sync_preview = None
+        self.sync_table.delete(*self.sync_table.get_children())
+        self.sync_status.set("누적 페이지를 초기화했습니다. 새 화면을 추가하세요.")
+
+    def _render_sync_preview(self, extra_msg: str = ""):
+        self.sync_table.delete(*self.sync_table.get_children())
+        prev = build_stock_sync_preview(
+            self.s,
+            self._sync_acc.rows,
+            place=self._sync_acc.place,
+            pages_merged=self._sync_acc.pages,
+            source="screen",
+        )
+        self._sync_preview = prev
+        self.sync_status.set(f"{extra_msg}  {prev.note}".strip())
+        for c in prev.candidates:
+            b_txt = "미등록" if c.before_qty is None else f"{c.before_qty:,}"
+            st_txt = "변경 예정" if c.changed else "동일"
+            self.sync_table.insert("", "end", values=(
+                c.name_ko, b_txt, f"{c.observed_qty:,}", f"{c.stack_count}칸", f"{c.min_score:.2f}", st_txt,
+            ))
+
+    def _capture_sync_page(self):
+        analysis, msg = capture_and_analyze_live_inventory(self.s)
+        if analysis is None:
+            self.sync_status.set(msg)
+            return
+        ok, merge_msg = self._sync_acc.add_analysis(analysis)
+        if not ok:
+            self.sync_status.set(merge_msg)
+            return
+        self._render_sync_preview(merge_msg)
+
+    def _import_sync_png(self):
+        if not HAS_OPENCV:
+            self.sync_status.set("OpenCV(cv2)가 필요합니다.")
+            return
+        path = filedialog.askopenfilename(
+            parent=self.win,
+            title="창고 또는 가방 스크린샷 선택",
+            filetypes=[("이미지 파일", "*.png *.jpg *.jpeg *.bmp")],
+        )
+        if not path:
+            return
+        import cv2
+        import numpy as np
+        from vision_v2.engine import VisionV2Engine
+
+        buf = np.fromfile(path, dtype=np.uint8)
+        bgr = cv2.imdecode(buf, cv2.IMREAD_COLOR)
+        if bgr is None:
+            self.sync_status.set("이미지를 읽지 못했습니다.")
+            return
+        eng = VisionV2Engine(self.s, allow_ocr_fallback=False)
+        analysis = eng.analyze_screen(bgr, evaluate_hints=False, use_cache=False)
+        ok, merge_msg = self._sync_acc.add_analysis(analysis)
+        if not ok:
+            self.sync_status.set(merge_msg)
+            return
+        self._render_sync_preview(merge_msg)
+
+    def _commit_sync(self):
+        if self._sync_preview is None or not self._sync_preview.candidates:
+            self.sync_status.set("반영할 고신뢰 후보가 없습니다. 먼저 페이지를 분석하세요.")
+            return
+        try:
+            changed = commit_stock_sync(self.s, self._sync_preview)
+        except ValueError as exc:
+            self.sync_status.set(f"반영 보류: {exc}")
+            return
+        self.sync_status.set(f"고신뢰 재고 반영 완료 ({changed}종 갱신 · 언제든 되돌리기 가능).")
+        self._sync_preview = None
+        if hasattr(self.app, "stock_changed"):
+            self.app.stock_changed()
+        self.refresh_stash_cleanup()
+
+    def _undo_sync(self):
+        try:
+            place, restored = undo_last_stock_sync(self.s)
+        except ValueError as exc:
+            self.sync_status.set(f"되돌리기 불가: {exc}")
+            return
+        place_ko = "창고" if place == "stash" else "가방"
+        self.sync_status.set(f"최근 {place_ko} 동기화 되돌리기 완료 ({restored}종 이전 수량 복구).")
+        if hasattr(self.app, "stock_changed"):
+            self.app.stock_changed()
+        self.refresh_stash_cleanup()
+
     def _parse_stash_inputs(self):
         cap = int(self.stash_cap.get().strip())
         tgt = int(self.stash_tgt.get().strip())
@@ -149,6 +292,7 @@ class ValuationWindow:
             self.stash_tgt.set(str(scfg["target_free"]))
             self.stash_prot_future.set(bool(scfg["protect_future_quests"]))
             self.stash_prot_high.set(bool(scfg["protect_high_value"]))
+            self._reset_sync_pages()
         try:
             cap, obs, tgt = self._parse_stash_inputs()
             plan = plan_stash_cleanup(

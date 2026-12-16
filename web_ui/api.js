@@ -43,6 +43,7 @@ export const api = {
     return request("GET", `/api/quests${qs ? `?${qs}` : ""}`);
   },
   updateQuestStatus: (quest_key, state) => request("PATCH", "/api/quests/status", { quest_key, state }),
+  autoSyncQuests: () => request("POST", "/api/quests/auto-sync", {}),
   equipment: (params = {}) => {
     const sp = new URLSearchParams();
     for (const [k, v] of Object.entries(params)) {
@@ -63,6 +64,9 @@ export const api = {
     return request("GET", `/api/stash/cleanup${qs ? `?${qs}` : ""}`);
   },
   saveStashConfig: (payload) => request("POST", "/api/stash/config", payload),
+  stashSyncPreview: (payload = {}) => request("POST", "/api/stash/sync-preview", payload),
+  stashSyncCommit: () => request("POST", "/api/stash/sync-commit", {}),
+  stashSyncUndo: () => request("POST", "/api/stash/sync-undo", {}),
   samples: () => request("GET", "/api/samples"),
   setSampleHotkey: (payload) => request("POST", "/api/samples/hotkey", payload),
   setSampleWatch: (payload) => request("POST", "/api/samples/watch", payload),

@@ -61,7 +61,7 @@ class App:
         self.hot_events = queue.Queue()
         self.hot_thread_id = None
         self.windows = {}
-        root.title(f"{GAME_SPEC.app_title_prefix} · v0.7.4")
+        root.title(f"{GAME_SPEC.app_title_prefix} · v0.8.0")
         root.geometry("1160x780")
         root.minsize(920, 640)
         style = ttk.Style(root)
@@ -390,6 +390,9 @@ class App:
                     self.hotkeys.append(id)
             if len(self.hotkeys) != 2:
                 self.hot_events.put(-1)
+            # Optional F9 (0x78) one-key live quest sync (does not fail F6/F7 if occupied).
+            if u.RegisterHotKey(None, 603, 0x4000, 0x78):
+                self.hotkeys.append(603)
             try:
                 while u.GetMessageW(ctypes.byref(m), None, 0, 0) > 0:
                     if m.message == 0x312:
@@ -419,6 +422,8 @@ class App:
                     self.show_main()
                 elif event == 602:
                     self.scan_once()
+                elif event == 603:
+                    self.hover.sync_quests_now()
                 elif event == -2 and self.tool("scan"):
                     self.tool("scan").status.set("전역 F8 충돌 · 창 안의 영역 1회 인식 버튼을 사용하세요.")
                 elif event == -1:
@@ -442,7 +447,7 @@ class App:
             self.tool("growth").hide_overlay()
 
     def toggle_hud(self):
-        if self.hud_visible or self.hover.session:
+        if self.hud_visible or self.hover.session or self.hover.full_session:
             self.hide_hud()
             return
         if self.hover.mode.get():
