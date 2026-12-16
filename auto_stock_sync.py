@@ -18,10 +18,13 @@ from collections import defaultdict
 from dataclasses import dataclass
 from typing import Any
 
+from core.app_log import get_logger
 import inventory
 from quest_auto_sync import capture_window_region_bgr_fast
-from quest_ocr import get_active_window_bounds
+from quest_ocr import find_visible_game_window, get_active_window_bounds
 from vision_v2 import HAS_OPENCV
+
+_LOG = get_logger("auto_stock_sync")
 
 if HAS_OPENCV:
     from vision_v2.engine import ScreenAnalysis, VisionV2Engine
@@ -385,7 +388,13 @@ def commit_stock_sync(store, sync_preview: StockSyncPreview) -> int:
         return 0
     if sync_preview.profile_id != store.active_profile_id:
         raise ValueError("캐릭터 프로필이 변경되어 이전 동기화 미리보기를 적용할 수 없습니다.")
-    return inventory.apply(store, sync_preview.draft, automatic=False)
+    changed = inventory.apply(store, sync_preview.draft, automatic=False)
+    _LOG.info(
+        "Stock sync committed: profile=%d place=%s pages=%d candidates=%d changed=%d",
+        sync_preview.profile_id, sync_preview.place, sync_preview.pages_merged,
+        len(sync_preview.candidates), changed,
+    )
+    return changed
 
 
 def undo_last_stock_sync(store) -> tuple[str, int]:
@@ -396,7 +405,45 @@ def undo_last_stock_sync(store) -> tuple[str, int]:
     batch = str(rows[0]["batch"])
     place = str(rows[0]["place"])
     restored = inventory.undo(store, batch)
+    _LOG.info("Stock sync undone: profile=%d place=%s batch=%s restored=%d", store.active_profile_id, place, batch, restored)
     return place, int(restored)
+
+
+def capture_live_inventory_bgr(
+    *,
+    target=None,
+    window_provider=None,
+    capture_fn=None,
+    allow_visible_non_foreground: bool = False,
+    avoid_rect: tuple[int, int, int, int] | None = None,
+) -> tuple[Any | None, str]:
+    """Worker-thread-safe BitBlt capture of the HUNGER window (ZERO SQLite calls)."""
+    if not HAS_OPENCV:
+        return None, "OpenCV(cv2)가 설치되지 않아 화면 슬롯 분석을 실행할 수 없습니다."
+    require_fg = True
+    if window_provider is not None:
+        win_info = window_provider()
+    else:
+        win_info = get_active_window_bounds(target)
+        if win_info is None and allow_visible_non_foreground:
+            vis = find_visible_game_window(target, avoid_rect=avoid_rect)
+            if vis is None:
+                return None, "화면에 표시된 HUNGER 게임 창을 찾지 못했습니다. 게임을 창모드/전체 창모드로 띄운 뒤 다시 시도하세요."
+            if vis[2]:
+                return None, "OVERLAPPED"
+            win_info = (vis[0], vis[1])
+            require_fg = False
+    if win_info is None:
+        return None, "HUNGER 게임 창이 활성 상태일 때만 스캔할 수 있습니다."
+    hwnd, bounds = win_info
+    cap = capture_fn or capture_window_region_bgr_fast
+    if cap is capture_window_region_bgr_fast:
+        bgr = cap(bounds, expected_hwnd=hwnd, require_foreground=require_fg)
+    else:
+        bgr = cap(bounds, expected_hwnd=hwnd)
+    if bgr is None:
+        return None, "화면 캡처 중 대상 창 상태가 바뀌어 중단했습니다."
+    return bgr, f"캡처 완료 ({bounds[2]}x{bounds[3]})"
 
 
 def capture_and_analyze_live_inventory(
@@ -407,20 +454,27 @@ def capture_and_analyze_live_inventory(
     window_provider=None,
     capture_fn=None,
     engine=None,
+    allow_visible_non_foreground: bool = False,
+    avoid_rect: tuple[int, int, int, int] | None = None,
 ) -> tuple[ScreenAnalysis | None, str]:
-    """One-shot foreground capture & OpenCV ScreenAnalysis for live stash/bag stock sync."""
-    if not HAS_OPENCV:
-        return None, "OpenCV(cv2)가 설치되지 않아 화면 슬롯 분석을 실행할 수 없습니다."
-    provider = window_provider or (lambda: get_active_window_bounds(target))
-    win_info = provider()
-    if win_info is None:
-        return None, "HUNGER 게임 창이 활성 상태일 때만 스캔할 수 있습니다."
-    hwnd, bounds = win_info
-    cap = capture_fn or capture_window_region_bgr_fast
-    bgr = cap(bounds, expected_hwnd=hwnd)
+    """One-shot capture & OpenCV ScreenAnalysis for live stash/bag stock sync."""
+    bgr, cap_msg = capture_live_inventory_bgr(
+        target=target,
+        window_provider=window_provider,
+        capture_fn=capture_fn,
+        allow_visible_non_foreground=allow_visible_non_foreground,
+        avoid_rect=avoid_rect,
+    )
     if bgr is None:
-        return None, "화면 캡처 중 대상 창 포커스가 바뀌어 중단했습니다."
+        if cap_msg == "OVERLAPPED":
+            return None, "어시스턴트 창이 HUNGER 창을 가리고 있습니다. 게임 창을 보이게 둔 뒤 다시 시도하세요."
+        return None, cap_msg
     eng = engine or VisionV2Engine(store, high_price=high_price, allow_ocr_fallback=False)
     eng.library.reload()
     analysis = eng.analyze_screen(bgr, evaluate_hints=False, use_cache=False)
+    _LOG.info(
+        "Live inventory analyzed: screen=%s slots=%d identified=%d occluded=%d elapsed=%.1fms",
+        analysis.screen_type, analysis.total_slots, len(analysis.identified),
+        analysis.occluded_slots, analysis.elapsed_ms,
+    )
     return analysis, f"화면 유형: {analysis.screen_type} ({analysis.elapsed_ms:.0f}ms)"

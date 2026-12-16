@@ -22,7 +22,10 @@ from auto_stock_sync import (
     commit_stock_sync,
     undo_last_stock_sync,
 )
+from core.app_log import get_logger
 from core.currency import format_currency, value_per_slot
+
+_LOG = get_logger("api_service")
 from core.game_spec import GameSpec, get_active_game_spec
 from core.sample_collector import (
     FolderWatchSampleCollector,
@@ -41,7 +44,7 @@ from quest_auto_sync import AutoQuestSyncController
 from recommendation import DEFAULT_PRICE, evaluate_item
 from stash_planner import get_stash_config, plan_stash_cleanup, save_stash_config
 
-APP_VERSION = "0.8.0"
+APP_VERSION = "0.8.1"
 EQUIPMENT_CATEGORIES = frozenset({"Weapons", "Armor", "Bags", "Recipes"})
 _UNSET = object()
 
@@ -93,6 +96,14 @@ class AssistantAPIService:
     def close(self) -> None:
         self.hotkey_collector.stop()
         self.folder_watcher.stop()
+
+    def _sync_external(self) -> None:
+        """Refresh in-memory recommendation/profile caches when START.bat writes to the shared SQLite DB."""
+        if hasattr(self.store, "sync_external_changes") and self.store.sync_external_changes():
+            if self._stock_sync_profile_id != self.store.active_profile_id:
+                self._stock_sync_acc.reset()
+                self._stock_sync_profile_id = self.store.active_profile_id
+                self._last_stock_preview = None
 
     def _serialize_item_row(self, row, *, high_price: int) -> dict[str, Any]:
         item_id = str(row["id"])
@@ -160,6 +171,7 @@ class AssistantAPIService:
 
     def health(self) -> dict[str, Any]:
         with self._lock:
+            self._sync_external()
             active_prof = self.store.profiles.active()
             total_items = int(self.store.db.execute("SELECT COUNT(*) FROM items WHERE active=1").fetchone()[0])
             has_cv2 = importlib.util.find_spec("cv2") is not None
@@ -183,12 +195,14 @@ class AssistantAPIService:
                     "active_profile_tag": active_prof.display_tag,
                     "profile_epoch": int(getattr(self.store, "profile_epoch", 0)),
                     "total_active_items": total_items,
+                    "db_revision": self.store.db_revision_token(),
                 },
             }
 
     def summary(self, *, high_price: int | None = None) -> dict[str, Any]:
         hp = int(high_price) if high_price is not None else self.spec.recommendation.default_high_price
         with self._lock:
+            self._sync_external()
             prof = self.store.profiles.active()
             rows = self.store.db.execute("SELECT id, category, price, stack FROM items WHERE active=1").fetchall()
             counts = {"essential": 0, "quest": 0, "quest_ready": 0, "valuable": 0, "neutral": 0}
@@ -249,6 +263,7 @@ class AssistantAPIService:
 
     def list_profiles(self) -> dict[str, Any]:
         with self._lock:
+            self._sync_external()
             profs = self.store.profiles.list_profiles()
             active = self.store.profiles.active()
             return {
@@ -311,6 +326,7 @@ class AssistantAPIService:
         cat_f = (category or "").strip()
         tier_f = (tier or "").strip().upper()
         with self._lock:
+            self._sync_external()
             rows = self.store.search(q, limit=1000)
             items = []
             for row in rows:
@@ -329,6 +345,7 @@ class AssistantAPIService:
     def get_item(self, item_id: str, *, high_price: int | None = None) -> dict[str, Any]:
         hp = int(high_price) if high_price is not None else self.spec.recommendation.default_high_price
         with self._lock:
+            self._sync_external()
             row = self.store.db.execute("SELECT * FROM items WHERE id=? AND active=1", (item_id,)).fetchone()
             if row is None:
                 raise KeyError(f"아이템을 찾을 수 없습니다: {item_id}")
@@ -378,6 +395,7 @@ class AssistantAPIService:
         st_f = (status or "").strip()
         cad_f = (cadence or "").strip()
         with self._lock:
+            self._sync_external()
             journal = self.store.planner.journal()
             quests = []
             for q in journal.values():
@@ -426,6 +444,7 @@ class AssistantAPIService:
         rar_f = (rarity or "").strip().lower()
         safe_limit = max(1, min(1000, int(limit)))
         with self._lock:
+            self._sync_external()
             rows = self.store.search(q, limit=1000)
             result = []
             for row in rows:
@@ -447,6 +466,7 @@ class AssistantAPIService:
 
     def get_growth(self) -> dict[str, Any]:
         with self._lock:
+            self._sync_external()
             prof = self.store.profiles.active()
             builds = self.growth.list_builds(prof.profile_id)
             active = self.growth.active_build(prof.profile_id)
@@ -572,6 +592,7 @@ class AssistantAPIService:
     ) -> dict[str, Any]:
         hp = int(high_price) if high_price is not None else self.spec.recommendation.default_high_price
         with self._lock:
+            self._sync_external()
             plan = plan_stash_cleanup(
                 self.store,
                 capacity=capacity,
@@ -639,7 +660,12 @@ class AssistantAPIService:
     # ------------------------------------------------------------------
     def auto_sync_quests_live(self) -> dict[str, Any]:
         with self._lock:
-            res = self._quest_sync.sync_once(force=True)
+            self._sync_external()
+            res = self._quest_sync.sync_once(force=True, allow_visible_non_foreground=True)
+            _LOG.info(
+                "API auto_sync_quests_live: ok=%s screen=%s observed=%d applied=%d skip=%s",
+                res.ok, res.screen_type, res.observed_count, res.applied_count, res.skipped_reason,
+            )
             return {
                 "ok": res.ok,
                 "screen_type": res.screen_type,
@@ -672,6 +698,7 @@ class AssistantAPIService:
         if place not in ("stash", "bag"):
             raise ValueError("place는 'stash' 또는 'bag'여야 합니다.")
         with self._lock:
+            self._sync_external()
             if (
                 reset
                 or self._stock_sync_acc.place != place
@@ -687,8 +714,10 @@ class AssistantAPIService:
                 analysis, cap_msg = capture_and_analyze_live_inventory(
                     self.store,
                     high_price=self.spec.recommendation.default_high_price,
+                    allow_visible_non_foreground=True,
                 )
             if analysis is None:
+                _LOG.info("API preview_stock_sync_live skipped: %s", cap_msg)
                 return {"ok": False, "message": cap_msg, "preview": None}
 
             ok, merge_msg = self._stock_sync_acc.add_analysis(analysis)

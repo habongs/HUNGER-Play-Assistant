@@ -51,8 +51,10 @@ const state = {
   // Samples (Mode A & Mode B)
   samplesData: null,
   samplesPollTimer: null,
-  // Drawer
+  // Drawer & live cross-process sync
   drawerItem: null,
+  dbRevision: null,
+  dbSyncTimer: null,
 };
 
 function stopSamplesPolling() {
@@ -196,6 +198,7 @@ async function loadCoreState() {
     api.categories(),
   ]);
   state.health = health;
+  state.dbRevision = health?.runtime?.db_revision || state.dbRevision;
   state.profiles = profResp.profiles;
   state.activeProfileId = profResp.active_profile_id;
   state.summary = summary;
@@ -1439,6 +1442,28 @@ async function boot() {
     await loadCoreState();
     await loadCurrentViewData();
     renderView();
+    if (!state.dbSyncTimer) {
+      state.dbSyncTimer = setInterval(async () => {
+        if (document.visibilityState !== "visible") return;
+        const activeTag = (document.activeElement?.tagName || "").toUpperCase();
+        if (activeTag === "INPUT" || activeTag === "SELECT" || activeTag === "TEXTAREA") return;
+        try {
+          const h = await api.health();
+          const rev = h?.runtime?.db_revision;
+          if (rev && state.dbRevision && rev !== state.dbRevision) {
+            state.dbRevision = rev;
+            await loadCoreState();
+            await loadCurrentViewData();
+            renderView();
+            toast("어시스턴트 변경 감지 · 최신 상태를 자동 반영했습니다.");
+          } else if (rev && !state.dbRevision) {
+            state.dbRevision = rev;
+          }
+        } catch (_err) {
+          // Transient poll ignore
+        }
+      }, 3000);
+    }
   } catch (err) {
     document.getElementById("engine-status-pill").innerHTML = `<span class="dot dot-err"></span><span>로컬 서버 연결 실패</span>`;
     document.getElementById("view-root").innerHTML = `<div class="empty-state">로컬 API 연결 실패: ${esc(err.message)}</div>`;

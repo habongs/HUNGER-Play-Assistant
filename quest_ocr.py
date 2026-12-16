@@ -541,6 +541,16 @@ def read_journal_bgr(bgr, cancel=None) -> tuple[str, list[ObservedQuest]]:
             t_raw = " ".join(card_lines[1:]).strip()
         elif len(card_lines) == 1:
             t_raw = card_lines[0].strip()
+        # General split when OCR merges the Latin/ASCII NPC header onto the same line as a Korean title
+        # (e.g. 'M R S W T 롱보이' or 'RE YNA IILD 무장' while card_lines[0] was a small marker digit).
+        if t_raw and not canonical_giver(g_raw):
+            m_mix = re.match(r"^([A-Za-z0-9\s\.\-']{3,}?)\s+([가-힣].*)$", t_raw)
+            if m_mix and canonical_giver(m_mix.group(1)):
+                g_raw = m_mix.group(1).strip()
+                t_raw = m_mix.group(2).strip()
+        # Strip isolated trailing single-digit/marker icon noise (e.g. '피부 아래 0' -> '피부 아래')
+        if t_raw:
+            t_raw = re.sub(r"\s+[0Oo◎●○]$", "", t_raw).strip()
         if not t_raw and not g_raw:
             continue
 
@@ -877,6 +887,64 @@ def get_active_window_bounds(target=None) -> tuple[int, tuple[int, int, int, int
     if rect.right < 480 or rect.bottom < 270:
         return None
     return int(hwnd), (int(origin.x), int(origin.y), int(rect.right), int(rect.bottom))
+
+
+def find_visible_game_window(
+    target=None,
+    *,
+    avoid_rect: tuple[int, int, int, int] | None = None,
+) -> tuple[int, tuple[int, int, int, int], bool] | None:
+    """Locate a visible, non-minimized HUNGER game window (for dual-monitor button clicks).
+
+    Returns ``(hwnd, bounds, is_overlapped_by_avoid)`` or ``None`` if no visible game window exists.
+    Uses ONLY public user32 geometry queries (zero memory/process access).
+    """
+    if sys.platform != "win32":
+        return None
+    import ctypes as c
+    from ctypes import wintypes as w
+    from hover_target import WindowsTarget
+
+    wt = WindowsTarget(target)
+    u = wt.u
+
+    def _bounds_for(hwnd: int) -> tuple[int, int, int, int] | None:
+        if not hwnd or not u.IsWindowVisible(hwnd) or u.IsIconic(hwnd):
+            return None
+        origin, rect = w.POINT(), w.RECT()
+        if not u.GetClientRect(hwnd, c.byref(rect)) or not u.ClientToScreen(hwnd, c.byref(origin)):
+            return None
+        if rect.right < 480 or rect.bottom < 270:
+            return None
+        return (int(origin.x), int(origin.y), int(rect.right), int(rect.bottom))
+
+    def _overlaps(a: tuple[int, int, int, int], b: tuple[int, int, int, int] | None) -> bool:
+        if b is None:
+            return False
+        ax1, ay1, aw, ah = a
+        bx1, by1, bw, bh = b
+        return (ax1 < bx1 + bw) and (ax1 + aw > bx1) and (ay1 < by1 + bh) and (ay1 + ah > by1)
+
+    if target is not None:
+        if not u.IsWindow(target.hwnd):
+            return None
+        b = _bounds_for(target.hwnd)
+        return (int(target.hwnd), b, _overlaps(b, avoid_rect)) if b else None
+
+    # Prefer foreground if it already is HUNGER
+    fg = get_active_window_bounds(None)
+    if fg is not None:
+        return (fg[0], fg[1], False)
+
+    # Otherwise search visible top-level windows for UnrealWindow + ^HUNGER\b
+    for cand in wt.choices():
+        name = c.create_unicode_buffer(128)
+        u.GetClassNameW(cand.hwnd, name, len(name))
+        if name.value == "UnrealWindow" and re.match(r"^HUNGER\b", cand.title, re.I):
+            b = _bounds_for(cand.hwnd)
+            if b is not None:
+                return (int(cand.hwnd), b, _overlaps(b, avoid_rect))
+    return None
 
 
 def capture_region_bgr(

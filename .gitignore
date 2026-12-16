@@ -78,6 +78,7 @@ Data/
 Import/
 Backup/
 Logs/
+logs/
 # Third-party files / assets; import locally only
 *.zip
 *.7z

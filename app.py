@@ -4,11 +4,14 @@ import os, sys, ctypes, threading, queue, hashlib
 from pathlib import Path
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox
+from core.app_log import close_file_handlers, get_logger, install_tk_exception_hook, setup_logging
 from core.game_spec import get_active_game_spec
 from store import Store
 from locres import MAX
 from planner_ui import PlannerWindow
 from hover_ui import HoverBar
+
+_LOG = get_logger("app")
 
 GAME_SPEC = get_active_game_spec()
 ROOT = Path(os.getenv("LOCALAPPDATA", str(Path.home()))) / GAME_SPEC.storage_dir_name
@@ -61,7 +64,7 @@ class App:
         self.hot_events = queue.Queue()
         self.hot_thread_id = None
         self.windows = {}
-        root.title(f"{GAME_SPEC.app_title_prefix} · v0.8.0")
+        root.title(f"{GAME_SPEC.app_title_prefix} · v0.8.1")
         root.geometry("1160x780")
         root.minsize(920, 640)
         style = ttk.Style(root)
@@ -224,6 +227,7 @@ class App:
         root.bind("<F6>", lambda _: self.toggle_hud() if 600 not in self.hotkeys else None)
         root.bind("<F7>", lambda _: self.show_main() if 601 not in self.hotkeys else None)
         root.bind_all("<F8>", lambda _: self.scan_once() if 602 not in self.hotkeys else None)
+        root.bind("<F9>", lambda _: self.hover.sync_quests_now(from_button=True) if 603 not in self.hotkeys else None)
         self.register_hotkeys()
         self.refresh()
         self.root.after(100, self.poll_hotkeys)
@@ -380,19 +384,27 @@ class App:
         def loop():
             from ctypes import wintypes
 
-            u = ctypes.windll.user32
+            u = ctypes.WinDLL("user32", use_last_error=True)
             k = ctypes.windll.kernel32
             m = wintypes.MSG()
             self.hot_thread_id = k.GetCurrentThreadId()
             u.PeekMessageW(ctypes.byref(m), None, 0, 0, 0)
-            for id, vk in [(600, 0x75), (601, 0x76)]:
+            for id, vk, label in [(600, 0x75, "F6"), (601, 0x76, "F7")]:
                 if u.RegisterHotKey(None, id, 0x4000, vk):
                     self.hotkeys.append(id)
+                    _LOG.info("Global hotkey registered: %s (id=%d)", label, id)
+                else:
+                    _LOG.warning("Global hotkey registration failed: %s (win_err=%d)", label, ctypes.get_last_error())
             if len(self.hotkeys) != 2:
                 self.hot_events.put(-1)
             # Optional F9 (0x78) one-key live quest sync (does not fail F6/F7 if occupied).
             if u.RegisterHotKey(None, 603, 0x4000, 0x78):
                 self.hotkeys.append(603)
+                _LOG.info("Global hotkey registered: F9 (id=603)")
+            else:
+                err9 = ctypes.get_last_error()
+                _LOG.warning("Global F9 registration failed (win_err=%d)", err9)
+                self.hot_events.put(-3)
             try:
                 while u.GetMessageW(ctypes.byref(m), None, 0, 0) > 0:
                     if m.message == 0x312:
@@ -423,7 +435,10 @@ class App:
                 elif event == 602:
                     self.scan_once()
                 elif event == 603:
-                    self.hover.sync_quests_now()
+                    _LOG.info("Global hotkey F9 pressed")
+                    self.hover.sync_quests_now(from_button=False)
+                elif event == -3:
+                    self.hover.status("전역 F9 단축키가 다른 프로그램과 충돌했습니다 · [퀘스트 지금 읽기] 버튼 또는 자동 추적을 사용하세요.")
                 elif event == -2 and self.tool("scan"):
                     self.tool("scan").status.set("전역 F8 충돌 · 창 안의 영역 1회 인식 버튼을 사용하세요.")
                 elif event == -1:
@@ -598,6 +613,9 @@ class App:
 
     def watch(self):
         try:
+            if self.s.sync_external_changes():
+                self._sync_profile_bar()
+                self.stock_changed()
             p = self.s.get("watch_path")
             if p and not self.pending:
                 path = Path(p)
@@ -614,8 +632,9 @@ class App:
                         if h != self.s.get("loc_hash"):
                             self.start_patch(p, self.s.get("loc_mode", "korean"), True)
         except Exception as e:
+            _LOG.warning("Watch loop check error: %s", e)
             self.status.set("번역 파일 감시 확인 필요: " + str(e))
-        self.root.after(10000, self.watch)
+        self.root.after(4000, self.watch)
 
     def schedule_search(self, *_):
         if self.job:
@@ -754,15 +773,18 @@ class App:
         if sys.platform == "win32" and self.hot_thread_id:
             ctypes.windll.user32.PostThreadMessageW(self.hot_thread_id, 0x12, 0, 0)
         self.s.db.close()
+        close_file_handlers()
         self.root.destroy()
 
 
 if __name__ == "__main__":
+    setup_logging("desktop")
     if sys.platform == "win32":
         try:
             ctypes.windll.user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))
         except AttributeError:
             ctypes.windll.shcore.SetProcessDpiAwareness(2)
     root = tk.Tk()
+    install_tk_exception_hook(root, _LOG)
     app = App(root)
     root.mainloop()

@@ -31,15 +31,19 @@ except ImportError:
     np = None  # type: ignore[assignment]
     HAS_CV2 = False
 
+from core.app_log import get_logger
 from core.sample_collector import _configure_win32_capture_api
 from quest_ocr import (
     _find_parchment_box,
     apply_quest_sync,
+    find_visible_game_window,
     get_active_window_bounds,
     plan_quest_sync,
     read_field_tracker_bgr,
     read_journal_bgr,
 )
+
+_LOG = get_logger("quest_auto_sync")
 
 
 @dataclass(frozen=True)
@@ -60,10 +64,13 @@ def capture_window_region_bgr_fast(
     *,
     expected_hwnd: int,
     cancel: threading.Event | None = None,
+    require_foreground: bool = True,
 ):
     """Fast ~10ms Win32 BitBlt client capture into an in-memory BGR ndarray (zero disk writes).
 
-    Verifies foreground window identity before AND after BitBlt; returns None if focus changed.
+    When `require_foreground=True` (default), verifies foreground window identity before AND after
+    BitBlt and returns None if focus changed. When `False` (explicit dual-monitor manual button click),
+    still requires the target window to be visible and non-minimized.
     """
     if not HAS_CV2 or os.name != "nt":
         return None
@@ -76,14 +83,20 @@ def capture_window_region_bgr_fast(
     user32 = ctypes.WinDLL("user32", use_last_error=True)
     gdi32 = ctypes.WinDLL("gdi32", use_last_error=True)
     _configure_win32_capture_api(user32, gdi32)
+    user32.IsWindowVisible.argtypes = [wintypes.HWND]
+    user32.IsWindowVisible.restype = wintypes.BOOL
     try:
         user32.SetThreadDpiAwarenessContext(ctypes.c_void_p(-4))
     except Exception:
         pass
 
-    fg = user32.GetForegroundWindow()
-    if int(fg or 0) != int(expected_hwnd) or user32.IsIconic(fg):
-        return None
+    if require_foreground:
+        fg = user32.GetForegroundWindow()
+        if int(fg or 0) != int(expected_hwnd) or user32.IsIconic(fg):
+            return None
+    else:
+        if not user32.IsWindowVisible(expected_hwnd) or user32.IsIconic(expected_hwnd):
+            return None
 
     hdc_screen = user32.GetDC(0)
     if not hdc_screen:
@@ -96,8 +109,10 @@ def capture_window_region_bgr_fast(
     try:
         if not gdi32.BitBlt(hdc_mem, 0, 0, w, h, hdc_screen, x, y, SRCCOPY | CAPTUREBLT):
             return None
-        # Post-capture foreground guard
-        if int(user32.GetForegroundWindow() or 0) != int(expected_hwnd):
+        # Post-capture guard
+        if require_foreground and int(user32.GetForegroundWindow() or 0) != int(expected_hwnd):
+            return None
+        if not require_foreground and (not user32.IsWindowVisible(expected_hwnd) or user32.IsIconic(expected_hwnd)):
             return None
 
         class _BITMAPINFOHEADER(ctypes.Structure):
@@ -157,7 +172,7 @@ def read_quests_from_bgr(bgr, *, cancel: threading.Event | None = None) -> tuple
     ry0 = int(h * 0.08)
     ry1 = int(h * 0.65)
     strip = bgr[ry0:ry1, rx0:w]
-    return read_field_tracker_bgr(strip, already_cropped=True, cancel=cancel)
+    return read_field_tracker_bgr(strip, is_already_cropped=True, cancel=cancel)
 
 
 def commit_quest_observations(
@@ -214,6 +229,10 @@ def commit_quest_observations(
 
     batch_id, applied = apply_quest_sync(store, proposal, apply_conflicts=False)
     screen_ko = "일지" if stype == "journal" else "우측 추적기"
+    _LOG.info(
+        "Quest auto-sync applied: screen=%s observed=%d confirmed=%d applied=%d batch=%s (%.1fms)",
+        stype, len(obs), confirmed_cnt, applied, batch_id, elapsed_ms,
+    )
     return AutoQuestSyncResult(
         ok=True,
         screen_type=stype,
@@ -305,8 +324,9 @@ class AutoQuestSyncController:
         target=None,
         force: bool = True,
         now: float | None = None,
+        allow_visible_non_foreground: bool = False,
     ) -> dict[str, Any]:
-        """Worker-thread-safe half: capture foreground frame + OCR only (ZERO SQLite calls)."""
+        """Worker-thread-safe half: capture foreground (or visible dual-monitor) frame + OCR only."""
         cur_t = time.monotonic() if now is None else now
         if not force and (cur_t - self._last_run_ts) < self.cooldown_sec:
             return {
@@ -317,9 +337,20 @@ class AutoQuestSyncController:
                 )
             }
 
-        provider = self.window_provider or (lambda: get_active_window_bounds(target))
-        win_info = provider()
+        require_fg = True
+        if self.window_provider is not None:
+            win_info = self.window_provider()
+        else:
+            win_info = get_active_window_bounds(target)
+            if win_info is None and allow_visible_non_foreground:
+                vis = find_visible_game_window(target)
+                if vis is not None and not vis[2]:
+                    win_info = (vis[0], vis[1])
+                    require_fg = False
+
         if win_info is None:
+            if force:
+                _LOG.info("Quest sync skipped: inactive_window (force=%s)", force)
             return {
                 "early": AutoQuestSyncResult(
                     ok=False, screen_type="inactive_window", observed_count=0, confirmed_count=0,
@@ -332,32 +363,43 @@ class AutoQuestSyncController:
         hwnd, bounds = win_info
         self._cancel.clear()
         t0 = time.perf_counter()
-        bgr = self.capture_fn(bounds, expected_hwnd=hwnd, cancel=self._cancel)
+        if self.capture_fn is capture_window_region_bgr_fast:
+            bgr = self.capture_fn(bounds, expected_hwnd=hwnd, cancel=self._cancel, require_foreground=require_fg)
+        else:
+            bgr = self.capture_fn(bounds, expected_hwnd=hwnd, cancel=self._cancel)
         if bgr is None:
+            _LOG.info("Quest sync aborted: focus_lost during BitBlt (hwnd=%s)", hwnd)
             return {
+                "bounds": bounds,
                 "early": AutoQuestSyncResult(
                     ok=False, screen_type="inactive_window", observed_count=0, confirmed_count=0,
                     applied_count=0, batch_id=None,
                     message="캡처 중 대상 창 포커스가 바뀌어 중단했습니다.",
                     skipped_reason="focus_lost",
-                )
+                ),
             }
 
         fp = frame_fingerprint(bgr)
         if not force and fp and fp == self._last_fp and expected_profile_epoch == self._last_profile_epoch:
             self._last_run_ts = cur_t
             return {
+                "bounds": bounds,
                 "early": AutoQuestSyncResult(
                     ok=False, screen_type="unchanged", observed_count=0, confirmed_count=0,
                     applied_count=0, batch_id=None, message="화면 변화 없음 · OCR 생략",
                     skipped_reason="unchanged_frame",
-                )
+                ),
             }
 
         stype, obs = read_quests_from_bgr(bgr, cancel=self._cancel)
         elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+        _LOG.info(
+            "Quest OCR finished: force=%s screen=%s observed=%d elapsed=%.1fms",
+            force, stype, len(obs), elapsed_ms,
+        )
         return {
             "early": None,
+            "bounds": bounds,
             "stype": stype,
             "obs": obs,
             "fp": fp,
@@ -391,13 +433,15 @@ class AutoQuestSyncController:
         target=None,
         force: bool = True,
         now: float | None = None,
+        allow_visible_non_foreground: bool = False,
     ) -> AutoQuestSyncResult:
-        """Run one synchronous foreground quest sync (safe for REST API / tests)."""
+        """Run one synchronous foreground (or visible dual-monitor) quest sync."""
         packet = self.capture_and_read_once(
             expected_profile_id=self.store.active_profile_id,
             expected_profile_epoch=getattr(self.store, "profile_epoch", 0),
             target=target,
             force=force,
             now=now,
+            allow_visible_non_foreground=allow_visible_non_foreground,
         )
         return self.commit_read_packet(packet)

@@ -232,3 +232,18 @@ PASS: test_v080_overlay_and_sync.py (15/15):
 - High-Confidence Stash & Bag Sync (auto_stock_sync.py + local_api.py): multi-page scroll overlap merges 2+ shared rows, reveals newly unoccluded cells, and rejects non-overlapping scrolls; multi-stack summation (5+4=9), stack==1 unstacked item (=1), low-confidence/unreadable-qty/marker items held safely, unseen/occluded prior items NEVER zeroed; profile switch blocks stale preview commit; atomic commit + 1-click undo restores exact prior stock; loopback HTTP REST API E2E passed for /api/health (v0.8.0), /api/quests/auto-sync, /api/stash/sync-preview, /api/stash/sync-commit, /api/stash/sync-undo.
 PASS: Read-only integrity check on user's live DB (%LOCALAPPDATA%\HungerLocalAssistant\hunger.sqlite3): untouched, PRAGMA integrity_check = ok (907 active items, 2 profiles, 116 OpenCV templates, 799 legacy tooltips).
 NOT TESTED IN LIVE GAME AFTER v0.8.0 RESTART: Live in-game '되' dark-slot hover stability, live '곤봉' OCR, live color-coded hover card readability, live F9 / auto Journal & Right Tracker quest sync, live Full-Slot Priority Border Overlay over HUNGER stash/bag/containers, live multi-page stash & bag stock sync, live QHD/DPI scaling, in-game FPS/1% low impact, and game policy approval.
+
+v0.8.1 Local Rotating Logger, F9/Tracker Fix, Cross-Process SQLite Live Sync & Async Stash Scan (2026-12-16 KST)
+Environment: Python 3.13.17, Tk 8.6.15, SQLite 3.50.4, Windows PowerShell 5.1; .venv with opencv-python-headless 5.1.0.95 + numpy 2.5.5.
+PASS: compileall (., core, games, vision_v2), 249/249 unittest cases in 101.814 s (0 failures, 0 errors, 0 skips; includes 5 new v0.8.1 regression tests in test_v080_overlay_and_sync.py::TestV081LoggingSyncAndStability).
+PASS: verify.py (907 items / 11,398 strings per version / 907 mapped / 290 changed / 0 held) and verify_planner.py (65 quest labels / 136 requirements).
+PASS: Real sample replay on cloned DB (live DB untouched):
+- Import/일지/진행 중인 퀘스트.png: before 3/5 confirmed -> after 5/5 (100% confirmed: 마지막 불씨, 가르동의 승부수, 길쭉한 녀석, 피부 아래, 무장) after general Latin-NPC + Korean-title row split & trailing marker strip.
+- Live field screenshot (samples/hunger/20261216_101612_f12_1920x1080_dpi100_cb223a/frame.jpg): previously crashed with TypeError ('already_cropped') -> now cleanly detects field_tracker and confirms '[메인] 엘루아즈 · 최소한의 생필품'.
+PASS: v0.8.1 unit & integration regressions:
+- core/app_log.py: per-process rotating file log creation, duplicate-handler guard, write & clean handle close.
+- quest_auto_sync.py::read_quests_from_bgr() on non-parchment frame: zero TypeError, returns ('not_tracker', []).
+- Cross-process SQLite PRAGMA data_version sync: separate desktop & web Store handles sharing one WAL DB immediately refresh db_revision, active quest counts, and Q! evaluation without restarting local_api.py.
+- OverlayToastWindow: Windows click-through WS_EX_TRANSPARENT|WS_EX_NOACTIVATE|WS_EX_LAYERED show/hide verified.
+- ValuationWindow async capture: executes capture & VisionV2Engine on daemon 'InventorySyncWorker' thread without blocking Tk main thread.
+NOT TESTED IN LIVE GAME AFTER v0.8.1 RESTART: Live in-game F9 click-through toast banner & automatic quest sync -> START_WEB 3-second live auto-refresh, live non-freezing dual-monitor/single-monitor stash page capture, desktop.log/web_api.log collection during gameplay, QHD/DPI scaling, FPS/1% low impact, and game policy approval.

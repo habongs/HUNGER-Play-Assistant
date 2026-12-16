@@ -12,15 +12,19 @@ import time
 import tkinter as tk
 from tkinter import filedialog, ttk
 
-from full_slot_overlay import FullSlotOverlaySession, FullSlotOverlayWindow
+from core.app_log import get_logger
+from full_slot_overlay import FullSlotOverlaySession, FullSlotOverlayWindow, OverlayToastWindow
 from hover import Session
 from hover_border import Border
 from hover_ocr import HoverOCR
 from hover_target import WindowsTarget
 from loot_hint import COLORS, DEFAULT_PRICE, LEGEND
 from quest_auto_sync import AutoQuestSyncController
+from quest_ocr import get_active_window_bounds
 from recommendation import FUTURE_COLOR
 from vision_v2 import HAS_OPENCV
+
+_LOG = get_logger("hover_ui")
 
 
 AUTO = "HUNGER 자동 선택"
@@ -42,9 +46,11 @@ class HoverBar:
         self.auto_quest_var = tk.BooleanVar(value=False)
         self.session = self.border = self.timer = None
         self.full_overlay = self.full_session = self.full_timer = None
+        self.toast = None
         self.quest_sync = AutoQuestSyncController(app.s, cooldown_sec=12.0)
         self._quest_queue = queue.SimpleQueue()
         self._quest_busy = False
+        self._quest_force_pending = False
         self._quest_timer = None
         self.last_diag = None
         self.targets = {}
@@ -108,7 +114,7 @@ class HoverBar:
         ttk.Button(
             row2,
             text="퀘스트 지금 읽기 (F9)",
-            command=self.sync_quests_now,
+            command=lambda: self.sync_quests_now(from_button=True),
             state="normal" if HAS_OPENCV else "disabled",
         ).pack(side="left", padx=(8, 0))
         ttk.Button(
@@ -249,6 +255,16 @@ class HoverBar:
         if win and hasattr(win, "select_sync_tab"):
             win.select_sync_tab()
 
+    def _show_toast(self, text: str, *, bounds=None, color: str = "#53F291", duration_ms: int = 2600):
+        if sys.platform != "win32":
+            return
+        try:
+            if self.toast is None:
+                self.toast = OverlayToastWindow(self.app.root)
+            self.toast.show(text, bounds=bounds, color=color, duration_ms=duration_ms)
+        except Exception as exc:
+            _LOG.debug("Toast display skipped: %s", exc)
+
     def _poll_quest_results(self):
         self._quest_timer = None
         processed = False
@@ -260,29 +276,53 @@ class HoverBar:
             processed = True
             self._quest_busy = False
             if kind == "err":
+                _LOG.error("Quest auto-sync worker error (force=%s): %s", force, payload)
                 if force:
                     self.status(f"퀘스트 자동 읽기 오류 · {payload}")
+                    self._show_toast(f"[F9] 퀘스트 읽기 오류: {payload}", color="#FF6068")
                 continue
+            bounds = payload.get("bounds") if isinstance(payload, dict) else None
             res = self.quest_sync.commit_read_packet(payload)
             if res.applied_count > 0:
                 self.status(res.message)
+                self._show_toast(res.message, bounds=bounds, color="#53F291")
                 self.app.stock_changed()
             elif force:
                 self.status(res.message)
+                t_color = "#53B4FF" if res.ok else "#FBBF24"
+                self._show_toast(f"[F9] {res.message}", bounds=bounds, color=t_color)
+        if self._quest_force_pending and not self._quest_busy:
+            self._quest_force_pending = False
+            self._launch_quest_sync(force=True, allow_visible=False)
+            return
         if self._quest_busy or self.auto_quest_var.get():
             if self.auto_quest_var.get() and not self._quest_busy and not processed:
-                self._launch_quest_sync(force=False)
+                self._launch_quest_sync(force=False, allow_visible=False)
             self._quest_timer = self.app.root.after(1500 if self.auto_quest_var.get() else 200, self._poll_quest_results)
 
-    def _launch_quest_sync(self, *, force: bool):
-        if self._quest_busy or not HAS_OPENCV or sys.platform != "win32":
+    def _launch_quest_sync(self, *, force: bool, allow_visible: bool = False):
+        if not HAS_OPENCV or sys.platform != "win32":
+            return
+        if self._quest_busy:
+            if force:
+                self._quest_force_pending = True
+                _LOG.info("F9/manual quest sync queued behind in-flight worker")
+                self.status("진행 중인 퀘스트 읽기가 끝나면 즉시 재실행합니다...")
             return
         target = self.targets.get(self.combo.get()) if self.combo.get() != AUTO else None
         pid = self.app.s.active_profile_id
         epoch = getattr(self.app.s, "profile_epoch", 0)
         self._quest_busy = True
         if force:
+            _LOG.info("Manual/F9 quest sync started (profile=%s, allow_visible=%s)", pid, allow_visible)
             self.status("활성 HUNGER 창에서 일지 / 우측 퀘스트 추적기를 읽는 중...")
+            win_info = get_active_window_bounds(target)
+            self._show_toast(
+                "[F9] 일지·퀘스트 추적기 읽는 중...",
+                bounds=win_info[1] if win_info else None,
+                color="#53B4FF",
+                duration_ms=2200,
+            )
 
         def run():
             try:
@@ -291,20 +331,22 @@ class HoverBar:
                     expected_profile_epoch=epoch,
                     target=target,
                     force=force,
+                    allow_visible_non_foreground=allow_visible,
                 )
                 self._quest_queue.put(("ok", packet, force))
             except Exception as exc:
+                _LOG.exception("Quest sync background worker crashed")
                 self._quest_queue.put(("err", exc, force))
 
         threading.Thread(target=run, daemon=True, name="AutoQuestSyncWorker").start()
         if self._quest_timer is None:
             self._quest_timer = self.app.root.after(200, self._poll_quest_results)
 
-    def sync_quests_now(self):
+    def sync_quests_now(self, *, from_button: bool = False):
         if not HAS_OPENCV:
             self.status("OpenCV(cv2)가 없어 퀘스트 자동 읽기를 실행할 수 없습니다.")
             return
-        self._launch_quest_sync(force=True)
+        self._launch_quest_sync(force=True, allow_visible=from_button)
 
     def toggle_auto_quest(self):
         if self.auto_quest_var.get():
@@ -382,6 +424,8 @@ class HoverBar:
     def stop(self, reason="마우스 인식 중지 · F6을 누르면 다시 시작합니다."):
         self.stop_full_slot()
         self.quest_sync.reset_for_profile_switch()
+        if self.toast:
+            self.toast.hide()
         if self.timer is not None:
             self.app.root.after_cancel(self.timer)
             self.timer = None
@@ -405,5 +449,7 @@ class HoverBar:
         self.stop()
         if self.full_overlay:
             self.full_overlay.destroy()
+        if self.toast:
+            self.toast.destroy()
         if self.border:
             self.border.destroy()

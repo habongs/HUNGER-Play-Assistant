@@ -6,12 +6,15 @@ import queue
 import threading
 import time
 
+from core.app_log import get_logger
 from core.currency import format_currency
 from core.game_spec import GameSpec, get_active_game_spec
 from core.window_match import is_valid_slot_rect
 from hover_target import capture_box, contains
 from loot_hint import evaluate
 from tooltip_icons import resolve_hover
+
+_LOG = get_logger("hover")
 
 
 DWELL = 0.32
@@ -161,6 +164,19 @@ class Session:
             "visible_sec": VISIBLE,
             "session_probes": self.probe_stats,
         }
+        _LOG.info(
+            "Hover %s: engine=%s/%s item=%s reason=%s retry=%s lines=%s ocr=%.1fms total=%.1fms learn=%s",
+            "OK" if ok else "MISS",
+            selected_engine,
+            executed_engine,
+            item_id or "-",
+            reason,
+            bool(retry),
+            (list(lines)[:2] if lines else []),
+            float(ocr_ms or 0.0),
+            float(total_ms or 0.0),
+            learn_reason or "-",
+        )
 
     def _submit(self, sample):
         # The thread never holds a Tk object, a database connection or a work backlog.

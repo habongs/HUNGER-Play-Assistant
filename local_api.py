@@ -25,8 +25,11 @@ from typing import Any
 from urllib.parse import parse_qs, unquote, urlparse
 
 from core.api_service import AssistantAPIService
+from core.app_log import close_file_handlers, get_logger, setup_logging
 from core.game_spec import GameSpec, get_active_game_spec
 from store import Store
+
+_LOG = get_logger("local_api")
 
 MAX_BODY_BYTES = 1 * 1024 * 1024
 _LOCAL_ORIGIN_RE = re.compile(r"^https?://(127\.0\.0\.1|localhost)(:\d+)?$", re.IGNORECASE)
@@ -250,6 +253,7 @@ def create_local_api_server(
             except ValueError as exc:
                 self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
             except Exception as exc:
+                _LOG.exception("Unhandled API error on %s %s", self.command, path)
                 self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": f"Internal error: {exc}"})
 
         def do_POST(self) -> None:
@@ -311,6 +315,7 @@ def create_local_api_server(
             except ValueError as exc:
                 self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
             except Exception as exc:
+                _LOG.exception("Unhandled API error on %s %s", self.command, path)
                 self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": f"Internal error: {exc}"})
 
         def do_PATCH(self) -> None:
@@ -353,6 +358,7 @@ def create_local_api_server(
             except ValueError as exc:
                 self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
             except Exception as exc:
+                _LOG.exception("Unhandled API error on %s %s", self.command, path)
                 self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": f"Internal error: {exc}"})
 
         def do_DELETE(self) -> None:
@@ -367,6 +373,7 @@ def create_local_api_server(
             except ValueError as exc:
                 self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
             except Exception as exc:
+                _LOG.exception("Unhandled API error on %s %s", self.command, path)
                 self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": f"Internal error: {exc}"})
 
     server = ThreadingHTTPServer((host, port), Handler)
@@ -376,6 +383,7 @@ def create_local_api_server(
 
 
 def main() -> None:
+    setup_logging("web_api")
     parser = argparse.ArgumentParser(description="Run local 127.0.0.1 Assistant REST API server.")
     parser.add_argument("--host", default="127.0.0.1", help="Bind host (127.0.0.1 or localhost only)")
     parser.add_argument("--port", type=int, default=4173, help="TCP port (default: 4173)")
@@ -386,6 +394,7 @@ def main() -> None:
     db_path = Path(args.db) if args.db else _default_db_path(spec)
     store = Store(db_path, check_same_thread=False)
     server = create_local_api_server(store, host=args.host, port=args.port, spec=spec)
+    _LOG.info("Local API listening on http://%s:%d (DB: %s)", args.host, args.port, db_path)
     print(f"[{spec.display_name}] Local API listening on http://{args.host}:{args.port} (DB: {db_path})")
     try:
         server.serve_forever()
@@ -395,6 +404,7 @@ def main() -> None:
         server.assistant_service.close()  # type: ignore[attr-defined]
         server.server_close()
         store.db.close()
+        close_file_handlers()
 
 
 if __name__ == "__main__":

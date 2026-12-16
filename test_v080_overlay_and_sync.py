@@ -31,12 +31,18 @@ from auto_stock_sync import (
     undo_last_stock_sync,
 )
 from core.api_service import APP_VERSION, AssistantAPIService
-from full_slot_overlay import FullSlotOverlaySession, FullSlotOverlayWindow, build_slot_marks
+from core.app_log import close_file_handlers, get_logger, setup_logging
+from full_slot_overlay import (
+    FullSlotOverlaySession,
+    FullSlotOverlayWindow,
+    OverlayToastWindow,
+    build_slot_marks,
+)
 from hover_border import Border
 from hover_ocr import HoverOCR, _SCRIPT as HOVER_OCR_SCRIPT, _probe_icon_same
 from local_api import create_local_api_server
 from loot_hint import evaluate as evaluate_hint
-from quest_auto_sync import AutoQuestSyncController, sync_quests_from_bgr
+from quest_auto_sync import AutoQuestSyncController, read_quests_from_bgr, sync_quests_from_bgr
 from quest_ocr import ObservedQuest
 from recommendation import FUTURE_COLOR, evaluate_item, sync_catalog_objectives
 from store import Store
@@ -641,7 +647,8 @@ class TestV080HighConfidenceStockSyncAndAPI(unittest.TestCase):
             st, health = call("GET", "/api/health")
             self.assertEqual(st, 200)
             self.assertEqual(health["version"], APP_VERSION)
-            self.assertEqual(APP_VERSION, "0.8.0")
+            self.assertEqual(APP_VERSION, "0.8.1")
+            self.assertTrue(health["runtime"].get("db_revision"))
 
             # Auto quest sync when window inactive -> clean JSON response (no 500)
             st, qres = call("POST", "/api/quests/auto-sync", {})
@@ -668,6 +675,117 @@ class TestV080HighConfidenceStockSyncAndAPI(unittest.TestCase):
             server.shutdown()
             server.server_close()
             service.close()
+
+
+class TestV081LoggingSyncAndStability(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.db_path = Path(self.tmp.name) / "v081.sqlite3"
+        self.store = _seed_store(self.db_path, check_same_thread=False)
+        self.addCleanup(self.store.db.close)
+
+    def test_rotating_local_logger_writes_and_closes_cleanly(self):
+        log_dir = Path(self.tmp.name) / "logs"
+        try:
+            path1 = setup_logging("test_desktop", log_dir=log_dir, install_hooks=False)
+            path2 = setup_logging("test_desktop", log_dir=log_dir, install_hooks=False)
+            self.assertEqual(path1, path2)
+            get_logger("unit").info("v0.8.1 smoke log line")
+            close_file_handlers()
+            content = path1.read_text(encoding="utf-8")
+            self.assertIn("v0.8.1 smoke log line", content)
+        finally:
+            close_file_handlers()
+
+    def test_read_quests_from_bgr_non_parchment_uses_valid_kwarg_no_typeerror(self):
+        # Regression: previously called read_field_tracker_bgr(already_cropped=True) -> TypeError
+        dark = np.full((1080, 1920, 3), 12, dtype=np.uint8)
+        stype, obs = read_quests_from_bgr(dark)
+        self.assertEqual(stype, "not_tracker")
+        self.assertEqual(obs, [])
+
+    def test_cross_process_sqlite_data_version_syncs_web_service_immediately(self):
+        # Simulate START.bat (store_desktop) and START_WEB.bat (store_web) sharing one SQLite WAL DB
+        store_web = Store(self.db_path, check_same_thread=False)
+        self.addCleanup(store_web.db.close)
+        svc = AssistantAPIService(store_web)
+        self.addCleanup(svc.close)
+
+        # Warm web cache before desktop writes
+        rev1 = svc.health()["runtime"]["db_revision"]
+        s1 = svc.summary()
+        self.assertEqual(s1["quests"]["active"], 0)
+        self.assertEqual(svc.get_item("ID_Mat_Rag")["item"]["decision"]["kind"], "neutral")
+
+        # Desktop process writes quest progress & stock directly to SQLite
+        self.store.put("ID_Mat_Rag", "stash", 2)
+        self.store.put("ID_Mat_Rag", "bag", 0)
+        self.store.planner.set_state("[메인] 엘로이즈 · 꼭 필요한 것들", "in_progress", manual_confirmed=False, source="journal_ocr")
+
+        # Web service must immediately detect PRAGMA data_version bump & invalidate stale cache!
+        rev2 = svc.health()["runtime"]["db_revision"]
+        self.assertNotEqual(rev1, rev2)
+        s2 = svc.summary()
+        self.assertEqual(s2["quests"]["active"], 1)
+        dec_web = svc.get_item("ID_Mat_Rag")["item"]["decision"]
+        self.assertEqual(dec_web["kind"], "essential")
+        self.assertTrue(dec_web["has_active_quest"])
+
+    @unittest.skipUnless(sys.platform == "win32", "Windows-only click-through toast verification")
+    def test_overlay_toast_window_show_and_hide(self):
+        root = tk.Tk()
+        root.withdraw()
+        try:
+            toast = OverlayToastWindow(root)
+            toast.show("[F9] 퀘스트 동기화 완료", bounds=(100, 100, 800, 600), color="#53F291", duration_ms=5000)
+            root.update()
+            self.assertTrue(toast.visible)
+            toast.hide()
+            self.assertFalse(toast.visible)
+            toast.destroy()
+        finally:
+            root.destroy()
+
+    def test_valuation_window_live_capture_runs_on_background_worker_thread(self):
+        from valuation_ui import ValuationWindow
+
+        root = tk.Tk()
+        root.withdraw()
+        try:
+            dummy_app = SimpleNamespace(root=root, s=self.store, selected=None, stock_changed=lambda: None)
+            win = ValuationWindow(dummy_app)
+            win.win.withdraw()
+            worker_threads = []
+            fake_analysis = _make_analysis(
+                "stash",
+                [(0, 0, "ID_Mat_Rag", 5, 0.95, "v2_template", False, False, "")],
+            )
+
+            class FakeEng:
+                def __init__(self):
+                    self.library = SimpleNamespace(reload=lambda: None)
+
+                def analyze_screen(self, _bgr, **_kw):
+                    worker_threads.append(threading.current_thread().name)
+                    return fake_analysis
+
+            win._sync_engine = FakeEng()
+            with patch(
+                "valuation_ui.capture_live_inventory_bgr",
+                return_value=(np.zeros((200, 200, 3), dtype=np.uint8), "ok"),
+            ):
+                win._run_live_capture_worker(allow_visible=True, avoid_rect=None)
+                deadline = time.monotonic() + 3.0
+                while win._sync_busy and time.monotonic() < deadline:
+                    root.update()
+                    time.sleep(0.02)
+            self.assertEqual(worker_threads, ["InventorySyncWorker"])
+            self.assertIsNotNone(win._sync_preview)
+            self.assertEqual(win._sync_preview.candidates[0].observed_qty, 5)
+            win.win.destroy()
+        finally:
+            root.destroy()
 
 
 if __name__ == "__main__":

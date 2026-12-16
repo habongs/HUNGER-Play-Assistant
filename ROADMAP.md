@@ -122,6 +122,13 @@
 - [x] v0.7.5 자동 퀘스트 동기화(`quest_auto_sync.py`, `F9` 원키·선택적 활성 창 자동 추적, 워커 OCR/메인 SQLite 분리, 완료·수동 확정 보호, 되돌리기) 및 실시간 전체 슬롯 우선순위 색상 테두리 오버레이(`full_slot_overlay.py`, `recommendation.evaluate_item()` 공통 엔진 연결, 단일 클릭 통과 캔버스, 프레임 변화 시에만 재분석, `F6`/`Esc`/비활성 즉시 숨김)
 - [x] v0.8.0 고신뢰 창고·가방 재고 동기화(`auto_stock_sync.py`, `valuation_ui.py`, `local_api.py`, `web_ui/`): 신뢰도 `≥ 0.86` 다중 스택 합산, 스크롤 2줄 이상 겹침 중복 제거(모호 시 보류), 가림/미인식 기존 재고 보존(0 덮어쓰기 금지), 원자적 반영 및 `HA_InventoryChange` 1클릭 되돌리기 (`test_v080_overlay_and_sync.py` 15건 포함 244/244 통과)
 
+## v0.8.1 · 로컬 회전 로그, F9/우측 추적기 수정, 데스크톱↔웹 실시간 자동 동기화 및 비동기 창고 스캔
+
+- [x] 경량 프로세스별 로컬 회전 로그(`core/app_log.py`: `desktop.log`, `web_api.log`) 및 `sys`/`threading`/Tk 미처리 예외 훅 추가
+- [x] `F9`/우측 추적기 `is_already_cropped` 크래시 수정, 일지 카드 의뢰인+한글 제목 분리(5/5 확정), `F9` 대기열·클릭 통과 토스트 피드백(`OverlayToastWindow`) 추가
+- [x] `PRAGMA data_version` 기반 데스크톱(`START.bat`)↔웹(`START_WEB.bat`) 실시간 SQLite 자동 동기화 및 웹 UI 3초 경량 변경 감지
+- [x] `ValuationWindow` `활성 창 페이지 추가`/`PNG 파일 분석` 백그라운드 워커 비동기화(UI 멈춤 제거) 및 듀얼 모니터 즉시 캡처/단일 모니터 3초 카운트다운 지원
+
 ## 최우선 다음 단계 · 실게임 라이브 검증 및 고도화
 
 - [ ] 실게임 원본 라이브 검증 및 정책 확인: 재실행 후 `되`/`곤봉` 호버·색상 구분 카드·전체 슬롯 색상 테두리 오버레이·`F9` 일지/추적기 자동 동기화·창고/가방 고신뢰 재고 동기화·숙련 세부 노드 툴팁·실제 QHD(2560×1440)/DPI 배율·전투 없는 프레임 영향(FPS/1% low) 측정

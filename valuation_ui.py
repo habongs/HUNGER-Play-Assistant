@@ -1,19 +1,25 @@
 """On-demand bag and container comparisons. No inventory writes or game input."""
 
+import queue
+import threading
 import tkinter as tk
 from tkinter import filedialog, ttk
 
 from auto_stock_sync import (
     StashPageAccumulator,
     build_stock_sync_preview,
-    capture_and_analyze_live_inventory,
+    capture_live_inventory_bgr,
     commit_stock_sync,
     undo_last_stock_sync,
 )
+from core.app_log import get_logger
 from planner_ui import table
+from quest_ocr import find_visible_game_window
 from stash_planner import get_stash_config, plan_stash_cleanup, save_stash_config
 from valuation import container_estimates, plan_bag
 from vision_v2 import HAS_OPENCV
+
+_LOG = get_logger("valuation_ui")
 
 
 def _field(parent, label, initial):
@@ -87,16 +93,23 @@ class ValuationWindow:
         self._sync_place = tk.StringVar(self.win, value="stash")
         self._sync_acc = StashPageAccumulator("stash")
         self._sync_preview = None
+        self._sync_engine = None
+        self._sync_queue: queue.SimpleQueue = queue.SimpleQueue()
+        self._sync_busy = False
+        self._sync_poll_job = None
+        self._sync_countdown_job = None
         sync_ctrl = ttk.Frame(sync_tab, padding=10)
         sync_ctrl.pack(fill="x")
         ttk.Radiobutton(sync_ctrl, text="창고(스크롤 누적)", variable=self._sync_place, value="stash",
                         command=self._reset_sync_pages).pack(side="left", padx=(0, 8))
         ttk.Radiobutton(sync_ctrl, text="가방(1회 스캔)", variable=self._sync_place, value="bag",
                         command=self._reset_sync_pages).pack(side="left", padx=(0, 12))
-        ttk.Button(sync_ctrl, text="활성 창 페이지 추가", command=self._capture_sync_page,
-                   state="normal" if HAS_OPENCV else "disabled").pack(side="left", padx=2)
-        ttk.Button(sync_ctrl, text="PNG 파일 분석", command=self._import_sync_png,
-                   state="normal" if HAS_OPENCV else "disabled").pack(side="left", padx=2)
+        self.btn_sync_live = ttk.Button(sync_ctrl, text="활성 창 페이지 추가", command=self._capture_sync_page,
+                                        state="normal" if HAS_OPENCV else "disabled")
+        self.btn_sync_live.pack(side="left", padx=2)
+        self.btn_sync_png = ttk.Button(sync_ctrl, text="PNG 파일 분석", command=self._import_sync_png,
+                                       state="normal" if HAS_OPENCV else "disabled")
+        self.btn_sync_png.pack(side="left", padx=2)
         ttk.Button(sync_ctrl, text="페이지 초기화", command=self._reset_sync_pages).pack(side="left", padx=2)
         ttk.Button(sync_ctrl, text="고신뢰 재고 반영", command=self._commit_sync).pack(side="right", padx=2)
         ttk.Button(sync_ctrl, text="최근 동기화 되돌리기", command=self._undo_sync).pack(side="right", padx=2)
@@ -195,20 +208,132 @@ class ValuationWindow:
                 c.name_ko, b_txt, f"{c.observed_qty:,}", f"{c.stack_count}칸", f"{c.min_score:.2f}", st_txt,
             ))
 
-    def _capture_sync_page(self):
-        analysis, msg = capture_and_analyze_live_inventory(self.s)
-        if analysis is None:
-            self.sync_status.set(msg)
+    def _get_sync_engine(self):
+        from vision_v2.engine import VisionV2Engine
+
+        if self._sync_engine is None:
+            self._sync_engine = VisionV2Engine(self.s, allow_ocr_fallback=False)
+        else:
+            # Main-thread safe SQLite reload before launching worker thread
+            self._sync_engine.library.reload()
+        return self._sync_engine
+
+    def _set_sync_busy(self, busy: bool):
+        self._sync_busy = busy
+        state = "disabled" if (busy or not HAS_OPENCV) else "normal"
+        try:
+            self.btn_sync_live.configure(state=state)
+            self.btn_sync_png.configure(state=state)
+        except tk.TclError:
+            pass
+
+    def _poll_sync_worker(self):
+        self._sync_poll_job = None
+        if not self.win.winfo_exists():
             return
+        try:
+            kind, payload, epoch = self._sync_queue.get_nowait()
+        except queue.Empty:
+            if self._sync_busy:
+                self._sync_poll_job = self.win.after(80, self._poll_sync_worker)
+            return
+        self._set_sync_busy(False)
+        if epoch != getattr(self.s, "profile_epoch", 0):
+            self.sync_status.set("프로필 전환으로 이전 분석 결과를 폐기했습니다.")
+            return
+        if kind == "err":
+            _LOG.error("Inventory sync worker error: %s", payload)
+            self.sync_status.set(f"스캔 오류: {payload}")
+            return
+        if kind == "msg":
+            self.sync_status.set(str(payload))
+            return
+        analysis = payload
         ok, merge_msg = self._sync_acc.add_analysis(analysis)
         if not ok:
+            _LOG.info("Inventory sync page not merged: %s", merge_msg)
             self.sync_status.set(merge_msg)
             return
         self._render_sync_preview(merge_msg)
 
+    def _run_live_capture_worker(self, *, allow_visible: bool, avoid_rect):
+        if self._sync_busy or not HAS_OPENCV:
+            return
+        engine = self._get_sync_engine()
+        epoch = getattr(self.s, "profile_epoch", 0)
+        self._set_sync_busy(True)
+        self.sync_status.set("HUNGER 화면 캡처 및 슬롯 분석 중... (창이 멈추지 않고 백그라운드 처리)")
+
+        def worker():
+            try:
+                bgr, cap_msg = capture_live_inventory_bgr(
+                    allow_visible_non_foreground=allow_visible,
+                    avoid_rect=avoid_rect,
+                )
+                if bgr is None:
+                    self._sync_queue.put(("msg", cap_msg, epoch))
+                    return
+                analysis = engine.analyze_screen(bgr, evaluate_hints=False, use_cache=False)
+                _LOG.info(
+                    "Async live inventory analyzed: screen=%s slots=%d identified=%d %.1fms",
+                    analysis.screen_type, analysis.total_slots, len(analysis.identified), analysis.elapsed_ms,
+                )
+                self._sync_queue.put(("ok", analysis, epoch))
+            except Exception as exc:
+                _LOG.exception("Async live inventory capture worker failed")
+                self._sync_queue.put(("err", exc, epoch))
+
+        threading.Thread(target=worker, daemon=True, name="InventorySyncWorker").start()
+        self._sync_poll_job = self.win.after(80, self._poll_sync_worker)
+
+    def _countdown_live_capture(self, remaining: int):
+        self._sync_countdown_job = None
+        if not self.win.winfo_exists():
+            return
+        if remaining > 0:
+            self.sync_status.set(
+                f"{remaining}초 후 HUNGER 화면을 자동 스캔합니다 — 지금 게임 창(창고/가방)으로 전환하세요..."
+            )
+            self._sync_countdown_job = self.win.after(1000, lambda: self._countdown_live_capture(remaining - 1))
+            return
+        # Countdown finished: capture foreground HUNGER window (or cleanly visible non-overlapped)
+        self._run_live_capture_worker(allow_visible=True, avoid_rect=None)
+
+    def _capture_sync_page(self):
+        if not HAS_OPENCV:
+            self.sync_status.set("OpenCV(cv2)가 필요합니다.")
+            return
+        if self._sync_busy:
+            return
+        if self._sync_countdown_job is not None:
+            try:
+                self.win.after_cancel(self._sync_countdown_job)
+            except tk.TclError:
+                pass
+            self._sync_countdown_job = None
+        avoid_rect = (
+            int(self.win.winfo_rootx()),
+            int(self.win.winfo_rooty()),
+            int(self.win.winfo_width()),
+            int(self.win.winfo_height()),
+        )
+        vis = find_visible_game_window(avoid_rect=avoid_rect)
+        if vis is None:
+            self.sync_status.set("화면에 표시된 HUNGER 게임 창을 찾지 못했습니다. 게임을 창모드/전체 창모드로 띄운 뒤 다시 시도하세요.")
+            return
+        _hwnd, _bounds, overlapped = vis
+        if overlapped:
+            _LOG.info("Live inventory capture delayed 3s countdown (single-monitor overlap)")
+            self._countdown_live_capture(3)
+        else:
+            _LOG.info("Live inventory capture starting immediately (dual-monitor / non-overlapped)")
+            self._run_live_capture_worker(allow_visible=True, avoid_rect=avoid_rect)
+
     def _import_sync_png(self):
         if not HAS_OPENCV:
             self.sync_status.set("OpenCV(cv2)가 필요합니다.")
+            return
+        if self._sync_busy:
             return
         path = filedialog.askopenfilename(
             parent=self.win,
@@ -217,22 +342,29 @@ class ValuationWindow:
         )
         if not path:
             return
-        import cv2
-        import numpy as np
-        from vision_v2.engine import VisionV2Engine
+        engine = self._get_sync_engine()
+        epoch = getattr(self.s, "profile_epoch", 0)
+        self._set_sync_busy(True)
+        self.sync_status.set("PNG 스크린샷 슬롯 분석 중...")
 
-        buf = np.fromfile(path, dtype=np.uint8)
-        bgr = cv2.imdecode(buf, cv2.IMREAD_COLOR)
-        if bgr is None:
-            self.sync_status.set("이미지를 읽지 못했습니다.")
-            return
-        eng = VisionV2Engine(self.s, allow_ocr_fallback=False)
-        analysis = eng.analyze_screen(bgr, evaluate_hints=False, use_cache=False)
-        ok, merge_msg = self._sync_acc.add_analysis(analysis)
-        if not ok:
-            self.sync_status.set(merge_msg)
-            return
-        self._render_sync_preview(merge_msg)
+        def worker():
+            try:
+                import cv2
+                import numpy as np
+
+                buf = np.fromfile(path, dtype=np.uint8)
+                bgr = cv2.imdecode(buf, cv2.IMREAD_COLOR)
+                if bgr is None:
+                    self._sync_queue.put(("msg", "이미지를 읽지 못했습니다.", epoch))
+                    return
+                analysis = engine.analyze_screen(bgr, evaluate_hints=False, use_cache=False)
+                self._sync_queue.put(("ok", analysis, epoch))
+            except Exception as exc:
+                _LOG.exception("PNG inventory sync worker failed")
+                self._sync_queue.put(("err", exc, epoch))
+
+        threading.Thread(target=worker, daemon=True, name="InventoryPngSyncWorker").start()
+        self._sync_poll_job = self.win.after(80, self._poll_sync_worker)
 
     def _commit_sync(self):
         if self._sync_preview is None or not self._sync_preview.candidates:

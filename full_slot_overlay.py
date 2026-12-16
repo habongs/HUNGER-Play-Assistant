@@ -28,10 +28,13 @@ import time
 import tkinter as tk
 from typing import Any, Callable
 
+from core.app_log import get_logger
 from hover_border import _MASK, _window_api
 from quest_auto_sync import capture_window_region_bgr_fast, frame_fingerprint
 from recommendation import DEFAULT_PRICE, FUTURE_COLOR, evaluate_item
 from vision_v2 import HAS_OPENCV
+
+_LOG = get_logger("full_slot_overlay")
 
 if HAS_OPENCV:
     from vision_v2.engine import ScreenAnalysis, VisionV2Engine
@@ -226,6 +229,104 @@ class FullSlotOverlayWindow:
             pass
 
 
+class OverlayToastWindow:
+    """Brief, non-activating click-through toast pill shown over the game window (e.g., F9 feedback)."""
+
+    def __init__(self, root: tk.Misc):
+        self.root = root
+        self.win = tk.Toplevel(root, bg=_MASK, takefocus=False)
+        self.win.withdraw()
+        self.win.overrideredirect(True)
+        self.win.geometry("1x1")
+        self.canvas = tk.Canvas(self.win, bg=_MASK, highlightthickness=0, borderwidth=0)
+        self.canvas.pack(fill="both", expand=True)
+        self._visible = False
+        self._hide_job: str | None = None
+        if sys.platform == "win32":
+            self.api = _window_api()
+            self.win.attributes("-transparentcolor", _MASK)
+            self.win.update_idletasks()
+
+    @property
+    def visible(self) -> bool:
+        return self._visible
+
+    def show(
+        self,
+        text: str,
+        *,
+        bounds: tuple[int, int, int, int] | None = None,
+        color: str = "#53F291",
+        duration_ms: int = 2600,
+    ) -> None:
+        if sys.platform != "win32" or not text:
+            return
+        if self._hide_job is not None:
+            try:
+                self.root.after_cancel(self._hide_job)
+            except tk.TclError:
+                pass
+            self._hide_job = None
+
+        msg = str(text).strip()[:96]
+        canvas = self.canvas
+        canvas.delete("all")
+        tid = canvas.create_text(
+            18, 18, text=msg, anchor="w", fill="#F4F9FB",
+            font=("맑은 고딕", -13, "bold"), tags="toast",
+        )
+        bb = canvas.bbox(tid) or (18, 8, 220, 28)
+        tw = max(210, min(640, (bb[2] - bb[0]) + 32))
+        th = 36
+        canvas.create_rectangle(0, 0, tw - 1, th - 1, fill="#111E24", outline=color, width=1, tags="toast")
+        canvas.create_rectangle(0, 0, 5, th, fill=color, outline="", tags="toast")
+        canvas.tag_raise(tid)
+        canvas.configure(width=tw, height=th)
+
+        if bounds is not None:
+            bx, by, bw, _bh = bounds
+            ox = bx + max(12, (bw - tw) // 2)
+            oy = by + 18
+        else:
+            sw = self.win.winfo_screenwidth()
+            ox = max(12, (sw - tw) // 2)
+            oy = 22
+
+        user = self.api
+        hwnd = user.GetAncestor(self.win.winfo_id(), 2)
+        if not hwnd:
+            return
+        required = 0x08000000 | 0x80000 | 0x80 | 0x20
+        user.SetWindowLongW(hwnd, -20, user.GetWindowLongW(hwnd, -20) | required)
+        if user.GetWindowLongW(hwnd, -20) & required != required:
+            self.hide()
+            return
+        user.SetWindowPos(hwnd, -1, ox, oy, tw, th, 0x10 | 0x40)
+        self._visible = True
+        if duration_ms > 0:
+            self._hide_job = self.root.after(duration_ms, self.hide)
+
+    def hide(self) -> None:
+        self._visible = False
+        if self._hide_job is not None:
+            try:
+                self.root.after_cancel(self._hide_job)
+            except tk.TclError:
+                pass
+            self._hide_job = None
+        try:
+            self.win.withdraw()
+        except tk.TclError:
+            pass
+
+    def destroy(self) -> None:
+        self.hide()
+        try:
+            self.win.destroy()
+        except tk.TclError:
+            pass
+
+
 class FullSlotOverlaySession:
     """Event/change-driven background analyzer + overlay coordinator for v0.7.5.
 
@@ -340,6 +441,7 @@ class FullSlotOverlaySession:
             return
         if kind == "error":
             self.overlay.hide()
+            _LOG.error("Full-slot overlay worker error: %s", payload)
             self.status(f"전체 슬롯 분석 오류: {payload}")
             return
 
@@ -369,6 +471,10 @@ class FullSlotOverlaySession:
             self.status(
                 f"전체 슬롯 표시 중 ({analysis.screen_type}) · 강조 {len(marks)}칸 "
                 f"[Q {q_cnt} / 미래 {f_cnt} / 고가 {v_cnt}] · {analysis.elapsed_ms:.0f}ms"
+            )
+            _LOG.info(
+                "Full-slot overlay shown: screen=%s marks=%d (Q=%d future=%d val=%d) %.1fms",
+                analysis.screen_type, len(marks), q_cnt, f_cnt, v_cnt, analysis.elapsed_ms,
             )
         else:
             self.overlay.hide()

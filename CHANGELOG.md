@@ -1,5 +1,22 @@
 # 변경 이력
 
+## v0.8.1 — 2026-12-16
+
+### 로컬 회전 로그 추가, F9/우측 추적기 버그 수정, 데스크톱↔웹 실시간 자동 동기화 및 비동기 창고 스캔
+- **경량 로컬 회전 로그 및 예외 훅 신설 (`core/app_log.py`, `app.py`, `local_api.py`, `hover.py`, `hover_ui.py`, `quest_auto_sync.py`, `full_slot_overlay.py`, `auto_stock_sync.py`, `valuation_ui.py`, `.gitignore`)**:
+  - Windows 크로스 프로세스 회전 잠금을 피하기 위해 `desktop.log` / `web_api.log` 분리 회전 로그(`%LOCALAPPDATA%\HungerLocalAssistant\logs\`, 파일당 최대 2 MB × 백업 3개, UTF-8, 스크린샷/재고 미기록)를 도입했습니다.
+  - `sys.excepthook`, `threading.excepthook`, Tk `report_callback_exception` 훅을 연결해 워커 스레드 예외가 조용히 사라지지 않도록 방지했습니다.
+- **`F9` 무반응 · 필드 우측 추적기 크래시 수정 및 일지 5/5 매칭 개선 (`quest_auto_sync.py`, `quest_ocr.py`, `hover_ui.py`, `full_slot_overlay.py`, `app.py`)**:
+  - `quest_auto_sync.py::read_quests_from_bgr()`에서 필드 화면 호출 시 `already_cropped=True` 인자 오타로 `TypeError`가 발생하던 결함을 `is_already_cropped=True`로 수정했습니다(실게임 필드 표본 `cb223a`에서 `[메인] 엘루아즈 · 최소한의 생필품` 자동 확정 확인).
+  - `quest_ocr.py::read_journal_bgr()`에서 영문 의뢰인 접두와 한글 제목이 한 줄로 합쳐진 카드(`M R S W T 롱보이`, `RE YNA IILD 무장`)를 일반 패턴으로 분리하고 끝단 마커 노이즈(`0`)를 제거해 `Import/일지/진행 중인 퀘스트.png` 확정률을 **3/5 → 5/5(100%)**로 개선했습니다.
+  - `F9` 입력 시 백그라운드 자동 추적이 실행 중이어도 누락되지 않도록 `_quest_force_pending` 대기열을 추가하고, 게임 화면 상단 클릭 통과 토스트(`OverlayToastWindow`)로 진행·완료·오류 상태를 즉시 표시하며, 단축키 충돌 시 원인 코드(`GetLastError`) 로그 및 안내를 출력합니다.
+- **데스크톱(`START.bat`) ↔ 웹 UI(`START_WEB.bat`) 실시간 자동 동기화 (`store.py`, `core/api_service.py`, `web_ui/app.js`, `app.py`)**:
+  - `Store.sync_external_changes()`(`PRAGMA data_version` 변경 감지 + `PRAGMA busy_timeout=3000`)와 `db_revision_token()`을 추가해 별도 프로세스가 SQLite를 갱신하면 즉시 인메모리 추천 캐시와 활성 프로필을 재동기화합니다.
+  - `web_ui/app.js`가 화면 활성 시 3초 간격으로 `/api/health`의 `db_revision`만 경량 확인해 변경 시 대시보드·창고·퀘스트 화면을 자동 갱신합니다(입력 중 방해 없음).
+- **창고 동기화 `활성 창 페이지 추가` UI 멈춤 제거 (`valuation_ui.py`, `auto_stock_sync.py`, `quest_ocr.py`)**:
+  - `_capture_sync_page()`와 `_import_sync_png()`를 백그라운드 데몬 워커 스레드(`InventorySyncWorker`) + `VisionV2Engine` 인스턴스 재사용으로 전환해 Tkinter 메인 스레드 프리징을 제거했습니다.
+  - `find_visible_game_window()`로 듀얼 모니터 비겹침 HUNGER 창은 버튼 클릭 즉시 캡처하고, 단일 모니터 겹침 환경에서는 3초 비차단 카운트다운 후 안전하게 캡처하도록 개선했습니다.
+
 ## v0.8.0 & v0.7.5 — 2026-12-16
 
 ### 실게임 호버 피드백 3건 해결, 자동 퀘스트 동기화, 실시간 전체 슬롯 오버레이(v0.7.5) 및 고신뢰 창고·가방 재고 동기화(v0.8.0)

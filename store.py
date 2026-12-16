@@ -9,8 +9,11 @@ from pathlib import Path
 import sqlite3
 import zipfile
 
+from core.app_log import get_logger
 from economy import SCHEMA as ECONOMY_SCHEMA
 from inventory import SCHEMA as INVENTORY_SCHEMA
+
+_LOG = get_logger("store")
 from locres import clean_text, norm, parse, patch_sources, split_bilingual
 from migrations import migrate
 from planner import Planner
@@ -74,6 +77,7 @@ class Store:
         self.db.row_factory = sqlite3.Row
         self.db.executescript(SCHEMA + INVENTORY_SCHEMA + ECONOMY_SCHEMA)
         self.db.execute("PRAGMA journal_mode=WAL")
+        self.db.execute("PRAGMA busy_timeout=3000")
         self.planner = Planner(self)
         self.migration_info = migrate(self.db, path)
         self._cache_version = 0
@@ -82,6 +86,64 @@ class Store:
         self.profiles = ProfileManager(self)
         self.active_profile_id = self._restore_active_profile_id()
         self._rec_cache = ProfileRecommendationCache(self)
+        self._db_data_version = self._query_data_version()
+
+    def _query_data_version(self) -> int:
+        try:
+            row = self.db.execute("PRAGMA data_version").fetchone()
+            return int(row[0]) if row else 0
+        except sqlite3.Error:
+            return 0
+
+    def sync_external_changes(self) -> bool:
+        """Detect writes made by another process (e.g. START.bat <-> START_WEB.bat) via PRAGMA data_version.
+
+        Returns True when external changes were detected and in-memory caches were invalidated.
+        """
+        ver = self._query_data_version()
+        if ver == self._db_data_version:
+            return False
+        self._db_data_version = ver
+        new_pid = self._restore_active_profile_id()
+        if new_pid != self.active_profile_id:
+            self.active_profile_id = new_pid
+            self.profile_epoch += 1
+        self.invalidate_caches()
+        _LOG.info(
+            "External SQLite write detected (data_version=%d, active_profile=%d); caches reloaded",
+            ver, self.active_profile_id,
+        )
+        return True
+
+    def db_revision_token(self) -> str:
+        """Compact cross-process revision signature for lightweight Web UI auto-refresh."""
+        self.sync_external_changes()
+        try:
+            q_cnt = int(
+                self.db.execute(
+                    "SELECT COUNT(*) FROM HA_UserQuestProgress WHERE profile_id=? AND status IN ('in_progress','pinned')",
+                    (self.active_profile_id,),
+                ).fetchone()[0]
+            )
+            q_ver = int(
+                self.db.execute(
+                    "SELECT COALESCE(MAX(change_id), 0) FROM HA_QuestChangeLog"
+                ).fetchone()[0]
+            )
+            inv_ver = int(
+                self.db.execute(
+                    "SELECT COALESCE(MAX(rowid), 0) FROM HA_InventoryChange"
+                ).fetchone()[0]
+            )
+            st_sum = int(
+                self.db.execute(
+                    "SELECT COALESCE(SUM(owned_qty), 0) FROM HA_StashInventory WHERE profile_id=?",
+                    (self.active_profile_id,),
+                ).fetchone()[0]
+            )
+            return f"p{self.active_profile_id}:dv{self._db_data_version}:cv{self._cache_version}:qa{q_cnt}:ql{q_ver}:il{inv_ver}:st{st_sum}"
+        except sqlite3.Error:
+            return f"p{self.active_profile_id}:dv{self._db_data_version}:cv{self._cache_version}"
 
     def _restore_active_profile_id(self) -> int:
         row = self.db.execute(
