@@ -33,6 +33,8 @@ _LOCAL_ORIGIN_RE = re.compile(r"^https?://(127\.0\.0\.1|localhost)(:\d+)?$", re.
 _ITEM_STOCK_RE = re.compile(r"^/api/items/([^/]+)/stock$")
 _ITEM_PREF_RE = re.compile(r"^/api/items/([^/]+)/pref$")
 _ITEM_DETAIL_RE = re.compile(r"^/api/items/([^/]+)$")
+_SAMPLE_IMAGE_RE = re.compile(r"^/api/samples/([^/]+)/image$")
+_SAMPLE_ITEM_RE = re.compile(r"^/api/samples/([^/]+)$")
 
 
 def _parse_bool(val: str | None) -> bool:
@@ -52,6 +54,7 @@ def create_local_api_server(
     port: int = 4173,
     spec: GameSpec | None = None,
     static_dir: str | Path | None = None,
+    samples_dir: str | Path | None = None,
 ) -> ThreadingHTTPServer:
     """Create a loopback-only ThreadingHTTPServer serving the local Assistant API."""
     if host not in ("127.0.0.1", "localhost"):
@@ -60,7 +63,7 @@ def create_local_api_server(
     service = (
         store_or_service
         if isinstance(store_or_service, AssistantAPIService)
-        else AssistantAPIService(store_or_service, spec=spec)
+        else AssistantAPIService(store_or_service, spec=spec, samples_dir=samples_dir)
     )
     if static_dir is not None:
         dist_dir = Path(static_dir)
@@ -83,7 +86,7 @@ def create_local_api_server(
             }
             if origin and _LOCAL_ORIGIN_RE.match(origin):
                 headers["Access-Control-Allow-Origin"] = origin
-                headers["Access-Control-Allow-Methods"] = "GET, POST, PATCH, OPTIONS"
+                headers["Access-Control-Allow-Methods"] = "GET, POST, PATCH, DELETE, OPTIONS"
                 headers["Access-Control-Allow-Headers"] = "Content-Type"
                 headers["Vary"] = "Origin"
             return headers
@@ -203,6 +206,20 @@ def create_local_api_server(
                     )
                 elif path == "/api/growth":
                     self._send_json(HTTPStatus.OK, service.get_growth())
+                elif path == "/api/samples":
+                    limit = int(q1("limit", "80"))
+                    self._send_json(HTTPStatus.OK, service.get_samples_overview(limit=limit))
+                elif m := _SAMPLE_IMAGE_RE.match(path):
+                    img_path = service.get_sample_image_path(unquote(m.group(1)))
+                    data = img_path.read_bytes()
+                    ctype, _ = mimetypes.guess_type(str(img_path))
+                    self.send_response(HTTPStatus.OK)
+                    self.send_header("Content-Type", ctype or "image/png")
+                    self.send_header("Content-Length", str(len(data)))
+                    self.send_header("Cache-Control", "no-store")
+                    self.send_header("X-Content-Type-Options", "nosniff")
+                    self.end_headers()
+                    self.wfile.write(data)
                 elif m := _ITEM_DETAIL_RE.match(path):
                     item_id = unquote(m.group(1))
                     self._send_json(HTTPStatus.OK, service.get_item(item_id))
@@ -227,6 +244,32 @@ def create_local_api_server(
                     self._send_json(HTTPStatus.OK, service.switch_profile(body.get("profile_id")))
                 elif path == "/api/growth/build":
                     self._send_json(HTTPStatus.OK, service.set_active_build(str(body.get("build_id", ""))))
+                elif path == "/api/samples/hotkey":
+                    self._send_json(
+                        HTTPStatus.OK,
+                        service.configure_hotkey_collector(
+                            enabled=bool(body.get("enabled", False)),
+                            hotkey=str(body.get("hotkey", "F10")),
+                            tag=str(body.get("tag", "auto")),
+                        ),
+                    )
+                elif path == "/api/samples/watch":
+                    self._send_json(
+                        HTTPStatus.OK,
+                        service.configure_folder_watcher(
+                            enabled=bool(body.get("enabled", False)),
+                            watch_dir=str(body.get("watch_dir", "")),
+                            tag=str(body.get("tag", "f12")),
+                        ),
+                    )
+                elif path == "/api/samples/import-folder":
+                    self._send_json(
+                        HTTPStatus.OK,
+                        service.import_samples_from_folder(
+                            str(body.get("source_dir", "")),
+                            tag=str(body.get("tag", "f12")),
+                        ),
+                    )
                 else:
                     self._send_json(HTTPStatus.NOT_FOUND, {"error": f"Unknown API endpoint: {path}"})
             except KeyError as exc:
@@ -278,8 +321,23 @@ def create_local_api_server(
             except Exception as exc:
                 self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": f"Internal error: {exc}"})
 
+        def do_DELETE(self) -> None:
+            path = urlparse(self.path).path
+            try:
+                if m := _SAMPLE_ITEM_RE.match(path):
+                    self._send_json(HTTPStatus.OK, service.delete_sample_by_id(unquote(m.group(1))))
+                else:
+                    self._send_json(HTTPStatus.NOT_FOUND, {"error": f"Unknown API endpoint: {path}"})
+            except KeyError as exc:
+                self._send_json(HTTPStatus.NOT_FOUND, {"error": str(exc)})
+            except ValueError as exc:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+            except Exception as exc:
+                self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": f"Internal error: {exc}"})
+
     server = ThreadingHTTPServer((host, port), Handler)
     server.daemon_threads = True
+    server.assistant_service = service  # type: ignore[attr-defined]
     return server
 
 
@@ -300,6 +358,7 @@ def main() -> None:
     except KeyboardInterrupt:
         pass
     finally:
+        server.assistant_service.close()  # type: ignore[attr-defined]
         server.server_close()
         store.db.close()
 

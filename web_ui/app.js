@@ -7,6 +7,7 @@ const VIEWS = [
   { id: "quests", label: "퀘스트 플래너", subtitle: "진행 중 퀘스트 · 참고 후보 · 완료 상태 관리", icon: ICONS.quests },
   { id: "equipment", label: "무기 · 방어구 DB", subtitle: "무기·방어구·가방·제작법 보유 및 등록 체크리스트", icon: ICONS.equipment },
   { id: "growth", label: "성장 가이드", subtitle: "비전투 숙련 빌드 및 선행 조건 확인", icon: ICONS.growth },
+  { id: "samples", label: "표본 수집 (F10·F12)", subtitle: "방식 A(F10 원키 캡처) · 방식 B(스팀 F12/폴더 감시) 실게임 튜닝 표본 관리", icon: ICONS.samples },
   { id: "settings", label: "프로필 · 시스템", subtitle: "다중 캐릭터 프로필 · GameSpec · Icon-First 엔진 상태", icon: ICONS.settings },
 ];
 
@@ -44,6 +45,8 @@ const state = {
   equipItems: [],
   // Growth
   growth: null,
+  // Samples (Mode A & Mode B)
+  samplesData: null,
   // Drawer
   drawerItem: null,
 };
@@ -183,6 +186,8 @@ async function loadCurrentViewData() {
     state.equipItems = resp.items;
   } else if (state.view === "growth") {
     state.growth = await api.growth();
+  } else if (state.view === "samples") {
+    state.samplesData = await api.samples();
   }
 }
 
@@ -782,6 +787,175 @@ function renderSettings(root) {
   });
 }
 
+function renderSamples(root) {
+  const data = state.samplesData;
+  if (!data) {
+    root.innerHTML = `<div class="empty-state">표본 수집 상태를 불러올 수 없습니다.</div>`;
+    return;
+  }
+  const modeA = data.mode_a_hotkey || {};
+  const modeB = data.mode_b_watch || {};
+  const dirs = data.detected_dirs || [];
+  const tags = data.available_tags || ["auto", "stash", "bag", "container", "tooltip", "journal", "tracker", "mastery", "qhd"];
+  const hotkeys = data.available_hotkeys || ["F10", "F11", "F9", "BACKSLASH"];
+  const defaultDir = modeB.watch_dir || (dirs[0]?.path || "");
+
+  const cards = (data.samples || []).length
+    ? data.samples
+        .map((s) => {
+          const curTxt = s.cursor_client ? `커서 (${s.cursor_client[0]}, ${s.cursor_client[1]})` : "커서 없음 (폴더)";
+          const diag = s.diag_summary || {};
+          const diagTxt = diag.opencv_available
+            ? `${diag.screen_type || "unknown"} · 슬롯 ${diag.total_cells ?? 0}칸 · ${diag.elapsed_ms ?? 0}ms`
+            : "OpenCV 대기(집 PC 분석)";
+          return `
+            <div class="equip-card">
+              <div class="row-between">
+                <span class="badge ${s.source.startsWith("hotkey") ? "badge-essential" : "badge-valuable"}">${esc(s.source)}</span>
+                <button type="button" class="btn btn-sm" data-del-sample="${esc(s.sample_id)}">삭제</button>
+              </div>
+              ${
+                s.has_image
+                  ? `<img src="/api/samples/${encodeURIComponent(s.sample_id)}/image" alt="${esc(s.sample_id)}" style="width:100%; height:130px; object-fit:cover; border-radius:8px; border:1px solid var(--border)" />`
+                  : ""
+              }
+              <div class="item-name-ko mono" style="font-size:12px">${esc(s.sample_id)}</div>
+              <div class="muted mono">${esc(s.resolution)} · DPI ${Math.round((s.dpi_scale || 1) * 100)}% · ${esc(curTxt)}</div>
+              <div class="muted">${esc(diagTxt)}</div>
+            </div>
+          `;
+        })
+        .join("")
+    : `<div class="empty-state">아직 수집된 실게임 표본이 없습니다. 위 방식 A(F10) 또는 방식 B(스팀 F12 폴더)로 수집을 시작하세요.</div>`;
+
+  root.innerHTML = `
+    <div class="kpi-grid">
+      <div class="panel" style="margin:0">
+        <div class="panel-header">
+          <h2 class="panel-title">방식 A · 원키 수동 캡처 (추천)</h2>
+          <span class="badge ${modeA.running ? "badge-essential" : "badge-neutral"}">${modeA.running ? "대기 중" : "꺼짐"}</span>
+        </div>
+        <p class="muted" style="margin-top:0">게임 창이 활성 상태일 때만 단축키 1회 입력으로 PNG + DPI + 커서 상대좌표 + 진단을 자동 저장합니다 (상시 녹화 0%).</p>
+        <div class="form-grid" style="margin-bottom:10px">
+          <div class="form-field">
+            <label class="field-label">단축키</label>
+            <select id="mode-a-key" class="select-input">
+              ${hotkeys.map((k) => `<option value="${esc(k)}" ${(modeA.hotkey || "F10") === k ? "selected" : ""}>${esc(k)}</option>`).join("")}
+            </select>
+          </div>
+          <div class="form-field">
+            <label class="field-label">표본 태그</label>
+            <select id="mode-a-tag" class="select-input">
+              ${tags.map((t) => `<option value="${esc(t)}" ${(modeA.tag || "auto") === t ? "selected" : ""}>${esc(t)}</option>`).join("")}
+            </select>
+          </div>
+        </div>
+        <div class="row-between">
+          <span class="muted mono">수집 ${modeA.captured_total ?? 0}건 · 비게임 무시 ${modeA.ignored_non_game ?? 0}건</span>
+          <button type="button" class="btn ${modeA.running ? "" : "btn-primary"}" id="btn-mode-a">
+            ${modeA.running ? "F10 대기 중지" : "방식 A 대기 켜기"}
+          </button>
+        </div>
+        ${modeA.last_error ? `<div style="color:var(--red); font-size:12px; margin-top:6px">${esc(modeA.last_error)}</div>` : ""}
+      </div>
+
+      <div class="panel" style="margin:0">
+        <div class="panel-header">
+          <h2 class="panel-title">방식 B · 스팀 F12 / 폴더 감시 (캡처 API 0%)</h2>
+          <span class="badge ${modeB.running ? "badge-valuable" : "badge-neutral"}">${modeB.running ? "감시 중" : "꺼짐"}</span>
+        </div>
+        <p class="muted" style="margin-top:0">화면 캡처 API나 단축키를 전혀 쓰지 않고 스팀 F12 / Win+PrtScr 폴더만 감시해 SHA-256 중복 제거 후 수집합니다.</p>
+        ${
+          dirs.length
+            ? `<div class="form-field" style="margin-bottom:8px">
+                 <label class="field-label">자동 감지된 스크린샷 폴더</label>
+                 <select id="mode-b-preset" class="select-input">
+                   ${dirs.map((d) => `<option value="${esc(d.path)}" ${defaultDir === d.path ? "selected" : ""}>${esc(d.label)}</option>`).join("")}
+                 </select>
+               </div>`
+            : ""
+        }
+        <div class="form-field" style="margin-bottom:10px">
+          <label class="field-label">감시/가져오기 폴더 경로</label>
+          <input id="mode-b-dir" class="text-input mono" value="${esc(defaultDir)}" placeholder="예: C:\\Program Files (x86)\\Steam\\userdata\\...\\1752080\\screenshots" />
+        </div>
+        <div class="row-between">
+          <button type="button" class="btn btn-sm" id="btn-mode-b-import">지금 1회 가져오기</button>
+          <button type="button" class="btn ${modeB.running ? "" : "btn-primary"}" id="btn-mode-b-watch">
+            ${modeB.running ? "폴더 감시 중지" : "폴더 자동 감시 켜기"}
+          </button>
+        </div>
+        ${modeB.last_error ? `<div style="color:var(--red); font-size:12px; margin-top:6px">${esc(modeB.last_error)}</div>` : ""}
+      </div>
+    </div>
+
+    <div class="panel">
+      <div class="panel-header">
+        <div>
+          <h2 class="panel-title">수집된 로컬 표본 (${data.total}건)</h2>
+          <div class="muted mono">저장 경로: ${esc(data.samples_dir)} (Git 제외됨)</div>
+        </div>
+      </div>
+      <div class="card-grid">${cards}</div>
+    </div>
+  `;
+
+  root.querySelector("#mode-b-preset")?.addEventListener("change", (e) => {
+    const inp = root.querySelector("#mode-b-dir");
+    if (inp) inp.value = e.target.value;
+  });
+
+  root.querySelector("#btn-mode-a")?.addEventListener("click", async () => {
+    try {
+      const hotkey = root.querySelector("#mode-a-key")?.value || "F10";
+      const tag = root.querySelector("#mode-a-tag")?.value || "auto";
+      await api.setSampleHotkey({ enabled: !modeA.running, hotkey, tag });
+      toast(!modeA.running ? `방식 A (${hotkey}) 대기 시작` : "방식 A 대기 중지");
+      state.samplesData = await api.samples();
+      renderView();
+    } catch (err) {
+      toast(err.message, "err");
+    }
+  });
+
+  root.querySelector("#btn-mode-b-watch")?.addEventListener("click", async () => {
+    try {
+      const watch_dir = root.querySelector("#mode-b-dir")?.value.trim() || "";
+      await api.setSampleWatch({ enabled: !modeB.running, watch_dir, tag: "f12" });
+      toast(!modeB.running ? "방식 B 폴더 자동 감시 시작" : "방식 B 폴더 감시 중지");
+      state.samplesData = await api.samples();
+      renderView();
+    } catch (err) {
+      toast(err.message, "err");
+    }
+  });
+
+  root.querySelector("#btn-mode-b-import")?.addEventListener("click", async () => {
+    try {
+      const source_dir = root.querySelector("#mode-b-dir")?.value.trim() || "";
+      const res = await api.importSampleFolder({ source_dir, tag: "f12" });
+      toast(`신규 ${res.imported_count}건 가져옴 (중복 ${res.skipped_duplicates}건 제외)`);
+      state.samplesData = await api.samples();
+      renderView();
+    } catch (err) {
+      toast(err.message, "err");
+    }
+  });
+
+  root.querySelectorAll("[data-del-sample]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      try {
+        await api.deleteSample(btn.dataset.delSample);
+        toast("표본을 삭제했습니다.");
+        state.samplesData = await api.samples();
+        renderView();
+      } catch (err) {
+        toast(err.message, "err");
+      }
+    });
+  });
+}
+
 function renderView() {
   const root = document.getElementById("view-root");
   if (state.view === "dashboard") renderDashboard(root);
@@ -789,6 +963,7 @@ function renderView() {
   else if (state.view === "quests") renderQuests(root);
   else if (state.view === "equipment") renderEquipment(root);
   else if (state.view === "growth") renderGrowth(root);
+  else if (state.view === "samples") renderSamples(root);
   else if (state.view === "settings") renderSettings(root);
 }
 
@@ -906,7 +1081,7 @@ async function boot() {
       } else {
         document.getElementById("stash-search")?.focus();
       }
-    } else if (/^[1-6]$/.test(e.key)) {
+    } else if (/^[1-7]$/.test(e.key)) {
       const idx = Number(e.key) - 1;
       if (VIEWS[idx]) switchView(VIEWS[idx].id);
     }

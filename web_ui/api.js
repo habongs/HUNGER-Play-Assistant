@@ -54,4 +54,9 @@ export const api = {
   growth: () => request("GET", "/api/growth"),
   setActiveBuild: (build_id) => request("POST", "/api/growth/build", { build_id }),
   setSkillRank: (skill_id, rank) => request("PATCH", "/api/growth/skill", { skill_id, rank }),
+  samples: () => request("GET", "/api/samples"),
+  setSampleHotkey: (payload) => request("POST", "/api/samples/hotkey", payload),
+  setSampleWatch: (payload) => request("POST", "/api/samples/watch", payload),
+  importSampleFolder: (payload) => request("POST", "/api/samples/import-folder", payload),
+  deleteSample: (id) => request("DELETE", `/api/samples/${encodeURIComponent(id)}`),
 };

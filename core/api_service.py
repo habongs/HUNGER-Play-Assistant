@@ -11,11 +11,24 @@ from __future__ import annotations
 from dataclasses import asdict
 import importlib.util
 import json
+from pathlib import Path
 import threading
 from typing import Any
 
 from core.currency import format_currency, value_per_slot
 from core.game_spec import GameSpec, get_active_game_spec
+from core.sample_collector import (
+    FolderWatchSampleCollector,
+    HOTKEY_VK_MAP,
+    VALID_SAMPLE_TAGS,
+    WindowsHotkeySampleCollector,
+    default_samples_dir,
+    delete_sample,
+    detect_screenshot_dirs,
+    import_folder_screenshots,
+    list_samples,
+    resolve_sample_image_path,
+)
 from growth import GrowthGuide
 from recommendation import DEFAULT_PRICE, evaluate_item
 
@@ -54,11 +67,18 @@ def _clean_optional_int(val: Any, field_name: str) -> int | None:
 class AssistantAPIService:
     """Serialized JSON facade over Store, Planner, ProfileManager, and recommendation."""
 
-    def __init__(self, store, *, spec: GameSpec | None = None):
+    def __init__(self, store, *, spec: GameSpec | None = None, samples_dir: str | Path | None = None):
         self.store = store
         self.spec = spec or get_active_game_spec()
         self.growth = GrowthGuide(store)
+        self.samples_dir = Path(samples_dir) if samples_dir is not None else default_samples_dir(self.spec)
+        self.hotkey_collector = WindowsHotkeySampleCollector(self.samples_dir, spec=self.spec)
+        self.folder_watcher = FolderWatchSampleCollector(self.samples_dir, spec=self.spec)
         self._lock = threading.RLock()
+
+    def close(self) -> None:
+        self.hotkey_collector.stop()
+        self.folder_watcher.stop()
 
     def _serialize_item_row(self, row, *, high_price: int) -> dict[str, Any]:
         item_id = str(row["id"])
@@ -434,3 +454,57 @@ class AssistantAPIService:
         with self._lock:
             self.growth.set_user_skill_rank(skill_id, rank)
             return self.get_growth()
+
+    # ------------------------------------------------------------------
+    # Sample Collector (Mode A: F10 Hotkey / Mode B: Steam F12 Folder)
+    # ------------------------------------------------------------------
+    def get_samples_overview(self, *, limit: int = 80) -> dict[str, Any]:
+        with self._lock:
+            items = list_samples(self.samples_dir, limit=limit)
+            return {
+                "samples_dir": str(self.samples_dir),
+                "total": len(items),
+                "samples": items,
+                "mode_a_hotkey": self.hotkey_collector.status(),
+                "mode_b_watch": self.folder_watcher.status(),
+                "detected_dirs": detect_screenshot_dirs(self.spec),
+                "available_hotkeys": list(HOTKEY_VK_MAP.keys()),
+                "available_tags": list(VALID_SAMPLE_TAGS),
+            }
+
+    def configure_hotkey_collector(self, *, enabled: bool, hotkey: str = "F10", tag: str = "auto") -> dict[str, Any]:
+        with self._lock:
+            if enabled:
+                st = self.hotkey_collector.start(hotkey=hotkey, tag=tag)
+            else:
+                st = self.hotkey_collector.stop()
+            return {"mode_a_hotkey": st}
+
+    def configure_folder_watcher(self, *, enabled: bool, watch_dir: str = "", tag: str = "f12") -> dict[str, Any]:
+        with self._lock:
+            if enabled:
+                st = self.folder_watcher.start(watch_dir=watch_dir, tag=tag)
+            else:
+                st = self.folder_watcher.stop()
+            return {"mode_b_watch": st}
+
+    def import_samples_from_folder(self, source_dir: str, *, tag: str = "f12") -> dict[str, Any]:
+        if not source_dir:
+            raise ValueError("가져올 스크린샷 폴더 경로를 입력하세요.")
+        with self._lock:
+            res = import_folder_screenshots(
+                source_dir,
+                samples_dir=self.samples_dir,
+                spec=self.spec,
+                tag=tag or "f12",
+                source_label="folder_import",
+            )
+            return res
+
+    def get_sample_image_path(self, sample_id: str) -> Path:
+        return resolve_sample_image_path(self.samples_dir, sample_id)
+
+    def delete_sample_by_id(self, sample_id: str) -> dict[str, Any]:
+        with self._lock:
+            delete_sample(self.samples_dir, sample_id)
+            return {"ok": True, "deleted": sample_id}

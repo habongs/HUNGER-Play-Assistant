@@ -21,13 +21,14 @@ local_imports/
 .env.local
 .env.*.local
 
-# 3. 로컬 SQLite 데이터베이스 및 개인 백업
+# 3. 로컬 SQLite 데이터베이스 및 개인 백업 / 실게임 표본
 data/*.db
 data/*.db-wal
 data/*.db-shm
 data/*.sqlite
 data/*.sqlite3
 data/backup/
+samples/
 
 # 4. 빌드 산출물 및 의존성 (Node.js / .NET / Tauri)
 node_modules/

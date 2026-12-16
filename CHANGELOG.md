@@ -2,6 +2,14 @@
 
 ## v0.7.2 — 2026-12-16
 
+### 4단계 준비: 실게임 표본 수집기 방식 A (`F10` 원키 캡처) & 방식 B (스팀 `F12` 폴더 감시)
+- **범용 표본 수집 라이브러리 (`core/sample_collector.py`, `sample_collector.py`, `games/hunger/game_spec.json`, `.gitignore`)**:
+  - **방식 A (`WindowsHotkeySampleCollector`)**: `RegisterHotKey`(`F10`/`F11`/`F9`/`\`) 기반 1회 수동 캡처. `matches_game_window()`로 게임 창이 활성일 때만 PNG + DPI 배율 + 커서 상대좌표 + 선택적 `vision_v2` 읽기 전용 진단을 `samples/<game_id>/`에 저장하며, 비게임 창은 무시합니다.
+  - **방식 B (`FolderWatchSampleCollector`, `import_folder_screenshots`, `detect_screenshot_dirs`)**: 화면 캡처 API·단축키를 전혀 사용하지 않고 스팀 `F12` (`steam_app_id=1752080`) 및 Windows `Win+PrtScr` 폴더를 감시·가져오기하며 SHA-256 중복을 자동 제거합니다.
+  - `samples/` 디렉터리를 `.gitignore`에 추가해 개인 스크린샷의 Git 유출을 원천 차단했습니다.
+- **로컬 API & 웹 UI 통합 (`core/api_service.py`, `local_api.py`, `web_ui/`, `test_sample_collector.py`)**:
+  - `/api/samples`, `/api/samples/hotkey`, `/api/samples/watch`, `/api/samples/import-folder`, `/api/samples/<id>/image`, `DELETE /api/samples/<id>` 및 웹 UI **표본 수집 (F10·F12)** 탭(7번 단축키)을 추가하고 단위·API 통합 테스트 4건을 통과했습니다.
+
 ### 3단계: 모던 다크 로컬 웹 대시보드 (`web_ui/`, `START_WEB.bat`) 및 성장 가이드 API 확장
 - **외부 의존성 0개 · 로컬 전용 다크 택티컬 웹 UI (`web_ui/index.html`, `web_ui/styles.css`, `web_ui/icons.js`, `web_ui/api.js`, `web_ui/app.js`)**:
   - 엄격한 CSP(`default-src 'self'`), 외부 CDN/폰트 0개, 인라인 MIT SVG 아이콘만으로 듀얼 모니터용 6탭 통합 대시보드(대시보드 · 창고/루팅 · 퀘스트 플래너 · 무기/방어구 DB · 성장 가이드 · 프로필/시스템)를 구축했습니다.
