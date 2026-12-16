@@ -55,6 +55,7 @@ export const api = {
   growth: () => request("GET", "/api/growth"),
   masteryPlan: () => request("GET", "/api/growth/mastery-plan"),
   setActiveBuild: (build_id) => request("POST", "/api/growth/build", { build_id }),
+  saveXp: (payload) => request("POST", "/api/growth/xp", payload),
   setSkillRank: (skill_id, rank) => request("PATCH", "/api/growth/skill", { skill_id, rank }),
   recordQuote: (payload) => request("POST", "/api/economy/quotes", payload),
   professions: () => request("GET", "/api/professions"),

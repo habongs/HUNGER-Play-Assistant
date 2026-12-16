@@ -57,6 +57,27 @@ def raid_summary(rows):
     }
 
 
+_GATHER_PROFS = frozenset({"scavenger", "naturalist", "conservator"})
+_CRAFT_PROFS = frozenset({"outfitter", "physician", "cook", "artificer", "metallurgist", "gunsmith"})
+_PROF_ALIAS_TO_KEY = {
+    "scavenger": "scavenger", "수집가": "scavenger", "스캐빈저": "scavenger", "고물상": "scavenger",
+    "naturalist": "naturalist", "박물학자": "naturalist", "자연학자": "naturalist",
+    "conservator": "conservator", "보존가": "conservator", "복원가": "conservator",
+    "outfitter": "outfitter", "복식 제작자": "outfitter", "복식제작자": "outfitter", "장비 제작자": "outfitter", "장비제작자": "outfitter",
+    "physician": "physician", "의사": "physician", "의무관": "physician",
+    "cook": "cook", "요리사": "cook", "조리사": "cook",
+    "artificer": "artificer", "장인": "artificer", "기술자": "artificer",
+    "metallurgist": "metallurgist", "야금술사": "metallurgist", "금속공": "metallurgist",
+    "gunsmith": "gunsmith", "총기 장인": "gunsmith", "총기장인": "gunsmith",
+}
+
+
+def canonical_profession_key(name: str) -> str:
+    cleaned = _name(name)
+    low = cleaned.lower()
+    return _PROF_ALIAS_TO_KEY.get(low, _PROF_ALIAS_TO_KEY.get(low.replace(" ", ""), cleaned))
+
+
 class Economy:
     def __init__(self, store):
         self.store = store
@@ -136,7 +157,7 @@ class Economy:
     def save_profession(self, name, level, recipe_id=None):
         """Save active profile's profession level, optionally linking one known recipe, and sync profile."""
         pid = self._pid()
-        name = _name(name)
+        name = canonical_profession_key(name)
         lvl = _number(level)
         with self.db:
             self.db.execute("""
@@ -154,7 +175,7 @@ class Economy:
                 """, (pid, name, pid, recipe_id))
                 if not result.rowcount:
                     raise ValueError('메인 화면에서 제작법 등록 여부를 저장한 뒤 새로 고침하세요.')
-            # Sync profession level with HA_UserProfile (primary/secondary slots)
+            # Sync profession level with HA_UserProfile (primary/secondary slots, max 2 equipped)
             prof_row = self.db.execute(
                 """SELECT primary_profession, secondary_profession
                    FROM HA_UserProfile WHERE profile_id=?""",
@@ -178,6 +199,75 @@ class Economy:
                            WHERE profile_id=?""",
                         (norm_name, lvl, pid),
                     )
+                elif norm_name in _GATHER_PROFS and p1.lower() in _GATHER_PROFS:
+                    self.db.execute(
+                        """UPDATE HA_UserProfile
+                           SET primary_profession=?, primary_prof_level=?, updated_at=CURRENT_TIMESTAMP
+                           WHERE profile_id=?""",
+                        (norm_name, lvl, pid),
+                    )
+                elif norm_name in _CRAFT_PROFS and p2.lower() in _CRAFT_PROFS:
+                    self.db.execute(
+                        """UPDATE HA_UserProfile
+                           SET secondary_profession=?, secondary_prof_level=?, updated_at=CURRENT_TIMESTAMP
+                           WHERE profile_id=?""",
+                        (norm_name, lvl, pid),
+                    )
+
+    def set_equipped_professions(self, pairs, *, replace_slots: bool = True):
+        """Atomically save up to 2 equipped professions (typically 1 Gathering + 1 Crafting).
+
+        Syncs both `HA_professions` and `HA_UserProfile` primary/secondary columns cleanly.
+        """
+        pid = self._pid()
+        dedup: list[tuple[str, int]] = []
+        seen: set[str] = set()
+        for raw_name, raw_lvl in pairs:
+            if not raw_name or not str(raw_name).strip():
+                continue
+            key = canonical_profession_key(str(raw_name)).strip().lower()
+            lvl = _number(int(raw_lvl))
+            if lvl > 300:
+                raise ValueError('직업 레벨은 0~300 사이의 정수로 입력하세요.')
+            if key in seen:
+                continue
+            seen.add(key)
+            dedup.append((key, lvl))
+            if len(dedup) >= 2:
+                break
+
+        # Order Gathering first when both Gathering & Crafting are equipped
+        if len(dedup) == 2 and dedup[1][0] in _GATHER_PROFS and dedup[0][0] not in _GATHER_PROFS:
+            dedup = [dedup[1], dedup[0]]
+
+        p1_name, p1_lvl = dedup[0] if len(dedup) >= 1 else ("", 0)
+        p2_name, p2_lvl = dedup[1] if len(dedup) >= 2 else ("", 0)
+
+        with self.db:
+            if replace_slots:
+                if dedup:
+                    placeholders = ",".join("?" for _ in dedup)
+                    self.db.execute(
+                        f"DELETE FROM HA_professions WHERE profile_id=? AND LOWER(name) NOT IN ({placeholders})",
+                        (pid, *[k for k, _ in dedup]),
+                    )
+                else:
+                    self.db.execute("DELETE FROM HA_professions WHERE profile_id=?", (pid,))
+            for key, lvl in dedup:
+                self.db.execute(
+                    """INSERT INTO HA_professions(profile_id, name, level) VALUES(?, ?, ?)
+                       ON CONFLICT(profile_id, name) DO UPDATE SET level=excluded.level""",
+                    (pid, key, lvl),
+                )
+            self.db.execute(
+                """UPDATE HA_UserProfile
+                   SET primary_profession=?, primary_prof_level=?,
+                       secondary_profession=?, secondary_prof_level=?,
+                       updated_at=CURRENT_TIMESTAMP
+                   WHERE profile_id=?""",
+                (p1_name, p1_lvl, p2_name, p2_lvl, pid),
+            )
+        return dedup
 
     def unlink_recipe(self, recipe_id):
         pid = self._pid()

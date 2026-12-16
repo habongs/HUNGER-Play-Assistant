@@ -55,7 +55,7 @@ class MiniControlBar:
     def __init__(self, app):
         self.app = app
         self.win = tk.Toplevel(app.root, bg=_BORDER)
-        self.win.title("HUNGER Assistant · v1.0.1")
+        self.win.title("HUNGER Assistant · v1.0.2")
         self.win.overrideredirect(True)
         self.win.resizable(False, False)
         self.win.protocol("WM_DELETE_WINDOW", self._on_close)

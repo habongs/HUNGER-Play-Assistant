@@ -422,8 +422,8 @@ class TestV100Sprint4EconomyAndAPI(unittest.TestCase):
                     # 1. Version check
                     st, h = _http_json(f"{base}/api/health")
                     self.assertEqual(st, 200)
-                    self.assertEqual(h["version"], "1.0.1")
-                    self.assertEqual(APP_VERSION, "1.0.1")
+                    self.assertEqual(h["version"], "1.0.2")
+                    self.assertEqual(APP_VERSION, "1.0.2")
 
                     # 2. Record trader quote exceeding high_price -> promotes Brass Cup to valuable & updates 동/칸
                     st, qres = _http_json(
@@ -457,7 +457,7 @@ class TestV100Sprint4EconomyAndAPI(unittest.TestCase):
                     self.assertEqual(st, 200)
                     dec_h0 = evaluate_item(store, "ID_Herb_Sage")
                     self.assertTrue(dec_h0.profession_material)
-                    self.assertIn("자연학자", dec_h0.profession_note)
+                    self.assertIn("박물학자", dec_h0.profession_note)
                     # With opt-in protection OFF, Sage Herb is still cleanable
                     plan0 = plan_stash_cleanup(store, capacity=10, target_free=9)
                     self.assertIn("ID_Herb_Sage", [c.item_id for c in plan0.all_candidates])
@@ -483,7 +483,7 @@ class TestV100Sprint4EconomyAndAPI(unittest.TestCase):
                     st, mp = _http_json(f"{base}/api/growth/mastery-plan")
                     self.assertEqual(st, 200)
                     self.assertEqual(len(mp["branches"]), 5)
-                    self.assertIn("자연학자", mp["profession_synergy_note"])
+                    self.assertIn("박물학자", mp["profession_synergy_note"])
                 finally:
                     server.shutdown()
                     server.server_close()

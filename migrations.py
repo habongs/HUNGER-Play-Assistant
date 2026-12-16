@@ -709,12 +709,29 @@ def _apply_v5_quest_chains(db: sqlite3.Connection, backup_path: str) -> None:
     )
 
 
+def _apply_v6_growth_catalog_korean_sync(db: sqlite3.Connection, backup_path: str) -> None:
+    """Version 6: Refresh non-combat HA_Skill catalog with exact Korean patch labels & verified tiers.
+
+    Strictly updates catalog tables (HA_Skill / HA_SkillPrerequisite); NEVER modifies user tables.
+    """
+    seed_growth_catalog(db)
+    db.execute(
+        "INSERT INTO HA_SchemaMigration(version, name, backup_path, checksum) VALUES(6, ?, ?, ?)",
+        (
+            "v1.0.2_growth_korean_patch_catalog_sync",
+            backup_path,
+            _schema_checksum("v6_growth_ko_patch"),
+        ),
+    )
+
+
 MIGRATIONS = (
     (1, _apply_v1_schema),
     (2, _apply_v2_legacy_migration),
     (3, _apply_v3_growth_seeds),
     (4, _apply_v4_isolation_and_objective_backfill),
     (5, _apply_v5_quest_chains),
+    (6, _apply_v6_growth_catalog_korean_sync),
 )
 
 

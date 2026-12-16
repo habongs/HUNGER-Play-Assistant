@@ -291,6 +291,8 @@ def create_local_api_server(
                     self._send_json(HTTPStatus.OK, service.switch_profile(body.get("profile_id")))
                 elif path == "/api/growth/build":
                     self._send_json(HTTPStatus.OK, service.set_active_build(str(body.get("build_id", ""))))
+                elif path == "/api/growth/xp":
+                    self._send_json(HTTPStatus.OK, service.save_xp_entry(body))
                 elif path == "/api/economy/quotes":
                     self._send_json(HTTPStatus.OK, service.record_trader_quote(body))
                 elif path == "/api/professions":

@@ -92,7 +92,7 @@ class TestV090UnifiedRuntimeAndAPIs(unittest.TestCase):
             status, health = _http_json(port, "GET", "/api/health")
             self.assertEqual(status, 200)
             self.assertTrue(health["integrated"])
-            self.assertEqual(health["version"], "1.0.1")
+            self.assertEqual(health["version"], "1.0.2")
         # After exit, server must be shut down cleanly
         self.assertIsNone(running_url(port))
 

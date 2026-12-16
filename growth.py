@@ -14,6 +14,8 @@ Strictly non-combat utility/farming/carry/crafting guidance and verified menu ru
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import datetime, timezone
+import json
 from pathlib import Path
 import re
 import tempfile
@@ -25,8 +27,10 @@ from growth_seed import (
     LIVING_BY_KEY,
     MASTERY_BRANCHES,
     PROFESSION_PAIRS,
+    PROFESSION_ROLE_GUIDES,
     PROFESSION_TIERS,
     VERIFIED_DATE,
+    XP_LEVELING_TIPS,
 )
 
 try:
@@ -181,6 +185,7 @@ class GrowthScanResult:
     plan: MasteryPriorityPlan
     summary_lines: tuple[str, ...]
     status_message: str
+    scanned_xp: dict | None = None
 
 
 def _validate_hex_color(color: str) -> str:
@@ -628,6 +633,206 @@ class GrowthGuide:
             compare_badges=tuple(compare_badges),
         )
 
+    def _xp_setting_key(self, pid: int) -> str:
+        return f"profile.xp.p{int(pid)}"
+
+    def get_xp_snapshot(self, profile_id: int | None = None) -> dict:
+        """Return synced XP progress, Prestige level, next milestone, and non-combat leveling tips."""
+        pid = self._pid(profile_id)
+        prof = self.store.profiles.get(pid) or self.store.profiles.active()
+        lvl = int(prof.character_level or 1)
+        raw = self.store.get(self._xp_setting_key(pid), "") or ""
+        saved: dict = {}
+        if raw:
+            try:
+                parsed = json.loads(raw)
+                if isinstance(parsed, dict):
+                    saved = parsed
+            except (ValueError, TypeError):
+                saved = {}
+
+        cur_xp = saved.get("current_xp")
+        nxt_xp = saved.get("next_xp")
+        xp_pct = saved.get("xp_pct")
+        if xp_pct is None and isinstance(cur_xp, int) and isinstance(nxt_xp, int) and nxt_xp > 0:
+            xp_pct = round(min(100.0, max(0.0, (cur_xp / float(nxt_xp)) * 100.0)), 1)
+        prestige = int(saved.get("prestige_level") or 0)
+        milestones = [
+            (3, "캐릭터 패시브 능력 자동 해금"),
+            (6, "캐릭터 전술 [Q] 능력 자동 해금"),
+            (9, "캐릭터 궁극 [E] 능력 자동 해금"),
+            (10, "첫 숙련 포인트 획득 시작 (Lv.10~100 매 레벨 +1, 총 91pt)"),
+            (45, "최단 Tier 8 Capstone 숙련 도달 가능 구간 (36pt 누적)"),
+            (100, "최대 레벨 · 프레스티지 가능 (창고·직업·평판 유지, 정신의 씨앗 획득)"),
+        ]
+        ms_list = []
+        next_ms = None
+        for mlvl, desc in milestones:
+            reached = lvl >= mlvl
+            rem = max(0, mlvl - lvl)
+            entry = {"level": mlvl, "desc": desc, "reached": reached, "remaining": rem}
+            ms_list.append(entry)
+            if not reached and next_ms is None:
+                next_ms = entry
+        return {
+            "profile_id": pid,
+            "level": lvl,
+            "current_xp": cur_xp if isinstance(cur_xp, int) else None,
+            "next_xp": nxt_xp if isinstance(nxt_xp, int) else None,
+            "xp_pct": float(xp_pct) if isinstance(xp_pct, (int, float)) else None,
+            "prestige_level": prestige,
+            "updated_at": str(saved.get("updated_at") or ""),
+            "source": str(saved.get("source") or ""),
+            "next_milestone": next_ms,
+            "milestones": ms_list,
+            "leveling_tips": list(XP_LEVELING_TIPS),
+        }
+
+    def save_xp_snapshot(
+        self,
+        *,
+        level: int | None = None,
+        current_xp: int | None = None,
+        next_xp: int | None = None,
+        xp_pct: float | None = None,
+        prestige_level: int | None = None,
+        source: str = "scan",
+        profile_id: int | None = None,
+    ) -> dict:
+        """Persist synced character level & XP/Prestige snapshot cleanly for active profile."""
+        pid = self._pid(profile_id)
+        prof = self.store.profiles.get(pid) or self.store.profiles.active()
+        existing = self.get_xp_snapshot(pid)
+
+        new_lvl = prof.character_level
+        if level is not None and isinstance(level, int) and 1 <= level <= 100:
+            new_lvl = level
+            if prof.character_level != level:
+                self.store.profiles.update(pid, character_level=level)
+
+        c_xp = current_xp if isinstance(current_xp, int) and current_xp >= 0 else existing.get("current_xp")
+        n_xp = next_xp if isinstance(next_xp, int) and next_xp > 0 else existing.get("next_xp")
+        if xp_pct is not None and isinstance(xp_pct, (int, float)) and 0.0 <= float(xp_pct) <= 100.0:
+            pct = round(float(xp_pct), 1)
+        elif isinstance(c_xp, int) and isinstance(n_xp, int) and n_xp > 0:
+            pct = round(min(100.0, max(0.0, (c_xp / float(n_xp)) * 100.0)), 1)
+        else:
+            pct = existing.get("xp_pct")
+
+        prest = (
+            int(prestige_level)
+            if isinstance(prestige_level, int) and 0 <= prestige_level <= 99
+            else int(existing.get("prestige_level") or 0)
+        )
+        payload = {
+            "level": int(new_lvl),
+            "current_xp": c_xp,
+            "next_xp": n_xp,
+            "xp_pct": pct,
+            "prestige_level": prest,
+            "source": str(source or "scan"),
+            "updated_at": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC"),
+        }
+        with self.db:
+            self.store.set(self._xp_setting_key(pid), json.dumps(payload, ensure_ascii=False))
+        return self.get_xp_snapshot(pid)
+
+    def _equipped_professions_for_profile(self, pid: int) -> list[tuple[str, int]]:
+        prof = self.store.profiles.get(pid) or self.store.profiles.active()
+        rows: list[tuple[str, int]] = []
+        seen: set[str] = set()
+        try:
+            for r in self.db.execute(
+                "SELECT name, level FROM HA_professions WHERE profile_id=? ORDER BY level DESC, name",
+                (pid,),
+            ).fetchall():
+                key = str(r["name"] or "").strip().lower()
+                if key and key not in seen:
+                    seen.add(key)
+                    rows.append((key, int(r["level"])))
+        except Exception:
+            pass
+        for pk, pl in (
+            (prof.primary_profession, prof.primary_prof_level),
+            (prof.secondary_profession, prof.secondary_prof_level),
+        ):
+            key = (pk or "").strip().lower()
+            if key and key not in seen:
+                seen.add(key)
+                rows.append((key, int(pl or 0)))
+        return rows[:2]
+
+    def ability_and_profession_guide(self, profile_id: int | None = None) -> dict:
+        """Return character-specific & profession-specific non-combat ability / unlock / synergy guide."""
+        pid = self._pid(profile_id)
+        prof = self.store.profiles.get(pid) or self.store.profiles.active()
+        lvl = int(prof.character_level or 1)
+        ckey = (prof.character_key or "gabriel").lower()
+        char_meta = LIVING_BY_KEY.get(ckey) or LIVING_BY_KEY["gabriel"]
+        equipped = self._equipped_professions_for_profile(pid)
+        eq_keys = {k for k, _ in equipped}
+
+        unlocks = [
+            {
+                "level": ulvl,
+                "slot": slot_name,
+                "desc": desc,
+                "unlocked": lvl >= ulvl,
+                "remaining_levels": max(0, ulvl - lvl),
+            }
+            for ulvl, slot_name, desc in char_meta["unlocks"]
+        ]
+        rec_pairs = [
+            {
+                "gather_key": g_key,
+                "gather_ko": _PROF_KO_BY_KEY.get(g_key, g_key),
+                "craft_key": c_key,
+                "craft_ko": _PROF_KO_BY_KEY.get(c_key, c_key),
+                "reason": why,
+                "matches_current": (g_key in eq_keys and c_key in eq_keys),
+            }
+            for g_key, c_key, why in char_meta.get("recommended_prof_pairs", ())
+        ]
+        eq_tips = []
+        for pk, plvl in equipped:
+            rmeta = PROFESSION_ROLE_GUIDES.get(pk)
+            if rmeta:
+                eq_tips.append({
+                    "key": pk,
+                    "name_ko": rmeta["name_ko"],
+                    "kind": rmeta["kind"],
+                    "level": plvl,
+                    "focus": rmeta["focus"],
+                    "priority_tip": rmeta["priority_tip"],
+                })
+        rec_bid = char_meta.get("recommended_build_id", "preset_farming_efficiency")
+        rec_bname = {
+            "preset_farming_efficiency": "파밍 효율형",
+            "preset_carry_storage": "보관·운반형",
+            "preset_gather_craft": "채집·제작형",
+        }.get(rec_bid, rec_bid)
+
+        return {
+            "profile_id": pid,
+            "character_key": char_meta["character_key"],
+            "character_name_ko": char_meta["name_ko"],
+            "character_name_en": char_meta["name_en"],
+            "character_level": lvl,
+            "role_summary": char_meta["role_summary"],
+            "allocatable": False,
+            "unlocks": unlocks,
+            "ability_priority_steps": list(char_meta.get("ability_priority_steps", ())),
+            "recommended_build_id": rec_bid,
+            "recommended_build_name": rec_bname,
+            "recommended_prof_pairs": rec_pairs,
+            "equipped_profession_tips": eq_tips,
+            "prestige_cross_passive": char_meta.get("prestige_cross_passive", ""),
+            "prestige_cross_tactical": char_meta.get("prestige_cross_tactical", ""),
+            "source_url": char_meta.get("source_url", ""),
+            "verified_date": VERIFIED_DATE,
+            "game_build": GAME_BUILD,
+        }
+
     def menu_guidance(self, menu_kind: str, profile_id: int | None = None) -> dict:
         """Provide rule-accurate non-combat guidance for 'ability', 'xp_unlock', or 'profession'."""
         pid = self._pid(profile_id)
@@ -635,43 +840,54 @@ class GrowthGuide:
         lvl = prof.character_level
 
         if menu_kind == "ability":
-            char_meta = LIVING_BY_KEY.get(prof.character_key.lower())
+            ag = self.ability_and_profession_guide(pid)
             unlock_lines = []
-            if char_meta:
-                for ulvl, slot_name, desc in char_meta["unlocks"]:
-                    state = "해금 완료" if lvl >= ulvl else f"Lv.{ulvl} 도달 시 자동 해금 (남은 {ulvl - lvl}레벨)"
-                    unlock_lines.append(f"Lv.{ulvl} {slot_name}: {desc} — [{state}]")
+            for u in ag["unlocks"]:
+                state = "해금 완료" if u["unlocked"] else f"Lv.{u['level']} 도달 시 자동 해금 (남은 {u['remaining_levels']}레벨)"
+                unlock_lines.append(f"Lv.{u['level']} {u['slot']}: {u['desc']} — [{state}]")
+            if ag["recommended_prof_pairs"]:
+                p0 = ag["recommended_prof_pairs"][0]
+                unlock_lines.append(f"추천 직업 1순위: {p0['gather_ko']} + {p0['craft_ko']} — {p0['reason']}")
+            if ag["prestige_cross_passive"]:
+                unlock_lines.append(f"Lv.100 프레스티지 교차 추천: 패시브 [{ag['prestige_cross_passive']}]")
+            if ag["equipped_profession_tips"]:
+                t0 = ag["equipped_profession_tips"][0]
+                unlock_lines.append(f"현재 직업({t0['name_ko']}) 우선 팁: {t0['priority_tip']}")
             return {
                 "menu_kind": "ability",
                 "allocatable": False,
                 "title": f"능력 (Abilities) · {prof.display_tag}",
-                "summary": "능력은 포인트 투자 항목이 아니라 캐릭터 레벨(Lv.3/6/9)에 따라 자동 해금됩니다. Lv.100 프레스티지 후 타 캐릭터 능력 교차 장착 가능.",
+                "summary": (
+                    f"{ag['character_name_ko']} — 능력은 포인트 투자 항목이 아니라 Lv.3/6/9 자동 해금입니다. "
+                    f"추천 빌드: {ag['recommended_build_name']} · Lv.100 프레스티지 후 교차 능력 장착 가능."
+                ),
                 "items": unlock_lines or ["캐릭터 종류를 설정하면 Lv.3/6/9 자동 해금 목록이 표시됩니다."],
             }
 
         if menu_kind == "xp_unlock":
-            milestones = [
-                (3, "캐릭터 패시브 능력 자동 해금"),
-                (6, "캐릭터 전술 [Q] 능력 자동 해금"),
-                (9, "캐릭터 궁극 [E] 능력 자동 해금"),
-                (10, "첫 숙련 포인트 획득 시작 (Lv.10~100 매 레벨 +1, 총 91pt)"),
-                (45, "최단 Tier 8 Capstone 숙련 도달 가능 구간 (36pt 누적)"),
-                (100, "최대 레벨 도달 · 프레스티지 가능 (창고·직업·평판 유지, 레벨·숙련 초기화)"),
-            ]
+            snap = self.get_xp_snapshot(pid)
             lines = []
-            next_ms = None
-            for mlvl, desc in milestones:
-                if lvl >= mlvl:
-                    lines.append(f"✔ Lv.{mlvl}: {desc}")
+            if snap["current_xp"] is not None and snap["next_xp"] is not None:
+                pct_s = f" ({snap['xp_pct']:.1f}%)" if snap["xp_pct"] is not None else ""
+                lines.append(f"동기화 경험치: {snap['current_xp']:,} / {snap['next_xp']:,}{pct_s} · 프레스티지 {snap['prestige_level']}")
+            elif snap["xp_pct"] is not None:
+                lines.append(f"동기화 경험치 진행률: {snap['xp_pct']:.1f}% · 프레스티지 {snap['prestige_level']}")
+            for m in snap["milestones"]:
+                if m["reached"]:
+                    lines.append(f"✔ Lv.{m['level']}: {m['desc']}")
                 else:
-                    if next_ms is None:
-                        next_ms = f"다음 해금 조건: Lv.{mlvl} ({mlvl - lvl}레벨 남음) — {desc}"
-                    lines.append(f"○ Lv.{mlvl} (+{mlvl - lvl}Lv): {desc}")
+                    lines.append(f"○ Lv.{m['level']} (+{m['remaining']}Lv): {m['desc']}")
+            nm = snap["next_milestone"]
+            summary = (
+                f"다음 해금 조건: Lv.{nm['level']} ({nm['remaining']}레벨 남음) — {nm['desc']}"
+                if nm
+                else "Lv.100 최대 레벨 구간 — 프레스티지 조건 달성."
+            )
             return {
                 "menu_kind": "xp_unlock",
                 "allocatable": False,
                 "title": f"경험치 · 해금 조건 · {prof.display_tag}",
-                "summary": next_ms or "Lv.100 최대 레벨 구간 — 프레스티지 조건 달성.",
+                "summary": summary,
                 "items": lines,
             }
 
@@ -684,7 +900,8 @@ class GrowthGuide:
                 if not pkey:
                     lines.append(f"{slot_label}: 미선택 — Making Dough(반죽 만들기) 완료 후 샤토에서 50은으로 해금 가능 (채집 1 + 제작 1 조합 권장)")
                     continue
-                meta = PROFESSION_PAIRS.get(pkey.lower(), {})
+                pk_low = pkey.lower()
+                meta = PROFESSION_PAIRS.get(pk_low, {})
                 cur_tier = PROFESSION_TIERS[0][1]
                 next_tier = None
                 for tlvl, tname in PROFESSION_TIERS:
@@ -692,7 +909,7 @@ class GrowthGuide:
                         cur_tier = f"{tname} (Lv.{tlvl}+)"
                     elif next_tier is None:
                         next_tier = (tlvl, tname)
-                partners = ", ".join(meta.get("partners", ())) or "자유 선택"
+                partners = ", ".join(_PROF_KO_BY_KEY.get(p, p) for p in meta.get("partners", ())) or "자유 선택"
                 next_str = (
                     f"다음 해금: {next_tier[1]} (Lv.{next_tier[0]}, {next_tier[0] - plvl} 남음)"
                     if next_tier
@@ -703,8 +920,9 @@ class GrowthGuide:
                 if mats:
                     cur_key = max((k for k in mats if plvl >= k), default=1)
                     mat_hint = f" · 현재 구간 핵심 재료: {mats[cur_key]}"
+                ko_name = _PROF_KO_BY_KEY.get(pk_low, pkey)
                 lines.append(
-                    f"{slot_label}: {pkey} Lv.{plvl} [{cur_tier}] · 연계 직업: {partners} · {next_str}{mat_hint}"
+                    f"{slot_label}: {ko_name} Lv.{plvl} [{cur_tier}] · 연계 직업: {partners} · {next_str}{mat_hint}"
                 )
             return {
                 "menu_kind": "profession",
@@ -1079,48 +1297,71 @@ _UTILITY_TIEBREAK: dict[str, float] = {
     "mastery_phys_endurance": 6.0,
     "mastery_cunning_softly_softly": 5.0,
     "mastery_phys_catching_breath": 4.0,
+    "mastery_surv_careful_application": 3.8,
     "mastery_phys_steel_spine": 3.5,
+    "mastery_surv_clever_hands": 3.3,
     "mastery_surv_detect_trap": 3.0,
+    "mastery_surv_break_mechanism": 2.4,
     "mastery_cunning_hidden_sherpa": 2.0,
 }
 
+# Exact official Korean patch labels for all 9 professions (3 Gathering + 6 Crafting).
 _PROF_KO_BY_KEY: dict[str, str] = {
-    "scavenger": "스캐빈저",
-    "naturalist": "자연학자",
+    "scavenger": "수집가",
+    "naturalist": "박물학자",
     "conservator": "보존가",
-    "outfitter": "장비 제작자",
+    "outfitter": "복식 제작자",
     "physician": "의사",
     "cook": "요리사",
-    "artificer": "기술자",
-    "metallurgist": "금속공",
+    "artificer": "장인",
+    "metallurgist": "야금술사",
     "gunsmith": "총기 장인",
 }
 
-_PROF_SCAN_ALIASES: dict[str, tuple[str, ...]] = {
-    "scavenger": ("스캐빈저", "고물상", "약탈자", "scavenger"),
-    "naturalist": ("자연학자", "박물학자", "채집가", "naturalist"),
-    "conservator": ("보존가", "복원가", "conservator"),
-    "outfitter": ("장비제작자", "장비 제작자", "재봉사", "의상제작자", "outfitter"),
-    "physician": ("의사", "의무관", "치료사", "약제사", "physician"),
-    "cook": ("요리사", "조리사", "cook"),
-    "artificer": ("기술자", "장인", "발명가", "artificer"),
-    "metallurgist": ("금속공", "야금술사", "대장장이", "metallurgist"),
-    "gunsmith": ("총기장인", "총기 장인", "총포공", "gunsmith"),
-}
+# Ordered carefully so longer compound names ('총기 장인', '복식 제작자') match BEFORE short tokens ('장인').
+_PROF_SCAN_ORDER: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("gunsmith", ("총기장인", "총기 장인", "총포공", "gunsmith")),
+    ("outfitter", ("복식제작자", "복식 제작자", "장비제작자", "장비 제작자", "의상제작자", "재봉사", "outfitter")),
+    ("scavenger", ("수집가", "스캐빈저", "고물상", "약탈자", "scavenger")),
+    ("naturalist", ("박물학자", "자연학자", "naturalist")),
+    ("conservator", ("보존가", "복원가", "conservator")),
+    ("metallurgist", ("야금술사", "금속공", "대장장이", "metallurgist")),
+    ("physician", ("의사", "의무관", "치료사", "약제사", "physician")),
+    ("cook", ("요리사", "조리사", "cook")),
+    ("artificer", ("장인", "기술자", "발명가", "artificer")),
+)
+_PROF_SCAN_ALIASES: dict[str, tuple[str, ...]] = dict(_PROF_SCAN_ORDER)
 
+# Official 6 playable 'The Living' characters (Korean patch + English).
 _LIVING_SCAN_ALIASES: dict[str, tuple[str, ...]] = {
     "gabriel": ("가브리엘", "gabriel"),
-    "camille": ("카미유", "까미유", "camille"),
-    "alexandre": ("알렉산드르", "알렉산더", "alexandre"),
-    "henri": ("앙리", "헨리", "henri"),
-    "claire": ("클레르", "클레어", "claire"),
-    "marco": ("마르코", "마코", "marco"),
+    "eva": ("에바", "eva"),
+    "hugo": ("휴고", "hugo"),
+    "marie": ("마리", "marie"),
+    "otto": ("오토", "otto"),
+    "serine": ("세린", "세린느", "serine"),
+}
+
+# Additional Korean-patch / legacy aliases for Mastery sub-tree skill OCR matching.
+_SKILL_SCAN_ALIASES: dict[str, tuple[str, ...]] = {
+    "mastery_cunning_alternate_escape": ("대체탈출로", "비상탈출구"),
+    "mastery_cunning_softly_softly": ("살금살금", "조용한손길"),
+    "mastery_cunning_bloodhound": ("블러드하운드", "추적견"),
+    "mastery_phys_catching_breath": ("숨고르기", "호흡가다듬기"),
+    "mastery_phys_steel_spine": ("강철척추", "강화척추"),
+    "mastery_surv_detect_trap": ("함정탐지",),
+    "mastery_surv_careful_application": ("신중한처치",),
+    "mastery_surv_clever_hands": ("재주좋은손",),
+    "mastery_surv_break_mechanism": ("장치부수기",),
 }
 
 _LEVEL_PATTERNS = (
     re.compile(r"(?:lv\.?|level|레벨)\s*(\d{1,3})\b", re.IGNORECASE),
     re.compile(r"\b(\d{1,3})\s*/\s*300\b"),
 )
+_XP_RATIO_RE = re.compile(r"(?<!\d)(\d{1,3}(?:,\d{3})+|\d{2,7})\s*/\s*(\d{1,3}(?:,\d{3})+|\d{3,7})(?!\d)")
+_XP_PCT_RE = re.compile(r"(?<!\d)(\d{1,3}(?:\.\d)?)\s*%")
+_PRESTIGE_RE = re.compile(r"(?:프레스티지|prestige)\s*(?:레벨|lv\.?|rank|랭크)?\s*(\d{1,2})\b", re.IGNORECASE)
 
 
 def mastery_plan_to_dict(plan: MasteryPriorityPlan) -> dict:
@@ -1211,27 +1452,45 @@ def _ocr_crop_simple(bgr_crop, *, scale: int = 2, invert: bool = False, cancel=N
 
 
 def _read_mastery_points_from_right_panel(bgr, cancel=None) -> int | None:
-    """Read the large remaining Mastery Points digit on the right panel of Mastery Overview.
+    """Read the remaining Mastery Points digit on the right panel of Mastery Overview or Sub-Tree.
 
-    Scans relative right-side panel (x=72%..98%, y=48%..92%) without fixed pixel coordinates.
+    Scans relative right-side panel (x=70%..98%, y=36%..92%) without fixed pixel coordinates
+    so both Mastery Skull Overview (y~61%) and Branch Sub-Tree (y~43%) are captured.
+    Stops parsing before '초기화' / '강화' button rows so reset/upgrade costs are never read as points.
     Never fabricates a number if the panel header isn't present.
     """
     h, w = bgr.shape[:2]
-    rx0, rx1 = int(w * 0.72), int(w * 0.98)
-    ry0, ry1 = int(h * 0.45), int(h * 0.92)
+    rx0, rx1 = int(w * 0.70), int(w * 0.98)
+    ry0, ry1 = int(h * 0.36), int(h * 0.92)
     panel = bgr[ry0:ry1, rx0:rx1]
+
+    def _extract_between_header_and_buttons(text: str) -> int | None:
+        if "포인트" not in text:
+            return None
+        after = text.split("포인트", 1)[-1]
+        for stop_tok in ("초기화", "강화", "리셋", "Reset", "Upgrade"):
+            if stop_tok in after:
+                after = after.split(stop_tok, 1)[0]
+        nums = re.findall(r"\d+", after)
+        if nums:
+            val = int(nums[0])
+            if 0 <= val <= 91:
+                return val
+        return None
+
     lines = _ocr_crop_simple(panel, scale=1, invert=False, cancel=cancel)
-    if "숙련" not in " ".join(lines) and "포인트" not in " ".join(lines):
-        lines = _ocr_crop_simple(panel, scale=2, invert=False, cancel=cancel)
     joined = " ".join(lines)
+    found = _extract_between_header_and_buttons(joined)
+    if found is not None:
+        return found
+    if "숙련" not in joined and "포인트" not in joined:
+        lines = _ocr_crop_simple(panel, scale=2, invert=False, cancel=cancel)
+        joined = " ".join(lines)
+        found = _extract_between_header_and_buttons(joined)
+        if found is not None:
+            return found
     if "숙련" not in joined and "포인트" not in joined:
         return None
-    after = joined.split("포인트", 1)[-1]
-    nums = re.findall(r"\d+", after)
-    if nums:
-        val = int(nums[0])
-        if 0 <= val <= 91:
-            return val
 
     # Isolate the large white digit right below the '숙련 포인트' label
     ph, pw = panel.shape[:2]
@@ -1752,42 +2011,82 @@ def scan_growth_screen_bgr(
             status_message=f"숙련 개요(해골) 우선순위 표시 · {plan.build_name} ({plan.point_status_label})",
         )
 
-    # 2. Check Profession screen (직업): look for profession names + levels (0..300)
-    scanned_profs: list[tuple[str, int]] = []
+    # 2. Check Profession screen (직업): look for up to 2 equipped professions + levels (1..300)
+    # Match longer compound names first ('총기 장인', '복식 제작자') before short tokens ('장인')
+    # and skip long prose descriptions or tier-name lines ('225 Artisan 장인').
+    prof_candidates: list[tuple[str, int | None, int]] = []  # (pkey, explicit_lvl, y)
     seen_pkeys: set[str] = set()
-    for pkey, aliases in _PROF_SCAN_ALIASES.items():
-        for b in body_boxes:
-            c = _compact_norm(b["text"])
+    used_box_ids: set[int] = set()
+    for pkey, aliases in _PROF_SCAN_ORDER:
+        for bi, b in enumerate(body_boxes):
+            if bi in used_box_ids:
+                continue
+            raw_t = b["text"]
+            c = _compact_norm(raw_t)
+            if not c or len(c) > 22:
+                continue
+            if pkey == "artificer" and ("총기" in c or "등급" in c or "225" in raw_t):
+                continue
             if any(_compact_norm(al) in c for al in aliases):
                 lvl = _extract_nearby_int(
                     b, body_boxes, lo=1, hi=300,
-                    max_dx=int(w * 0.22), max_dy=int(h * 0.10),
+                    max_dx=int(w * 0.26), max_dy=int(h * 0.12),
                 )
                 if pkey not in seen_pkeys:
                     seen_pkeys.add(pkey)
-                    scanned_profs.append((pkey, lvl if lvl is not None else 1))
+                    used_box_ids.add(bi)
+                    prof_candidates.append((pkey, lvl, int(b["y"])))
                 break
+
+    # Prioritize professions with explicit level readouts when >2 catalog names appear; cap at 2 (1 Gather + 1 Craft preferred)
+    if len(prof_candidates) > 2:
+        with_lvl = [it for it in prof_candidates if it[1] is not None]
+        pool = with_lvl if with_lvl else prof_candidates
+        pool.sort(key=lambda it: (0 if it[1] is not None else 1, -(it[1] or 0), it[2]))
+        gather_pick = next((it for it in pool if PROFESSION_PAIRS.get(it[0], {}).get("kind") == "채집"), None)
+        craft_pick = next((it for it in pool if PROFESSION_PAIRS.get(it[0], {}).get("kind") == "제작"), None)
+        picked: list[tuple[str, int | None, int]] = []
+        if gather_pick:
+            picked.append(gather_pick)
+        if craft_pick:
+            picked.append(craft_pick)
+        for it in pool:
+            if len(picked) >= 2:
+                break
+            if all(p[0] != it[0] for p in picked):
+                picked.append(it)
+        prof_candidates = picked
+
+    scanned_profs: list[tuple[str, int]] = [
+        (pk, lvl if lvl is not None else 1) for pk, lvl, _y in prof_candidates[:2]
+    ]
 
     prof_context = (
         len(scanned_profs) >= 1
         and (
             len(scanned_profs) >= 2
-            or any(tok in body_text for tok in ("채집", "제작", "수습", "숙련공", "전문가", "장인", "대가", "직업", "/300"))
+            or any(tok in body_text for tok in ("채집", "제작", "수습", "숙련공", "전문가", "대가", "직업", "/300", "전문 기술"))
         )
     )
     if prof_context:
         econ = Economy(store)
         chosen = scanned_profs[:2]
         if persist_scan:
-            for pkey, plvl in chosen:
-                econ.save_profession(pkey, int(plvl))
-                updates.append(f"{_PROF_KO_BY_KEY.get(pkey, pkey)} Lv.{plvl} 저장")
+            if len(chosen) >= 2:
+                synced = econ.set_equipped_professions(chosen, replace_slots=True)
+                for pkey, plvl in synced:
+                    updates.append(f"{_PROF_KO_BY_KEY.get(pkey, pkey)} Lv.{plvl} 저장")
+                chosen = list(synced)
+            else:
+                for pkey, plvl in chosen:
+                    econ.save_profession(pkey, int(plvl))
+                    updates.append(f"{_PROF_KO_BY_KEY.get(pkey, pkey)} Lv.{plvl} 저장")
             store.invalidate_caches()
         plan = guide.compute_mastery_priority_plan()
-        prof_desc = ", ".join(f"{_PROF_KO_BY_KEY.get(k, k)} Lv.{v}" for k, v in chosen)
+        prof_desc = " + ".join(f"{_PROF_KO_BY_KEY.get(k, k)} Lv.{v}" for k, v in chosen)
         g_info = guide.menu_guidance("profession")
         summary = [
-            f"직업 스캔 완료: {prof_desc}",
+            f"직업 스캔 완료 ({len(chosen)}/2 슬롯): {prof_desc}",
             *g_info.get("items", [])[:3],
         ]
         return GrowthScanResult(
@@ -1803,10 +2102,10 @@ def scan_growth_screen_bgr(
             updates_applied=tuple(updates),
             plan=plan,
             summary_lines=tuple(summary),
-            status_message=f"직업 스캔 저장 완료 ({prof_desc}) · 숙련 탭에서 [ 키로 우선순위를 확인하세요.",
+            status_message=f"직업 2슬롯 동기화 완료 ({prof_desc}) · 숙련 탭에서 [ 키로 우선순위를 확인하세요.",
         )
 
-    # 3. Check Mastery Branch Sub-Tree (specific non-combat branch + visible skill nodes / X/Y ranks)
+    # 3. Check Mastery Branch Sub-Tree (specific non-combat branch + visible skill nodes / X/Y ranks + points)
     non_combat_skills = [
         sk for sk in guide.list_skills("mastery")
         if int(sk["allocatable"]) and sk["branch"] in ("cunning", "physiology", "survival")
@@ -1818,16 +2117,20 @@ def scan_growth_screen_bgr(
         sid = sk["skill_id"]
         en_key = _compact_norm(sk["name_en"])
         ko_key = _compact_norm((sk["name_ko"] or "").split("(", 1)[0])
+        extra_keys = tuple(_compact_norm(a) for a in _SKILL_SCAN_ALIASES.get(sid, ()))
         hits = []
         for b in body_boxes:
             c = _compact_norm(b["text"])
-            if (len(en_key) >= 4 and en_key in c) or (len(ko_key) >= 2 and ko_key in c):
+            if (
+                (len(en_key) >= 4 and en_key in c)
+                or (len(ko_key) >= 2 and ko_key in c)
+                or any(len(ak) >= 2 and ak in c for ak in extra_keys)
+            ):
                 hits.append(b)
         if len(hits) == 1:
             hb = hits[0]
             node_boxes[sid] = (int(hb["x"]), int(hb["y"]), int(hb["w"]), int(hb["h"]))
             branch_votes[sk["branch"]] = branch_votes.get(sk["branch"], 0) + 2
-            # Check X/Y rank in the box or right below/beside it
             max_r = int(sk["max_rank"])
             for cand_b in [hb, *body_boxes]:
                 if cand_b is not hb:
@@ -1840,7 +2143,6 @@ def scan_growth_screen_bgr(
                         scanned_ranks[sid] = cv_r
                         break
 
-    # Also detect open branch header if a single non-combat branch label appears prominently
     detected_branch: str | None = None
     if branch_votes:
         detected_branch = max(branch_votes, key=branch_votes.get)
@@ -1849,17 +2151,35 @@ def scan_growth_screen_bgr(
         if only_br in ("cunning", "physiology", "survival"):
             detected_branch = only_br
 
-    if detected_branch is not None and (node_boxes or any(tok in body_text for tok in ("티어", "랭크", "포인트", "초기화", "숙련"))):
-        if persist_scan and scanned_ranks:
+    if detected_branch is not None and (
+        node_boxes or any(tok in body_text for tok in ("티어", "랭크", "포인트", "초기화", "숙련", "강화", "단계"))
+    ):
+        br_rem_pts: int | None = None
+        if bgr is not None and ocr_boxes_override is None:
+            br_rem_pts = _read_mastery_points_from_right_panel(bgr, cancel=cancel)
+        if br_rem_pts is None:
+            for b in body_boxes:
+                if "포인트" in b["text"]:
+                    br_rem_pts = _extract_nearby_int(
+                        b, body_boxes, lo=0, hi=91,
+                        max_dx=int(w * 0.14), max_dy=int(h * 0.10),
+                    )
+                    break
+        if persist_scan:
+            if br_rem_pts is not None:
+                prof = store.profiles.active()
+                if prof.mastery_points != br_rem_pts:
+                    store.profiles.update(prof.profile_id, mastery_points=br_rem_pts)
+                    updates.append(f"잔여 숙련 포인트 {br_rem_pts}pt 반영")
             for sid, rk in scanned_ranks.items():
                 guide.set_user_skill_rank(sid, rk)
                 sk_name = next((s["name_ko"].split("(", 1)[0].strip() for s in non_combat_skills if s["skill_id"] == sid), sid)
                 updates.append(f"{sk_name} {rk}랭크 반영")
-        plan = guide.compute_mastery_priority_plan()
+        plan = guide.compute_mastery_priority_plan(remaining_points_override=br_rem_pts)
         br_plan = next((b for b in plan.branches if b.branch == detected_branch), None)
         br_name = BRANCH_LABELS.get(detected_branch, detected_branch)
         summary = [
-            f"숙련 세부 계열: {br_name} · {plan.build_name}",
+            f"숙련 세부 계열: {br_name} · {plan.build_name} ({plan.point_status_label})",
             f"관측 노드 {len(node_boxes)}개 · 랭크 반영 {len(scanned_ranks)}건",
         ]
         if br_plan and br_plan.top_skill:
@@ -1870,7 +2190,7 @@ def scan_growth_screen_bgr(
             detected_branch=detected_branch,
             branch_boxes=branch_boxes,
             node_boxes=node_boxes,
-            remaining_points=None,
+            remaining_points=br_rem_pts,
             scanned_character_key=None,
             scanned_level=None,
             scanned_professions=(),
@@ -1881,7 +2201,7 @@ def scan_growth_screen_bgr(
             status_message=f"{br_name} 세부 스킬 투자 순서 표시 ({plan.build_name})",
         )
 
-    # 4. Check Abilities (능력) screen: scan Living character name + character level (1..100)
+    # Extract character name & level (1..100) for XP / Abilities screens
     scanned_char: str | None = None
     for ckey, aliases in _LIVING_SCAN_ALIASES.items():
         if any(_compact_norm(al) in body_compact for al in aliases):
@@ -1899,50 +2219,61 @@ def scan_growth_screen_bgr(
         if scanned_lvl is not None:
             break
 
-    ability_context = any(
-        tok in body_text for tok in ("패시브", "전술", "궁극", "자동 해금", "능력", "프레스티지")
-    ) or (scanned_char is not None and scanned_lvl is not None)
-    if ability_context:
-        if persist_scan:
-            prof = store.profiles.active()
-            kwargs = {}
-            if scanned_lvl is not None and prof.character_level != scanned_lvl:
-                kwargs["character_level"] = scanned_lvl
-                updates.append(f"캐릭터 레벨 Lv.{scanned_lvl} 반영")
-            if scanned_char and prof.character_key in ("", "other"):
-                kwargs["character_key"] = scanned_char
-                updates.append(f"캐릭터 {LIVING_BY_KEY[scanned_char]['label_ko']} 반영")
-            if kwargs:
-                store.profiles.update(prof.profile_id, **kwargs)
-        plan = guide.compute_mastery_priority_plan()
-        ab_info = guide.menu_guidance("ability")
-        summary = [
-            f"능력 스캔 완료 · {plan.profile_tag}",
-            *ab_info.get("items", [])[:3],
-        ]
-        return GrowthScanResult(
-            screen_kind="ability",
-            detected_branch=None,
-            branch_boxes={},
-            node_boxes={},
-            remaining_points=None,
-            scanned_character_key=scanned_char,
-            scanned_level=scanned_lvl,
-            scanned_professions=(),
-            scanned_skill_ranks={},
-            updates_applied=tuple(updates),
-            plan=plan,
-            summary_lines=tuple(summary),
-            status_message=f"능력 스캔 완료 ({plan.profile_tag}) · 숙련 탭에서 [ 키로 우선순위를 확인하세요.",
+    # 4. Check XP (경험치) screen BEFORE Abilities so '프레스티지' never misclassifies as Abilities
+    has_ability_slots = any(tok in body_text for tok in ("패시브", "전술", "궁극", "자동 해금"))
+    xp_ratio_match = _XP_RATIO_RE.search(body_text)
+    xp_pct_match = _XP_PCT_RE.search(body_text)
+    prestige_match = _PRESTIGE_RE.search(body_text)
+    xp_context = (
+        not has_ability_slots
+        and (
+            any(tok in body_text for tok in ("경험치", "프레스티지", "정신의 씨앗", "다음 레벨", "XP", "xp", "Prestige"))
+            or (xp_ratio_match is not None and int(xp_ratio_match.group(2).replace(",", "")) >= 200)
         )
+    )
+    if xp_context:
+        cur_xp: int | None = None
+        nxt_xp: int | None = None
+        if xp_ratio_match is not None:
+            c_v = int(xp_ratio_match.group(1).replace(",", ""))
+            n_v = int(xp_ratio_match.group(2).replace(",", ""))
+            if n_v >= 100 and 0 <= c_v <= n_v * 2:
+                cur_xp, nxt_xp = c_v, n_v
+        xp_pct: float | None = None
+        if xp_pct_match is not None:
+            p_v = float(xp_pct_match.group(1))
+            if 0.0 <= p_v <= 100.0:
+                xp_pct = p_v
+        prestige_lvl: int | None = int(prestige_match.group(1)) if prestige_match is not None else None
+        if scanned_lvl is None:
+            for b in body_boxes:
+                if any(k in b["text"] for k in ("레벨", "Lv", "LEVEL", "경험치")):
+                    cand_l = _extract_nearby_int(b, body_boxes, lo=1, hi=100, max_dx=int(w * 0.16), max_dy=int(h * 0.08))
+                    if cand_l is not None:
+                        scanned_lvl = cand_l
+                        break
 
-    # 5. Check XP (경험치) screen
-    if "경험치" in body_text or "프레스티지" in body_text:
-        if persist_scan and scanned_lvl is not None:
-            prof = store.profiles.active()
-            if prof.character_level != scanned_lvl:
-                store.profiles.update(prof.profile_id, character_level=scanned_lvl)
-                updates.append(f"캐릭터 레벨 Lv.{scanned_lvl} 반영")
+        xp_snap = None
+        if persist_scan:
+            xp_snap = guide.save_xp_snapshot(
+                level=scanned_lvl,
+                current_xp=cur_xp,
+                next_xp=nxt_xp,
+                xp_pct=xp_pct,
+                prestige_level=prestige_lvl,
+                source="hotkey_scan",
+            )
+            if scanned_lvl is not None:
+                updates.append(f"레벨 Lv.{scanned_lvl} 동기화")
+            if cur_xp is not None and nxt_xp is not None:
+                updates.append(f"경험치 {cur_xp:,}/{nxt_xp:,} 반영")
+            elif xp_pct is not None:
+                updates.append(f"경험치 {xp_pct:.1f}% 반영")
+            if prestige_lvl is not None:
+                updates.append(f"프레스티지 {prestige_lvl} 반영")
+            store.invalidate_caches()
+        else:
+            xp_snap = guide.get_xp_snapshot()
         plan = guide.compute_mastery_priority_plan()
         xp_info = guide.menu_guidance("xp_unlock")
         return GrowthScanResult(
@@ -1958,7 +2289,46 @@ def scan_growth_screen_bgr(
             updates_applied=tuple(updates),
             plan=plan,
             summary_lines=(xp_info.get("summary", ""), *xp_info.get("items", [])[:4]),
-            status_message=f"경험치 해금 가이드 표시 ({plan.profile_tag})",
+            status_message=f"경험치 동기화 완료 ({plan.profile_tag}) · {xp_info.get('summary', '')}",
+            scanned_xp=xp_snap,
+        )
+
+    # 5. Check Abilities (능력) screen: scan Living character name + character level (1..100)
+    ability_context = has_ability_slots or ("능력" in body_text) or (
+        scanned_char is not None and scanned_lvl is not None
+    )
+    if ability_context:
+        if persist_scan:
+            prof = store.profiles.active()
+            kwargs = {}
+            if scanned_lvl is not None and prof.character_level != scanned_lvl:
+                kwargs["character_level"] = scanned_lvl
+                updates.append(f"캐릭터 레벨 Lv.{scanned_lvl} 반영")
+            if scanned_char and prof.character_key in ("", "other") and scanned_char in LIVING_BY_KEY:
+                kwargs["character_key"] = scanned_char
+                updates.append(f"캐릭터 {LIVING_BY_KEY[scanned_char]['name_ko']} 반영")
+            if kwargs:
+                store.profiles.update(prof.profile_id, **kwargs)
+        plan = guide.compute_mastery_priority_plan()
+        ab_info = guide.menu_guidance("ability")
+        summary = [
+            f"능력 스캔 완료 · {plan.profile_tag}",
+            *ab_info.get("items", [])[:5],
+        ]
+        return GrowthScanResult(
+            screen_kind="ability",
+            detected_branch=None,
+            branch_boxes={},
+            node_boxes={},
+            remaining_points=None,
+            scanned_character_key=scanned_char,
+            scanned_level=scanned_lvl,
+            scanned_professions=(),
+            scanned_skill_ranks={},
+            updates_applied=tuple(updates),
+            plan=plan,
+            summary_lines=tuple(summary),
+            status_message=f"능력 스캔 완료 ({plan.profile_tag}) · 캐릭터/직업별 추천 우선순위를 표시합니다.",
         )
 
     # 6. Fallback: show active build roadmap summary without guessing coordinates
@@ -1977,7 +2347,7 @@ def scan_growth_screen_bgr(
         plan=plan,
         summary_lines=(
             f"{plan.profile_tag} · {plan.build_name} ({plan.point_status_label})",
-            "능력 / 직업 / 숙련(해골) / 세부 스킬 화면에서 [ 키를 누르면 자동 스캔과 순위가 표시됩니다.",
+            "능력 / 숙련(해골·세부) / 경험치 / 직업 화면에서 [ 키를 누르면 자동 스캔과 순위가 표시됩니다.",
         ),
-        status_message=f"성장 가이드 요약 표시 · 능력·직업·숙련 화면에서 [ 키를 누르면 자동 스캔합니다.",
+        status_message="성장 가이드 요약 표시 · 능력·숙련·경험치·직업 화면에서 [ 키를 누르면 자동 스캔합니다.",
     )

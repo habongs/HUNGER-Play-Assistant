@@ -1084,23 +1084,33 @@ function renderGrowth(root) {
     .join("");
 
   const PROF_KO = {
-    scavenger: "스캐빈저 (채집)",
-    naturalist: "자연학자 (채집)",
-    conservator: "보존가 (채집)",
-    outfitter: "장비 제작자 (제작)",
-    physician: "의사 (제작)",
-    cook: "요리사 (제작)",
-    artificer: "기술자 (제작)",
-    metallurgist: "금속공 (제작)",
-    gunsmith: "총기 장인 (제작)",
+    scavenger: "수집가 (채집 · 금속/직물)",
+    naturalist: "박물학자 (채집 · 식물/약초)",
+    conservator: "보존가 (채집 · 부품/기술)",
+    outfitter: "복식 제작자 (제작 · 가방/방어구)",
+    physician: "의사 (제작 · 의약품/앰풀)",
+    cook: "요리사 (제작 · 음식/버프)",
+    artificer: "장인 (제작 · 도구/장갑판)",
+    metallurgist: "야금술사 (제작 · 금속 가공)",
+    gunsmith: "총기 장인 (제작 · 탄약/총기)",
   };
-  const profListHtml = (g.professions || []).length
-    ? g.professions
+  const profList = g.professions || [];
+  const p1 = profList[0] || { name: g.profile?.primary_profession || "", level: g.profile?.primary_prof_level || 1 };
+  const p2 = profList[1] || { name: g.profile?.secondary_profession || "", level: g.profile?.secondary_prof_level || 1 };
+  const profOptionsHtml = (selectedKey) =>
+    `<option value="">(미선택)</option>` +
+    Object.entries(PROF_KO)
+      .map(([k, v]) => `<option value="${k}" ${(selectedKey || "").toLowerCase() === k ? "selected" : ""}>${esc(v)}</option>`)
+      .join("");
+
+  const profListHtml = profList.length
+    ? profList
         .map(
-          (p) => `
+          (p, idx) => `
           <div class="key-row">
             <div>
-              <strong>${esc(PROF_KO[p.name.toLowerCase()] || p.name)}</strong>
+              <span class="badge badge-neutral" style="margin-right:6px">슬롯 ${idx + 1}</span>
+              <strong>${esc(PROF_KO[p.name.toLowerCase()] || p.name_ko || p.name)}</strong>
               <div class="muted" style="font-size:12px">${esc(p.tier_label)}${p.material_hint ? ` · 재료: ${esc(p.material_hint)}` : ""}</div>
             </div>
             <span class="badge badge-valuable mono">Lv.${p.level}</span>
@@ -1108,9 +1118,102 @@ function renderGrowth(root) {
         `
         )
         .join("")
-    : `<div class="muted" style="padding:6px 0">등록된 직업이 없습니다. 인게임 직업 탭에서 <kbd>[</kbd> 키로 자동 스캔하거나 아래에서 직접 추가하세요.</div>`;
+    : `<div class="muted" style="padding:6px 0">등록된 직업이 없습니다. 인게임 직업 탭에서 <kbd>[</kbd> 키로 2직업을 자동 스캔하거나 아래에서 직접 선택해 저장하세요.</div>`;
+
+  // XP & Prestige Card
+  const xp = g.xp_snapshot || {};
+  const xpPct = Number.isFinite(xp.xp_pct) ? Math.max(0, Math.min(100, xp.xp_pct)) : null;
+  const xpBarText =
+    xp.current_xp != null && xp.next_xp != null
+      ? `${xp.current_xp.toLocaleString()} / ${xp.next_xp.toLocaleString()}${xpPct != null ? ` (${xpPct.toFixed(1)}%)` : ""}`
+      : xpPct != null
+      ? `${xpPct.toFixed(1)}%`
+      : "미동기화 (인게임 경험치 탭에서 [ 키 누르기)";
+  const nextMs = xp.next_milestone
+    ? `다음 해금: Lv.${xp.next_milestone.level} (+${xp.next_milestone.remaining}Lv) — ${xp.next_milestone.desc}`
+    : "Lv.100 최대 레벨 달성 — 프레스티지 가능";
+
+  // Character-specific Ability & Profession Priority Card
+  const ag = g.ability_guide || {};
+  const abUnlockPills = (ag.unlocks || [])
+    .map(
+      (u) => `
+      <div class="key-row" style="padding:6px 0">
+        <div>
+          <span class="badge ${u.unlocked ? "badge-essential" : "badge-neutral"} mono">Lv.${u.level} ${esc(u.slot)}</span>
+          <span style="margin-left:6px; font-size:12.5px">${esc(u.desc)}</span>
+        </div>
+        <span class="muted mono" style="font-size:11.5px">${u.unlocked ? "✔ 해금" : `-${u.remaining_levels}Lv`}</span>
+      </div>
+    `
+    )
+    .join("");
+  const recPairRows = (ag.recommended_prof_pairs || [])
+    .map(
+      (rp, idx) => `
+      <div class="key-row" style="padding:5px 0">
+        <div style="font-size:12.5px">
+          <span class="badge ${rp.matches_current ? "badge-essential" : "badge-valuable"}">${idx + 1}순위</span>
+          <strong style="margin-left:6px">${esc(rp.gather_ko)} + ${esc(rp.craft_ko)}</strong>
+          <span class="muted" style="margin-left:6px">${esc(rp.reason)}</span>
+        </div>
+        ${rp.matches_current ? `<span class="badge badge-essential">현재 조합 일치</span>` : ""}
+      </div>
+    `
+    )
+    .join("");
+  const eqTipsHtml = (ag.equipped_profession_tips || [])
+    .map(
+      (t) => `
+      <div class="muted" style="font-size:12px; margin-top:4px">
+        • <strong style="color:var(--text-0)">${esc(t.name_ko)} (Lv.${t.level})</strong>: ${esc(t.priority_tip)}
+      </div>
+    `
+    )
+    .join("");
 
   root.innerHTML = `
+    <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(340px, 1fr)); gap:12px; margin-bottom:14px">
+      <div class="panel">
+        <div class="panel-header">
+          <div>
+            <h2 class="panel-title">경험치 · 프레스티지 현황</h2>
+            <div class="muted" style="font-size:12px">${esc(nextMs)}</div>
+          </div>
+          <span class="badge badge-valuable mono">Lv.${xp.level ?? g.profile?.character_level ?? 1} · P${xp.prestige_level ?? 0}</span>
+        </div>
+        <div style="margin:8px 0">
+          <div class="row-between" style="font-size:12px; margin-bottom:4px">
+            <span class="muted">현재 경험치</span>
+            <span class="mono">${esc(xpBarText)}</span>
+          </div>
+          <div style="height:8px; border-radius:999px; background:rgba(255,255,255,0.08); overflow:hidden">
+            <div style="height:100%; width:${xpPct != null ? xpPct : 0}%; background:var(--accent-0); transition:width 0.25s"></div>
+          </div>
+        </div>
+        <div class="toolbar" style="margin-top:8px; gap:6px; flex-wrap:wrap">
+          <label class="muted" style="font-size:12px">레벨 <input id="xp-lvl-in" class="text-input mono" type="number" min="1" max="100" value="${xp.level ?? g.profile?.character_level ?? 1}" style="width:68px; margin-left:4px" /></label>
+          <label class="muted" style="font-size:12px">프레스티지 <input id="xp-prest-in" class="text-input mono" type="number" min="0" max="99" value="${xp.prestige_level ?? 0}" style="width:60px; margin-left:4px" /></label>
+          <button type="button" class="btn btn-ghost btn-sm" id="btn-save-xp">저장</button>
+          <span class="muted" style="font-size:11px; margin-left:auto">인게임 <kbd>[</kbd> 키로 능력·숙련·경험치·직업 통합 동기화</span>
+        </div>
+      </div>
+
+      <div class="panel">
+        <div class="panel-header">
+          <div>
+            <h2 class="panel-title">${esc(ag.character_name_ko || "캐릭터")} · 능력 선행 & 추천 조합</h2>
+            <div class="muted" style="font-size:12px">${esc(ag.role_summary || "능력은 Lv.3/6/9 자동 해금(포인트 배분 없음)")}</div>
+          </div>
+          ${ag.recommended_build_id ? `<button type="button" class="btn btn-ghost btn-sm" id="btn-apply-rec-build">추천 빌드(${esc(ag.recommended_build_name)}) 적용</button>` : ""}
+        </div>
+        ${abUnlockPills}
+        ${recPairRows ? `<div style="margin-top:8px; padding-top:8px; border-top:1px solid rgba(255,255,255,0.07)"><div class="muted" style="font-size:11.5px; margin-bottom:4px">캐릭터 추천 2직업 조합 (채집 1 + 제작 1)</div>${recPairRows}</div>` : ""}
+        ${eqTipsHtml ? `<div style="margin-top:6px">${eqTipsHtml}</div>` : ""}
+        ${ag.prestige_cross_passive ? `<div class="muted" style="font-size:11.5px; margin-top:8px; padding-top:6px; border-top:1px solid rgba(255,255,255,0.07)"><strong>Lv.100 프레스티지 교차 추천:</strong> 패시브 ${esc(ag.prestige_cross_passive)} · 전술 ${esc(ag.prestige_cross_tactical || "")}</div>` : ""}
+      </div>
+    </div>
+
     <div class="map-selector-row">${buildCards}</div>
 
     <div class="panel" style="margin-bottom:14px">
@@ -1119,7 +1222,7 @@ function renderGrowth(root) {
           <h2 class="panel-title">숙련(해골) 카테고리 순위 & 하위 스킬 투자 순서</h2>
           <div class="muted" style="font-size:12px">${esc(mp?.point_status_label || "")} · ${esc(mp?.profession_synergy_note || "")}${mp?.off_build_note ? ` · ${esc(mp.off_build_note)}` : ""}</div>
         </div>
-        <span class="badge badge-valuable">인게임 <kbd>[</kbd> 키로 해골 화면 위에 바로 표시</span>
+        <span class="badge badge-valuable">인게임 <kbd>[</kbd> 키로 해골·세부 화면 위에 바로 표시</span>
       </div>
       <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(250px, 1fr)); gap:10px; margin-top:8px">
         ${branchRankCards}
@@ -1129,16 +1232,25 @@ function renderGrowth(root) {
 
     <div class="panel" style="margin-bottom:14px">
       <div class="panel-header">
-        <h2 class="panel-title">내 직업 & 제작 재료 연동</h2>
-        <span class="muted" style="font-size:12px">설정에서 [직업 제작 재료 자동 보호] 켜기 가능</span>
+        <h2 class="panel-title">내 직업 (2슬롯 · 채집 + 제작) & 재료 연동</h2>
+        <span class="muted" style="font-size:12px">인게임 직업 탭 <kbd>[</kbd> 자동 스캔 · 설정에서 제작 재료 자동 보호 가능</span>
       </div>
       ${profListHtml}
-      <div class="toolbar" style="margin-top:10px; gap:8px; flex-wrap:wrap">
-        <select id="prof-add-name" class="select-input" style="min-width:190px">
-          ${Object.entries(PROF_KO).map(([k, v]) => `<option value="${k}">${v}</option>`).join("")}
-        </select>
-        <input id="prof-add-lvl" class="text-input mono" type="number" min="1" max="300" value="1" style="width:90px" placeholder="레벨" />
-        <button type="button" class="btn btn-primary btn-sm" id="btn-save-prof">직업 저장</button>
+      <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(260px, 1fr)); gap:8px; margin-top:10px">
+        <div class="toolbar" style="gap:6px">
+          <span class="badge badge-neutral">직업 1</span>
+          <select id="prof-slot1-name" class="select-input" style="flex:1">${profOptionsHtml(p1.name)}</select>
+          <input id="prof-slot1-lvl" class="text-input mono" type="number" min="1" max="300" value="${p1.level || 1}" style="width:74px" placeholder="Lv" />
+        </div>
+        <div class="toolbar" style="gap:6px">
+          <span class="badge badge-neutral">직업 2</span>
+          <select id="prof-slot2-name" class="select-input" style="flex:1">${profOptionsHtml(p2.name)}</select>
+          <input id="prof-slot2-lvl" class="text-input mono" type="number" min="1" max="300" value="${p2.level || 1}" style="width:74px" placeholder="Lv" />
+        </div>
+      </div>
+      <div class="toolbar" style="margin-top:8px; gap:8px">
+        <button type="button" class="btn btn-primary btn-sm" id="btn-save-prof">2직업 동시 저장</button>
+        <span class="muted" style="font-size:11.5px">채집 1개(수집가/박물학자/보존가) + 제작 1개 조합 권장</span>
       </div>
     </div>
 
@@ -1151,13 +1263,43 @@ function renderGrowth(root) {
     </div>
   `;
 
+  root.querySelector("#btn-save-xp")?.addEventListener("click", async () => {
+    try {
+      const level = Number(document.getElementById("xp-lvl-in").value || 1);
+      const prestige_level = Number(document.getElementById("xp-prest-in").value || 0);
+      const res = await api.saveXp({ level, prestige_level });
+      state.growth = res.growth;
+      await loadCoreState();
+      toast(`레벨 Lv.${level} · 프레스티지 ${prestige_level} 저장 완료`);
+      renderView();
+    } catch (err) {
+      toast(err.message, "err");
+    }
+  });
+
+  root.querySelector("#btn-apply-rec-build")?.addEventListener("click", async () => {
+    if (!ag.recommended_build_id) return;
+    try {
+      state.growth = await api.setActiveBuild(ag.recommended_build_id);
+      toast(`${ag.character_name_ko} 추천 빌드(${ag.recommended_build_name})를 적용했습니다.`);
+      renderView();
+    } catch (err) {
+      toast(err.message, "err");
+    }
+  });
+
   root.querySelector("#btn-save-prof")?.addEventListener("click", async () => {
     try {
-      const name = document.getElementById("prof-add-name").value;
-      const level = Number(document.getElementById("prof-add-lvl").value || 1);
-      const res = await api.saveProfession({ name, level });
+      const n1 = document.getElementById("prof-slot1-name").value;
+      const l1 = Number(document.getElementById("prof-slot1-lvl").value || 1);
+      const n2 = document.getElementById("prof-slot2-name").value;
+      const l2 = Number(document.getElementById("prof-slot2-lvl").value || 1);
+      const professions = [];
+      if (n1) professions.push({ name: n1, level: l1 });
+      if (n2 && n2 !== n1) professions.push({ name: n2, level: l2 });
+      const res = await api.saveProfession({ professions });
       state.growth = res.growth;
-      toast("직업 정보를 저장했습니다 · 재료 추천에 즉시 반영됩니다.");
+      toast(`직업 ${professions.length}개 저장 완료 · 재료 추천과 숙련 시너지에 즉시 반영됩니다.`);
       renderView();
     } catch (err) {
       toast(err.message, "err");

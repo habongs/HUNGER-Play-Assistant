@@ -67,7 +67,7 @@ class App:
         self.windows = {}
         self.companion = None
         self.mini_bar = None
-        root.title(f"{GAME_SPEC.app_title_prefix} · v1.0.1")
+        root.title(f"{GAME_SPEC.app_title_prefix} · v1.0.2")
         root.geometry("1160x780")
         root.minsize(920, 640)
         style = ttk.Style(root)

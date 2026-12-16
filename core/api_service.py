@@ -40,7 +40,7 @@ from core.sample_collector import (
     resolve_sample_image_path,
 )
 from economy import Economy
-from growth import GrowthGuide, mastery_plan_to_dict
+from growth import GrowthGuide, _PROF_KO_BY_KEY, mastery_plan_to_dict
 from growth_seed import PROFESSION_PAIRS, PROFESSION_TIERS
 from quest_auto_sync import AutoQuestSyncController
 from quest_chain_seed import infer_passed_prerequisites_db, load_quest_chain_meta_db
@@ -50,7 +50,7 @@ from raid_briefing import build_raid_briefing
 from recommendation import DEFAULT_PRICE, evaluate_item
 from stash_planner import get_stash_config, plan_stash_cleanup, save_stash_config
 
-APP_VERSION = "1.0.1"
+APP_VERSION = "1.0.2"
 _MAP_IMAGE_FILES = {
     "jacques_bridge": "Jacques Bridge.png",
     "sarlat_farm": "Sarlat Farm.png",
@@ -543,10 +543,13 @@ class AssistantAPIService:
                     for b in builds
                 ],
                 "mastery_plan": mastery_plan_to_dict(self.growth.compute_mastery_priority_plan()),
+                "xp_snapshot": self.growth.get_xp_snapshot(prof.profile_id),
+                "ability_guide": self.growth.ability_and_profession_guide(prof.profile_id),
                 "professions": self._list_professions_unlocked(),
                 "profession_catalog": [
                     {
                         "key": k,
+                        "name_ko": _PROF_KO_BY_KEY.get(k, k),
                         "kind": meta["kind"],
                         "partners": list(meta["partners"]),
                     }
@@ -594,6 +597,7 @@ class AssistantAPIService:
             mat_hint = mats.get(max((k for k in mats if lvl >= k), default=1), "") if mats else ""
             out.append({
                 "name": name,
+                "name_ko": _PROF_KO_BY_KEY.get(name.lower(), name),
                 "level": lvl,
                 "kind": meta.get("kind", "기타"),
                 "partners": list(meta.get("partners", ())),
@@ -635,6 +639,27 @@ class AssistantAPIService:
             }
 
     def save_profession_entry(self, body: dict[str, Any]) -> dict[str, Any]:
+        if isinstance(body.get("professions"), list):
+            raw_list = body["professions"]
+            if len(raw_list) > 2:
+                raise ValueError("직업은 캐릭터당 최대 2개(채집 1 + 제작 1)까지 저장할 수 있습니다.")
+            pairs: list[tuple[str, int]] = []
+            for entry in raw_list:
+                if not isinstance(entry, dict):
+                    raise ValueError("각 직업 항목은 {name, level} 객체여야 합니다.")
+                nm = str(entry.get("name") or "").strip()
+                if not nm:
+                    continue
+                lvl = entry.get("level", 1)
+                if isinstance(lvl, bool) or not isinstance(lvl, int) or not 0 <= lvl <= 300:
+                    raise ValueError("직업 레벨은 0~300 사이의 정수여야 합니다.")
+                pairs.append((nm, lvl))
+            with self._lock:
+                self._sync_external()
+                self.economy.set_equipped_professions(pairs, replace_slots=True)
+                self.store.invalidate_caches()
+                return {"ok": True, "growth": self.get_growth()}
+
         name = str(body.get("name") or "").strip()
         level = body.get("level")
         if not name:
@@ -644,6 +669,33 @@ class AssistantAPIService:
         with self._lock:
             self._sync_external()
             self.economy.save_profession(name, level)
+            self.store.invalidate_caches()
+            return {"ok": True, "growth": self.get_growth()}
+
+    def save_xp_entry(self, body: dict[str, Any]) -> dict[str, Any]:
+        level = body.get("level")
+        cur_xp = body.get("current_xp")
+        nxt_xp = body.get("next_xp")
+        xp_pct = body.get("xp_pct")
+        prestige = body.get("prestige_level")
+        if level is not None and (isinstance(level, bool) or not isinstance(level, int) or not 1 <= level <= 100):
+            raise ValueError("레벨은 1~100 사이의 정수여야 합니다.")
+        if cur_xp is not None and (isinstance(cur_xp, bool) or not isinstance(cur_xp, int) or cur_xp < 0):
+            raise ValueError("current_xp는 0 이상의 정수여야 합니다.")
+        if nxt_xp is not None and (isinstance(nxt_xp, bool) or not isinstance(nxt_xp, int) or nxt_xp <= 0):
+            raise ValueError("next_xp는 1 이상의 정수여야 합니다.")
+        if prestige is not None and (isinstance(prestige, bool) or not isinstance(prestige, int) or not 0 <= prestige <= 99):
+            raise ValueError("prestige_level은 0~99 사이의 정수여야 합니다.")
+        with self._lock:
+            self._sync_external()
+            self.growth.save_xp_snapshot(
+                level=level,
+                current_xp=cur_xp,
+                next_xp=nxt_xp,
+                xp_pct=float(xp_pct) if isinstance(xp_pct, (int, float)) and not isinstance(xp_pct, bool) else None,
+                prestige_level=prestige,
+                source="web_manual",
+            )
             self.store.invalidate_caches()
             return {"ok": True, "growth": self.get_growth()}
 

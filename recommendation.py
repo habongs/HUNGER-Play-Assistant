@@ -1098,14 +1098,14 @@ def evaluate_item(store, item_id: str, high_price: int = DEFAULT_PRICE) -> ItemD
 
 
 _PROF_LABELS_KO = {
-    "scavenger": "스캐빈저",
-    "naturalist": "자연학자",
+    "scavenger": "수집가",
+    "naturalist": "박물학자",
     "conservator": "보존가",
-    "outfitter": "장비 제작자",
+    "outfitter": "복식 제작자",
     "physician": "의사",
     "cook": "요리사",
-    "artificer": "기술자",
-    "metallurgist": "금속공",
+    "artificer": "장인",
+    "metallurgist": "야금술사",
     "gunsmith": "총기 장인",
 }
 

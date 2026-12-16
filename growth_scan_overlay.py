@@ -343,11 +343,12 @@ class GrowthScanOverlayWindow:
         plan = res.plan
         br = res.detected_branch
         bp = next((b for b in plan.branches if b.branch == br), None)
-        card_x = max(20, int(bw * 0.022))
-        card_y = max(92, int(bh * 0.115))
-        card_w = max(360, min(450, int(bw * 0.26)))
+        # Place card in the open bottom-right area (below '[강화]') so the left Tier I/II/III tree is 100% unobstructed!
+        card_w = max(390, min(520, int(bw * 0.30)))
+        card_x = max(20, bw - card_w - max(24, int(bw * 0.025)))
         skills = bp.skills if bp else ()
-        card_h = min(bh - card_y - 60, 128 + len(skills) * 38)
+        card_h = min(int(bh * 0.36), 126 + len(skills) * 36)
+        card_y = max(92, bh - card_h - max(32, int(bh * 0.035)))
 
         c.create_rectangle(card_x, card_y, card_x + card_w, card_y + card_h, fill=_CARD_BG, outline=accent, width=1)
         c.create_rectangle(card_x, card_y, card_x + 4, card_y + card_h, fill=accent, outline="")
@@ -362,7 +363,7 @@ class GrowthScanOverlayWindow:
         if res.updates_applied:
             c.create_text(
                 card_x + 14, card_y + 56,
-                text=_short(" · ".join(res.updates_applied), 48),
+                text=_short(" · ".join(res.updates_applied), 52),
                 anchor="nw", fill=_OK_GREEN, font=("맑은 고딕", -10),
             )
             cy = card_y + 78
@@ -381,12 +382,12 @@ class GrowthScanOverlayWindow:
             )
             st_col = _OK_GREEN if sk.status_label == "즉시 투자" else (_WARN_AMBER if sk.status_label == "다음 포인트" else _DIM_FG)
             c.create_text(card_x + card_w - 14, cy, text=sk.status_label, anchor="ne", fill=st_col, font=("맑은 고딕", -10, "bold"))
-            sub_txt = sk.unmet_reasons[0] if sk.unmet_reasons else _short(sk.reason, 48)
+            sub_txt = sk.unmet_reasons[0] if sk.unmet_reasons else _short(sk.reason, 54)
             c.create_text(card_x + 24, cy + 17, text=sub_txt, anchor="nw", fill=_MUTED_FG, font=("맑은 고딕", -10))
             cy += 36
 
         c.create_line(card_x + 10, card_y + card_h - 24, card_x + card_w - 10, card_y + card_h - 24, fill=_CARD_BORDER)
-        c.create_text(card_x + 14, card_y + card_h - 12, text="[ 또는 Esc 닫기 · 0% 백그라운드 부하", anchor="w", fill=_DIM_FG, font=("맑은 고딕", -10))
+        c.create_text(card_x + 14, card_y + card_h - 12, text="[ 또는 Esc 닫기 · 능력/숙련/경험치/직업 모두 [ 통합 지원", anchor="w", fill=_DIM_FG, font=("맑은 고딕", -10))
 
     def _draw_scan_summary_card(self, res: GrowthScanResult, bw: int, bh: int, accent: str) -> None:
         c = self.canvas
@@ -396,13 +397,13 @@ class GrowthScanOverlayWindow:
         card_w = max(380, min(480, int(bw * 0.28)))
 
         kind_titles = {
-            "ability": "능력 스캔 · 캐릭터 성장 요약",
-            "profession": "직업 스캔 · 채집/제작 시너지",
-            "xp": "경험치 · 다음 해금 구간",
+            "ability": "능력 스캔 · 캐릭터·직업별 성장 추천",
+            "profession": "직업 2슬롯 스캔 · 채집/제작 시너지",
+            "xp": "경험치 동기화 · 다음 해금 구간",
             "unknown": "캐릭터 성장 가이드 요약",
         }
         title = kind_titles.get(res.screen_kind, "캐릭터 성장 가이드")
-        lines = list(res.summary_lines[:5])
+        lines = list(res.summary_lines[:6])
         non_combat = [b for b in plan.branches if not b.excluded_combat]
         card_h = min(bh - card_y - 60, 140 + len(lines) * 20 + len(non_combat) * 22 + (22 if res.updates_applied else 0))
 
@@ -501,7 +502,7 @@ class GrowthScanOverlayController:
         self._busy = True
         self._generation += 1
         gen = self._generation
-        self.on_status("캐릭터 성장 화면 스캔 중… (능력 / 직업 / 숙련)")
+        self.on_status("캐릭터 성장 화면 스캔 중… (능력 / 숙련 / 경험치 / 직업)")
 
         def _worker():
             try:
@@ -515,7 +516,11 @@ class GrowthScanOverlayController:
                 boxes = _ocr_bgr_boxes(bgr, scale=1, language="ko")
                 pts_hint = None
                 body_joined = " ".join(b["text"] for b in boxes)
-                if sum(1 for kw in ("기교", "신체", "생존", "근접 전투", "총기술") if kw in body_joined) >= 3:
+                if (
+                    sum(1 for kw in ("기교", "신체", "생존", "근접 전투", "총기술") if kw in body_joined) >= 3
+                    or "숙련 포인트" in body_joined
+                    or "포인트" in body_joined
+                ):
                     pts_hint = _read_mastery_points_from_right_panel(bgr)
                 self.root.after(0, lambda: self._finish_ok(gen, hwnd, bounds, bgr, boxes, pts_hint))
             except Exception as exc:
@@ -538,13 +543,19 @@ class GrowthScanOverlayController:
             res = scan_growth_screen_bgr(
                 bgr, self.store, persist_scan=True, ocr_boxes_override=boxes,
             )
-            if pts_hint is not None and res.screen_kind == "mastery_overview" and res.remaining_points != pts_hint:
+            if pts_hint is not None and res.screen_kind in ("mastery_overview", "mastery_branch") and res.remaining_points != pts_hint:
                 prof = self.store.profiles.active()
                 if prof.mastery_points != pts_hint:
                     self.store.profiles.update(prof.profile_id, mastery_points=pts_hint)
                 from growth import GrowthGuide
 
                 plan2 = GrowthGuide(self.store).compute_mastery_priority_plan(remaining_points_override=pts_hint)
+                upd = tuple(res.updates_applied) + (f"잔여 숙련 포인트 {pts_hint}pt 반영",)
+                st_msg = (
+                    f"숙련 개요(해골) 우선순위 표시 · {plan2.build_name} ({plan2.point_status_label})"
+                    if res.screen_kind == "mastery_overview"
+                    else f"숙련 세부 계열 우선순위 표시 · {plan2.build_name} ({plan2.point_status_label})"
+                )
                 res = GrowthScanResult(
                     screen_kind=res.screen_kind,
                     detected_branch=res.detected_branch,
@@ -555,10 +566,11 @@ class GrowthScanOverlayController:
                     scanned_level=res.scanned_level,
                     scanned_professions=res.scanned_professions,
                     scanned_skill_ranks=res.scanned_skill_ranks,
-                    updates_applied=res.updates_applied,
+                    updates_applied=upd,
                     plan=plan2,
                     summary_lines=res.summary_lines,
-                    status_message=f"숙련 개요(해골) 우선순위 표시 · {plan2.build_name} ({plan2.point_status_label})",
+                    status_message=st_msg,
+                    scanned_xp=res.scanned_xp,
                 )
             if res.updates_applied:
                 self.on_profile_updated()

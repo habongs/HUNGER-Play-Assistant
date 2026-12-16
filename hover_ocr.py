@@ -372,7 +372,7 @@ class HoverOCR:
                     pixels = _read_exact(process.stdout, data["bytes"])
                     self._check()
                 if "patch_bytes" in data:
-                    if data["patch_bytes"] != 4 * 80 * 80:
+                    if data["patch_bytes"] not in (4 * 80 * 80, 4 * 164 * 80):
                         raise OSError()
                     patch_bgra = _read_exact(process.stdout, data["patch_bytes"])
                     self._check()
