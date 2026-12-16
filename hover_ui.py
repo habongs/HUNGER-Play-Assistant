@@ -15,6 +15,14 @@ from tkinter import filedialog, ttk
 from core.app_log import get_logger
 from full_slot_overlay import FullSlotOverlaySession, FullSlotOverlayWindow, OverlayToastWindow
 from growth_scan_overlay import GrowthScanOverlayController
+from hotkey_hud import (
+    DEFAULT_HOTKEY_HUD_ALPHA_PCT,
+    DEFAULT_HOTKEY_HUD_ENABLED,
+    HOTKEY_HUD_ALPHA_KEY,
+    HOTKEY_HUD_ENABLED_KEY,
+    HotkeyHudController,
+    clamp_hud_alpha_pct,
+)
 from hover import Session
 from hover_border import Border
 from hover_ocr import HoverOCR
@@ -23,7 +31,15 @@ from loot_hint import COLORS, DEFAULT_PRICE, LEGEND
 from map_overlay import MapQuestOverlayController
 from quest_auto_sync import AutoQuestSyncController
 from quest_ocr import get_active_window_bounds
-from radial_menu import DEFAULT_RADIAL_KEY, RADIAL_KEY_SETTING, RadialMenuController, RadialSlice, normalize_radial_key
+from radial_menu import (
+    DEFAULT_RADIAL_KEY,
+    RADIAL_KEY_PRESETS,
+    RADIAL_KEY_SETTING,
+    RadialMenuController,
+    RadialMouseTriggerWatcher,
+    RadialSlice,
+    normalize_radial_key,
+)
 from recommendation import FUTURE_COLOR
 from vision_v2 import HAS_OPENCV
 
@@ -60,6 +76,23 @@ class HoverBar:
             on_action=self._run_radial_action,
             on_status=self.status,
         )
+        self.radial_mouse_watcher = RadialMouseTriggerWatcher(
+            app.root,
+            on_trigger=self._on_mouse_radial_trigger,
+            is_game_foreground=self._is_game_foreground,
+            is_wheel_visible=lambda: self.radial_ctrl.visible,
+        )
+        raw_hud_on = str(app.s.get(HOTKEY_HUD_ENABLED_KEY, "1" if DEFAULT_HOTKEY_HUD_ENABLED else "0")).strip().lower()
+        hud_on = raw_hud_on not in ("0", "false", "no", "off")
+        hud_alpha = clamp_hud_alpha_pct(app.s.get(HOTKEY_HUD_ALPHA_KEY, str(DEFAULT_HOTKEY_HUD_ALPHA_PCT)))
+        self.hotkey_hud = HotkeyHudController(
+            app.root,
+            enabled=hud_on,
+            alpha_pct=hud_alpha,
+            radial_short_provider=self._current_radial_short,
+            overlay_on_provider=lambda: bool(self.session or self.full_session),
+            target_provider=self._selected_window_target,
+        )
         self.quest_sync = AutoQuestSyncController(app.s, cooldown_sec=12.0)
         self._quest_queue = queue.SimpleQueue()
         self._quest_busy = False
@@ -93,7 +126,7 @@ class HoverBar:
 
         actions = ttk.Frame(controls)
         actions.grid(row=0, column=1, sticky="e")
-        ttk.Button(actions, text="퀘스트 지금 읽기 F9", state=cv_state,
+        ttk.Button(actions, text="퀘스트 지금 읽기 F5", state=cv_state,
                    command=lambda: self.sync_quests_now(from_button=True)).pack(side="left")
         ttk.Button(actions, text="지도 핀 ]", state=cv_state,
                    command=lambda: self.toggle_map_overlay(from_button=True)).pack(side="left", padx=(6, 0))
@@ -275,6 +308,7 @@ class HoverBar:
             self.engine_combo.configure(state="disabled")
             self.app.hud_button.configure(text="인식 중지 F6")
             self.app.sync_mini_bar()
+            self.refresh_hotkey_hud()
             self.poll()
         except (OSError, sqlite3.Error, tk.TclError) as exc:
             self.stop()
@@ -342,7 +376,7 @@ class HoverBar:
             RadialSlice("growth", "성장·숙련", "해골 순위", "✦", "#14B8A6", "["),
             RadialSlice("dashboard", "대시보드", "웹 열기", "▤", "#A855F7", "Web"),
             RadialSlice("stock_sync", "창고 스캔", "재고 동기화", "◫", "#F97316", "Sync"),
-            RadialSlice("quest_sync", "퀘스트 동기화", "일지·추적기", "↻", "#53F291", "F9"),
+            RadialSlice("quest_sync", "퀘스트 동기화", "일지·추적기", "↻", "#53F291", "F5"),
         )
 
     def _run_radial_action(self, action_id: str) -> None:
@@ -370,6 +404,41 @@ class HoverBar:
             self.open_stock_sync()
         elif action_id == "quest_sync":
             self.sync_quests_now(from_button=False)
+
+    def _selected_window_target(self):
+        return self.targets.get(self.combo.get()) if self.combo.get() != AUTO else None
+
+    def _is_game_foreground(self) -> bool:
+        return get_active_window_bounds(self._selected_window_target()) is not None
+
+    def _current_radial_short(self) -> str:
+        rk = normalize_radial_key(self.app.s.get(RADIAL_KEY_SETTING, DEFAULT_RADIAL_KEY))
+        return str(RADIAL_KEY_PRESETS[rk]["short"])
+
+    def _on_mouse_radial_trigger(self, key_name: str) -> None:
+        _LOG.info("Mouse side-button radial trigger pressed (%s)", key_name)
+        self.radial_ctrl.trigger(key_name)
+
+    def sync_radial_mouse_watcher(self, key_name: str | None = None) -> None:
+        rk = normalize_radial_key(
+            key_name if key_name is not None else self.app.s.get(RADIAL_KEY_SETTING, DEFAULT_RADIAL_KEY)
+        )
+        self.radial_mouse_watcher.set_key(rk)
+
+    def refresh_hotkey_hud(self) -> None:
+        try:
+            self.hotkey_hud.refresh_now()
+        except Exception:
+            pass
+
+    def toggle_hotkey_hud(self) -> bool:
+        new_state = not self.hotkey_hud.enabled
+        with self.app.s.db:
+            self.app.s.set(HOTKEY_HUD_ENABLED_KEY, "1" if new_state else "0")
+        self.hotkey_hud.configure(enabled=new_state)
+        self.status("우측 하단 단축키 안내 HUD 켜짐" if new_state else "우측 하단 단축키 안내 HUD 숨김")
+        self.app.sync_mini_bar()
+        return new_state
 
     def trigger_radial_menu(self) -> None:
         key_name = normalize_radial_key(self.app.s.get(RADIAL_KEY_SETTING, DEFAULT_RADIAL_KEY))
@@ -399,7 +468,7 @@ class HoverBar:
                 _LOG.error("Quest auto-sync worker error (force=%s): %s", force, payload)
                 if force:
                     self.status(f"퀘스트 자동 읽기 오류 · {payload}")
-                    self._show_toast(f"[F9] 퀘스트 읽기 오류: {payload}", color="#FF6068")
+                    self._show_toast(f"[F5] 퀘스트 읽기 오류: {payload}", color="#FF6068")
                 continue
             bounds = payload.get("bounds") if isinstance(payload, dict) else None
             res = self.quest_sync.commit_read_packet(payload)
@@ -410,7 +479,7 @@ class HoverBar:
             elif force:
                 self.status(res.message)
                 t_color = "#53B4FF" if res.ok else "#FBBF24"
-                self._show_toast(f"[F9] {res.message}", bounds=bounds, color=t_color)
+                self._show_toast(f"[F5] {res.message}", bounds=bounds, color=t_color)
         if self._quest_force_pending and not self._quest_busy:
             self._quest_force_pending = False
             self._launch_quest_sync(force=True, allow_visible=False)
@@ -426,7 +495,7 @@ class HoverBar:
         if self._quest_busy:
             if force:
                 self._quest_force_pending = True
-                _LOG.info("F9/manual quest sync queued behind in-flight worker")
+                _LOG.info("F5/manual quest sync queued behind in-flight worker")
                 self.status("진행 중인 퀘스트 읽기가 끝나면 즉시 재실행합니다...")
             return
         target = self.targets.get(self.combo.get()) if self.combo.get() != AUTO else None
@@ -434,11 +503,11 @@ class HoverBar:
         epoch = getattr(self.app.s, "profile_epoch", 0)
         self._quest_busy = True
         if force:
-            _LOG.info("Manual/F9 quest sync started (profile=%s, allow_visible=%s)", pid, allow_visible)
+            _LOG.info("Manual/F5 quest sync started (profile=%s, allow_visible=%s)", pid, allow_visible)
             self.status("활성 HUNGER 창에서 일지 / 우측 퀘스트 추적기를 읽는 중...")
             win_info = get_active_window_bounds(target)
             self._show_toast(
-                "[F9] 일지·퀘스트 추적기 읽는 중...",
+                "[F5] 일지·퀘스트 추적기 읽는 중...",
                 bounds=win_info[1] if win_info else None,
                 color="#53B4FF",
                 duration_ms=2200,
@@ -476,7 +545,7 @@ class HoverBar:
             if self._quest_timer is not None:
                 self.app.root.after_cancel(self._quest_timer)
                 self._quest_timer = None
-            self.status("퀘스트 자동 추적 꺼짐 · 필요할 때 [퀘스트 지금 읽기 (F9)]를 누르세요.")
+            self.status("퀘스트 자동 추적 꺼짐 · 필요할 때 [퀘스트 지금 읽기 (F5)]를 누르세요.")
 
     def toggle_full_slot(self):
         if self.full_slot_var.get():
@@ -550,6 +619,10 @@ class HoverBar:
                 self.border.compact = compact
             if hasattr(self.app, "reload_radial_hotkey"):
                 self.app.reload_radial_hotkey(s.get(RADIAL_KEY_SETTING, DEFAULT_RADIAL_KEY))
+            raw_hud_on = str(s.get(HOTKEY_HUD_ENABLED_KEY, "1")).strip().lower()
+            hud_on = raw_hud_on not in ("0", "false", "no", "off")
+            hud_alpha = clamp_hud_alpha_pct(s.get(HOTKEY_HUD_ALPHA_KEY, str(DEFAULT_HOTKEY_HUD_ALPHA_PCT)))
+            self.hotkey_hud.configure(enabled=hud_on, alpha_pct=hud_alpha)
         except Exception:
             pass
 
@@ -601,6 +674,7 @@ class HoverBar:
             count = len(session.identities)
             self.status(reason + (f"   ·   이번 세션 {count}종 인식" if count else ""))
         self.app.sync_mini_bar()
+        self.refresh_hotkey_hud()
 
     def close(self):
         self.auto_quest_var.set(False)
@@ -612,7 +686,9 @@ class HoverBar:
             self.full_overlay.destroy()
         self.map_ctrl.destroy()
         self.growth_ctrl.destroy()
+        self.radial_mouse_watcher.destroy()
         self.radial_ctrl.destroy()
+        self.hotkey_hud.destroy()
         if self.toast:
             self.toast.destroy()
         if self.border:

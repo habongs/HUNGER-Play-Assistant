@@ -6,7 +6,12 @@ import tkinter as tk
 from tkinter import ttk, filedialog, messagebox
 from core.app_log import close_file_handlers, get_logger, install_tk_exception_hook, setup_logging
 from core.game_spec import get_active_game_spec
-from radial_menu import DEFAULT_RADIAL_KEY, RADIAL_KEY_PRESETS, RADIAL_KEY_SETTING, normalize_radial_key
+from radial_menu import (
+    DEFAULT_RADIAL_KEY,
+    RADIAL_KEY_PRESETS,
+    RADIAL_KEY_SETTING,
+    normalize_radial_key,
+)
 from store import Store
 from locres import MAX
 from planner_ui import PlannerWindow
@@ -67,7 +72,7 @@ class App:
         self.windows = {}
         self.companion = None
         self.mini_bar = None
-        root.title(f"{GAME_SPEC.app_title_prefix} · v1.0.2")
+        root.title(f"{GAME_SPEC.app_title_prefix} · v1.0.3")
         root.geometry("1160x780")
         root.minsize(920, 640)
         style = ttk.Style(root)
@@ -230,10 +235,11 @@ class App:
         root.bind("<F6>", lambda _: self.toggle_hud() if 600 not in self.hotkeys else None)
         root.bind("<F7>", lambda _: self.show_main() if 601 not in self.hotkeys else None)
         root.bind_all("<F8>", lambda _: self.scan_once() if 602 not in self.hotkeys else None)
-        root.bind("<F9>", lambda _: self.hover.sync_quests_now(from_button=True) if 603 not in self.hotkeys else None)
+        root.bind("<F5>", lambda _: self.hover.sync_quests_now(from_button=True) if 603 not in self.hotkeys else None)
         root.bind("<bracketright>", lambda _: self.hover.toggle_map_overlay(from_button=True) if 604 not in self.hotkeys else None)
         root.bind("<bracketleft>", lambda _: self.hover.toggle_growth_overlay(from_button=True) if 605 not in self.hotkeys else None)
         self._radial_key_active = normalize_radial_key(self.s.get(RADIAL_KEY_SETTING, DEFAULT_RADIAL_KEY))
+        self.hover.sync_radial_mouse_watcher(self._radial_key_active)
         self.register_hotkeys()
         self.refresh()
         self.root.after(100, self.poll_hotkeys)
@@ -264,7 +270,7 @@ class App:
         if self.companion and open_dashboard:
             self.companion.open_browser()
             self.mini_bar.set_status(
-                f"통합 실행 완료 ({self.companion.url}) · F6 오버레이 · F9 퀘스트 · ] 지도 핀"
+                f"통합 실행 완료 ({self.companion.url}) · F5 퀘스트 · F6 오버레이 · [ 성장 · ] 지도 핀"
             )
 
     def is_host_active(self) -> bool:
@@ -451,13 +457,13 @@ class App:
                     _LOG.warning("Global hotkey registration failed: %s (win_err=%d)", label, ctypes.get_last_error())
             if len(self.hotkeys) != 2:
                 self.hot_events.put(-1)
-            # Optional F9 (0x78) one-key live quest sync (does not fail F6/F7 if occupied).
-            if u.RegisterHotKey(None, 603, 0x4000, 0x78):
+            # Optional F5 (0x74) one-key live quest sync (liberates HUNGER's native F9/F10 keys!).
+            if u.RegisterHotKey(None, 603, 0x4000, 0x74):
                 self.hotkeys.append(603)
-                _LOG.info("Global hotkey registered: F9 (id=603)")
+                _LOG.info("Global hotkey registered: F5 (id=603)")
             else:
-                err9 = ctypes.get_last_error()
-                _LOG.warning("Global F9 registration failed (win_err=%d)", err9)
+                err5 = ctypes.get_last_error()
+                _LOG.warning("Global F5 registration failed (win_err=%d)", err5)
                 self.hot_events.put(-3)
             # Optional ] (VK_OEM_6 = 0xDD) in-game map quest pin overlay toggle.
             if u.RegisterHotKey(None, 604, 0x4000, 0xDD):
@@ -474,9 +480,9 @@ class App:
             else:
                 err_bl = ctypes.get_last_error()
                 _LOG.warning("Global [ registration failed (win_err=%d)", err_bl)
-            # Optional clickless 6-slice Radial Action Wheel trigger key (default `\` backslash).
+            # Optional clickless 6-slice Radial Action Wheel keyboard hotkey (mouse buttons handled via passive watcher).
             r_preset = RADIAL_KEY_PRESETS.get(self._radial_key_active, RADIAL_KEY_PRESETS[DEFAULT_RADIAL_KEY])
-            if r_preset["vk"] > 0:
+            if r_preset.get("kind") == "keyboard" and r_preset["vk"] > 0:
                 if u.RegisterHotKey(None, 606, 0x4000 | int(r_preset["mod"]), int(r_preset["vk"])):
                     self.hotkeys.append(606)
                     _LOG.info("Global hotkey registered: radial %s (id=606)", r_preset["short"])
@@ -513,7 +519,7 @@ class App:
         threading.Thread(target=loop, daemon=True).start()
 
     def reload_radial_hotkey(self, key_name: str | None = None):
-        """Re-register global radial trigger key (id=606) live without restarting."""
+        """Re-register global radial trigger key (id=606) or mouse side-button watcher live without restarting."""
         target = normalize_radial_key(
             key_name if key_name is not None else self.s.get(RADIAL_KEY_SETTING, DEFAULT_RADIAL_KEY)
         )
@@ -521,13 +527,19 @@ class App:
             return
         self._radial_key_active = target
         preset = RADIAL_KEY_PRESETS[target]
+        is_kb = preset.get("kind") == "keyboard" and int(preset["vk"]) > 0
         if sys.platform == "win32" and self.hot_thread_id:
             try:
                 ctypes.windll.user32.PostThreadMessageW(
-                    self.hot_thread_id, 0x8002, int(preset["mod"]), int(preset["vk"])
+                    self.hot_thread_id,
+                    0x8002,
+                    int(preset["mod"]) if is_kb else 0,
+                    int(preset["vk"]) if is_kb else 0,
                 )
             except Exception:
                 pass
+        self.hover.sync_radial_mouse_watcher(target)
+        self.hover.refresh_hotkey_hud()
         if self.mini_bar and self.mini_bar.winfo_exists():
             self.mini_bar.set_status(
                 f"라디얼 휠 키 변경됨: {preset['label']}" if preset["vk"] > 0 else "라디얼 휠 단축키 꺼짐"
@@ -544,7 +556,7 @@ class App:
                 elif event == 602:
                     self.scan_once()
                 elif event == 603:
-                    _LOG.info("Global hotkey F9 pressed")
+                    _LOG.info("Global hotkey F5 pressed")
                     self.hover.sync_quests_now(from_button=False)
                 elif event == 604:
                     _LOG.info("Global hotkey ] pressed")
@@ -556,7 +568,7 @@ class App:
                     _LOG.info("Global radial hotkey pressed (%s)", self._radial_key_active)
                     self.hover.trigger_radial_menu()
                 elif event == -3:
-                    self.hover.status("전역 F9 단축키가 다른 프로그램과 충돌했습니다 · [퀘스트 지금 읽기] 버튼 또는 자동 추적을 사용하세요.")
+                    self.hover.status("전역 F5 단축키가 다른 프로그램과 충돌했습니다 · [퀘스트 지금 읽기] 버튼 또는 자동 추적을 사용하세요.")
                 elif event == -4:
                     self.hover.status("전역 ] 단축키가 다른 프로그램과 충돌했습니다 · [맵 퀘스트 핀 (])] 버튼을 사용하세요.")
                 elif event == -2 and self.tool("scan"):

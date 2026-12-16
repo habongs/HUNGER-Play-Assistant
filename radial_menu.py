@@ -32,13 +32,21 @@ RADIAL_KEY_SETTING = "overlay.radial_key.v1"
 DEFAULT_RADIAL_KEY = "backslash"
 
 RADIAL_KEY_PRESETS: dict[str, dict] = {
-    "backslash": {"label": "\\ (백슬래시 · 기본)", "short": "\\", "vk": 0xDC, "mod": 0, "tk_seq": "<backslash>"},
-    "grave": {"label": "~ / ` (물결 키)", "short": "~", "vk": 0xC0, "mod": 0, "tk_seq": "<grave>"},
-    "alt_q": {"label": "Alt + Q", "short": "Alt+Q", "vk": 0x51, "mod": 0x0001, "tk_seq": "<Alt-q>"},
-    "alt_e": {"label": "Alt + E", "short": "Alt+E", "vk": 0x45, "mod": 0x0001, "tk_seq": "<Alt-e>"},
-    "f4": {"label": "F4", "short": "F4", "vk": 0x73, "mod": 0, "tk_seq": "<F4>"},
-    "off": {"label": "사용 안 함 (OFF)", "short": "OFF", "vk": 0, "mod": 0, "tk_seq": ""},
+    "backslash": {"label": "\\ (백슬래시 · 기본)", "short": "\\", "vk": 0xDC, "mod": 0, "kind": "keyboard", "tk_seq": "<backslash>"},
+    "mouse_back": {"label": "마우스 뒤로가기 (MB4 · 추천)", "short": "마우스 뒤로", "vk": 0x05, "mod": 0, "kind": "mouse", "tk_seq": ""},
+    "mouse_forward": {"label": "마우스 앞으로가기 (MB5)", "short": "마우스 앞으로", "vk": 0x06, "mod": 0, "kind": "mouse", "tk_seq": ""},
+    "grave": {"label": "~ / ` (물결 키)", "short": "~", "vk": 0xC0, "mod": 0, "kind": "keyboard", "tk_seq": "<grave>"},
+    "f4": {"label": "F4", "short": "F4", "vk": 0x73, "mod": 0, "kind": "keyboard", "tk_seq": "<F4>"},
+    "f3": {"label": "F3", "short": "F3", "vk": 0x72, "mod": 0, "kind": "keyboard", "tk_seq": "<F3>"},
+    "alt_q": {"label": "Alt + Q (게임 Alt 회피 주의)", "short": "Alt+Q", "vk": 0x51, "mod": 0x0001, "kind": "keyboard", "tk_seq": "<Alt-q>"},
+    "alt_e": {"label": "Alt + E (게임 Alt 회피 주의)", "short": "Alt+E", "vk": 0x45, "mod": 0x0001, "kind": "keyboard", "tk_seq": "<Alt-e>"},
+    "off": {"label": "사용 안 함 (OFF)", "short": "OFF", "vk": 0, "mod": 0, "kind": "off", "tk_seq": ""},
 }
+
+
+def is_mouse_radial_key(key_name: str | None) -> bool:
+    preset = RADIAL_KEY_PRESETS.get(normalize_radial_key(key_name), {})
+    return preset.get("kind") == "mouse"
 
 _WHEEL_R = 148
 _HUB_R = 44
@@ -496,3 +504,89 @@ class RadialMenuController:
     def destroy(self) -> None:
         self.hide()
         self.window.destroy()
+
+
+class RadialMouseTriggerWatcher:
+    """Hook-free passive Win32 watcher for Mouse Back (MB4 / 0x05) & Mouse Forward (MB5 / 0x06).
+
+    - Runs ZERO low-level mouse hooks (no WH_MOUSE_LL / SetWindowsHookEx).
+    - Runs ONLY when a mouse-button preset ('mouse_back' / 'mouse_forward') is selected; 0% CPU otherwise.
+    - Triggers ONLY when the HUNGER game window is foreground (or while the Radial Wheel is already open),
+      so Mouse Back / Forward continues working normally in browsers and Explorer outside the game!
+    """
+
+    def __init__(
+        self,
+        root: tk.Misc,
+        *,
+        on_trigger: Callable[[str], None],
+        is_game_foreground: Callable[[], bool],
+        is_wheel_visible: Callable[[], bool] | None = None,
+        vk_down_provider: Callable[[int], bool] | None = None,
+        poll_ms: int = 35,
+    ):
+        self.root = root
+        self._on_trigger = on_trigger
+        self._is_game_foreground = is_game_foreground
+        self._is_wheel_visible = is_wheel_visible or (lambda: False)
+        self._vk_down = vk_down_provider or _is_vk_down
+        self._poll_ms = max(20, int(poll_ms))
+        self._key_name: str = "off"
+        self._vk: int = 0
+        self._was_down: bool = False
+        self._job: str | None = None
+        self._destroyed: bool = False
+
+    @property
+    def active(self) -> bool:
+        return self._vk > 0 and not self._destroyed
+
+    def set_key(self, key_name: str | None) -> None:
+        if self._destroyed:
+            return
+        norm = normalize_radial_key(key_name)
+        preset = RADIAL_KEY_PRESETS[norm]
+        if preset.get("kind") != "mouse" or int(preset["vk"]) <= 0:
+            self._key_name = "off"
+            self._vk = 0
+            self._was_down = False
+            self._cancel()
+            return
+        self._key_name = norm
+        self._vk = int(preset["vk"])
+        # Snapshot initial state so switching settings while button is down never misfires
+        self._was_down = bool(self._vk_down(self._vk))
+        self._schedule()
+
+    def _cancel(self) -> None:
+        if self._job is not None:
+            try:
+                self.root.after_cancel(self._job)
+            except tk.TclError:
+                pass
+            self._job = None
+
+    def _schedule(self) -> None:
+        self._cancel()
+        if self._destroyed or self._vk <= 0:
+            return
+        self._job = self.root.after(self._poll_ms, self._tick)
+
+    def _tick(self) -> None:
+        self._job = None
+        if self._destroyed or self._vk <= 0:
+            return
+        now_down = bool(self._vk_down(self._vk))
+        rising = now_down and not self._was_down
+        self._was_down = now_down
+        if rising and (self._is_wheel_visible() or self._is_game_foreground()):
+            try:
+                self._on_trigger(self._key_name)
+            except Exception as exc:
+                _LOG.warning("Mouse radial trigger failed: %s", exc)
+        self._schedule()
+
+    def destroy(self) -> None:
+        self._destroyed = True
+        self._vk = 0
+        self._cancel()

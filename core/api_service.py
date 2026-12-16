@@ -42,6 +42,12 @@ from core.sample_collector import (
 from economy import Economy
 from growth import GrowthGuide, _PROF_KO_BY_KEY, mastery_plan_to_dict
 from growth_seed import PROFESSION_PAIRS, PROFESSION_TIERS
+from hotkey_hud import (
+    DEFAULT_HOTKEY_HUD_ALPHA_PCT,
+    HOTKEY_HUD_ALPHA_KEY,
+    HOTKEY_HUD_ENABLED_KEY,
+    clamp_hud_alpha_pct,
+)
 from quest_auto_sync import AutoQuestSyncController
 from quest_chain_seed import infer_passed_prerequisites_db, load_quest_chain_meta_db
 from quest_map_guide import EXPEDITION_MAPS, resolve_map_quest_pins
@@ -50,7 +56,7 @@ from raid_briefing import build_raid_briefing
 from recommendation import DEFAULT_PRICE, evaluate_item
 from stash_planner import get_stash_config, plan_stash_cleanup, save_stash_config
 
-APP_VERSION = "1.0.2"
+APP_VERSION = "1.0.3"
 _MAP_IMAGE_FILES = {
     "jacques_bridge": "Jacques Bridge.png",
     "sarlat_farm": "Sarlat Farm.png",
@@ -730,7 +736,7 @@ class AssistantAPIService:
                 "available_tags": list(VALID_SAMPLE_TAGS),
             }
 
-    def configure_hotkey_collector(self, *, enabled: bool, hotkey: str = "F10", tag: str = "auto") -> dict[str, Any]:
+    def configure_hotkey_collector(self, *, enabled: bool, hotkey: str = "F3", tag: str = "auto") -> dict[str, Any]:
         with self._lock:
             if enabled:
                 st = self.hotkey_collector.start(hotkey=hotkey, tag=tag)
@@ -1105,6 +1111,12 @@ class AssistantAPIService:
             protect_prof_mats = str(raw_prot_prof).strip().lower() in ("1", "true", "yes", "on")
             onboarding_dismissed = str(self.store.get("onboarding.dismissed.v1", "0")).strip().lower() in ("1", "true", "yes", "on")
             radial_key = normalize_radial_key(self.store.get(RADIAL_KEY_SETTING, DEFAULT_RADIAL_KEY))
+            hotkey_hud_enabled = str(self.store.get(HOTKEY_HUD_ENABLED_KEY, "1")).strip().lower() not in (
+                "0", "false", "no", "off"
+            )
+            hotkey_hud_alpha_pct = clamp_hud_alpha_pct(
+                self.store.get(HOTKEY_HUD_ALPHA_KEY, str(DEFAULT_HOTKEY_HUD_ALPHA_PCT))
+            )
             engine = self.store.get("vision.engine.v1", "opencv_v2")
             return {
                 "high_price": high_price,
@@ -1114,9 +1126,11 @@ class AssistantAPIService:
                 "onboarding_dismissed": onboarding_dismissed,
                 "radial_key": radial_key,
                 "radial_key_options": [
-                    {"key": k, "label": v["label"], "short": v["short"]}
+                    {"key": k, "label": v["label"], "short": v["short"], "kind": v.get("kind", "keyboard")}
                     for k, v in RADIAL_KEY_PRESETS.items()
                 ],
+                "hotkey_hud_enabled": hotkey_hud_enabled,
+                "hotkey_hud_alpha_pct": hotkey_hud_alpha_pct,
                 "vision_engine": engine,
             }
 
@@ -1145,6 +1159,13 @@ class AssistantAPIService:
                     if rk not in RADIAL_KEY_PRESETS:
                         raise ValueError(f"지원하지 않는 라디얼 휠 키입니다: {rk}")
                     self.store.set(RADIAL_KEY_SETTING, rk)
+                if "hotkey_hud_enabled" in body:
+                    self.store.set(HOTKEY_HUD_ENABLED_KEY, "1" if bool(body["hotkey_hud_enabled"]) else "0")
+                if "hotkey_hud_alpha_pct" in body:
+                    hpct = body["hotkey_hud_alpha_pct"]
+                    if isinstance(hpct, bool) or not isinstance(hpct, int) or not 20 <= hpct <= 95:
+                        raise ValueError("hotkey_hud_alpha_pct는 20~95 사이의 정수(%)여야 합니다.")
+                    self.store.set(HOTKEY_HUD_ALPHA_KEY, str(hpct))
                 if "vision_engine" in body:
                     eng = str(body["vision_engine"]).strip()
                     if eng not in ("legacy", "opencv_v2"):

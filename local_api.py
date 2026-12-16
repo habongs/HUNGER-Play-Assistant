@@ -324,7 +324,7 @@ def create_local_api_server(
                         HTTPStatus.OK,
                         service.configure_hotkey_collector(
                             enabled=bool(body.get("enabled", False)),
-                            hotkey=str(body.get("hotkey", "F10")),
+                            hotkey=str(body.get("hotkey", "F3")),
                             tag=str(body.get("tag", "auto")),
                         ),
                     )

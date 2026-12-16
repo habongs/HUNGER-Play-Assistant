@@ -324,8 +324,8 @@ class TestV102GrowthXpTwoProfessionsAndAbilities(unittest.TestCase):
                 try:
                     st, h = _http_json(f"{base}/api/health")
                     self.assertEqual(st, 200)
-                    self.assertEqual(h["version"], "1.0.2")
-                    self.assertEqual(APP_VERSION, "1.0.2")
+                    self.assertEqual(h["version"], "1.0.3")
+                    self.assertEqual(APP_VERSION, "1.0.3")
 
                     # Save 2 professions simultaneously via POST /api/professions
                     st, pr = _http_json(

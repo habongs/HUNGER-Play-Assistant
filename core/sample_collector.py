@@ -37,8 +37,11 @@ VALID_IMAGE_EXTS = frozenset({".png", ".jpg", ".jpeg", ".bmp"})
 VALID_SAMPLE_TAGS = ("auto", "stash", "bag", "container", "tooltip", "journal", "tracker", "mastery", "qhd")
 _SAFE_ID_RE = re.compile(r"^[A-Za-z0-9._-]+$")
 
-# Virtual-key codes for Mode A opt-in one-shot hotkeys
+# Virtual-key codes for Mode A opt-in one-shot hotkeys (F2/F3/F4 avoid HUNGER's native F9/F10 keys)
 HOTKEY_VK_MAP: dict[str, int] = {
+    "F2": 0x71,
+    "F3": 0x72,
+    "F4": 0x73,
     "F9": 0x78,
     "F10": 0x79,
     "F11": 0x7A,

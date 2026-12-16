@@ -282,7 +282,7 @@ function renderBriefing(root) {
         `
         )
         .join("")
-    : `<div class="empty-state" style="padding:26px">이 원정 맵에 활성화된 퀘스트가 없습니다.<br/>인게임 일지나 추적기에서 <kbd>F9</kbd>를 눌러 동기화하세요.</div>`;
+    : `<div class="empty-state" style="padding:26px">이 원정 맵에 활성화된 퀘스트가 없습니다.<br/>인게임 일지나 추적기에서 <kbd>F5</kbd>를 눌러 동기화하세요.</div>`;
 
   const keysHtml = curMap?.keys?.length
     ? curMap.keys
@@ -359,7 +359,7 @@ function renderBriefing(root) {
           </div>
           <div class="chain-step-row" style="flex-direction:column; align-items:flex-start; gap:4px; padding:10px">
             <strong>3. 핵심 단축키 & 라디얼 휠</strong>
-            <div class="muted" style="font-size:12px"><kbd>\\</kbd> 길게 눌러 6방향 라디얼 휠 · <kbd>F6</kbd> 오버레이 · <kbd>F9</kbd> 퀘스트 · <kbd>]</kbd> 지도 · <kbd>[</kbd> 성장</div>
+            <div class="muted" style="font-size:12px"><kbd>\\</kbd> (또는 마우스 측면) 라디얼 휠 · <kbd>F5</kbd> 퀘스트 · <kbd>F6</kbd> 오버레이 · <kbd>[</kbd> 성장 · <kbd>]</kbd> 지도</div>
           </div>
         </div>
       </div>
@@ -809,7 +809,7 @@ function renderQuestsAndMap(root) {
     `;
   }
   if (!leftHtml) {
-    leftHtml = `<div class="empty-state">표시할 퀘스트가 없습니다. 상단 <kbd>F9 퀘스트 동기화</kbd>를 눌러 주세요.</div>`;
+    leftHtml = `<div class="empty-state">표시할 퀘스트가 없습니다. 상단 <kbd>F5 퀘스트 동기화</kbd>를 눌러 주세요.</div>`;
   }
 
   const mapTabs = [
@@ -1486,14 +1486,17 @@ async function openSettingsDrawer() {
         </label>
 
         <label class="field-label" style="display:block; margin-bottom:12px">
-          6방향 라디얼 휠 트리거 키 (클릭 없이 누르고 방향→떼기)
+          6방향 라디얼 휠 트리거 키 (클릭 없이 누르고 방향→떼기 · 마우스 측면 버튼 지원)
           <select id="set-radial-key" class="select-input" style="margin-top:4px; width:100%">
             ${(ov.radial_key_options || [
               { key: "backslash", label: "\\ (백슬래시 · 기본)" },
+              { key: "mouse_back", label: "마우스 뒤로가기 (MB4 · 추천)" },
+              { key: "mouse_forward", label: "마우스 앞으로가기 (MB5)" },
               { key: "grave", label: "~ / ` (물결 키)" },
-              { key: "alt_q", label: "Alt + Q" },
-              { key: "alt_e", label: "Alt + E" },
               { key: "f4", label: "F4" },
+              { key: "f3", label: "F3" },
+              { key: "alt_q", label: "Alt + Q (게임 Alt 회피 주의)" },
+              { key: "alt_e", label: "Alt + E (게임 Alt 회피 주의)" },
               { key: "off", label: "사용 안 함 (OFF)" },
             ])
               .map(
@@ -1502,7 +1505,23 @@ async function openSettingsDrawer() {
               )
               .join("")}
           </select>
+          <div class="muted" style="font-size:11px; margin-top:4px">※ 게임 기본 키(F9 퀘스트 추적기 · F10 HUD 전환)와 충돌하지 않도록 퀘스트 동기화는 F5로 배치되었습니다. 마우스 측면 버튼은 HUNGER 창이 활성일 때만 동작합니다.</div>
         </label>
+
+        <label style="display:flex; align-items:center; gap:8px; cursor:pointer; margin-bottom:8px">
+          <input id="set-hotkey-hud" type="checkbox" ${ov.hotkey_hud_enabled !== false ? "checked" : ""} />
+          <span><strong>우측 하단 단축키 안내 HUD</strong> (반투명 · 클릭 통과 · 게임 활성 시 표시)</span>
+        </label>
+
+        <div style="margin-bottom:12px">
+          <div class="row-between">
+            <span class="field-label">단축키 안내 HUD 불투명도</span>
+            <span class="mono" id="set-hud-alpha-val" style="color:#53F291; font-weight:700">${ov.hotkey_hud_alpha_pct ?? 58}%</span>
+          </div>
+          <div class="range-row" style="margin-top:4px">
+            <input id="set-hud-alpha" type="range" min="20" max="95" step="5" value="${ov.hotkey_hud_alpha_pct ?? 58}" />
+          </div>
+        </div>
 
         <label class="field-label" style="display:block; margin-bottom:12px">
           인식 엔진
@@ -1541,7 +1560,7 @@ async function openSettingsDrawer() {
             버전: v${esc(state.health?.version || "-")} · OpenCV: ${state.health?.has_opencv ? "ON" : "OFF"} · DB: ${esc(state.health?.db_revision || "-")}
           </div>
           <div class="chip-row" style="gap:6px">
-            <button type="button" class="btn btn-ghost btn-sm" id="btn-samp-hk-on">F10 표본 수집 켜기</button>
+            <button type="button" class="btn btn-ghost btn-sm" id="btn-samp-hk-on">F3 표본 수집 켜기</button>
             <button type="button" class="btn btn-ghost btn-sm" id="btn-samp-hk-off">끄기</button>
           </div>
           <div class="muted" style="font-size:11.5px">한글패치·ZIP 가져오기 및 진단 창은 미니 컨트롤 바의 [⚙ 고급] 버튼에서 열 수 있습니다.</div>
@@ -1553,6 +1572,10 @@ async function openSettingsDrawer() {
     rng.addEventListener("input", () => {
       document.getElementById("set-alpha-val").textContent = `${rng.value}%`;
     });
+    const hudRng = document.getElementById("set-hud-alpha");
+    hudRng.addEventListener("input", () => {
+      document.getElementById("set-hud-alpha-val").textContent = `${hudRng.value}%`;
+    });
 
     document.getElementById("btn-save-overlay-set").addEventListener("click", async () => {
       try {
@@ -1562,6 +1585,8 @@ async function openSettingsDrawer() {
           hover_compact: document.getElementById("set-compact").checked,
           protect_prof_mats: document.getElementById("set-prot-prof").checked,
           radial_key: document.getElementById("set-radial-key").value,
+          hotkey_hud_enabled: document.getElementById("set-hotkey-hud").checked,
+          hotkey_hud_alpha_pct: Number(hudRng.value),
           vision_engine: document.getElementById("set-engine").value,
         });
         state.overlaySettings = res.settings;
@@ -1590,16 +1615,16 @@ async function openSettingsDrawer() {
 
     document.getElementById("btn-samp-hk-on")?.addEventListener("click", async () => {
       try {
-        await api.setSampleHotkey({ enabled: true, hotkey: "F10", tag: "auto" });
-        toast("F10 표본 수집을 켰습니다.");
+        await api.setSampleHotkey({ enabled: true, hotkey: "F3", tag: "auto" });
+        toast("F3 표본 수집을 켰습니다 (게임 F10 HUD 전환 무충돌).");
       } catch (err) {
         toast(err.message, "err");
       }
     });
     document.getElementById("btn-samp-hk-off")?.addEventListener("click", async () => {
       try {
-        await api.setSampleHotkey({ enabled: false, hotkey: "F10", tag: "auto" });
-        toast("F10 표본 수집을 껐습니다.");
+        await api.setSampleHotkey({ enabled: false, hotkey: "F3", tag: "auto" });
+        toast("F3 표본 수집을 껐습니다.");
       } catch (err) {
         toast(err.message, "err");
       }

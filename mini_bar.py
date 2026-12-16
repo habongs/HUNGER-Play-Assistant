@@ -55,7 +55,7 @@ class MiniControlBar:
     def __init__(self, app):
         self.app = app
         self.win = tk.Toplevel(app.root, bg=_BORDER)
-        self.win.title("HUNGER Assistant · v1.0.2")
+        self.win.title("HUNGER Assistant · v1.0.3")
         self.win.overrideredirect(True)
         self.win.resizable(False, False)
         self.win.protocol("WM_DELETE_WINDOW", self._on_close)
@@ -113,7 +113,7 @@ class MiniControlBar:
         self.btn_overlay.pack(side="left", padx=(0, 5))
 
         self.btn_quest = self._make_btn(
-            self.mid, "F9 퀘스트", lambda: app.hover.sync_quests_now(from_button=True), fg=_FG, bg=_SURFACE
+            self.mid, "F5 퀘스트", lambda: app.hover.sync_quests_now(from_button=True), fg=_FG, bg=_SURFACE
         )
         self.btn_quest.pack(side="left", padx=(0, 5))
 
@@ -137,9 +137,14 @@ class MiniControlBar:
         )
         self.btn_adv.pack(side="left")
 
-        # Right compact window chrome: Pin (topmost), Collapse pill, Close (×)
+        # Right compact window chrome: Hotkey HUD toggle, Pin (topmost), Collapse pill, Close (×)
         self.win_ctrl = tk.Frame(self.top, bg=_BG)
         self.win_ctrl.pack(side="right", padx=(8, 0))
+
+        self.btn_hud_hint = self._make_icon_btn(
+            self.win_ctrl, "⌨", self._toggle_hotkey_hud, fg=_GREEN
+        )
+        self.btn_hud_hint.pack(side="left", padx=(0, 3))
 
         self.btn_pin = self._make_icon_btn(self.win_ctrl, "📌", self._toggle_topmost, fg=_MUTED)
         self.btn_pin.pack(side="left", padx=(0, 3))
@@ -200,7 +205,7 @@ class MiniControlBar:
         rk = str(self.app.s.get(RADIAL_KEY_SETTING, DEFAULT_RADIAL_KEY) or DEFAULT_RADIAL_KEY).strip().lower()
         short = RADIAL_KEY_PRESETS.get(rk, RADIAL_KEY_PRESETS[DEFAULT_RADIAL_KEY])["short"]
         wheel_part = f" · {short} 꾹 눌러 6방향 라디얼 휠" if short != "OFF" else ""
-        return f"준비됨{wheel_part} · F6 오버레이 · F9 퀘스트 · ] 지도 핀 · [ 성장"
+        return f"준비됨{wheel_part} · F5 퀘스트 · F6 오버레이 · [ 성장 · ] 지도 핀"
 
     def _load_initial_position(self) -> tuple[int, int]:
         vx, vy, vw, vh = _virtual_screen_rect()
@@ -293,8 +298,14 @@ class MiniControlBar:
     def _style_icon_idle(self, btn: tk.Button, default_fg: str) -> None:
         if btn is self.btn_pin and self._topmost:
             btn.configure(bg=_BLUE_BG, fg=_BLUE, highlightbackground=_BLUE)
+        elif btn is self.btn_hud_hint and getattr(self.app.hover, "hotkey_hud", None) and self.app.hover.hotkey_hud.enabled:
+            btn.configure(bg=_GREEN_BG, fg=_GREEN, highlightbackground=_GREEN)
         else:
             btn.configure(bg=_SURFACE, fg=default_fg, highlightbackground=_BORDER)
+
+    def _toggle_hotkey_hud(self) -> None:
+        self.app.hover.toggle_hotkey_hud()
+        self.refresh()
 
     def _apply_topmost(self) -> None:
         try:
@@ -303,6 +314,8 @@ class MiniControlBar:
             pass
         if hasattr(self, "btn_pin"):
             self._style_icon_idle(self.btn_pin, _MUTED)
+        if hasattr(self, "btn_hud_hint"):
+            self._style_icon_idle(self.btn_hud_hint, _MUTED)
 
     def _toggle_topmost(self) -> None:
         self._topmost = not self._topmost
@@ -402,6 +415,8 @@ class MiniControlBar:
             fg=_FG if adv_open else _MUTED,
         )
         self._style_icon_idle(self.btn_pin, _MUTED)
+        if hasattr(self, "btn_hud_hint"):
+            self._style_icon_idle(self.btn_hud_hint, _MUTED)
 
     def winfo_exists(self) -> bool:
         try:

@@ -422,8 +422,8 @@ class TestV100Sprint4EconomyAndAPI(unittest.TestCase):
                     # 1. Version check
                     st, h = _http_json(f"{base}/api/health")
                     self.assertEqual(st, 200)
-                    self.assertEqual(h["version"], "1.0.2")
-                    self.assertEqual(APP_VERSION, "1.0.2")
+                    self.assertEqual(h["version"], "1.0.3")
+                    self.assertEqual(APP_VERSION, "1.0.3")
 
                     # 2. Record trader quote exceeding high_price -> promotes Brass Cup to valuable & updates 동/칸
                     st, qres = _http_json(

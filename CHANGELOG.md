@@ -1,5 +1,17 @@
 # 변경 이력
 
+## v1.0.3 — 2026-12-17
+
+### HUNGER 기본 키 완전 무충돌 키맵 정리, 마우스 뒤로/앞으로 라디얼 휠 및 우측 하단 반투명 단축키 안내 HUD
+- **HUNGER 기본 키 설정 대조 · 무충돌 키맵 개편 (`app.py`, `hover_ui.py`, `mini_bar.py`, `core/sample_collector.py`, `core/api_service.py`, `local_api.py`, `web_ui/`)**:
+  - HUNGER 기본 키인 **`F9`(퀘스트 추적기 모드 변경)**와 **`F10`(HUD 전환)** 및 `WASD/Alt/Q/E/I/J/M/V/L/1~6/0`·스팀 `F12`와 일절 충돌하지 않도록 전역 퀘스트 동기화 키를 **`F5` (`0x74`)**로, 옵트인 표본 수집기 기본 키를 **`F3` (`0x72`)**으로 변경했습니다(`F5` 퀘스트 · `F6` 오버레이 · `F7` 관리창 · `[` 성장 · `]` 지도 핀 · `\` 또는 마우스 측면 라디얼 휠).
+- **마우스 뒤로가기(`MB4`) · 앞으로가기(`MB5`) 라디얼 휠 트리거 추가 (`radial_menu.py`, `app.py`, `hover_ui.py`, `core/api_service.py`, `web_ui/app.js`)**:
+  - `RADIAL_KEY_PRESETS`에 **`mouse_back` (마우스 뒤로가기 · `VK_XBUTTON1 0x05`)**, **`mouse_forward` (마우스 앞으로가기 · `VK_XBUTTON2 0x06`)**, **`f3` (`0x72`)**를 추가했습니다.
+  - 저수준 마우스 훅(`WH_MOUSE_LL`)을 전혀 사용하지 않는 읽기 전용 `GetAsyncKeyState` 상승 에지 감시자(`RadialMouseTriggerWatcher`)를 구현해, **HUNGER 창이 활성 상태일 때만** 동작합니다(웹 브라우저·탐색기 등 게임 외부에서는 일반 뒤로/앞으로 버튼 그대로 유지 · 키보드 키/`OFF` 선택 시 백그라운드 CPU 0%).
+- **우측 하단 반투명 단축키 안내 HUD 신설 (`hotkey_hud.py`, `hover_ui.py`, `mini_bar.py`, `core/api_service.py`, `web_ui/app.js`)**:
+  - 클릭 통과(`WS_EX_TRANSPARENT | WS_EX_NOACTIVATE`) · 캡처 제외(`WDA_EXCLUDEFROMCAPTURE`) · 부드러운 전체 투명도(`LWA_ALPHA`, 기본 `58%`, 웹 설정에서 `20%~95%` 슬라이더 조절 및 ON/OFF 가능)를 적용한 소형 다크 안내 카드를 게임 창 우측 하단(하단 바 위 여백)에 표시합니다.
+  - 현재 선택한 라디얼 휠 키(마우스 측면 버튼 포함)와 오버레이 상태(`● ON` / `● 대기`)를 실시간 반영하며, HUNGER 창 비활성화 시 즉시 숨기고 미니 컨트롤 바의 **`⌨`** 버튼으로도 1클릭 토글할 수 있습니다(`284/284` 자동 테스트 통과).
+
 ## v1.0.2 — 2026-12-17
 
 ### 무기 보관함 실시간 호버 학습 수정, `[` 키 4탭 통합 동기화(능력·숙련·경험치·2직업) 및 캐릭터/직업별 비전투 능력 추천
