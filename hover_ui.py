@@ -13,6 +13,9 @@ import tkinter as tk
 from tkinter import filedialog, ttk
 
 from core.app_log import get_logger
+from core.capture_backends import create_best_capture_backend
+from core.frame_broker import SharedFrameBroker
+from core.hud_context import resolve_hud_context
 from full_slot_overlay import FullSlotOverlaySession, FullSlotOverlayWindow, OverlayToastWindow
 from growth_scan_overlay import GrowthScanOverlayController
 from hotkey_hud import (
@@ -65,6 +68,7 @@ class HoverBar:
         self.auto_quest_var = tk.BooleanVar(value=False)
         self.session = self.border = self.timer = None
         self.full_overlay = self.full_session = self.full_timer = None
+        self.frame_broker = SharedFrameBroker(create_best_capture_backend(), ttl_sec=0.25)
         self.toast = None
         self.map_ctrl = MapQuestOverlayController(app, self.status, self._show_toast)
         self.growth_ctrl = GrowthScanOverlayController(
@@ -92,6 +96,7 @@ class HoverBar:
             radial_short_provider=self._current_radial_short,
             overlay_on_provider=lambda: bool(self.session or self.full_session),
             target_provider=self._selected_window_target,
+            context_provider=self._current_hud_context,
         )
         self.quest_sync = AutoQuestSyncController(app.s, cooldown_sec=12.0)
         self._quest_queue = queue.SimpleQueue()
@@ -325,6 +330,8 @@ class HoverBar:
                     self.border.hide()
             else:
                 self.session.tick(time.monotonic())
+                if self.session and self.session.pending:
+                    self.frame_broker.mark_hover_busy(0.35)
         except Exception as exc:
             self.stop(f"인식 중지 · {exc} · F6으로 다시 시작")
             return
@@ -414,6 +421,18 @@ class HoverBar:
     def _current_radial_short(self) -> str:
         rk = normalize_radial_key(self.app.s.get(RADIAL_KEY_SETTING, DEFAULT_RADIAL_KEY))
         return str(RADIAL_KEY_PRESETS[rk]["short"])
+
+    def _current_hud_context(self) -> str:
+        stype = ""
+        if self.full_session is not None and self.full_session.last_analysis is not None:
+            stype = str(getattr(self.full_session.last_analysis, "screen_type", "") or "")
+        hover_active = bool(self.session and self.session.displayed)
+        return resolve_hud_context(
+            map_open=bool(self.map_ctrl.visible),
+            growth_open=bool(self.growth_ctrl.visible),
+            screen_type=stype,
+            hover_active=hover_active,
+        )
 
     def _on_mouse_radial_trigger(self, key_name: str) -> None:
         _LOG.info("Mouse side-button radial trigger pressed (%s)", key_name)
@@ -585,6 +604,7 @@ class HoverBar:
                     or self.growth_ctrl.visible
                     or self.radial_ctrl.visible
                 ),
+                frame_broker=self.frame_broker,
             )
             self.status("전체 슬롯 색상 테두리 대기 중 · 창고/가방/상자를 열면 자동으로 우선순위 테두리를 표시합니다 (F6/Esc로 숨김).")
             self.sync_live_overlay_settings()
@@ -652,6 +672,7 @@ class HoverBar:
         self.app.sync_mini_bar()
 
     def stop(self, reason="마우스 인식 중지 · F6을 누르면 다시 시작합니다."):
+        self.frame_broker.invalidate()
         self.stop_full_slot()
         self.map_ctrl.hide()
         self.growth_ctrl.hide()

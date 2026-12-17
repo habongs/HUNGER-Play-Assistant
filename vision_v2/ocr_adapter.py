@@ -1,21 +1,22 @@
-"""Windows OCR primary adapter + optional lazy PaddleOCR / RapidOCR Korean fallback."""
+"""In-process Native WinRT OCR primary adapter -> warm Windows OCR -> optional RapidOCR/PaddleOCR fallback."""
 
 from __future__ import annotations
 
 from dataclasses import dataclass
-import tempfile
 from pathlib import Path
+import tempfile
 
 import cv2
 import numpy as np
 
+from core.native_ocr import NativeWinRtOcrEngine
 import win_ocr
 
 
 @dataclass(frozen=True)
 class OcrReading:
     text: str
-    backend: str  # "windows_ocr" | "rapidocr" | "paddleocr" | "none"
+    backend: str  # "native_winrt" | "native_winsdk" | "windows_ocr" | "rapidocr" | "paddleocr" | "none"
     confidence: float
 
 
@@ -35,19 +36,32 @@ def _check_optional_fallback() -> str:
 
 
 class HybridOCR:
-    """Windows OCR first (0 MB extra); optional PaddleOCR/RapidOCR Korean fallback only on failure."""
+    """Native Python WinRT first (~20 ms, 0 disk I/O) -> Windows OCR -> optional RapidOCR/PaddleOCR."""
 
-    def __init__(self, *, allow_fallback: bool = True):
+    def __init__(self, *, allow_fallback: bool = True, prefer_native_winrt: bool = True):
         self.allow_fallback = allow_fallback
+        self.prefer_native_winrt = prefer_native_winrt
+        self._native = NativeWinRtOcrEngine() if prefer_native_winrt else None
         self.fallback_kind = _check_optional_fallback() if allow_fallback else "disabled"
         self._fallback_engine = None
 
+    @property
+    def native_available(self) -> bool:
+        return bool(self._native is not None and self._native.available)
+
     def read_title_windows(self, bgr_crop: np.ndarray, *, scale: int = 2) -> OcrReading:
-        """Run Windows built-in OCR on an isolated title BGR crop."""
+        """Run in-process Native WinRT OCR (or fallback win_ocr) on an isolated title BGR crop."""
         if bgr_crop.size == 0:
             return OcrReading("", "windows_ocr", 0.0)
-        up = cv2.resize(bgr_crop, (bgr_crop.shape[1] * scale, bgr_crop.shape[0] * scale),
-                        interpolation=cv2.INTER_CUBIC)
+        up = cv2.resize(
+            bgr_crop,
+            (bgr_crop.shape[1] * scale, bgr_crop.shape[0] * scale),
+            interpolation=cv2.INTER_CUBIC,
+        )
+        if self._native is not None and self._native.available:
+            nat = self._native.recognize_bgr(up)
+            if nat is not None and nat.text:
+                return OcrReading(nat.text, nat.backend, nat.confidence)
         with tempfile.TemporaryDirectory() as tmp:
             p = Path(tmp) / "title.png"
             cv2.imwrite(str(p), up)

@@ -29,6 +29,7 @@ import tkinter as tk
 from typing import Any, Callable
 
 from core.app_log import get_logger
+from core.frame_broker import SharedFrameBroker
 from hover_border import _MASK, _window_api, exclude_from_capture
 from quest_auto_sync import capture_window_region_bgr_fast, frame_fingerprint
 from recommendation import DEFAULT_PRICE, FUTURE_COLOR, evaluate_item
@@ -409,6 +410,7 @@ class FullSlotOverlaySession:
         engine=None,
         on_analysis: Callable[[ScreenAnalysis, tuple[int, int, int, int]], None] | None = None,
         is_busy_fn: Callable[[], bool] | None = None,
+        frame_broker: SharedFrameBroker | None = None,
     ):
         self.store = store
         self.target = target
@@ -419,6 +421,7 @@ class FullSlotOverlaySession:
         self.idle_interval_sec = max(self.interval_sec, float(idle_interval_sec))
         self.show_neutral = bool(show_neutral)
         self.capture_fn = capture_fn or capture_window_region_bgr_fast
+        self.frame_broker = frame_broker
         self.engine = engine or (VisionV2Engine(store, high_price=high_price, allow_ocr_fallback=False) if HAS_OPENCV else None)
         self.on_analysis = on_analysis
         self.is_busy_fn = is_busy_fn
@@ -472,6 +475,27 @@ class FullSlotOverlaySession:
 
         def run() -> None:
             try:
+                if self.frame_broker is not None:
+                    if self.frame_broker.is_hover_busy():
+                        q.put(("unchanged", None, prev_fp))
+                        return
+                    snap = self.frame_broker.get_frame(hwnd, bounds)
+                    if snap is None:
+                        q.put(("inactive", None, ""))
+                        return
+                    bgr = snap.bgr
+                    fp = frame_fingerprint(bgr)
+                    if fp and fp == prev_fp and not force_reval:
+                        q.put(("unchanged", None, fp))
+                        return
+                    analysis, _hit = self.frame_broker.get_or_analyze_layout(
+                        snap,
+                        lambda img: self.engine.analyze_screen(img, evaluate_hints=False, use_cache=True, read_qty=False),
+                        engine_version=cur_changes,
+                    )
+                    q.put(("ok", analysis, fp))
+                    return
+
                 bgr = self.capture_fn(bounds, expected_hwnd=hwnd)
                 if bgr is None:
                     q.put(("inactive", None, ""))

@@ -437,10 +437,14 @@ def get_active_game_spec() -> GameSpec:
 def _ensure_builtin_games() -> None:
     if _REGISTRY:
         return
-    # Lazy discovery of built-in game profiles under games/*/game_spec.json
-    root = Path(__file__).resolve().parent.parent / "games"
+    # Lazy discovery of built-in game profiles under games/*/game_spec.json (frozen EXE aware)
+    from core.paths import resource_root
+
+    root = resource_root() / "games"
     if not root.is_dir():
         return
     for spec_file in sorted(root.glob("*/game_spec.json")):
+        if spec_file.parent.name.startswith("_"):
+            continue
         spec = load_game_spec(spec_file)
         register_game_spec(spec, make_active=(spec.game_id == "hunger"))

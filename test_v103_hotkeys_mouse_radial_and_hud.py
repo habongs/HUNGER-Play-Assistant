@@ -218,8 +218,8 @@ class TestV103HotkeysMouseRadialAndHud(unittest.TestCase):
                 try:
                     st, h = _http_json(f"{base}/api/health")
                     self.assertEqual(st, 200)
-                    self.assertEqual(h["version"], "1.0.3")
-                    self.assertEqual(APP_VERSION, "1.0.3")
+                    self.assertEqual(h["version"], APP_VERSION)
+                    self.assertTrue(APP_VERSION.startswith("1."))
 
                     st, s0 = _http_json(f"{base}/api/settings/overlay")
                     self.assertEqual(st, 200)

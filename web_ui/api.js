@@ -83,4 +83,12 @@ export const api = {
   resetMapPinOverride: (payload) => request("POST", "/api/maps/pin-reset", payload),
   overlaySettings: () => request("GET", "/api/settings/overlay"),
   updateOverlaySettings: (payload) => request("POST", "/api/settings/overlay", payload),
+  triage: () => request("GET", "/api/triage"),
+  depositTriage: (payload = {}) => request("POST", "/api/triage/deposit", payload),
+  preflight: () => request("GET", "/api/preflight"),
+  games: () => request("GET", "/api/games?include_templates=1"),
+  visionTemplates: (item_id = "") =>
+    request("GET", `/api/vision/templates${item_id ? `?item_id=${encodeURIComponent(item_id)}` : ""}`),
+  forgetTemplates: (payload) => request("POST", "/api/vision/forget", payload),
+  reassignTemplates: (payload) => request("POST", "/api/vision/reassign", payload),
 };

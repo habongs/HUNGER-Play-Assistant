@@ -1,0 +1,135 @@
+{
+  "game_id": "template_game",
+  "display_name": "Template Extraction Game",
+  "app_title_prefix": "Template Play Assistant",
+  "storage_dir_name": "TemplatePlayAssistant",
+  "db_filename": "template_game.sqlite3",
+  "window": {
+    "title_regex": "^TemplateGame\\b",
+    "window_classes": ["UnrealWindow", "UnityWndClass"],
+    "min_client_width": 800,
+    "min_client_height": 600,
+    "switch_prompt": "대상 게임 창으로 전환하세요."
+  },
+  "currency": {
+    "base_unit_name": "credits",
+    "base_unit_symbol": " Cr",
+    "display_template": "{amount:,}{symbol}",
+    "sub_units": [
+      ["kcr", 1000],
+      ["credits", 1]
+    ]
+  },
+  "vision": {
+    "reference_width": 1920,
+    "reference_pitch": 68,
+    "reference_slot_size": 64,
+    "canonical_slot_size": 64,
+    "template_size": 36,
+    "wide_slot_multiplier": 2,
+    "min_scaled_slot_h": 32,
+    "max_scaled_slot_h": 160,
+    "min_ncc": 0.85,
+    "min_margin": 0.05,
+    "max_color_diff": 19.0,
+    "hybrid_top_k": 12,
+    "capture": {
+      "reach_x": 600,
+      "above_y": 400,
+      "below_y": 120,
+      "retry_reach_x": 800,
+      "retry_above_y": 650,
+      "retry_below_y": 120
+    },
+    "region_crops": {},
+    "highlight": {
+      "bgr_low": [160, 160, 160],
+      "bgr_high": [255, 255, 255],
+      "side_hit_ratio": 0.58
+    },
+    "icon_mask": {
+      "border_margin_ratio": 0.125,
+      "min_border_px": 4,
+      "exclude_rects": [
+        {
+          "label": "bottom_right_qty",
+          "x0": 0.50,
+          "y0": 0.70,
+          "x1": 1.0,
+          "y1": 1.0
+        }
+      ]
+    },
+    "landmark": {
+      "name": "inventory_header_mosaic",
+      "base_size": 28,
+      "grid_rows": 3,
+      "grid_cols": 3,
+      "tile_step": 9,
+      "tile_size": 8,
+      "tile_offset": 1,
+      "bg_value": 15.0,
+      "dark_value": 45.0,
+      "bright_value": 225.0,
+      "bright_tiles": [[0, 0], [0, 1], [1, 0], [1, 1]],
+      "min_match_score": 0.62,
+      "coarse_threshold": 0.50,
+      "left_side_max_x_ratio": 0.25
+    },
+    "qty_region": {
+      "canonical_h": 64,
+      "wide_canonical_w": 132,
+      "wide_aspect_threshold": 1.4,
+      "top_px": 44,
+      "bottom_px": 60,
+      "right_inset_start": 28,
+      "right_inset_end": 4,
+      "grid_rows": 4,
+      "grid_cols": 4,
+      "ink_min_channel": 120
+    },
+    "icon_first": {
+      "enabled": true,
+      "min_ncc": 0.88,
+      "min_margin": 0.06,
+      "require_square_slot": true,
+      "always_ocr_categories": ["Recipes", "Keys", "LoreItems"]
+    }
+  },
+  "quest_tags": {
+    "tag_regex": "^\\[(Main|Daily|Weekly|Monthly|Side)\\]\\s*(.+?)(?:\\s+[x×]\\s*(\\d+))?$",
+    "giver_separator": " · ",
+    "cadence_to_cycle": {
+      "Main": "main",
+      "Daily": "daily",
+      "Weekly": "weekly",
+      "Monthly": "monthly",
+      "Side": "side"
+    }
+  },
+  "recommendation": {
+    "default_high_price": 1000,
+    "colors": {
+      "essential": "#53F291",
+      "quest": "#FF6068",
+      "quest_ready": "#94A3B8",
+      "valuable": "#53B4FF",
+      "neutral": "#C0C9D1"
+    },
+    "legend": {
+      "essential": "Q! Must Loot",
+      "quest": "Q? Verify",
+      "valuable": "High Value",
+      "neutral": "General"
+    }
+  },
+  "metadata": {
+    "engine": "Generic",
+    "steam_app_id": "",
+    "game_build": "Template v1",
+    "non_combat_policy": true,
+    "supports_maps": false,
+    "supports_growth": false,
+    "supports_weapon_locker": false
+  }
+}

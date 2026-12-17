@@ -26,7 +26,10 @@ from core.app_log import get_logger
 from core.currency import format_currency, value_per_slot
 
 _LOG = get_logger("api_service")
+from core.game_pack import discover_game_packs, run_preflight_check
 from core.game_spec import GameSpec, get_active_game_spec
+from core.icon_override import forget_item_templates, get_item_template_stats, reassign_item_templates
+from core.triage import build_post_raid_triage, deposit_bag_to_stash
 from core.sample_collector import (
     FolderWatchSampleCollector,
     HOTKEY_VK_MAP,
@@ -56,7 +59,7 @@ from raid_briefing import build_raid_briefing
 from recommendation import DEFAULT_PRICE, evaluate_item
 from stash_planner import get_stash_config, plan_stash_cleanup, save_stash_config
 
-APP_VERSION = "1.0.3"
+APP_VERSION = "1.2.0"
 _MAP_IMAGE_FILES = {
     "jacques_bridge": "Jacques Bridge.png",
     "sarlat_farm": "Sarlat Farm.png",
@@ -1173,3 +1176,62 @@ class AssistantAPIService:
                     self.store.set("vision.engine.v1", eng)
             self.store.invalidate_caches()
             return {"ok": True, "settings": self.get_overlay_settings()}
+
+    # ------------------------------------------------------------------
+    # v1.1.0: Post-Raid Triage, Preflight Self-Check & Multi-Game Packs
+    # ------------------------------------------------------------------
+    def get_triage(self, *, high_price: int | None = None) -> dict[str, Any]:
+        with self._lock:
+            self._sync_external()
+            return build_post_raid_triage(self.store, spec=self.spec, high_price=high_price)
+
+    def deposit_triage(self, body: dict[str, Any] | None = None) -> dict[str, Any]:
+        payload = body if isinstance(body, dict) else {}
+        raw_ids = payload.get("item_ids")
+        item_ids = [str(i) for i in raw_ids] if isinstance(raw_ids, list) else None
+        only_keep = bool(payload.get("only_keep_buckets", False))
+        with self._lock:
+            self._sync_external()
+            res = deposit_bag_to_stash(
+                self.store,
+                item_ids=item_ids,
+                only_keep_buckets=only_keep,
+                spec=self.spec,
+            )
+            res["triage"] = build_post_raid_triage(self.store, spec=self.spec)
+            return res
+
+    def get_preflight(self) -> dict[str, Any]:
+        with self._lock:
+            self._sync_external()
+            return run_preflight_check(self.store, spec=self.spec)
+
+    def list_game_packs(self, *, include_templates: bool = False) -> dict[str, Any]:
+        packs = discover_game_packs(include_templates=include_templates)
+        return {
+            "active_game_id": self.spec.game_id,
+            "packs": [asdict(p) for p in packs],
+        }
+
+    # ------------------------------------------------------------------
+    # v1.2.0: 1-Click Icon Template Stats, Forget & Reassign
+    # ------------------------------------------------------------------
+    def get_vision_templates(self, *, item_id: str | None = None) -> dict[str, Any]:
+        with self._lock:
+            self._sync_external()
+            clean_id = (item_id or "").strip() or None
+            return get_item_template_stats(self.store, item_id=clean_id)
+
+    def forget_vision_templates(self, body: dict[str, Any]) -> dict[str, Any]:
+        with self._lock:
+            self._sync_external()
+            iid = str(body.get("item_id") or "").strip()
+            inc_conf = bool(body.get("include_confirmed", False))
+            return forget_item_templates(self.store, iid, include_confirmed=inc_conf)
+
+    def reassign_vision_templates(self, body: dict[str, Any]) -> dict[str, Any]:
+        with self._lock:
+            self._sync_external()
+            src = str(body.get("from_item_id") or "").strip()
+            dst = str(body.get("to_item_id") or "").strip()
+            return reassign_item_templates(self.store, src, dst)

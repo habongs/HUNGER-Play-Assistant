@@ -19,6 +19,7 @@ import sys
 import tkinter as tk
 from typing import Callable
 
+from core.hud_context import HUD_CONTEXT_HEADERS
 from hover_border import _window_api, exclude_from_capture
 from quest_ocr import get_active_window_bounds
 
@@ -46,19 +47,60 @@ class HotkeyHudEntry:
     key: str
     label: str
     accent: str
+    active: bool = False
 
 
-def build_hotkey_hud_entries(*, radial_short: str, overlay_on: bool) -> tuple[HotkeyHudEntry, ...]:
-    """Return the compact zero-conflict HUNGER hotkey rows for the corner cheat-sheet."""
-    rows = [
-        HotkeyHudEntry("F6", "오버레이 ON" if overlay_on else "오버레이 대기", _GREEN if overlay_on else _AMBER),
-        HotkeyHudEntry("F5", "퀘스트 동기화", _GREEN),
-        HotkeyHudEntry("[", "성장 · 경험치 · 직업", _TEAL),
-        HotkeyHudEntry("]", "지도 퀘스트 핀", _CYAN),
-    ]
+def build_hotkey_hud_entries(
+    *,
+    radial_short: str,
+    overlay_on: bool,
+    context: str = "default",
+) -> tuple[HotkeyHudEntry, ...]:
+    """Return context-aware zero-conflict hotkey rows for the corner cheat-sheet."""
     r_clean = (radial_short or "").strip()
-    if r_clean and r_clean.upper() != "OFF":
-        rows.append(HotkeyHudEntry(r_clean, "라디얼 휠 (꾹)", _VIOLET))
+    has_radial = bool(r_clean and r_clean.upper() != "OFF")
+
+    if context == "map":
+        rows = [
+            HotkeyHudEntry("]", "지도 핀 닫기", _CYAN, active=True),
+            HotkeyHudEntry("Esc", "오버레이 숨김", _AMBER, active=True),
+            HotkeyHudEntry("F5", "퀘스트 동기화", _DIM),
+        ]
+        if has_radial:
+            rows.append(HotkeyHudEntry(r_clean, "라디얼 휠 (꾹)", _VIOLET))
+        return tuple(rows)
+
+    if context == "growth":
+        rows = [
+            HotkeyHudEntry("[", "성장 스캔 닫기", _TEAL, active=True),
+            HotkeyHudEntry("Esc", "오버레이 숨김", _AMBER, active=True),
+            HotkeyHudEntry("F6", "아이템 오버레이", _DIM),
+        ]
+        if has_radial:
+            rows.append(HotkeyHudEntry(r_clean, "라디얼 휠 (꾹)", _VIOLET))
+        return tuple(rows)
+
+    inv_active = context == "inventory"
+    rows = [
+        HotkeyHudEntry(
+            "F6",
+            "오버레이 ON" if overlay_on else "오버레이 대기",
+            _GREEN if overlay_on else _AMBER,
+            active=inv_active,
+        ),
+        HotkeyHudEntry("F5", "퀘스트 동기화", _GREEN if not inv_active else _MUTED),
+        HotkeyHudEntry("[", "성장 · 경험치 · 직업", _TEAL if not inv_active else _MUTED),
+        HotkeyHudEntry("]", "지도 퀘스트 핀", _CYAN if not inv_active else _MUTED),
+    ]
+    if has_radial:
+        rows.append(
+            HotkeyHudEntry(
+                r_clean,
+                "라디얼 (창고 스캔)" if inv_active else "라디얼 휠 (꾹)",
+                _VIOLET,
+                active=inv_active,
+            )
+        )
     return tuple(rows)
 
 
@@ -121,6 +163,7 @@ class HotkeyHudWindow:
         *,
         overlay_on: bool = False,
         alpha_pct: int = DEFAULT_HOTKEY_HUD_ALPHA_PCT,
+        context: str = "default",
     ) -> None:
         pct = clamp_hud_alpha_pct(alpha_pct)
         self._alpha_pct = pct
@@ -131,12 +174,12 @@ class HotkeyHudWindow:
         card_h = header_h + len(entries) * row_h + pad_y
         px, py = compute_corner_geometry(game_bounds, card_w, card_h)
 
-        sig = (entries, bool(overlay_on))
+        sig = (entries, bool(overlay_on), context)
         need_draw = (not self._visible) or (sig != self._last_sig)
         geom = (px, py, card_w, card_h)
 
         if need_draw:
-            self._render(card_w, card_h, entries, overlay_on=overlay_on)
+            self._render(card_w, card_h, entries, overlay_on=overlay_on, context=context)
             self._last_sig = sig
 
         if sys.platform != "win32":
@@ -172,6 +215,7 @@ class HotkeyHudWindow:
         entries: tuple[HotkeyHudEntry, ...],
         *,
         overlay_on: bool,
+        context: str = "default",
     ) -> None:
         c = self.canvas
         c.delete("all")
@@ -181,8 +225,9 @@ class HotkeyHudWindow:
         c.create_rectangle(0, 0, w - 1, h - 1, fill=_BG, outline=_BORDER, width=1)
         c.create_rectangle(1, 1, w - 2, 3, fill=_GREEN if overlay_on else _AMBER, outline="")
 
-        # Compact header
-        c.create_text(10, 14, text="단축키 안내", anchor="w", fill=_MUTED, font=("맑은 고딕", -10, "bold"))
+        # Context-aware compact header
+        hdr = HUD_CONTEXT_HEADERS.get(context, HUD_CONTEXT_HEADERS["default"])
+        c.create_text(10, 14, text=hdr, anchor="w", fill=_CYAN if context != "default" else _MUTED, font=("맑은 고딕", -10, "bold"))
         st_txt = "● ON" if overlay_on else "● 대기"
         c.create_text(
             w - 10, 14, text=st_txt, anchor="e",
@@ -190,13 +235,15 @@ class HotkeyHudWindow:
         )
         c.create_line(8, 24, w - 8, 24, fill="#192A33")
 
-        # Aligned keycap badge + concise action label
+        # Aligned keycap badge + concise action label (highlighted when contextually active)
         y = 28
         for ent in entries:
             key_w = max(34, min(74, 14 + len(ent.key) * 8))
             c.create_rectangle(
                 9, y + 1, 9 + key_w, y + 17,
-                fill=_BADGE_BG, outline=_BADGE_BORDER, width=1,
+                fill="#1A313D" if ent.active else _BADGE_BG,
+                outline=ent.accent if ent.active else _BADGE_BORDER,
+                width=1,
             )
             c.create_text(
                 9 + key_w // 2, y + 9, text=ent.key,
@@ -204,7 +251,8 @@ class HotkeyHudWindow:
             )
             c.create_text(
                 15 + key_w, y + 9, text=ent.label, anchor="w",
-                fill=_FG, font=("맑은 고딕", -10),
+                fill="#FFFFFF" if ent.active else _FG,
+                font=("맑은 고딕", -10, "bold" if ent.active else "normal"),
             )
             y += 20
 
@@ -237,6 +285,7 @@ class HotkeyHudController:
         overlay_on_provider: Callable[[], bool],
         target_provider: Callable[[], object] | None = None,
         window_provider: Callable[[object], tuple[int, tuple[int, int, int, int]] | None] | None = None,
+        context_provider: Callable[[], str] | None = None,
     ):
         self.root = root
         self._enabled = bool(enabled)
@@ -245,6 +294,7 @@ class HotkeyHudController:
         self._overlay_on_provider = overlay_on_provider
         self._target_provider = target_provider or (lambda: None)
         self._window_provider = window_provider or get_active_window_bounds
+        self._context_provider = context_provider or (lambda: "default")
         self.window = HotkeyHudWindow(root)
         self._poll_job: str | None = None
         self._destroyed = False
@@ -290,11 +340,13 @@ class HotkeyHudController:
             self.window.hide()
             return False
         overlay_on = bool(self._overlay_on_provider())
+        ctx = self._context_provider() or "default"
         entries = build_hotkey_hud_entries(
             radial_short=self._radial_short_provider(),
             overlay_on=overlay_on,
+            context=ctx,
         )
-        self.window.show(bounds, entries, overlay_on=overlay_on, alpha_pct=self._alpha_pct)
+        self.window.show(bounds, entries, overlay_on=overlay_on, alpha_pct=self._alpha_pct, context=ctx)
         return True
 
     def _schedule(self, delay_ms: int) -> None:

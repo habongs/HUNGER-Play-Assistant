@@ -178,6 +178,12 @@ class OpenCVHoverWorker:
         else:
             bg = tuple(int(v) for v in np.median(bgr_crop[:3, :3].reshape(-1, 3), axis=0))
             up = cv2.copyMakeBorder(up, 10, 10, 20, 20, cv2.BORDER_CONSTANT, value=bg)
+        if getattr(self._ocr, "native_available", False) and self._ocr._native is not None:
+            t_nat = time.perf_counter()
+            nat = self._ocr._native.recognize_bgr(up)
+            ms_nat = round((time.perf_counter() - t_nat) * 1000.0, 2)
+            if nat is not None and nat.text:
+                return nat.text, ms_nat
         ok, enc = cv2.imencode(".png", up)
         if not ok:
             return "", 0.0

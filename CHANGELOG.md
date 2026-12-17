@@ -1,5 +1,33 @@
 # 변경 이력
 
+## v1.2.0 — 2026-12-17
+
+### OpenCV/OCR 인식 엔진 2차 고도화, 맥락형 단축키 HUD & 1클릭 아이콘 오인식 교정
+- **네이티브 Python WinRT OCR & 고속 캡처 백엔드 어댑터 (`core/native_ocr.py`, `core/capture_backends.py`, `vision_v2/ocr_adapter.py`, `vision_v2/hover_bridge.py`, `core/game_pack.py`)**:
+  - `winrt` / `winsdk` 설치 시 PowerShell 프로세스·임시 PNG 없이 인메모리 BGRA8 `SoftwareBitmap`으로 ~15~35ms에 직접 OCR을 수행하며, 미설치 환경에서는 기존 상주 PowerShell WinRT 워커로 자동 폴백합니다.
+  - `dxcam`(DXGI Desktop Duplication) 설치 시 자동 활용하고 미설치·멀티모니터 경계에서는 순수 `SRCCOPY` Win32 BitBlt로 안전 폴백하는 `create_best_capture_backend()`를 구축했습니다.
+- **조명/감마/HDR 내성 3중 결합 매칭 (`core/matching_math.py`, `vision_v2/matcher.py`)**:
+  - 기존 SQLite 템플릿(`vision_v2.templates.v1` / `wide_templates.v1`) 저장 포맷을 변경하지 않고, 런타임 인덱스에서 `Zero-mean BGR(0.62) + 5~95% 백분위 클램핑 Luma 에지 실루엣(0.23) + 노출 정규화 반대색도(0.15)`를 단일 단위 노름 벡터(`6*M`)로 결합해 단일 BLAS 연산 속도를 유지하면서 어두운 배경·HDR 하이라이트·유사 형상 타 재질 구분력을 크게 높였습니다.
+- **1클릭 아이콘 템플릿 초기화·오인식 이전 (`core/icon_override.py`, `core/api_service.py`, `local_api.py`, `web_ui/api.js`, `web_ui/app.js`)**:
+  - `GET /api/vision/templates`, `POST /api/vision/forget`, `POST /api/vision/reassign` API와 웹 아이템 상세 서랍의 **인식 아이콘 교정** 섹션을 추가해 오학습된 아이콘을 1클릭으로 비우거나 올바른 아이템 ID로 즉시 이동할 수 있습니다.
+- **`HoverBar` 공유 프레임 브로커 연결 & 맥락형(Context-Aware) 단축키 HUD (`core/hud_context.py`, `hotkey_hud.py`, `hover_ui.py`)**:
+  - `HoverBar`가 단일 `SharedFrameBroker`를 보유해 호버 OCR 진행 중 전체 슬롯 스캔을 자동 양보하고 프레임을 공유합니다.
+  - 우측 하단 반투명 단축키 HUD가 현재 활성 문맥(`필드` / `인벤·창고` / `지도 핀` / `성장 스캔`)을 자동 감지해 헤더와 핵심 단축키 배지를 강조 표시합니다(`test_v120_vision_ocr_and_context_hud.py` 5건 통과).
+
+## v1.1.0 — 2026-12-17
+
+### 타 게임 범용 프레임워크 1차 고도화, 귀환 정산(Post-Raid Triage) UX, 환경 자가진단 & 원클릭 EXE 빌더
+- **공유 프레임 · 레이아웃 캐시 버스 (`core/frame_broker.py`, `full_slot_overlay.py`)**:
+  - `CaptureBackend` 프로토콜과 `SharedFrameBroker`(TTL 프레임 캐시, 256바이트 지문 기반 레이아웃 캐시, `mark_hover_busy` 호버 우선권 양보, 성능 텔레메트리)를 구현하고 `FullSlotOverlaySession`에 선택적 브로커 연결을 추가했습니다.
+- **다중 게임 팩 계약 & 1초 환경 자가진단 (`core/game_pack.py`, `core/paths.py`, `core/game_spec.py`, `games/_template/game_spec.json`)**:
+  - PyInstaller `_MEIPASS`와 소스 실행을 모두 지원하는 `core/paths.py`와 `games/*/game_spec.json` 자동 탐색(`discover_game_packs`), 제2의 게임 제작용 표준 템플릿(`games/_template/game_spec.json`)을 추가했습니다.
+  - 런타임·OpenCV·아이템/한패 매핑·학습 템플릿·게임 팩 상태를 50ms 이내로 점검하는 `run_preflight_check()` 및 `/api/preflight`·`/api/games` 엔드포인트를 구축하고 웹 `⚙ 설정 · 고급` 서랍에 통합했습니다.
+- **귀환 정산(Post-Raid Triage) 엔진 & 1클릭 창고 반출 (`core/triage.py`, `core/api_service.py`, `local_api.py`, `web_ui/api.js`, `web_ui/app.js`)**:
+  - 탈출 직후 가방 아이템을 `제출 가능(turn_in_ready)` · `창고 보관(keep_store)` · `즉시 판매(safe_sell, 예상 수익 합계·최고가 상인)` · `확인 필요(verify_needed)` 4버킷으로 자동 분류합니다.
+  - `POST /api/triage/deposit`으로 보관품만 또는 가방 전체를 원자적으로 창고에 합산 반출하며 `HA_InventoryChange` 되돌리기 이력을 함께 기록합니다.
+- **무콘솔 원클릭 `.exe` 런처 & PyInstaller 빌더 (`launcher.py`, `build_tools/build_exe.py`)**:
+  - Per-Monitor DPI Awareness v2, Windows 단일 인스턴스 뮤텍스(중복 실행 시 기존 대시보드 활성화), `--game <game_id>` 전환을 지원하는 `launcher.py`와 원커맨드 `PlayAssistant.exe` 빌더(`python build_tools/build_exe.py`)를 추가했습니다(`test_v110_framework_triage_and_packaging.py` 통과).
+
 ## v1.0.3 — 2026-12-17
 
 ### HUNGER 기본 키 완전 무충돌 키맵 정리, 마우스 뒤로/앞으로 라디얼 휠 및 우측 하단 반투명 단축키 안내 HUD

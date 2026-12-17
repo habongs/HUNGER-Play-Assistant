@@ -11,6 +11,7 @@ import cv2
 import numpy as np
 
 from core.game_spec import GameSpec, get_active_game_spec
+from core.matching_math import extract_fused_template_features, fused_descriptor_dim
 from core.vision_rules import build_slot_mask_rows
 from slot_scan import ICONS as LEGACY_ICONS_KEY, MATCH as LEGACY_MATCH, decode_icons
 from tooltip_icons import TOOLTIPS as LEGACY_TOOLTIPS_KEY, same_art
@@ -52,6 +53,7 @@ _MASK_80 = build_icon_mask(CANONICAL)
 _MASK_36 = build_icon_mask(TEMPLATE_SIZE)
 _MASK_36_BOOL = _MASK_36 > 0
 _MASK_PIXEL_COUNT = int(np.sum(_MASK_36_BOOL))
+_FUSED_DIM = fused_descriptor_dim(_MASK_PIXEL_COUNT)
 
 
 def build_wide_icon_mask(w: int = WIDE_TEMPLATE_W, h: int = WIDE_TEMPLATE_H) -> np.ndarray:
@@ -74,6 +76,7 @@ def build_wide_icon_mask(w: int = WIDE_TEMPLATE_W, h: int = WIDE_TEMPLATE_H) -> 
 _WIDE_MASK_72x36 = build_wide_icon_mask(WIDE_TEMPLATE_W, WIDE_TEMPLATE_H)
 _WIDE_MASK_BOOL = _WIDE_MASK_72x36 > 0
 _WIDE_MASK_PIXEL_COUNT = int(np.sum(_WIDE_MASK_BOOL))
+_WIDE_FUSED_DIM = fused_descriptor_dim(_WIDE_MASK_PIXEL_COUNT)
 
 
 def is_wide_patch(bgr_patch: np.ndarray) -> bool:
@@ -97,12 +100,7 @@ def extract_wide_template(bgr_patch: np.ndarray) -> np.ndarray:
 
 
 def _preprocess_wide_template(tmpl: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    raw = tmpl[_WIDE_MASK_BOOL].astype(np.float32)
-    zm = raw - raw.mean(axis=0, keepdims=True)
-    flat = zm.ravel()
-    norm = float(np.linalg.norm(flat))
-    unit = flat / norm if norm > 1e-6 else np.zeros_like(flat)
-    return raw, unit
+    return extract_fused_template_features(tmpl, _WIDE_MASK_BOOL)
 
 
 def decode_wide_template(text: str) -> np.ndarray | None:
@@ -149,13 +147,8 @@ def extract_template(bgr_patch: np.ndarray) -> np.ndarray:
 
 
 def _preprocess_template(tmpl: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    """Precompute masked raw float32 pixels (M, 3) and zero-mean unit-norm vector (3*M,)."""
-    raw = tmpl[_MASK_36_BOOL].astype(np.float32)
-    zm = raw - raw.mean(axis=0, keepdims=True)
-    flat = zm.ravel()
-    norm = float(np.linalg.norm(flat))
-    unit = flat / norm if norm > 1e-6 else np.zeros_like(flat)
-    return raw, unit
+    """Precompute masked raw float32 pixels (M, 3) and lighting-resilient fused unit vector (6*M,)."""
+    return extract_fused_template_features(tmpl, _MASK_36_BOOL)
 
 
 def encode_template(tmpl: np.ndarray) -> str:
@@ -261,7 +254,7 @@ class IconLibrary:
             self._v2_ids = [iid for iid, _ in self.v2_templates]
             sig_arr = np.empty((n, 25, 3), dtype=np.int16)
             raw_arr = np.empty((n, _MASK_PIXEL_COUNT, 3), dtype=np.float32)
-            unit_arr = np.empty((n, _MASK_PIXEL_COUNT * 3), dtype=np.float32)
+            unit_arr = np.empty((n, _FUSED_DIM), dtype=np.float32)
             for i, (_, tmpl) in enumerate(self.v2_templates):
                 sig_arr[i] = _sig75_from_template(tmpl).reshape(25, 3)
                 raw, unit = _preprocess_template(tmpl)
@@ -278,7 +271,7 @@ class IconLibrary:
             nw = len(self.v2_wide_templates)
             self._wide_ids = [iid for iid, _ in self.v2_wide_templates]
             w_raw = np.empty((nw, _WIDE_MASK_PIXEL_COUNT, 3), dtype=np.float32)
-            w_unit = np.empty((nw, _WIDE_MASK_PIXEL_COUNT * 3), dtype=np.float32)
+            w_unit = np.empty((nw, _WIDE_MASK_PIXEL_COUNT * 6), dtype=np.float32)
             for i, (_, tmpl) in enumerate(self.v2_wide_templates):
                 raw, unit = _preprocess_wide_template(tmpl)
                 w_raw[i] = raw

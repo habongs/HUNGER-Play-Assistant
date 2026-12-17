@@ -158,10 +158,30 @@
 - [x] **v1.0.2 무기 보관함 실시간 호버 학습 수정, `[` 키 4탭 통합 동기화(능력·숙련·경험치·2직업) 및 캐릭터/직업별 비전투 능력 추천**: `hover_ocr.py` `164×80` 패치 스트리밍 수정(실제 스팀 `리온`·`볼랑` 호버→학습→매칭/동기화 E2E 통과), 공식 한글패치 9개 직업명(`수집가`·`박물학자`·`복식 제작자`·`장인`·`야금술사` 등) 2슬롯 동기화, `경험치` 탭(레벨/XP/프레스티지) `[` 통합 동기화, 캐릭터 6인·직업별 비전투 능력/프레스티지 교차 추천, 숙련 세부 계열 잔여 포인트·우하단 비가림 카드, Migration v6 카탈로그 한글화 및 웹 `캐릭터 & 성장` UI 확장 (`281/281` 통과)
 - [x] **v1.0.3 HUNGER 무충돌 키맵 정리, 마우스 측면 버튼 라디얼 휠 & 우측 하단 반투명 단축키 안내 HUD**: 게임 기본 `F9`(퀘스트 추적기)·`F10`(HUD 전환) 해방(`F5` 퀘스트 동기화 · `F3` 표본 수집기), 훅 없는 HUNGER 활성 한정 `마우스 뒤로가기(MB4)`·`앞으로가기(MB5)` 라디얼 휠 트리거(`RadialMouseTriggerWatcher`), 우측 하단 클릭 통과·캡처 제외·투명도 조절(`20%~95%`) 단축키 안내 HUD(`hotkey_hud.py`) 및 미니 바 `⌨` 토글·웹 설정 연동 (`284/284` 통과)
 
-## 최우선 다음 단계 · 실게임 라이브 검증 및 배포 고도화
+## v1.1.0 · 타 게임 범용 프레임워크 기반, 귀환 정산 UX & 원클릭 EXE 런처 (2026-12-17)
 
-- [ ] 실게임 원본 라이브 검증: v1.0.3 우측 하단 반투명 단축키 안내 HUD, 마우스 뒤로/앞으로 라디얼 휠, `F5` 퀘스트 동기화(게임 `F9`/`F10` 무충돌), 무기 보관함 호버 학습·전체 슬롯 테두리·창고 동기화, `[` 키 4탭 스캔, QHD(2560×1440)/DPI 배율(추후 QHD 환경) 및 게임사 정책 허용 여부 확인
-- [ ] Windows 단일 배포 패키징(PyInstaller / embedded Python 검토), 번역 롤백 UI, Companion 본인 GDPR JSON 내보내기(비식별 예시 검증 후) 가져오기 검토
+- [x] **공유 프레임·레이아웃 캐시 버스 (`core/frame_broker.py`, `full_slot_overlay.py`)**: 호버·전체 슬롯·자동 재고 동기화가 1회 캡처와 레이아웃 결과를 공유하는 `SharedFrameBroker`(TTL 프레임 캐시·지문 레이아웃 캐시·호버 우선권·교체형 `CaptureBackend` 프로토콜) 구축
+- [x] **다중 게임 팩 계약(`GamePack`) & 환경 자가진단 (`core/game_pack.py`, `core/paths.py`, `games/_template/game_spec.json`)**: 타 게임 플러그인 자동 탐색(`discover_game_packs`)·표준 템플릿 팩 신설, 런타임/OpenCV/DB/템플릿/게임 팩 1초 자가진단(`/api/preflight`, `/api/games`) 및 웹 `⚙ 설정` 통합
+- [x] **귀환 정산(Post-Raid Triage) 엔진 & 1클릭 창고 반출 (`core/triage.py`, `/api/triage`, `/api/triage/deposit`, `web_ui/app.js`)**: 가방 품목을 `제출 가능 / 창고 보관 / 안전 판매(+예상 수익) / 확인 필요` 4버킷으로 자동 분류하고 `HA_InventoryChange` 되돌리기 이력과 함께 1클릭 창고 일괄 반출 지원
+- [x] **원클릭 `.exe` 런처 & PyInstaller 빌드 파이프라인 (`launcher.py`, `build_tools/build_exe.py`)**: Per-Monitor DPI Awareness v2, Windows 단일 인스턴스 뮤텍스(중복 실행 시 기존 웹 창 활성화), `_MEIPASS` 리소스 해석, `--windowed` 무콘솔 `PlayAssistant.exe` 원커맨드 빌드 스크립트(`test_v110_framework_triage_and_packaging.py` 통과)
+
+## v1.2.0 · OpenCV/OCR 인식 엔진 2차 고도화, 맥락형 단축키 HUD & 1클릭 오인식 교정 (2026-12-17)
+
+- [x] **네이티브 Python WinRT OCR 어댑터 (`core/native_ocr.py`, `vision_v2/ocr_adapter.py`, `vision_v2/hover_bridge.py`)**: PowerShell 파이프·디스크 임시 파일 없이 인메모리 BGRA `SoftwareBitmap`으로 즉시 인식(미설치 환경은 기존 PowerShell 워커 자동 폴백, `Preflight` 가속 상태 표시)
+- [x] **조명/HDR/감마 내성 3중 결합 매칭 (`core/matching_math.py`, `vision_v2/matcher.py`)**: 기존 SQLite 템플릿 호환 100% 유지 + `BGR + 백분위 클램핑 Luma 에지 + 노출 불변 반대색도` 단일 BLAS 벡터 결합으로 어두운 던전·HDR 하이라이트·재질 구분력 강화
+- [x] **1클릭 아이콘 오인식 교정 루프 (`core/icon_override.py`, `/api/vision/templates`, `/api/vision/forget`, `/api/vision/reassign`, `web_ui/app.js`)**: 웹 아이템 상세 서랍에서 특정 품목 템플릿 초기화(재학습) 및 다른 아이템 ID로의 1클릭 이전 지원
+- [x] **고속 캡처 백엔드(`core/capture_backends.py`) · `HoverBar` 공유 프레임 브로커 통합 · 맥락형 단축키 HUD(`core/hud_context.py`, `hotkey_hud.py`, `hover_ui.py`)**: `dxcam` DXGI / 순수 `SRCCOPY` 자동 선택, `HoverBar` 전역 `SharedFrameBroker` 연결 및 현재 게임 화면(필드/인벤·창고/지도/성장)별 핵심 단축키 강조(`test_v120_vision_ocr_and_context_hud.py` 통과)
+
+## 차기 마일스톤 · 타 게임 범용 프레임워크 완성 로드맵 (`v1.3` → `v2.0`)
+
+### v1.3.0 · `.exe` 완성 & 트레이 아이콘 배포화
+- [ ] 집 PC(`.venv` OpenCV 포함 환경)에서 `python build_tools/build_exe.py`로 실제 `PlayAssistant.exe` 생성·실게임 검증(QHD/혼합 DPI/단축키 HUD/마우스 측면 라디얼 휠 포함)
+- [ ] Windows 시스템 트레이 아이콘(우클릭 메뉴: 대시보드 열기 / 오버레이 토글 / 게임 팩 전환 / 종료) 및 번역 롤백 UI 추가
+
+### v2.0.0 · 거대 파일 분해 · 데이터 JSON 외부화 · 제2의 게임 팩 검증
+- [ ] 대형 단일 파일(`growth.py`, `quest_ocr.py`, `web_ui/app.js`, `quest_map_guide.py`, `core/api_service.py`) 도메인별 모듈 분해
+- [ ] `quest_chain_seed.py` · `quest_map_guide.py` · `growth_seed.py` 순수 데이터를 `games/hunger/data/*.json`으로 외부화(게임 패치 시 코드 수정 없이 JSON만 교체)
+- [ ] `games/_template/` 기반으로 실제 제2의 게임 팩(예: 다크앤다커/타르코프/아크레이더스 중 1종)을 연결해 코어 코드 무수정 다중 게임 동작 실증
 
 ## 후속 개발
 

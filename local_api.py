@@ -27,6 +27,7 @@ from urllib.parse import parse_qs, unquote, urlparse
 from core.api_service import AssistantAPIService
 from core.app_log import close_file_handlers, get_logger, setup_logging
 from core.game_spec import GameSpec, get_active_game_spec
+from core.paths import resolve_resource
 from store import Store
 
 _LOG = get_logger("local_api")
@@ -74,7 +75,7 @@ def create_local_api_server(
     if static_dir is not None:
         dist_dir = Path(static_dir)
     else:
-        base_web = Path(__file__).resolve().parent / "web_ui"
+        base_web = resolve_resource("web_ui")
         dist_dir = (base_web / "dist") if (base_web / "dist" / "index.html").is_file() else base_web
 
     class Handler(BaseHTTPRequestHandler):
@@ -241,6 +242,15 @@ def create_local_api_server(
                     self._send_json(HTTPStatus.OK, service.get_samples_overview(limit=limit))
                 elif path == "/api/briefing":
                     self._send_json(HTTPStatus.OK, service.get_raid_briefing())
+                elif path == "/api/triage":
+                    hp = int(q1("high_price")) if q1("high_price") else None
+                    self._send_json(HTTPStatus.OK, service.get_triage(high_price=hp))
+                elif path == "/api/preflight":
+                    self._send_json(HTTPStatus.OK, service.get_preflight())
+                elif path == "/api/games":
+                    self._send_json(HTTPStatus.OK, service.list_game_packs(include_templates=_parse_bool(q1("include_templates"))))
+                elif path == "/api/vision/templates":
+                    self._send_json(HTTPStatus.OK, service.get_vision_templates(item_id=q1("item_id") or None))
                 elif path == "/api/settings/overlay":
                     self._send_json(HTTPStatus.OK, service.get_overlay_settings())
                 elif m := _MAP_PINS_RE.match(path):
@@ -319,6 +329,12 @@ def create_local_api_server(
                     self._send_json(HTTPStatus.OK, service.reset_map_pin_override(body))
                 elif path == "/api/settings/overlay":
                     self._send_json(HTTPStatus.OK, service.update_overlay_settings(body))
+                elif path == "/api/triage/deposit":
+                    self._send_json(HTTPStatus.OK, service.deposit_triage(body))
+                elif path == "/api/vision/forget":
+                    self._send_json(HTTPStatus.OK, service.forget_vision_templates(body))
+                elif path == "/api/vision/reassign":
+                    self._send_json(HTTPStatus.OK, service.reassign_vision_templates(body))
                 elif path == "/api/samples/hotkey":
                     self._send_json(
                         HTTPStatus.OK,

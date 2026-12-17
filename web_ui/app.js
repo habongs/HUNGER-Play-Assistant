@@ -35,6 +35,7 @@ const state = {
   itemCategory: "",
   itemMacro: "ALL", // ALL | NEEDED | FUTURE | VALUABLE | EQUIP
   stashCleanup: null,
+  triage: null,
   stashObservedUsed: "",
   stashSyncPreview: null,
   stashSyncBusy: false,
@@ -52,6 +53,8 @@ const state = {
   // Settings Drawer (overlay + profiles + advanced samples)
   overlaySettings: null,
   samples: null,
+  preflight: null,
+  gamePacks: null,
   drawerMode: null, // 'item' | 'settings' | null
   selectedItemId: null,
   lastDbRevision: null,
@@ -179,7 +182,7 @@ async function loadCurrentViewData() {
       state.selectedBriefingMap = briefData.recommended_map_id || "jacques_bridge";
     }
   } else if (state.view === "stash") {
-    const [res, cleanupData] = await Promise.all([
+    const [res, cleanupData, triageData] = await Promise.all([
       api.items({
         q: state.itemQuery,
         category: state.itemCategory,
@@ -187,9 +190,11 @@ async function loadCurrentViewData() {
         limit: 400,
       }),
       api.stashCleanup(state.stashObservedUsed ? { observed_used: state.stashObservedUsed } : {}),
+      api.triage().catch(() => null),
     ]);
     state.items = res.items || [];
     state.stashCleanup = cleanupData;
+    state.triage = triageData;
   } else if (state.view === "quests") {
     const [qRes, mRes] = await Promise.all([
       api.quests({}),
@@ -593,7 +598,48 @@ function renderStash(root) {
         .join("")
     : `<tr><td colspan="5" class="empty-state">조건에 맞는 아이템이 없습니다.</td></tr>`;
 
+  const tr = state.triage;
+  const triagePanel =
+    tr && tr.bag_item_types > 0
+      ? `
+      <div class="panel" style="margin-bottom:14px; border-color: rgba(83, 242, 145, 0.28)">
+        <div class="panel-header">
+          <div>
+            <h2 class="panel-title">귀환 정산 (Post-Raid Triage · 가방 ${tr.bag_item_types}종 / ${tr.bag_total_units}개)</h2>
+            <div class="muted">즉시 판매 가능 품목 예상 수익: <strong style="color:var(--blue)">${esc(tr.safe_sell_total_formatted)}</strong></div>
+          </div>
+          <div class="chip-row" style="gap:6px">
+            <button type="button" class="btn btn-primary btn-sm" id="btn-triage-deposit-keep">보관품만 창고 반출</button>
+            <button type="button" class="btn btn-ghost btn-sm" id="btn-triage-deposit-all">가방 전체 반출</button>
+          </div>
+        </div>
+        <div class="chip-row" style="gap:8px; flex-wrap:wrap; margin-bottom:8px">
+          <span class="badge badge-essential">제출 가능 ${tr.counts?.turn_in_ready ?? 0}</span>
+          <span class="badge badge-ready">창고 보관 ${tr.counts?.keep_store ?? 0}</span>
+          <span class="badge badge-valuable">안전 판매 ${tr.counts?.safe_sell ?? 0} (${esc(tr.safe_sell_total_formatted)})</span>
+          <span class="badge badge-quest">확인 필요 ${tr.counts?.verify_needed ?? 0}</span>
+        </div>
+        ${
+          (tr.buckets?.turn_in_ready || []).length
+            ? `<div class="muted" style="font-size:12px; color:var(--green)">✓ 제출 가능: ${(tr.buckets.turn_in_ready || [])
+                .map((x) => `${esc(x.name_ko)} ×${x.bag_qty}`)
+                .join(", ")}</div>`
+            : ""
+        }
+        ${
+          (tr.buckets?.safe_sell || []).length
+            ? `<div class="muted" style="font-size:12px; margin-top:4px">₩ 안전 판매 상위: ${(tr.buckets.safe_sell || [])
+                .slice(0, 6)
+                .map((x) => `${esc(x.name_ko)} ×${x.bag_qty} (${esc(x.est_value_formatted)})`)
+                .join(" · ")}</div>`
+            : ""
+        }
+      </div>
+    `
+      : "";
+
   root.innerHTML = `
+    ${triagePanel}
     <div class="toolbar" style="margin-bottom:12px; flex-wrap:wrap; gap:8px">
       <input id="item-search" class="text-input" style="min-width:220px; flex:1" type="search" placeholder="아이템 한글·영문 검색 (/)" value="${esc(state.itemQuery)}" />
       <select id="item-category" class="select-input" style="width:140px">
@@ -635,6 +681,28 @@ function renderStash(root) {
     </div>
   `;
 
+  root.querySelector("#btn-triage-deposit-keep")?.addEventListener("click", async () => {
+    try {
+      const res = await api.depositTriage({ only_keep_buckets: true });
+      toast(`보관품 ${res.moved_types}종 (${res.moved_units}개)을 창고로 반출했습니다.`);
+      await loadCoreState();
+      await loadCurrentViewData();
+      renderView();
+    } catch (err) {
+      toast(err.message, "err");
+    }
+  });
+  root.querySelector("#btn-triage-deposit-all")?.addEventListener("click", async () => {
+    try {
+      const res = await api.depositTriage({ only_keep_buckets: false });
+      toast(`가방 전체 ${res.moved_types}종 (${res.moved_units}개)을 창고로 반출했습니다.`);
+      await loadCoreState();
+      await loadCurrentViewData();
+      renderView();
+    } catch (err) {
+      toast(err.message, "err");
+    }
+  });
   root.querySelector("#btn-toggle-stash-tools")?.addEventListener("click", () => {
     state.stashToolsOpen = !state.stashToolsOpen;
     renderView();
@@ -1355,8 +1423,12 @@ async function openItemDrawer(itemId) {
   document.getElementById("drawer-body").innerHTML = `<div class="empty-state">로딩 중...</div>`;
 
   try {
-    const { item } = await api.itemDetail(itemId);
+    const [{ item }, tmplStats] = await Promise.all([
+      api.itemDetail(itemId),
+      api.visionTemplates(itemId).catch(() => null),
+    ]);
     const d = item.decision;
+    const itTmpl = tmplStats?.item || { square_templates: 0, wide_templates: 0, tooltip_75: 0 };
     document.getElementById("drawer-title").textContent = item.ko;
     document.getElementById("drawer-body").innerHTML = `
       <div class="settings-section">
@@ -1401,6 +1473,21 @@ async function openItemDrawer(itemId) {
         </div>
         <button type="button" class="btn btn-primary" id="btn-dr-save" style="width:100%">저장</button>
       </div>
+
+      <div class="settings-section">
+        <div class="row-between" style="margin-bottom:6px">
+          <h3 style="margin:0; font-size:13px">인식 아이콘 교정 (1클릭 재학습)</h3>
+          <span class="muted mono" style="font-size:11px">일반 ${itTmpl.square_templates} · 무기 ${itTmpl.wide_templates} · 75B ${itTmpl.tooltip_75}</span>
+        </div>
+        <div class="muted" style="font-size:11.5px; margin-bottom:8px">다른 아이템과 아이콘이 섞였을 때 기억을 초기화하거나 올바른 아이템 ID로 즉시 이전합니다.</div>
+        <div style="display:flex; gap:6px; margin-bottom:8px">
+          <button type="button" class="btn btn-ghost btn-sm" id="btn-dr-forget" style="flex:1">이 아이템 아이콘 기억 지우기</button>
+        </div>
+        <div style="display:flex; gap:6px">
+          <input id="dr-reassign-to" class="text-input mono" placeholder="이전할 대상 item_id (예: ID_...)" style="flex:1" />
+          <button type="button" class="btn btn-ghost btn-sm" id="btn-dr-reassign">오인식 이동</button>
+        </div>
+      </div>
     `;
     document.getElementById("btn-dr-quote")?.addEventListener("click", async () => {
       try {
@@ -1438,6 +1525,26 @@ async function openItemDrawer(itemId) {
         toast(err.message, "err");
       }
     });
+    document.getElementById("btn-dr-forget")?.addEventListener("click", async () => {
+      try {
+        const res = await api.forgetTemplates({ item_id: item.id });
+        toast(`학습된 아이콘 ${res.total_removed}건을 초기화했습니다. 인게임에서 마우스를 올리면 새로 학습됩니다.`);
+        await openItemDrawer(item.id);
+      } catch (err) {
+        toast(err.message, "err");
+      }
+    });
+    document.getElementById("btn-dr-reassign")?.addEventListener("click", async () => {
+      try {
+        const toId = document.getElementById("dr-reassign-to").value.trim();
+        if (!toId) throw new Error("이전할 대상 item_id를 입력하세요.");
+        const res = await api.reassignTemplates({ from_item_id: item.id, to_item_id: toId });
+        toast(`${res.to_name_ko}(${toId})로 아이콘 ${res.total_moved}건을 이동했습니다.`);
+        await openItemDrawer(item.id);
+      } catch (err) {
+        toast(err.message, "err");
+      }
+    });
   } catch (err) {
     document.getElementById("drawer-body").innerHTML = `<div class="empty-state">${esc(err.message)}</div>`;
   }
@@ -1452,11 +1559,40 @@ async function openSettingsDrawer() {
   document.getElementById("drawer-body").innerHTML = `<div class="empty-state">설정을 불러오는 중...</div>`;
 
   try {
-    const [ov, samp] = await Promise.all([api.overlaySettings(), api.samples().catch(() => null)]);
+    const [ov, samp, preflight, games] = await Promise.all([
+      api.overlaySettings(),
+      api.samples().catch(() => null),
+      api.preflight().catch(() => null),
+      api.games().catch(() => null),
+    ]);
     state.overlaySettings = ov;
     state.samples = samp;
+    state.preflight = preflight;
+    state.gamePacks = games;
 
     const sampleCount = samp?.total ?? 0;
+    const pfRows = (preflight?.checks || [])
+      .map((c) => {
+        const cls = c.status === "ok" ? "badge-essential" : c.status === "warn" ? "badge-valuable" : "badge-quest";
+        const lbl = c.status === "ok" ? "정상" : c.status === "warn" ? "참고" : "오류";
+        return `
+          <div style="display:flex; flex-direction:column; gap:2px; padding:6px 8px; border:1px solid var(--border); border-radius:8px">
+            <div class="row-between">
+              <strong style="font-size:12px">${esc(c.label)}</strong>
+              <span class="badge ${cls}">${lbl}</span>
+            </div>
+            <div class="muted" style="font-size:11.5px">${esc(c.detail)}</div>
+            ${c.action_hint ? `<div style="font-size:11px; color:var(--accent)">→ ${esc(c.action_hint)}</div>` : ""}
+          </div>
+        `;
+      })
+      .join("");
+    const packRows = (games?.packs || [])
+      .map(
+        (p) =>
+          `<div class="row-between muted mono" style="font-size:11.5px"><span>${esc(p.display_name)} (${esc(p.game_id)})${p.is_template ? " [템플릿]" : ""}</span><span class="badge ${p.is_active ? "badge-essential" : "badge-neutral"}">${p.is_active ? "활성" : "대기"}</span></div>`
+      )
+      .join("");
     document.getElementById("drawer-body").innerHTML = `
       <div class="settings-section">
         <h3>인게임 오버레이 설정 (실시간 적용)</h3>
@@ -1551,6 +1687,12 @@ async function openSettingsDrawer() {
           </div>
           <button type="button" class="btn btn-ghost" id="btn-create-prof">프로필 생성</button>
         </div>
+      </div>
+
+      <div class="settings-section">
+        <h3>환경 자가진단 (Preflight) & 다중 게임 팩</h3>
+        <div style="display:flex; flex-direction:column; gap:6px; margin-bottom:10px">${pfRows || '<div class="muted">진단 정보 없음</div>'}</div>
+        <div style="display:flex; flex-direction:column; gap:4px">${packRows}</div>
       </div>
 
       <details class="settings-section">

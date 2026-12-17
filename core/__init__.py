@@ -1,8 +1,32 @@
 """Reusable, game-agnostic core library for local play assistants."""
 
+from core.capture_backends import (
+    DXGIDxcamCaptureBackend,
+    GDISrccopyCaptureBackend,
+    create_best_capture_backend,
+    detect_capture_backends,
+)
 from core.currency import decompose_currency, format_currency, value_per_slot
 from core.decision_rules import cadence_to_cycle_with_spec, parse_quest_tag_with_spec
+from core.frame_broker import (
+    CaptureBackend,
+    FrameSnapshot,
+    FunctionCaptureBackend,
+    SharedFrameBroker,
+    compute_fast_fingerprint,
+)
+from core.game_pack import GamePackInfo, PreflightCheckItem, discover_game_packs, run_preflight_check
+from core.hud_context import HUD_CONTEXT_HEADERS, resolve_hud_context
 from core.icon_first import IconCandidate, IconFirstDecision, decide_icon_first_hover
+from core.icon_override import (
+    forget_item_templates,
+    get_item_template_stats,
+    reassign_item_templates,
+)
+from core.matching_math import extract_fused_template_features, fused_descriptor_dim
+from core.native_ocr import NativeOcrResult, NativeWinRtOcrEngine, OcrLineBox, OcrWordBox, detect_ocr_backends
+from core.paths import app_home_dir, is_frozen, resolve_resource, resource_root
+from core.triage import TriageItem, build_post_raid_triage, deposit_bag_to_stash
 from core.sample_collector import (
     FolderWatchSampleCollector,
     SampleMetadata,
@@ -58,10 +82,17 @@ from core.window_match import (
 )
 
 __all__ = [
+    "CaptureBackend",
     "CaptureBoundsSpec",
     "CurrencySpec",
+    "DXGIDxcamCaptureBackend",
     "FolderWatchSampleCollector",
+    "FrameSnapshot",
+    "FunctionCaptureBackend",
+    "GDISrccopyCaptureBackend",
+    "GamePackInfo",
     "GameSpec",
+    "HUD_CONTEXT_HEADERS",
     "HighlightColorSpec",
     "IconCandidate",
     "IconFirstDecision",
@@ -69,32 +100,52 @@ __all__ = [
     "IconMaskSpec",
     "LandmarkSpec",
     "MaskRect",
+    "NativeOcrResult",
+    "NativeWinRtOcrEngine",
+    "OcrLineBox",
+    "OcrWordBox",
+    "PreflightCheckItem",
     "QtyRegionSpec",
     "QuestTagRuleSpec",
     "RecommendationSpec",
     "RegionCropSpec",
     "SampleMetadata",
+    "SharedFrameBroker",
+    "TriageItem",
     "VisionGridSpec",
     "WindowMatchSpec",
     "WindowsHotkeySampleCollector",
+    "app_home_dir",
+    "build_post_raid_triage",
     "build_slot_mask_rows",
     "cadence_to_cycle_with_spec",
     "capture_foreground_game_sample",
+    "compute_fast_fingerprint",
     "compute_hover_capture_box",
     "compute_region_crop_box",
     "compute_wide_slot_width",
+    "create_best_capture_backend",
     "decide_icon_first_hover",
     "decompose_currency",
     "default_samples_dir",
     "delete_sample",
+    "deposit_bag_to_stash",
+    "detect_capture_backends",
+    "detect_ocr_backends",
     "detect_screenshot_dirs",
+    "discover_game_packs",
     "encode_bgra_to_png",
     "expected_pitch_for_width",
+    "extract_fused_template_features",
+    "forget_item_templates",
     "format_currency",
+    "fused_descriptor_dim",
     "game_spec_from_dict",
     "get_active_game_spec",
     "get_game_spec",
+    "get_item_template_stats",
     "import_folder_screenshots",
+    "is_frozen",
     "is_valid_slot_rect",
     "list_registered_games",
     "list_samples",
@@ -103,9 +154,14 @@ __all__ = [
     "parse_quest_tag_with_spec",
     "qty_crop_bounds",
     "read_image_dimensions",
+    "reassign_item_templates",
     "rect_contains",
     "register_game_spec",
+    "resolve_hud_context",
+    "resolve_resource",
     "resolve_sample_image_path",
+    "resource_root",
+    "run_preflight_check",
     "save_sample_bundle",
     "set_active_game_spec",
     "slot_size_from_pitch",
