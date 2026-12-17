@@ -15,10 +15,15 @@ import subprocess
 import sys
 
 ROOT = Path(__file__).resolve().parent.parent
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from core.icon_asset import ensure_exe_icon_file
 
 
 def build_command(*, onefile: bool = False, console: bool = False, name: str = "PlayAssistant") -> list[str]:
     sep = ";" if sys.platform.startswith("win") else ":"
+    ico_path = ensure_exe_icon_file(ROOT / "build" / "play_assistant.ico")
     datas = [
         (ROOT / "web_ui", "web_ui"),
         (ROOT / "games", "games"),
@@ -32,6 +37,8 @@ def build_command(*, onefile: bool = False, console: bool = False, name: str = "
         "--clean",
         "--name",
         name,
+        "--icon",
+        str(ico_path),
         "--onefile" if onefile else "--onedir",
         "--console" if console else "--windowed",
     ]
@@ -47,9 +54,12 @@ def build_command(*, onefile: bool = False, console: bool = False, name: str = "
         "core.frame_broker",
         "core.game_pack",
         "core.hud_context",
+        "core.icon_asset",
         "core.icon_override",
         "core.matching_math",
         "core.native_ocr",
+        "core.system_tray",
+        "core.translation_rollback",
         "core.triage",
         "core.sample_collector",
         "games.hunger",

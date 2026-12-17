@@ -5,7 +5,9 @@ from pathlib import Path
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox
 from core.app_log import close_file_handlers, get_logger, install_tk_exception_hook, setup_logging
+from core.game_pack import discover_game_packs, save_launcher_config
 from core.game_spec import get_active_game_spec
+from core.system_tray import SystemTrayController, TrayStateSnapshot
 from radial_menu import (
     DEFAULT_RADIAL_KEY,
     RADIAL_KEY_PRESETS,
@@ -58,8 +60,17 @@ def detail_panel(pane):
 
 
 class App:
-    def __init__(self, root, *, start_companion: bool = False, open_dashboard: bool = True):
+    def __init__(
+        self,
+        root,
+        *,
+        start_companion: bool = False,
+        open_dashboard: bool = True,
+        start_minimized_to_tray: bool = False,
+        enable_tray: bool = True,
+    ):
         self.root = root
+        self.game_spec = get_active_game_spec()
         self.s = Store(DB)
         self.selected = None
         self.job = None
@@ -68,11 +79,15 @@ class App:
         self.results = queue.Queue()
         self.hotkeys = []
         self.hot_events = queue.Queue()
+        self.tray_events = queue.Queue()
         self.hot_thread_id = None
         self.windows = {}
         self.companion = None
         self.mini_bar = None
-        root.title(f"{GAME_SPEC.app_title_prefix} · v1.0.3")
+        self.tray = None
+        self._enable_tray = bool(enable_tray)
+        self._start_minimized_to_tray = bool(start_minimized_to_tray)
+        root.title(f"{self.game_spec.app_title_prefix} · v1.3.0")
         root.geometry("1160x780")
         root.minsize(920, 640)
         style = ttk.Style(root)
@@ -266,15 +281,88 @@ class App:
         self.root.withdraw()
         self.root.protocol("WM_DELETE_WINDOW", self.hide_advanced_window)
         self.mini_bar = MiniControlBar(self)
+        if self._enable_tray:
+            try:
+                self.tray = SystemTrayController(
+                    snapshot_provider=self._build_tray_snapshot,
+                    on_action=lambda act, arg="": self.tray_events.put((act, arg)),
+                )
+                self.tray.start()
+            except Exception:
+                _LOG.exception("Failed to start SystemTrayController")
+                self.tray = None
+        if self._start_minimized_to_tray and self.tray is not None and self.tray.is_running:
+            self.mini_bar.hide_to_tray(quiet=True)
         self.hover.sync_live_overlay_settings()
         if self.companion and open_dashboard:
             self.companion.open_browser()
             self.mini_bar.set_status(
                 f"통합 실행 완료 ({self.companion.url}) · F5 퀘스트 · F6 오버레이 · [ 성장 · ] 지도 핀"
             )
+        self.sync_mini_bar()
+
+    def _build_tray_snapshot(self) -> TrayStateSnapshot:
+        try:
+            prof_tag = self.s.profiles.active().display_tag
+        except Exception:
+            prof_tag = ""
+        packs = discover_game_packs(include_templates=False)
+        avail = tuple((p.game_id, p.display_name) for p in packs) or ((self.game_spec.game_id, self.game_spec.display_name),)
+        ov_on = bool(self.hover.session or self.hover.full_session)
+        mb_vis = bool(self.mini_bar is not None and self.mini_bar.winfo_viewable())
+        hud_on = bool(getattr(self.hover, "hotkey_hud", None) and self.hover.hotkey_hud.enabled)
+        url = self.companion.url if (self.companion and self.companion.url) else "http://127.0.0.1:4173"
+        return TrayStateSnapshot(
+            game_id=self.game_spec.game_id,
+            game_name=self.game_spec.display_name,
+            profile_tag=prof_tag,
+            dashboard_url=url,
+            overlay_on=ov_on,
+            mini_bar_visible=mb_vis,
+            hotkey_hud_on=hud_on,
+            available_games=avail,
+        )
+
+    def _handle_tray_action(self, action: str, arg: str = "") -> None:
+        if action == "open_dashboard":
+            if self.companion and self.companion.url:
+                self.companion.open_browser()
+            elif self.mini_bar is not None:
+                self.mini_bar.show()
+        elif action == "show_mini_bar":
+            if self.mini_bar is not None:
+                self.mini_bar.show()
+        elif action == "toggle_mini_bar":
+            if self.mini_bar is not None:
+                if self.mini_bar.winfo_viewable():
+                    self.mini_bar.hide_to_tray()
+                else:
+                    self.mini_bar.show()
+        elif action == "toggle_overlay":
+            if self.mini_bar is not None:
+                self.mini_bar._toggle_overlay()
+            else:
+                self.toggle_hud()
+        elif action == "toggle_hotkey_hud":
+            self.hover.toggle_hotkey_hud()
+        elif action == "select_game" and arg:
+            try:
+                save_launcher_config(active_game_id=arg)
+                if self.mini_bar is not None:
+                    self.mini_bar.set_status(f"기본 게임 팩이 '{arg}'로 저장됨 (다음 실행 시 적용)")
+            except Exception as exc:
+                _LOG.warning("Failed to save game pack selection: %s", exc)
+        elif action == "open_advanced":
+            self.show_advanced_window()
+        elif action == "quit":
+            self.close()
+            return
+        self.sync_mini_bar()
 
     def is_host_active(self) -> bool:
-        """True while either the sleek Mini Control Bar or the legacy desktop window is open."""
+        """True while the Mini Control Bar, Windows System Tray host, or legacy desktop window is active."""
+        if self.tray is not None and self.tray.is_running:
+            return True
         if self.mini_bar is not None:
             return bool(self.mini_bar.winfo_viewable() or self.root.winfo_viewable())
         return bool(self.root.winfo_viewable())
@@ -283,6 +371,11 @@ class App:
         if self.mini_bar is not None:
             try:
                 self.mini_bar.refresh()
+            except Exception:
+                pass
+        if self.tray is not None and self.tray.is_running:
+            try:
+                self.tray.update_snapshot()
             except Exception:
                 pass
 
@@ -577,6 +670,14 @@ class App:
                     self.status.set("전역 F6/F7 등록 충돌: 창 내부 버튼을 사용하세요.")
         except queue.Empty:
             pass
+        try:
+            while True:
+                t_act, t_arg = self.tray_events.get_nowait()
+                self._handle_tray_action(t_act, t_arg)
+        except queue.Empty:
+            pass
+        if not self.root.winfo_exists():
+            return
         self.root.after(100, self.poll_hotkeys)
 
     def show_main(self):
@@ -917,6 +1018,12 @@ class App:
         if self.tool("growth"):
             self.tool("growth").close()
         self.hover.close()
+        if self.tray is not None:
+            tr, self.tray = self.tray, None
+            try:
+                tr.stop()
+            except Exception:
+                _LOG.exception("Error stopping SystemTrayController")
         if self.mini_bar is not None:
             bar, self.mini_bar = self.mini_bar, None
             bar.destroy()
@@ -933,7 +1040,8 @@ class App:
         self.root.destroy()
 
 
-if __name__ == "__main__":
+def main(argv: list[str] | None = None) -> None:
+    args_list = list(sys.argv[1:] if argv is None else argv)
     setup_logging("desktop")
     if sys.platform == "win32":
         try:
@@ -942,6 +1050,17 @@ if __name__ == "__main__":
             ctypes.windll.shcore.SetProcessDpiAwareness(2)
     root = tk.Tk()
     install_tk_exception_hook(root, _LOG)
-    legacy_flag = "--legacy" in sys.argv
-    app = App(root, start_companion=not legacy_flag, open_dashboard=not legacy_flag)
+    legacy_flag = "--legacy" in args_list
+    no_web_flag = "--no-web" in args_list
+    min_tray_flag = "--minimized-tray" in args_list
+    App(
+        root,
+        start_companion=not legacy_flag,
+        open_dashboard=(not legacy_flag and not no_web_flag),
+        start_minimized_to_tray=min_tray_flag,
+    )
     root.mainloop()
+
+
+if __name__ == "__main__":
+    main()

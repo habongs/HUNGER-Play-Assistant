@@ -251,6 +251,9 @@ def create_local_api_server(
                     self._send_json(HTTPStatus.OK, service.list_game_packs(include_templates=_parse_bool(q1("include_templates"))))
                 elif path == "/api/vision/templates":
                     self._send_json(HTTPStatus.OK, service.get_vision_templates(item_id=q1("item_id") or None))
+                elif path == "/api/translations/history":
+                    preview = int(q1("preview_limit", "6"))
+                    self._send_json(HTTPStatus.OK, service.get_translation_history(preview_limit=preview))
                 elif path == "/api/settings/overlay":
                     self._send_json(HTTPStatus.OK, service.get_overlay_settings())
                 elif m := _MAP_PINS_RE.match(path):
@@ -335,6 +338,10 @@ def create_local_api_server(
                     self._send_json(HTTPStatus.OK, service.forget_vision_templates(body))
                 elif path == "/api/vision/reassign":
                     self._send_json(HTTPStatus.OK, service.reassign_vision_templates(body))
+                elif path == "/api/games/select":
+                    self._send_json(HTTPStatus.OK, service.select_game_pack(body))
+                elif path == "/api/translations/rollback":
+                    self._send_json(HTTPStatus.OK, service.rollback_translations(body))
                 elif path == "/api/samples/hotkey":
                     self._send_json(
                         HTTPStatus.OK,

@@ -1,5 +1,18 @@
 # 변경 이력
 
+## v1.3.0 — 2026-12-17
+
+### `.exe` 시스템 트레이 상주, 다해상도 아이콘 임베딩, 게임 팩 런타임 전환 & 한글패치 1클릭 번역 롤백
+- **무의존 64비트 Win32 시스템 트레이 컨트롤러 & 다해상도 `.ico` 생성기 (`core/system_tray.py`, `core/icon_asset.py`, `app.py`, `mini_bar.py`, `build_tools/build_exe.py`)**:
+  - 외부 패키지(`pystray`/`Pillow`) 없이 표준 `struct`+`zlib`만으로 다크 전술 엠블럼 PNG 및 다해상도(16/32/48/64px) `.ico`를 생성해 PyInstaller `--icon`과 Win32 `CreateIconFromResourceEx` 인메모리 트레이 아이콘(활성 민트색 / 대기 시안색)에 공통 활용합니다.
+  - 미니 컨트롤 바에 **`▽` (트레이로 숨김)** 버튼을 추가해 화면에 플로팅 바를 띄우지 않고도 전역 단축키(`F5`/`F6`/`[`/`]`/라디얼 휠)와 내장 웹 컴패니언(`127.0.0.1:4173`)을 그대로 사용할 수 있으며, 트레이 우클릭 메뉴(웹 대시보드 / 미니 바 표시 / 오버레이 토글 / 단축키 HUD 토글 / 게임 팩 선택 / 고급 관리창 / 종료)와 종료 시 `NIM_DELETE` 깔끔한 정리를 지원합니다.
+- **영구 런처 설정 & 무콘솔 기동 (`core/game_pack.py`, `launcher.py`, `core/api_service.py`, `local_api.py`, `START.bat`)**:
+  - `%LOCALAPPDATA%\PlayAssistant\launcher_config.json`에 기본 게임 팩(`active_game_id`), 포트, **실행 시 트레이로 조용히 시작(`start_minimized_to_tray`)** 옵션을 영구 저장하고 `POST /api/games/select` 및 웹 `⚙ 설정` UI와 연결했습니다.
+  - `launcher.py`의 중복 실행 브라우저 재활성화 호출(`open_browser`)을 보완하고, `START.bat`이 빌드된 `PlayAssistant.exe` 또는 `.venv\Scripts\pythonw.exe`를 우선 기동해 검은 CMD 콘솔 창이 남지 않도록 개선했습니다.
+- **한글패치 번역 이력 조회 & 1클릭 롤백 엔진 (`core/translation_rollback.py`, `core/api_service.py`, `local_api.py`, `web_ui/api.js`, `web_ui/app.js`)**:
+  - `GET /api/translations/history`, `POST /api/translations/rollback` API와 웹 `⚙ 설정 · 고급` 서랍의 **한글패치 번역 이력 & 1클릭 롤백** 섹션을 신설했습니다.
+  - 개인 창고/가방 보유량(`HA_StashInventory`), 퀘스트 진행도(`HA_UserQuestProgress`), 과거 검색 별칭(`aliases`)을 100% 보존한 채 **`직전 패치 취소(undo_latest)`**, **`특정 패치 시점 복원(restore_to)`**, **`원본 기본명 초기화(reset_base)`**를 단일 트랜잭션으로 수행합니다(`test_v130_tray_rollback_and_launcher.py` 4건 통과).
+
 ## v1.2.0 — 2026-12-17
 
 ### OpenCV/OCR 인식 엔진 2차 고도화, 맥락형 단축키 HUD & 1클릭 아이콘 오인식 교정

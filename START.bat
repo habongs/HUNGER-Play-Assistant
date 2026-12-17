@@ -1,15 +1,27 @@
 @echo off
 cd /d "%~dp0"
+if exist "dist\PlayAssistant\PlayAssistant.exe" (
+    start "" "dist\PlayAssistant\PlayAssistant.exe" %*
+    exit /b 0
+)
+if exist "dist\PlayAssistant.exe" (
+    start "" "dist\PlayAssistant.exe" %*
+    exit /b 0
+)
+if exist ".venv\Scripts\pythonw.exe" (
+    start "" ".venv\Scripts\pythonw.exe" launcher.py %*
+    exit /b 0
+)
 if exist ".venv\Scripts\python.exe" (
-    ".venv\Scripts\python.exe" app.py
+    ".venv\Scripts\python.exe" launcher.py %*
 ) else if exist "%LOCALAPPDATA%\Programs\Python\Python313\python.exe" (
-    "%LOCALAPPDATA%\Programs\Python\Python313\python.exe" app.py
+    "%LOCALAPPDATA%\Programs\Python\Python313\python.exe" launcher.py %*
 ) else (
     where py >nul 2>nul
     if not errorlevel 1 (
-    py -3 app.py
+        py -3 launcher.py %*
     ) else (
-        python app.py
+        python launcher.py %*
     )
 )
 if errorlevel 1 pause

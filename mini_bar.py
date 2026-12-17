@@ -54,8 +54,9 @@ class MiniControlBar:
 
     def __init__(self, app):
         self.app = app
+        gname = getattr(getattr(app, "game_spec", None), "display_name", "HUNGER")
         self.win = tk.Toplevel(app.root, bg=_BORDER)
-        self.win.title("HUNGER Assistant · v1.0.3")
+        self.win.title(f"{gname} Assistant · v1.3.0")
         self.win.overrideredirect(True)
         self.win.resizable(False, False)
         self.win.protocol("WM_DELETE_WINDOW", self._on_close)
@@ -87,7 +88,7 @@ class MiniControlBar:
         self.dot = tk.Label(self.brand, text="●", bg=_BG, fg=_AMBER, font=("맑은 고딕", 10, "bold"), cursor="fleur")
         self.dot.pack(side="left", padx=(0, 4))
         self.title_lbl = tk.Label(
-            self.brand, text="HUNGER", bg=_BG, fg=_FG, font=("맑은 고딕", 9, "bold"), cursor="fleur"
+            self.brand, text=gname, bg=_BG, fg=_FG, font=("맑은 고딕", 9, "bold"), cursor="fleur"
         )
         self.title_lbl.pack(side="left")
         self.profile_var = tk.StringVar(value="")
@@ -151,6 +152,11 @@ class MiniControlBar:
 
         self.btn_collapse = self._make_icon_btn(self.win_ctrl, "◀", self._toggle_collapse, fg=_MUTED)
         self.btn_collapse.pack(side="left", padx=(0, 3))
+
+        self.btn_tray = self._make_icon_btn(
+            self.win_ctrl, "▽", self.hide_to_tray, fg=_MUTED
+        )
+        self.btn_tray.pack(side="left", padx=(0, 3))
 
         self.btn_close = self._make_icon_btn(
             self.win_ctrl, "×", self._on_close, fg=_MUTED, hover_bg=_DANGER_BG, hover_fg=_DANGER
@@ -430,11 +436,27 @@ class MiniControlBar:
         except tk.TclError:
             return False
 
+    def hide_to_tray(self, *, quiet: bool = False) -> None:
+        """Hide the floating Mini Control Bar into the Windows System Tray while keeping hotkeys alive."""
+        tray_obj = getattr(self.app, "tray", None)
+        if tray_obj is None or not tray_obj.is_running:
+            if not quiet:
+                self.set_status("시스템 트레이가 비활성 상태입니다 (◀ 버튼으로 접을 수 있습니다).")
+            return
+        self._save_position()
+        self.win.withdraw()
+        self.app.sync_mini_bar()
+
     def show(self) -> None:
         if self.win.winfo_exists():
             self.win.deiconify()
             self.win.lift()
             self.refresh()
+            if getattr(self.app, "tray", None) is not None:
+                try:
+                    self.app.tray.update_snapshot()
+                except Exception:
+                    pass
 
     def destroy(self) -> None:
         if self.win.winfo_exists():

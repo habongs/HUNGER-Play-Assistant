@@ -87,8 +87,11 @@ export const api = {
   depositTriage: (payload = {}) => request("POST", "/api/triage/deposit", payload),
   preflight: () => request("GET", "/api/preflight"),
   games: () => request("GET", "/api/games?include_templates=1"),
+  selectGamePack: (payload) => request("POST", "/api/games/select", payload),
   visionTemplates: (item_id = "") =>
     request("GET", `/api/vision/templates${item_id ? `?item_id=${encodeURIComponent(item_id)}` : ""}`),
   forgetTemplates: (payload) => request("POST", "/api/vision/forget", payload),
   reassignTemplates: (payload) => request("POST", "/api/vision/reassign", payload),
+  translationHistory: () => request("GET", "/api/translations/history"),
+  rollbackTranslations: (payload) => request("POST", "/api/translations/rollback", payload),
 };

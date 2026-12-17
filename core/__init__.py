@@ -15,8 +15,18 @@ from core.frame_broker import (
     SharedFrameBroker,
     compute_fast_fingerprint,
 )
-from core.game_pack import GamePackInfo, PreflightCheckItem, discover_game_packs, run_preflight_check
+from core.game_pack import (
+    GamePackInfo,
+    LauncherConfig,
+    PreflightCheckItem,
+    default_launcher_config_path,
+    discover_game_packs,
+    load_launcher_config,
+    run_preflight_check,
+    save_launcher_config,
+)
 from core.hud_context import HUD_CONTEXT_HEADERS, resolve_hud_context
+from core.icon_asset import build_tactical_ico_bytes, ensure_exe_icon_file, render_tactical_emblem_png
 from core.icon_first import IconCandidate, IconFirstDecision, decide_icon_first_hover
 from core.icon_override import (
     forget_item_templates,
@@ -26,6 +36,14 @@ from core.icon_override import (
 from core.matching_math import extract_fused_template_features, fused_descriptor_dim
 from core.native_ocr import NativeOcrResult, NativeWinRtOcrEngine, OcrLineBox, OcrWordBox, detect_ocr_backends
 from core.paths import app_home_dir, is_frozen, resolve_resource, resource_root
+from core.system_tray import (
+    SystemTrayController,
+    TrayMenuItem,
+    TrayStateSnapshot,
+    build_tray_menu_spec,
+    build_tray_tooltip,
+)
+from core.translation_rollback import list_translation_batches, rollback_translation_batch
 from core.triage import TriageItem, build_post_raid_triage, deposit_bag_to_stash
 from core.sample_collector import (
     FolderWatchSampleCollector,
@@ -99,6 +117,7 @@ __all__ = [
     "IconFirstSpec",
     "IconMaskSpec",
     "LandmarkSpec",
+    "LauncherConfig",
     "MaskRect",
     "NativeOcrResult",
     "NativeWinRtOcrEngine",
@@ -111,6 +130,9 @@ __all__ = [
     "RegionCropSpec",
     "SampleMetadata",
     "SharedFrameBroker",
+    "SystemTrayController",
+    "TrayMenuItem",
+    "TrayStateSnapshot",
     "TriageItem",
     "VisionGridSpec",
     "WindowMatchSpec",
@@ -118,6 +140,9 @@ __all__ = [
     "app_home_dir",
     "build_post_raid_triage",
     "build_slot_mask_rows",
+    "build_tactical_ico_bytes",
+    "build_tray_menu_spec",
+    "build_tray_tooltip",
     "cadence_to_cycle_with_spec",
     "capture_foreground_game_sample",
     "compute_fast_fingerprint",
@@ -127,6 +152,7 @@ __all__ = [
     "create_best_capture_backend",
     "decide_icon_first_hover",
     "decompose_currency",
+    "default_launcher_config_path",
     "default_samples_dir",
     "delete_sample",
     "deposit_bag_to_stash",
@@ -135,6 +161,7 @@ __all__ = [
     "detect_screenshot_dirs",
     "discover_game_packs",
     "encode_bgra_to_png",
+    "ensure_exe_icon_file",
     "expected_pitch_for_width",
     "extract_fused_template_features",
     "forget_item_templates",
@@ -149,7 +176,9 @@ __all__ = [
     "is_valid_slot_rect",
     "list_registered_games",
     "list_samples",
+    "list_translation_batches",
     "load_game_spec",
+    "load_launcher_config",
     "matches_game_window",
     "parse_quest_tag_with_spec",
     "qty_crop_bounds",
@@ -157,11 +186,14 @@ __all__ = [
     "reassign_item_templates",
     "rect_contains",
     "register_game_spec",
+    "render_tactical_emblem_png",
     "resolve_hud_context",
     "resolve_resource",
     "resolve_sample_image_path",
     "resource_root",
+    "rollback_translation_batch",
     "run_preflight_check",
+    "save_launcher_config",
     "save_sample_bundle",
     "set_active_game_spec",
     "slot_size_from_pitch",

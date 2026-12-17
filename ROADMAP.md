@@ -172,11 +172,14 @@
 - [x] **1클릭 아이콘 오인식 교정 루프 (`core/icon_override.py`, `/api/vision/templates`, `/api/vision/forget`, `/api/vision/reassign`, `web_ui/app.js`)**: 웹 아이템 상세 서랍에서 특정 품목 템플릿 초기화(재학습) 및 다른 아이템 ID로의 1클릭 이전 지원
 - [x] **고속 캡처 백엔드(`core/capture_backends.py`) · `HoverBar` 공유 프레임 브로커 통합 · 맥락형 단축키 HUD(`core/hud_context.py`, `hotkey_hud.py`, `hover_ui.py`)**: `dxcam` DXGI / 순수 `SRCCOPY` 자동 선택, `HoverBar` 전역 `SharedFrameBroker` 연결 및 현재 게임 화면(필드/인벤·창고/지도/성장)별 핵심 단축키 강조(`test_v120_vision_ocr_and_context_hud.py` 통과)
 
-## 차기 마일스톤 · 타 게임 범용 프레임워크 완성 로드맵 (`v1.3` → `v2.0`)
+## v1.3.0 · `.exe` 시스템 트레이 상주, 게임 팩 런타임 전환 & 한글패치 번역 롤백 (2026-12-17)
 
-### v1.3.0 · `.exe` 완성 & 트레이 아이콘 배포화
-- [ ] 집 PC(`.venv` OpenCV 포함 환경)에서 `python build_tools/build_exe.py`로 실제 `PlayAssistant.exe` 생성·실게임 검증(QHD/혼합 DPI/단축키 HUD/마우스 측면 라디얼 휠 포함)
-- [ ] Windows 시스템 트레이 아이콘(우클릭 메뉴: 대시보드 열기 / 오버레이 토글 / 게임 팩 전환 / 종료) 및 번역 롤백 UI 추가
+- [x] **무의존 Win32 시스템 트레이 컨트롤러 & 다해상도 `.ico` 생성기 (`core/system_tray.py`, `core/icon_asset.py`, `app.py`, `mini_bar.py`, `build_tools/build_exe.py`)**: 외부 패키지 없이 64비트 안전 `Shell_NotifyIconW` 트레이 상주(우클릭 메뉴: 대시보드 열기 / 미니 바 표시 / 오버레이 토글 / 단축키 HUD 토글 / 게임 팩 전환 / 종료), 미니 바 `▽` 트레이 최소화(단축키·웹 서버 유지), PyInstaller `--icon` 전술 `.ico`(16·32·48·64px) 자동 생성·임베딩
+- [x] **영구 런처 설정 & 무콘솔 기동 (`core/game_pack.py`, `launcher.py`, `/api/games/select`, `START.bat`)**: `%LOCALAPPDATA%\PlayAssistant\launcher_config.json`에 기본 게임 팩·트레이 시작 설정 저장, `START.bat`의 `PlayAssistant.exe` / `pythonw.exe` 무콘솔 우선 호출
+- [x] **한글패치 번역 이력 조회 & 1클릭 롤백 UI (`core/translation_rollback.py`, `/api/translations/history`, `/api/translations/rollback`, `web_ui/app.js`)**: 패치별 변경 내역 미리보기 및 `직전 패치 취소` / `특정 시점 복원` / `원본 기본명 초기화`(개인 재고·퀘스트 진행도·검색 별칭 100% 보존, `test_v130_tray_rollback_and_launcher.py` 통과)
+- [ ] 집 게이밍 PC(`.venv` OpenCV 포함 환경)에서 `python build_tools/build_exe.py`로 실제 `PlayAssistant.exe` 생성·실게임 검증(QHD/혼합 DPI/트레이 상주/단축키 HUD/마우스 측면 라디얼 휠 포함)
+
+## 차기 마일스톤 · 타 게임 범용 프레임워크 완성 로드맵 (`v2.0`)
 
 ### v2.0.0 · 거대 파일 분해 · 데이터 JSON 외부화 · 제2의 게임 팩 검증
 - [ ] 대형 단일 파일(`growth.py`, `quest_ocr.py`, `web_ui/app.js`, `quest_map_guide.py`, `core/api_service.py`) 도메인별 모듈 분해

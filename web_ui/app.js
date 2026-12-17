@@ -1559,16 +1559,18 @@ async function openSettingsDrawer() {
   document.getElementById("drawer-body").innerHTML = `<div class="empty-state">설정을 불러오는 중...</div>`;
 
   try {
-    const [ov, samp, preflight, games] = await Promise.all([
+    const [ov, samp, preflight, games, transHist] = await Promise.all([
       api.overlaySettings(),
       api.samples().catch(() => null),
       api.preflight().catch(() => null),
       api.games().catch(() => null),
+      api.translationHistory().catch(() => null),
     ]);
     state.overlaySettings = ov;
     state.samples = samp;
     state.preflight = preflight;
     state.gamePacks = games;
+    state.translationHistory = transHist;
 
     const sampleCount = samp?.total ?? 0;
     const pfRows = (preflight?.checks || [])
@@ -1587,12 +1589,49 @@ async function openSettingsDrawer() {
         `;
       })
       .join("");
+    const launcherCfg = games?.launcher_config || { active_game_id: games?.active_game_id || "hunger", start_minimized_to_tray: false };
     const packRows = (games?.packs || [])
-      .map(
-        (p) =>
-          `<div class="row-between muted mono" style="font-size:11.5px"><span>${esc(p.display_name)} (${esc(p.game_id)})${p.is_template ? " [템플릿]" : ""}</span><span class="badge ${p.is_active ? "badge-essential" : "badge-neutral"}">${p.is_active ? "활성" : "대기"}</span></div>`
-      )
+      .map((p) => {
+        const isNextDefault = launcherCfg.active_game_id === p.game_id;
+        const actionBtn = p.is_template
+          ? `<span class="badge badge-neutral">템플릿</span>`
+          : isNextDefault
+            ? `<span class="badge badge-essential">${p.is_active ? "현재 활성" : "다음 실행 적용"}</span>`
+            : `<button type="button" class="btn btn-ghost btn-sm" data-select-game="${esc(p.game_id)}">기본 팩 지정</button>`;
+        return `<div class="row-between muted mono" style="font-size:11.5px; padding:4px 0">
+          <span>${esc(p.display_name)} (${esc(p.game_id)})</span>
+          <span>${actionBtn}</span>
+        </div>`;
+      })
       .join("");
+
+    const tBatches = transHist?.batches || [];
+    const transRows = tBatches.length
+      ? tBatches
+          .map((b) => {
+            const previews = (b.sample_changes || [])
+              .slice(0, 4)
+              .map((s) => `${esc(s.old)} → <strong style="color:var(--text-0)">${esc(s.new)}</strong>`)
+              .join(" · ");
+            const actBtn = b.is_latest
+              ? `<button type="button" class="btn btn-ghost btn-sm" data-trans-rollback="undo_latest">이 패치 취소</button>`
+              : `<button type="button" class="btn btn-ghost btn-sm" data-trans-rollback="restore_to" data-trans-sha="${esc(b.sha)}">이 시점으로 복원</button>`;
+            return `
+              <div style="display:flex; flex-direction:column; gap:4px; padding:8px; border:1px solid var(--border); border-radius:8px">
+                <div class="row-between">
+                  <span class="mono" style="font-size:11.5px">
+                    <strong>#${esc(b.short_sha)}</strong> · ${b.changed_count}종 변경
+                    ${b.is_current ? '<span class="badge badge-essential" style="margin-left:4px">현재</span>' : ""}
+                  </span>
+                  ${actBtn}
+                </div>
+                <div class="muted" style="font-size:11px">${esc(b.imported_at || "-")}</div>
+                ${previews ? `<div class="muted" style="font-size:11px">${previews}</div>` : ""}
+              </div>
+            `;
+          })
+          .join("")
+      : `<div class="muted" style="font-size:11.5px">기록된 한글패치 변경 이력이 없습니다 (원본 카탈로그 명칭 사용 중).</div>`;
     document.getElementById("drawer-body").innerHTML = `
       <div class="settings-section">
         <h3>인게임 오버레이 설정 (실시간 적용)</h3>
@@ -1690,9 +1729,28 @@ async function openSettingsDrawer() {
       </div>
 
       <div class="settings-section">
-        <h3>환경 자가진단 (Preflight) & 다중 게임 팩</h3>
+        <h3>환경 자가진단 (Preflight) · 다중 게임 팩 · 트레이 런처</h3>
         <div style="display:flex; flex-direction:column; gap:6px; margin-bottom:10px">${pfRows || '<div class="muted">진단 정보 없음</div>'}</div>
-        <div style="display:flex; flex-direction:column; gap:4px">${packRows}</div>
+        <div style="display:flex; flex-direction:column; gap:4px; margin-bottom:10px">${packRows}</div>
+        <label style="display:flex; align-items:center; gap:8px; cursor:pointer; font-size:12px">
+          <input id="set-min-tray" type="checkbox" ${launcherCfg.start_minimized_to_tray ? "checked" : ""} />
+          <span><strong>PlayAssistant.exe 실행 시 시스템 트레이로 조용히 시작</strong> (미니 바·브라우저 자동 팝업 생략)</span>
+        </label>
+      </div>
+
+      <div class="settings-section">
+        <div class="row-between" style="margin-bottom:6px">
+          <h3 style="margin:0">한글패치 번역 이력 & 1클릭 롤백</h3>
+          ${
+            transHist?.can_reset_to_base
+              ? `<button type="button" class="btn btn-ghost btn-sm" id="btn-trans-reset-base">원본 기본명 초기화</button>`
+              : ""
+          }
+        </div>
+        <div class="muted" style="font-size:11.5px; margin-bottom:8px">
+          활성 아이템 ${transHist?.total_active_items ?? 0}종 중 <strong>${transHist?.customized_count ?? 0}종</strong> 번역 패치 반영됨 (개인 재고·퀘스트 진행도는 롤백 시 100% 보존)
+        </div>
+        <div style="display:flex; flex-direction:column; gap:6px">${transRows}</div>
       </div>
 
       <details class="settings-section">
@@ -1750,6 +1808,66 @@ async function openSettingsDrawer() {
         await loadCurrentViewData();
         renderView();
         closeDrawer();
+      } catch (err) {
+        toast(err.message, "err");
+      }
+    });
+
+    document.getElementById("set-min-tray")?.addEventListener("change", async (e) => {
+      try {
+        await api.selectGamePack({ start_minimized_to_tray: e.target.checked });
+        toast(
+          e.target.checked
+            ? "다음 실행부터 Windows 시스템 트레이로 조용히 시작합니다."
+            : "다음 실행부터 미니 컨트롤 바와 대시보드를 함께 표시합니다."
+        );
+      } catch (err) {
+        toast(err.message, "err");
+      }
+    });
+
+    document.querySelectorAll("[data-select-game]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const gid = btn.getAttribute("data-select-game");
+        try {
+          const res = await api.selectGamePack({ game_id: gid });
+          toast(
+            res.requires_restart
+              ? `기본 게임 팩을 '${gid}'로 저장했습니다 (앱 재실행 시 적용).`
+              : `'${gid}' 게임 팩이 기본값으로 설정되었습니다.`
+          );
+          await openSettingsDrawer();
+        } catch (err) {
+          toast(err.message, "err");
+        }
+      });
+    });
+
+    document.querySelectorAll("[data-trans-rollback]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const mode = btn.getAttribute("data-trans-rollback");
+        const sha = btn.getAttribute("data-trans-sha") || "";
+        try {
+          const res = await api.rollbackTranslations({ mode, target_sha: sha });
+          toast(`한글패치 번역을 복원했습니다 (${res.reverted_items}종 명칭 되돌림).`);
+          await loadCoreState();
+          await loadCurrentViewData();
+          renderView();
+          await openSettingsDrawer();
+        } catch (err) {
+          toast(err.message, "err");
+        }
+      });
+    });
+
+    document.getElementById("btn-trans-reset-base")?.addEventListener("click", async () => {
+      try {
+        const res = await api.rollbackTranslations({ mode: "reset_base" });
+        toast(`원본 카탈로그 명칭으로 초기화했습니다 (${res.reverted_items}종 복원).`);
+        await loadCoreState();
+        await loadCurrentViewData();
+        renderView();
+        await openSettingsDrawer();
       } catch (err) {
         toast(err.message, "err");
       }

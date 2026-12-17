@@ -26,9 +26,10 @@ from core.app_log import get_logger
 from core.currency import format_currency, value_per_slot
 
 _LOG = get_logger("api_service")
-from core.game_pack import discover_game_packs, run_preflight_check
+from core.game_pack import discover_game_packs, load_launcher_config, run_preflight_check, save_launcher_config
 from core.game_spec import GameSpec, get_active_game_spec
 from core.icon_override import forget_item_templates, get_item_template_stats, reassign_item_templates
+from core.translation_rollback import list_translation_batches, rollback_translation_batch
 from core.triage import build_post_raid_triage, deposit_bag_to_stash
 from core.sample_collector import (
     FolderWatchSampleCollector,
@@ -59,7 +60,7 @@ from raid_briefing import build_raid_briefing
 from recommendation import DEFAULT_PRICE, evaluate_item
 from stash_planner import get_stash_config, plan_stash_cleanup, save_stash_config
 
-APP_VERSION = "1.2.0"
+APP_VERSION = "1.3.0"
 _MAP_IMAGE_FILES = {
     "jacques_bridge": "Jacques Bridge.png",
     "sarlat_farm": "Sarlat Farm.png",
@@ -99,12 +100,20 @@ def _clean_optional_int(val: Any, field_name: str) -> int | None:
 class AssistantAPIService:
     """Serialized JSON facade over Store, Planner, ProfileManager, and recommendation."""
 
-    def __init__(self, store, *, spec: GameSpec | None = None, samples_dir: str | Path | None = None):
+    def __init__(
+        self,
+        store,
+        *,
+        spec: GameSpec | None = None,
+        samples_dir: str | Path | None = None,
+        launcher_config_path: str | Path | None = None,
+    ):
         self.store = store
         self.spec = spec or get_active_game_spec()
         self.growth = GrowthGuide(store)
         self.economy = Economy(store)
         self.samples_dir = Path(samples_dir) if samples_dir is not None else default_samples_dir(self.spec)
+        self._launcher_config_path = Path(launcher_config_path) if launcher_config_path is not None else None
         self.hotkey_collector = WindowsHotkeySampleCollector(self.samples_dir, spec=self.spec)
         self.folder_watcher = FolderWatchSampleCollector(self.samples_dir, spec=self.spec)
         self._quest_sync = AutoQuestSyncController(store)
@@ -1208,9 +1217,29 @@ class AssistantAPIService:
 
     def list_game_packs(self, *, include_templates: bool = False) -> dict[str, Any]:
         packs = discover_game_packs(include_templates=include_templates)
+        cfg = load_launcher_config(self._launcher_config_path)
         return {
             "active_game_id": self.spec.game_id,
+            "launcher_config": asdict(cfg),
             "packs": [asdict(p) for p in packs],
+        }
+
+    def select_game_pack(self, body: dict[str, Any]) -> dict[str, Any]:
+        payload = body if isinstance(body, dict) else {}
+        gid = payload.get("game_id")
+        clean_gid = str(gid).strip().lower() if gid is not None and str(gid).strip() else None
+        min_tray = payload.get("start_minimized_to_tray")
+        clean_tray = bool(min_tray) if min_tray is not None else None
+        cfg = save_launcher_config(
+            active_game_id=clean_gid,
+            start_minimized_to_tray=clean_tray,
+            config_path=self._launcher_config_path,
+        )
+        return {
+            "ok": True,
+            "requires_restart": cfg.active_game_id != self.spec.game_id,
+            "launcher_config": asdict(cfg),
+            "games": self.list_game_packs(include_templates=True),
         }
 
     # ------------------------------------------------------------------
@@ -1235,3 +1264,19 @@ class AssistantAPIService:
             src = str(body.get("from_item_id") or "").strip()
             dst = str(body.get("to_item_id") or "").strip()
             return reassign_item_templates(self.store, src, dst)
+
+    # ------------------------------------------------------------------
+    # v1.3.0: Korean Patch Translation History & 1-Click Rollback
+    # ------------------------------------------------------------------
+    def get_translation_history(self, *, preview_limit: int = 6) -> dict[str, Any]:
+        with self._lock:
+            self._sync_external()
+            return list_translation_batches(self.store, preview_limit=preview_limit)
+
+    def rollback_translations(self, body: dict[str, Any] | None = None) -> dict[str, Any]:
+        payload = body if isinstance(body, dict) else {}
+        mode = str(payload.get("mode") or "undo_latest").strip()
+        target_sha = str(payload.get("target_sha") or "").strip() or None
+        with self._lock:
+            self._sync_external()
+            return rollback_translation_batch(self.store, mode=mode, target_sha=target_sha)

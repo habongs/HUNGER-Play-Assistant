@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import asdict, dataclass
 import importlib.util
+import json
 import os
 from pathlib import Path
 import platform
@@ -11,7 +12,7 @@ import sys
 from typing import Any
 
 from core.capture_backends import detect_capture_backends
-from core.game_spec import GameSpec, get_active_game_spec, load_game_spec
+from core.game_spec import GameSpec, get_active_game_spec, list_registered_games, load_game_spec
 from core.native_ocr import detect_ocr_backends
 from core.paths import is_frozen, resource_root
 
@@ -39,6 +40,78 @@ class PreflightCheckItem:
     status: str   # 'ok' | 'warn' | 'fail'
     detail: str
     action_hint: str = ""
+
+
+@dataclass(frozen=True)
+class LauncherConfig:
+    """Persistent user preferences for zero-arg `PlayAssistant.exe` startup."""
+
+    active_game_id: str = "hunger"
+    port: int = 4173
+    start_minimized_to_tray: bool = False
+
+
+def default_launcher_config_path() -> Path:
+    base = Path(os.getenv("LOCALAPPDATA", str(Path.home()))) / "PlayAssistant"
+    return base / "launcher_config.json"
+
+
+def load_launcher_config(config_path: str | Path | None = None) -> LauncherConfig:
+    path = Path(config_path) if config_path is not None else default_launcher_config_path()
+    if not path.is_file():
+        return LauncherConfig()
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(raw, dict):
+            return LauncherConfig()
+        gid = str(raw.get("active_game_id") or "hunger").strip().lower()
+        registered = set(list_registered_games())
+        if registered and gid not in registered:
+            gid = "hunger" if "hunger" in registered else sorted(registered)[0]
+        port = int(raw.get("port") or 4173)
+        if not 1 <= port <= 65535:
+            port = 4173
+        tray = bool(raw.get("start_minimized_to_tray", False))
+        return LauncherConfig(active_game_id=gid, port=port, start_minimized_to_tray=tray)
+    except Exception:
+        return LauncherConfig()
+
+
+def save_launcher_config(
+    *,
+    active_game_id: str | None = None,
+    port: int | None = None,
+    start_minimized_to_tray: bool | None = None,
+    config_path: str | Path | None = None,
+) -> LauncherConfig:
+    path = Path(config_path) if config_path is not None else default_launcher_config_path()
+    cur = load_launcher_config(path)
+    registered = set(list_registered_games())
+
+    next_gid = cur.active_game_id
+    if active_game_id is not None:
+        cand = str(active_game_id).strip().lower()
+        if registered and cand not in registered:
+            raise ValueError(f"등록되지 않은 게임 팩입니다: {active_game_id}")
+        next_gid = cand
+
+    next_port = cur.port
+    if port is not None:
+        p_int = int(port)
+        if not 1 <= p_int <= 65535:
+            raise ValueError("포트 번호는 1~65535 사이여야 합니다.")
+        next_port = p_int
+
+    next_tray = cur.start_minimized_to_tray if start_minimized_to_tray is None else bool(start_minimized_to_tray)
+
+    updated = LauncherConfig(
+        active_game_id=next_gid,
+        port=next_port,
+        start_minimized_to_tray=next_tray,
+    )
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(asdict(updated), ensure_ascii=False, indent=2), encoding="utf-8")
+    return updated
 
 
 def discover_game_packs(
