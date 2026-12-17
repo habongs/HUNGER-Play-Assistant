@@ -16,6 +16,7 @@ from __future__ import annotations
 
 from collections import defaultdict
 from dataclasses import dataclass
+import re
 from typing import Any
 
 from core.app_log import get_logger
@@ -499,4 +500,121 @@ def capture_and_analyze_live_inventory(
         analysis.screen_type, analysis.total_slots, len(analysis.identified),
         analysis.occluded_slots, analysis.elapsed_ms,
     )
+    caps = extract_inventory_capacities(bgr, analysis, run_header_ocr=True)
+    if any(v is not None for v in caps.values()):
+        from stash_planner import record_observed_capacities
+
+        record_observed_capacities(
+            store,
+            stash_capacity=caps["stash_capacity"],
+            stash_used=caps["stash_used"],
+            bag_capacity=caps["bag_capacity"],
+            bag_used=caps["bag_used"],
+        )
     return analysis, f"화면 유형: {analysis.screen_type} ({analysis.elapsed_ms:.0f}ms)"
+
+
+_CAP_RATIO_RE = re.compile(r"(?<!\d)(\d{1,4})\s*/\s*(\d{1,4})(?!\d)")
+
+
+def _parse_capacity_ratio(text: str, *, min_cap: int, max_cap: int) -> tuple[int, int] | None:
+    """Parse an 'used/total' inventory capacity ratio (e.g. '3/24', '105/114', '132/144')."""
+    if not text:
+        return None
+    for m in _CAP_RATIO_RE.finditer(text):
+        used = int(m.group(1))
+        total = int(m.group(2))
+        if min_cap <= total <= max_cap and 0 <= used <= total:
+            return used, total
+    return None
+
+
+def extract_inventory_capacities(
+    bgr: Any | None,
+    analysis: ScreenAnalysis | None,
+    *,
+    run_header_ocr: bool = False,
+) -> dict[str, int | None]:
+    """Extract live bag capacity/used and stash capacity/used from ScreenAnalysis (+ optional header OCR).
+
+    - When ``run_header_ocr=False`` (zero OCR, <0.1ms): reads clean unobstructed bag grid slot count
+      directly from ``analysis.grids`` (adapts dynamically to 18 -> 24 -> 29+ bag upgrades!).
+    - When ``run_header_ocr=True`` (one-shot F4/API scan, off Tk thread): also OCRs the stash
+      '용량 N/M' header box and the '아이템 · N/M' bag header strip so scrolled/upgraded capacities
+      (e.g. 132/144 stash, 3/24 bag) are captured accurately even when tooltips partially cover slots.
+    """
+    out: dict[str, int | None] = {
+        "stash_capacity": None,
+        "stash_used": None,
+        "bag_capacity": None,
+        "bag_used": None,
+    }
+    bag_grid = None
+    stype = ""
+    if analysis is not None:
+        stype = str(getattr(analysis, "screen_type", "") or "")
+        bag_grid = next((g for g in getattr(analysis, "grids", ()) if g.region == "bag"), None)
+        if bag_grid is not None and len(bag_grid.cells) >= 4:
+            total_b = len(bag_grid.cells)
+            occ_b = sum(1 for c in bag_grid.cells if c.blocked or c.occluded)
+            used_b = sum(1 for c in bag_grid.cells if not c.empty and not c.blocked and not c.occluded)
+            if occ_b == 0 and 4 <= total_b <= 200:
+                out["bag_capacity"] = total_b
+                out["bag_used"] = used_b
+
+    if not run_header_ocr or bgr is None or getattr(bgr, "size", 0) == 0:
+        return out
+
+    try:
+        import numpy as np
+        from core import vision_ops as cv2
+        from games.hunger.growth_ocr import _ocr_crop_simple
+
+        h, w = bgr.shape[:2]
+        # 1. Stash capacity pill ('용량... 93/114', '105/114', '132/144') — white box with black ASCII digits!
+        if stype in ("stash_split", "weapon_locker") and w >= 800 and h >= 500:
+            sx0, sx1 = int(w * 0.34), int(w * 0.50)
+            sy0, sy1 = int(h * 0.10), int(h * 0.21)
+            scrop = bgr[sy0:sy1, sx0:sx1]
+            if scrop.size > 0:
+                sgray = cv2.cvtColor(scrop, cv2.COLOR_BGR2GRAY)
+                ys, xs = np.where(sgray >= 195)
+                if len(xs) >= 30 and len(ys) >= 30:
+                    pill = scrop[max(0, int(ys.min()) - 2):min(scrop.shape[0], int(ys.max()) + 3),
+                                 max(0, int(xs.min()) - 2):min(scrop.shape[1], int(xs.max()) + 3)]
+                else:
+                    pill = scrop
+                slines = _ocr_crop_simple(pill, scale=3, invert=False, language="en")
+                ratio = _parse_capacity_ratio(" ".join(slines), min_cap=30, max_cap=10000)
+                if ratio is None:
+                    slines2 = _ocr_crop_simple(scrop, scale=2, invert=False, language="en")
+                    ratio = _parse_capacity_ratio(" ".join(slines2), min_cap=30, max_cap=10000)
+                if ratio is not None:
+                    out["stash_used"], out["stash_capacity"] = ratio
+
+        # 2. Bag capacity header ('아이템 · 1/18', '3/24', '5/29') right above bag grid (English OCR avoids Hanja!)
+        if stype in ("stash_split", "standalone_inventory", "field_container") and w >= 800 and h >= 500:
+            if bag_grid is not None and bag_grid.origin:
+                gx, gy = int(bag_grid.origin[0]), int(bag_grid.origin[1])
+                bx0 = max(0, gx - 20)
+                bx1 = min(w, gx + max(320, int(w * 0.20)))
+                by0 = max(0, gy - max(48, int(h * 0.055)))
+                by1 = max(by0 + 16, gy - 4)
+            elif stype == "standalone_inventory":
+                bx0, bx1 = int(w * 0.02), int(w * 0.26)
+                by0, by1 = int(h * 0.09), int(h * 0.18)
+            else:
+                bx0, bx1 = int(w * 0.50), int(w * 0.74)
+                by0, by1 = int(h * 0.42), int(h * 0.58)
+            bcrop = bgr[by0:by1, bx0:bx1]
+            if bcrop.size > 0:
+                blines = _ocr_crop_simple(bcrop, scale=3, invert=True, language="en")
+                ratio_b = _parse_capacity_ratio(" ".join(blines), min_cap=4, max_cap=200)
+                if ratio_b is None:
+                    blines2 = _ocr_crop_simple(bcrop, scale=3, invert=False, language="en")
+                    ratio_b = _parse_capacity_ratio(" ".join(blines2), min_cap=4, max_cap=200)
+                if ratio_b is not None:
+                    out["bag_used"], out["bag_capacity"] = ratio_b
+    except Exception:
+        _LOG.debug("Header capacity OCR skipped", exc_info=True)
+    return out

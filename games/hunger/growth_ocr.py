@@ -261,6 +261,73 @@ _ROMAN_TO_TIER: dict[str, int] = {
 }
 _TIER_SPEND_RE = re.compile(r"소비\s*(\d)\s*포인트")
 
+# Verified per-rank numeric scaling rates for 2nd-stage description verification
+# when a single maxed value is shown without an arrow (e.g. Discerning '100%' -> 100/20 = 5).
+_SKILL_PER_RANK_SCALING: dict[str, tuple[float, str]] = {
+    "mastery_cunning_discerning": (20.0, "%"),       # +20%/rank -> 100% at rank 5
+    "mastery_phys_iron_spine": (1.0, ""),            # +1 slot/rank -> 5 at rank 5
+    "mastery_phys_steel_spine": (1.0, ""),           # +1 slot/rank -> 5 at rank 5
+    "mastery_phys_endurance": (6.0, "%"),            # -6%/rank -> 30% at rank 5
+    "mastery_phys_catching_breath": (20.0, "%"),     # -20%/rank -> 100% at rank 5
+    "mastery_surv_quaffing": (5.0, "%"),             # -5%/rank -> 25% at rank 5
+    "mastery_surv_detect_trap": (2.0, "m"),          # +2m/rank -> 10m at rank 5
+}
+_DESC_ARROW_RE = re.compile(
+    r"(\d+(?:\.\d+)?)\s*(%|m|칸)?\s*(?:→|->|=>|─>|—>|~|\s-\s)\s*(\d+(?:\.\d+)?)\s*(%|m|칸)?",
+    re.IGNORECASE,
+)
+
+
+def _infer_rank_from_description(
+    skill_id: str,
+    right_desc_text: str,
+    max_rank: int,
+) -> tuple[int | None, str]:
+    """2nd-stage Mastery rank verifier using the right-panel skill description value.
+
+    Priority:
+      2A. Universal linear arrow formula (`cur → nxt`, e.g. `15% → 20%`):
+          step = nxt - cur, rank = round(cur / step). Works for ANY linear skill without hardcoding!
+      2B. Verified per-rank scaling formula for single-value descriptions (e.g. `안목 100%` -> 100/20 = 5).
+          Because HUNGER prints `1 * per_rank` at BOTH rank 0 (next-rank preview) and rank 1,
+          2B only confirms unambiguous `est >= 2` (especially `est == max_rank`).
+    """
+    txt = (right_desc_text or "").strip()
+    if not txt or max_rank <= 0:
+        return None, ""
+
+    # 2A. Universal arrow ratio formula (e.g. '15% → 20%' => step=5 => rank=3)
+    for m in _DESC_ARROW_RE.finditer(txt):
+        cur_v = float(m.group(1))
+        nxt_v = float(m.group(3))
+        step = nxt_v - cur_v
+        if step > 0.0 and cur_v > 0.0:
+            est = int(round(cur_v / step))
+            tol = max(0.25, step * 0.12)
+            if 1 <= est < max_rank and abs(cur_v - est * step) <= tol:
+                return est, f"arrow:{cur_v:g}->{nxt_v:g}"
+
+    # 2B. Single-value per-rank scaling formula (strips '포인트'/'강화' UI lines first)
+    spec = _SKILL_PER_RANK_SCALING.get(skill_id)
+    if spec is None or max_rank < 2:
+        return None, ""
+    per_rank, unit = spec
+    clean = re.sub(r"\d+\s*/\s*\d+", " ", txt)
+    if unit == "%":
+        vals = [float(x) for x in re.findall(r"(\d+(?:\.\d+)?)\s*%", clean)]
+    elif unit == "m":
+        vals = [float(x) for x in re.findall(r"(\d+(?:\.\d+)?)\s*m\b", clean, re.IGNORECASE)]
+    else:
+        vals = [float(x) for x in re.findall(r"(?<!\d)(\d+(?:\.\d+)?)(?!\d)", clean)]
+    for val in vals:
+        if val <= 0.0:
+            continue
+        est = int(round(val / per_rank))
+        tol = max(0.25, per_rank * 0.12)
+        if 2 <= est <= max_rank and abs(val - est * per_rank) <= tol:
+            return est, f"rate:{val:g}/{per_rank:g}"
+    return None, ""
+
 _LEVEL_PATTERNS = (
     re.compile(r"(?:lv\.?|level|레벨)\s*(\d{1,3})\b", re.IGNORECASE),
     re.compile(r"\b(\d{1,3})\s*/\s*300\b"),
@@ -276,7 +343,7 @@ _MASTERY_CONTEXT_TOKENS = (
 _RANK_RATIO_RE = re.compile(r"(?<!\d)(\d{1,2})\s*/\s*(\d{1,2})(?!\d)")
 
 
-def _ocr_crop_simple(bgr_crop, *, scale: int = 2, invert: bool = False, cancel=None) -> list[str]:
+def _ocr_crop_simple(bgr_crop, *, scale: int = 2, invert: bool = False, language: str = "ko", cancel=None) -> list[str]:
     from win_ocr import recognize
 
     if bgr_crop is None or bgr_crop.size == 0:
@@ -296,7 +363,7 @@ def _ocr_crop_simple(bgr_crop, *, scale: int = 2, invert: bool = False, cancel=N
         if not ok:
             return []
         tmp.write_bytes(buf.tobytes())
-        return recognize(path=tmp, language="ko", cancel=cancel)
+        return recognize(path=tmp, language=language, cancel=cancel)
     finally:
         try:
             tmp.unlink(missing_ok=True)
@@ -819,6 +886,7 @@ def _classify_mastery_tile_bgr(
     max_rank: int,
     *,
     cancel=None,
+    allow_badge_ocr: bool = True,
 ) -> tuple[int | None, str, float, float]:
     """Zero-OCR visual classifier for a single Mastery sub-tree icon tile across ALL branch themes.
 
@@ -919,14 +987,15 @@ def _classify_mastery_tile_bgr(
         return 1, "maxed", gold_ratio, sel_ratio
 
     # Last-resort tight inverted OCR on badge crop for invested partial tile with occluded glyph
-    badge_bgr = tile_bgr[int(th * 0.70):int(th * 0.98), int(tw * 0.52):int(tw * 0.98)]
-    if badge_bgr.size > 0:
-        b_lines = _ocr_crop_simple(badge_bgr, scale=4, invert=True, cancel=cancel)
-        m = _RANK_RATIO_RE.search(" ".join(b_lines))
-        if m:
-            cv_r, mv_r = int(m.group(1)), int(m.group(2))
-            if mv_r == max_rank and 1 <= cv_r <= max_rank:
-                return cv_r, ("maxed" if cv_r == max_rank else "partial_ocr"), gold_ratio, sel_ratio
+    if allow_badge_ocr:
+        badge_bgr = tile_bgr[int(th * 0.70):int(th * 0.98), int(tw * 0.52):int(tw * 0.98)]
+        if badge_bgr.size > 0:
+            b_lines = _ocr_crop_simple(badge_bgr, scale=4, invert=True, cancel=cancel)
+            m = _RANK_RATIO_RE.search(" ".join(b_lines))
+            if m:
+                cv_r, mv_r = int(m.group(1)), int(m.group(2))
+                if mv_r == max_rank and 1 <= cv_r <= max_rank:
+                    return cv_r, ("maxed" if cv_r == max_rank else "partial_ocr"), gold_ratio, sel_ratio
     return None, "partial_unknown", gold_ratio, sel_ratio
 
 
@@ -1026,6 +1095,7 @@ def _scan_mastery_tile_grid_dynamic(
     body_text: str,
     *,
     cancel=None,
+    allow_badge_ocr: bool = True,
 ) -> tuple[dict[str, tuple[int, int, int, int]], dict[str, int], str | None]:
     """Dynamically locate & classify Mastery sub-tree tiles across variable-width rows (2/3/4 tiles).
 
@@ -1061,7 +1131,9 @@ def _scan_mastery_tile_grid_dynamic(
             tile = bgr[ty:ty + ch, tx:tx + cw]
             sid = slot_map.get((tier, col_idx))
             max_r = int(sk_by_id[sid]["max_rank"]) if sid and sid in sk_by_id else 5
-            rk, status, gold_r, sel_r = _classify_mastery_tile_bgr(tile, max_r, cancel=cancel)
+            rk, status, gold_r, sel_r = _classify_mastery_tile_bgr(
+                tile, max_r, cancel=cancel, allow_badge_ocr=allow_badge_ocr,
+            )
             if status == "no_tile":
                 continue
             valid_tile_count += 1
@@ -1104,7 +1176,9 @@ def _scan_mastery_tile_grid_dynamic(
             node_boxes[hovered_sid] = h_box
             h_max = int(sk_by_id[hovered_sid]["max_rank"])
             tile = bgr[h_box[1]:h_box[1] + h_box[3], h_box[0]:h_box[0] + h_box[2]]
-            rk_h, _st_h, _g_h, _s_h = _classify_mastery_tile_bgr(tile, h_max, cancel=cancel)
+            rk_h, _st_h, _g_h, _s_h = _classify_mastery_tile_bgr(
+                tile, h_max, cancel=cancel, allow_badge_ocr=allow_badge_ocr,
+            )
             if rk_h is not None and hovered_sid not in scanned_ranks:
                 scanned_ranks[hovered_sid] = rk_h
 
@@ -1218,6 +1292,8 @@ def scan_growth_screen_bgr(
     persist_scan: bool = True,
     cancel=None,
     ocr_boxes_override: list[dict] | None = None,
+    header_hint: tuple[str | None, tuple[int, int, int, int] | None] | None = None,
+    points_hint: int | None = None,
 ) -> GrowthScanResult:
     """One-shot ``[`` character growth screen scanner & dynamic Mastery priority planner."""
     from economy import Economy
@@ -1249,8 +1325,8 @@ def scan_growth_screen_bgr(
     updates: list[str] = []
 
     if len(branch_boxes) >= 3:
-        rem_pts: int | None = None
-        if bgr is not None and ocr_boxes_override is None:
+        rem_pts: int | None = points_hint
+        if rem_pts is None and bgr is not None and ocr_boxes_override is None:
             rem_pts = _read_mastery_points_from_right_panel(bgr, cancel=cancel)
         if rem_pts is None:
             for b in body_boxes:
@@ -1401,8 +1477,10 @@ def scan_growth_screen_bgr(
                 hits.append(b)
         if len(hits) == 1:
             hb = hits[0]
-            node_boxes[sid] = (int(hb["x"]), int(hb["y"]), int(hb["w"]), int(hb["h"]))
             branch_votes[sk["branch"]] = branch_votes.get(sk["branch"], 0) + 2
+            # Only treat left/center hits as tile node boxes (right-panel title text is not a skill tile!)
+            if hb["x"] < int(w * 0.60):
+                node_boxes[sid] = (int(hb["x"]), int(hb["y"]), int(hb["w"]), int(hb["h"]))
             max_r = int(sk["max_rank"])
             for cand_b in [hb, *body_boxes]:
                 if cand_b is not hb:
@@ -1427,8 +1505,17 @@ def scan_growth_screen_bgr(
             combat_branch = only_br
 
     # Fallback 1: Read dim top-left branch title ('기교'/'신체'/'생존'/'근접 전투'/'총기술') via 3x inverted OCR!
-    if detected_branch is None and combat_branch is None and bgr is not None and ocr_boxes_override is None:
-        hdr_br, hdr_box = _detect_mastery_branch_header(bgr, cancel=cancel)
+    # Uses precomputed header_hint when called from GrowthScanOverlayController worker (off Tk thread).
+    if detected_branch is None and combat_branch is None:
+        hdr_br, hdr_box = (
+            header_hint
+            if header_hint is not None
+            else (
+                _detect_mastery_branch_header(bgr, cancel=cancel)
+                if (bgr is not None and ocr_boxes_override is None)
+                else (None, None)
+            )
+        )
         if hdr_br in ("cunning", "physiology", "survival"):
             detected_branch = hdr_br
             if hdr_box is not None:
@@ -1445,8 +1532,8 @@ def scan_growth_screen_bgr(
         if sk_rp and sk_rp["branch"] in ("cunning", "physiology", "survival"):
             detected_branch = sk_rp["branch"]
 
-    # Fallback 3: Detect combat Mastery sub-tree via right-panel combat keywords + dynamic tile grid
-    if detected_branch is None and combat_branch is None and bgr is not None and ocr_boxes_override is None:
+    # Fallback 3: Detect combat Mastery sub-tree via right-panel combat keywords + dynamic tile grid (pure NumPy!)
+    if detected_branch is None and combat_branch is None and bgr is not None:
         right_c = _compact_norm(" ".join(
             b["text"] for b in body_boxes if b["x"] >= int(w * 0.60)
         ))
@@ -1485,18 +1572,42 @@ def scan_growth_screen_bgr(
         or hovered_sid_rp is not None
         or any(tok in body_text for tok in ("티어", "랭크", "포인트", "초기화", "숙련", "강화", "단계"))
     ):
-        # Scan the real 3x3 ornate tile grid visually for exact gold/0/partial ranks!
-        if bgr is not None and ocr_boxes_override is None:
-            g_boxes, g_ranks, _g_hov = _scan_mastery_3x3_tile_grid(
-                bgr, detected_branch, non_combat_skills, body_boxes, body_text, cancel=cancel,
+        # 1st-stage visual scan: ALWAYS run dynamic tile detector whenever bgr is present (pure NumPy <8ms, zero OCR)!
+        if bgr is not None:
+            g_boxes, g_ranks, _g_hov = _scan_mastery_tile_grid_dynamic(
+                bgr,
+                detected_branch,
+                non_combat_skills,
+                body_boxes,
+                body_text,
+                cancel=cancel,
+                allow_badge_ocr=(ocr_boxes_override is None),
             )
             for sid_g, box_g in g_boxes.items():
                 node_boxes[sid_g] = box_g
             for sid_g, rk_g in g_ranks.items():
                 scanned_ranks[sid_g] = rk_g
 
-        br_rem_pts: int | None = None
-        if bgr is not None and ocr_boxes_override is None:
+        # 2nd-stage description value verifier (arrow ratio `15%->20%` or per-rank scaling `100%/20%=5`)
+        desc_verified_note = ""
+        if hovered_sid_rp:
+            sk_h = next((s for s in non_combat_skills if s["skill_id"] == hovered_sid_rp), None)
+            if sk_h and sk_h["branch"] == detected_branch:
+                right_desc = " ".join(
+                    b["text"] for b in body_boxes
+                    if b["x"] >= int(w * 0.60) and int(h * 0.14) <= b["y"] <= int(h * 0.48)
+                )
+                desc_rk, desc_src = _infer_rank_from_description(
+                    hovered_sid_rp, right_desc, int(sk_h["max_rank"]),
+                )
+                if desc_rk is not None:
+                    cur_primary = scanned_ranks.get(hovered_sid_rp)
+                    if cur_primary is None or (cur_primary != desc_rk and (desc_src.startswith("arrow:") or desc_rk == int(sk_h["max_rank"]))):
+                        scanned_ranks[hovered_sid_rp] = desc_rk
+                        desc_verified_note = f"설명값 2차 검증({desc_src}→{desc_rk}랭크)"
+
+        br_rem_pts: int | None = points_hint
+        if br_rem_pts is None and bgr is not None and ocr_boxes_override is None:
             br_rem_pts = _read_mastery_points_from_right_panel(bgr, cancel=cancel)
         if br_rem_pts is None:
             for b in body_boxes:
@@ -1517,6 +1628,8 @@ def scan_growth_screen_bgr(
                 if rk > 0:
                     sk_name = next((s["name_ko"].split("(", 1)[0].strip() for s in non_combat_skills if s["skill_id"] == sid), sid)
                     updates.append(f"{sk_name} {rk}랭크")
+            if desc_verified_note:
+                updates.append(desc_verified_note)
             if scanned_ranks:
                 guide.mark_branch_synced(detected_branch)
         plan = guide.compute_mastery_priority_plan(remaining_points_override=br_rem_pts)

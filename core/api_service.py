@@ -89,7 +89,7 @@ from raid_briefing import build_raid_briefing
 from recommendation import DEFAULT_PRICE, evaluate_item
 from stash_planner import get_stash_config, plan_stash_cleanup, save_stash_config
 
-APP_VERSION = "2.7.0"
+APP_VERSION = "2.8.0"
 _MAP_IMAGE_FILES = {
     "jacques_bridge": "Jacques Bridge.png",
     "sarlat_farm": "Sarlat Farm.png",
@@ -333,6 +333,9 @@ class AssistantAPIService(PlatformAndSafetyAPIMixin):
                 "future_quest_items_count": future_quest_items_count,
                 "stash_overview": {
                     "capacity": stash_plan.capacity,
+                    "bag_capacity": stash_plan.bag_capacity,
+                    "bag_observed_used": stash_plan.bag_observed_used,
+                    "bag_free_slots": stash_plan.bag_free_slots,
                     "registered_used_slots": stash_plan.registered_used_slots,
                     "current_free_slots": stash_plan.current_free_slots,
                     "target_free_slots": stash_plan.target_free_slots,
@@ -899,6 +902,9 @@ class AssistantAPIService(PlatformAndSafetyAPIMixin):
                 "profile_tag": plan.profile_tag,
                 "config": get_stash_config(self.store),
                 "capacity": plan.capacity,
+                "bag_capacity": plan.bag_capacity,
+                "bag_observed_used": plan.bag_observed_used,
+                "bag_free_slots": plan.bag_free_slots,
                 "registered_used_slots": plan.registered_used_slots,
                 "observed_used_slots": plan.observed_used_slots,
                 "effective_used_slots": plan.effective_used_slots,
@@ -929,6 +935,7 @@ class AssistantAPIService(PlatformAndSafetyAPIMixin):
             raise ValueError("JSON 객체 본문이 필요합니다.")
         with self._lock:
             cap = _clean_optional_int(payload.get("capacity"), "capacity") if "capacity" in payload else None
+            bcap = _clean_optional_int(payload.get("bag_capacity"), "bag_capacity") if "bag_capacity" in payload else None
             tgt = _clean_optional_int(payload.get("target_free"), "target_free") if "target_free" in payload else None
             pf = bool(payload["protect_future_quests"]) if "protect_future_quests" in payload else None
             ph = bool(payload["protect_high_value"]) if "protect_high_value" in payload else None
@@ -937,6 +944,7 @@ class AssistantAPIService(PlatformAndSafetyAPIMixin):
             cfg = save_stash_config(
                 self.store,
                 capacity=cap,
+                bag_capacity=bcap,
                 target_free=tgt,
                 protect_future_quests=pf,
                 protect_high_value=ph,

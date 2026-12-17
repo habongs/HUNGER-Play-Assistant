@@ -1,5 +1,19 @@
 # 변경 이력
 
+## v2.8.0 — 2026-12-17
+
+### 실게임 `[` 동적 숙련 타일 스캔 버그 수정, 스킬 설명값 2차 검증 장치, 숙련 좌클릭/`Esc`/`뒤로` 자동 재스캔 & 가방·창고 현재 칸수 자동 스캔
+- **실게임 `[` 숙련 타일 스캔 복구 & 스킬 설명값 2차 검증 장치 (`games/hunger/growth_ocr.py`, `growth_scan_overlay.py`)**:
+  - 라이브 `desktop.log` 및 실DB 분석으로 밝혀진 `안목 5/5` 미인식 근본 원인(`GrowthScanOverlayController._finish_ok()`가 `ocr_boxes_override=boxes`를 전달할 때 `growth_ocr.py`의 `_detect_mastery_branch_header`·`_scan_mastery_tile_grid_dynamic`이 `ocr_boxes_override is None` 조건에 막혀 실게임에서 한 번도 실행되지 않고 `HA_UserSkill`이 0행으로 비어 있던 버그)을 완전 해결했습니다.
+  - `GrowthScanOverlayController._worker()`에서 헤더 3× OCR(`_detect_mastery_branch_header`)과 우측 잔여 포인트 OCR(`_read_mastery_points_from_right_panel`)을 백그라운드 선계산해 전달하고, `< 8ms` 순수 NumPy 동적 타일 스캐너는 `bgr`이 있으면 항상 실행되며, 우측 패널 텍스트가 `node_boxes`를 덮어쓰지 않도록 분리하고 라이브 `desktop.log`에 스캔 결과를 기록합니다.
+  - **스킬 설명값 2차 검증 장치(`_infer_rank_from_description`)**를 추가했습니다: (2A) `15% → 20%`, `24% → 30%`, `4 → 5`처럼 화살표가 있는 모든 선형 스킬은 하드코딩 없이 `cur / (nxt - cur)` 비율로 현재 랭크를 산출하고, (2B) 단일 만렙 수치(`안목 100% / 20% = 5`, `무쇠 척추 5 / 1 = 5`, `지구력 30% / 6% = 5`)는 랭크당 증가율로 역산하되 `0/5` 미리보기(`1 × per_rank`, 예: `들이켜기 5%`)를 오판하지 않도록 엄격히 가드했습니다.
+- **숙련 메뉴 마우스 좌클릭 · 좌하단 `뒤로` · `Esc` 자동 재스캔 트리거 (`growth_scan_overlay.py`, `hover_ui.py`)**:
+  - 저수준 훅 없이(`GetAsyncKeyState(VK_LBUTTON)` 상승 에지, 오버레이 표시 & 게임 활성 시 60ms 폴링, 숨김 시 CPU 0%) `classify_mastery_click_action()`으로 숙련 해골 화면의 계열 클릭(`enter_branch`), 세부 계열 화면의 타일·`강화`/`초기화` 클릭(`branch_interact`), 좌하단 `뒤로` 클릭(`back_to_overview`), 상단 탭 클릭(`top_tab`)을 감지해 `340~380ms` 디바운스 자동 재스캔을 수행합니다.
+  - `hover_ui.py`의 `Esc` 즉시 숨김 분기에서 현재 숙련 세부 계열(`기교`/`신체`/`생존`/전투 제외)을 보고 있으면 잔상 없이 즉시 숨긴 뒤 `380ms` 후 해골 개요를 자동 재스캔하며, 메뉴를 완전히 벗어난 경우(`unknown`) 자동으로 숨김을 유지합니다.
+- **가방 현재 칸수(`18 → 24 → 29+`) & 창고 총 용량(`93/114`, `132/144`) 자동 스캔·저장 (`stash_planner.py`, `auto_stock_sync.py`, `hover.py`, `full_slot_overlay.py`, `hover_ui.py`, `core/api_service.py`, `web_ui/views/stash_view.js`)**:
+  - `extract_inventory_capacities()`가 가방 격자(오류/가림 없을 때 0ms)와 `F4`·웹 스캔 시 영문 숫자 헤더 OCR(`용량 93/114` 흰색 박스 · `아이템 · 1/18`/`3/24` 헤더)로 창고·가방 총 칸수와 사용 칸수를 정확히 읽고, `record_observed_capacities()`로 프로필별 설정에 변경 시에만 1회 기록합니다(기존 `HA_StashInventory` 재고 무변경).
+  - `/api/dashboard`, `/api/stash/cleanup`, `/api/stash/cleanup/config`와 웹 **`창고 & 루팅`** 탭에 `가방 U/B칸` 표시 및 편집 입력을 연동했습니다.
+
 ## v2.7.0 — 2026-12-17
 
 ### 고정 좌표 없는 동적 숙련 타일 검출(전 계열 `0~5` 정확 판독), 지도 심층 확대 OCR 지명 앵커 실시간 자동 복구 & 3개 원정 지도 퀘스트 핀 60곳 전수 1:1 시각 검증·보정

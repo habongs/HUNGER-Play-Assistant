@@ -234,9 +234,15 @@
 - [x] **지도 심층 확대 OCR 지명 앵커 실시간 자동 복구 (`map_overlay.py`)**: `MapQuestOverlayController._submit_viewport_refresh()`에서 2D FFT 실패 또는 신뢰도 `< 0.52` 시 `1.2s` 쿨다운 제어 하에 전체 화면 영문 OCR 지명 앵커(`solve_camera_from_ocr_landmarks`) 자동 복구(정상 FFT 시 OCR 비용 0ms)
 - [x] **3개 원정 지도 퀘스트 핀 60곳 전수 1:1 시각 검증·보정 (`games/hunger/data/map_guides.json`)**: `자크 다리`(22)·`사를라 농장`(16)·`어두운 숲`(22) 전체 `0.02` 격자 확대 대조로 경계 밖 빗금 숲/강물 이탈·오지명·다중 지점 누락(`Down From Mount Sinai` 7곳 · `Graves Of Jacques Bridge` 2곳) 전수 교정
 
+## v2.8.0 · 실게임 `[` 동적 숙련 스캔 복구, 설명값 2차 검증, 좌클릭/`Esc`/`뒤로` 자동 재스캔 & 가방·창고 현재 칸수 자동 스캔 (2026-12-17)
+
+- [x] **실게임 `[` 동적 숙련 타일 스캔 복구 & 설명값 2차 검증 장치 (`games/hunger/growth_ocr.py`, `growth_scan_overlay.py`)**: `GrowthScanOverlayController._finish_ok`의 `ocr_boxes_override` 전달 시 동적 타일/헤더 스캔이 건너뛰어지던 실게임 버그 해결 + 스킬 설명값 `cur → nxt` 범용 비율 계산 및 `100%/20%=5` 랭크당 증가율 2차 검증 추가(실게임 컨트롤러 경로 E2E 검증 완료)
+- [x] **숙련 메뉴 좌클릭 · 좌하단 `뒤로` · `Esc` 자동 재스캔 트리거 (`growth_scan_overlay.py`, `hover_ui.py`)**: 저수준 훅 없이(`GetAsyncKeyState` 상승 에지, 숨김 시 CPU 0%) 해골 계열 클릭·세부 타일/강화 클릭·좌하단 `뒤로` 클릭·세부 탭 `Esc` 복귀 시 디바운스 자동 재스캔 및 메뉴 이탈 자동 숨김 구현
+- [x] **가방 현재 칸수(`18 → 24 → 29+`) & 창고 용량(`93/114`) 자동 스캔·프로필별 저장 (`stash_planner.py`, `auto_stock_sync.py`, `hover.py`, `full_slot_overlay.py`, `hover_ui.py`, `core/api_service.py`, `web_ui/views/stash_view.js`)**: `F4` 영문 숫자 헤더 OCR + 호버/전체 슬롯 가방 격자 자동 감지 및 웹 `창고 & 루팅` 탭 실시간 표시
+
 ## 최우선 실기 점검 항목 (집 게이밍 PC)
 
-- [ ] 실게임 라이브 검증: v2.7.0 `PlayAssistant.exe` / 바탕화면 `Play Assistant` 아이콘 실행 후 3개 원정 지도 전수 보정 60핀 및 심층 확대 OCR 지명 복구, `기교`/`신체`/`생존` `[` 동적 숙련 동기화, 창고·가방 `'직'`/`'스'` 테두리, `M`/`Tab`/`Esc` 30ms 즉시 숨김, QHD 배율 및 게임사 정책 허용 여부 확인
+- [ ] 실게임 라이브 검증: v2.8.0 `PlayAssistant.exe` / 바탕화면 `Play Assistant` 아이콘 실행 후 숙련 `기교`/`신체`/`생존` `[` 실시간 동기화(`안목 5/5`·`무쇠 척추 5/5`·`지구력 4/5`) 및 해골 좌클릭·타일/강화 클릭·좌하단 `뒤로`·세부 탭 `Esc` 자동 재스캔, `F4`/호버 가방 현재 칸수(`24칸` 등)·창고 용량 자동 갱신, QHD 배율 및 게임사 정책 허용 여부 확인
 
 ## 후속 개발
 

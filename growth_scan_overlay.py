@@ -69,6 +69,54 @@ def _get_foreground_hwnd() -> int:
     return int(ctypes.windll.user32.GetForegroundWindow() or 0)
 
 
+def _is_lbutton_down() -> bool:
+    if sys.platform != "win32":
+        return False
+    return bool(ctypes.windll.user32.GetAsyncKeyState(0x01) & 0x8000)
+
+
+def classify_mastery_click_action(
+    screen_kind: str,
+    local_xy: tuple[int, int],
+    win_wh: tuple[int, int],
+    branch_hit_rects: list[tuple[str, int, int, int, int]] | tuple[tuple[str, int, int, int, int], ...] = (),
+) -> tuple[str, int] | None:
+    """Classify a left-click inside the active HUNGER window while Growth overlay is open.
+
+    Returns ``(action_name, delay_ms)`` if the click should trigger an automatic debounced rescan,
+    or ``None`` if the click is outside interactive menu regions.
+    """
+    lx, ly = int(local_xy[0]), int(local_xy[1])
+    bw, bh = int(win_wh[0]), int(win_wh[1])
+    if bw < 320 or bh < 240 or not (0 <= lx < bw and 0 <= ly < bh):
+        return None
+
+    # Top navigation bar (소지품 / 능력 / 숙련 / 경험치 / 직업 / 일지 / 도감 / 외형)
+    if ly <= int(bh * 0.095) and int(bw * 0.20) <= lx <= int(bw * 0.80):
+        return ("top_tab", 380)
+
+    if screen_kind == "mastery_overview":
+        # Clicking any branch label/badge or the interactive skull/ribcage/spine/weapon anatomy
+        pad = max(24, int(bw * 0.018))
+        for _br, x0, y0, x1, y1 in branch_hit_rects:
+            if (x0 - pad) <= lx <= (x1 + pad) and (y0 - pad) <= ly <= (y1 + pad):
+                return ("enter_branch", 380)
+        if int(bw * 0.14) <= lx <= int(bw * 0.72) and int(bh * 0.15) <= ly <= int(bh * 0.88):
+            return ("enter_branch", 380)
+        return None
+
+    if screen_kind in ("mastery_branch", "mastery_combat_excluded"):
+        # Bottom-left '뒤로' (Back) button -> return to Skull Overview
+        if lx <= int(bw * 0.17) and ly >= int(bh * 0.87):
+            return ("back_to_overview", 380)
+        # Clicking any Mastery skill tile OR right-panel '강화'/'초기화' buttons
+        if int(bw * 0.14) <= lx <= int(bw * 0.96) and int(bh * 0.14) <= ly <= int(bh * 0.88):
+            return ("branch_interact", 340)
+        return None
+
+    return None
+
+
 def _short(text: str, limit: int = 44) -> str:
     s = " ".join((text or "").split())
     return s if len(s) <= limit else s[: limit - 1] + "…"
@@ -607,7 +655,7 @@ class GrowthScanOverlayWindow:
 
 
 class GrowthScanOverlayController:
-    """One-shot '[' growth scan + overlay lifecycle controller (0% background CPU when hidden)."""
+    """One-shot '[' growth scan + live Mastery click/Esc auto-rescan controller (0% CPU when hidden)."""
 
     def __init__(
         self,
@@ -625,12 +673,83 @@ class GrowthScanOverlayController:
         self._hwnd: int | None = None
         self._bounds: tuple[int, int, int, int] | None = None
         self._poll_job: str | None = None
+        self._rescan_job: str | None = None
         self._busy = False
         self._generation = 0
+        self._lbtn_was_down = False
+        self._last_screen_kind: str = ""
+        self._from_button: bool = False
 
     @property
     def visible(self) -> bool:
         return self.overlay.visible
+
+    def is_in_mastery_subbranch(self) -> bool:
+        """True while displaying a Mastery sub-tree ('기교'/'신체'/'생존'/전투 제외) where Esc returns to Skull Overview."""
+        return bool(
+            self.overlay.visible
+            and self._last_screen_kind in ("mastery_branch", "mastery_combat_excluded")
+        )
+
+    def handle_escape_key(self) -> bool:
+        """Handle Esc inside a Mastery sub-tree: immediately hide stale sub-tree & auto-rescan Skull Overview."""
+        if not self.is_in_mastery_subbranch() or self._hwnd is None or self._bounds is None:
+            self.hide("메뉴 종료(Esc) 감지 — 성장 오버레이를 즉시 숨겼습니다.")
+            return False
+        hwnd = self._hwnd
+        bounds = self._bounds
+        if self._poll_job is not None:
+            try:
+                self.root.after_cancel(self._poll_job)
+            except tk.TclError:
+                pass
+            self._poll_job = None
+        self.overlay.hide()
+        self._last_screen_kind = ""
+        self._schedule_auto_rescan(
+            delay_ms=380,
+            reason="esc_back_to_overview",
+            hwnd=hwnd,
+            bounds=bounds,
+        )
+        return True
+
+    def _cancel_pending_rescan(self) -> None:
+        if self._rescan_job is not None:
+            try:
+                self.root.after_cancel(self._rescan_job)
+            except tk.TclError:
+                pass
+            self._rescan_job = None
+
+    def _schedule_auto_rescan(
+        self,
+        *,
+        delay_ms: int,
+        reason: str,
+        hwnd: int | None = None,
+        bounds: tuple[int, int, int, int] | None = None,
+    ) -> None:
+        """Debounce-schedule an automatic background rescan after a Mastery UI click or Esc back transition."""
+        self._cancel_pending_rescan()
+        tgt_hwnd = self._hwnd if hwnd is None else hwnd
+        tgt_bounds = self._bounds if bounds is None else bounds
+        if tgt_hwnd is None or tgt_bounds is None:
+            return
+
+        def _fire() -> None:
+            self._rescan_job = None
+            if sys.platform == "win32":
+                fg = _get_foreground_hwnd()
+                if fg and fg != tgt_hwnd:
+                    self.hide()
+                    return
+            self._start_scan(tgt_hwnd, tgt_bounds, from_button=False, auto_trigger=True, reason=reason)
+
+        try:
+            self._rescan_job = self.root.after(max(120, int(delay_ms)), _fire)
+        except tk.TclError:
+            self._rescan_job = None
 
     def toggle(self, target=None, *, from_button: bool = False) -> bool:
         """Toggle '[' character growth scan & Mastery priority overlay. Returns True when opening/scanning."""
@@ -640,7 +759,7 @@ class GrowthScanOverlayController:
         if self._busy:
             return True
         if not HAS_OPENCV:
-            self.on_status("OpenCV(cv2)가 없어 캐릭터 성장 스캔 오버레이를 실행할 수 없습니다.")
+            self.on_status("비전 엔진(numpy/Pillow)이 없어 캐릭터 성장 스캔 오버레이를 실행할 수 없습니다.")
             return False
 
         win_info = get_active_window_bounds(target)
@@ -651,43 +770,85 @@ class GrowthScanOverlayController:
             return False
 
         hwnd, bounds = win_info
+        self._start_scan(hwnd, bounds, from_button=from_button, auto_trigger=False, reason="manual_hotkey")
+        return True
+
+    def _start_scan(
+        self,
+        hwnd: int,
+        bounds: tuple[int, int, int, int],
+        *,
+        from_button: bool = False,
+        auto_trigger: bool = False,
+        reason: str = "",
+    ) -> None:
+        self._cancel_pending_rescan()
+        self._from_button = from_button
         self._busy = True
         self._generation += 1
         gen = self._generation
-        self.on_status("화면 스캔 중… (능력 / 숙련 / 경험치 / 직업 / 외형 / 샤토 제작)")
+        if not auto_trigger:
+            self.on_status("화면 스캔 중… (능력 / 숙련 / 경험치 / 직업 / 외형 / 샤토 제작)")
 
         def _worker():
             try:
                 bgr = capture_window_region_bgr_fast(bounds, expected_hwnd=hwnd, require_foreground=not from_button)
                 if bgr is None:
-                    self.root.after(0, lambda: self._finish_error(gen, "게임 화면 캡처를 중단했습니다 (창 비활성)."))
+                    self.root.after(
+                        0,
+                        lambda: self._finish_error(gen, "게임 화면 캡처를 중단했습니다 (창 비활성).", auto_trigger=auto_trigger),
+                    )
                     return
-                # OCR boxes run off the Tk thread; SQLite updates & priority plan happen safely on Tk main thread!
-                from growth import _ocr_bgr_boxes, _read_mastery_points_from_right_panel
+                # Run ALL WinRT OCR off the Tk main thread (1x boxes + 3x dim branch header + right-panel points)!
+                from games.hunger.growth_ocr import (
+                    _detect_mastery_branch_header,
+                    _ocr_bgr_boxes,
+                    _read_mastery_points_from_right_panel,
+                )
 
                 boxes = _ocr_bgr_boxes(bgr, scale=1, language="ko")
-                pts_hint = None
                 body_joined = " ".join(b["text"] for b in boxes)
-                if (
-                    sum(1 for kw in ("기교", "신체", "생존", "근접 전투", "총기술") if kw in body_joined) >= 3
-                    or "숙련 포인트" in body_joined
-                    or "포인트" in body_joined
-                ):
+                branch_hits = sum(1 for kw in ("기교", "신체", "생존", "근접 전투", "총기술") if kw in body_joined)
+                hdr_hint = None
+                pts_hint = None
+                if branch_hits >= 3 or any(kw in body_joined for kw in ("숙련", "포인트", "강화", "초기화", "단계")):
                     pts_hint = _read_mastery_points_from_right_panel(bgr)
-                self.root.after(0, lambda: self._finish_ok(gen, hwnd, bounds, bgr, boxes, pts_hint))
+                    if branch_hits < 3:
+                        hdr_hint = _detect_mastery_branch_header(bgr)
+                self.root.after(
+                    0,
+                    lambda: self._finish_ok(
+                        gen, hwnd, bounds, bgr, boxes, pts_hint,
+                        hdr_hint=hdr_hint, auto_trigger=auto_trigger, reason=reason,
+                    ),
+                )
             except Exception as exc:
-                _LOG.warning("Growth '[' scan failed: %s", exc)
-                self.root.after(0, lambda: self._finish_error(gen, f"성장 스캔 실패 · {exc}"))
+                _LOG.warning("Growth '[' scan failed (reason=%s): %s", reason, exc)
+                self.root.after(0, lambda: self._finish_error(gen, f"성장 스캔 실패 · {exc}", auto_trigger=auto_trigger))
 
         threading.Thread(target=_worker, name="GrowthScanWorker", daemon=True).start()
-        return True
 
-    def _finish_error(self, gen: int, msg: str) -> None:
+    def _finish_error(self, gen: int, msg: str, *, auto_trigger: bool = False) -> None:
         if gen == self._generation:
             self._busy = False
-            self.on_status(msg)
+            if auto_trigger:
+                self.hide()
+            else:
+                self.on_status(msg)
 
-    def _finish_ok(self, gen: int, hwnd: int, bounds: tuple[int, int, int, int], bgr, boxes: list[dict], pts_hint: int | None) -> None:
+    def _finish_ok(
+        self,
+        gen: int,
+        hwnd: int,
+        bounds: tuple[int, int, int, int],
+        bgr,
+        boxes: list[dict],
+        pts_hint: int | None,
+        *,
+        hdr_hint: tuple[str | None, tuple[int, int, int, int] | None] | None = None,
+        auto_trigger: bool = False,
+        reason: str = "",
+    ) -> None:
         if gen != self._generation:
             return
         self._busy = False
@@ -729,48 +890,43 @@ class GrowthScanOverlayController:
                     self.on_profile_updated()
                 self._hwnd = hwnd
                 self._bounds = bounds
+                self._last_screen_kind = res.screen_kind
+                self._lbtn_was_down = _is_lbutton_down()
                 roadmap = build_full_mastery_roadmap(self.store)
                 self.overlay.show(res, bounds, roadmap=roadmap)
                 self.on_status(res.status_message)
+                _LOG.info("Growth '[' scan done: kind=%s updates=%d reason=%s", res.screen_kind, len(res.updates_applied), reason)
                 self._schedule_poll()
                 return
 
             res = scan_growth_screen_bgr(
-                bgr, self.store, persist_scan=True, ocr_boxes_override=boxes,
+                bgr,
+                self.store,
+                persist_scan=True,
+                ocr_boxes_override=boxes,
+                header_hint=hdr_hint,
+                points_hint=pts_hint,
             )
-            if pts_hint is not None and res.screen_kind in ("mastery_overview", "mastery_branch") and res.remaining_points != pts_hint:
-                prof = self.store.profiles.active()
-                if prof.mastery_points != pts_hint:
-                    self.store.profiles.update(prof.profile_id, mastery_points=pts_hint)
-                from growth import GrowthGuide
-
-                plan2 = GrowthGuide(self.store).compute_mastery_priority_plan(remaining_points_override=pts_hint)
-                upd = tuple(res.updates_applied) + (f"잔여 숙련 포인트 {pts_hint}pt 반영",)
-                st_msg = (
-                    f"숙련 개요(해골) 우선순위 표시 · {plan2.build_name} ({plan2.point_status_label})"
-                    if res.screen_kind == "mastery_overview"
-                    else f"숙련 세부 계열 우선순위 표시 · {plan2.build_name} ({plan2.point_status_label})"
-                )
-                res = GrowthScanResult(
-                    screen_kind=res.screen_kind,
-                    detected_branch=res.detected_branch,
-                    branch_boxes=res.branch_boxes,
-                    node_boxes=res.node_boxes,
-                    remaining_points=pts_hint,
-                    scanned_character_key=res.scanned_character_key,
-                    scanned_level=res.scanned_level,
-                    scanned_professions=res.scanned_professions,
-                    scanned_skill_ranks=res.scanned_skill_ranks,
-                    updates_applied=upd,
-                    plan=plan2,
-                    summary_lines=res.summary_lines,
-                    status_message=st_msg,
-                    scanned_xp=res.scanned_xp,
-                )
+            _LOG.info(
+                "Growth '[' scan done: kind=%s branch=%s pts=%s nodes=%d ranks=%s auto=%s reason=%s",
+                res.screen_kind,
+                res.detected_branch,
+                res.remaining_points,
+                len(res.node_boxes),
+                {k: v for k, v in res.scanned_skill_ranks.items() if v > 0},
+                auto_trigger,
+                reason,
+            )
+            # If an automatic click/Esc rescan landed outside any growth screen (e.g. player exited menu), hide cleanly!
+            if auto_trigger and res.screen_kind == "unknown":
+                self.hide()
+                return
             if res.updates_applied:
                 self.on_profile_updated()
             self._hwnd = hwnd
             self._bounds = bounds
+            self._last_screen_kind = res.screen_kind
+            self._lbtn_was_down = _is_lbutton_down()
             roadmap = build_full_mastery_roadmap(self.store, remaining_points_override=res.remaining_points)
             self.overlay.show(res, bounds, roadmap=roadmap)
             self.on_status(res.status_message)
@@ -788,7 +944,7 @@ class GrowthScanOverlayController:
             self._poll_job = None
         if not self.overlay.visible:
             return
-        self._poll_job = self.root.after(80, self._poll)
+        self._poll_job = self.root.after(60, self._poll)
 
     def _poll(self) -> None:
         self._poll_job = None
@@ -800,12 +956,34 @@ class GrowthScanOverlayController:
             if fg and fg != self._hwnd:
                 self.hide()
                 return
-        self.overlay.update_hover_cursor(_get_cursor_pos())
+        cur = _get_cursor_pos()
+        self.overlay.update_hover_cursor(cur)
+
+        # Click-triggered live auto-rescan inside Mastery menu (GetAsyncKeyState rising edge; zero low-level hooks!)
+        if sys.platform == "win32" and cur is not None and self._bounds is not None:
+            lbtn = _is_lbutton_down()
+            if lbtn and not self._lbtn_was_down and not self._busy:
+                bx, by, bw, bh = self._bounds
+                local_xy = (cur[0] - bx, cur[1] - by)
+                hit = classify_mastery_click_action(
+                    self._last_screen_kind,
+                    local_xy,
+                    (bw, bh),
+                    self.overlay._branch_hit_rects,
+                )
+                if hit is not None:
+                    act, delay_ms = hit
+                    self._schedule_auto_rescan(delay_ms=delay_ms, reason=act)
+            self._lbtn_was_down = lbtn
+
         self._schedule_poll()
 
     def hide(self, reason: str | None = None) -> None:
         self._generation += 1
         self._busy = False
+        self._last_screen_kind = ""
+        self._lbtn_was_down = False
+        self._cancel_pending_rescan()
         if self._poll_job is not None:
             try:
                 self.root.after_cancel(self._poll_job)

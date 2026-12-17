@@ -22,6 +22,7 @@ from typing import Any
 from recommendation import DEFAULT_PRICE, evaluate_item
 
 DEFAULT_STASH_CAPACITY = 114
+DEFAULT_BAG_CAPACITY = 18
 DEFAULT_TARGET_FREE_SLOTS = 15
 _FOOTPRINT_OVERRIDES_KEY = "stash.item_cells.v1"
 _CATEGORY_DEFAULT_CELLS: dict[str, int] = {
@@ -97,6 +98,9 @@ class StashCleanupPlan:
     note: str
     use_real_footprint: bool = False
     full_stacks_only: bool = False
+    bag_capacity: int = DEFAULT_BAG_CAPACITY
+    bag_observed_used: int | None = None
+    bag_free_slots: int | None = None
 
 
 def _cfg_key(profile_id: int, field: str) -> str:
@@ -125,9 +129,24 @@ def get_stash_config(store, profile_id: int | None = None) -> dict[str, Any]:
             return False
         return default
 
+    def _opt_int_pref(field: str, lo: int, hi: int) -> int | None:
+        raw = str(store.get(_cfg_key(pid, field), "")).strip()
+        if not raw:
+            return None
+        try:
+            v = int(raw)
+            if lo <= v <= hi:
+                return v
+        except (TypeError, ValueError):
+            pass
+        return None
+
     return {
         "profile_id": pid,
         "capacity": _int_pref("capacity", DEFAULT_STASH_CAPACITY, 1, 10000),
+        "bag_capacity": _int_pref("bag_capacity", DEFAULT_BAG_CAPACITY, 4, 200),
+        "bag_observed_used": _opt_int_pref("bag_observed_used", 0, 200),
+        "stash_observed_used": _opt_int_pref("stash_observed_used", 0, 10000),
         "target_free": _int_pref("target_free", DEFAULT_TARGET_FREE_SLOTS, 0, 10000),
         "protect_future_quests": _bool_pref("protect_future", True),
         "protect_high_value": _bool_pref("protect_high_value", False),
@@ -190,6 +209,7 @@ def save_stash_config(
     store,
     *,
     capacity: int | None = None,
+    bag_capacity: int | None = None,
     target_free: int | None = None,
     protect_future_quests: bool | None = None,
     protect_high_value: bool | None = None,
@@ -197,13 +217,17 @@ def save_stash_config(
     full_stacks_only: bool | None = None,
     profile_id: int | None = None,
 ) -> dict[str, Any]:
-    """Persist per-profile stash capacity & cleanup preferences (never touches stock)."""
+    """Persist per-profile stash/bag capacity & cleanup preferences (never touches stock)."""
     pid = int(profile_id if profile_id is not None else store.active_profile_id)
     with store.db:
         if capacity is not None:
             if isinstance(capacity, bool) or type(capacity) is not int or not 1 <= capacity <= 10000:
                 raise ValueError("창고 총 칸수는 1~10,000 사이의 정수로 입력하세요.")
             store.set(_cfg_key(pid, "capacity"), str(capacity))
+        if bag_capacity is not None:
+            if isinstance(bag_capacity, bool) or type(bag_capacity) is not int or not 4 <= bag_capacity <= 200:
+                raise ValueError("가방 총 칸수는 4~200 사이의 정수로 입력하세요.")
+            store.set(_cfg_key(pid, "bag_capacity"), str(bag_capacity))
         if target_free is not None:
             if isinstance(target_free, bool) or type(target_free) is not int or not 0 <= target_free <= 10000:
                 raise ValueError("목표 여유 칸수는 0~10,000 사이의 정수로 입력하세요.")
@@ -217,6 +241,48 @@ def save_stash_config(
         if full_stacks_only is not None:
             store.set(_cfg_key(pid, "full_stacks_only"), "1" if full_stacks_only else "0")
     return get_stash_config(store, pid)
+
+
+def record_observed_capacities(
+    store,
+    *,
+    stash_capacity: int | None = None,
+    stash_used: int | None = None,
+    bag_capacity: int | None = None,
+    bag_used: int | None = None,
+    profile_id: int | None = None,
+) -> dict[str, int | None]:
+    """Idempotently persist auto-scanned stash/bag total & used slot counts (zero stock mutation).
+
+    Only performs a SQLite write when at least one valid value actually changed, so repeated
+    hover/full-slot ticks incur zero write overhead.
+    """
+    pid = int(profile_id if profile_id is not None else store.active_profile_id)
+    cur = get_stash_config(store, pid)
+    updates: dict[str, str] = {}
+    if isinstance(stash_capacity, int) and not isinstance(stash_capacity, bool) and 30 <= stash_capacity <= 10000:
+        if cur["capacity"] != stash_capacity:
+            updates[_cfg_key(pid, "capacity")] = str(stash_capacity)
+    if isinstance(stash_used, int) and not isinstance(stash_used, bool) and 0 <= stash_used <= 10000:
+        if cur["stash_observed_used"] != stash_used:
+            updates[_cfg_key(pid, "stash_observed_used")] = str(stash_used)
+    if isinstance(bag_capacity, int) and not isinstance(bag_capacity, bool) and 4 <= bag_capacity <= 200:
+        if cur["bag_capacity"] != bag_capacity:
+            updates[_cfg_key(pid, "bag_capacity")] = str(bag_capacity)
+    if isinstance(bag_used, int) and not isinstance(bag_used, bool) and 0 <= bag_used <= 200:
+        if cur["bag_observed_used"] != bag_used:
+            updates[_cfg_key(pid, "bag_observed_used")] = str(bag_used)
+    if updates:
+        with store.db:
+            for k, v in updates.items():
+                store.set(k, v)
+    after = get_stash_config(store, pid)
+    return {
+        "stash_capacity": after["capacity"],
+        "stash_used": after["stash_observed_used"],
+        "bag_capacity": after["bag_capacity"],
+        "bag_used": after["bag_observed_used"],
+    }
 
 
 def _category_tier(category: str) -> tuple[int, str]:
@@ -519,6 +585,10 @@ def plan_stash_cleanup(
     elif observed_used is not None and unreg_gap < 0:
         notes.append(f"DB 등록({registered_used_slots}칸)이 화면 사용({observed_used}칸)보다 {-unreg_gap}칸 많습니다(재고 갱신 권장).")
 
+    bag_cap = int(cfg.get("bag_capacity", DEFAULT_BAG_CAPACITY))
+    bag_obs = cfg.get("bag_observed_used")
+    bag_free = max(0, bag_cap - bag_obs) if bag_obs is not None else None
+
     return StashCleanupPlan(
         profile_id=cache.profile_id,
         profile_tag=cache.profile_tag,
@@ -545,4 +615,7 @@ def plan_stash_cleanup(
         note=" ".join(notes),
         use_real_footprint=real_fp,
         full_stacks_only=only_full,
+        bag_capacity=bag_cap,
+        bag_observed_used=bag_obs,
+        bag_free_slots=bag_free,
     )

@@ -3,6 +3,7 @@
 from dataclasses import replace
 from datetime import datetime, timezone
 import queue
+import re
 import threading
 import time
 
@@ -283,6 +284,18 @@ class Session:
         if reason == "spelling":
             hint = replace(hint, title=f"{hint.title} (표기 추정)")
         bag = self.worker.bag_note
+        # Auto-record live observed bag capacity (e.g. 18 -> 24 -> 29 slots) when unobstructed
+        try:
+            b_tot = _safe_int(self.worker, "bag_total_slots", None)
+            b_occ = _safe_int(self.worker, "bag_occluded_slots", None)
+            if b_tot is not None and 4 <= b_tot <= 200 and (b_occ is None or b_occ == 0):
+                m_bag = re.search(r"(\d{1,3})\s*/\s*(\d{1,3})\s*칸", bag or "")
+                b_used = int(m_bag.group(1)) if m_bag and int(m_bag.group(2)) == b_tot else None
+                from stash_planner import record_observed_capacities
+
+                record_observed_capacities(self.store, bag_capacity=b_tot, bag_used=b_used)
+        except Exception:
+            pass
         top_line = _compose_top(self.store, item_id, bag, stack_qty)
         swap_line = full_bag_swap_line(self.store, item_id, bag, stack_qty)
         extra_prefix = "\n".join(s for s in (swap_line, top_line) if s)

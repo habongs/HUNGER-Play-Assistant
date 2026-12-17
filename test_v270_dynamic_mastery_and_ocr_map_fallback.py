@@ -334,7 +334,8 @@ class TestV270LiveMapOCRLandmarkFallback(unittest.TestCase):
 
 class TestV270ExhaustiveMapPinAudit(unittest.TestCase):
     def test_all_60_pins_within_playable_bounds_and_audited_landmarks(self):
-        self.assertEqual(APP_VERSION, "2.7.0")
+        ver = tuple(int(p) for p in APP_VERSION.split(".")[:3])
+        self.assertGreaterEqual(ver, (2, 7, 0))
         pins = QUEST_MAP_PINS
         self.assertEqual(len(pins), 60)
 

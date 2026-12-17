@@ -619,9 +619,21 @@ class FullSlotOverlaySession:
         self._unchanged_streak = 0
         self._last_fp = fp
         self._last_epoch = epoch
+        self.last_analysis = analysis
+        # Auto-record clean unobstructed bag capacity BEFORE snapshotting total_changes so it won't trigger a spurious re-analysis!
+        try:
+            bag_g = next((g for g in analysis.grids if g.region == "bag"), None)
+            if bag_g is not None and len(bag_g.cells) >= 4:
+                b_occ = sum(1 for c in bag_g.cells if c.blocked or c.occluded)
+                if b_occ == 0:
+                    b_used = sum(1 for c in bag_g.cells if not c.empty and not c.blocked and not c.occluded)
+                    from stash_planner import record_observed_capacities
+
+                    record_observed_capacities(self.store, bag_capacity=len(bag_g.cells), bag_used=b_used)
+        except Exception:
+            pass
         self._last_cache_ver = getattr(self.store, "_cache_version", 0)
         self._last_db_changes = self.store.db.total_changes
-        self.last_analysis = analysis
 
         marks = build_slot_marks(
             self.store,

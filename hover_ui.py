@@ -427,17 +427,20 @@ class HoverBar:
                     allow_visible_non_foreground=from_button,
                 )
                 if bgr is None:
-                    self.app.root.after(0, lambda: self._finish_stash_scan(pid, epoch, None, cap_msg, bounds_hint))
+                    self.app.root.after(0, lambda: self._finish_stash_scan(pid, epoch, None, cap_msg, bounds_hint, None))
                     return
                 analysis = eng.analyze_screen(bgr, evaluate_hints=False, use_cache=False)
-                self.app.root.after(0, lambda: self._finish_stash_scan(pid, epoch, analysis, cap_msg, bounds_hint))
+                from auto_stock_sync import extract_inventory_capacities
+
+                caps = extract_inventory_capacities(bgr, analysis, run_header_ocr=True)
+                self.app.root.after(0, lambda: self._finish_stash_scan(pid, epoch, analysis, cap_msg, bounds_hint, caps))
             except Exception as exc:
                 _LOG.warning("F4 stash scan worker failed: %s", exc)
-                self.app.root.after(0, lambda: self._finish_stash_scan(pid, epoch, None, f"스캔 오류 · {exc}", bounds_hint))
+                self.app.root.after(0, lambda: self._finish_stash_scan(pid, epoch, None, f"스캔 오류 · {exc}", bounds_hint, None))
 
         threading.Thread(target=_worker, daemon=True, name="StashQuickScanWorker").start()
 
-    def _finish_stash_scan(self, pid: int, epoch: int, analysis, msg: str, bounds_hint):
+    def _finish_stash_scan(self, pid: int, epoch: int, analysis, msg: str, bounds_hint, caps: dict | None = None):
         self._stash_scan_busy = False
         if pid != self.app.s.active_profile_id or epoch != getattr(self.app.s, "profile_epoch", 0):
             return
@@ -447,6 +450,24 @@ class HoverBar:
             return
 
         from auto_stock_sync import StashPageAccumulator, build_stock_sync_preview
+        from stash_planner import record_observed_capacities
+
+        cap_notes: list[str] = []
+        if caps and any(v is not None for v in caps.values()):
+            record_observed_capacities(
+                self.app.s,
+                stash_capacity=caps.get("stash_capacity"),
+                stash_used=caps.get("stash_used"),
+                bag_capacity=caps.get("bag_capacity"),
+                bag_used=caps.get("bag_used"),
+                profile_id=pid,
+            )
+            if caps.get("stash_capacity") is not None:
+                su = caps.get("stash_used")
+                cap_notes.append(f"창고 {su}/{caps['stash_capacity']}칸" if su is not None else f"창고 {caps['stash_capacity']}칸")
+            if caps.get("bag_capacity") is not None:
+                bu = caps.get("bag_used")
+                cap_notes.append(f"가방 {bu}/{caps['bag_capacity']}칸" if bu is not None else f"가방 {caps['bag_capacity']}칸")
 
         stype = str(getattr(analysis, "screen_type", "") or "")
         if stype in ("stash_split", "weapon_locker"):
@@ -490,8 +511,9 @@ class HoverBar:
                 _LOG.debug("Failed to mirror F4 scan to companion API", exc_info=True)
 
         place_ko = "창고" if place == "stash" else "가방"
+        cap_str = f" · {' / '.join(cap_notes)}" if cap_notes else ""
         summary = (
-            f"[F4] {place_ko} {prev.pages_merged}페이지 스캔 ({len(prev.candidates)}종 확인 · 가림 {prev.occluded_slots})"
+            f"[F4] {place_ko} {prev.pages_merged}페이지 스캔 ({len(prev.candidates)}종 확인 · 가림 {prev.occluded_slots}{cap_str})"
             f" · 스크롤 후 F4 추가 또는 웹에서 반영"
         )
         self.status(summary)
@@ -594,7 +616,11 @@ class HoverBar:
         elif self.full_overlay is not None and self.full_overlay.visible:
             self.full_overlay.hide()
         if self.growth_ctrl.visible:
-            self.growth_ctrl.hide(f"메뉴 종료({key_name}) 감지 — 성장 오버레이를 즉시 숨겼습니다.")
+            if key_name == "Esc" and self.growth_ctrl.is_in_mastery_subbranch():
+                # Inside Mastery sub-tree ('기교'/'신체'/'생존'), Esc returns to Skull Overview -> auto-rescan!
+                self.growth_ctrl.handle_escape_key()
+            else:
+                self.growth_ctrl.hide(f"메뉴 종료({key_name}) 감지 — 성장 오버레이를 즉시 숨겼습니다.")
         self.refresh_hotkey_hud()
 
     def _current_hud_context(self) -> str:

@@ -96,8 +96,9 @@ export function renderStashView(root, ctx) {
           cl
             ? `
           <div class="toolbar" style="margin-bottom:10px; flex-wrap:wrap; gap:8px">
-            <label class="muted">총 칸수 <input id="cl-cap" class="text-input mono" type="number" min="1" max="10000" style="width:78px; margin-left:4px" value="${cl.capacity}" /></label>
-            <label class="muted">화면 사용 <input id="cl-obs" class="text-input mono" type="number" min="0" max="10000" style="width:78px; margin-left:4px" value="${esc(state.stashObservedUsed)}" placeholder="${cl.registered_used_slots}" /></label>
+            <label class="muted">창고 칸수 <input id="cl-cap" class="text-input mono" type="number" min="1" max="10000" style="width:74px; margin-left:4px" value="${cl.capacity}" /></label>
+            <label class="muted" title="인게임 스캔·호버 시 자동 갱신됨 (가방/무쇠 척추 업그레이드 반영)">가방 칸수 <input id="cl-bag-cap" class="text-input mono" type="number" min="4" max="200" style="width:64px; margin-left:4px" value="${cl.bag_capacity ?? 18}" /></label>
+            <label class="muted">화면 사용 <input id="cl-obs" class="text-input mono" type="number" min="0" max="10000" style="width:74px; margin-left:4px" value="${esc(state.stashObservedUsed)}" placeholder="${cl.registered_used_slots}" /></label>
             <label class="muted">목표 여유 <input id="cl-tgt" class="text-input mono" type="number" min="0" max="10000" style="width:72px; margin-left:4px" value="${cl.target_free_slots}" /></label>
             <label style="display:flex; align-items:center; gap:5px; cursor:pointer"><input id="cl-prot-future" type="checkbox" ${cl.protect_future_quests ? "checked" : ""} /> 미래 퀘스트 보호</label>
             <label style="display:flex; align-items:center; gap:5px; cursor:pointer"><input id="cl-prot-high" type="checkbox" ${cl.protect_high_value ? "checked" : ""} /> 고가 보호</label>
@@ -273,7 +274,11 @@ export function renderStashView(root, ctx) {
         출격 통계 (${raSum.total_runs ?? 0})
       </button>
       <button type="button" class="btn ${state.stashToolsOpen ? "btn-primary" : "btn-ghost"} btn-sm" id="btn-toggle-stash-tools">
-        ${state.stashToolsOpen ? "스캔·정리 도구 접기" : `창고 스캔 · 정리 (${cl ? `${cl.effective_used_slots}/${cl.capacity}칸` : "열기"})`}
+        ${
+          state.stashToolsOpen
+            ? "스캔·정리 도구 접기"
+            : `창고 스캔 · 정리 (${cl ? `창고 ${cl.effective_used_slots}/${cl.capacity} · 가방 ${cl.bag_observed_used ?? "?"}/${cl.bag_capacity ?? 18}칸` : "열기"})`
+        }
       </button>
     </div>
 
@@ -381,6 +386,7 @@ export function renderStashView(root, ctx) {
   root.querySelector("#btn-cl-apply")?.addEventListener("click", async () => {
     try {
       const cap = Number(root.querySelector("#cl-cap")?.value || 114);
+      const bcap = Number(root.querySelector("#cl-bag-cap")?.value || 18);
       const tgt = Number(root.querySelector("#cl-tgt")?.value || 10);
       const pf = Boolean(root.querySelector("#cl-prot-future")?.checked);
       const ph = Boolean(root.querySelector("#cl-prot-high")?.checked);
@@ -389,6 +395,7 @@ export function renderStashView(root, ctx) {
       state.stashObservedUsed = (root.querySelector("#cl-obs")?.value || "").trim();
       await api.saveStashConfig({
         capacity: cap,
+        bag_capacity: bcap,
         target_free: tgt,
         protect_future_quests: pf,
         protect_high_value: ph,

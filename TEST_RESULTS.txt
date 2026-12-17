@@ -443,3 +443,20 @@ PASS: 352/352 unittest cases (345/345 existing suites in full discover + 7/7 new
 PASS: verify.py (907 items / 11,398 strings per version / 907 mapped / 290 changed / 0 held) and verify_planner.py (65 quest labels / 136 requirements).
 PASS: build_tools/build_exe.py --profile standard (dist/PlayAssistant/PlayAssistant.exe, 6.29 MB, Zero-OpenCV native_simd, VERSION.txt=2.7.0): 3/3 game pack --smoke-test PASS (hunger ExitCode=0, tarkov ExitCode=0, tactical_fps ExitCode=0).
 NOT TESTED IN LIVE GAME YET: Live HUNGER gameplay verification of v2.7.0 60 audited map pins & >=3.5x deep-zoom OCR landmark fallback recovery in `]` overlay, live `[` scan inside Physiology/Survival/Arms/Martial tabs, QHD/21:9 scaling, and game policy approval.
+
+v2.8.0 Live '[' Mastery Scan Fix, 2nd-Stage Skill Description Verifier, Click/Esc/Back Auto-Rescan & Automatic Bag/Stash Slot Capacity Sync (2026-12-17 KST)
+Environment: Windows 11 x64, Python 3.13.17, Tk 8.6.15, SQLite 3.50.4, PowerShell 5.1; .venv with numpy 2.5.5, pillow 13.0.0, pyinstaller 6.22.3 (Zero-OpenCV native_simd; cv2 excluded in EXE builds).
+PASS: Live forensics on user's live hunger.sqlite3 (read-only) & desktop.log:
+- User confirmed v2.7.0 60 audited map pins are accurate in live gameplay.
+- Diagnosed why Discerning 5/5 was still missed in live play: live GrowthScanOverlayController._finish_ok() passed ocr_boxes_override=boxes, which bypassed ocr_boxes_override is None guards in games/hunger/growth_ocr.py, leaving HA_UserSkill empty (0 rows).
+- Fixed GrowthScanOverlayController._worker() to precompute 3x header & right-panel points off Tk thread and enabled <8ms NumPy dynamic tile scan whenever bgr is present; verified exact live controller path (_finish_ok) on real Steam screenshots (222138 Cunning + 222141 Physiology) writes Discerning=5, Sling=1, Alternate Escape=1, Iron Spine=5, Endurance=4, pts=2 and advances roadmap to Endurance (4->5).
+PASS: 2nd-stage skill description verifier (_infer_rank_from_description):
+- Universal linear arrow ratio ('15% -> 20%' => 3, '20% -> 40%' => 1, '24% -> 30%' => 4, '4 -> 5' => 4) and per-rank scaling ('100% / 20%' => 5, '5 / 1' => 5, '30% / 6%' => 5); rank-0 preview ('5%') safely ignored.
+PASS: Real screenshot bag/stash capacity scanning (extract_inventory_capacities with English ASCII digit OCR):
+- Import/창고/01 상단.png: stash_used=93, stash_capacity=114, bag_capacity=7.
+- codex-clipboard-591eb3ae-50a2-4dc8-beb6-1932aeaa48b3.png: bag_used=1, bag_capacity=18 (even with tooltip occluding bag slots).
+PASS: compileall (-q -l .).
+PASS: 360/360 unittest cases (initial full discover 359/360 caught CPU-contention timeout + total_changes snapshot ordering in full_slot_overlay.py -> fixed ordering before _last_db_changes snapshot -> re-verified test_v080_overlay_and_sync + test_v280_live_mastery_rescan_and_bag_capacity 28/28 PASS in 21.86s; 0 failures, 0 errors, 0 skips).
+PASS: verify.py (907 items / 11,398 strings per version / 907 mapped / 290 changed / 0 held) and verify_planner.py (65 quest labels / 136 requirements).
+PASS: build_tools/build_exe.py --profile standard (dist/PlayAssistant/PlayAssistant.exe, 6.30 MB, Zero-OpenCV native_simd, VERSION.txt=2.8.0): 3/3 game pack --smoke-test PASS (hunger ExitCode=0, tarkov ExitCode=0, tactical_fps ExitCode=0).
+NOT TESTED IN LIVE GAME YET: Live HUNGER gameplay verification of v2.8.0 live '[' Mastery sync (Discerning 5/5, Iron Spine 5/5, Endurance 4/5) + left-click/Back/Esc automatic rescan inside Mastery menu, live F4/hover bag capacity (24+ slots) & stash capacity auto-update, QHD/21:9 scaling, and game policy approval.
