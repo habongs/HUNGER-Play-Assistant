@@ -108,25 +108,41 @@ class MiniControlBar:
         self.mid = tk.Frame(self.top, bg=_BG)
         self.mid.pack(side="left", padx=(10, 0))
 
+        gspec = getattr(app, "game_spec", None)
+        gmeta = (getattr(gspec, "metadata", None) or {}) if gspec is not None else {}
+        g_id = getattr(gspec, "game_id", "hunger")
+        self._overlay_allowed = (
+            getattr(getattr(gspec, "safety", None), "overlay_policy", "allowed_opt_in") != "second_screen_only"
+        )
+        supports_maps = bool(gmeta.get("supports_maps", g_id == "hunger")) and self._overlay_allowed
+        supports_growth = bool(gmeta.get("supports_growth", g_id == "hunger")) and self._overlay_allowed
+
         self.btn_overlay = self._make_btn(
-            self.mid, "F6 오버레이 OFF", self._toggle_overlay, fg=_FG, bg=_SURFACE
+            self.mid,
+            "F6 오버레이 OFF" if self._overlay_allowed else "🛡 보조모니터 전용",
+            self._toggle_overlay if self._overlay_allowed else self._open_dashboard,
+            fg=_FG if self._overlay_allowed else _GREEN,
+            bg=_SURFACE if self._overlay_allowed else _GREEN_BG,
         )
         self.btn_overlay.pack(side="left", padx=(0, 5))
 
         self.btn_quest = self._make_btn(
             self.mid, "F5 퀘스트", lambda: app.hover.sync_quests_now(from_button=True), fg=_FG, bg=_SURFACE
         )
-        self.btn_quest.pack(side="left", padx=(0, 5))
+        if self._overlay_allowed and g_id == "hunger":
+            self.btn_quest.pack(side="left", padx=(0, 5))
 
         self.btn_map = self._make_btn(
             self.mid, "] 지도 핀", lambda: app.hover.toggle_map_overlay(from_button=True), fg=_FG, bg=_SURFACE
         )
-        self.btn_map.pack(side="left", padx=(0, 5))
+        if supports_maps:
+            self.btn_map.pack(side="left", padx=(0, 5))
 
         self.btn_growth = self._make_btn(
             self.mid, "[ 성장", lambda: app.hover.toggle_growth_overlay(from_button=True), fg=_FG, bg=_SURFACE
         )
-        self.btn_growth.pack(side="left", padx=(0, 5))
+        if supports_growth:
+            self.btn_growth.pack(side="left", padx=(0, 5))
 
         self.btn_web = self._make_btn(
             self.mid, "대시보드", self._open_dashboard, fg=_BLUE, bg=_BLUE_BG
@@ -402,7 +418,13 @@ class MiniControlBar:
 
         h = self.app.hover
         overlay_on = bool(h.session or h.full_session)
-        if overlay_on:
+        if not getattr(self, "_overlay_allowed", True):
+            self.btn_overlay.configure(
+                text="🛡 보조모니터 전용", bg=_GREEN_BG, fg=_GREEN, highlightbackground=_GREEN
+            )
+            self.dot.configure(fg=_GREEN)
+            self.accent_bar.configure(bg=_GREEN)
+        elif overlay_on:
             self.btn_overlay.configure(
                 text="F6 오버레이 ON", bg=_GREEN_BG, fg=_GREEN, highlightbackground=_GREEN
             )

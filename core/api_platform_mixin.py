@@ -13,6 +13,7 @@ from typing import Any
 from core.game_data_loader import game_data_path
 from core.game_pack import discover_game_packs, load_launcher_config, run_preflight_check, save_launcher_config
 from core.icon_override import forget_item_templates, get_item_template_stats, reassign_item_templates
+from core.raid_analytics import build_raid_analytics, delete_raid_entry, record_raid_entry
 from core.safety_gate import acknowledge_game_safety, evaluate_hub_state
 from core.sample_collector import (
     HOTKEY_VK_MAP,
@@ -74,6 +75,10 @@ class PlatformAndSafetyAPIMixin:
                 )
                 if item_cnt == 0 and starter_path.is_file():
                     res["bootstrapped_items"] = self.store.import_items(starter_path)
+            if bool(payload.get("relaunch_now", False)) and res.get("requires_restart"):
+                from launcher import relaunch_assistant
+
+                res["relaunched"] = relaunch_assistant(game_id=gid)
             return res
 
     def bootstrap_starter_catalog(self) -> dict[str, Any]:
@@ -242,3 +247,21 @@ class PlatformAndSafetyAPIMixin:
         with self._lock:
             self._sync_external()
             return rollback_translation_batch(self.store, mode=mode, target_sha=target_sha)
+
+    # ------------------------------------------------------------------
+    # v2.1.0: Raid Profit/Loss & Extraction Survival Analytics
+    # ------------------------------------------------------------------
+    def get_raid_analytics(self, *, limit: int = 40) -> dict[str, Any]:
+        with self._lock:
+            self._sync_external()
+            return build_raid_analytics(self.store, spec=self.spec, limit=limit)
+
+    def save_raid_record(self, body: dict[str, Any] | None = None) -> dict[str, Any]:
+        with self._lock:
+            self._sync_external()
+            return record_raid_entry(self.store, body or {}, spec=self.spec)
+
+    def delete_raid_record(self, raid_id: int) -> dict[str, Any]:
+        with self._lock:
+            self._sync_external()
+            return delete_raid_entry(self.store, raid_id, spec=self.spec)

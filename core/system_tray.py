@@ -98,6 +98,11 @@ def build_tray_menu_spec(snap: TrayStateSnapshot) -> list[TrayMenuItem]:
             label=f"웹 대시보드 열기 ({snap.dashboard_url or '127.0.0.1:4173'})",
         ),
         TrayMenuItem(
+            cmd_id=1000,
+            action="open_hub",
+            label="게임 선택 · 안티치트 안전 허브 열기",
+        ),
+        TrayMenuItem(
             cmd_id=1002,
             action="toggle_mini_bar",
             label="미니 컨트롤 바 표시",

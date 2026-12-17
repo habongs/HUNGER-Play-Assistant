@@ -15,6 +15,7 @@ Hard protection rules (never recommended for disposal):
 from __future__ import annotations
 
 from dataclasses import dataclass
+import json
 import math
 from typing import Any
 
@@ -22,6 +23,12 @@ from recommendation import DEFAULT_PRICE, evaluate_item
 
 DEFAULT_STASH_CAPACITY = 114
 DEFAULT_TARGET_FREE_SLOTS = 15
+_FOOTPRINT_OVERRIDES_KEY = "stash.item_cells.v1"
+_CATEGORY_DEFAULT_CELLS: dict[str, int] = {
+    "Weapons": 2,
+    "Armor": 2,
+    "Bags": 2,
+}
 
 _LOOT_TIER_0 = frozenset({"Generic", "Herbal", "Spice", "Mechanisms", "Trophies", "Recipes", "LoreItems", "Money"})
 _SUPPLY_TIER_1 = frozenset({"Food", "Drink", "Medicine", "ArmorPatches", "Ammunition"})
@@ -49,6 +56,7 @@ class CleanupCandidate:
     caution: str
     best_trader: str = ""
     profession_note: str = ""
+    cells_per_stack: int = 1
 
 
 @dataclass(frozen=True)
@@ -87,6 +95,8 @@ class StashCleanupPlan:
     all_candidates: tuple[CleanupCandidate, ...]
     protected_items: tuple[ProtectedStashItem, ...]
     note: str
+    use_real_footprint: bool = False
+    full_stacks_only: bool = False
 
 
 def _cfg_key(profile_id: int, field: str) -> str:
@@ -121,7 +131,59 @@ def get_stash_config(store, profile_id: int | None = None) -> dict[str, Any]:
         "target_free": _int_pref("target_free", DEFAULT_TARGET_FREE_SLOTS, 0, 10000),
         "protect_future_quests": _bool_pref("protect_future", True),
         "protect_high_value": _bool_pref("protect_high_value", False),
+        "use_real_footprint": _bool_pref("use_footprint", False),
+        "full_stacks_only": _bool_pref("full_stacks_only", False),
     }
+
+
+def get_item_footprint_overrides(store) -> dict[str, int]:
+    """Return user/catalog per-item grid cell overrides (e.g. ``{'eft_rig': 4, 'ID_Rifle': 2}``)."""
+    raw = store.get(_FOOTPRINT_OVERRIDES_KEY, "")
+    if not raw:
+        return {}
+    try:
+        parsed = json.loads(raw)
+        if not isinstance(parsed, dict):
+            return {}
+        return {
+            str(k): max(1, min(64, int(v)))
+            for k, v in parsed.items()
+            if str(k).strip() and isinstance(v, int) and not isinstance(v, bool)
+        }
+    except Exception:
+        return {}
+
+
+def set_item_footprint_override(store, item_id: str, cells: int | None) -> dict[str, int]:
+    """Set or clear an explicit grid-cell footprint (`1..64`) for ``item_id``."""
+    clean_id = (item_id or "").strip()
+    if not clean_id:
+        raise ValueError("item_id가 필요합니다.")
+    cur = get_item_footprint_overrides(store)
+    if cells is None:
+        cur.pop(clean_id, None)
+    else:
+        if isinstance(cells, bool) or type(cells) is not int or not 1 <= cells <= 64:
+            raise ValueError("아이템 칸 크기는 1~64 사이의 정수여야 합니다.")
+        cur[clean_id] = cells
+    with store.db:
+        store.set(_FOOTPRINT_OVERRIDES_KEY, json.dumps(cur, ensure_ascii=False, separators=(",", ":")))
+    return cur
+
+
+def estimate_item_cells(
+    category: str,
+    item_id: str = "",
+    *,
+    use_real_footprint: bool = False,
+    overrides: dict[str, int] | None = None,
+) -> int:
+    """Resolve grid cells occupied by 1 stack of ``item_id``."""
+    if overrides and item_id in overrides:
+        return max(1, int(overrides[item_id]))
+    if not use_real_footprint:
+        return 1
+    return _CATEGORY_DEFAULT_CELLS.get(category or "", 1)
 
 
 def save_stash_config(
@@ -131,6 +193,8 @@ def save_stash_config(
     target_free: int | None = None,
     protect_future_quests: bool | None = None,
     protect_high_value: bool | None = None,
+    use_real_footprint: bool | None = None,
+    full_stacks_only: bool | None = None,
     profile_id: int | None = None,
 ) -> dict[str, Any]:
     """Persist per-profile stash capacity & cleanup preferences (never touches stock)."""
@@ -148,6 +212,10 @@ def save_stash_config(
             store.set(_cfg_key(pid, "protect_future"), "1" if protect_future_quests else "0")
         if protect_high_value is not None:
             store.set(_cfg_key(pid, "protect_high_value"), "1" if protect_high_value else "0")
+        if use_real_footprint is not None:
+            store.set(_cfg_key(pid, "use_footprint"), "1" if use_real_footprint else "0")
+        if full_stacks_only is not None:
+            store.set(_cfg_key(pid, "full_stacks_only"), "1" if full_stacks_only else "0")
     return get_stash_config(store, pid)
 
 
@@ -167,6 +235,8 @@ def plan_stash_cleanup(
     target_free: int | None = None,
     protect_future_quests: bool | None = None,
     protect_high_value: bool | None = None,
+    use_real_footprint: bool | None = None,
+    full_stacks_only: bool | None = None,
     high_price: int = DEFAULT_PRICE,
 ) -> StashCleanupPlan:
     """Compute read-only stash space usage and lowest-value safe disposal candidates."""
@@ -175,6 +245,9 @@ def plan_stash_cleanup(
     tgt_free = cfg["target_free"] if target_free is None else target_free
     prot_future = cfg["protect_future_quests"] if protect_future_quests is None else bool(protect_future_quests)
     prot_high = cfg["protect_high_value"] if protect_high_value is None else bool(protect_high_value)
+    real_fp = cfg["use_real_footprint"] if use_real_footprint is None else bool(use_real_footprint)
+    only_full = cfg["full_stacks_only"] if full_stacks_only is None else bool(full_stacks_only)
+    fp_overrides = get_item_footprint_overrides(store)
 
     if isinstance(cap, bool) or type(cap) is not int or not 1 <= cap <= 10000:
         raise ValueError("창고 총 칸수는 1~10,000 사이의 정수로 입력하세요.")
@@ -195,8 +268,8 @@ def plan_stash_cleanup(
     protected_slot_count = 0
     protected_items: list[ProtectedStashItem] = []
 
-    # Per-slot freeable chunks: (tier, slot_value, name_ko, item_id, units, is_partial)
-    slot_chunks: list[tuple[int, int, str, str, int, bool]] = []
+    # Per-stack freeable chunks: (tier, value_per_cell, stack_total_value, name_ko, item_id, units, cells_freed, is_partial)
+    slot_chunks: list[tuple[int, float, int, str, str, int, int, bool]] = []
     # Metadata per item for merging chunks cleanly
     item_meta: dict[str, dict[str, Any]] = {}
 
@@ -209,7 +282,14 @@ def plan_stash_cleanup(
             continue
         dec = evaluate_item(store, iid, high_price)
         stack = max(1, int(item["stack"] or 1))
-        occ_slots = math.ceil(stash_qty / stack)
+        cells_per_stack = estimate_item_cells(
+            item["category"],
+            iid,
+            use_real_footprint=real_fp,
+            overrides=fp_overrides,
+        )
+        occ_stacks = math.ceil(stash_qty / stack)
+        occ_slots = occ_stacks * cells_per_stack
         registered_used_slots += occ_slots
 
         if dec.has_active_quest:
@@ -261,8 +341,15 @@ def plan_stash_cleanup(
         personal_keep = dec.personal_target if (dec.personal_target is not None and dec.personal_target > 0) else 0
         needed_keep = max(quest_keep, personal_keep)
         keep_qty = min(stash_qty, needed_keep)
-        keep_slots = math.ceil(keep_qty / stack) if keep_qty > 0 else 0
-        freeable_slots = max(0, occ_slots - keep_slots)
+        keep_stacks = math.ceil(keep_qty / stack) if keep_qty > 0 else 0
+        keep_slots = keep_stacks * cells_per_stack
+        freeable_stacks = max(0, occ_stacks - keep_stacks)
+        tail = stash_qty % stack
+        if only_full and stack > 1 and tail > 0 and freeable_stacks > 0:
+            # Under full_stacks_only constraint, exclude the partial tail stack from disposal
+            freeable_stacks = max(0, freeable_stacks - 1)
+            keep_slots += cells_per_stack
+        freeable_slots = freeable_stacks * cells_per_stack
 
         protected_slot_count += keep_slots
         if freeable_slots <= 0:
@@ -273,7 +360,9 @@ def plan_stash_cleanup(
                 reasons.append(f"미래 퀘스트 예정 {future_keep}개")
             if personal_keep > 0 and personal_keep >= quest_keep:
                 reasons.append(f"개인 목표 {personal_keep}개")
-            if stash_qty > keep_qty:
+            if only_full and stack > 1 and tail > 0:
+                reasons.append("완전 스택 제약(자투리 스택 제외)")
+            elif stash_qty > keep_qty:
                 reasons.append("초과분이 1칸 미만")
             protected_items.append(
                 ProtectedStashItem(
@@ -324,33 +413,41 @@ def plan_stash_cleanup(
             "caution": caution,
             "best_trader": dec.best_trader,
             "profession_note": dec.profession_note,
+            "cells_per_stack": cells_per_stack,
         }
 
-        tail = stash_qty % stack
-        rem_slots = freeable_slots
-        if tail > 0 and rem_slots > 0:
-            slot_chunks.append((tier, tail * unit_price, item["ko"], iid, tail, True))
-            rem_slots -= 1
-        for _ in range(rem_slots):
-            slot_chunks.append((tier, stack * unit_price, item["ko"], iid, stack, False))
+        rem_stacks = freeable_stacks
+        if (not only_full) and tail > 0 and rem_stacks > 0:
+            st_val = tail * unit_price
+            slot_chunks.append(
+                (tier, st_val / cells_per_stack, st_val, item["ko"], iid, tail, cells_per_stack, True)
+            )
+            rem_stacks -= 1
+        for _ in range(rem_stacks):
+            st_val = stack * unit_price
+            slot_chunks.append(
+                (tier, st_val / cells_per_stack, st_val, item["ko"], iid, stack, cells_per_stack, False)
+            )
 
-    # Sort all 1-slot chunks: non-supply/non-gear loot first, then lowest copper value per freed slot.
-    slot_chunks.sort(key=lambda c: (c[0], c[1], c[2], 0 if c[5] else 1))
+    # Sort chunks: non-supply/non-gear loot first, then lowest currency value per freed grid cell!
+    slot_chunks.sort(key=lambda c: (c[0], c[1], c[3], 0 if c[7] else 1))
 
     effective_used = observed_used if observed_used is not None else registered_used_slots
     unreg_gap = (observed_used - registered_used_slots) if observed_used is not None else 0
     current_free = max(0, cap - effective_used)
     slots_to_free = max(0, tgt_free - current_free)
 
-    def _merge_chunks(chunks: list[tuple[int, int, str, str, int, bool]]) -> tuple[CleanupCandidate, ...]:
+    def _merge_chunks(
+        chunks: list[tuple[int, float, int, str, str, int, int, bool]]
+    ) -> tuple[CleanupCandidate, ...]:
         acc: dict[str, list[int]] = {}  # iid -> [remove_qty, freed_slots, est_value]
         order: list[str] = []
-        for _tier, sval, _name, iid, units, _partial in chunks:
+        for _tier, _vpc, sval, _name, iid, units, c_freed, _partial in chunks:
             if iid not in acc:
                 acc[iid] = [0, 0, 0]
                 order.append(iid)
             acc[iid][0] += units
-            acc[iid][1] += 1
+            acc[iid][1] += c_freed
             acc[iid][2] += sval
         out: list[CleanupCandidate] = []
         for iid in order:
@@ -378,11 +475,19 @@ def plan_stash_cleanup(
                     caution=m["caution"],
                     best_trader=m["best_trader"],
                     profession_note=m["profession_note"],
+                    cells_per_stack=m["cells_per_stack"],
                 )
             )
         return tuple(out)
 
-    selected_chunks = slot_chunks[:slots_to_free] if slots_to_free > 0 else []
+    selected_chunks: list[tuple[int, float, int, str, str, int, int, bool]] = []
+    acc_freed = 0
+    if slots_to_free > 0:
+        for ch in slot_chunks:
+            if acc_freed >= slots_to_free:
+                break
+            selected_chunks.append(ch)
+            acc_freed += ch[6]
     recommended = _merge_chunks(selected_chunks)
     all_candidates = _merge_chunks(slot_chunks)
     rec_free = sum(c.freed_slots for c in recommended)
@@ -435,4 +540,6 @@ def plan_stash_cleanup(
         all_candidates=all_candidates,
         protected_items=tuple(protected_items),
         note=" ".join(notes),
+        use_real_footprint=real_fp,
+        full_stacks_only=only_full,
     )

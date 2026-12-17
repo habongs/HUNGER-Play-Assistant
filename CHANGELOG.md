@@ -1,5 +1,19 @@
 # 변경 이력
 
+## v2.1.0 — 2026-12-17
+
+### 기동 전 네이티브 게임·안전 동의 허브, 3종 멀티 빌드 검증 키트(`BUILD_ALL_HOME.bat`), 다중 칸/분할 제약 처분 계산 & 출격 손익 통계
+- **기동 전 네이티브 게임 선택·안티치트 동의 허브 & 실시간 게임 전환 재기동 (`core/launch_hub_tk.py`, `launcher.py`, `core/system_tray.py`, `app.py`, `companion_runtime.py`, `mini_bar.py`, `web_ui/`)**:
+  - `PlayAssistant.exe` 기동 시(첫 실행, 미동의 게임, 또는 `--hub` 옵션) 게임 DB나 오버레이를 올리기 전에 경량 다크 네이티브 허브(`run_native_launch_hub`)를 먼저 띄워 게임 선택(`HUNGER` / `Escape from Tarkov` / `Call of Duty · Tactical FPS`), 안티치트 위험성 필수 동의, `다음부터 바로 시작`, `시스템 트레이로 조용히 상주`를 선택받고 즉시 해당 게임 모드로 진입합니다.
+  - 시스템 트레이 우클릭 메뉴(`게임 선택 · 안티치트 안전 허브 열기` / `게임 팩 전환`)와 웹 허브 모달(`relaunch_now: true`)에서 다른 게임 선택 시 현재 세션을 안전 종료하고 새 게임 인스턴스를 즉시 기동(`relaunch_assistant`)합니다.
+  - 게임 팩의 `capabilities`에 따라 `MiniControlBar`와 웹 네비게이션이 비지원 기능(예: 타르코프/FPS 팩의 HUNGER 전용 지도·성장 버튼)을 자동 정리하고, `second_screen_only` 팩에서는 `🛡 보조모니터 전용` 상태 배지를 표시합니다.
+- **3종 `.exe` 멀티 프로필 빌더 & 집 게이밍 PC 원클릭 자동 검증 키트 (`build_tools/build_exe.py`, `build_tools/verify_home_builds.py`, `BUILD_ALL_HOME.bat`)**:
+  - `--profile standard|portable|diag|all`을 지원해 `dist/PlayAssistant/PlayAssistant.exe`(표준 폴더형), `dist/PlayAssistant_Portable.exe`(단일파일 포터블), `dist/PlayAssistant_Diag/PlayAssistant_Diag.exe`(콘솔 진단형) 3종을 충돌 없이 나란히 생성하고 `dist/BUILD_MANIFEST.json`과 5종 시나리오 테스트 실행기(`dist/TEST_1~5_*.bat`)를 자동 작성합니다.
+  - `launcher.py --smoke-test`와 `verify_home_builds.py`가 빌드된 모든 `.exe`에 대해 3개 게임 팩·JSON 시드·SQLite 마이그레이션·Win32 트레이 초기화/해제를 자동 검증하고 `dist/HOME_TEST_REPORT.txt`를 출력합니다.
+- **실제 격자 크기(`2×1`·커스텀 셀)·스택 분할 제약 처분 계산 & 출격 손익 통계 (`stash_planner.py`, `core/raid_analytics.py`, `core/api_platform_mixin.py`, `core/api_service.py`, `local_api.py`, `web_ui/app.js`)**:
+  - `use_real_footprint`(무기·방어구·가방 2칸 및 아이템별 커스텀 셀 크기 오버라이드)와 `full_stacks_only`(자투리 부분 스택 제외·완전 스택만 처분) 옵션을 `plan_stash_cleanup` 및 웹 정리 계산기에 추가했습니다.
+  - `GET/POST /api/economy/raids`, `DELETE /api/economy/raids/<id>`와 웹 `창고 & 루팅 → 출격 통계` 패널을 추가해 귀환 정산 예상 판매액 연동 기록과 지역별 출격 횟수·생존율·누적/평균 순이익 통계를 제공합니다(`test_v210_build_profiles_hub_footprint_and_raids.py` 4건 통과).
+
 ## v2.0.0 — 2026-12-17
 
 ### 다중 게임 범용 플레이 어시스턴트 프레임워크 완성: 안티치트 안전 허브, 보조모니터 전용 정책 강제, 시드 데이터 JSON 외부화 & 모듈 분해

@@ -1,16 +1,28 @@
-"""One-command PyInstaller builder for ``PlayAssistant.exe`` (no .bat needed).
+"""Multi-profile PyInstaller builder for ``PlayAssistant.exe`` (`v2.1.0`).
+
+Supports side-by-side build variants in ``dist/`` so every packaging profile can be
+tested independently on the gaming PC:
+  - ``standard`` : ``dist/PlayAssistant/PlayAssistant.exe`` (fast `--onedir --windowed`, recommended daily build)
+  - ``portable`` : ``dist/PlayAssistant_Portable.exe`` (single-file `--onefile --windowed` portable EXE)
+  - ``diag``     : ``dist/PlayAssistant_Diag/PlayAssistant_Diag.exe`` (`--onedir --console` live telemetry/debug build)
+  - ``all``      : Builds all 3 profiles side-by-side + writes ``dist/BUILD_MANIFEST.json`` & scenario launchers
 
 Usage:
-    python build_tools/build_exe.py             # Fast onedir build -> dist/PlayAssistant/PlayAssistant.exe
-    python build_tools/build_exe.py --onefile   # Single-file portable EXE -> dist/PlayAssistant.exe
-    python build_tools/build_exe.py --console   # Keep console attached for debugging
+    python build_tools/build_exe.py                      # Default: standard profile
+    python build_tools/build_exe.py --profile all        # Build all 3 EXE variants + test launchers
+    python build_tools/build_exe.py --profile portable   # Build single-file portable EXE
+    python build_tools/build_exe.py --profile diag       # Build console diagnostic EXE
 """
 
 from __future__ import annotations
 
 import argparse
+from dataclasses import asdict, dataclass
+from datetime import datetime, timezone
+import hashlib
+import importlib.util
+import json
 from pathlib import Path
-import shutil
 import subprocess
 import sys
 
@@ -19,6 +31,71 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from core.icon_asset import ensure_exe_icon_file
+
+
+@dataclass(frozen=True)
+class BuildProfile:
+    profile_id: str
+    exe_stem: str
+    onefile: bool
+    console: bool
+    description_ko: str
+
+    def output_exe_path(self, dist_root: Path | None = None) -> Path:
+        d = dist_root if dist_root is not None else (ROOT / "dist")
+        if self.onefile:
+            return d / f"{self.exe_stem}.exe"
+        return d / self.exe_stem / f"{self.exe_stem}.exe"
+
+
+BUILD_PROFILES: dict[str, BuildProfile] = {
+    "standard": BuildProfile(
+        profile_id="standard",
+        exe_stem="PlayAssistant",
+        onefile=False,
+        console=False,
+        description_ko="표준 폴더형 무콘솔 빌드 (기동 속도 최우선 · 실사용 기본)",
+    ),
+    "portable": BuildProfile(
+        profile_id="portable",
+        exe_stem="PlayAssistant_Portable",
+        onefile=True,
+        console=False,
+        description_ko="단일 파일 포터블 무콘솔 빌드 (파일 1개 단독 휴대용)",
+    ),
+    "diag": BuildProfile(
+        profile_id="diag",
+        exe_stem="PlayAssistant_Diag",
+        onefile=False,
+        console=True,
+        description_ko="콘솔 진단 빌드 (실게임 QHD/DPI/OCR/트레이 실시간 로그 확인용)",
+    ),
+}
+
+HIDDEN_IMPORTS: tuple[str, ...] = (
+    "app",
+    "local_api",
+    "companion_runtime",
+    "core.api_platform_mixin",
+    "core.capture_backends",
+    "core.frame_broker",
+    "core.game_data_loader",
+    "core.game_pack",
+    "core.hud_context",
+    "core.icon_asset",
+    "core.icon_override",
+    "core.launch_hub_tk",
+    "core.matching_math",
+    "core.native_ocr",
+    "core.raid_analytics",
+    "core.safety_gate",
+    "core.system_tray",
+    "core.translation_rollback",
+    "core.triage",
+    "core.sample_collector",
+    "games.hunger",
+    "vision_v2",
+)
 
 
 def build_command(*, onefile: bool = False, console: bool = False, name: str = "PlayAssistant") -> list[str]:
@@ -45,58 +122,151 @@ def build_command(*, onefile: bool = False, console: bool = False, name: str = "
     for src, dst in datas:
         if src.exists():
             cmd.extend(["--add-data", f"{src}{sep}{dst}"])
-    # Ensure optional local modules dynamically imported are bundled cleanly
-    for hidden in (
-        "app",
-        "local_api",
-        "companion_runtime",
-        "core.api_platform_mixin",
-        "core.capture_backends",
-        "core.frame_broker",
-        "core.game_data_loader",
-        "core.game_pack",
-        "core.hud_context",
-        "core.icon_asset",
-        "core.icon_override",
-        "core.matching_math",
-        "core.native_ocr",
-        "core.safety_gate",
-        "core.system_tray",
-        "core.translation_rollback",
-        "core.triage",
-        "core.sample_collector",
-        "games.hunger",
-        "vision_v2",
-    ):
+    for hidden in HIDDEN_IMPORTS:
         cmd.extend(["--hidden-import", hidden])
     cmd.append(str(ROOT / "launcher.py"))
     return cmd
 
 
-def main() -> int:
-    parser = argparse.ArgumentParser(description="Build standalone PlayAssistant.exe via PyInstaller.")
-    parser.add_argument("--onefile", action="store_true", help="Build a single-file portable EXE")
-    parser.add_argument("--console", action="store_true", help="Attach console window for debug logging")
-    parser.add_argument("--name", default="PlayAssistant", help="Output executable name")
-    parser.add_argument("--dry-run", action="store_true", help="Print the PyInstaller command without executing")
-    args = parser.parse_args()
+def resolve_profiles_to_build(profile_arg: str, *, onefile_flag: bool = False, console_flag: bool = False, custom_name: str | None = None) -> list[BuildProfile]:
+    key = (profile_arg or "standard").strip().lower()
+    if key == "all":
+        return [BUILD_PROFILES["standard"], BUILD_PROFILES["portable"], BUILD_PROFILES["diag"]]
+    if custom_name or onefile_flag or console_flag:
+        base = BUILD_PROFILES.get(key, BUILD_PROFILES["standard"])
+        return [
+            BuildProfile(
+                profile_id=base.profile_id,
+                exe_stem=custom_name or base.exe_stem,
+                onefile=bool(onefile_flag or base.onefile),
+                console=bool(console_flag or base.console),
+                description_ko=base.description_ko,
+            )
+        ]
+    if key not in BUILD_PROFILES:
+        raise ValueError(f"Unknown build profile: {profile_arg!r}. Choose from {list(BUILD_PROFILES) + ['all']}")
+    return [BUILD_PROFILES[key]]
 
-    cmd = build_command(onefile=args.onefile, console=args.console, name=args.name)
-    print("PyInstaller command:")
-    print(" ", " ".join(cmd))
-    if args.dry_run:
-        return 0
 
-    proc = subprocess.run(cmd, cwd=str(ROOT))
-    if proc.returncode != 0:
-        return proc.returncode
+def write_dist_scenario_launchers(dist_dir: Path) -> list[str]:
+    """Write 1-click scenario test `.bat` launchers inside ``dist/`` for home PC testing."""
+    dist_dir.mkdir(parents=True, exist_ok=True)
+    scenarios = {
+        "TEST_1_GAME_SAFETY_HUB.bat": (
+            '@echo off\r\ncd /d "%~dp0"\r\n'
+            'start "" "PlayAssistant\\PlayAssistant.exe" --hub\r\n'
+        ),
+        "TEST_2_TRAY_RESIDENT_QUIET.bat": (
+            '@echo off\r\ncd /d "%~dp0"\r\n'
+            'start "" "PlayAssistant\\PlayAssistant.exe" --minimized-tray\r\n'
+        ),
+        "TEST_3_TARKOV_PACK.bat": (
+            '@echo off\r\ncd /d "%~dp0"\r\n'
+            'start "" "PlayAssistant\\PlayAssistant.exe" --game tarkov --hub\r\n'
+        ),
+        "TEST_4_COD_SECOND_SCREEN_SAFE.bat": (
+            '@echo off\r\ncd /d "%~dp0"\r\n'
+            'start "" "PlayAssistant\\PlayAssistant.exe" --game tactical_fps --hub\r\n'
+        ),
+        "TEST_5_DIAG_CONSOLE.bat": (
+            '@echo off\r\ncd /d "%~dp0"\r\n'
+            '"PlayAssistant_Diag\\PlayAssistant_Diag.exe" --hub\r\npause\r\n'
+        ),
+    }
+    written: list[str] = []
+    for fname, content in scenarios.items():
+        fpath = dist_dir / fname
+        fpath.write_text(content, encoding="utf-8")
+        written.append(str(fpath))
+    return written
 
-    out_exe = (
-        ROOT / "dist" / f"{args.name}.exe"
-        if args.onefile
-        else ROOT / "dist" / args.name / f"{args.name}.exe"
+
+def _sha256_file(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as f:
+        while chunk := f.read(1024 * 1024):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _git_head_short() -> str:
+    try:
+        out = subprocess.check_output(["git", "rev-parse", "--short", "HEAD"], cwd=str(ROOT), text=True, timeout=3)
+        return out.strip()
+    except Exception:
+        return "unknown"
+
+
+def write_build_manifest(dist_dir: Path, built_records: list[dict]) -> Path:
+    manifest = {
+        "built_at_utc": datetime.now(timezone.utc).isoformat(),
+        "git_commit": _git_head_short(),
+        "python_executable": sys.executable,
+        "python_version": sys.version.split()[0],
+        "bundled_opencv": importlib.util.find_spec("cv2") is not None,
+        "builds": built_records,
+    }
+    out = dist_dir / "BUILD_MANIFEST.json"
+    dist_dir.mkdir(parents=True, exist_ok=True)
+    out.write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
+    return out
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Build standalone PlayAssistant.exe variants via PyInstaller.")
+    parser.add_argument(
+        "--profile",
+        default="standard",
+        choices=["standard", "portable", "diag", "all"],
+        help="Build variant profile (default: standard; use 'all' to build all 3 side-by-side)",
     )
-    print(f"\n[OK] Built executable: {out_exe}")
+    parser.add_argument("--onefile", action="store_true", help="Override: build a single-file portable EXE")
+    parser.add_argument("--console", action="store_true", help="Override: attach console window for debug logging")
+    parser.add_argument("--name", default=None, help="Optional custom output executable stem")
+    parser.add_argument("--dry-run", action="store_true", help="Print the PyInstaller command(s) without executing")
+    args = parser.parse_args(argv)
+
+    profiles = resolve_profiles_to_build(
+        args.profile,
+        onefile_flag=args.onefile,
+        console_flag=args.console,
+        custom_name=args.name,
+    )
+
+    built_records: list[dict] = []
+    dist_dir = ROOT / "dist"
+
+    for prof in profiles:
+        cmd = build_command(onefile=prof.onefile, console=prof.console, name=prof.exe_stem)
+        print(f"\n=== [{prof.profile_id.upper()}] {prof.description_ko} ===")
+        print("PyInstaller command:")
+        print(" ", " ".join(cmd))
+        if args.dry_run:
+            continue
+
+        proc = subprocess.run(cmd, cwd=str(ROOT))
+        if proc.returncode != 0:
+            return proc.returncode
+
+        out_exe = prof.output_exe_path(dist_dir)
+        size_mb = round(out_exe.stat().st_size / (1024 * 1024), 2) if out_exe.is_file() else 0.0
+        built_records.append(
+            {
+                "profile_id": prof.profile_id,
+                "description_ko": prof.description_ko,
+                "exe_path": str(out_exe),
+                "onefile": prof.onefile,
+                "console": prof.console,
+                "size_mb": size_mb,
+                "sha256": _sha256_file(out_exe) if out_exe.is_file() else "",
+            }
+        )
+        print(f"[OK] Built [{prof.profile_id}] executable: {out_exe} ({size_mb} MB)")
+
+    if not args.dry_run and built_records:
+        write_dist_scenario_launchers(dist_dir)
+        manifest_path = write_build_manifest(dist_dir, built_records)
+        print(f"\n[OK] Wrote build manifest & 5 scenario launchers in: {manifest_path.parent}")
     return 0
 
 

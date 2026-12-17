@@ -39,6 +39,7 @@ _ITEM_PREF_RE = re.compile(r"^/api/items/([^/]+)/pref$")
 _ITEM_DETAIL_RE = re.compile(r"^/api/items/([^/]+)$")
 _SAMPLE_IMAGE_RE = re.compile(r"^/api/samples/([^/]+)/image$")
 _SAMPLE_ITEM_RE = re.compile(r"^/api/samples/([^/]+)$")
+_RAID_ITEM_RE = re.compile(r"^/api/economy/raids/(\d+)$")
 _MAP_PINS_RE = re.compile(r"^/api/maps/([a-z_]+)/pins$")
 _MAP_IMAGE_RE = re.compile(r"^/api/maps/([a-z_]+)/image$")
 
@@ -225,6 +226,8 @@ def create_local_api_server(
                     tgt = int(q1("target_free")) if q1("target_free") else None
                     pf_s = q1("protect_future")
                     ph_s = q1("protect_high_value")
+                    uf_s = q1("use_real_footprint")
+                    fs_s = q1("full_stacks_only")
                     hp = int(q1("high_price")) if q1("high_price") else None
                     self._send_json(
                         HTTPStatus.OK,
@@ -234,9 +237,14 @@ def create_local_api_server(
                             target_free=tgt,
                             protect_future_quests=_parse_bool(pf_s) if pf_s != "" else None,
                             protect_high_value=_parse_bool(ph_s) if ph_s != "" else None,
+                            use_real_footprint=_parse_bool(uf_s) if uf_s != "" else None,
+                            full_stacks_only=_parse_bool(fs_s) if fs_s != "" else None,
                             high_price=hp,
                         ),
                     )
+                elif path == "/api/economy/raids":
+                    limit = int(q1("limit", "40"))
+                    self._send_json(HTTPStatus.OK, service.get_raid_analytics(limit=limit))
                 elif path == "/api/samples":
                     limit = int(q1("limit", "80"))
                     self._send_json(HTTPStatus.OK, service.get_samples_overview(limit=limit))
@@ -310,6 +318,8 @@ def create_local_api_server(
                     self._send_json(HTTPStatus.OK, service.save_xp_entry(body))
                 elif path == "/api/economy/quotes":
                     self._send_json(HTTPStatus.OK, service.record_trader_quote(body))
+                elif path == "/api/economy/raids":
+                    self._send_json(HTTPStatus.CREATED, service.save_raid_record(body))
                 elif path == "/api/professions":
                     self._send_json(HTTPStatus.OK, service.save_profession_entry(body))
                 elif path == "/api/stash/config":
@@ -432,6 +442,8 @@ def create_local_api_server(
             try:
                 if m := _SAMPLE_ITEM_RE.match(path):
                     self._send_json(HTTPStatus.OK, service.delete_sample_by_id(unquote(m.group(1))))
+                elif m := _RAID_ITEM_RE.match(path):
+                    self._send_json(HTTPStatus.OK, service.delete_raid_record(int(m.group(1))))
                 else:
                     self._send_json(HTTPStatus.NOT_FOUND, {"error": f"Unknown API endpoint: {path}"})
             except KeyError as exc:

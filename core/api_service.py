@@ -51,7 +51,7 @@ from raid_briefing import build_raid_briefing
 from recommendation import DEFAULT_PRICE, evaluate_item
 from stash_planner import get_stash_config, plan_stash_cleanup, save_stash_config
 
-APP_VERSION = "2.0.0"
+APP_VERSION = "2.1.0"
 _MAP_IMAGE_FILES = {
     "jacques_bridge": "Jacques Bridge.png",
     "sarlat_farm": "Sarlat Farm.png",
@@ -221,6 +221,13 @@ class AssistantAPIService(PlatformAndSafetyAPIMixin):
                     "anti_cheat_name": self.spec.safety.anti_cheat_name,
                     "overlay_policy": self.spec.safety.overlay_policy,
                     "genre": self.spec.safety.genre,
+                    "capabilities": {
+                        "in_game_overlay": is_overlay_permitted(self.spec),
+                        "quests": bool(self.spec.quest_tags.tag_regex),
+                        "maps": bool((self.spec.metadata or {}).get("supports_maps", self.spec.game_id == "hunger")),
+                        "growth": bool((self.spec.metadata or {}).get("supports_growth", self.spec.game_id == "hunger")),
+                        "weapon_locker": bool((self.spec.metadata or {}).get("supports_weapon_locker", self.spec.game_id == "hunger")),
+                    },
                 },
                 "runtime": {
                     "opencv_available": has_cv2,
@@ -737,6 +744,8 @@ class AssistantAPIService(PlatformAndSafetyAPIMixin):
         target_free: int | None = None,
         protect_future_quests: bool | None = None,
         protect_high_value: bool | None = None,
+        use_real_footprint: bool | None = None,
+        full_stacks_only: bool | None = None,
         high_price: int | None = None,
     ) -> dict[str, Any]:
         hp = int(high_price) if high_price is not None else self.spec.recommendation.default_high_price
@@ -749,6 +758,8 @@ class AssistantAPIService(PlatformAndSafetyAPIMixin):
                 target_free=target_free,
                 protect_future_quests=protect_future_quests,
                 protect_high_value=protect_high_value,
+                use_real_footprint=use_real_footprint,
+                full_stacks_only=full_stacks_only,
                 high_price=hp,
             )
 
@@ -777,6 +788,8 @@ class AssistantAPIService(PlatformAndSafetyAPIMixin):
                 "total_est_value_formatted": format_currency(plan.total_est_value, self.spec.currency),
                 "protect_future_quests": plan.protect_future_quests,
                 "protect_high_value": plan.protect_high_value,
+                "use_real_footprint": plan.use_real_footprint,
+                "full_stacks_only": plan.full_stacks_only,
                 "high_price": plan.high_price,
                 "active_quest_slots": plan.active_quest_slots,
                 "future_quest_slots": plan.future_quest_slots,
@@ -795,12 +808,16 @@ class AssistantAPIService(PlatformAndSafetyAPIMixin):
             tgt = _clean_optional_int(payload.get("target_free"), "target_free") if "target_free" in payload else None
             pf = bool(payload["protect_future_quests"]) if "protect_future_quests" in payload else None
             ph = bool(payload["protect_high_value"]) if "protect_high_value" in payload else None
+            uf = bool(payload["use_real_footprint"]) if "use_real_footprint" in payload else None
+            fs = bool(payload["full_stacks_only"]) if "full_stacks_only" in payload else None
             cfg = save_stash_config(
                 self.store,
                 capacity=cap,
                 target_free=tgt,
                 protect_future_quests=pf,
                 protect_high_value=ph,
+                use_real_footprint=uf,
+                full_stacks_only=fs,
             )
             return {"config": cfg}
 

@@ -39,7 +39,8 @@ export async function openGameHubModal({ esc, toast, onApplied, forceManual = fa
     return;
   }
 
-  if (!forceManual && !hubData.must_show_hub) {
+  const forceFromUrl = new URLSearchParams(window.location.search).get("hub") === "1";
+  if (!forceManual && !forceFromUrl && !hubData.must_show_hub) {
     return;
   }
 
@@ -185,7 +186,7 @@ export async function openGameHubModal({ esc, toast, onApplied, forceManual = fa
                 : ""
             }
             <button type="button" class="btn btn-primary" id="btn-hub-confirm">
-              ${isCurrentProcessGame ? `동의 후 ${esc(selected.display_name)} 시작` : `동의 및 ${esc(selected.display_name)} 기본 팩 저장`}
+              ${isCurrentProcessGame ? `동의 후 ${esc(selected.display_name)} 시작` : `동의 후 ${esc(selected.display_name)} 즉시 전환`}
             </button>
           </div>
         </div>
@@ -221,12 +222,18 @@ export async function openGameHubModal({ esc, toast, onApplied, forceManual = fa
           accepted_risk: true,
           skip_hub_on_startup: skipNext,
           bootstrap_starter: bootStarter,
+          relaunch_now: !isCurrentProcessGame,
         });
+        if (window.location.search.includes("hub=1")) {
+          window.history.replaceState({}, "", "/");
+        }
         backdrop.classList.add("hidden");
         root.classList.add("hidden");
         if (res.requires_restart) {
           toast(
-            `'${selected.display_name}' 안전 동의 및 기본 게임 설정이 저장되었습니다. 프로그램을 재실행하면 해당 게임 모드로 켜집니다.`
+            res.relaunched
+              ? `'${selected.display_name}' 모드로 새 어시스턴트 인스턴스를 기동했습니다.`
+              : `'${selected.display_name}' 안전 동의 및 기본 게임 설정이 저장되었습니다. 재실행 시 적용됩니다.`
           );
         } else {
           const extra = res.bootstrapped_items ? ` (샘플 ${res.bootstrapped_items}종 로드됨)` : "";

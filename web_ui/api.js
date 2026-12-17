@@ -58,6 +58,9 @@ export const api = {
   saveXp: (payload) => request("POST", "/api/growth/xp", payload),
   setSkillRank: (skill_id, rank) => request("PATCH", "/api/growth/skill", { skill_id, rank }),
   recordQuote: (payload) => request("POST", "/api/economy/quotes", payload),
+  raids: (limit = 40) => request("GET", `/api/economy/raids?limit=${encodeURIComponent(limit)}`),
+  recordRaid: (payload) => request("POST", "/api/economy/raids", payload),
+  deleteRaid: (raid_id) => request("DELETE", `/api/economy/raids/${encodeURIComponent(raid_id)}`),
   professions: () => request("GET", "/api/professions"),
   saveProfession: (payload) => request("POST", "/api/professions", payload),
   stashCleanup: (params = {}) => {

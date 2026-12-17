@@ -186,14 +186,20 @@
 - [x] **대형 단일 파일 도메인별 모듈 분해**: 시드 모듈 3종 대폭 경량화 + `core/api_service.py`에서 `core/api_platform_mixin.py` 분리 + `web_ui/app.js`에서 `web_ui/hub.js`·`web_ui/settings_drawer.js` 분리 및 `core/*` 순환 참조 전면 해소
 - [x] **제2·제3의 실제 게임 팩 연결 및 안전 정책 강제 실증 (`games/tarkov/`, `games/tactical_fps/`, `hover_ui.py`)**: `Escape from Tarkov`(`₽` 통화·하이드아웃/FIR 태그·귀환 정산 HTTP E2E)와 `Call of Duty / Tactical FPS`(`overlay_policy: "second_screen_only"`로 인게임 오버레이·화면 캡처 엔진 자동 차단)를 코어 수정 없이 실증(`test_v200_multigame_hub_json_data_and_safety.py` 통과)
 
+## v2.1.0 · 기동 전 네이티브 게임·안전 허브, 3종 멀티 빌드 검증 키트, 다중 칸/분할 제약 & 출격 손익 통계 (2026-12-17)
+
+- [x] **기동 전 네이티브 데스크톱 게임 선택·안티치트 동의 허브 & 즉시 게임 전환 재기동 (`core/launch_hub_tk.py`, `launcher.py`, `core/system_tray.py`, `app.py`, `mini_bar.py`, `web_ui/`)**: 게임 DB 로드 전 네이티브 다크 허브에서 게임 선택·위험성 동의·`다음부터 바로 시작`·`트레이로 조용히 상주` 선택 지원, 트레이/웹 허브에서 다른 게임 선택 시 1클릭 프로세스 재기동(`relaunch_assistant`) 및 게임별 `capabilities` 적응형 미니 바·웹 탭 전환
+- [x] **3종 `.exe` 멀티 프로필 빌더 & 집 게이밍 PC 원클릭 자동 검증 키트 (`build_tools/build_exe.py`, `build_tools/verify_home_builds.py`, `BUILD_ALL_HOME.bat`)**: `standard`(폴더형 무콘솔) · `portable`(단일파일형) · `diag`(콘솔 진단형) 3종 동시 빌드, `--smoke-test` 기반 3개 게임 팩·JSON·SQLite·트레이 자동 검증, `dist/BUILD_MANIFEST.json` 및 5종 시나리오 테스트 실행기(`TEST_1~5_*.bat`) 자동 생성
+- [x] **실제 격자 크기(`1×1` vs `2×1`·커스텀 셀) 및 완전 스택 분할 제약 처분 후보 + 출격별 손익·생존율 통계 (`stash_planner.py`, `core/raid_analytics.py`, `/api/economy/raids`, `web_ui/app.js`)**: 장비 다중 칸 면적 기준 칸당 가치 계산, 자투리 부분 스택 제외(`full_stacks_only`) 제약, 지역별 출격 횟수·생존율·누적/평균 순이익 통계 및 귀환 정산 예상액 연동(`test_v210_build_profiles_hub_footprint_and_raids.py` 통과)
+
 ## 최우선 실기 점검 항목 (집 게이밍 PC)
 
-- [ ] 집 게이밍 PC(`.venv` OpenCV 포함 환경)에서 `python build_tools/build_exe.py`로 `PlayAssistant.exe` 빌드 후 실게임 최종 확인(안전 허브 Fast-Pass · 트레이 상주 · 단축키 HUD · 마우스 측면 라디얼 휠 · QHD/DPI 배율)
+- [ ] 집 게이밍 PC(`.venv` OpenCV 포함 환경)에서 **`BUILD_ALL_HOME.bat`** 실행으로 3종 빌드(`Standard` / `Portable` / `Diag`) 생성·자동 스모크 검증 통과 확인 후 `dist\TEST_1~5_*.bat` 및 실게임 라이브 점검
 
 ## 후속 개발
 
-- [ ] 실제 크기와 분할 제약, 상인 단가·직업 재료까지 고려한 처분 후보. 미확인·보호 품목 제외 유지
+- [x] 실제 크기와 분할 제약, 상인 단가·직업 재료까지 고려한 처분 후보. 미확인·보호 품목 제외 유지 (`v2.1.0` 완료)
 - [ ] 허가된 지도·컨테이너별 수량 분포, 지형을 반영한 이동 비용과 수익 비교
-- [ ] 제작 재료와 숙련도 변화, 출격별 품목 통계·정산, Windows 배포 패키지 검토
+- [x] 제작 재료와 숙련도 변화(`v1.0.0~v1.0.2`), 출격별 품목·손익 통계·정산 및 Windows 멀티 프로필 배포 패키지 구축 (`v2.1.0` 완료)
 
 항상 로컬 수동 사용을 유지합니다. 네트워크 동기화와 제3자 데이터 재배포는 별도 권한 검증 전까지 적용하지 않습니다. 게임 프로세스·패킷·파일·입력 개입과 전투 보조는 제외합니다.

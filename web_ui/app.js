@@ -42,6 +42,8 @@ const state = {
   stashSyncPreview: null,
   stashSyncBusy: false,
   stashToolsOpen: false,
+  raidPanelOpen: false,
+  raidAnalytics: null,
   // Quests & Map
   quests: [],
   questFilter: "CHAIN", // CHAIN | ACTIVE | ALL
@@ -91,14 +93,25 @@ function badgeClass(kind) {
   }
 }
 
+function visibleNavItems() {
+  const caps = state.health?.game?.capabilities;
+  if (!caps) return NAV_ITEMS;
+  return NAV_ITEMS.filter((item) => {
+    if (item.id === "briefing" && caps.maps === false) return false;
+    if (item.id === "growth" && caps.growth === false) return false;
+    return true;
+  });
+}
+
 function renderNav() {
   const nav = document.getElementById("nav-list");
   const s = state.summary;
   const activeQ = s?.quests?.active_count || 0;
   const neededQ = (s?.items?.essential_count || 0) + (s?.items?.quest_uncertain_count || 0);
   const mapQ = state.briefing?.total_active_map_quests || 0;
+  const items = visibleNavItems();
 
-  nav.innerHTML = NAV_ITEMS.map((item) => {
+  nav.innerHTML = items.map((item) => {
     let badge = "";
     if (item.badgeKey === "briefing" && mapQ > 0) badge = `<span class="nav-badge">${mapQ}</span>`;
     if (item.badgeKey === "needed" && neededQ > 0) badge = `<span class="nav-badge">${neededQ}</span>`;
@@ -175,6 +188,11 @@ async function loadCoreState() {
   if (!state.selectedBriefingMap) {
     state.selectedBriefingMap = briefData.recommended_map_id || "jacques_bridge";
   }
+  const visNav = visibleNavItems();
+  if (visNav.length > 0 && !visNav.some((x) => x.id === state.view)) {
+    state.view = visNav[0].id;
+    renderHeader();
+  }
   renderStatus();
   renderProfiles();
   renderNav();
@@ -192,7 +210,7 @@ async function loadCurrentViewData() {
       state.selectedBriefingMap = briefData.recommended_map_id || "jacques_bridge";
     }
   } else if (state.view === "stash") {
-    const [res, cleanupData, triageData] = await Promise.all([
+    const [res, cleanupData, triageData, raidData] = await Promise.all([
       api.items({
         q: state.itemQuery,
         category: state.itemCategory,
@@ -201,14 +219,17 @@ async function loadCurrentViewData() {
       }),
       api.stashCleanup(state.stashObservedUsed ? { observed_used: state.stashObservedUsed } : {}),
       api.triage().catch(() => null),
+      api.raids(20).catch(() => null),
     ]);
     state.items = res.items || [];
     state.stashCleanup = cleanupData;
     state.triage = triageData;
+    state.raidAnalytics = raidData;
   } else if (state.view === "quests") {
+    const hasMaps = state.health?.game?.capabilities?.maps !== false;
     const [qRes, mRes] = await Promise.all([
       api.quests({}),
-      api.mapPins(state.selectedMapId),
+      hasMaps ? api.mapPins(state.selectedMapId).catch(() => null) : Promise.resolve(null),
     ]);
     state.quests = qRes.quests || [];
     state.mapData = mRes;
@@ -542,6 +563,8 @@ function renderStash(root) {
             <label class="muted">목표 여유 <input id="cl-tgt" class="text-input mono" type="number" min="0" max="10000" style="width:72px; margin-left:4px" value="${cl.target_free_slots}" /></label>
             <label style="display:flex; align-items:center; gap:5px; cursor:pointer"><input id="cl-prot-future" type="checkbox" ${cl.protect_future_quests ? "checked" : ""} /> 미래 퀘스트 보호</label>
             <label style="display:flex; align-items:center; gap:5px; cursor:pointer"><input id="cl-prot-high" type="checkbox" ${cl.protect_high_value ? "checked" : ""} /> 고가 보호</label>
+            <label style="display:flex; align-items:center; gap:5px; cursor:pointer" title="무기·방어구·가방을 2칸(2×1) 격자로 계산"><input id="cl-real-fp" type="checkbox" ${cl.use_real_footprint ? "checked" : ""} /> 장비 다중 칸(2×1)</label>
+            <label style="display:flex; align-items:center; gap:5px; cursor:pointer" title="자투리 부분 스택을 제외하고 온전한 최대 스택 단위로만 처분"><input id="cl-full-stack" type="checkbox" ${cl.full_stacks_only ? "checked" : ""} /> 완전 스택만 처분</label>
             <button type="button" class="btn btn-primary btn-sm" id="btn-cl-apply">계산</button>
           </div>
           <div class="table-wrap">
@@ -648,6 +671,58 @@ function renderStash(root) {
     `
       : "";
 
+  const ra = state.raidAnalytics;
+  const raSum = ra?.summary || {};
+  const raidPanel = state.raidPanelOpen
+    ? `
+      <div class="panel" style="margin-bottom:14px">
+        <div class="panel-header">
+          <div>
+            <h2 class="panel-title">출격 손익 기록 · 지역별 생존/수익 통계 (${raSum.total_runs ?? 0}회)</h2>
+            <div class="muted">
+              생존율: <strong>${raSum.survival_pct != null ? `${raSum.survival_pct}%` : "—"}</strong>
+              · 누적 순이익: <strong style="color:var(--green)">${esc(raSum.total_net_formatted || "—")}</strong>
+              · 평균 순이익: <span class="mono">${esc(raSum.avg_net_formatted || "—")}</span>
+              ${raSum.best_area ? ` · 최고 수익 지역: <strong>${esc(raSum.best_area)}</strong>` : ""}
+            </div>
+          </div>
+        </div>
+        <div class="toolbar" style="margin-bottom:10px; flex-wrap:wrap; gap:8px">
+          <input id="raid-area" class="text-input" style="width:150px" placeholder="지역/맵 이름" value="${esc(raSum.best_area || "사를라 농장")}" />
+          <select id="raid-outcome" class="select-input" style="width:95px">
+            <option value="탈출">탈출</option>
+            <option value="사망">사망</option>
+            <option value="미확인">미확인</option>
+          </select>
+          <input id="raid-rev" class="text-input mono" type="number" min="0" style="width:120px" placeholder="수익" value="${tr?.safe_sell_total_value || 0}" />
+          <input id="raid-cost" class="text-input mono" type="number" min="0" style="width:110px" placeholder="소모 비용" value="0" />
+          <button type="button" class="btn btn-primary btn-sm" id="btn-raid-add">출격 기록 저장</button>
+        </div>
+        ${
+          (ra?.areas || []).length
+            ? `<div class="table-wrap" style="margin-bottom:10px">
+                <table class="data-table">
+                  <thead><tr><th>지역</th><th>출격</th><th>탈출/사망</th><th>생존율</th><th>누적 순이익</th><th>판당 평균</th></tr></thead>
+                  <tbody>${(ra.areas || [])
+                    .map(
+                      (a) => `<tr>
+                        <td><strong>${esc(a.area)}</strong></td>
+                        <td class="mono">${a.runs}</td>
+                        <td class="mono">${a.escaped} / ${a.died}</td>
+                        <td class="mono">${a.survival_pct != null ? `${a.survival_pct}%` : "—"}</td>
+                        <td class="mono" style="color:var(--green)">${esc(a.net_formatted)}</td>
+                        <td class="mono">${esc(a.avg_net_formatted)}</td>
+                      </tr>`
+                    )
+                    .join("")}</tbody>
+                </table>
+              </div>`
+            : `<div class="muted">아직 저장된 출격 기록이 없습니다. 귀환 정산 예상 수익을 바탕으로 첫 출격 손익을 기록해 보세요.</div>`
+        }
+      </div>
+    `
+    : "";
+
   root.innerHTML = `
     ${triagePanel}
     <div class="toolbar" style="margin-bottom:12px; flex-wrap:wrap; gap:8px">
@@ -656,6 +731,9 @@ function renderStash(root) {
         <option value="">전체 분류</option>
         ${state.categories.map((c) => `<option value="${esc(c)}" ${state.itemCategory === c ? "selected" : ""}>${esc(c)}</option>`).join("")}
       </select>
+      <button type="button" class="btn ${state.raidPanelOpen ? "btn-primary" : "btn-ghost"} btn-sm" id="btn-toggle-raid-panel">
+        출격 통계 (${raSum.total_runs ?? 0})
+      </button>
       <button type="button" class="btn ${state.stashToolsOpen ? "btn-primary" : "btn-ghost"} btn-sm" id="btn-toggle-stash-tools">
         ${state.stashToolsOpen ? "스캔·정리 도구 접기" : `창고 스캔 · 정리 (${cl ? `${cl.effective_used_slots}/${cl.capacity}칸` : "열기"})`}
       </button>
@@ -671,6 +749,7 @@ function renderStash(root) {
       <span class="muted mono" style="margin-left:auto">${filtered.length}개 표시</span>
     </div>
 
+    ${raidPanel}
     ${toolsPanel}
 
     <div class="panel">
@@ -713,6 +792,24 @@ function renderStash(root) {
       toast(err.message, "err");
     }
   });
+  root.querySelector("#btn-toggle-raid-panel")?.addEventListener("click", () => {
+    state.raidPanelOpen = !state.raidPanelOpen;
+    renderView();
+  });
+  root.querySelector("#btn-raid-add")?.addEventListener("click", async () => {
+    try {
+      const area = (root.querySelector("#raid-area")?.value || "").trim();
+      const outcome = root.querySelector("#raid-outcome")?.value || "탈출";
+      const revenue = Number(root.querySelector("#raid-rev")?.value || 0);
+      const cost = Number(root.querySelector("#raid-cost")?.value || 0);
+      const res = await api.recordRaid({ area, outcome, revenue, cost });
+      state.raidAnalytics = res.analytics;
+      toast("출격 손익 기록을 저장했습니다.");
+      renderView();
+    } catch (err) {
+      toast(err.message, "err");
+    }
+  });
   root.querySelector("#btn-toggle-stash-tools")?.addEventListener("click", () => {
     state.stashToolsOpen = !state.stashToolsOpen;
     renderView();
@@ -747,8 +844,17 @@ function renderStash(root) {
       const tgt = Number(root.querySelector("#cl-tgt")?.value || 10);
       const pf = Boolean(root.querySelector("#cl-prot-future")?.checked);
       const ph = Boolean(root.querySelector("#cl-prot-high")?.checked);
+      const uf = Boolean(root.querySelector("#cl-real-fp")?.checked);
+      const fs = Boolean(root.querySelector("#cl-full-stack")?.checked);
       state.stashObservedUsed = (root.querySelector("#cl-obs")?.value || "").trim();
-      await api.saveStashConfig({ capacity: cap, target_free: tgt, protect_future_quests: pf, protect_high_value: ph });
+      await api.saveStashConfig({
+        capacity: cap,
+        target_free: tgt,
+        protect_future_quests: pf,
+        protect_high_value: ph,
+        use_real_footprint: uf,
+        full_stacks_only: fs,
+      });
       state.stashCleanup = await api.stashCleanup(state.stashObservedUsed ? { observed_used: state.stashObservedUsed } : {});
       toast("창고 정리 추천을 갱신했습니다.");
       renderView();
@@ -808,21 +914,24 @@ function renderStash(root) {
 
 /* ==================== TAB 3: 퀘스트 & 지도 (Story Chain Timeline + Interactive Pin Calibration) ==================== */
 function renderQuestsAndMap(root) {
+  const hasMaps = state.health?.game?.capabilities?.maps !== false;
   const md = state.mapData;
   const pins = md?.pins || [];
   const selPin = pins[state.selectedPinIdx] || pins[0] || null;
+  const hasAnyChain = state.quests.some((q) => Boolean(q.chain_group));
+  const effFilter = !hasAnyChain && state.questFilter === "CHAIN" ? "ALL" : state.questFilter;
 
   // Group story quests by chain_group for clean progression view
   const chainGroups = new Map();
   const otherQuests = [];
   for (const q of state.quests) {
-    if (state.questFilter === "ACTIVE" && !["in_progress", "pinned"].includes(q.state)) continue;
+    if (effFilter === "ACTIVE" && !["in_progress", "pinned"].includes(q.state)) continue;
     if (q.chain_group) {
       if (!chainGroups.has(q.chain_group)) {
         chainGroups.set(q.chain_group, { label: q.chain_group_label || q.giver, rows: [] });
       }
       chainGroups.get(q.chain_group).rows.push(q);
-    } else if (state.questFilter !== "CHAIN") {
+    } else if (effFilter !== "CHAIN") {
       otherQuests.push(q);
     }
   }
@@ -965,38 +1074,38 @@ function renderQuestsAndMap(root) {
       </label>
     </div>
 
-    <div class="quest-map-split">
-      <div>${leftHtml}</div>
-
-      <div class="map-stage-panel">
-        <div class="panel">
-          <div class="row-between" style="margin-bottom:10px">
-            <div class="chip-row" style="gap:6px">
-              ${mapTabs
-                .map(
-                  ([mid, lbl]) =>
-                    `<button type="button" class="chip ${state.selectedMapId === mid ? "active" : ""}" data-map-tab="${mid}">${lbl}</button>`
-                )
-                .join("")}
+    ${
+      hasMaps
+        ? `<div class="quest-map-split">
+            <div>${leftHtml}</div>
+            <div class="map-stage-panel">
+              <div class="panel">
+                <div class="row-between" style="margin-bottom:10px">
+                  <div class="chip-row" style="gap:6px">
+                    ${mapTabs
+                      .map(
+                        ([mid, lbl]) =>
+                          `<button type="button" class="chip ${state.selectedMapId === mid ? "active" : ""}" data-map-tab="${mid}">${lbl}</button>`
+                      )
+                      .join("")}
+                  </div>
+                  <span class="muted" style="font-size:11.5px">🟢 진행 · 🔵 참고 · 🟡 내 보정</span>
+                </div>
+                ${calBanner}
+                <div class="map-canvas-wrap ${state.calibratingPin ? "calibrating" : ""}" id="map-canvas-wrap">
+                  ${
+                    md?.image_url
+                      ? `<img class="map-canvas-img" src="${esc(md.image_url)}" alt="${esc(md.name_ko)}" draggable="false" />`
+                      : `<div class="empty-state" style="padding:80px 20px">Import/지도 폴더에 지도 PNG를 두면 여기에 표시됩니다.</div>`
+                  }
+                  ${pinDots}
+                </div>
+                ${selPinCard}
+              </div>
             </div>
-            <span class="muted" style="font-size:11.5px">🟢 진행 · 🔵 참고 · 🟡 내 보정</span>
-          </div>
-
-          ${calBanner}
-
-          <div class="map-canvas-wrap ${state.calibratingPin ? "calibrating" : ""}" id="map-canvas-wrap">
-            ${
-              md?.image_url
-                ? `<img class="map-canvas-img" src="${esc(md.image_url)}" alt="${esc(md.name_ko)}" draggable="false" />`
-                : `<div class="empty-state" style="padding:80px 20px">Import/지도 폴더에 지도 PNG를 두면 여기에 표시됩니다.</div>`
-            }
-            ${pinDots}
-          </div>
-
-          ${selPinCard}
-        </div>
-      </div>
-    </div>
+          </div>`
+        : `<div>${leftHtml}</div>`
+    }
   `;
 
   root.querySelectorAll("[data-qfilt]").forEach((btn) => {

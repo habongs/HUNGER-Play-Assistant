@@ -329,6 +329,17 @@ class App:
                 self.companion.open_browser()
             elif self.mini_bar is not None:
                 self.mini_bar.show()
+        elif action == "open_hub":
+            if self.companion and self.companion.url:
+                from companion_runtime import open_browser
+
+                open_browser(f"{self.companion.url}/?hub=1")
+            else:
+                from launcher import relaunch_assistant
+
+                self.close()
+                relaunch_assistant(game_id=self.game_spec.game_id, open_hub=True)
+                return
         elif action == "show_mini_bar":
             if self.mini_bar is not None:
                 self.mini_bar.show()
@@ -348,10 +359,17 @@ class App:
         elif action == "select_game" and arg:
             try:
                 save_launcher_config(active_game_id=arg)
+                if arg != self.game_spec.game_id:
+                    from launcher import relaunch_assistant
+
+                    min_tray = bool(self.mini_bar is not None and not self.mini_bar.winfo_viewable())
+                    self.close()
+                    relaunch_assistant(game_id=arg, minimized_tray=min_tray)
+                    return
                 if self.mini_bar is not None:
-                    self.mini_bar.set_status(f"기본 게임 팩이 '{arg}'로 저장됨 (다음 실행 시 적용)")
+                    self.mini_bar.set_status(f"현재 '{arg}' 게임 팩이 실행 중입니다.")
             except Exception as exc:
-                _LOG.warning("Failed to save game pack selection: %s", exc)
+                _LOG.warning("Failed to switch game pack: %s", exc)
         elif action == "open_advanced":
             self.show_advanced_window()
         elif action == "quit":
