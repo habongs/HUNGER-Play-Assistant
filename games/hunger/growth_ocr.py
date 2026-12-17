@@ -13,7 +13,7 @@ from __future__ import annotations
 from pathlib import Path
 import re
 import tempfile
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from core import vision_ops as cv2
 from growth_seed import MASTERY_BRANCHES, PROFESSION_PAIRS
@@ -81,11 +81,23 @@ _SKILL_SCAN_ALIASES: dict[str, tuple[str, ...]] = {
     "mastery_cunning_hidden_sherpa": ("숨은짐꾼", "숨겨진셰르파"),
     "mastery_phys_iron_spine": ("무쇠척추",),
     "mastery_phys_endurance": ("지구력",),
+    "mastery_phys_rest": ("휴식",),
     "mastery_phys_catching_breath": ("숨고르기", "호흡가다듬기"),
+    "mastery_phys_desperation": ("필사",),
+    "mastery_phys_wading": ("물헤치기",),
+    "mastery_phys_leap": ("도약",),
+    "mastery_phys_sure_footing": ("안정된발디딤",),
     "mastery_phys_steel_spine": ("강철척추", "강화척추"),
+    "mastery_surv_quaffing": ("들이켜기",),
+    "mastery_surv_surgeon": ("외과의",),
+    "mastery_surv_under_fire": ("포화속에서",),
     "mastery_surv_detect_trap": ("함정탐지", "덫탐지"),
+    "mastery_surv_leg_armour": ("다리방어구",),
     "mastery_surv_careful_application": ("신중한처치",),
+    "mastery_surv_flying_mess": ("흩날리는부스러기",),
+    "mastery_surv_quick_draw": ("빠른꺼내들기",),
     "mastery_surv_clever_hands": ("재주좋은손",),
+    "mastery_surv_cold_blood": ("냉혈",),
     "mastery_surv_break_mechanism": ("장치부수기",),
 }
 
@@ -102,17 +114,19 @@ _SKILL_DESCRIPTION_TOKENS: dict[str, tuple[tuple[str, ...], ...]] = {
     "mastery_cunning_pinpoint": (("멀리떨어진전리품",),),
     "mastery_cunning_bloodhound": (("자원지점의희귀도",),),
     "mastery_cunning_hidden_sherpa": (("금고에아이템을", "더넣을수"),),
-    "mastery_phys_iron_spine": (("소지할수있는일반아이템수",),),
+    "mastery_phys_iron_spine": (("휴대할수있는일반아이템수",), ("소지할수있는일반아이템수",)),
     "mastery_phys_endurance": (("달리기", "기력"), ("질주", "기력소모")),
     "mastery_phys_catching_breath": (("이동기력회복이", "더빨리시작"),),
     "mastery_phys_steel_spine": (("무쇠척추필요", "일반아이템"),),
+    "mastery_surv_quaffing": (("음식과음료를섭취하는시간",), ("섭취하는시간",)),
     "mastery_surv_detect_trap": (("근처의모든덫",),),
     "mastery_surv_careful_application": (("방어구를수선하거나의약품을사용",),),
     "mastery_surv_clever_hands": (("의약품을사용해도소모되지",),),
     "mastery_surv_break_mechanism": (("덫을해제할수",),),
 }
 
-# Pixel-verified Tier I-III 3x3 grid slot mapping (tier 1-based, col 0..2).
+# Screenshot-verified Tier I-III variable-row slot mapping (tier 1-based, col 0..row_len-1).
+# Row widths vary dynamically per branch: cunning=[3,3,3], physiology=[3,2,3], survival=[3,3,4].
 _MASTERY_GRID_SLOTS: dict[str, dict[tuple[int, int], str]] = {
     "cunning": {
         (1, 0): "mastery_cunning_discerning",
@@ -125,12 +139,126 @@ _MASTERY_GRID_SLOTS: dict[str, dict[tuple[int, int], str]] = {
         (3, 1): "mastery_cunning_sneaky",
         (3, 2): "mastery_cunning_pinpoint",
     },
+    "physiology": {
+        (1, 0): "mastery_phys_iron_spine",
+        (1, 1): "mastery_phys_endurance",
+        (1, 2): "mastery_phys_rest",
+        (2, 0): "mastery_phys_catching_breath",
+        (2, 1): "mastery_phys_desperation",
+        (3, 0): "mastery_phys_wading",
+        (3, 1): "mastery_phys_leap",
+        (3, 2): "mastery_phys_sure_footing",
+    },
+    "survival": {
+        (1, 0): "mastery_surv_quaffing",
+        (1, 1): "mastery_surv_surgeon",
+        (1, 2): "mastery_surv_under_fire",
+        (2, 0): "mastery_surv_detect_trap",
+        (2, 1): "mastery_surv_leg_armour",
+        (2, 2): "mastery_surv_careful_application",
+        (3, 0): "mastery_surv_flying_mess",
+        (3, 1): "mastery_surv_quick_draw",
+        (3, 2): "mastery_surv_clever_hands",
+        (3, 3): "mastery_surv_cold_blood",
+    },
 }
 
-# Resolution-proportional 3x3 Mastery tile centers/origins (calibrated on 1920x1080 real captures).
-_MASTERY_GRID_Y_RATIOS: tuple[float, float, float] = (0.2157, 0.4380, 0.6602)
-_MASTERY_GRID_X_RATIOS: tuple[float, float, float] = (0.2234, 0.3276, 0.4318)
-_MASTERY_TILE_H_RATIO: float = 0.0954
+# Real HUNGER italic Mastery badge numerator 12x8 glyph templates (extracted from live captures).
+_MASTERY_DIGIT_PATTERNS: dict[int, tuple[str, ...]] = {
+    0: (
+        "..######",
+        "..######",
+        ".###..##",
+        ".##...##",
+        ".##...##",
+        ".##...##",
+        "###...##",
+        "###...##",
+        "###..##.",
+        "###.###.",
+        "######..",
+        ".###....",
+    ),
+    1: (
+        "########",
+        "########",
+        "..######",
+        "..######",
+        "..######",
+        "..####..",
+        "######..",
+        "#####...",
+        "###.....",
+        "######..",
+        "######..",
+        "######..",
+    ),
+    2: (
+        "..#####.",
+        ".#######",
+        ".##...##",
+        "......##",
+        ".....###",
+        "....###.",
+        "...###..",
+        "..###...",
+        ".###....",
+        "###.....",
+        "########",
+        "########",
+    ),
+    3: (
+        "...####.",
+        "...#####",
+        "......##",
+        "......##",
+        "...####.",
+        "..####..",
+        "...####.",
+        "....###.",
+        "....###.",
+        "....###.",
+        "######..",
+        ".###....",
+    ),
+    4: (
+        "......#.",
+        "......#.",
+        ".....##.",
+        "...####.",
+        "..#####.",
+        ".##..##.",
+        "##..###.",
+        "########",
+        "########",
+        "....##..",
+        "....##..",
+        "...###..",
+    ),
+    5: (
+        "....####",
+        "...#####",
+        "..##....",
+        "..###...",
+        "..###...",
+        "...##...",
+        "...###..",
+        "...###..",
+        "...##...",
+        "...##...",
+        ".###....",
+        "###.....",
+    ),
+}
+_MASTERY_DIGIT_MATS: dict[int, Any] = {}
+if HAS_CV2:
+    for _dk, _rows in _MASTERY_DIGIT_PATTERNS.items():
+        _m = np.array([[1.0 if ch == "#" else -1.0 for ch in r] for r in _rows], dtype=np.float32)
+        _MASTERY_DIGIT_MATS[_dk] = _m / max(1e-6, float(np.linalg.norm(_m)))
+
+_ROMAN_TO_TIER: dict[str, int] = {
+    "I": 1, "II": 2, "III": 3, "IV": 4, "V": 5, "VI": 6, "VII": 7, "VIII": 8,
+}
 _TIER_SPEND_RE = re.compile(r"소비\s*(\d)\s*포인트")
 
 _LEVEL_PATTERNS = (
@@ -202,13 +330,18 @@ def _read_mastery_points_from_right_panel(bgr, cancel=None) -> int | None:
     found = _extract_between_header_and_buttons(joined)
     if found is not None:
         return found
+    lines_inv = _ocr_crop_simple(panel, scale=2, invert=True, cancel=cancel)
+    joined_inv = " ".join(lines_inv)
+    found = _extract_between_header_and_buttons(joined_inv)
+    if found is not None:
+        return found
     if "숙련" not in joined and "포인트" not in joined:
         lines = _ocr_crop_simple(panel, scale=2, invert=False, cancel=cancel)
         joined = " ".join(lines)
         found = _extract_between_header_and_buttons(joined)
         if found is not None:
             return found
-    if "숙련" not in joined and "포인트" not in joined:
+    if "숙련" not in joined and "포인트" not in joined and "숙련" not in joined_inv and "포인트" not in joined_inv:
         return None
 
     ph, pw = panel.shape[:2]
@@ -556,6 +689,11 @@ def _detect_mastery_branch_header(bgr, *, cancel=None) -> tuple[str | None, tupl
         en_k = _compact_norm(meta["name_en"])
         if (ko_k and ko_k in joined) or (en_k and len(en_k) >= 4 and en_k in joined):
             return br, (int(w * 0.038), int(h * 0.105), int(w * 0.065), int(h * 0.036))
+    # Resilient Korean OCR partial match for combat-excluded headers ('근접 전투' -> '그...전투', '총기술' -> '총기'/'초기')
+    if "전투" in joined or "근접" in joined:
+        return "arms", (int(w * 0.038), int(h * 0.105), int(w * 0.095), int(h * 0.036))
+    if "총기" in joined or "기술" in joined:
+        return "martial", (int(w * 0.038), int(h * 0.105), int(w * 0.085), int(h * 0.036))
     return None, None
 
 
@@ -597,19 +735,99 @@ def _match_right_panel_skill_id(body_boxes: list[dict], w: int, h: int, non_comb
     return None
 
 
+def _match_mastery_digit_glyph(
+    crop_u8,
+    nw: int,
+    nh: int,
+    max_rank: int,
+    *,
+    is_invested: bool,
+) -> tuple[int | None, float]:
+    """Classify a single Mastery numerator digit (0..5) from its binary glyph crop.
+
+    Combines exact 12x8 italic font NCC correlation with unambiguous geometric features
+    (hollow center for '0', narrow aspect for '1', crossbar for '4', empty upper-right for '5').
+    """
+    if not HAS_CV2 or crop_u8 is None or crop_u8.size == 0 or nh < 4 or nw < 2:
+        return None, 0.0
+    dmask = crop_u8 > 0
+    cy0 = max(0, nh // 2 - 1)
+    cy1 = min(nh, max(cy0 + 1, nh // 2 + 1))
+    cx0 = max(0, nw // 2 - 1)
+    cx1 = min(nw, max(cx0 + 1, nw // 2 + 1))
+    ctr_ink = float(np.mean(dmask[cy0:cy1, cx0:cx1]))
+    asp = float(nw) / max(1.0, float(nh))
+
+    # Hollow oval '0' on uninvested tiles
+    if not is_invested and ctr_ink <= 0.22:
+        return 0, 0.99
+
+    # Narrow vertical stroke '1'
+    if asp <= 0.48:
+        return (1 if is_invested or max_rank <= 1 else 0), 0.95
+
+    norm = cv2.resize(crop_u8, (8, 12), interpolation=cv2.INTER_AREA)
+    b = (norm > 90).astype(np.float32)
+    vec = np.where(b > 0.5, 1.0, -1.0).astype(np.float32)
+    vnorm = float(np.linalg.norm(vec))
+    if vnorm < 1e-6:
+        return None, 0.0
+    vec /= vnorm
+
+    if not is_invested:
+        allowed = [0]
+    elif max_rank <= 1:
+        allowed = [1]
+    else:
+        allowed = [d for d in range(1, min(5, max_rank) + 1) if d in _MASTERY_DIGIT_MATS]
+
+    scores: dict[int, float] = {}
+    for d in allowed:
+        sc = float(np.sum(vec * _MASTERY_DIGIT_MATS[d]))
+        # Structural tie-breakers calibrated on HUNGER's italic badge font
+        if d == 4:
+            # '4' has a full-width horizontal crossbar around rows 7..8 & empty top-left
+            crossbar = float(np.mean(b[7:9, :]))
+            tl_empty = 1.0 - float(np.mean(b[0:4, 0:2]))
+            if crossbar >= 0.72 and tl_empty >= 0.75:
+                sc += 0.14
+        elif d == 5:
+            # '5' has an empty upper-right pocket [2:6, 5:8] & top bar [0:2, 4:8]
+            ur_empty = 1.0 - float(np.mean(b[2:6, 5:8]))
+            top_bar = float(np.mean(b[0:2, 4:8]))
+            if ur_empty >= 0.85 and top_bar >= 0.65:
+                sc += 0.14
+        elif d == 3:
+            # '3' has an empty upper-left [2:4, 0:3] and filled right arc [1:4, 6:8]
+            ul_empty = 1.0 - float(np.mean(b[2:4, 0:3]))
+            r_arc = float(np.mean(b[1:4, 6:8]))
+            if ul_empty >= 0.85 and r_arc >= 0.65:
+                sc += 0.12
+        scores[d] = sc
+
+    if not scores:
+        return None, 0.0
+    best_d = max(scores, key=scores.get)
+    best_sc = scores[best_d]
+    if best_sc < 0.28:
+        return None, best_sc
+    return best_d, best_sc
+
+
 def _classify_mastery_tile_bgr(
     tile_bgr,
     max_rank: int,
     *,
     cancel=None,
 ) -> tuple[int | None, str, float, float]:
-    """Zero-OCR visual classifier for a single Mastery sub-tree icon tile.
+    """Zero-OCR visual classifier for a single Mastery sub-tree icon tile across ALL branch themes.
 
-    Returns ``(rank_or_none, status, gold_ratio, select_glow_ratio)``:
-      - Ornate gold outer frame (``gold_ratio >= 0.20``) -> MAXED (``rank = max_rank``)
-      - Red top-right padlock (``lock_ratio >= 0.045``)  -> LOCKED (``rank = 0``)
-      - Hollow white '0' numerator in bottom-right badge -> UNINVESTED (``rank = 0``)
-      - Solid non-zero numerator without gold frame      -> PARTIAL (1..max_rank-1)
+    Works on Gold (Cunning), Rose/Pink (Physiology), Purple (Survival), and synthetic tiles:
+      - Universal outer-ring & interior saturation separates invested (>0) vs uninvested (0).
+      - Strictly isolated numerator glyph window (0.28..0.68 x, 0.10..0.62 y) reads exact 0/1/2/3/4/5
+        directly via 12x8 italic font matching BEFORE any maxed-frame shortcut, so partial 4/5 tiles
+        with colorful borders (e.g. Physiology Endurance 4/5) are NEVER falsely maxed to 5/5!
+      - Gold-only border fallback preserves maxed detection when no badge digits are drawn.
     """
     if not HAS_CV2 or tile_bgr is None or tile_bgr.size == 0:
         return None, "empty", 0.0, 0.0
@@ -620,7 +838,7 @@ def _classify_mastery_tile_bgr(
     hsv = cv2.cvtColor(tile_bgr, cv2.COLOR_BGR2HSV)
     H, S, V = hsv[:, :, 0], hsv[:, :, 1], hsv[:, :, 2]
 
-    # Outer 6px ornate frame ring
+    # Outer ornate frame ring (~6% of tile width)
     bw = max(4, min(8, int(round(tw * 0.06))))
     ring = np.zeros((th, tw), dtype=bool)
     ring[:bw, :] = True
@@ -634,6 +852,11 @@ def _classify_mastery_tile_bgr(
 
     gold_mask = (H >= 10) & (H <= 38) & (S >= 45) & (V >= 115)
     gold_ratio = float(np.mean(gold_mask[ring]))
+    r_sat = float(np.mean(S[ring]))
+    art_s = float(np.mean(S[bw:-bw, bw:-bw])) if (th > bw * 2 and tw > bw * 2) else 0.0
+    # Universal branch-color-agnostic invested gate (verified across all 41 real tiles in 5 trees:
+    # all invested tiles have r_sat >= 62.7 or art_s >= 64.8; all uninvested have r_sat <= 49.7 & art_s <= 57.8)
+    is_invested = (r_sat >= 56.0) or (art_s >= 64.0) or (gold_ratio >= 0.20)
 
     sel_bw = max(2, bw // 2)
     sel_ring = np.zeros((th, tw), dtype=bool)
@@ -643,70 +866,159 @@ def _classify_mastery_tile_bgr(
     sel_ring[:, -sel_bw:] = True
     sel_ratio = float(np.mean(V[sel_ring] >= 215))
 
-    # Ornate gold frame = skill is maxed! (Checked BEFORE padlock so warm gold corners never trip lock detection.)
+    # Top-right crimson padlock icon (only on uninvested/locked higher tiers so rose/pink frames never false-trigger)
+    if not is_invested:
+        tr = tile_bgr[int(th * 0.08):int(th * 0.30), int(tw * 0.70):int(tw * 0.92)]
+        if tr.size > 0:
+            r_ch = tr[:, :, 2].astype(np.int16)
+            g_ch = tr[:, :, 1].astype(np.int16)
+            red_lock = (r_ch >= 120) & (g_ch <= 125) & ((r_ch - g_ch) >= 45)
+            if float(np.mean(red_lock)) >= 0.035:
+                return 0, "locked", gold_ratio, sel_ratio
+
+    # Bottom-right white 'N/M' digit badge: isolate numerator strictly inside (0.28..0.68 x, 0.10..0.62 y)
+    # to eliminate both left artwork bleed (x < 0.28) and right ornate border lines (x > 0.75).
+    badge_hsv = hsv[int(th * 0.72):int(th * 0.97), int(tw * 0.54):int(tw * 0.97)]
+    if badge_hsv.size > 0:
+        bh, bw_b = badge_hsv.shape[:2]
+        white = ((badge_hsv[:, :, 2] >= 155) & (badge_hsv[:, :, 1] <= 85)).astype(np.uint8) * 255
+        n_labels, _labels, stats, _centroids = cv2.connectedComponentsWithStats(white)
+        comps: list[tuple[int, int, int, int, int]] = []
+        for i in range(1, n_labels):
+            cx, cy, cw, ch, area = (
+                int(stats[i, 0]), int(stats[i, 1]), int(stats[i, 2]), int(stats[i, 3]), int(stats[i, 4]),
+            )
+            mid_x = cx + cw * 0.5
+            mid_y = cy + ch * 0.5
+            if (
+                area >= 4
+                and ch >= max(5, int(bh * 0.24))
+                and cw <= int(bw_b * 0.38)
+                and bw_b * 0.28 <= mid_x <= bw_b * 0.68
+                and bh * 0.10 <= mid_y <= bh * 0.62
+            ):
+                comps.append((cx, cy, cw, ch, area))
+        comps.sort(key=lambda t: t[0])
+        if comps:
+            nx, ny, nw, nh, _na = comps[0]
+            crop = white[ny:ny + nh, nx:nx + nw]
+            digit, _score = _match_mastery_digit_glyph(crop, nw, nh, max_rank, is_invested=is_invested)
+            if digit is not None:
+                if digit == 0:
+                    return 0, "zero", gold_ratio, sel_ratio
+                if digit >= max_rank:
+                    return int(max_rank), "maxed", gold_ratio, sel_ratio
+                return int(digit), f"partial_{digit}", gold_ratio, sel_ratio
+
+    # Fallback when no badge digits were extracted (e.g. synthetic frame-only test or obscured badge)
     if gold_ratio >= 0.20:
         return int(max_rank), "maxed", gold_ratio, sel_ratio
-
-    # Top-right crimson/pink padlock icon strictly inside interior (locked higher tiers)
-    tr = tile_bgr[int(th * 0.08):int(th * 0.30), int(tw * 0.70):int(tw * 0.92)]
-    if tr.size > 0:
-        r_ch = tr[:, :, 2].astype(np.int16)
-        g_ch = tr[:, :, 1].astype(np.int16)
-        red_lock = (r_ch >= 120) & (g_ch <= 125) & ((r_ch - g_ch) >= 45)
-        if float(np.mean(red_lock)) >= 0.035:
-            return 0, "locked", gold_ratio, sel_ratio
-
-    # Bottom-right white 'N/M' digit badge
-    badge_hsv = hsv[int(th * 0.72):int(th * 0.96), int(tw * 0.56):int(tw * 0.96)]
-    if badge_hsv.size == 0:
-        return None, "no_badge", gold_ratio, sel_ratio
-    bh, bw_b = badge_hsv.shape[:2]
-    white = ((badge_hsv[:, :, 2] >= 160) & (badge_hsv[:, :, 1] <= 75)).astype(np.uint8) * 255
-    n_labels, _labels, stats, _centroids = cv2.connectedComponentsWithStats(white)
-    comps: list[tuple[int, int, int, int, int]] = []
-    for i in range(1, n_labels):
-        cx, cy, cw, ch, area = (
-            int(stats[i, 0]), int(stats[i, 1]), int(stats[i, 2]), int(stats[i, 3]), int(stats[i, 4]),
-        )
-        if area >= 4 and ch >= max(5, int(bh * 0.24)) and cw <= int(bw_b * 0.55):
-            comps.append((cx, cy, cw, ch, area))
-    comps.sort(key=lambda t: t[0])
-    if not comps:
+    if not is_invested:
         return None, "no_digits", gold_ratio, sel_ratio
-
-    # Numerator digit is the leftmost significant white glyph (before '/')
-    nx, ny, nw, nh, _na = comps[0]
-    dmask = white[ny:ny + nh, nx:nx + nw] > 0
-    # Exact 2x2 dead-center ink density: hollow '0' is 0.00, while '1'..'5' are >= 0.50!
-    cy0 = max(0, nh // 2 - 1)
-    cy1 = min(nh, max(cy0 + 1, nh // 2 + 1))
-    cx0 = max(0, nw // 2 - 1)
-    cx1 = min(nw, max(cx0 + 1, nw // 2 + 1))
-    ctr_ink = float(np.mean(dmask[cy0:cy1, cx0:cx1]))
-    asp = float(nw) / max(1.0, float(nh))
-
-    # Hollow oval '0' has 0.00 dead-center ink (verified across all 6 uninvested 0/5 & 0/1 tiles)
-    if ctr_ink <= 0.20 and gold_ratio < 0.14:
-        return 0, "zero", gold_ratio, sel_ratio
-
     if max_rank <= 1:
-        return 1, "partial_1", gold_ratio, sel_ratio
-    if asp <= 0.48:
-        return 1, "partial_1", gold_ratio, sel_ratio
+        return 1, "maxed", gold_ratio, sel_ratio
 
-    # Non-zero partial rank (2..4 on max_rank=5): try tight inverted OCR on badge crop
+    # Last-resort tight inverted OCR on badge crop for invested partial tile with occluded glyph
     badge_bgr = tile_bgr[int(th * 0.70):int(th * 0.98), int(tw * 0.52):int(tw * 0.98)]
     if badge_bgr.size > 0:
         b_lines = _ocr_crop_simple(badge_bgr, scale=4, invert=True, cancel=cancel)
         m = _RANK_RATIO_RE.search(" ".join(b_lines))
         if m:
             cv_r, mv_r = int(m.group(1)), int(m.group(2))
-            if mv_r == max_rank and 1 <= cv_r < max_rank:
-                return cv_r, "partial_ocr", gold_ratio, sel_ratio
+            if mv_r == max_rank and 1 <= cv_r <= max_rank:
+                return cv_r, ("maxed" if cv_r == max_rank else "partial_ocr"), gold_ratio, sel_ratio
     return None, "partial_unknown", gold_ratio, sel_ratio
 
 
-def _scan_mastery_3x3_tile_grid(
+def _detect_mastery_tile_rows_dynamic(bgr) -> list[list[tuple[int, int, int, int]]]:
+    """Dynamically detect Mastery sub-tree square icon tiles & cluster them into horizontal rows.
+
+    Zero hardcoded X/Y column ratios — handles variable row widths (2, 3, or 4 centered tiles),
+    16:9 / 21:9 aspect ratios, and FHD / QHD scaling cleanly via local-background subtraction.
+    """
+    if not HAS_CV2 or bgr is None or getattr(bgr, "size", 0) == 0:
+        return []
+    h, w = bgr.shape[:2]
+    if h < 400 or w < 640:
+        return []
+    gx0, gx1 = int(w * 0.14), int(w * 0.64)
+    gy0, gy1 = int(h * 0.14), int(h * 0.92)
+    roi = bgr[gy0:gy1, gx0:gx1]
+    if roi.size == 0:
+        return []
+
+    mx = np.max(roi, axis=2) if roi.ndim == 3 else roi
+    bg = cv2.boxFilter(mx, -1, (31, 31))
+    fg = ((mx.astype(np.int16) - bg.astype(np.int16)) >= 17) & (mx >= 55)
+    mask = fg.astype(np.uint8) * 255
+    mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, np.ones((3, 3), dtype=np.uint8))
+
+    n_labels, _labels, stats, _centroids = cv2.connectedComponentsWithStats(mask)
+    min_s = max(36, int(round(h * 0.072)))
+    max_s = int(round(h * 0.125))
+    boxes: list[tuple[int, int, int, int]] = []
+    for i in range(1, n_labels):
+        x, y, cw, ch, area = (
+            int(stats[i, 0]), int(stats[i, 1]), int(stats[i, 2]), int(stats[i, 3]), int(stats[i, 4]),
+        )
+        if min_s <= cw <= max_s and min_s <= ch <= max_s:
+            asp = float(cw) / max(1.0, float(ch))
+            if 0.84 <= asp <= 1.18 and area >= int(cw * ch * 0.10):
+                boxes.append((gx0 + x, gy0 + y, cw, ch))
+    if not boxes:
+        return []
+
+    med_h = float(np.median([b[3] for b in boxes]))
+    boxes.sort(key=lambda b: b[1] + b[3] * 0.5)
+    clusters: list[list[Any]] = []
+    for b in boxes:
+        cy = b[1] + b[3] * 0.5
+        if not clusters or abs(cy - clusters[-1][0]) > med_h * 0.45:
+            clusters.append([cy, [b]])
+        else:
+            clusters[-1][1].append(b)
+            clusters[-1][0] = float(np.mean([it[1] + it[3] * 0.5 for it in clusters[-1][1]]))
+
+    rows: list[list[tuple[int, int, int, int]]] = []
+    for _cy, rboxes in clusters:
+        rboxes.sort(key=lambda b: b[0])
+        rows.append(rboxes)
+    return rows
+
+
+def _detect_visible_tier_numbers(
+    rows: list[list[tuple[int, int, int, int]]],
+    body_boxes: list[dict],
+    w: int,
+    h: int,
+) -> list[int]:
+    """Align left-column Roman numerals (I..VIII) to each dynamically detected tile row."""
+    if not rows:
+        return []
+    row_cys = [float(np.mean([b[1] + b[3] * 0.5 for b in r])) for r in rows]
+    med_h = float(np.median([b[3] for r in rows for b in r]))
+    matched: dict[int, int] = {}
+    left_boxes = [b for b in body_boxes if b["x"] <= int(w * 0.16)]
+    for b in left_boxes:
+        tokens = re.findall(r"[IVX]+", (b["text"] or "").upper())
+        tier_val = next((_ROMAN_TO_TIER[t] for t in tokens if t in _ROMAN_TO_TIER), None)
+        if tier_val is None:
+            continue
+        bcy = b["y"] + b["h"] * 0.5
+        best_idx = min(range(len(row_cys)), key=lambda idx: abs(row_cys[idx] - bcy))
+        if abs(row_cys[best_idx] - bcy) <= max(med_h * 0.65, h * 0.06):
+            matched[best_idx] = tier_val
+
+    if matched:
+        # Infer consecutive tier numbers from the highest-confidence matched row anchor
+        anchor_idx = min(matched.keys())
+        base_tier = matched[anchor_idx] - anchor_idx
+        if 1 <= base_tier <= 8:
+            return [base_tier + i for i in range(len(rows))]
+    return [i + 1 for i in range(len(rows))]
+
+
+def _scan_mastery_tile_grid_dynamic(
     bgr,
     branch: str,
     non_combat_skills: list[dict],
@@ -715,7 +1027,7 @@ def _scan_mastery_3x3_tile_grid(
     *,
     cancel=None,
 ) -> tuple[dict[str, tuple[int, int, int, int]], dict[str, int], str | None]:
-    """Scan the 3x3 Mastery sub-tree tile grid visually (zero reliance on missing tile text).
+    """Dynamically locate & classify Mastery sub-tree tiles across variable-width rows (2/3/4 tiles).
 
     Returns ``(node_boxes, scanned_ranks, hovered_skill_id)``.
     """
@@ -725,17 +1037,17 @@ def _scan_mastery_3x3_tile_grid(
     if h < 400 or w < 640:
         return {}, {}, None
 
-    # Scroll safety: if top-left tier column shows IV/V/VI/VII/VIII, skip Tier 1-3 mapping!
-    left_top_tokens = " ".join(
-        b["text"] for b in body_boxes
-        if b["x"] <= int(w * 0.14) and int(h * 0.17) <= b["y"] <= int(h * 0.36)
-    ).upper()
-    if any(tok in left_top_tokens.split() for tok in ("IV", "V", "VI", "VII", "VIII")):
+    rows = _detect_mastery_tile_rows_dynamic(bgr)
+    if sum(len(r) for r in rows) < 3:
+        return {}, {}, None
+
+    tier_nums = _detect_visible_tier_numbers(rows, body_boxes, w, h)
+    # Scroll safety: if top row is already Tier IV+, do not mis-map onto Tier I-III!
+    if tier_nums and tier_nums[0] >= 4:
         return {}, {}, None
 
     sk_by_id = {sk["skill_id"]: sk for sk in non_combat_skills}
     slot_map = _MASTERY_GRID_SLOTS.get(branch, {})
-    ts = max(44, int(round(h * _MASTERY_TILE_H_RATIO)))
 
     node_boxes: dict[str, tuple[int, int, int, int]] = {}
     scanned_ranks: dict[str, int] = {}
@@ -743,21 +1055,17 @@ def _scan_mastery_3x3_tile_grid(
     valid_tile_count = 0
     best_sel_tile: tuple[float, tuple[int, int, int, int], int | None, str, float] | None = None
 
-    for row_idx, yr in enumerate(_MASTERY_GRID_Y_RATIOS):
-        tier = row_idx + 1
-        ty = int(round(h * yr))
-        for col_idx, xr in enumerate(_MASTERY_GRID_X_RATIOS):
-            tx = int(round(w * xr))
-            if tx + ts > w or ty + ts > h:
-                continue
-            tile = bgr[ty:ty + ts, tx:tx + ts]
+    for row_idx, rboxes in enumerate(rows):
+        tier = tier_nums[row_idx] if row_idx < len(tier_nums) else (row_idx + 1)
+        for col_idx, (tx, ty, cw, ch) in enumerate(rboxes):
+            tile = bgr[ty:ty + ch, tx:tx + cw]
             sid = slot_map.get((tier, col_idx))
             max_r = int(sk_by_id[sid]["max_rank"]) if sid and sid in sk_by_id else 5
             rk, status, gold_r, sel_r = _classify_mastery_tile_bgr(tile, max_r, cancel=cancel)
             if status == "no_tile":
                 continue
             valid_tile_count += 1
-            box = (tx, ty, ts, ts)
+            box = (tx, ty, cw, ch)
             if best_sel_tile is None or sel_r > best_sel_tile[0]:
                 best_sel_tile = (sel_r, box, rk, status, gold_r)
             if sid and sid in sk_by_id:
@@ -780,7 +1088,7 @@ def _scan_mastery_3x3_tile_grid(
                 sid_u = unknown_sids[0]
                 known_sum = sum(
                     scanned_ranks.get(slot_map[(tier, c)], 0)
-                    for c in range(3)
+                    for c in range(6)
                     if (tier, c) in slot_map and slot_map[(tier, c)] != sid_u
                 )
                 inferred = tier_spent_exact - known_sum
@@ -788,11 +1096,11 @@ def _scan_mastery_3x3_tile_grid(
                 if 1 <= inferred < max_r:
                     scanned_ranks[sid_u] = inferred
 
-    # Also match right-panel hovered skill (works on Physiology & Survival too!)
+    # Also match right-panel hovered skill (handles deeper scrolled tiers or custom branches)
     hovered_sid = _match_right_panel_skill_id(body_boxes, w, h, non_combat_skills)
     if hovered_sid and hovered_sid in sk_by_id and sk_by_id[hovered_sid]["branch"] == branch:
         if hovered_sid not in node_boxes and best_sel_tile is not None and best_sel_tile[0] >= 0.12:
-            _sel_r, h_box, _h_rk, _h_st, h_gold = best_sel_tile
+            _sel_r, h_box, _h_rk, _h_st, _h_gold = best_sel_tile
             node_boxes[hovered_sid] = h_box
             h_max = int(sk_by_id[hovered_sid]["max_rank"])
             tile = bgr[h_box[1]:h_box[1] + h_box[3], h_box[0]:h_box[0] + h_box[2]]
@@ -801,6 +1109,10 @@ def _scan_mastery_3x3_tile_grid(
                 scanned_ranks[hovered_sid] = rk_h
 
     return node_boxes, scanned_ranks, hovered_sid
+
+
+# Backward-compatible alias for earlier callers/tests
+_scan_mastery_3x3_tile_grid = _scan_mastery_tile_grid_dynamic
 
 
 def _ocr_bgr_boxes(bgr, *, scale: int = 1, language: str = "ko", cancel=None) -> list[dict]:
@@ -1104,18 +1416,25 @@ def scan_growth_screen_bgr(
                         break
 
     detected_branch: str | None = None
+    combat_branch: str | None = None
     if branch_votes:
         detected_branch = max(branch_votes, key=branch_votes.get)
     elif len(branch_boxes) == 1:
         only_br = next(iter(branch_boxes))
         if only_br in ("cunning", "physiology", "survival"):
             detected_branch = only_br
+        elif only_br in ("arms", "martial"):
+            combat_branch = only_br
 
-    # Fallback 1: Read dim gold top-left branch title ('기교'/'신체'/'생존') via 3x inverted OCR!
-    if detected_branch is None and bgr is not None and ocr_boxes_override is None:
+    # Fallback 1: Read dim top-left branch title ('기교'/'신체'/'생존'/'근접 전투'/'총기술') via 3x inverted OCR!
+    if detected_branch is None and combat_branch is None and bgr is not None and ocr_boxes_override is None:
         hdr_br, hdr_box = _detect_mastery_branch_header(bgr, cancel=cancel)
         if hdr_br in ("cunning", "physiology", "survival"):
             detected_branch = hdr_br
+            if hdr_box is not None:
+                branch_boxes[hdr_br] = hdr_box
+        elif hdr_br in ("arms", "martial"):
+            combat_branch = hdr_br
             if hdr_box is not None:
                 branch_boxes[hdr_br] = hdr_box
 
@@ -1125,6 +1444,41 @@ def scan_growth_screen_bgr(
         sk_rp = next((s for s in non_combat_skills if s["skill_id"] == hovered_sid_rp), None)
         if sk_rp and sk_rp["branch"] in ("cunning", "physiology", "survival"):
             detected_branch = sk_rp["branch"]
+
+    # Fallback 3: Detect combat Mastery sub-tree via right-panel combat keywords + dynamic tile grid
+    if detected_branch is None and combat_branch is None and bgr is not None and ocr_boxes_override is None:
+        right_c = _compact_norm(" ".join(
+            b["text"] for b in body_boxes if b["x"] >= int(w * 0.60)
+        ))
+        if any(tok in right_c for tok in ("재장전", "장전봉", "화기", "총기", "사격", "반동")):
+            if len(_detect_mastery_tile_rows_dynamic(bgr)) >= 2:
+                combat_branch = "martial"
+        elif any(tok in right_c for tok in ("근접", "강공격", "막기", "쳐내기", "베기")):
+            if len(_detect_mastery_tile_rows_dynamic(bgr)) >= 2:
+                combat_branch = "arms"
+
+    if combat_branch is not None and detected_branch is None:
+        plan = guide.compute_mastery_priority_plan()
+        br_name = BRANCH_LABELS.get(combat_branch, combat_branch)
+        return GrowthScanResult(
+            screen_kind="mastery_combat_excluded",
+            detected_branch=combat_branch,
+            branch_boxes=branch_boxes,
+            node_boxes={},
+            remaining_points=None,
+            scanned_character_key=None,
+            scanned_level=None,
+            scanned_professions=(),
+            scanned_skill_ranks={},
+            updates_applied=(),
+            plan=plan,
+            summary_lines=(
+                f"{br_name} — 전투 계열 제외 (AGENTS.md 비전투 원칙)",
+                "전투 계열(근접 전투 · 총기술)은 추천·동기화 대상에서 제외됩니다.",
+                "기교 · 신체 · 생존 탭 또는 숙련 개요(해골)에서 [ 키를 눌러주세요.",
+            ),
+            status_message=f"{br_name}은 전투 계열로 비전투 가이드 추천에서 제외됩니다.",
+        )
 
     if detected_branch is not None and (
         node_boxes

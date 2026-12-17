@@ -427,3 +427,19 @@ PASS: 345/345 unittest cases in 92.147 s (0 failures, 0 errors, 0 skips; include
 PASS: verify.py (907 items / 11,398 strings per version / 907 mapped / 290 changed / 0 held) and verify_planner.py (65 quest labels / 136 requirements).
 PASS: build_tools/build_exe.py --profile standard (dist/PlayAssistant/PlayAssistant.exe, 6.28 MB, Zero-OpenCV native_simd, VERSION.txt=2.6.0): 3/3 game pack --smoke-test PASS (hunger ExitCode=0, tarkov ExitCode=0, tactical_fps ExitCode=0).
 NOT TESTED IN LIVE GAME YET: Live HUNGER gameplay verification of v2.6.0 `]` map wheel zoom/pan pin tracking & 4x hover preview card, live stash/bag `'직'`/`'스'` colored slot borders, live `[` scan inside Cunning/Physiology/Survival Mastery tabs, QHD/DPI scaling, and game policy approval.
+
+v2.7.0 Dynamic Mastery Tile Detector (All Trees 0..5, Zero Hardcoded X/Y), Live Deep-Zoom Map OCR Landmark Fallback & Exhaustive 1:1 60-Pin Audit (2026-12-17 KST)
+Environment: Windows 11 x64, Python 3.13.17, Tk 8.6.15, SQLite 3.50.4, PowerShell 5.1; .venv with numpy 2.5.5, pillow 13.0.0, pyinstaller 6.22.3 (Zero-OpenCV native_simd; cv2 excluded in EXE builds).
+PASS: Real Steam 6-tree Mastery screenshot offline E2E verification (cloned temp DB; live DB untouched; screenshots never committed):
+- 20261217222135_1.jpg (숙련 개요 해골): kind='mastery_overview', remaining_points=2.
+- 20261217222138_1.jpg (기교 [3,3,3]): kind='mastery_branch', branch='cunning', remaining_points=2, 9/9 tiles (Discerning=5, Sling=1, Alternate Escape=1, Tier II/III=0).
+- 20261217222141_1.jpg (신체 [3,2,3]): kind='mastery_branch', branch='physiology', remaining_points=2, 8/8 tiles (Iron Spine=5, Endurance=4, Rest=0, Tier II/III=0; rose maxed frame & olive partial 4/5 accurately separated without false maxing).
+- 20261217222143_1.jpg (생존 [3,3,4]): kind='mastery_branch', branch='survival', remaining_points=2, 10/10 tiles all 0 (hovered purple Quaffing 0/5 cleanly stays 0).
+- 20261217222145_1.jpg (근접 전투) & 20261217222147_1.jpg (총기술): kind='mastery_combat_excluded', branch='arms'/'martial', zero DB mutations, zero combat recommendations (AGENTS.md Rule #2).
+- Dynamic tile detector plateau sweep (diff>=15..20, mx>=46..60): 41/41 tiles (100.0%) across all 5 trees; build_full_mastery_roadmap advances active stage to physiology:mastery_phys_endurance (4->5).
+PASS: 1:1 0.02-grid visual audit of all 60 quest pins across Jacques Bridge (22), Sarlat Farm (16), and Sombre Forest (22): rendered & visually inspected before/after maps (scratch/pin_audit_v270/after_*.jpg, never committed); zero pins in hatched out-of-bounds areas or mid-river; multi-stop quests split (Down From Mount Sinai=7, Graves Of Jacques Bridge=2); Return to the Convoy fixed to Piro's Convoy (0.206, 0.768).
+PASS: compileall (-q -l .).
+PASS: 352/352 unittest cases (345/345 existing suites in full discover + 7/7 new tests in test_v270_dynamic_mastery_and_ocr_map_fallback.py covering dynamic variable-row [3,2,4] 21:9 ultrawide tile detection, scrolled Roman numeral Tier IV+ guard, branch-color-agnostic 0/1/3/4/5 digit classifier, all 6 real Steam Mastery screenshots E2E, MapQuestOverlayController live OCR landmark fallback on FFT failure + cooldown + 0-call skip on high FFT score, and 60-pin audit invariants; 0 failures, 0 errors, 0 skips).
+PASS: verify.py (907 items / 11,398 strings per version / 907 mapped / 290 changed / 0 held) and verify_planner.py (65 quest labels / 136 requirements).
+PASS: build_tools/build_exe.py --profile standard (dist/PlayAssistant/PlayAssistant.exe, 6.29 MB, Zero-OpenCV native_simd, VERSION.txt=2.7.0): 3/3 game pack --smoke-test PASS (hunger ExitCode=0, tarkov ExitCode=0, tactical_fps ExitCode=0).
+NOT TESTED IN LIVE GAME YET: Live HUNGER gameplay verification of v2.7.0 60 audited map pins & >=3.5x deep-zoom OCR landmark fallback recovery in `]` overlay, live `[` scan inside Physiology/Survival/Arms/Martial tabs, QHD/21:9 scaling, and game policy approval.

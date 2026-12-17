@@ -1,5 +1,21 @@
 # 변경 이력
 
+## v2.7.0 — 2026-12-17
+
+### 고정 좌표 없는 동적 숙련 타일 검출(전 계열 `0~5` 정확 판독), 지도 심층 확대 OCR 지명 앵커 실시간 자동 복구 & 3개 원정 지도 퀘스트 핀 60곳 전수 1:1 시각 검증·보정
+- **고정 좌표 없는 동적 숙련 타일 검출기 & 전 계열 `0~5` 글리프 분류기 (`games/hunger/growth_ocr.py`, `games/hunger/data/growth_seed.json`, `growth.py`, `core/mastery_roadmap.py`)**:
+  - 기존 3×3 고정 비율(`_MASTERY_GRID_X_RATIOS`/`_MASTERY_GRID_Y_RATIOS`)을 완전 제거하고, 국소 배경 차감(`(mx - boxFilter(mx, 31)) >= 17 & mx >= 55`) + 연결요소·수평 행 클러스터링(`_detect_mastery_tile_rows_dynamic`)으로 2·3·4칸 가변 행(`기교 [3,3,3]`, `신체 [3,2,3]`, `생존 [3,3,4]`)과 16:9/21:9 해상도를 동적으로 자동 검출합니다.
+  - 좌측 로마 숫자(`I~VIII`) 행 정렬(`_detect_visible_tier_numbers`)을 도입해 스크롤된 상위 티어(`IV~VIII`)가 Tier I~III에 덮어쓰이지 않도록 보호했습니다.
+  - 계열 색상(금·분홍·보라·파랑)에 무관한 채도 분리(`r_sat >= 56` 또는 `art_s >= 64`)와 좌/우 노이즈를 배제한 분자 전용 창(`0.28..0.68 x`, `0.10..0.62 y`) 실게임 이탤릭 `12×8` 글리프 NCC 매칭(`0/1/2/3/4/5`)을 적용해 부분 투자(`신체 지구력 4/5`)가 만렙(`5/5`)으로 오인되거나 호버된 미투자(`생존 들이켜기 0/5`)가 투자로 오인되는 문제를 해결했습니다.
+  - `신체`/`생존` Tier I~III 12종 비전투 스킬(`휴식`, `필사`, `물 헤치기`, `도약`, `안정된 발디딤`, `들이켜기`, `외과의`, `포화 속에서`, `다리 방어구`, `흩날리는 부스러기`, `빠른 꺼내 들기`, `냉혈`)을 `growth_seed.json`과 `core/mastery_roadmap.py`에 추가하고(`growth.py` 기존 DB 자동 카탈로그 백필 · `HA_UserSkill` 무손실 보존), 전투 2계열(`근접 전투`·`총기술`)은 `mastery_combat_excluded`로 안전 제외합니다(실제 Steam 6종 스크린샷 27/27 비전투 타일 100% 정확 판독 · 로드맵 `지구력 4→5` 자동 진행).
+- **지도 심층 확대 OCR 지명 앵커 실시간 자동 복구 (`map_overlay.py`)**:
+  - `MapQuestOverlayController._submit_viewport_refresh()`에 2D FFT 실패 또는 신뢰도 `< 0.52` 시 `1.2s` 쿨다운 제어 하에 전체 게임 화면 영문 지명 OCR → `solve_camera_from_ocr_landmarks` 카메라 자동 복구 경로(`_ocr_landmark_camera_from_bgr`)를 연결했습니다(정상 FFT 추적 시 OCR 비용 0ms).
+- **3개 원정 지도 퀘스트 핀 60곳 전수 1:1 시각 검증·보정 (`games/hunger/data/map_guides.json`)**:
+  - `자크 다리`(22곳) · `사를라 농장`(16곳) · `어두운 숲`(22곳) 전체 60핀을 `0.02` 격자 4분면 확대 대조로 1:1 전수 검수·교정했습니다:
+    - **자크 다리**: `Return to the Convoy` (`Overrun Rearguard` → `Piro's Convoy 0.206, 0.768`), `Graves Of Jacques Bridge` 2개 실묘지 분리(`0.732, 0.215` · `0.758, 0.545`), `Making Dough`(`Sleeping Eye Mill 0.672, 0.452` 강 밖 교정), `Eat The Messenger`(북쪽 강둑 `0.305, 0.348`), `The Gavroche Family`(`Northern Bluff 0.362, 0.200`), `Jacques Folly` 3종(`0.452, 0.125`), `Seeing Clearly`(`Southern Bluff` 감시탑 `0.312, 0.842`), `Down From Mount Sinai` 2곳 분리(`Carriage House` · `Jacques Bridge Tower`).
+    - **사를라 농장**: 경계 밖 빗금 숲에 있던 `A Walk In The Woods`(`0.692, 0.855`)·`The Preserves of Old`(`0.695, 0.895`)를 플레이 가능 남동쪽 숲/협곡 안으로 교정, `Down From Mount Sinai` 3곳 분리(`Garnier's Farm` · `Garnier's Windmill` · `Chapel`), `Testing The Waters` 동쪽 합류 지점(`0.264, 0.858`)·`Returning Home`(`0.500, 0.596`) 등 건물 정밀 정렬.
+    - **어두운 숲**: 경계 밖 빗금 절벽에 있던 `The Hide`(`0.322, 0.305`)를 플레이 가능 북서쪽 협곡 고지대로 교정, `Brother In Arms (Voltigeur Billet)` 텍스트가 아닌 실제 막사 건물(`0.202, 0.550`), `Along The Watchtowers` 4개 감시탑 도안 정중앙 정렬, `A Sombre Revelation`(`0.855, 0.512`), `Testing The Waters`(`0.848, 0.445`), `Down From Mount Sinai` 2곳 분리(`Outskirts Quarantine Camp` · `Black Wood Mill`).
+
 ## v2.6.0 — 2026-12-17
 
 ### 2D 유사 변환 지도 카메라(1.0×~4.5× 와이드 줌 추적 · 4× 지점 썸네일), 전체 슬롯 `'직'`/`'스'` 색상 테두리 & 숙련 3×3 타일 자동 랭크 스캐너

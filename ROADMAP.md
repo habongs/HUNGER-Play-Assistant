@@ -228,9 +228,15 @@
 - [x] **전체 슬롯 `'직'`(청록 `#2DD4BF`) · `'스'`(보라 `#C084FC`) 색상 테두리 & 1글자 태그 (`full_slot_overlay.py`, `recommendation.py`)**: 장착 2직업 현재·다음 등급 재료 전체 및 미등록 제작법(`직`) + 외형(스킨) 재료·도안(`스`)을 70% 반투명 보조 레이어(`미`/`스`/`직`)로 표시, 호버 카드 색상·배지 일치 및 퀘스트/고가 우선순위 유지
 - [x] **숙련 3×3 타일 자동 랭크 스캐너 & 미동기화 계열 보호 (`games/hunger/growth_ocr.py`, `games/hunger/data/growth_seed.json`, `growth.py`, `core/mastery_roadmap.py`, `growth_scan_overlay.py`)**: 3× 반전 헤더 OCR + 설명문 폴백 + 금색 테두리/빨간 자물쇠/빈 `'0'` 3×3 시각 판독(실제 `기교` 스크린샷 9/9 타일 100% 정확 동기화), `mastery.synced_branches` 미스캔 보호 배너, 완료 타일 `✔ 5/5` 표시 및 동적 로드맵 진행
 
+## v2.7.0 · 동적 숙련 타일 검출(전 계열 `0~5`), 지도 심층 줌 OCR 지명 앵커 실시간 폴백 & 3개 원정 지도 60핀 전수 1:1 보정 (2026-12-17)
+
+- [x] **고정 좌표 없는 동적 숙련 타일 검출기 & 전 계열 `0~5` 글리프 분류기 (`games/hunger/growth_ocr.py`, `games/hunger/data/growth_seed.json`, `growth.py`, `core/mastery_roadmap.py`)**: 고정 3×3 X/Y 비율 완전 제거, 가변 2/3/4열 행 자동 클러스터링(16:9·21:9 대응), 좌측 로마 숫자(`I~VIII`) 티어 정렬, 계열 색상 무관 채도 분리 + 실게임 이탤릭 `12×8` 숫자 글리프 매칭(`0/1/2/3/4/5`), `신체`/`생존` Tier I~III 12종 스킬 시드 및 전투 2계열 안전 제외(실제 Steam 6종 스크린샷 27/27 비전투 타일 100% 정확 동기화 · `지구력 4/5` → `4→5` 자동 진행)
+- [x] **지도 심층 확대 OCR 지명 앵커 실시간 자동 복구 (`map_overlay.py`)**: `MapQuestOverlayController._submit_viewport_refresh()`에서 2D FFT 실패 또는 신뢰도 `< 0.52` 시 `1.2s` 쿨다운 제어 하에 전체 화면 영문 OCR 지명 앵커(`solve_camera_from_ocr_landmarks`) 자동 복구(정상 FFT 시 OCR 비용 0ms)
+- [x] **3개 원정 지도 퀘스트 핀 60곳 전수 1:1 시각 검증·보정 (`games/hunger/data/map_guides.json`)**: `자크 다리`(22)·`사를라 농장`(16)·`어두운 숲`(22) 전체 `0.02` 격자 확대 대조로 경계 밖 빗금 숲/강물 이탈·오지명·다중 지점 누락(`Down From Mount Sinai` 7곳 · `Graves Of Jacques Bridge` 2곳) 전수 교정
+
 ## 최우선 실기 점검 항목 (집 게이밍 PC)
 
-- [ ] 실게임 라이브 검증: v2.6.0 `PlayAssistant.exe` / 바탕화면 `Play Assistant` 아이콘 실행 후 `]` 지도 휠 확대·이동 실시간 핀 추적 및 호버 4× 썸네일, 창고·가방 `'직'`/`'스'` 테두리, 숙련 `기교`/`신체` `[` 자동 랭크 동기화, `M`/`Tab`/`Esc` 30ms 즉시 숨김, QHD 배율 및 게임사 정책 허용 여부 확인
+- [ ] 실게임 라이브 검증: v2.7.0 `PlayAssistant.exe` / 바탕화면 `Play Assistant` 아이콘 실행 후 3개 원정 지도 전수 보정 60핀 및 심층 확대 OCR 지명 복구, `기교`/`신체`/`생존` `[` 동적 숙련 동기화, 창고·가방 `'직'`/`'스'` 테두리, `M`/`Tab`/`Esc` 30ms 즉시 숨김, QHD 배율 및 게임사 정책 허용 여부 확인
 
 ## 후속 개발
 

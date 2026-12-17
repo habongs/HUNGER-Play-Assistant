@@ -208,7 +208,7 @@ class GrowthGuide:
         """Idempotently refresh HA_Skill catalog rows (e.g. new Tier 1-3 tiles) without touching HA_UserSkill."""
         try:
             row = self.db.execute(
-                "SELECT 1 FROM HA_Skill WHERE skill_id='mastery_cunning_sling' LIMIT 1"
+                "SELECT 1 FROM HA_Skill WHERE skill_id='mastery_phys_rest' LIMIT 1"
             ).fetchone()
             if row is None:
                 from migrations import seed_growth_catalog

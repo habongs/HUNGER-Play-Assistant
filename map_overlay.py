@@ -470,6 +470,24 @@ def solve_camera_from_ocr_landmarks(
     return MapCamera(tx=round(tx, 2), ty=round(ty, 2), sx=round(sx, 2), sy=round(sy, 2), score=0.72, method="ocr_landmarks")
 
 
+def _ocr_landmark_camera_from_bgr(
+    full_bgr: Any,
+    map_id: str,
+    *,
+    ref_aspect: float = 1.0,
+) -> MapCamera | None:
+    """Recover a 2D map camera via English WinRT OCR landmark anchors on a full map frame."""
+    if not HAS_CV2 or full_bgr is None or getattr(full_bgr, "size", 0) == 0:
+        return None
+    try:
+        from games.hunger.growth_ocr import _ocr_bgr_boxes
+
+        en_boxes = _ocr_bgr_boxes(full_bgr, scale=1, language="en")
+        return solve_camera_from_ocr_landmarks(en_boxes, map_id, ref_aspect=ref_aspect)
+    except Exception:
+        return None
+
+
 def estimate_map_viewport(
     parch_bgr: Any,
     ref_gray: Any,
@@ -1410,6 +1428,11 @@ class MapQuestOverlayController:
         self._dismiss_m_was_down: bool = False
         self._dismiss_esc_was_down: bool = False
         self._bm_key_meta: dict[str, Any] = map_bookmark_key_meta(DEFAULT_MAP_BOOKMARK_KEY)
+        self._ocr_fallback_score_threshold: float = 0.52
+        self._ocr_fallback_cooldown_sec: float = 1.2
+        self._ocr_fallback_cooldown_until: float = 0.0
+        self._ocr_fallback_fn: Callable[..., MapCamera | None] = _ocr_landmark_camera_from_bgr
+        self._capture_region_fn: Callable[..., Any] = capture_window_region_bgr_fast
 
     @property
     def visible(self) -> bool:
@@ -1495,6 +1518,7 @@ class MapQuestOverlayController:
         self._vp_tick = 0
         self._vp_busy = False
         self._vp_last_fp = ""
+        self._ocr_fallback_cooldown_until = 0.0
         self._bm_key_was_down = False
         self._dismiss_m_was_down = False
         self._dismiss_esc_was_down = False
@@ -1583,12 +1607,16 @@ class MapQuestOverlayController:
         prev_fp = self._vp_last_fp
         prev_cam = self._last_camera
         aspect = _get_ref_map_aspect(self._map_id)
+        map_id = self._map_id
         epoch = self._epoch
+        score_thresh = self._ocr_fallback_score_threshold
+        cap_fn = self._capture_region_fn
+        ocr_fb_fn = self._ocr_fallback_fn
         self._vp_busy = True
 
         def worker():
             try:
-                patch = capture_window_region_bgr_fast(patch_screen_rect, expected_hwnd=hwnd, require_foreground=True)
+                patch = cap_fn(patch_screen_rect, expected_hwnd=hwnd, require_foreground=True)
                 if patch is None:
                     self._vp_queue.put(("skip", None, prev_fp, epoch))
                     return
@@ -1607,6 +1635,22 @@ class MapQuestOverlayController:
                     ref_aspect=aspect,
                     prev_camera=prev_cam,
                 )
+                # Deep-zoom / low-confidence automatic OCR landmark anchor recovery (cooldown-gated)
+                if cam is None or cam.score < score_thresh:
+                    now_m = time.monotonic()
+                    if now_m >= self._ocr_fallback_cooldown_until:
+                        self._ocr_fallback_cooldown_until = now_m + self._ocr_fallback_cooldown_sec
+                        full_bgr = cap_fn((ox, oy, bw, bh), expected_hwnd=hwnd, require_foreground=True)
+                        if full_bgr is not None:
+                            ocr_cam = ocr_fb_fn(full_bgr, map_id, ref_aspect=aspect)
+                            if ocr_cam is not None:
+                                _LOG.info(
+                                    "Map viewport recovered via OCR landmarks: map=%s S=%.1f (fft_score=%.3f)",
+                                    map_id,
+                                    ocr_cam.sx,
+                                    cam.score if cam is not None else 0.0,
+                                )
+                                cam = ocr_cam
                 self._vp_queue.put(("cam", cam, fp, epoch))
             except Exception:
                 self._vp_queue.put(("skip", None, prev_fp, epoch))

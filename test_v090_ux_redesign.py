@@ -185,7 +185,7 @@ class TestV090UnifiedRuntimeAndAPIs(unittest.TestCase):
             self.assertEqual(st, 200)
             self.assertEqual(rst["deleted"], 1)
             pins2, _ = resolve_map_quest_pins(self.store, "sarlat_farm")
-            self.assertAlmostEqual(pins2[0].nx, 0.760, places=3)
+            self.assertAlmostEqual(pins2[0].nx, 0.695, places=3)
 
             # Strict whitelist rejects unknown map IDs / path traversal
             st_bad, _ = _http_json(port, "GET", "/api/maps/unknown_map/pins")

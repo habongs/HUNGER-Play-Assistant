@@ -98,7 +98,8 @@ def _make_analysis(item_ids: list[str]) -> ScreenAnalysis:
 
 class TestV260MapCameraAndPinPreview(unittest.TestCase):
     def test_version_is_2_6_0(self):
-        self.assertEqual(APP_VERSION, "2.6.0")
+        ver = tuple(int(p) for p in APP_VERSION.split(".")[:3])
+        self.assertGreaterEqual(ver, (2, 6, 0))
 
     def test_map_camera_viewport_roundtrip_and_wide_zoom_rect_detection(self):
         # 1. MapCamera <-> viewport roundtrip
