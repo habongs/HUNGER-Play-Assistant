@@ -369,6 +369,10 @@ def create_local_api_server(
                     self._send_json(HTTPStatus.OK, service.parse_ai_bridge_json(body))
                 elif path == "/api/ai/apply":
                     self._send_json(HTTPStatus.OK, service.apply_ai_command(body))
+                elif path == "/api/system/shutdown":
+                    self._send_json(HTTPStatus.OK, service.request_shutdown(body))
+                elif path == "/api/system/desktop-shortcut":
+                    self._send_json(HTTPStatus.OK, service.create_desktop_shortcut_action(body))
                 elif path == "/api/triage/deposit":
                     self._send_json(HTTPStatus.OK, service.deposit_triage(body))
                 elif path == "/api/vision/forget":

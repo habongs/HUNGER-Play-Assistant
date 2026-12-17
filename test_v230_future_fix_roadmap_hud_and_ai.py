@@ -33,6 +33,12 @@ from core.ai_commander import (
 )
 from core.api_service import APP_VERSION, AssistantAPIService
 from core.capture_backends import DXGIDxcamCaptureBackend, GDISrccopyCaptureBackend
+from core.desktop_launcher import (
+    create_desktop_shortcut,
+    request_graceful_shutdown,
+    should_replace_running_instance,
+    verify_runtime_integrity,
+)
 from core.frame_broker import SharedFrameBroker
 from core.mastery_roadmap import MAX_MASTERY_POINTS, build_full_mastery_roadmap
 from full_slot_overlay import FullSlotOverlaySession
@@ -40,9 +46,11 @@ from growth import GrowthGuide, scan_growth_screen_bgr
 from growth_scan_overlay import GrowthScanOverlayWindow
 from hotkey_hud import (
     DEFAULT_HOTKEY_HUD_AUTO_COLLAPSE_SEC,
+    DEFAULT_HOTKEY_HUD_CORNER,
     HotkeyHudController,
     build_collapsed_whisper_text,
     build_hotkey_hud_entries,
+    compute_corner_geometry,
 )
 from local_api import create_local_api_server
 from store import Store
@@ -486,8 +494,8 @@ class TestV230FutureFixRoadmapHudAndAI(unittest.TestCase):
                 try:
                     code, h = _http_json(f"{base}/api/health")
                     self.assertEqual(code, 200)
-                    self.assertEqual(h["version"], "2.3.0")
-                    self.assertEqual(APP_VERSION, "2.3.0")
+                    self.assertEqual(h["version"], APP_VERSION)
+                    self.assertRegex(APP_VERSION, r"^\d+\.\d+\.\d+")
 
                     code, rm_json = _http_json(f"{base}/api/growth/roadmap")
                     self.assertEqual(code, 200)
@@ -524,6 +532,80 @@ class TestV230FutureFixRoadmapHudAndAI(unittest.TestCase):
                     with urlopen(f"{base}/ai_command_modal.js", timeout=5) as r:
                         self.assertEqual(r.status, 200)
                         self.assertIn("javascript", r.headers.get("Content-Type", "").lower())
+                finally:
+                    srv.shutdown()
+                    srv.server_close()
+                    svc.close()
+            finally:
+                st.db.close()
+
+    def test_v231_top_left_hud_corner_graceful_shutdown_and_desktop_shortcut(self):
+        # 1. Default Hotkey HUD corner is unobstructed top_left; all 4 corners compute accurately
+        self.assertEqual(DEFAULT_HOTKEY_HUD_CORNER, "top_left")
+        self.assertEqual(compute_corner_geometry((0, 0, 1920, 1080), 216, 140), (18, 14))
+        self.assertEqual(compute_corner_geometry((0, 0, 1920, 1080), 216, 140, corner="top_right"), (1920 - 216 - 18, 14))
+        self.assertEqual(compute_corner_geometry((0, 0, 1920, 1080), 216, 140, corner="bottom_left"), (18, 1080 - 140 - 62))
+        self.assertEqual(compute_corner_geometry((0, 0, 1920, 1080), 216, 140, corner="bottom_right"), (1920 - 216 - 18, 1080 - 140 - 62))
+
+        # 2. Startup integrity check & version replacement policy
+        integ = verify_runtime_integrity()
+        self.assertTrue(integ["ok"])
+        self.assertEqual(integ["version"], APP_VERSION)
+        self.assertEqual(integ["vision_backend"], "native_simd")
+        self.assertTrue(
+            should_replace_running_instance(
+                {"version": "2.2.0", "game_id": "hunger"}, current_version=APP_VERSION, target_game_id="hunger"
+            )
+        )
+        self.assertFalse(
+            should_replace_running_instance(
+                {"version": APP_VERSION, "game_id": "hunger"}, current_version=APP_VERSION, target_game_id="hunger"
+            )
+        )
+        self.assertTrue(
+            should_replace_running_instance(
+                {"version": APP_VERSION, "game_id": "tarkov"}, current_version=APP_VERSION, target_game_id="hunger"
+            )
+        )
+
+        # 3. Real Desktop shortcut creation in a temporary folder + graceful HTTP shutdown E2E
+        with tempfile.TemporaryDirectory() as td:
+            sc = create_desktop_shortcut(desktop_dir=Path(td), shortcut_name="Play Assistant Test")
+            self.assertTrue(sc["ok"])
+            self.assertTrue(Path(sc["shortcut_path"]).is_file())
+            self.assertTrue(Path(sc["icon_path"]).is_file())
+
+            st = _make_seeded_store(td)
+            try:
+                svc = AssistantAPIService(st)
+                srv = create_local_api_server(svc, host="127.0.0.1", port=0)
+                port = srv.server_address[1]
+                shutdown_reasons: list[str] = []
+
+                def _on_shut(reason: str) -> None:
+                    shutdown_reasons.append(reason)
+                    threading.Thread(target=srv.shutdown, daemon=True).start()
+
+                svc.set_shutdown_callback(_on_shut)
+                th = threading.Thread(target=srv.serve_forever, daemon=True)
+                th.start()
+                base = f"http://127.0.0.1:{port}"
+                try:
+                    # Corner setting round-trip + invalid rejection
+                    code, ov0 = _http_json(f"{base}/api/settings/overlay")
+                    self.assertEqual(code, 200)
+                    self.assertEqual(ov0["hotkey_hud_corner"], "top_left")
+                    code, ov1 = _http_json(f"{base}/api/settings/overlay", "POST", {"hotkey_hud_corner": "top_right"})
+                    self.assertEqual(code, 200)
+                    self.assertEqual(ov1["settings"]["hotkey_hud_corner"], "top_right")
+                    with self.assertRaises(HTTPError) as err_ctx:
+                        _http_json(f"{base}/api/settings/overlay", "POST", {"hotkey_hud_corner": "center"})
+                    self.assertEqual(err_ctx.exception.code, 400)
+
+                    # Graceful shutdown via loopback HTTP releases server cleanly
+                    ok_down = request_graceful_shutdown(port, reason="upgrade_test", wait_sec=3.0)
+                    self.assertTrue(ok_down)
+                    self.assertEqual(shutdown_reasons, ["upgrade_test"])
                 finally:
                     srv.shutdown()
                     srv.server_close()

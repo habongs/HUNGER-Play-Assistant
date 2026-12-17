@@ -2,13 +2,19 @@
 cd /d "%~dp0"
 if exist "dist\PlayAssistant\PlayAssistant.exe" (
     if exist "dist\PlayAssistant\_internal\games\hunger\game_spec.json" (
-        start "" "dist\PlayAssistant\PlayAssistant.exe" %*
-        exit /b 0
+        if exist "VERSION" (
+            if exist "dist\PlayAssistant\VERSION.txt" (
+                fc /b "VERSION" "dist\PlayAssistant\VERSION.txt" >nul 2>nul
+                if not errorlevel 1 (
+                    start "" "dist\PlayAssistant\PlayAssistant.exe" %*
+                    exit /b 0
+                )
+            )
+        ) else (
+            start "" "dist\PlayAssistant\PlayAssistant.exe" %*
+            exit /b 0
+        )
     )
-)
-if exist "dist\PlayAssistant.exe" (
-    start "" "dist\PlayAssistant.exe" %*
-    exit /b 0
 )
 if exist ".venv\Scripts\pythonw.exe" (
     start "" ".venv\Scripts\pythonw.exe" launcher.py %*

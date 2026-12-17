@@ -87,7 +87,7 @@ class App:
         self.tray = None
         self._enable_tray = bool(enable_tray)
         self._start_minimized_to_tray = bool(start_minimized_to_tray)
-        root.title(f"{self.game_spec.app_title_prefix} · v2.3.0")
+        root.title(f"{self.game_spec.app_title_prefix} · v2.3.1")
         root.geometry("1160x780")
         root.minsize(920, 640)
         style = ttk.Style(root)
@@ -273,6 +273,10 @@ class App:
 
         try:
             self.companion = CompanionRuntime(DB).start()
+            if self.companion.service is not None:
+                self.companion.service.set_shutdown_callback(
+                    lambda reason: self.tray_events.put(("quit", reason))
+                )
         except Exception as exc:
             _LOG.exception("Failed to start embedded CompanionRuntime")
             self.companion = None

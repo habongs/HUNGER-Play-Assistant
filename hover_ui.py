@@ -23,13 +23,16 @@ from growth_scan_overlay import GrowthScanOverlayController
 from hotkey_hud import (
     DEFAULT_HOTKEY_HUD_ALPHA_PCT,
     DEFAULT_HOTKEY_HUD_AUTO_COLLAPSE_SEC,
+    DEFAULT_HOTKEY_HUD_CORNER,
     DEFAULT_HOTKEY_HUD_ENABLED,
     HOTKEY_HUD_ALPHA_KEY,
     HOTKEY_HUD_AUTO_COLLAPSE_KEY,
+    HOTKEY_HUD_CORNER_KEY,
     HOTKEY_HUD_ENABLED_KEY,
     HotkeyHudController,
     clamp_hud_alpha_pct,
     clamp_hud_auto_collapse_sec,
+    normalize_hud_corner,
 )
 from hover import Session
 from hover_border import Border
@@ -97,11 +100,13 @@ class HoverBar:
         hud_collapse = clamp_hud_auto_collapse_sec(
             app.s.get(HOTKEY_HUD_AUTO_COLLAPSE_KEY, str(DEFAULT_HOTKEY_HUD_AUTO_COLLAPSE_SEC))
         )
+        hud_corner = normalize_hud_corner(app.s.get(HOTKEY_HUD_CORNER_KEY, DEFAULT_HOTKEY_HUD_CORNER))
         self.hotkey_hud = HotkeyHudController(
             app.root,
             enabled=hud_on,
             alpha_pct=hud_alpha,
             auto_collapse_sec=hud_collapse,
+            corner=hud_corner,
             radial_short_provider=self._current_radial_short,
             overlay_on_provider=lambda: bool(self.session or self.full_session),
             target_provider=self._selected_window_target,
@@ -763,13 +768,17 @@ class HoverBar:
                 if self.session is not None:
                     self.session.high_price = new_price
                 if self.full_session is not None:
-                    self.full_session.high_price = new_price
+                    if self.full_session.high_price != new_price:
+                        self.full_session.high_price = new_price
+                        self.full_session._last_fp = ""
             raw_pct = s.get("overlay.future_alpha.v1", "")
             if raw_pct and str(raw_pct).isdecimal():
                 pct = max(10, min(100, int(raw_pct)))
                 alpha = max(25, min(255, int(round(pct * 2.55))))
-                if self.full_overlay is not None:
+                if self.full_overlay is not None and self.full_overlay.future_alpha != alpha:
                     self.full_overlay.future_alpha = alpha
+                    if self.full_session is not None:
+                        self.full_session._last_fp = ""
             raw_compact = s.get("overlay.hover_compact.v1", "1")
             compact = str(raw_compact).strip().lower() not in ("0", "false", "no", "off")
             if self.border is not None and hasattr(self.border, "compact"):
@@ -782,7 +791,10 @@ class HoverBar:
             hud_collapse = clamp_hud_auto_collapse_sec(
                 s.get(HOTKEY_HUD_AUTO_COLLAPSE_KEY, str(DEFAULT_HOTKEY_HUD_AUTO_COLLAPSE_SEC))
             )
-            self.hotkey_hud.configure(enabled=hud_on, alpha_pct=hud_alpha, auto_collapse_sec=hud_collapse)
+            hud_corner = normalize_hud_corner(s.get(HOTKEY_HUD_CORNER_KEY, DEFAULT_HOTKEY_HUD_CORNER))
+            self.hotkey_hud.configure(
+                enabled=hud_on, alpha_pct=hud_alpha, auto_collapse_sec=hud_collapse, corner=hud_corner
+            )
         except Exception:
             pass
 

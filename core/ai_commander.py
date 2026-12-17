@@ -287,6 +287,9 @@ def _describe_action(store, act: dict[str, Any], skills_by_id: dict[str, dict[st
         if "hotkey_hud_auto_collapse_sec" in act:
             sec = act["hotkey_hud_auto_collapse_sec"]
             kv.append("HUD 항상 펼침" if sec == 0 else f"HUD {sec}초 후 1줄 접기")
+        if "hotkey_hud_corner" in act:
+            corner_ko = {"top_left": "좌상단", "top_right": "우상단", "bottom_left": "좌하단", "bottom_right": "우하단"}
+            kv.append(f"HUD 위치 {corner_ko.get(act['hotkey_hud_corner'], act['hotkey_hud_corner'])}")
         return "오버레이 설정 변경: " + " · ".join(kv)
     return str(act)
 
@@ -476,6 +479,10 @@ def validate_and_normalize_actions(
                 act["hotkey_hud_alpha_pct"] = max(20, min(95, int(raw["hotkey_hud_alpha_pct"])))
             if "hotkey_hud_auto_collapse_sec" in raw and not isinstance(raw["hotkey_hud_auto_collapse_sec"], bool):
                 act["hotkey_hud_auto_collapse_sec"] = max(0, min(30, int(raw["hotkey_hud_auto_collapse_sec"])))
+            if "hotkey_hud_corner" in raw:
+                hc = str(raw["hotkey_hud_corner"]).strip().lower()
+                if hc in ("top_left", "top_right", "bottom_left", "bottom_right"):
+                    act["hotkey_hud_corner"] = hc
             if len(act) == 1:
                 continue
         else:
@@ -651,6 +658,14 @@ def parse_local_command(store, prompt_text: str) -> CommandPlan:
         ov_patch["hotkey_hud_auto_collapse_sec"] = max(0, min(30, int(col_m.group(1))))
     elif "항상 펼" in text and ("hud" in low or "단축키" in text):
         ov_patch["hotkey_hud_auto_collapse_sec"] = 0
+    if "좌상단" in text:
+        ov_patch["hotkey_hud_corner"] = "top_left"
+    elif "우상단" in text:
+        ov_patch["hotkey_hud_corner"] = "top_right"
+    elif "좌하단" in text:
+        ov_patch["hotkey_hud_corner"] = "bottom_left"
+    elif "우하단" in text and ("옮겨" in text or "이동" in text or "위치" in text):
+        ov_patch["hotkey_hud_corner"] = "bottom_right"
     if "마우스 뒤로" in text:
         ov_patch["radial_key"] = "mouse_back"
     elif "마우스 앞으로" in text:

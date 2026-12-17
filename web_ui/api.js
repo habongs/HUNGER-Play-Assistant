@@ -107,4 +107,5 @@ export const api = {
   aiBridgePrompt: (payload) => request("POST", "/api/ai/bridge-prompt", payload),
   aiParseJson: (payload) => request("POST", "/api/ai/parse-json", payload),
   aiApply: (payload) => request("POST", "/api/ai/apply", payload),
+  createDesktopShortcut: (payload = {}) => request("POST", "/api/system/desktop-shortcut", payload),
 };

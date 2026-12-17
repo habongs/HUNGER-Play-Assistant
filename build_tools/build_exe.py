@@ -79,6 +79,7 @@ HIDDEN_IMPORTS: tuple[str, ...] = (
     "core.ai_commander",
     "core.api_platform_mixin",
     "core.capture_backends",
+    "core.desktop_launcher",
     "core.frame_broker",
     "core.game_data_loader",
     "core.game_pack",
@@ -293,6 +294,10 @@ def main(argv: list[str] | None = None) -> int:
             return proc.returncode
 
         out_exe = prof.output_exe_path(dist_dir)
+        if not prof.onefile and out_exe.is_file():
+            from core.api_service import APP_VERSION
+
+            (out_exe.parent / "VERSION.txt").write_text(f"{APP_VERSION}\n", encoding="utf-8")
         size_mb = round(out_exe.stat().st_size / (1024 * 1024), 2) if out_exe.is_file() else 0.0
         built_records.append(
             {

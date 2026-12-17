@@ -202,6 +202,7 @@ class FullSlotOverlayWindow:
                 pass
             return False
 
+        canvas.configure(width=ow, height=oh)
         for m in marks:
             rx = m.x - ox
             ry = m.y - oy

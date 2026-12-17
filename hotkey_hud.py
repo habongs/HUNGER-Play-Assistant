@@ -27,9 +27,17 @@ from core.win32_window import get_active_window_bounds
 HOTKEY_HUD_ENABLED_KEY = "overlay.hotkey_hud.v1"
 HOTKEY_HUD_ALPHA_KEY = "overlay.hotkey_hud_alpha.v1"
 HOTKEY_HUD_AUTO_COLLAPSE_KEY = "overlay.hotkey_hud_auto_collapse_sec.v1"
+HOTKEY_HUD_CORNER_KEY = "overlay.hotkey_hud_corner.v1"
 DEFAULT_HOTKEY_HUD_ENABLED = True
 DEFAULT_HOTKEY_HUD_ALPHA_PCT = 58
 DEFAULT_HOTKEY_HUD_AUTO_COLLAPSE_SEC = 7
+DEFAULT_HOTKEY_HUD_CORNER = "top_left"
+HOTKEY_HUD_CORNERS: dict[str, str] = {
+    "top_left": "좌상단 (권장 · 무기/캐릭터 창 비침범)",
+    "top_right": "우상단",
+    "bottom_left": "좌하단",
+    "bottom_right": "우하단",
+}
 
 _BG = "#0A1216"
 _BORDER = "#243A46"
@@ -138,18 +146,50 @@ def clamp_hud_auto_collapse_sec(raw) -> int:
     return max(0, min(30, val))
 
 
+def normalize_hud_corner(raw: str | None) -> str:
+    key = (raw or "").strip().lower()
+    return key if key in HOTKEY_HUD_CORNERS else DEFAULT_HOTKEY_HUD_CORNER
+
+
 def compute_corner_geometry(
     game_bounds: tuple[int, int, int, int],
     card_w: int,
     card_h: int,
     *,
-    margin_right: int = 18,
-    margin_bottom: int = 62,
+    corner: str | None = None,
+    margin_x: int = 18,
+    margin_y: int = 14,
+    margin_right: int | None = None,
+    margin_bottom: int | None = None,
 ) -> tuple[int, int]:
-    """Compute bottom-right anchor coordinates inside the game window, clearing the game footer bar."""
+    """Compute anchor coordinates inside the game window for any corner (default: top_left).
+
+    Backward compatible: callers that pass legacy `margin_right`/`margin_bottom` or omit `corner`
+    when testing bottom-right geometry continue to get exact deterministic coordinates.
+    """
     gx, gy, gw, gh = game_bounds
-    x = max(gx + 8, gx + gw - card_w - margin_right)
-    y = max(gy + 8, gy + gh - card_h - margin_bottom)
+    if corner is None:
+        # Preserve exact legacy bottom-right math when explicit bottom_right margins are passed,
+        # otherwise use the active default corner (top_left).
+        eff_corner = "bottom_right" if (margin_right is not None or margin_bottom is not None) else DEFAULT_HOTKEY_HUD_CORNER
+    else:
+        eff_corner = normalize_hud_corner(corner)
+
+    mr = 18 if margin_right is None else int(margin_right)
+    mb = 62 if margin_bottom is None else int(margin_bottom)
+
+    if eff_corner == "top_left":
+        x = gx + max(8, int(margin_x))
+        y = gy + max(8, int(margin_y))
+    elif eff_corner == "top_right":
+        x = max(gx + 8, gx + gw - card_w - mr)
+        y = gy + max(8, int(margin_y))
+    elif eff_corner == "bottom_left":
+        x = gx + max(8, int(margin_x))
+        y = max(gy + 8, gy + gh - card_h - mb)
+    else:  # bottom_right
+        x = max(gx + 8, gx + gw - card_w - mr)
+        y = max(gy + 8, gy + gh - card_h - mb)
     return int(x), int(y)
 
 
@@ -200,9 +240,11 @@ class HotkeyHudWindow:
         context: str = "default",
         collapsed: bool = False,
         whisper_text: str = "",
+        corner: str = DEFAULT_HOTKEY_HUD_CORNER,
     ) -> None:
         pct = clamp_hud_alpha_pct(alpha_pct)
         self._alpha_pct = pct
+        eff_corner = normalize_hud_corner(corner)
         if collapsed and whisper_text:
             card_w = max(216, min(370, 32 + len(whisper_text) * 8))
             card_h = 24
@@ -212,9 +254,9 @@ class HotkeyHudWindow:
             header_h = 24
             pad_y = 8
             card_h = header_h + len(entries) * row_h + pad_y
-        px, py = compute_corner_geometry(game_bounds, card_w, card_h)
+        px, py = compute_corner_geometry(game_bounds, card_w, card_h, corner=eff_corner)
 
-        sig = (entries, bool(overlay_on), context, bool(collapsed), whisper_text if collapsed else "")
+        sig = (entries, bool(overlay_on), context, bool(collapsed), whisper_text if collapsed else "", eff_corner)
         need_draw = (not self._visible) or (sig != self._last_sig)
         geom = (px, py, card_w, card_h)
 
@@ -339,6 +381,7 @@ class HotkeyHudController:
         enabled: bool = DEFAULT_HOTKEY_HUD_ENABLED,
         alpha_pct: int = DEFAULT_HOTKEY_HUD_ALPHA_PCT,
         auto_collapse_sec: int = DEFAULT_HOTKEY_HUD_AUTO_COLLAPSE_SEC,
+        corner: str = DEFAULT_HOTKEY_HUD_CORNER,
         radial_short_provider: Callable[[], str],
         overlay_on_provider: Callable[[], bool],
         target_provider: Callable[[], object] | None = None,
@@ -350,6 +393,7 @@ class HotkeyHudController:
         self._enabled = bool(enabled)
         self._alpha_pct = clamp_hud_alpha_pct(alpha_pct)
         self._auto_collapse_sec = clamp_hud_auto_collapse_sec(auto_collapse_sec)
+        self._corner = normalize_hud_corner(corner)
         self._radial_short_provider = radial_short_provider
         self._overlay_on_provider = overlay_on_provider
         self._target_provider = target_provider or (lambda: None)
@@ -378,6 +422,10 @@ class HotkeyHudController:
         return self._auto_collapse_sec
 
     @property
+    def corner(self) -> str:
+        return self._corner
+
+    @property
     def collapsed(self) -> bool:
         return self._collapsed
 
@@ -396,6 +444,7 @@ class HotkeyHudController:
         enabled: bool | None = None,
         alpha_pct: int | None = None,
         auto_collapse_sec: int | None = None,
+        corner: str | None = None,
     ) -> None:
         if self._destroyed:
             return
@@ -405,6 +454,8 @@ class HotkeyHudController:
             self._alpha_pct = clamp_hud_alpha_pct(alpha_pct)
         if auto_collapse_sec is not None:
             self._auto_collapse_sec = clamp_hud_auto_collapse_sec(auto_collapse_sec)
+        if corner is not None:
+            self._corner = normalize_hud_corner(corner)
         if not self._enabled:
             self._cancel_poll()
             self._last_state_sig = None
@@ -465,6 +516,7 @@ class HotkeyHudController:
             context=ctx,
             collapsed=self._collapsed,
             whisper_text=whisper,
+            corner=self._corner,
         )
         return True
 

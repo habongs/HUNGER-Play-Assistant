@@ -144,8 +144,10 @@ class TestV103HotkeysMouseRadialAndHud(unittest.TestCase):
             root.destroy()
 
     def test_bottom_right_translucent_hotkey_hud_geometry_alpha_and_focus_hide(self):
-        # Corner anchor clears bottom footer bar
-        x, y = compute_corner_geometry((0, 0, 1920, 1080), 216, 132)
+        # Default anchor sits cleanly in unobstructed top-left; bottom-right clears bottom footer bar
+        tl_x, tl_y = compute_corner_geometry((0, 0, 1920, 1080), 216, 132)
+        self.assertEqual((tl_x, tl_y), (18, 14))
+        x, y = compute_corner_geometry((0, 0, 1920, 1080), 216, 132, corner="bottom_right")
         self.assertEqual(x, 1920 - 216 - 18)
         self.assertEqual(y, 1080 - 132 - 62)
 

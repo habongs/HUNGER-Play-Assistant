@@ -1,5 +1,16 @@
 # 변경 이력
 
+## v2.3.1 — 2026-12-17
+
+### 바탕화면 1클릭 실행 아이콘, 자동 검증·버전 교체 런처, 좌상단 비침범 단축키 HUD & 전체 슬롯 캔버스 보강
+- **바탕화면 1클릭 `Play Assistant` 아이콘 & 자동 검증·무중단 버전 교체 런처 (`core/desktop_launcher.py`, `launcher.py`, `companion_runtime.py`, `app.py`, `core/api_service.py`, `local_api.py`, `START.bat`, `VERSION`, `build_tools/build_exe.py`, `web_ui/settings_drawer.js`)**:
+  - 바탕화면에 커스텀 전술 아이콘이 적용된 단일 **`Play Assistant`** 바로가기를 생성(`create_desktop_shortcut` / `POST /api/system/desktop-shortcut` / 웹 `⚙ 설정 → 바탕화면 아이콘`)해 폴더 탐색 없이 1클릭으로 실행할 수 있습니다.
+  - `START.bat`이 저장소 `VERSION`과 `dist/PlayAssistant/VERSION.txt` 및 게임 팩 무결성을 즉시 비교해 최신 EXE 또는 최신 소스를 자동 선택하며, `launcher.py`가 사전 자가검증(`verify_runtime_integrity`) 후 구버전(또는 타 게임 팩)이 실행 중이면 루프백 `POST /api/system/shutdown`으로 안전 종료를 요청해 구버전 창으로 되돌아가는 문제 없이 신버전으로 바로 교체 기동합니다.
+- **단축키 안내 HUD 좌상단 기본 배치(4모서리 선택) (`hotkey_hud.py`, `hover_ui.py`, `core/api_service.py`, `core/ai_commander.py`, `web_ui/settings_drawer.js`)**:
+  - 실게임 영상(`녹음_2026-12-17_181939.mp4`) 분석으로 우측 하단이 파티/캐릭터 초상화(`Lv.28`) 및 무기 슬롯(`1`/`2`)과 겹치는 것을 확인해 기본 앵커를 비침범 **좌상단(`top_left`, `margin 18, 14`)**으로 변경하고, 웹 `⚙ 설정`과 AI 명령에서 `좌상단 / 우상단 / 좌하단 / 우하단`을 자유롭게 전환할 수 있게 했습니다.
+- **전체 슬롯 오버레이 첫 프레임 캔버스 보강 & 실시간 재도장 (`full_slot_overlay.py`, `hover_ui.py`)**:
+  - `_paint_layer`에 `canvas.configure(width=ow, height=oh)`를 추가하고, 웹 설정에서 고가 기준·미래 테두리 불투명도 변경 시 `FullSlotOverlaySession._last_fp`를 초기화해 정지 화면에서도 즉시 재도장되도록 보강했습니다(Zero-OpenCV `core/vision_ops.py`는 실제 창고 표본 `01 상단.png`에서 81/90칸 매칭·미래 퀘스트 `미` 마크 3건·웜 분석 36ms 검증 완료).
+
 ## v2.3.0 — 2026-12-17
 
 ### 전체 슬롯·미래 퀘스트 테두리 실게임 오류 수정, `F4` 창고 스캔, 단축키 HUD 1줄 자동 접기, Lv.10→100(91pt) 단계별 숙련 로드맵·화살표 오버레이 & 3단계 하이브리드 AI 명령(`Ctrl+K`)

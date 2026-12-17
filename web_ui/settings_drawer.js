@@ -167,7 +167,24 @@ export async function renderSettingsDrawer({
 
         <label style="display:flex; align-items:center; gap:8px; cursor:pointer; margin-bottom:8px">
           <input id="set-hotkey-hud" type="checkbox" ${ov.hotkey_hud_enabled !== false ? "checked" : ""} />
-          <span><strong>우측 하단 단축키 안내 HUD</strong> (반투명 · 클릭 통과 · 게임 활성 시 표시)</span>
+          <span><strong>단축키 안내 HUD</strong> (반투명 · 클릭 통과 · 게임 활성 시 표시)</span>
+        </label>
+
+        <label class="field-label" style="display:block; margin-bottom:10px">
+          단축키 HUD 표시 위치
+          <select id="set-hud-corner" class="select-input" style="margin-top:4px; width:100%">
+            ${(ov.hotkey_hud_corner_options || [
+              { key: "top_left", label: "좌상단 (권장 · 무기/캐릭터 창 비침범)" },
+              { key: "top_right", label: "우상단" },
+              { key: "bottom_left", label: "좌하단" },
+              { key: "bottom_right", label: "우하단" },
+            ])
+              .map(
+                (opt) =>
+                  `<option value="${esc(opt.key)}" ${(ov.hotkey_hud_corner || "top_left") === opt.key ? "selected" : ""}>${esc(opt.label)}</option>`
+              )
+              .join("")}
+          </select>
         </label>
 
         <div style="margin-bottom:12px">
@@ -223,7 +240,10 @@ export async function renderSettingsDrawer({
       <div class="settings-section">
         <div class="row-between" style="margin-bottom:6px">
           <h3 style="margin:0">환경 자가진단 · 게임 팩 · 안전 허브</h3>
-          <button type="button" class="btn btn-ghost btn-sm" id="btn-open-hub-from-set">안전 허브 열기</button>
+          <div class="chip-row" style="gap:6px">
+            <button type="button" class="btn btn-ghost btn-sm" id="btn-create-desktop-shortcut">바탕화면 아이콘</button>
+            <button type="button" class="btn btn-ghost btn-sm" id="btn-open-hub-from-set">안전 허브 열기</button>
+          </div>
         </div>
         <div style="display:flex; flex-direction:column; gap:6px; margin-bottom:10px">${pfRows || '<div class="muted">진단 정보 없음</div>'}</div>
         <div style="display:flex; flex-direction:column; gap:4px; margin-bottom:10px">${packRows}</div>
@@ -290,6 +310,7 @@ export async function renderSettingsDrawer({
           protect_prof_mats: document.getElementById("set-prot-prof").checked,
           radial_key: document.getElementById("set-radial-key").value,
           hotkey_hud_enabled: document.getElementById("set-hotkey-hud").checked,
+          hotkey_hud_corner: document.getElementById("set-hud-corner").value,
           hotkey_hud_alpha_pct: Number(hudRng.value),
           hotkey_hud_auto_collapse_sec: Number(hudColRng.value),
           vision_engine: document.getElementById("set-engine").value,
@@ -313,6 +334,15 @@ export async function renderSettingsDrawer({
         await loadCurrentViewData();
         renderView();
         closeDrawer();
+      } catch (err) {
+        toast(err.message, "err");
+      }
+    });
+
+    document.getElementById("btn-create-desktop-shortcut")?.addEventListener("click", async () => {
+      try {
+        const res = await api.createDesktopShortcut({});
+        toast(res.message || "바탕화면에 실행 아이콘을 만들었습니다.");
       } catch (err) {
         toast(err.message, "err");
       }

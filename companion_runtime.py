@@ -73,13 +73,14 @@ def open_browser(url: str) -> bool:
 class CompanionRuntime:
     """Start and close on the desktop thread. The API has its own SQLite connection."""
 
-    def __init__(self, db_path: str | Path, port: int = DEFAULT_PORT):
+    def __init__(self, db_path: str | Path, port: int = DEFAULT_PORT, *, on_shutdown_request=None):
         if type(port) is not int or not 0 <= port <= 65535:
             raise ValueError("웹 대시보드 포트는 0~65535 사이 정수여야 합니다.")
         self.db_path = db_path
         self.port = port
         self.url = ""
         self.service: AssistantAPIService | None = None
+        self._on_shutdown_request = on_shutdown_request
         self._resources = ExitStack()
 
     def start(self) -> CompanionRuntime:
@@ -90,6 +91,8 @@ class CompanionRuntime:
             store = Store(self.db_path, check_same_thread=False)
             cleanup.callback(store.db.close)
             service = AssistantAPIService(store)
+            if self._on_shutdown_request is not None:
+                service.set_shutdown_callback(self._on_shutdown_request)
             cleanup.callback(service.close)
             try:
                 server = create_local_api_server(service, host=_HOST, port=self.port, integrated=True)

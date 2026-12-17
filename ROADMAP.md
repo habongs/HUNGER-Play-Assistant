@@ -205,6 +205,11 @@
 - [x] **Lv.10→Lv.100(91pt) 단계별 숙련 로드맵 · 세부 화면 프레임/화살표/카테고리 전환 배너 · 잔여 포인트 서브 추천 (`core/mastery_roadmap.py`, `growth_scan_overlay.py`, `web_ui/views/growth_view.js`)**: 티어 해금 누적·타 카테고리 이동 안내·직업 시너지 기반 만렙 잔여 서브 유틸리티 추천 통합
 - [x] **3단계 하이브리드 AI 자연어 명령 (`core/ai_commander.py`, `web_ui/ai_command_modal.js`, `/api/ai/*`, `Ctrl+K`)**: 무료 로컬 파서 · 무료 웹 AI 브릿지 · 선택형 BYOK(Gemini/OpenAI) & 로컬 Ollama, 비전투 허용 목록 검증 및 미리보기 확인 후 적용(`319/319` 단위 테스트 통과)
 
+## v2.3.1 · 바탕화면 1클릭 아이콘, 자동 검증·버전 교체 런처 & 좌상단 비침범 단축키 HUD (2026-12-17)
+
+- [x] **바탕화면 1클릭 `Play Assistant` 아이콘 & 무중단 자동 검증·버전 교체 (`core/desktop_launcher.py`, `launcher.py`, `START.bat`, `VERSION`, `POST /api/system/shutdown`, `POST /api/system/desktop-shortcut`)**: 1클릭 자가검증, 구버전 실행 중 자동 안전 종료 후 신버전 기동, `VERSION` 불일치 시 최신 소스 자동 선택
+- [x] **좌상단 비침범 단축키 HUD(4모서리 선택) & 전체 슬롯 첫 프레임 캔버스 보강 (`hotkey_hud.py`, `full_slot_overlay.py`, `hover_ui.py`, `web_ui/settings_drawer.js`)**: 무기/캐릭터 HUD 침범 완전 제거 및 `future_alpha`/고가 기준 즉시 재도장 보강
+
 ## 최우선 실기 점검 항목 (집 게이밍 PC)
 
 - [ ] 실게임 라이브 검증: v2.3.0 `PlayAssistant.exe` / `START.bat` 환경에서 미래 퀘스트 노란 테두리 복구, `F4` 창고 스캔 → 웹 반영, 우측 하단 단축키 HUD 1줄 자동 접기, `[` 숙련 세부 화면 프레임·화살표·카테고리 전환 배너, `Ctrl+K` AI 명령(로컬/웹 브릿지/BYOK) 실동작 점검

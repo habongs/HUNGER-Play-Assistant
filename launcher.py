@@ -24,6 +24,13 @@ import sys
 import tempfile
 import urllib.request
 
+from core.api_service import APP_VERSION
+from core.desktop_launcher import (
+    probe_running_instance,
+    request_graceful_shutdown,
+    should_replace_running_instance,
+    verify_runtime_integrity,
+)
 from core.game_pack import discover_game_packs, load_launcher_config, save_launcher_config
 from core.game_spec import get_game_spec, list_registered_games, set_active_game_spec
 from core.paths import is_frozen, resolve_resource
@@ -246,9 +253,21 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps(rep, ensure_ascii=False))
         return 0 if rep.get("ok") else 1
 
+    # Fast (<30ms) pre-launch integrity verification before opening Hub or game DB
+    integrity = verify_runtime_integrity()
+    if not integrity["ok"]:
+        msg = "필수 실행 파일이 누락되어 시작할 수 없습니다: " + ", ".join(integrity["missing"])
+        print(f"[ERROR] {msg}", file=sys.stderr)
+        return 2
+
     registered = list_registered_games()
     if args.game not in registered:
         args.game = "hunger"
+
+    # Check if an older/different version is currently running -> gracefully hand off & upgrade!
+    running_before = probe_running_instance(args.port)
+    if should_replace_running_instance(running_before, current_version=APP_VERSION, target_game_id=args.game):
+        request_graceful_shutdown(args.port, reason=f"upgrade_to_{APP_VERSION}", wait_sec=4.5)
 
     # Pre-launch Native Game Selection & Anti-Cheat Consent Gate (runs BEFORE loading any game DB!)
     if not args.web_only and not args.legacy:
@@ -268,13 +287,18 @@ def main(argv: list[str] | None = None) -> int:
 
     mutex_name = f"Local\\PlayAssistant_{args.game}_{args.port}"
     _mutex_handle, already_running = acquire_single_instance_mutex(mutex_name)
-    if already_running and _probe_running_dashboard(args.port):
-        if not args.no_browser:
-            from companion_runtime import open_browser
+    if already_running:
+        running = probe_running_instance(args.port)
+        if should_replace_running_instance(running, current_version=APP_VERSION, target_game_id=args.game):
+            if request_graceful_shutdown(args.port, reason=f"upgrade_to_{APP_VERSION}", wait_sec=4.5):
+                _mutex_handle, already_running = acquire_single_instance_mutex(mutex_name)
+        if already_running and _probe_running_dashboard(args.port):
+            if not args.no_browser:
+                from companion_runtime import open_browser
 
-            suffix = "/?hub=1" if args.hub else ""
-            open_browser(f"http://127.0.0.1:{args.port}{suffix}")
-        return 0
+                suffix = "/?hub=1" if args.hub else ""
+                open_browser(f"http://127.0.0.1:{args.port}{suffix}")
+            return 0
 
     if args.web_only:
         from companion_runtime import open_browser

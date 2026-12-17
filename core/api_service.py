@@ -11,9 +11,10 @@ from __future__ import annotations
 from dataclasses import asdict
 import importlib.util
 import json
+import os
 from pathlib import Path
 import threading
-from typing import Any
+from typing import Any, Callable
 
 from auto_stock_sync import (
     StashPageAccumulator,
@@ -50,11 +51,15 @@ from growth_seed import PROFESSION_PAIRS, PROFESSION_TIERS
 from hotkey_hud import (
     DEFAULT_HOTKEY_HUD_ALPHA_PCT,
     DEFAULT_HOTKEY_HUD_AUTO_COLLAPSE_SEC,
+    DEFAULT_HOTKEY_HUD_CORNER,
     HOTKEY_HUD_ALPHA_KEY,
     HOTKEY_HUD_AUTO_COLLAPSE_KEY,
+    HOTKEY_HUD_CORNER_KEY,
+    HOTKEY_HUD_CORNERS,
     HOTKEY_HUD_ENABLED_KEY,
     clamp_hud_alpha_pct,
     clamp_hud_auto_collapse_sec,
+    normalize_hud_corner,
 )
 from core.vision_ops import BACKEND_NAME as VISION_BACKEND_NAME, HAS_NATIVE_VISION
 from quest_auto_sync import AutoQuestSyncController
@@ -65,7 +70,7 @@ from raid_briefing import build_raid_briefing
 from recommendation import DEFAULT_PRICE, evaluate_item
 from stash_planner import get_stash_config, plan_stash_cleanup, save_stash_config
 
-APP_VERSION = "2.3.0"
+APP_VERSION = "2.3.1"
 _MAP_IMAGE_FILES = {
     "jacques_bridge": "Jacques Bridge.png",
     "sarlat_farm": "Sarlat Farm.png",
@@ -126,7 +131,11 @@ class AssistantAPIService(PlatformAndSafetyAPIMixin):
         self._stock_sync_profile_id = store.active_profile_id
         self._last_stock_preview = None
         self._inventory_capture_provider = None
+        self._shutdown_callback: Callable[[str], None] | None = None
         self._lock = threading.RLock()
+
+    def set_shutdown_callback(self, cb: Callable[[str], None] | None) -> None:
+        self._shutdown_callback = cb
 
     def close(self) -> None:
         self.hotkey_collector.stop()
@@ -243,6 +252,7 @@ class AssistantAPIService(PlatformAndSafetyAPIMixin):
                     },
                 },
                 "runtime": {
+                    "pid": os.getpid(),
                     "opencv_available": HAS_NATIVE_VISION,
                     "vision_backend": VISION_BACKEND_NAME,
                     "active_profile_id": active_prof.profile_id,
@@ -1146,6 +1156,9 @@ class AssistantAPIService(PlatformAndSafetyAPIMixin):
             hotkey_hud_auto_collapse_sec = clamp_hud_auto_collapse_sec(
                 self.store.get(HOTKEY_HUD_AUTO_COLLAPSE_KEY, str(DEFAULT_HOTKEY_HUD_AUTO_COLLAPSE_SEC))
             )
+            hotkey_hud_corner = normalize_hud_corner(
+                self.store.get(HOTKEY_HUD_CORNER_KEY, DEFAULT_HOTKEY_HUD_CORNER)
+            )
             engine = self.store.get("vision.engine.v1", "opencv_v2")
             return {
                 "high_price": high_price,
@@ -1161,6 +1174,10 @@ class AssistantAPIService(PlatformAndSafetyAPIMixin):
                 "hotkey_hud_enabled": hotkey_hud_enabled,
                 "hotkey_hud_alpha_pct": hotkey_hud_alpha_pct,
                 "hotkey_hud_auto_collapse_sec": hotkey_hud_auto_collapse_sec,
+                "hotkey_hud_corner": hotkey_hud_corner,
+                "hotkey_hud_corner_options": [
+                    {"key": k, "label": v} for k, v in HOTKEY_HUD_CORNERS.items()
+                ],
                 "vision_engine": engine,
             }
 
@@ -1201,6 +1218,11 @@ class AssistantAPIService(PlatformAndSafetyAPIMixin):
                     if isinstance(csec, bool) or not isinstance(csec, int) or not 0 <= csec <= 30:
                         raise ValueError("hotkey_hud_auto_collapse_sec는 0~30 사이의 정수(초)여야 합니다.")
                     self.store.set(HOTKEY_HUD_AUTO_COLLAPSE_KEY, str(csec))
+                if "hotkey_hud_corner" in body:
+                    hc = str(body["hotkey_hud_corner"]).strip().lower()
+                    if hc not in HOTKEY_HUD_CORNERS:
+                        raise ValueError(f"지원하지 않는 단축키 HUD 위치입니다: {hc}")
+                    self.store.set(HOTKEY_HUD_CORNER_KEY, hc)
                 if "vision_engine" in body:
                     eng = str(body["vision_engine"]).strip()
                     if eng not in ("legacy", "opencv_v2"):
@@ -1253,3 +1275,22 @@ class AssistantAPIService(PlatformAndSafetyAPIMixin):
         with self._lock:
             self._sync_external()
             return apply_command_plan(self, actions)
+
+    # ==================== v2.3.1 Desktop Launcher & Graceful Update Shutdown ====================
+
+    def request_shutdown(self, body: dict[str, Any] | None = None) -> dict[str, Any]:
+        reason = str((body or {}).get("reason") or "api_shutdown").strip()[:60]
+        if self._shutdown_callback is None:
+            return {"ok": False, "accepted": False, "message": "단독 웹 서버 모드에서는 자동 종료 콜백이 등록되지 않았습니다."}
+        _LOG.info("Graceful shutdown requested via loopback API (reason=%s)", reason)
+        try:
+            self._shutdown_callback(reason)
+        except Exception as exc:
+            return {"ok": False, "accepted": False, "message": str(exc)}
+        return {"ok": True, "accepted": True, "version": APP_VERSION, "reason": reason}
+
+    def create_desktop_shortcut_action(self, body: dict[str, Any] | None = None) -> dict[str, Any]:
+        from core.desktop_launcher import create_desktop_shortcut
+
+        name = str((body or {}).get("shortcut_name") or "Play Assistant").strip()[:40]
+        return create_desktop_shortcut(shortcut_name=name)
