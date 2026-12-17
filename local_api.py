@@ -247,6 +247,8 @@ def create_local_api_server(
                     self._send_json(HTTPStatus.OK, service.get_triage(high_price=hp))
                 elif path == "/api/preflight":
                     self._send_json(HTTPStatus.OK, service.get_preflight())
+                elif path == "/api/hub":
+                    self._send_json(HTTPStatus.OK, service.get_hub())
                 elif path == "/api/games":
                     self._send_json(HTTPStatus.OK, service.list_game_packs(include_templates=_parse_bool(q1("include_templates"))))
                 elif path == "/api/vision/templates":
@@ -340,6 +342,10 @@ def create_local_api_server(
                     self._send_json(HTTPStatus.OK, service.reassign_vision_templates(body))
                 elif path == "/api/games/select":
                     self._send_json(HTTPStatus.OK, service.select_game_pack(body))
+                elif path == "/api/hub/acknowledge":
+                    self._send_json(HTTPStatus.OK, service.acknowledge_hub(body))
+                elif path == "/api/hub/bootstrap-starter":
+                    self._send_json(HTTPStatus.OK, service.bootstrap_starter_catalog())
                 elif path == "/api/translations/rollback":
                     self._send_json(HTTPStatus.OK, service.rollback_translations(body))
                 elif path == "/api/samples/hotkey":

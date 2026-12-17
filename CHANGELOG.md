@@ -1,5 +1,18 @@
 # 변경 이력
 
+## v2.0.0 — 2026-12-17
+
+### 다중 게임 범용 플레이 어시스턴트 프레임워크 완성: 안티치트 안전 허브, 보조모니터 전용 정책 강제, 시드 데이터 JSON 외부화 & 모듈 분해
+- **안티치트 위험도 고지 & 다중 게임 선택 허브 (`core/safety_gate.py`, `core/game_spec.py`, `core/game_pack.py`, `web_ui/hub.js`, `web_ui/index.html`, `web_ui/styles.css`)**:
+  - `GameSpec`에 선언적 `SafetyProfileSpec`(`anti_cheat_name`, `genre`, `risk_level`, `overlay_policy`, `policy_version`, `summary_ko`, `bullet_warnings`)을 도입했습니다.
+  - `GET /api/hub`, `POST /api/hub/acknowledge`, `POST /api/hub/bootstrap-starter` 엔드포인트와 다크 전술 허브 모달 UI(`web_ui/hub.js`)를 구현해 최초 실행 및 게임 전환 시 안티치트 위험성과 비개입 원칙을 투명하게 고지·동의받으며, **`다음 실행부터 바로 시작(skip_hub_on_startup)`** 체크로 반복 실행 시 클릭 마찰을 없앴습니다(선택된 단 1개 게임만 메모리에 로드해 비활성 게임 오버헤드 0%).
+- **장르별 레퍼런스 게임 팩 2종 신설 및 커널 AC 보조모니터 전용 모드 강제 (`games/tarkov/`, `games/tactical_fps/`, `hover_ui.py`)**:
+  - `games/tarkov/game_spec.json` (`Escape from Tarkov`: BattlEye 고지, 루블 `₽` 통화, 64px 슬롯 격자, `[메인/카파/하이드아웃]` 태그 문법, 샘플 카탈로그) 및 `games/tactical_fps/game_spec.json` (`Call of Duty / Tactical FPS`: RICOCHET 커널 AC 엄격 고지, XP 단위, 위장/총기해금 체크리스트 문법)을 추가했습니다.
+  - `overlay_policy == "second_screen_only"`인 게임 팩에서는 `HoverBar.start()`와 `start_full_slot()`이 인게임 오버레이·화면 캡처를 코드 레벨에서 자동 차단하고 웹 UI도 `2ND-SCREEN SAFE MODE`로 전환됩니다.
+- **정적 게임 데이터 2,390줄 JSON 외부화 & 대형 파일 모듈 분해 (`core/game_data_loader.py`, `games/hunger/data/*.json`, `core/api_platform_mixin.py`, `web_ui/settings_drawer.js`)**:
+  - `quest_chain_seed.py`(845→238줄), `growth_seed.py`(916→61줄), `quest_map_guide.py`(1,240→310줄)의 순수 데이터를 `games/hunger/data/quest_chains.json`·`growth_seed.json`·`map_guides.json`으로 분리하고 PyInstaller `_MEIPASS` 호환 Lazy 로더로 연결했습니다.
+  - `core/api_service.py`에서 `core/api_platform_mixin.py`를, `web_ui/app.js`에서 `web_ui/hub.js`와 `web_ui/settings_drawer.js`를 각각 분리하고 `core/*`의 상위 모듈 순환 import 가능성을 제거했습니다(`test_v200_multigame_hub_json_data_and_safety.py` 4건 통과).
+
 ## v1.3.0 — 2026-12-17
 
 ### `.exe` 시스템 트레이 상주, 다해상도 아이콘 임베딩, 게임 팩 런타임 전환 & 한글패치 1클릭 번역 롤백

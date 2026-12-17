@@ -179,12 +179,16 @@
 - [x] **한글패치 번역 이력 조회 & 1클릭 롤백 UI (`core/translation_rollback.py`, `/api/translations/history`, `/api/translations/rollback`, `web_ui/app.js`)**: 패치별 변경 내역 미리보기 및 `직전 패치 취소` / `특정 시점 복원` / `원본 기본명 초기화`(개인 재고·퀘스트 진행도·검색 별칭 100% 보존, `test_v130_tray_rollback_and_launcher.py` 통과)
 - [ ] 집 게이밍 PC(`.venv` OpenCV 포함 환경)에서 `python build_tools/build_exe.py`로 실제 `PlayAssistant.exe` 생성·실게임 검증(QHD/혼합 DPI/트레이 상주/단축키 HUD/마우스 측면 라디얼 휠 포함)
 
-## 차기 마일스톤 · 타 게임 범용 프레임워크 완성 로드맵 (`v2.0`)
+## v2.0.0 · 다중 게임 안전 허브, 데이터 JSON 외부화, 모듈 분해 & 다중 게임 팩 실증 (2026-12-17)
 
-### v2.0.0 · 거대 파일 분해 · 데이터 JSON 외부화 · 제2의 게임 팩 검증
-- [ ] 대형 단일 파일(`growth.py`, `quest_ocr.py`, `web_ui/app.js`, `quest_map_guide.py`, `core/api_service.py`) 도메인별 모듈 분해
-- [ ] `quest_chain_seed.py` · `quest_map_guide.py` · `growth_seed.py` 순수 데이터를 `games/hunger/data/*.json`으로 외부화(게임 패치 시 코드 수정 없이 JSON만 교체)
-- [ ] `games/_template/` 기반으로 실제 제2의 게임 팩(예: 다크앤다커/타르코프/아크레이더스 중 1종)을 연결해 코어 코드 무수정 다중 게임 동작 실증
+- [x] **안티치트 위험도 고지 & 다중 게임 선택 허브 (`core/safety_gate.py`, `SafetyProfileSpec`, `/api/hub`, `/api/hub/acknowledge`, `web_ui/hub.js`)**: 최초 실행/게임 전환 시 게임별 안티치트(`EAC`/`BattlEye`/`RICOCHET`) 위험성과 비전투 무개입 원칙을 객관적으로 고지·동의받고, 동의 후 `다음부터 바로 시작(Fast-Pass)` 및 단일 게임 Lazy-Load(비활성 팩 메모리 점유 0%) 지원
+- [x] **`quest_chain_seed.py` · `quest_map_guide.py` · `growth_seed.py` 순수 데이터 JSON 외부화 (`core/game_data_loader.py`, `games/hunger/data/*.json`)**: 2,390여 줄의 하드코딩 시드 데이터를 `quest_chains.json`·`growth_seed.json`·`map_guides.json`으로 무손실 분리해 패치 시 파이썬 코드 수정 없이 JSON만 교체 가능(기존 import 100% 하위 호환)
+- [x] **대형 단일 파일 도메인별 모듈 분해**: 시드 모듈 3종 대폭 경량화 + `core/api_service.py`에서 `core/api_platform_mixin.py` 분리 + `web_ui/app.js`에서 `web_ui/hub.js`·`web_ui/settings_drawer.js` 분리 및 `core/*` 순환 참조 전면 해소
+- [x] **제2·제3의 실제 게임 팩 연결 및 안전 정책 강제 실증 (`games/tarkov/`, `games/tactical_fps/`, `hover_ui.py`)**: `Escape from Tarkov`(`₽` 통화·하이드아웃/FIR 태그·귀환 정산 HTTP E2E)와 `Call of Duty / Tactical FPS`(`overlay_policy: "second_screen_only"`로 인게임 오버레이·화면 캡처 엔진 자동 차단)를 코어 수정 없이 실증(`test_v200_multigame_hub_json_data_and_safety.py` 통과)
+
+## 최우선 실기 점검 항목 (집 게이밍 PC)
+
+- [ ] 집 게이밍 PC(`.venv` OpenCV 포함 환경)에서 `python build_tools/build_exe.py`로 `PlayAssistant.exe` 빌드 후 실게임 최종 확인(안전 허브 Fast-Pass · 트레이 상주 · 단축키 HUD · 마우스 측면 라디얼 휠 · QHD/DPI 배율)
 
 ## 후속 개발
 

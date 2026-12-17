@@ -1,0 +1,26 @@
+{
+  "items": [
+    {
+      "id": "cod_camo_gold_ar",
+      "en": "Gold Camo Token (Assault Rifle)",
+      "ko": "돌격소총 골드 위장 과제",
+      "category": "Challenges",
+      "rarity": "Rare",
+      "base_price": 10000,
+      "max_stack": 10,
+      "tier": "S",
+      "quests": ["[위장] 마스터리 · 돌격소총 골드 해금 × 10"]
+    },
+    {
+      "id": "cod_unlock_optic_thermal",
+      "en": "Armory Unlock Point",
+      "ko": "무기고 해금 포인트",
+      "category": "Unlocks",
+      "rarity": "Uncommon",
+      "base_price": 2500,
+      "max_stack": 5,
+      "tier": "A",
+      "quests": ["[총기해금] 무기고 · 조준경 부착물 해금 × 5"]
+    }
+  ]
+}

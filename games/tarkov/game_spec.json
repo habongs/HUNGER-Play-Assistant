@@ -1,0 +1,170 @@
+{
+  "game_id": "tarkov",
+  "display_name": "Escape from Tarkov",
+  "app_title_prefix": "EFT Play Assistant",
+  "storage_dir_name": "TarkovLocalAssistant",
+  "db_filename": "tarkov.sqlite3",
+  "window": {
+    "title_regex": "^EscapeFromTarkov\\b",
+    "window_classes": ["UnityWndClass"],
+    "min_client_width": 800,
+    "min_client_height": 600,
+    "switch_prompt": "Escape from Tarkov 창으로 전환하세요."
+  },
+  "currency": {
+    "base_unit_name": "rouble",
+    "base_unit_symbol": "₽",
+    "display_template": "{amount:,}{symbol}",
+    "sub_units": [
+      ["MRub", 1000000],
+      ["kRub", 1000],
+      ["₽", 1]
+    ]
+  },
+  "vision": {
+    "reference_width": 1920,
+    "reference_pitch": 64,
+    "reference_slot_size": 62,
+    "canonical_slot_size": 64,
+    "template_size": 36,
+    "wide_slot_multiplier": 2,
+    "min_scaled_slot_h": 30,
+    "max_scaled_slot_h": 144,
+    "min_ncc": 0.85,
+    "min_margin": 0.05,
+    "max_color_diff": 19.0,
+    "hybrid_top_k": 12,
+    "capture": {
+      "reach_x": 580,
+      "above_y": 380,
+      "below_y": 120,
+      "retry_reach_x": 780,
+      "retry_above_y": 620,
+      "retry_below_y": 120
+    },
+    "region_crops": {},
+    "highlight": {
+      "bgr_low": [155, 155, 155],
+      "bgr_high": [255, 255, 255],
+      "side_hit_ratio": 0.56
+    },
+    "icon_mask": {
+      "border_margin_ratio": 0.11,
+      "min_border_px": 3,
+      "exclude_rects": [
+        {
+          "label": "top_left_short_name",
+          "x0": 0.0,
+          "y0": 0.0,
+          "x1": 0.72,
+          "y1": 0.24
+        },
+        {
+          "label": "bottom_right_fir_and_qty",
+          "x0": 0.45,
+          "y0": 0.68,
+          "x1": 1.0,
+          "y1": 1.0
+        }
+      ]
+    },
+    "landmark": {
+      "name": "eft_stash_grid_mosaic",
+      "base_size": 28,
+      "grid_rows": 3,
+      "grid_cols": 3,
+      "tile_step": 9,
+      "tile_size": 8,
+      "tile_offset": 1,
+      "bg_value": 14.0,
+      "dark_value": 42.0,
+      "bright_value": 220.0,
+      "bright_tiles": [[0, 0], [0, 2], [1, 1], [2, 0], [2, 2]],
+      "min_match_score": 0.62,
+      "coarse_threshold": 0.50,
+      "left_side_max_x_ratio": 0.30
+    },
+    "qty_region": {
+      "canonical_h": 64,
+      "wide_canonical_w": 128,
+      "wide_aspect_threshold": 1.4,
+      "top_px": 44,
+      "bottom_px": 61,
+      "right_inset_start": 28,
+      "right_inset_end": 3,
+      "grid_rows": 4,
+      "grid_cols": 4,
+      "ink_min_channel": 120
+    },
+    "icon_first": {
+      "enabled": true,
+      "min_ncc": 0.88,
+      "min_margin": 0.06,
+      "require_square_slot": true,
+      "always_ocr_categories": ["Keys", "Keycards", "Info"]
+    }
+  },
+  "quest_tags": {
+    "tag_regex": "^\\[(메인|카파|하이드아웃|일간|주간|Main|Kappa|Hideout|Daily|Weekly)\\]\\s*(.+?)(?:\\s+[x×]\\s*(\\d+))?$",
+    "giver_separator": " · ",
+    "cadence_to_cycle": {
+      "메인": "main",
+      "카파": "main",
+      "하이드아웃": "side",
+      "일간": "daily",
+      "주간": "weekly",
+      "Main": "main",
+      "Kappa": "main",
+      "Hideout": "side",
+      "Daily": "daily",
+      "Weekly": "weekly"
+    }
+  },
+  "recommendation": {
+    "default_high_price": 25000,
+    "colors": {
+      "essential": "#53F291",
+      "quest": "#FF6068",
+      "quest_ready": "#94A3B8",
+      "valuable": "#53B4FF",
+      "neutral": "#C0C9D1"
+    },
+    "legend": {
+      "essential": "Q! FIR/하이드아웃 필수",
+      "quest": "Q? 수량 확인",
+      "valuable": "고단가 (칸성비)",
+      "neutral": "일반 전리품"
+    },
+    "status_labels": {
+      "in_progress": "진행 중",
+      "pinned": "추적 고정",
+      "satisfied": "수량 충족",
+      "ready_to_turn_in": "납품 대기",
+      "completed": "완료",
+      "excluded": "제외",
+      "unknown": "미확인",
+      "reference_candidate": "후속 퀘스트/하이드아웃"
+    }
+  },
+  "safety": {
+    "anti_cheat_name": "BattlEye",
+    "genre": "extraction",
+    "risk_level": "moderate",
+    "overlay_policy": "allowed_opt_in",
+    "policy_version": "2026.12-v1",
+    "summary_ko": "Escape from Tarkov는 BattlEye 안티치트를 사용합니다. 본 도구는 메모리·패킷·플리마켓 자동 매크로에 일절 개입하지 않으며(RatScanner 계열 순수 화면 픽셀 읽기 구조), BSG 약관상 모든 서드파티 보조 프로그램 사용 책임은 사용자 본인에게 있습니다.",
+    "bullet_warnings": [
+      "플리마켓 자동 구매·인벤토리 자동 클릭 매크로는 영구 정지 사유이며 본 도구에는 일절 포함되지 않습니다.",
+      "가장 안전한 운용을 위해 보조 모니터 웹 대시보드(하이드아웃·카파 퀘스트 납품 트래커 & 귀환 정산) 위주 사용을 권장합니다."
+    ]
+  },
+  "metadata": {
+    "engine": "Unity",
+    "steam_app_id": "",
+    "game_build": "Reference Pack v1 (FIR / Hideout / Flea Slot Value)",
+    "non_combat_policy": true,
+    "supports_maps": false,
+    "supports_growth": false,
+    "supports_weapon_locker": false
+  }
+}

@@ -74,9 +74,11 @@ dist/
 .env
 .env.*
 settings.json
-Data/
-Import/
-Backup/
+/Data/
+!games/*/data/
+!games/*/data/*.json
+/Import/
+/Backup/
 Logs/
 logs/
 # Third-party files / assets; import locally only

@@ -86,6 +86,9 @@ export const api = {
   triage: () => request("GET", "/api/triage"),
   depositTriage: (payload = {}) => request("POST", "/api/triage/deposit", payload),
   preflight: () => request("GET", "/api/preflight"),
+  hub: () => request("GET", "/api/hub"),
+  acknowledgeHub: (payload) => request("POST", "/api/hub/acknowledge", payload),
+  bootstrapStarter: () => request("POST", "/api/hub/bootstrap-starter", {}),
   games: () => request("GET", "/api/games?include_templates=1"),
   selectGamePack: (payload) => request("POST", "/api/games/select", payload),
   visionTemplates: (item_id = "") =>

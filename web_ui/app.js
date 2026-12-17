@@ -1,5 +1,7 @@
 import { api } from "./api.js";
+import { openGameHubModal } from "./hub.js";
 import { ICONS } from "./icons.js";
+import { renderSettingsDrawer } from "./settings_drawer.js";
 
 const NAV_ITEMS = [
   { id: "briefing", label: "출격 브리핑", subtitle: "어느 맵으로 갈지 3초 판단 · 퀘스트 묶음 · 필수 열쇠 · 부족 파밍품", icon: "briefing", badgeKey: "briefing" },
@@ -143,6 +145,14 @@ function renderStatus() {
   if (game) {
     document.getElementById("brand-title").textContent = game.display_name || "HUNGER";
     document.getElementById("brand-mark").textContent = (game.display_name || "H").slice(0, 1).toUpperCase();
+    const subEl = document.getElementById("brand-sub");
+    if (subEl) {
+      subEl.textContent = game.overlay_permitted === false ? "2ND-SCREEN SAFE MODE" : "LOCAL COMPANION";
+    }
+    const qBtn = document.getElementById("btn-top-quest-sync");
+    if (qBtn) {
+      qBtn.classList.toggle("hidden", game.overlay_permitted === false);
+    }
   }
 }
 
@@ -1550,348 +1560,28 @@ async function openItemDrawer(itemId) {
   }
 }
 
+function triggerGameHub(forceManual = true) {
+  return openGameHubModal({
+    esc,
+    toast,
+    forceManual,
+    onApplied: async () => {
+      await refreshAll(true);
+    },
+  });
+}
+
 async function openSettingsDrawer() {
-  state.drawerMode = "settings";
-  document.getElementById("drawer-backdrop").classList.remove("hidden");
-  document.getElementById("item-drawer").classList.remove("hidden");
-  document.getElementById("drawer-kicker").textContent = "SETTINGS · ADVANCED";
-  document.getElementById("drawer-title").textContent = "설정 · 고급";
-  document.getElementById("drawer-body").innerHTML = `<div class="empty-state">설정을 불러오는 중...</div>`;
-
-  try {
-    const [ov, samp, preflight, games, transHist] = await Promise.all([
-      api.overlaySettings(),
-      api.samples().catch(() => null),
-      api.preflight().catch(() => null),
-      api.games().catch(() => null),
-      api.translationHistory().catch(() => null),
-    ]);
-    state.overlaySettings = ov;
-    state.samples = samp;
-    state.preflight = preflight;
-    state.gamePacks = games;
-    state.translationHistory = transHist;
-
-    const sampleCount = samp?.total ?? 0;
-    const pfRows = (preflight?.checks || [])
-      .map((c) => {
-        const cls = c.status === "ok" ? "badge-essential" : c.status === "warn" ? "badge-valuable" : "badge-quest";
-        const lbl = c.status === "ok" ? "정상" : c.status === "warn" ? "참고" : "오류";
-        return `
-          <div style="display:flex; flex-direction:column; gap:2px; padding:6px 8px; border:1px solid var(--border); border-radius:8px">
-            <div class="row-between">
-              <strong style="font-size:12px">${esc(c.label)}</strong>
-              <span class="badge ${cls}">${lbl}</span>
-            </div>
-            <div class="muted" style="font-size:11.5px">${esc(c.detail)}</div>
-            ${c.action_hint ? `<div style="font-size:11px; color:var(--accent)">→ ${esc(c.action_hint)}</div>` : ""}
-          </div>
-        `;
-      })
-      .join("");
-    const launcherCfg = games?.launcher_config || { active_game_id: games?.active_game_id || "hunger", start_minimized_to_tray: false };
-    const packRows = (games?.packs || [])
-      .map((p) => {
-        const isNextDefault = launcherCfg.active_game_id === p.game_id;
-        const actionBtn = p.is_template
-          ? `<span class="badge badge-neutral">템플릿</span>`
-          : isNextDefault
-            ? `<span class="badge badge-essential">${p.is_active ? "현재 활성" : "다음 실행 적용"}</span>`
-            : `<button type="button" class="btn btn-ghost btn-sm" data-select-game="${esc(p.game_id)}">기본 팩 지정</button>`;
-        return `<div class="row-between muted mono" style="font-size:11.5px; padding:4px 0">
-          <span>${esc(p.display_name)} (${esc(p.game_id)})</span>
-          <span>${actionBtn}</span>
-        </div>`;
-      })
-      .join("");
-
-    const tBatches = transHist?.batches || [];
-    const transRows = tBatches.length
-      ? tBatches
-          .map((b) => {
-            const previews = (b.sample_changes || [])
-              .slice(0, 4)
-              .map((s) => `${esc(s.old)} → <strong style="color:var(--text-0)">${esc(s.new)}</strong>`)
-              .join(" · ");
-            const actBtn = b.is_latest
-              ? `<button type="button" class="btn btn-ghost btn-sm" data-trans-rollback="undo_latest">이 패치 취소</button>`
-              : `<button type="button" class="btn btn-ghost btn-sm" data-trans-rollback="restore_to" data-trans-sha="${esc(b.sha)}">이 시점으로 복원</button>`;
-            return `
-              <div style="display:flex; flex-direction:column; gap:4px; padding:8px; border:1px solid var(--border); border-radius:8px">
-                <div class="row-between">
-                  <span class="mono" style="font-size:11.5px">
-                    <strong>#${esc(b.short_sha)}</strong> · ${b.changed_count}종 변경
-                    ${b.is_current ? '<span class="badge badge-essential" style="margin-left:4px">현재</span>' : ""}
-                  </span>
-                  ${actBtn}
-                </div>
-                <div class="muted" style="font-size:11px">${esc(b.imported_at || "-")}</div>
-                ${previews ? `<div class="muted" style="font-size:11px">${previews}</div>` : ""}
-              </div>
-            `;
-          })
-          .join("")
-      : `<div class="muted" style="font-size:11.5px">기록된 한글패치 변경 이력이 없습니다 (원본 카탈로그 명칭 사용 중).</div>`;
-    document.getElementById("drawer-body").innerHTML = `
-      <div class="settings-section">
-        <h3>인게임 오버레이 설정 (실시간 적용)</h3>
-        <label class="field-label" style="display:block; margin-bottom:10px">
-          고가 기준 (파란 테두리 · 동/개)
-          <input id="set-high-price" class="text-input mono" type="number" min="1" value="${ov.high_price}" style="margin-top:4px; width:100%" />
-        </label>
-
-        <div style="margin-bottom:12px">
-          <div class="row-between">
-            <span class="field-label">미래 퀘스트 테두리 불투명도</span>
-            <span class="mono" id="set-alpha-val" style="color:#FBBF24; font-weight:700">${ov.future_alpha_pct}%</span>
-          </div>
-          <div class="range-row" style="margin-top:4px">
-            <input id="set-alpha" type="range" min="10" max="100" step="5" value="${ov.future_alpha_pct}" />
-          </div>
-        </div>
-
-        <label style="display:flex; align-items:center; gap:8px; cursor:pointer; margin-bottom:10px">
-          <input id="set-compact" type="checkbox" ${ov.hover_compact ? "checked" : ""} />
-          <span><strong>0.8초 컴팩트 Verdict 호버 카드</strong> (핵심 결론 우선)</span>
-        </label>
-
-        <label style="display:flex; align-items:center; gap:8px; cursor:pointer; margin-bottom:12px">
-          <input id="set-prot-prof" type="checkbox" ${ov.protect_prof_mats ? "checked" : ""} />
-          <span><strong>내 직업 제작 재료 자동 보호</strong> (창고 정리·처분 후보 제외)</span>
-        </label>
-
-        <label class="field-label" style="display:block; margin-bottom:12px">
-          6방향 라디얼 휠 트리거 키 (클릭 없이 누르고 방향→떼기 · 마우스 측면 버튼 지원)
-          <select id="set-radial-key" class="select-input" style="margin-top:4px; width:100%">
-            ${(ov.radial_key_options || [
-              { key: "backslash", label: "\\ (백슬래시 · 기본)" },
-              { key: "mouse_back", label: "마우스 뒤로가기 (MB4 · 추천)" },
-              { key: "mouse_forward", label: "마우스 앞으로가기 (MB5)" },
-              { key: "grave", label: "~ / ` (물결 키)" },
-              { key: "f4", label: "F4" },
-              { key: "f3", label: "F3" },
-              { key: "alt_q", label: "Alt + Q (게임 Alt 회피 주의)" },
-              { key: "alt_e", label: "Alt + E (게임 Alt 회피 주의)" },
-              { key: "off", label: "사용 안 함 (OFF)" },
-            ])
-              .map(
-                (opt) =>
-                  `<option value="${esc(opt.key)}" ${ov.radial_key === opt.key ? "selected" : ""}>${esc(opt.label)}</option>`
-              )
-              .join("")}
-          </select>
-          <div class="muted" style="font-size:11px; margin-top:4px">※ 게임 기본 키(F9 퀘스트 추적기 · F10 HUD 전환)와 충돌하지 않도록 퀘스트 동기화는 F5로 배치되었습니다. 마우스 측면 버튼은 HUNGER 창이 활성일 때만 동작합니다.</div>
-        </label>
-
-        <label style="display:flex; align-items:center; gap:8px; cursor:pointer; margin-bottom:8px">
-          <input id="set-hotkey-hud" type="checkbox" ${ov.hotkey_hud_enabled !== false ? "checked" : ""} />
-          <span><strong>우측 하단 단축키 안내 HUD</strong> (반투명 · 클릭 통과 · 게임 활성 시 표시)</span>
-        </label>
-
-        <div style="margin-bottom:12px">
-          <div class="row-between">
-            <span class="field-label">단축키 안내 HUD 불투명도</span>
-            <span class="mono" id="set-hud-alpha-val" style="color:#53F291; font-weight:700">${ov.hotkey_hud_alpha_pct ?? 58}%</span>
-          </div>
-          <div class="range-row" style="margin-top:4px">
-            <input id="set-hud-alpha" type="range" min="20" max="95" step="5" value="${ov.hotkey_hud_alpha_pct ?? 58}" />
-          </div>
-        </div>
-
-        <label class="field-label" style="display:block; margin-bottom:12px">
-          인식 엔진
-          <select id="set-engine" class="select-input" style="margin-top:4px; width:100%">
-            <option value="opencv_v2" ${ov.vision_engine === "opencv_v2" ? "selected" : ""}>OpenCV 하이브리드 (권장)</option>
-            <option value="legacy" ${ov.vision_engine === "legacy" ? "selected" : ""}>기본 엔진 (표준 라이브러리)</option>
-          </select>
-        </label>
-
-        <button type="button" class="btn btn-primary" id="btn-save-overlay-set" style="width:100%">오버레이 설정 적용</button>
-      </div>
-
-      <div class="settings-section">
-        <h3>새 캐릭터 프로필 추가</h3>
-        <div style="display:flex; flex-direction:column; gap:8px">
-          <input id="np-name" class="text-input" placeholder="프로필 별명 (예: 부캐 에바)" />
-          <div style="display:grid; grid-template-columns:1fr 90px; gap:8px">
-            <select id="np-char" class="select-input">
-              <option value="gabriel">가브리엘</option>
-              <option value="eva">에바</option>
-              <option value="hugo">휴고</option>
-              <option value="marie">마리</option>
-              <option value="otto">오토</option>
-              <option value="serine">세린</option>
-            </select>
-            <input id="np-lvl" class="text-input mono" type="number" min="1" max="100" value="1" />
-          </div>
-          <button type="button" class="btn btn-ghost" id="btn-create-prof">프로필 생성</button>
-        </div>
-      </div>
-
-      <div class="settings-section">
-        <h3>환경 자가진단 (Preflight) · 다중 게임 팩 · 트레이 런처</h3>
-        <div style="display:flex; flex-direction:column; gap:6px; margin-bottom:10px">${pfRows || '<div class="muted">진단 정보 없음</div>'}</div>
-        <div style="display:flex; flex-direction:column; gap:4px; margin-bottom:10px">${packRows}</div>
-        <label style="display:flex; align-items:center; gap:8px; cursor:pointer; font-size:12px">
-          <input id="set-min-tray" type="checkbox" ${launcherCfg.start_minimized_to_tray ? "checked" : ""} />
-          <span><strong>PlayAssistant.exe 실행 시 시스템 트레이로 조용히 시작</strong> (미니 바·브라우저 자동 팝업 생략)</span>
-        </label>
-      </div>
-
-      <div class="settings-section">
-        <div class="row-between" style="margin-bottom:6px">
-          <h3 style="margin:0">한글패치 번역 이력 & 1클릭 롤백</h3>
-          ${
-            transHist?.can_reset_to_base
-              ? `<button type="button" class="btn btn-ghost btn-sm" id="btn-trans-reset-base">원본 기본명 초기화</button>`
-              : ""
-          }
-        </div>
-        <div class="muted" style="font-size:11.5px; margin-bottom:8px">
-          활성 아이템 ${transHist?.total_active_items ?? 0}종 중 <strong>${transHist?.customized_count ?? 0}종</strong> 번역 패치 반영됨 (개인 재고·퀘스트 진행도는 롤백 시 100% 보존)
-        </div>
-        <div style="display:flex; flex-direction:column; gap:6px">${transRows}</div>
-      </div>
-
-      <details class="settings-section">
-        <summary style="cursor:pointer; font-weight:700; color:var(--text-1)">고급 · 개발자 도구 (표본 수집 ${sampleCount}장 · 시스템)</summary>
-        <div style="margin-top:10px; display:flex; flex-direction:column; gap:8px">
-          <div class="muted mono" style="font-size:11.5px">
-            버전: v${esc(state.health?.version || "-")} · OpenCV: ${state.health?.has_opencv ? "ON" : "OFF"} · DB: ${esc(state.health?.db_revision || "-")}
-          </div>
-          <div class="chip-row" style="gap:6px">
-            <button type="button" class="btn btn-ghost btn-sm" id="btn-samp-hk-on">F3 표본 수집 켜기</button>
-            <button type="button" class="btn btn-ghost btn-sm" id="btn-samp-hk-off">끄기</button>
-          </div>
-          <div class="muted" style="font-size:11.5px">한글패치·ZIP 가져오기 및 진단 창은 미니 컨트롤 바의 [⚙ 고급] 버튼에서 열 수 있습니다.</div>
-        </div>
-      </details>
-    `;
-
-    const rng = document.getElementById("set-alpha");
-    rng.addEventListener("input", () => {
-      document.getElementById("set-alpha-val").textContent = `${rng.value}%`;
-    });
-    const hudRng = document.getElementById("set-hud-alpha");
-    hudRng.addEventListener("input", () => {
-      document.getElementById("set-hud-alpha-val").textContent = `${hudRng.value}%`;
-    });
-
-    document.getElementById("btn-save-overlay-set").addEventListener("click", async () => {
-      try {
-        const res = await api.updateOverlaySettings({
-          high_price: Number(document.getElementById("set-high-price").value),
-          future_alpha_pct: Number(rng.value),
-          hover_compact: document.getElementById("set-compact").checked,
-          protect_prof_mats: document.getElementById("set-prot-prof").checked,
-          radial_key: document.getElementById("set-radial-key").value,
-          hotkey_hud_enabled: document.getElementById("set-hotkey-hud").checked,
-          hotkey_hud_alpha_pct: Number(hudRng.value),
-          vision_engine: document.getElementById("set-engine").value,
-        });
-        state.overlaySettings = res.settings;
-        toast("오버레이 설정을 저장했습니다 (수 초 내 게임 오버레이에 자동 반영).");
-      } catch (err) {
-        toast(err.message, "err");
-      }
-    });
-
-    document.getElementById("btn-create-prof").addEventListener("click", async () => {
-      try {
-        await api.createProfile({
-          profile_name: document.getElementById("np-name").value.trim(),
-          character_key: document.getElementById("np-char").value,
-          character_level: Number(document.getElementById("np-lvl").value || 1),
-        });
-        toast("새 프로필을 생성했습니다.");
-        await loadCoreState();
-        await loadCurrentViewData();
-        renderView();
-        closeDrawer();
-      } catch (err) {
-        toast(err.message, "err");
-      }
-    });
-
-    document.getElementById("set-min-tray")?.addEventListener("change", async (e) => {
-      try {
-        await api.selectGamePack({ start_minimized_to_tray: e.target.checked });
-        toast(
-          e.target.checked
-            ? "다음 실행부터 Windows 시스템 트레이로 조용히 시작합니다."
-            : "다음 실행부터 미니 컨트롤 바와 대시보드를 함께 표시합니다."
-        );
-      } catch (err) {
-        toast(err.message, "err");
-      }
-    });
-
-    document.querySelectorAll("[data-select-game]").forEach((btn) => {
-      btn.addEventListener("click", async () => {
-        const gid = btn.getAttribute("data-select-game");
-        try {
-          const res = await api.selectGamePack({ game_id: gid });
-          toast(
-            res.requires_restart
-              ? `기본 게임 팩을 '${gid}'로 저장했습니다 (앱 재실행 시 적용).`
-              : `'${gid}' 게임 팩이 기본값으로 설정되었습니다.`
-          );
-          await openSettingsDrawer();
-        } catch (err) {
-          toast(err.message, "err");
-        }
-      });
-    });
-
-    document.querySelectorAll("[data-trans-rollback]").forEach((btn) => {
-      btn.addEventListener("click", async () => {
-        const mode = btn.getAttribute("data-trans-rollback");
-        const sha = btn.getAttribute("data-trans-sha") || "";
-        try {
-          const res = await api.rollbackTranslations({ mode, target_sha: sha });
-          toast(`한글패치 번역을 복원했습니다 (${res.reverted_items}종 명칭 되돌림).`);
-          await loadCoreState();
-          await loadCurrentViewData();
-          renderView();
-          await openSettingsDrawer();
-        } catch (err) {
-          toast(err.message, "err");
-        }
-      });
-    });
-
-    document.getElementById("btn-trans-reset-base")?.addEventListener("click", async () => {
-      try {
-        const res = await api.rollbackTranslations({ mode: "reset_base" });
-        toast(`원본 카탈로그 명칭으로 초기화했습니다 (${res.reverted_items}종 복원).`);
-        await loadCoreState();
-        await loadCurrentViewData();
-        renderView();
-        await openSettingsDrawer();
-      } catch (err) {
-        toast(err.message, "err");
-      }
-    });
-
-    document.getElementById("btn-samp-hk-on")?.addEventListener("click", async () => {
-      try {
-        await api.setSampleHotkey({ enabled: true, hotkey: "F3", tag: "auto" });
-        toast("F3 표본 수집을 켰습니다 (게임 F10 HUD 전환 무충돌).");
-      } catch (err) {
-        toast(err.message, "err");
-      }
-    });
-    document.getElementById("btn-samp-hk-off")?.addEventListener("click", async () => {
-      try {
-        await api.setSampleHotkey({ enabled: false, hotkey: "F3", tag: "auto" });
-        toast("F3 표본 수집을 껐습니다.");
-      } catch (err) {
-        toast(err.message, "err");
-      }
-    });
-  } catch (err) {
-    document.getElementById("drawer-body").innerHTML = `<div class="empty-state">${esc(err.message)}</div>`;
-  }
+  return renderSettingsDrawer({
+    state,
+    esc,
+    toast,
+    closeDrawer,
+    loadCoreState,
+    loadCurrentViewData,
+    renderView,
+    openGameHub: triggerGameHub,
+  });
 }
 
 function closeDrawer() {
@@ -1928,6 +1618,7 @@ document.addEventListener("DOMContentLoaded", async () => {
     }
   });
 
+  document.getElementById("btn-open-hub")?.addEventListener("click", () => triggerGameHub(true));
   document.getElementById("btn-open-settings").addEventListener("click", openSettingsDrawer);
   document.getElementById("btn-refresh").addEventListener("click", () => refreshAll(false));
   document.getElementById("btn-top-quest-sync").addEventListener("click", async () => {
@@ -1974,6 +1665,7 @@ document.addEventListener("DOMContentLoaded", async () => {
 
   renderHeader();
   await refreshAll(true);
+  await triggerGameHub(false);
 
   // Live cross-process SQLite sync every 3 seconds when tab is visible
   setInterval(async () => {

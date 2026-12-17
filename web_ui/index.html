@@ -29,6 +29,10 @@
         <nav class="nav-list" id="nav-list"></nav>
 
         <div class="sidebar-footer">
+          <button type="button" class="nav-item" id="btn-open-hub" title="적용 게임 전환 및 안티치트 안전 고지 허브">
+            <span>🎮</span>
+            <span>게임 전환 · 안전 고지</span>
+          </button>
           <button type="button" class="nav-item" id="btn-open-settings" title="오버레이 설정 · 프로필 · 고급/표본">
             <span id="settings-icon-slot"></span>
             <span>설정 · 고급</span>
@@ -78,6 +82,9 @@
       </div>
       <div class="drawer-body" id="drawer-body"></div>
     </aside>
+
+    <div class="hub-backdrop hidden" id="hub-modal-backdrop"></div>
+    <div class="hub-modal-wrap hidden" id="hub-modal-root"></div>
 
     <div class="toast-stack" id="toast-stack" aria-live="polite"></div>
 

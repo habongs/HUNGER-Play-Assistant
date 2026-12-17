@@ -1,0 +1,107 @@
+{
+  "game_id": "tactical_fps",
+  "display_name": "Call of Duty / Tactical FPS",
+  "app_title_prefix": "Tactical FPS Meta Companion",
+  "storage_dir_name": "TacticalFpsCompanion",
+  "db_filename": "tactical_fps.sqlite3",
+  "window": {
+    "title_regex": "^(Call of Duty|Modern Warfare)\\b",
+    "window_classes": [],
+    "min_client_width": 800,
+    "min_client_height": 600,
+    "switch_prompt": "보조 모니터 전용 모드입니다 (인게임 화면 캡처·오버레이 비활성)."
+  },
+  "currency": {
+    "base_unit_name": "xp",
+    "base_unit_symbol": " XP",
+    "display_template": "{amount:,}{symbol}",
+    "sub_units": [
+      ["kXP", 1000],
+      ["XP", 1]
+    ]
+  },
+  "vision": {
+    "reference_width": 1920,
+    "reference_pitch": 64,
+    "reference_slot_size": 60,
+    "canonical_slot_size": 64,
+    "template_size": 36,
+    "wide_slot_multiplier": 2,
+    "min_scaled_slot_h": 32,
+    "max_scaled_slot_h": 140,
+    "min_ncc": 0.90,
+    "min_margin": 0.08,
+    "max_color_diff": 16.0,
+    "hybrid_top_k": 8,
+    "icon_first": {
+      "enabled": false,
+      "min_ncc": 0.92,
+      "min_margin": 0.08,
+      "require_square_slot": true,
+      "always_ocr_categories": []
+    }
+  },
+  "quest_tags": {
+    "tag_regex": "^\\[(위장|총기해금|일간|주간|시즌|Camo|Unlock|Daily|Weekly)\\]\\s*(.+?)(?:\\s+[x×]\\s*(\\d+))?$",
+    "giver_separator": " · ",
+    "cadence_to_cycle": {
+      "위장": "main",
+      "총기해금": "main",
+      "시즌": "monthly",
+      "일간": "daily",
+      "주간": "weekly",
+      "Camo": "main",
+      "Unlock": "main",
+      "Daily": "daily",
+      "Weekly": "weekly"
+    }
+  },
+  "recommendation": {
+    "default_high_price": 5000,
+    "colors": {
+      "essential": "#53F291",
+      "quest": "#FF6068",
+      "quest_ready": "#94A3B8",
+      "valuable": "#53B4FF",
+      "neutral": "#C0C9D1"
+    },
+    "legend": {
+      "essential": "진행 중 해금 목표",
+      "quest": "조건 확인",
+      "valuable": "고효율 XP 목표",
+      "neutral": "일반 항목"
+    },
+    "status_labels": {
+      "in_progress": "진행 중",
+      "pinned": "집중 해금",
+      "satisfied": "달성",
+      "ready_to_turn_in": "해금 완료 대기",
+      "completed": "완료",
+      "excluded": "제외",
+      "unknown": "미확인",
+      "reference_candidate": "후속 위장/부착물"
+    }
+  },
+  "safety": {
+    "anti_cheat_name": "RICOCHET / Kernel Anti-Cheat",
+    "genre": "tactical_fps",
+    "risk_level": "strict_second_screen",
+    "overlay_policy": "second_screen_only",
+    "policy_version": "2026.12-v1",
+    "summary_ko": "Call of Duty 계열 커널 안티치트(RICOCHET 등)는 인게임 투명 오버레이·반복 화면 캡처에 민감하게 반응할 수 있습니다. 따라서 이 게임 팩은 [보조 모니터/브라우저 전용 안전 모드]로 강제 작동하며, 인게임 오버레이(F6)와 화면 캡처 기능이 코드 레벨에서 자동 차단됩니다.",
+    "bullet_warnings": [
+      "인게임 오버레이 및 화면 캡처 자동 차단됨 (듀얼 모니터 또는 스마트폰/태블릿 로컬 웹 트래커 전용).",
+      "위장(Camo) 챌린지·부착물 해금 트리·일일/주간 과제 수동 체크리스트 용도로만 안전하게 동작합니다.",
+      "에임·반동·적 위치·사운드 시각화 등 전투 관련 기능은 0%입니다."
+    ]
+  },
+  "metadata": {
+    "engine": "IW Engine / Generic FPS",
+    "steam_app_id": "",
+    "game_build": "Second-Screen Safe Meta Tracker Pack v1",
+    "non_combat_policy": true,
+    "supports_maps": false,
+    "supports_growth": false,
+    "supports_weapon_locker": false
+  }
+}

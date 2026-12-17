@@ -1,0 +1,1201 @@
+{
+  "verified_date": "2026-12-17",
+  "game_build": "EA 1.0 Hotfix 2 (Steam Build 27261870)",
+  "license_public_summary": "Publicly viewable game mechanics summarized in original Korean/English text; no third-party images, verbatim copy, or private API data redistributed.",
+  "living_characters": [
+    {
+      "character_key": "gabriel",
+      "name_en": "Gabriel",
+      "name_ko": "가브리엘",
+      "role_summary": "균형형 생존자 · Lv3 질주 이동속도 +6%(Charge) 자동 해금으로 탈출·파밍 동선 단축",
+      "unlocks": [
+        [
+          3,
+          "패시브",
+          "Charge (질주 이동속도 +6% · 파밍/탈출 이동 보조 · 자동 해금)"
+        ],
+        [
+          6,
+          "전술 [Q]",
+          "Line Infantry (자동 해금 · 전투 기능 추천 제외)"
+        ],
+        [
+          9,
+          "궁극 [E]",
+          "Sadist (자동 해금 · 전투 기능 추천 제외)"
+        ]
+      ],
+      "recommended_build_id": "preset_farming_efficiency",
+      "recommended_prof_pairs": [
+        [
+          "scavenger",
+          "outfitter",
+          "금속·직물 채집 후 대형 가방·락박스·방어구 자급 (초중반 최고 범용성)"
+        ],
+        [
+          "conservator",
+          "gunsmith",
+          "구세계 부품·화약 회수 및 탄약·보급 자급"
+        ]
+      ],
+      "ability_priority_steps": [
+        "1단계 (Lv.1→3): 고유 패시브 Charge(질주 +6%) 자동 해금 최우선 — 포인트 배분 없음",
+        "2단계 (Lv.3→9): Lv.6/9 능력 자동 해금 + 샤토 '반죽 만들기' 후 직업 2종(채집 1+제작 1) 해금",
+        "3단계 (Lv.10+): 첫 숙련 포인트부터 기교 Tier 1 '안목'·'대체 탈출로' 또는 신체 '무쇠 척추' 우선",
+        "4단계 (Lv.100 프레스티지): 비전투 교차 능력 1순위 — 에바 패시브(Marathon -35% 기력) + 에바 전술(Lightfoot 무소음)"
+      ],
+      "prestige_cross_passive": "에바 Marathon (질주 기력 -35%) 또는 오토 Maintenance (비전투 방어구 자동 수리)",
+      "prestige_cross_tactical": "에바 Lightfoot (30초 무소음 이동) 또는 세린 Rush (20초 이속 +20%)",
+      "source_url": "https://store.steampowered.com/app/1752080/HUNGER/",
+      "verification_status": "verified"
+    },
+    {
+      "character_key": "hugo",
+      "name_en": "Hugo",
+      "name_ko": "휴고",
+      "role_summary": "근접·운반 생존자 · Lv3 근접 무기 휴대 이동속도 +8%(Taste of Blood) 자동 해금",
+      "unlocks": [
+        [
+          3,
+          "패시브",
+          "Taste of Blood (근접 무기 휴대 이동속도 +8% · 이동 보조 · 자동 해금)"
+        ],
+        [
+          6,
+          "전술 [Q]",
+          "Zealot (자동 해금 · 전투 기능 추천 제외)"
+        ],
+        [
+          9,
+          "궁극 [E]",
+          "Maniac (자동 해금 · 전투 기능 추천 제외)"
+        ]
+      ],
+      "recommended_build_id": "preset_carry_storage",
+      "recommended_prof_pairs": [
+        [
+          "scavenger",
+          "metallurgist",
+          "광석·금속 대량 운반 및 금속 가공 자급 루프"
+        ],
+        [
+          "scavenger",
+          "outfitter",
+          "인벤토리 확장 가방·방어구 최우선 제작"
+        ]
+      ],
+      "ability_priority_steps": [
+        "1단계 (Lv.1→3): Lv.3 Taste of Blood 자동 해금으로 빠른 파밍·이동 발판 확보",
+        "2단계 (Lv.3→9): Lv.6/9 자동 해금 구간에 직업 2종(수집가+야금술사 또는 복식 제작자) 동시 육성",
+        "3단계 (Lv.10+): 신체 Tier 1 '무쇠 척추'(+5칸) → '지구력'(-30% 기력)으로 대량 운반 최적화",
+        "4단계 (Lv.100 프레스티지): 비전투 교차 능력 1순위 — 오토 Maintenance(방어구 수리비 절감) + 마리 Vespers(비전투 회복)"
+      ],
+      "prestige_cross_passive": "오토 Maintenance (비전투 방어구 자동 수리) 또는 에바 Marathon (질주 기력 -35%)",
+      "prestige_cross_tactical": "마리 Vespers (비전투 자가 회복) 또는 세린 Rush (20초 이속 +20%)",
+      "source_url": "https://store.steampowered.com/app/1752080/HUNGER/",
+      "verification_status": "verified"
+    },
+    {
+      "character_key": "eva",
+      "name_en": "Eva",
+      "name_ko": "에바",
+      "role_summary": "솔로 기동·은신 파밍 특화 · Lv3 질주 기력 -35%(Marathon) + Lv6 무소음 이동(Lightfoot)",
+      "unlocks": [
+        [
+          3,
+          "패시브",
+          "Marathon (질주 기력 소모 -35% · 최상위 파밍 이동 패시브 · 자동 해금)"
+        ],
+        [
+          6,
+          "전술 [Q]",
+          "Lightfoot (30초 무소음 이동 · 안전 파밍/탈출 최상위 · 자동 해금)"
+        ],
+        [
+          9,
+          "궁극 [E]",
+          "Blind (자동 해금 · 전투 기능 추천 제외)"
+        ]
+      ],
+      "recommended_build_id": "preset_farming_efficiency",
+      "recommended_prof_pairs": [
+        [
+          "scavenger",
+          "outfitter",
+          "고속 은신 파밍으로 대형 가방·락박스 최우선 제작"
+        ],
+        [
+          "naturalist",
+          "physician",
+          "숲·초원 약초 고속 채집 및 생존 앰풀 자급"
+        ]
+      ],
+      "ability_priority_steps": [
+        "1단계 (Lv.1→3): Marathon(-35% 질주 기력) 자동 해금 — 장거리 파밍·탈출 핵심",
+        "2단계 (Lv.3→6): Lightfoot(30초 무소음) 자동 해금 최우선 목표 — 파밍 중 피격·노출 최소화",
+        "3단계 (Lv.10+): 기교 Tier 1 '안목'·'대체 탈출로' → Tier 2 '살금살금'으로 은신 파밍 완성",
+        "4단계 (Lv.100 프레스티지): 고유 Marathon·Lightfoot 유지 권장 (대체: 세린 Vodou Spirit 독 면역 / Rush 이속)"
+      ],
+      "prestige_cross_passive": "고유 Marathon 유지 최우선 (독 구역 파밍 시 세린 Vodou Spirit 대체 가능)",
+      "prestige_cross_tactical": "고유 Lightfoot 유지 최우선 (고속 런 시 세린 Rush 대체 가능)",
+      "source_url": "https://steamcommunity.com/app/1752080/allnews/",
+      "verification_status": "verified"
+    },
+    {
+      "character_key": "marie",
+      "name_en": "Marie",
+      "name_ko": "마리",
+      "role_summary": "회복·장기 유지력 특화 · Lv3 부활 속도 +50%(Gentle Touch) + Lv6 비전투 자가 회복(Vespers)",
+      "unlocks": [
+        [
+          3,
+          "패시브",
+          "Gentle Touch (아군 부활 속도 +50% · 파티 지원 · 자동 해금)"
+        ],
+        [
+          6,
+          "전술 [Q]",
+          "Vespers (비전투 자가 회복 · 의약품 소모 절감 · 자동 해금)"
+        ],
+        [
+          9,
+          "궁극 [E]",
+          "Mending Prayer (파티 회복 · 장기 탐험 유지력 · 자동 해금)"
+        ]
+      ],
+      "recommended_build_id": "preset_gather_craft",
+      "recommended_prof_pairs": [
+        [
+          "naturalist",
+          "physician",
+          "약초 채집 + 의약품·앰풀 전문 제작으로 보급비 최소화"
+        ],
+        [
+          "naturalist",
+          "cook",
+          "장기 원정용 이동·회복 버프 음식 자급"
+        ]
+      ],
+      "ability_priority_steps": [
+        "1단계 (Lv.1→6): Lv.6 Vespers(비전투 자가 회복) 도달이 최우선 — 초반 치료 소모품 비용 절감",
+        "2단계 (Lv.6→9): 직업 2종(박물학자+의사 또는 요리사) 해금 후 약초·재료 파밍 루프 구축",
+        "3단계 (Lv.10+): 기교 '안목' + 신체 '무쇠 척추' 우선, 이후 생존 계열 '함정 탐지' 보완",
+        "4단계 (Lv.100 프레스티지): 비전투 교차 능력 1순위 — 에바 Marathon(-35% 기력) + 고유 Vespers 유지"
+      ],
+      "prestige_cross_passive": "에바 Marathon (질주 기력 -35%) 또는 세린 Vodou Spirit (독 면역)",
+      "prestige_cross_tactical": "고유 Vespers (비전투 자가 회복) 유지 또는 솔로 은신 시 에바 Lightfoot",
+      "source_url": "https://steamcommunity.com/app/1752080/allnews/",
+      "verification_status": "verified"
+    },
+    {
+      "character_key": "otto",
+      "name_en": "Otto",
+      "name_ko": "오토",
+      "role_summary": "방어구 유지·보급 절감 특화 · Lv3 비전투 방어구 자동 수리(Maintenance)로 출격 비용 절감",
+      "unlocks": [
+        [
+          3,
+          "패시브",
+          "Maintenance (비전투 시 60초마다 방어구 1칸 자동 수리 · 수리비 절감 · 자동 해금)"
+        ],
+        [
+          6,
+          "전술 [Q]",
+          "Field Repairs (현장 방어구 수리 · 보급품 절약 · 자동 해금)"
+        ],
+        [
+          9,
+          "궁극 [E]",
+          "Masterwork (방어구 내구 유지 보조 · 자동 해금)"
+        ]
+      ],
+      "recommended_build_id": "preset_carry_storage",
+      "recommended_prof_pairs": [
+        [
+          "scavenger",
+          "outfitter",
+          "방어구·대형 가방 자급 + 자동 수리 패시브 시너지 극대화"
+        ],
+        [
+          "conservator",
+          "artificer",
+          "기계 부품 회수 및 장갑판·유틸 도구 제작"
+        ]
+      ],
+      "ability_priority_steps": [
+        "1단계 (Lv.1→3): Lv.3 Maintenance(비전투 방어구 자동 수리) 해금 즉시 출격 수리 비용 대폭 절감",
+        "2단계 (Lv.3→9): 직업 2종(수집가+복식 제작자 또는 보존가+장인)으로 가방·장갑판 보강",
+        "3단계 (Lv.10+): 신체 '무쇠 척추'(+5칸) → '지구력' → '숨 고르기'로 장기 파밍 운반량 극대화",
+        "4단계 (Lv.100 프레스티지): 고유 Maintenance 유지 + 전술 에바 Lightfoot(무소음) 또는 마리 Vespers(회복)"
+      ],
+      "prestige_cross_passive": "고유 Maintenance (방어구 자동 수리) 유지 또는 에바 Marathon (질주 기력 -35%)",
+      "prestige_cross_tactical": "에바 Lightfoot (30초 무소음) 또는 마리 Vespers (비전투 자가 회복)",
+      "source_url": "https://steamcommunity.com/app/1752080/allnews/",
+      "verification_status": "verified"
+    },
+    {
+      "character_key": "serine",
+      "name_en": "Serine",
+      "name_ko": "세린",
+      "role_summary": "고속 기동·독 면역 파밍 특화 · Lv3 독 면역(Vodou Spirit) + Lv6 이속 +20%(Rush)",
+      "unlocks": [
+        [
+          3,
+          "패시브",
+          "Vodou Spirit (독 상태이상 면역 · 독 지대/함정 구역 안전 파밍 · 자동 해금)"
+        ],
+        [
+          6,
+          "전술 [Q]",
+          "Rush (20초 이동속도 +20% · 고속 채집/긴급 탈출 · 자동 해금)"
+        ],
+        [
+          9,
+          "궁극 [E]",
+          "Vodou Bomb (10초 이동속도 +20% 보조 · 전투 기능 추천 제외 · 자동 해금)"
+        ]
+      ],
+      "recommended_build_id": "preset_farming_efficiency",
+      "recommended_prof_pairs": [
+        [
+          "naturalist",
+          "cook",
+          "독 지대·숲 약초 고속 채집 및 이동·회복 버프 음식 제작"
+        ],
+        [
+          "naturalist",
+          "physician",
+          "약초 고속 파밍 및 생존 앰풀·강장제 자급"
+        ]
+      ],
+      "ability_priority_steps": [
+        "1단계 (Lv.1→3): Lv.3 Vodou Spirit(독 면역) 해금으로 독 구역·함정 리스크 대폭 축소",
+        "2단계 (Lv.3→6): Lv.6 Rush(20초 이속 +20%) 해금 최우선 — 채집 동선·탈출 속도 급상승",
+        "3단계 (Lv.10+): 기교 '안목'·'대체 탈출로' → 신체 '무쇠 척추'·'지구력'으로 최단 루팅 루프 완성",
+        "4단계 (Lv.100 프레스티지): 에바 Marathon(-35% 기력) + 고유 Rush(+20% 이속) 조합이 고속 파밍 최강"
+      ],
+      "prestige_cross_passive": "에바 Marathon (질주 기력 -35%) 또는 고유 Vodou Spirit (독 면역) 유지",
+      "prestige_cross_tactical": "고유 Rush (20초 이속 +20%) 유지 또는 은신 파밍 시 에바 Lightfoot",
+      "source_url": "https://steamcommunity.com/app/1752080/allnews/",
+      "verification_status": "verified"
+    }
+  ],
+  "profession_role_guides": {
+    "scavenger": {
+      "name_ko": "수집가",
+      "kind": "채집",
+      "focus": "금속 광석·직물 채집 · 복식 제작자/야금술사 핵심 공급원",
+      "priority_tip": "채집량 운반이 핵심 — 신체 '무쇠 척추'(+5칸) & 기교 '안목' 우선, Lv.75(구리/리넨)→Lv.150(철/면) 구간 달성 목표"
+    },
+    "naturalist": {
+      "name_ko": "박물학자",
+      "kind": "채집",
+      "focus": "약초·식물·유기 재료 채집 · 의사/요리사 핵심 공급원",
+      "priority_tip": "넓은 야외 채집 동선 — 에바 Marathon/세린 Rush 기동 시너지 + 신체 '지구력' & 기교 '대체 탈출로' 추천"
+    },
+    "conservator": {
+      "name_ko": "보존가",
+      "kind": "채집",
+      "focus": "구세계 기계 부품·화약·기술 재료 회수 · 장인/총기 장인 공급원",
+      "priority_tip": "건물·컨테이너 밀집 구역 파밍 — 기교 '안목'(수색 속도) + '살금살금'(소음 감소) + 생존 '함정 탐지' 시너지"
+    },
+    "outfitter": {
+      "name_ko": "복식 제작자",
+      "kind": "제작",
+      "focus": "대형 가방·힙백·락박스·방어구 제작 (수집가 최적 파트너)",
+      "priority_tip": "비전투 파밍 효율 1순위 제작 직업 — 가방/락박스 업그레이드가 곧 원정당 수익과 퀘스트 반출률 직결"
+    },
+    "physician": {
+      "name_ko": "의사",
+      "kind": "제작",
+      "focus": "앰풀·강장제·생존 의약품 제작 (박물학자 최적 파트너)",
+      "priority_tip": "출격 회복 소모품 자급으로 순수익 개선 — 약초 재료 보호 옵션 활용 권장"
+    },
+    "cook": {
+      "name_ko": "요리사",
+      "kind": "제작",
+      "focus": "이동·회복·장기 탐험 버프 음식 제작 (박물학자 최적 파트너)",
+      "priority_tip": "장거리 파밍·탈출 스태미나 유지 보조 — 박물학자 Lv.75/150 구간과 동시 육성 추천"
+    },
+    "artificer": {
+      "name_ko": "장인",
+      "kind": "제작",
+      "focus": "장갑판·유틸리티 도구·장치 제작 (보존가 최적 파트너)",
+      "priority_tip": "기계 부품/스프링류 창고 보호 권장 — 오토(방어구 수리)와 높은 유지력 시너지"
+    },
+    "metallurgist": {
+      "name_ko": "야금술사",
+      "kind": "제작",
+      "focus": "금속 주괴·가공품·근접 도구 제작 (수집가 최적 파트너)",
+      "priority_tip": "광석 대량 운반 필수 — 신체 '무쇠 척추'·'강철 척추'로 슬롯 확보 후 집중 육성"
+    },
+    "gunsmith": {
+      "name_ko": "총기 장인",
+      "kind": "제작",
+      "focus": "탄약·총기 부품 제작 (보존가 최적 파트너)",
+      "priority_tip": "화약·뇌관·부품류 자급으로 출격 탄약 비용 절감 — 보존가와 동시 육성 권장"
+    }
+  },
+  "xp_leveling_tips": [
+    "솔로 원정/탐험 시 경험치 효율이 높아 초반 Lv.3(패시브)→Lv.6(전술)→Lv.9(궁극) 빠른 해금에 유리",
+    "신규 지역 발견·컨테이너 탐색·도감/서신 확인·일간/주간 퀘스트 완료로 비전투 경험치 누적 가능",
+    "Lv.10부터 매 레벨 숙련 포인트 +1 (총 91pt) · 각 티어에 5pt 누적 시 다음 티어 잠금 해제",
+    "Lv.100 프레스티지 시 창고·직업·평판·샤토 유지, 레벨·숙련만 초기화되며 '정신의 씨앗'으로 교차 능력 해금"
+  ],
+  "branch_labels": {
+    "cunning": "기교 (Cunning)",
+    "physiology": "신체 (Physiology)",
+    "survival": "생존 (Survival)",
+    "arms": "근접 전투 (Arms)",
+    "martial": "총기술 (Martial)"
+  },
+  "mastery_branches": [
+    {
+      "branch": "cunning",
+      "name_ko": "기교",
+      "name_en": "Cunning",
+      "focus": "수색 속도·은신·비밀 탈출·락박스 확장"
+    },
+    {
+      "branch": "physiology",
+      "name_ko": "신체",
+      "name_en": "Physiology",
+      "focus": "인벤토리 칸 확장·이동 스태미나·회복 지연 감소"
+    },
+    {
+      "branch": "survival",
+      "name_ko": "생존",
+      "name_en": "Survival",
+      "focus": "함정 탐지·방어구 슬롯·의료/생존 보조"
+    },
+    {
+      "branch": "arms",
+      "name_ko": "근접 전투",
+      "name_en": "Arms",
+      "focus": "전투 계열 (본 앱 비전투 가이드 추천 제외)"
+    },
+    {
+      "branch": "martial",
+      "name_ko": "총기술",
+      "name_en": "Martial",
+      "focus": "전투 계열 (본 앱 비전투 가이드 추천 제외)"
+    }
+  ],
+  "seed_skills": [
+    {
+      "skill_id": "mastery_cunning_discerning",
+      "branch": "cunning",
+      "menu_kind": "mastery",
+      "tier": 1,
+      "max_rank": 5,
+      "allocatable": 1,
+      "character_restriction": "",
+      "name_en": "Discerning",
+      "name_ko": "안목 (Discerning)",
+      "effect_summary": "컨테이너 내용물 식별·수색 속도 랭크당 +20% (최대 +100%). Tier 1로 선행 조건 없이 첫 투자 가능.",
+      "min_branch_points": 0,
+      "min_level": 10,
+      "is_capstone": 0,
+      "source_url": "https://hunger.th.gl/skill-planner",
+      "verified_date": "2026-12-17",
+      "game_build": "EA 1.0 Hotfix 2 (Steam Build 27261870)",
+      "license_note": "Publicly viewable game mechanics summarized in original Korean/English text; no third-party images, verbatim copy, or private API data redistributed.",
+      "verification_status": "verified"
+    },
+    {
+      "skill_id": "mastery_cunning_alternate_escape",
+      "branch": "cunning",
+      "menu_kind": "mastery",
+      "tier": 1,
+      "max_rank": 1,
+      "allocatable": 1,
+      "character_restriction": "",
+      "name_en": "Alternate Escape",
+      "name_ko": "대체 탈출로 (Alternate Escape)",
+      "effect_summary": "본인에게만 보이는 추가 비밀 탈출구를 표시해 안전한 퀘스트 품목 반출을 지원.",
+      "min_branch_points": 0,
+      "min_level": 10,
+      "is_capstone": 0,
+      "source_url": "https://hunger.th.gl/skill-planner",
+      "verified_date": "2026-12-17",
+      "game_build": "EA 1.0 Hotfix 2 (Steam Build 27261870)",
+      "license_note": "Publicly viewable game mechanics summarized in original Korean/English text; no third-party images, verbatim copy, or private API data redistributed.",
+      "verification_status": "verified"
+    },
+    {
+      "skill_id": "mastery_cunning_softly_softly",
+      "branch": "cunning",
+      "menu_kind": "mastery",
+      "tier": 2,
+      "max_rank": 1,
+      "allocatable": 1,
+      "character_restriction": "",
+      "name_en": "Softly Softly",
+      "name_ko": "살금살금 (Softly Softly)",
+      "effect_summary": "문·컨테이너 상호작용 소음 감소(파밍 중 위치 노출 완화). 기교 5포인트 선행 필요.",
+      "min_branch_points": 5,
+      "min_level": 15,
+      "is_capstone": 0,
+      "source_url": "https://hunger.th.gl/skill-planner",
+      "verified_date": "2026-12-17",
+      "game_build": "EA 1.0 Hotfix 2 (Steam Build 27261870)",
+      "license_note": "Publicly viewable game mechanics summarized in original Korean/English text; no third-party images, verbatim copy, or private API data redistributed.",
+      "verification_status": "verified"
+    },
+    {
+      "skill_id": "mastery_cunning_efficient",
+      "branch": "cunning",
+      "menu_kind": "mastery",
+      "tier": 2,
+      "max_rank": 1,
+      "allocatable": 1,
+      "character_restriction": "",
+      "name_en": "Efficient",
+      "name_ko": "효율 정리 (Efficient · 후보)",
+      "effect_summary": "인벤토리 희귀도 자동 정리 편의 후보. 패치별 세부 조건은 인게임 툴팁 확인 필요.",
+      "min_branch_points": 5,
+      "min_level": 15,
+      "is_capstone": 0,
+      "source_url": "https://hunger-companion.com/mastery",
+      "verified_date": "2026-12-17",
+      "game_build": "EA 1.0 Hotfix 2 (Steam Build 27261870)",
+      "license_note": "Publicly viewable game mechanics summarized in original Korean/English text; no third-party images, verbatim copy, or private API data redistributed.",
+      "verification_status": "candidate"
+    },
+    {
+      "skill_id": "mastery_cunning_pinpoint",
+      "branch": "cunning",
+      "menu_kind": "mastery",
+      "tier": 3,
+      "max_rank": 1,
+      "allocatable": 1,
+      "character_restriction": "",
+      "name_en": "Pinpoint",
+      "name_ko": "정밀 식별 (Pinpoint · 후보)",
+      "effect_summary": "원거리 전리품 시각 강조 후보. 기교 10포인트 선행 필요, 현행 랭크 상한 인게임 확인 권장.",
+      "min_branch_points": 10,
+      "min_level": 20,
+      "is_capstone": 0,
+      "source_url": "https://hunger.th.gl/skill-planner",
+      "verified_date": "2026-12-17",
+      "game_build": "EA 1.0 Hotfix 2 (Steam Build 27261870)",
+      "license_note": "Publicly viewable game mechanics summarized in original Korean/English text; no third-party images, verbatim copy, or private API data redistributed.",
+      "verification_status": "candidate"
+    },
+    {
+      "skill_id": "mastery_cunning_bloodhound",
+      "branch": "cunning",
+      "menu_kind": "mastery",
+      "tier": 7,
+      "max_rank": 1,
+      "allocatable": 1,
+      "character_restriction": "",
+      "name_en": "Bloodhound",
+      "name_ko": "블러드하운드 (Bloodhound · 후보)",
+      "effect_summary": "상위 티어 자원·탐색 특화 후보. 기교 30포인트 누적 선행 필요.",
+      "min_branch_points": 30,
+      "min_level": 40,
+      "is_capstone": 0,
+      "source_url": "https://hunger.th.gl/skill-planner",
+      "verified_date": "2026-12-17",
+      "game_build": "EA 1.0 Hotfix 2 (Steam Build 27261870)",
+      "license_note": "Publicly viewable game mechanics summarized in original Korean/English text; no third-party images, verbatim copy, or private API data redistributed.",
+      "verification_status": "candidate"
+    },
+    {
+      "skill_id": "mastery_cunning_hidden_sherpa",
+      "branch": "cunning",
+      "menu_kind": "mastery",
+      "tier": 8,
+      "max_rank": 1,
+      "allocatable": 1,
+      "character_restriction": "",
+      "name_en": "Hidden Sherpa",
+      "name_ko": "숨겨진 셰르파 (Hidden Sherpa)",
+      "effect_summary": "Tier 8 핵심 숙련(Capstone): 락박스 보호 슬롯 +2칸. 첫 투자 불가 — 기교 계열 35포인트 누적 및 계열당 1개/전체 최대 2개 Capstone 제한 적용.",
+      "min_branch_points": 35,
+      "min_level": 45,
+      "is_capstone": 1,
+      "source_url": "https://hunger.th.gl/skill-planner",
+      "verified_date": "2026-12-17",
+      "game_build": "EA 1.0 Hotfix 2 (Steam Build 27261870)",
+      "license_note": "Publicly viewable game mechanics summarized in original Korean/English text; no third-party images, verbatim copy, or private API data redistributed.",
+      "verification_status": "verified"
+    },
+    {
+      "skill_id": "mastery_phys_iron_spine",
+      "branch": "physiology",
+      "menu_kind": "mastery",
+      "tier": 1,
+      "max_rank": 5,
+      "allocatable": 1,
+      "character_restriction": "",
+      "name_en": "Iron Spine",
+      "name_ko": "무쇠 척추 (Iron Spine)",
+      "effect_summary": "일반 인벤토리 휴대 칸 +1/랭크 (최대 +5칸). Tier 1로 선행 조건 없이 즉시 투자 가능.",
+      "min_branch_points": 0,
+      "min_level": 10,
+      "is_capstone": 0,
+      "source_url": "https://hunger.th.gl/skill-planner",
+      "verified_date": "2026-12-17",
+      "game_build": "EA 1.0 Hotfix 2 (Steam Build 27261870)",
+      "license_note": "Publicly viewable game mechanics summarized in original Korean/English text; no third-party images, verbatim copy, or private API data redistributed.",
+      "verification_status": "verified"
+    },
+    {
+      "skill_id": "mastery_phys_endurance",
+      "branch": "physiology",
+      "menu_kind": "mastery",
+      "tier": 1,
+      "max_rank": 5,
+      "allocatable": 1,
+      "character_restriction": "",
+      "name_en": "Endurance",
+      "name_ko": "지구력 (Endurance)",
+      "effect_summary": "달리기 스태미나 소모 랭크당 -6% (최대 -30%). 장거리 파밍·탈출 이동 효율 개선.",
+      "min_branch_points": 0,
+      "min_level": 10,
+      "is_capstone": 0,
+      "source_url": "https://hunger.th.gl/skill-planner",
+      "verified_date": "2026-12-17",
+      "game_build": "EA 1.0 Hotfix 2 (Steam Build 27261870)",
+      "license_note": "Publicly viewable game mechanics summarized in original Korean/English text; no third-party images, verbatim copy, or private API data redistributed.",
+      "verification_status": "verified"
+    },
+    {
+      "skill_id": "mastery_phys_catching_breath",
+      "branch": "physiology",
+      "menu_kind": "mastery",
+      "tier": 2,
+      "max_rank": 5,
+      "allocatable": 1,
+      "character_restriction": "",
+      "name_en": "Catching Breath",
+      "name_ko": "숨 고르기 (Catching Breath)",
+      "effect_summary": "스태미나 회복 시작 지연 단축 (랭크당 20%, 최대 5랭크). 신체 5포인트 선행 필요.",
+      "min_branch_points": 5,
+      "min_level": 15,
+      "is_capstone": 0,
+      "source_url": "https://hunger.th.gl/skill-planner",
+      "verified_date": "2026-12-17",
+      "game_build": "EA 1.0 Hotfix 2 (Steam Build 27261870)",
+      "license_note": "Publicly viewable game mechanics summarized in original Korean/English text; no third-party images, verbatim copy, or private API data redistributed.",
+      "verification_status": "verified"
+    },
+    {
+      "skill_id": "mastery_phys_steel_spine",
+      "branch": "physiology",
+      "menu_kind": "mastery",
+      "tier": 5,
+      "max_rank": 5,
+      "allocatable": 1,
+      "character_restriction": "",
+      "name_en": "Steel Spine",
+      "name_ko": "강철 척추 (Steel Spine)",
+      "effect_summary": "추가 일반 인벤토리 칸 +1/랭크 (최대 +5칸, Iron Spine 합산 +10칸). Iron Spine 5랭크 및 신체 20포인트 선행 필요.",
+      "min_branch_points": 20,
+      "min_level": 30,
+      "is_capstone": 0,
+      "source_url": "https://hunger.th.gl/skill-planner",
+      "verified_date": "2026-12-17",
+      "game_build": "EA 1.0 Hotfix 2 (Steam Build 27261870)",
+      "license_note": "Publicly viewable game mechanics summarized in original Korean/English text; no third-party images, verbatim copy, or private API data redistributed.",
+      "verification_status": "verified"
+    },
+    {
+      "skill_id": "mastery_surv_careful_application",
+      "branch": "survival",
+      "menu_kind": "mastery",
+      "tier": 1,
+      "max_rank": 5,
+      "allocatable": 1,
+      "character_restriction": "",
+      "name_en": "Careful Application",
+      "name_ko": "신중한 처치 (Careful Application · 후보)",
+      "effect_summary": "생존 Tier 1 비전투 유틸리티 후보: 회복·붕대 처치 효율 개선으로 출격 소모품 절약 보조.",
+      "min_branch_points": 0,
+      "min_level": 10,
+      "is_capstone": 0,
+      "source_url": "https://hunger-companion.com/mastery",
+      "verified_date": "2026-12-17",
+      "game_build": "EA 1.0 Hotfix 2 (Steam Build 27261870)",
+      "license_note": "Publicly viewable game mechanics summarized in original Korean/English text; no third-party images, verbatim copy, or private API data redistributed.",
+      "verification_status": "candidate"
+    },
+    {
+      "skill_id": "mastery_surv_clever_hands",
+      "branch": "survival",
+      "menu_kind": "mastery",
+      "tier": 1,
+      "max_rank": 5,
+      "allocatable": 1,
+      "character_restriction": "",
+      "name_en": "Clever Hands",
+      "name_ko": "재주 좋은 손 (Clever Hands · 후보)",
+      "effect_summary": "생존 Tier 1 비전투 유틸리티 후보: 생존 도구·처치 상호작용 속도 보조.",
+      "min_branch_points": 0,
+      "min_level": 10,
+      "is_capstone": 0,
+      "source_url": "https://hunger-companion.com/mastery",
+      "verified_date": "2026-12-17",
+      "game_build": "EA 1.0 Hotfix 2 (Steam Build 27261870)",
+      "license_note": "Publicly viewable game mechanics summarized in original Korean/English text; no third-party images, verbatim copy, or private API data redistributed.",
+      "verification_status": "candidate"
+    },
+    {
+      "skill_id": "mastery_surv_detect_trap",
+      "branch": "survival",
+      "menu_kind": "mastery",
+      "tier": 2,
+      "max_rank": 5,
+      "allocatable": 1,
+      "character_restriction": "",
+      "name_en": "Detect Trap",
+      "name_ko": "함정 탐지 (Detect Trap)",
+      "effect_summary": "생존 Tier 2 (생존 5pt 선행, 최대 5랭크): 일정 반경(1랭크 2m~) 내 모든 함정을 식별해 솔로 파밍 생존성 보조.",
+      "min_branch_points": 5,
+      "min_level": 15,
+      "is_capstone": 0,
+      "source_url": "https://hunger-companion.com/mastery",
+      "verified_date": "2026-12-17",
+      "game_build": "EA 1.0 Hotfix 2 (Steam Build 27261870)",
+      "license_note": "Publicly viewable game mechanics summarized in original Korean/English text; no third-party images, verbatim copy, or private API data redistributed.",
+      "verification_status": "verified"
+    },
+    {
+      "skill_id": "mastery_surv_break_mechanism",
+      "branch": "survival",
+      "menu_kind": "mastery",
+      "tier": 2,
+      "max_rank": 1,
+      "allocatable": 1,
+      "character_restriction": "",
+      "name_en": "Break Mechanism",
+      "name_ko": "장치 부수기 (Break Mechanism · 후보)",
+      "effect_summary": "생존 Tier 2 (생존 5pt 선행): 함정·기계 장치 해제 및 안전한 경로 확보 유틸리티 후보.",
+      "min_branch_points": 5,
+      "min_level": 15,
+      "is_capstone": 0,
+      "source_url": "https://hunger-companion.com/mastery",
+      "verified_date": "2026-12-17",
+      "game_build": "EA 1.0 Hotfix 2 (Steam Build 27261870)",
+      "license_note": "Publicly viewable game mechanics summarized in original Korean/English text; no third-party images, verbatim copy, or private API data redistributed.",
+      "verification_status": "candidate"
+    },
+    {
+      "skill_id": "rule_ability_auto_unlock",
+      "branch": "ability",
+      "menu_kind": "ability",
+      "tier": 0,
+      "max_rank": 3,
+      "allocatable": 0,
+      "character_restriction": "",
+      "name_en": "Living Abilities Auto-Unlock",
+      "name_ko": "능력 메뉴 규칙 (포인트 배분 없음)",
+      "effect_summary": "능력(패시브 Lv3 / 전술 Q Lv6 / 궁극 E Lv9)은 레벨 도달 시 자동 해금됩니다. 포인트 투자 대상이 아니며 Lv100 프레스티지 후 타 캐릭터 교차 장착 가능.",
+      "min_branch_points": 0,
+      "min_level": 3,
+      "is_capstone": 0,
+      "source_url": "https://store.steampowered.com/app/1752080/HUNGER/",
+      "verified_date": "2026-12-17",
+      "game_build": "EA 1.0 Hotfix 2 (Steam Build 27261870)",
+      "license_note": "Publicly viewable game mechanics summarized in original Korean/English text; no third-party images, verbatim copy, or private API data redistributed.",
+      "verification_status": "rule"
+    },
+    {
+      "skill_id": "rule_xp_mastery_milestones",
+      "branch": "xp_unlock",
+      "menu_kind": "xp_unlock",
+      "tier": 0,
+      "max_rank": 100,
+      "allocatable": 0,
+      "character_restriction": "",
+      "name_en": "XP & Mastery Point Milestones",
+      "name_ko": "경험치·해금 구간 규칙",
+      "effect_summary": "Lv3/6/9 캐릭터 능력 해금 → Lv10 첫 숙련 포인트 획득(이후 레벨당 +1, Lv100 최대 91pt) → Lv45 최단 Tier8 Capstone 도달(36pt) → Lv100 프레스티지(창고·직업·평판 유지).",
+      "min_branch_points": 0,
+      "min_level": 1,
+      "is_capstone": 0,
+      "source_url": "https://steamcommunity.com/app/1752080/allnews/",
+      "verified_date": "2026-12-17",
+      "game_build": "EA 1.0 Hotfix 2 (Steam Build 27261870)",
+      "license_note": "Publicly viewable game mechanics summarized in original Korean/English text; no third-party images, verbatim copy, or private API data redistributed.",
+      "verification_status": "rule"
+    },
+    {
+      "skill_id": "prof_scavenger",
+      "branch": "profession",
+      "menu_kind": "profession",
+      "tier": 1,
+      "max_rank": 300,
+      "allocatable": 0,
+      "character_restriction": "",
+      "name_en": "Scavenger (Gathering)",
+      "name_ko": "수집가 (채집 · 금속/직물)",
+      "effect_summary": "Making Dough(반죽 만들기) 완료 후 샤토 50은 해금. 복식 제작자·야금술사 연계. 구간 해금: Lv1 납·삼베 / Lv75 구리·리넨 / Lv150 철·면 / Lv225 은·양모 / Lv300 금·실크.",
+      "min_branch_points": 0,
+      "min_level": 1,
+      "is_capstone": 0,
+      "source_url": "https://hunger.th.gl/guides/all-professions",
+      "verified_date": "2026-12-17",
+      "game_build": "EA 1.0 Hotfix 2 (Steam Build 27261870)",
+      "license_note": "Publicly viewable game mechanics summarized in original Korean/English text; no third-party images, verbatim copy, or private API data redistributed.",
+      "verification_status": "verified"
+    },
+    {
+      "skill_id": "prof_naturalist",
+      "branch": "profession",
+      "menu_kind": "profession",
+      "tier": 1,
+      "max_rank": 300,
+      "allocatable": 0,
+      "character_restriction": "",
+      "name_en": "Naturalist (Gathering)",
+      "name_ko": "박물학자 (채집 · 식물/약초)",
+      "effect_summary": "초원·숲 약초와 유기 재료 채집. 의사(의약품)·요리사(음식) 제작 재료 공급. 숙련 구간: 1 / 75 / 150 / 225 / 300.",
+      "min_branch_points": 0,
+      "min_level": 1,
+      "is_capstone": 0,
+      "source_url": "https://hunger.th.gl/guides/all-professions",
+      "verified_date": "2026-12-17",
+      "game_build": "EA 1.0 Hotfix 2 (Steam Build 27261870)",
+      "license_note": "Publicly viewable game mechanics summarized in original Korean/English text; no third-party images, verbatim copy, or private API data redistributed.",
+      "verification_status": "verified"
+    },
+    {
+      "skill_id": "prof_conservator",
+      "branch": "profession",
+      "menu_kind": "profession",
+      "tier": 1,
+      "max_rank": 300,
+      "allocatable": 0,
+      "character_restriction": "",
+      "name_en": "Conservator (Gathering)",
+      "name_ko": "보존가 (채집 · 부품/기술)",
+      "effect_summary": "구세계 기계 부품·기술 재료 회수 및 정제. Artificer(도구·함정)·Gunsmith(총기·탄약) 연계. 숙련 구간: 1 / 75 / 150 / 225 / 300.",
+      "min_branch_points": 0,
+      "min_level": 1,
+      "is_capstone": 0,
+      "source_url": "https://hunger.th.gl/guides/all-professions",
+      "verified_date": "2026-12-17",
+      "game_build": "EA 1.0 Hotfix 2 (Steam Build 27261870)",
+      "license_note": "Publicly viewable game mechanics summarized in original Korean/English text; no third-party images, verbatim copy, or private API data redistributed.",
+      "verification_status": "verified"
+    },
+    {
+      "skill_id": "prof_outfitter",
+      "branch": "profession",
+      "menu_kind": "profession",
+      "tier": 2,
+      "max_rank": 300,
+      "allocatable": 0,
+      "character_restriction": "",
+      "name_en": "Outfitter (Crafting)",
+      "name_ko": "복식 제작자 (제작 · 가방/방어구/락박스)",
+      "effect_summary": "가방·힙백·락박스·방어구 제작 (수집가와 최적 조합). 인벤토리 확장과 보관 효율 중심 비전투 제작 추천.",
+      "min_branch_points": 0,
+      "min_level": 1,
+      "is_capstone": 0,
+      "source_url": "https://hunger-companion.com/professions/advisor",
+      "verified_date": "2026-12-17",
+      "game_build": "EA 1.0 Hotfix 2 (Steam Build 27261870)",
+      "license_note": "Publicly viewable game mechanics summarized in original Korean/English text; no third-party images, verbatim copy, or private API data redistributed.",
+      "verification_status": "verified"
+    },
+    {
+      "skill_id": "prof_physician",
+      "branch": "profession",
+      "menu_kind": "profession",
+      "tier": 2,
+      "max_rank": 300,
+      "allocatable": 0,
+      "character_restriction": "",
+      "name_en": "Physician (Crafting)",
+      "name_ko": "의사 (제작 · 의약품/앰풀)",
+      "effect_summary": "앰풀·강장제 등 생존 소모품 제작 (자연학자 연계). 출격 보급 비용 절감.",
+      "min_branch_points": 0,
+      "min_level": 1,
+      "is_capstone": 0,
+      "source_url": "https://hunger.th.gl/guides/all-professions",
+      "verified_date": "2026-12-17",
+      "game_build": "EA 1.0 Hotfix 2 (Steam Build 27261870)",
+      "license_note": "Publicly viewable game mechanics summarized in original Korean/English text; no third-party images, verbatim copy, or private API data redistributed.",
+      "verification_status": "verified"
+    },
+    {
+      "skill_id": "prof_cook",
+      "branch": "profession",
+      "menu_kind": "profession",
+      "tier": 2,
+      "max_rank": 300,
+      "allocatable": 0,
+      "character_restriction": "",
+      "name_en": "Cook (Crafting)",
+      "name_ko": "요리사 (제작 · 음식/버프)",
+      "effect_summary": "수색·이동·회복 버프 음식 제작 (자연학자 연계).",
+      "min_branch_points": 0,
+      "min_level": 1,
+      "is_capstone": 0,
+      "source_url": "https://hunger.th.gl/guides/all-professions",
+      "verified_date": "2026-12-17",
+      "game_build": "EA 1.0 Hotfix 2 (Steam Build 27261870)",
+      "license_note": "Publicly viewable game mechanics summarized in original Korean/English text; no third-party images, verbatim copy, or private API data redistributed.",
+      "verification_status": "verified"
+    },
+    {
+      "skill_id": "prof_artificer",
+      "branch": "profession",
+      "menu_kind": "profession",
+      "tier": 2,
+      "max_rank": 300,
+      "allocatable": 0,
+      "character_restriction": "",
+      "name_en": "Artificer (Crafting)",
+      "name_ko": "장인 (제작 · 도구/장갑판)",
+      "effect_summary": "도구·장갑판 등 유틸리티 제작 (보존가 연계).",
+      "min_branch_points": 0,
+      "min_level": 1,
+      "is_capstone": 0,
+      "source_url": "https://hunger.th.gl/guides/all-professions",
+      "verified_date": "2026-12-17",
+      "game_build": "EA 1.0 Hotfix 2 (Steam Build 27261870)",
+      "license_note": "Publicly viewable game mechanics summarized in original Korean/English text; no third-party images, verbatim copy, or private API data redistributed.",
+      "verification_status": "verified"
+    },
+    {
+      "skill_id": "prof_metallurgist",
+      "branch": "profession",
+      "menu_kind": "profession",
+      "tier": 2,
+      "max_rank": 300,
+      "allocatable": 0,
+      "character_restriction": "",
+      "name_en": "Metallurgist (Crafting)",
+      "name_ko": "야금술사 (제작 · 금속 가공)",
+      "effect_summary": "금속 가공품·근접 장비 제작 (수집가 연계).",
+      "min_branch_points": 0,
+      "min_level": 1,
+      "is_capstone": 0,
+      "source_url": "https://hunger.th.gl/guides/all-professions",
+      "verified_date": "2026-12-17",
+      "game_build": "EA 1.0 Hotfix 2 (Steam Build 27261870)",
+      "license_note": "Publicly viewable game mechanics summarized in original Korean/English text; no third-party images, verbatim copy, or private API data redistributed.",
+      "verification_status": "verified"
+    },
+    {
+      "skill_id": "prof_gunsmith",
+      "branch": "profession",
+      "menu_kind": "profession",
+      "tier": 2,
+      "max_rank": 300,
+      "allocatable": 0,
+      "character_restriction": "",
+      "name_en": "Gunsmith (Crafting)",
+      "name_ko": "총기 장인 (제작 · 탄약/총기)",
+      "effect_summary": "탄약·총기 제작 (보존가 연계).",
+      "min_branch_points": 0,
+      "min_level": 1,
+      "is_capstone": 0,
+      "source_url": "https://hunger.th.gl/guides/all-professions",
+      "verified_date": "2026-12-17",
+      "game_build": "EA 1.0 Hotfix 2 (Steam Build 27261870)",
+      "license_note": "Publicly viewable game mechanics summarized in original Korean/English text; no third-party images, verbatim copy, or private API data redistributed.",
+      "verification_status": "verified"
+    }
+  ],
+  "seed_prerequisites": [
+    [
+      "mastery_phys_steel_spine",
+      "mastery_phys_iron_spine",
+      5
+    ],
+    [
+      "mastery_cunning_softly_softly",
+      "mastery_cunning_discerning",
+      5
+    ],
+    [
+      "mastery_cunning_hidden_sherpa",
+      "mastery_cunning_discerning",
+      5
+    ]
+  ],
+  "seed_builds": [
+    {
+      "build_id": "preset_farming_efficiency",
+      "profile_id": 0,
+      "name": "파밍 효율형",
+      "role_kind": "farming",
+      "color_hex": "#14B8A6",
+      "character_type": "",
+      "description": "기교(Cunning) 중심 빠른 수색·안전 탈출·장기 락박스 확장 비전투 파밍 추천 순서.",
+      "is_preset": 1,
+      "source_url": "https://hunger.th.gl/skill-planner",
+      "verified_date": "2026-12-17",
+      "game_build": "EA 1.0 Hotfix 2 (Steam Build 27261870)",
+      "verification_status": "candidate",
+      "steps": [
+        [
+          1,
+          "mastery_cunning_discerning",
+          5,
+          "Tier 1 최우선: 컨테이너 식별 속도 최대 +100%로 파밍 노출 시간 단축"
+        ],
+        [
+          2,
+          "mastery_cunning_alternate_escape",
+          1,
+          "Tier 1: 비밀 탈출구 해금으로 퀘스트 품목 반출 안정성 확보"
+        ],
+        [
+          3,
+          "mastery_cunning_softly_softly",
+          1,
+          "Tier 2(기교 5pt 선행): 문·상자 개방 소음 감소"
+        ],
+        [
+          4,
+          "mastery_cunning_efficient",
+          1,
+          "Tier 2(후보): 전리품 희귀도 자동 정리 편의성"
+        ],
+        [
+          5,
+          "mastery_cunning_pinpoint",
+          1,
+          "Tier 3(기교 10pt 선행·후보): 원거리 전리품 시각 식별 보조"
+        ],
+        [
+          6,
+          "mastery_cunning_bloodhound",
+          1,
+          "Tier 7(기교 30pt 선행·후보): 상위 탐색 유틸리티"
+        ],
+        [
+          7,
+          "mastery_cunning_hidden_sherpa",
+          1,
+          "Tier 8 Capstone(기교 35pt 누적 필수): 락박스 보호 슬롯 +2칸"
+        ]
+      ]
+    },
+    {
+      "build_id": "preset_carry_storage",
+      "profile_id": 0,
+      "name": "보관·운반형",
+      "role_kind": "carry",
+      "color_hex": "#A855F7",
+      "character_type": "",
+      "description": "신체(Physiology) 휴대 칸 확장 + 이동 스태미나 관리 후 기교 락박스 확장으로 이어가는 운반 특화 순서.",
+      "is_preset": 1,
+      "source_url": "https://hunger.th.gl/skill-planner",
+      "verified_date": "2026-12-17",
+      "game_build": "EA 1.0 Hotfix 2 (Steam Build 27261870)",
+      "verification_status": "candidate",
+      "steps": [
+        [
+          1,
+          "mastery_phys_iron_spine",
+          5,
+          "Tier 1: 기본 인벤토리 칸 +5 확장으로 1회 반출량 극대화"
+        ],
+        [
+          2,
+          "mastery_phys_endurance",
+          5,
+          "Tier 1: 장거리 이동 스태미나 소모 -30%"
+        ],
+        [
+          3,
+          "mastery_phys_catching_breath",
+          5,
+          "Tier 2(신체 5pt 선행): 스태미나 회복 지연 단축"
+        ],
+        [
+          4,
+          "mastery_phys_steel_spine",
+          5,
+          "Tier 5(Iron Spine 5랭크 + 신체 20pt 선행): 인벤토리 칸 추가 +5(총 +10칸)"
+        ],
+        [
+          5,
+          "mastery_cunning_discerning",
+          5,
+          "기교 Tier 1: 늘어난 가방을 빠르게 채우기 위한 수색 속도 향상"
+        ],
+        [
+          6,
+          "mastery_cunning_hidden_sherpa",
+          1,
+          "장기 목표(기교 35pt 누적 필요): 락박스 보호 칸 +2"
+        ]
+      ]
+    },
+    {
+      "build_id": "preset_gather_craft",
+      "profile_id": 0,
+      "name": "채집·제작형",
+      "role_kind": "crafting",
+      "color_hex": "#F97316",
+      "character_type": "",
+      "description": "수집가+복식 제작자 등 채집·제작 루프에 맞춘 수색·운반·저소음 탈출 균형 순서.",
+      "is_preset": 1,
+      "source_url": "https://hunger.th.gl/guides/all-professions",
+      "verified_date": "2026-12-17",
+      "game_build": "EA 1.0 Hotfix 2 (Steam Build 27261870)",
+      "verification_status": "candidate",
+      "steps": [
+        [
+          1,
+          "mastery_cunning_discerning",
+          5,
+          "채집 노드·상자 파밍 속도 우선 확보"
+        ],
+        [
+          2,
+          "mastery_phys_iron_spine",
+          5,
+          "가공 재료 대량 운반용 휴대 칸 +5"
+        ],
+        [
+          3,
+          "mastery_cunning_alternate_escape",
+          1,
+          "재료 반출용 비밀 탈출구 확보"
+        ],
+        [
+          4,
+          "mastery_phys_endurance",
+          5,
+          "채집 동선 이동 효율 개선"
+        ],
+        [
+          5,
+          "mastery_cunning_softly_softly",
+          1,
+          "상자·문 상호작용 소음 감소"
+        ],
+        [
+          6,
+          "mastery_surv_detect_trap",
+          1,
+          "후보: 고밀도 채집 구역 함정 회피 보조"
+        ],
+        [
+          7,
+          "mastery_phys_steel_spine",
+          5,
+          "후반 대용량 재료 운반(+5칸 추가, 선행 조건 확인)"
+        ]
+      ]
+    }
+  ],
+  "profession_tiers": [
+    [
+      1,
+      "Apprentice (수습)"
+    ],
+    [
+      75,
+      "Journeyman (숙련공)"
+    ],
+    [
+      150,
+      "Expert (전문가)"
+    ],
+    [
+      225,
+      "Artisan (장인)"
+    ],
+    [
+      300,
+      "Mastercrafter (대가)"
+    ]
+  ],
+  "profession_pairs": {
+    "scavenger": {
+      "kind": "채집",
+      "partners": [
+        "outfitter",
+        "metallurgist"
+      ],
+      "materials_by_tier": {
+        "1": "Lead Ore / Burlap (납·삼베)",
+        "75": "Copper Ore / Linen (구리·리넨)",
+        "150": "Iron Ore / Cotton (철·면)",
+        "225": "Silver Ore / Fine Wool (은·양모)",
+        "300": "Gold Ore / Silk (금·실크)"
+      }
+    },
+    "naturalist": {
+      "kind": "채집",
+      "partners": [
+        "physician",
+        "cook"
+      ],
+      "materials_by_tier": {
+        "1": "기초 약초·식물 재료",
+        "75": "중급 약초·향신료",
+        "150": "고급 추출 식물",
+        "225": "희귀 약용 재료",
+        "300": "최상급 자연 재료"
+      }
+    },
+    "conservator": {
+      "kind": "채집",
+      "partners": [
+        "artificer",
+        "gunsmith"
+      ],
+      "materials_by_tier": {
+        "1": "기초 기계 부품·고철",
+        "75": "정밀 부품",
+        "150": "화약·기계 장치",
+        "225": "희귀 구세계 부품",
+        "300": "최상급 유물 기술 부품"
+      }
+    },
+    "outfitter": {
+      "kind": "제작",
+      "partners": [
+        "scavenger"
+      ],
+      "materials_by_tier": {}
+    },
+    "metallurgist": {
+      "kind": "제작",
+      "partners": [
+        "scavenger"
+      ],
+      "materials_by_tier": {}
+    },
+    "physician": {
+      "kind": "제작",
+      "partners": [
+        "naturalist"
+      ],
+      "materials_by_tier": {}
+    },
+    "cook": {
+      "kind": "제작",
+      "partners": [
+        "naturalist"
+      ],
+      "materials_by_tier": {}
+    },
+    "artificer": {
+      "kind": "제작",
+      "partners": [
+        "conservator"
+      ],
+      "materials_by_tier": {}
+    },
+    "gunsmith": {
+      "kind": "제작",
+      "partners": [
+        "conservator"
+      ],
+      "materials_by_tier": {}
+    }
+  }
+}

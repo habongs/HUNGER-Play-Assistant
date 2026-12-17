@@ -1,0 +1,37 @@
+{
+  "items": [
+    {
+      "id": "eft_ledx",
+      "en": "LEDX Skin Transilluminator",
+      "ko": "LEDX 피부 투조기",
+      "category": "Medical",
+      "rarity": "Rare",
+      "base_price": 650000,
+      "max_stack": 1,
+      "tier": "S",
+      "quests": ["[메인] 테라피스트 · 개인 병원 × 1", "[하이드아웃] 의무실 Lv.3 × 1"]
+    },
+    {
+      "id": "eft_bolts",
+      "en": "Bolts",
+      "ko": "볼트",
+      "category": "Barter",
+      "rarity": "Common",
+      "base_price": 28000,
+      "max_stack": 1,
+      "tier": "B",
+      "quests": ["[하이드아웃] 작업대 Lv.1 × 2"]
+    },
+    {
+      "id": "eft_salewa",
+      "en": "Salewa First Aid Kit",
+      "ko": "살레와 구급상자",
+      "category": "Medical",
+      "rarity": "Uncommon",
+      "base_price": 34000,
+      "max_stack": 1,
+      "tier": "A",
+      "quests": ["[메인] 테라피스트 · 물자 부족 × 3"]
+    }
+  ]
+}

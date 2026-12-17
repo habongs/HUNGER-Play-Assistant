@@ -184,6 +184,19 @@
       "reference_candidate": "참고 후보"
     }
   },
+  "safety": {
+    "anti_cheat_name": "Easy Anti-Cheat (EAC)",
+    "genre": "extraction",
+    "risk_level": "low_moderate",
+    "overlay_policy": "allowed_opt_in",
+    "policy_version": "2026.12-v1",
+    "summary_ko": "HUNGER는 Easy Anti-Cheat(EAC)를 사용합니다. 본 어시스턴트는 게임 메모리·DLL·패킷·파일·입력(매크로)에 일절 접근하지 않는 외부 읽기 전용 비전투 컴패니언이나, 서드파티 화면 캡처/오버레이 사용에 따른 공식 EULA 제18·21조 최종 책임은 사용자 본인에게 있습니다.",
+    "bullet_warnings": [
+      "듀얼 모니터 웹 대시보드(127.0.0.1:4173) 중심 사용 시 프레임 저하 0% · 화면 오버레이 노출 0%로 가장 안전합니다.",
+      "인게임 오버레이(F6) 사용 시 테두리 없는 창모드가 필요하며, 필요할 때만 켜고 즉시 완전 숨김(Hide) 토글로 운용하세요.",
+      "실시간 패링/공격 보조, 발소리 시각화, 무기 피해량 계산기 등 전투 개입 기능은 영구 배제되어 있습니다."
+    ]
+  },
   "metadata": {
     "engine": "Unreal Engine 5",
     "steam_app_id": "1752080",

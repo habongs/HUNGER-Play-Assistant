@@ -10,8 +10,6 @@ from __future__ import annotations
 import json
 from typing import Any
 
-from recommendation import sync_catalog_objectives
-
 
 def list_translation_batches(store, *, preview_limit: int = 6) -> dict[str, Any]:
     """Return current localization status and chronological patch batches (newest first)."""
@@ -170,6 +168,8 @@ def rollback_translation_batch(
             ).fetchone()
             new_hash = str(rem["hash"]) if rem else ""
             store.set("loc_hash", new_hash)
+
+        from recommendation import sync_catalog_objectives
 
         sync_catalog_objectives(store)
         db.execute(

@@ -13,6 +13,8 @@ import tkinter as tk
 from tkinter import filedialog, ttk
 
 from core.app_log import get_logger
+from core.game_spec import get_active_game_spec
+from core.safety_gate import is_overlay_permitted
 from core.capture_backends import create_best_capture_backend
 from core.frame_broker import SharedFrameBroker
 from core.hud_context import resolve_hud_context
@@ -274,6 +276,12 @@ class HoverBar:
 
     def start(self):
         if self.session:
+            return
+        active_spec = getattr(self.app, "game_spec", None) or get_active_game_spec()
+        if not is_overlay_permitted(active_spec):
+            self.status(
+                f"[{active_spec.display_name}] 안티치트 안전 정책(보조 모니터 전용 모드)에 의해 인게임 오버레이·화면 캡처가 자동 차단되었습니다."
+            )
             return
         self.app.hud_button.configure(text="인식 시작 F6")
         if sys.platform != "win32":
@@ -574,6 +582,13 @@ class HoverBar:
 
     def start_full_slot(self):
         if self.full_session:
+            return
+        active_spec = getattr(self.app, "game_spec", None) or get_active_game_spec()
+        if not is_overlay_permitted(active_spec):
+            self.full_slot_var.set(False)
+            self.status(
+                f"[{active_spec.display_name}] 보조 모니터 전용 안전 모드에서는 전체 슬롯 오버레이를 사용할 수 없습니다."
+            )
             return
         if not HAS_OPENCV or sys.platform != "win32":
             self.full_slot_var.set(False)

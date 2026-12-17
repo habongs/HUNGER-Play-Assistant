@@ -246,7 +246,6 @@ class TranslationRollbackAndRestApiTests(unittest.TestCase):
     def test_translation_history_undo_restore_reset_and_game_select_e2e(self):
         health = self._req("GET", "/api/health")
         self.assertEqual(health["version"], APP_VERSION)
-        self.assertEqual(APP_VERSION, "1.3.0")
 
         # 1. Inspect initial 3 translation batches
         hist = self._req("GET", "/api/translations/history")

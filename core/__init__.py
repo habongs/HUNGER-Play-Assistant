@@ -15,6 +15,7 @@ from core.frame_broker import (
     SharedFrameBroker,
     compute_fast_fingerprint,
 )
+from core.game_data_loader import clear_game_data_cache, game_data_path, load_game_json
 from core.game_pack import (
     GamePackInfo,
     LauncherConfig,
@@ -36,6 +37,7 @@ from core.icon_override import (
 from core.matching_math import extract_fused_template_features, fused_descriptor_dim
 from core.native_ocr import NativeOcrResult, NativeWinRtOcrEngine, OcrLineBox, OcrWordBox, detect_ocr_backends
 from core.paths import app_home_dir, is_frozen, resolve_resource, resource_root
+from core.safety_gate import acknowledge_game_safety, evaluate_hub_state, is_overlay_permitted
 from core.system_tray import (
     SystemTrayController,
     TrayMenuItem,
@@ -73,6 +75,7 @@ from core.game_spec import (
     QuestTagRuleSpec,
     RecommendationSpec,
     RegionCropSpec,
+    SafetyProfileSpec,
     VisionGridSpec,
     WindowMatchSpec,
     game_spec_from_dict,
@@ -128,6 +131,7 @@ __all__ = [
     "QuestTagRuleSpec",
     "RecommendationSpec",
     "RegionCropSpec",
+    "SafetyProfileSpec",
     "SampleMetadata",
     "SharedFrameBroker",
     "SystemTrayController",
@@ -137,6 +141,7 @@ __all__ = [
     "VisionGridSpec",
     "WindowMatchSpec",
     "WindowsHotkeySampleCollector",
+    "acknowledge_game_safety",
     "app_home_dir",
     "build_post_raid_triage",
     "build_slot_mask_rows",
@@ -145,6 +150,7 @@ __all__ = [
     "build_tray_tooltip",
     "cadence_to_cycle_with_spec",
     "capture_foreground_game_sample",
+    "clear_game_data_cache",
     "compute_fast_fingerprint",
     "compute_hover_capture_box",
     "compute_region_crop_box",
@@ -162,21 +168,25 @@ __all__ = [
     "discover_game_packs",
     "encode_bgra_to_png",
     "ensure_exe_icon_file",
+    "evaluate_hub_state",
     "expected_pitch_for_width",
     "extract_fused_template_features",
     "forget_item_templates",
     "format_currency",
     "fused_descriptor_dim",
+    "game_data_path",
     "game_spec_from_dict",
     "get_active_game_spec",
     "get_game_spec",
     "get_item_template_stats",
     "import_folder_screenshots",
     "is_frozen",
+    "is_overlay_permitted",
     "is_valid_slot_rect",
     "list_registered_games",
     "list_samples",
     "list_translation_batches",
+    "load_game_json",
     "load_game_spec",
     "load_launcher_config",
     "matches_game_window",

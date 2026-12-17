@@ -22,26 +22,17 @@ from auto_stock_sync import (
     commit_stock_sync,
     undo_last_stock_sync,
 )
+from core.api_platform_mixin import PlatformAndSafetyAPIMixin
 from core.app_log import get_logger
 from core.currency import format_currency, value_per_slot
 
 _LOG = get_logger("api_service")
-from core.game_pack import discover_game_packs, load_launcher_config, run_preflight_check, save_launcher_config
 from core.game_spec import GameSpec, get_active_game_spec
-from core.icon_override import forget_item_templates, get_item_template_stats, reassign_item_templates
-from core.translation_rollback import list_translation_batches, rollback_translation_batch
-from core.triage import build_post_raid_triage, deposit_bag_to_stash
+from core.safety_gate import is_overlay_permitted
 from core.sample_collector import (
     FolderWatchSampleCollector,
-    HOTKEY_VK_MAP,
-    VALID_SAMPLE_TAGS,
     WindowsHotkeySampleCollector,
     default_samples_dir,
-    delete_sample,
-    detect_screenshot_dirs,
-    import_folder_screenshots,
-    list_samples,
-    resolve_sample_image_path,
 )
 from economy import Economy
 from growth import GrowthGuide, _PROF_KO_BY_KEY, mastery_plan_to_dict
@@ -60,7 +51,7 @@ from raid_briefing import build_raid_briefing
 from recommendation import DEFAULT_PRICE, evaluate_item
 from stash_planner import get_stash_config, plan_stash_cleanup, save_stash_config
 
-APP_VERSION = "1.3.0"
+APP_VERSION = "2.0.0"
 _MAP_IMAGE_FILES = {
     "jacques_bridge": "Jacques Bridge.png",
     "sarlat_farm": "Sarlat Farm.png",
@@ -97,7 +88,7 @@ def _clean_optional_int(val: Any, field_name: str) -> int | None:
     return val
 
 
-class AssistantAPIService:
+class AssistantAPIService(PlatformAndSafetyAPIMixin):
     """Serialized JSON facade over Store, Planner, ProfileManager, and recommendation."""
 
     def __init__(
@@ -226,6 +217,10 @@ class AssistantAPIService:
                     "legend": dict(self.spec.recommendation.legend),
                     "icon_first_enabled": self.spec.vision.icon_first.enabled,
                     "always_ocr_categories": list(self.spec.vision.icon_first.always_ocr_categories),
+                    "overlay_permitted": is_overlay_permitted(self.spec),
+                    "anti_cheat_name": self.spec.safety.anti_cheat_name,
+                    "overlay_policy": self.spec.safety.overlay_policy,
+                    "genre": self.spec.safety.genre,
                 },
                 "runtime": {
                     "opencv_available": has_cv2,
@@ -732,60 +727,6 @@ class AssistantAPIService:
             return self.get_growth()
 
     # ------------------------------------------------------------------
-    # Sample Collector (Mode A: F10 Hotkey / Mode B: Steam F12 Folder)
-    # ------------------------------------------------------------------
-    def get_samples_overview(self, *, limit: int = 80) -> dict[str, Any]:
-        with self._lock:
-            items = list_samples(self.samples_dir, limit=limit)
-            return {
-                "samples_dir": str(self.samples_dir),
-                "total": len(items),
-                "samples": items,
-                "mode_a_hotkey": self.hotkey_collector.status(),
-                "mode_b_watch": self.folder_watcher.status(),
-                "detected_dirs": detect_screenshot_dirs(self.spec),
-                "available_hotkeys": list(HOTKEY_VK_MAP.keys()),
-                "available_tags": list(VALID_SAMPLE_TAGS),
-            }
-
-    def configure_hotkey_collector(self, *, enabled: bool, hotkey: str = "F3", tag: str = "auto") -> dict[str, Any]:
-        with self._lock:
-            if enabled:
-                st = self.hotkey_collector.start(hotkey=hotkey, tag=tag)
-            else:
-                st = self.hotkey_collector.stop()
-            return {"mode_a_hotkey": st}
-
-    def configure_folder_watcher(self, *, enabled: bool, watch_dir: str = "", tag: str = "f12") -> dict[str, Any]:
-        with self._lock:
-            if enabled:
-                st = self.folder_watcher.start(watch_dir=watch_dir, tag=tag)
-            else:
-                st = self.folder_watcher.stop()
-            return {"mode_b_watch": st}
-
-    def import_samples_from_folder(self, source_dir: str, *, tag: str = "f12") -> dict[str, Any]:
-        if not source_dir:
-            raise ValueError("가져올 스크린샷 폴더 경로를 입력하세요.")
-        with self._lock:
-            res = import_folder_screenshots(
-                source_dir,
-                samples_dir=self.samples_dir,
-                spec=self.spec,
-                tag=tag or "f12",
-                source_label="folder_import",
-            )
-            return res
-
-    def get_sample_image_path(self, sample_id: str) -> Path:
-        return resolve_sample_image_path(self.samples_dir, sample_id)
-
-    def delete_sample_by_id(self, sample_id: str) -> dict[str, Any]:
-        with self._lock:
-            delete_sample(self.samples_dir, sample_id)
-            return {"ok": True, "deleted": sample_id}
-
-    # ------------------------------------------------------------------
     # Stash Capacity & Cleanup Planner (v0.7.4 — read-only advice)
     # ------------------------------------------------------------------
     def get_stash_cleanup(
@@ -1185,98 +1126,3 @@ class AssistantAPIService:
                     self.store.set("vision.engine.v1", eng)
             self.store.invalidate_caches()
             return {"ok": True, "settings": self.get_overlay_settings()}
-
-    # ------------------------------------------------------------------
-    # v1.1.0: Post-Raid Triage, Preflight Self-Check & Multi-Game Packs
-    # ------------------------------------------------------------------
-    def get_triage(self, *, high_price: int | None = None) -> dict[str, Any]:
-        with self._lock:
-            self._sync_external()
-            return build_post_raid_triage(self.store, spec=self.spec, high_price=high_price)
-
-    def deposit_triage(self, body: dict[str, Any] | None = None) -> dict[str, Any]:
-        payload = body if isinstance(body, dict) else {}
-        raw_ids = payload.get("item_ids")
-        item_ids = [str(i) for i in raw_ids] if isinstance(raw_ids, list) else None
-        only_keep = bool(payload.get("only_keep_buckets", False))
-        with self._lock:
-            self._sync_external()
-            res = deposit_bag_to_stash(
-                self.store,
-                item_ids=item_ids,
-                only_keep_buckets=only_keep,
-                spec=self.spec,
-            )
-            res["triage"] = build_post_raid_triage(self.store, spec=self.spec)
-            return res
-
-    def get_preflight(self) -> dict[str, Any]:
-        with self._lock:
-            self._sync_external()
-            return run_preflight_check(self.store, spec=self.spec)
-
-    def list_game_packs(self, *, include_templates: bool = False) -> dict[str, Any]:
-        packs = discover_game_packs(include_templates=include_templates)
-        cfg = load_launcher_config(self._launcher_config_path)
-        return {
-            "active_game_id": self.spec.game_id,
-            "launcher_config": asdict(cfg),
-            "packs": [asdict(p) for p in packs],
-        }
-
-    def select_game_pack(self, body: dict[str, Any]) -> dict[str, Any]:
-        payload = body if isinstance(body, dict) else {}
-        gid = payload.get("game_id")
-        clean_gid = str(gid).strip().lower() if gid is not None and str(gid).strip() else None
-        min_tray = payload.get("start_minimized_to_tray")
-        clean_tray = bool(min_tray) if min_tray is not None else None
-        cfg = save_launcher_config(
-            active_game_id=clean_gid,
-            start_minimized_to_tray=clean_tray,
-            config_path=self._launcher_config_path,
-        )
-        return {
-            "ok": True,
-            "requires_restart": cfg.active_game_id != self.spec.game_id,
-            "launcher_config": asdict(cfg),
-            "games": self.list_game_packs(include_templates=True),
-        }
-
-    # ------------------------------------------------------------------
-    # v1.2.0: 1-Click Icon Template Stats, Forget & Reassign
-    # ------------------------------------------------------------------
-    def get_vision_templates(self, *, item_id: str | None = None) -> dict[str, Any]:
-        with self._lock:
-            self._sync_external()
-            clean_id = (item_id or "").strip() or None
-            return get_item_template_stats(self.store, item_id=clean_id)
-
-    def forget_vision_templates(self, body: dict[str, Any]) -> dict[str, Any]:
-        with self._lock:
-            self._sync_external()
-            iid = str(body.get("item_id") or "").strip()
-            inc_conf = bool(body.get("include_confirmed", False))
-            return forget_item_templates(self.store, iid, include_confirmed=inc_conf)
-
-    def reassign_vision_templates(self, body: dict[str, Any]) -> dict[str, Any]:
-        with self._lock:
-            self._sync_external()
-            src = str(body.get("from_item_id") or "").strip()
-            dst = str(body.get("to_item_id") or "").strip()
-            return reassign_item_templates(self.store, src, dst)
-
-    # ------------------------------------------------------------------
-    # v1.3.0: Korean Patch Translation History & 1-Click Rollback
-    # ------------------------------------------------------------------
-    def get_translation_history(self, *, preview_limit: int = 6) -> dict[str, Any]:
-        with self._lock:
-            self._sync_external()
-            return list_translation_batches(self.store, preview_limit=preview_limit)
-
-    def rollback_translations(self, body: dict[str, Any] | None = None) -> dict[str, Any]:
-        payload = body if isinstance(body, dict) else {}
-        mode = str(payload.get("mode") or "undo_latest").strip()
-        target_sha = str(payload.get("target_sha") or "").strip() or None
-        with self._lock:
-            self._sync_external()
-            return rollback_translation_batch(self.store, mode=mode, target_sha=target_sha)

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 import importlib.util
 import json
 import os
@@ -31,6 +31,13 @@ class GamePackInfo:
     currency_symbol: str
     has_data_dir: bool
     capabilities: dict[str, bool]
+    genre: str = "extraction"
+    anti_cheat_name: str = ""
+    risk_level: str = "moderate"
+    overlay_policy: str = "allowed_opt_in"
+    policy_version: str = "2026.12-v1"
+    safety_summary_ko: str = ""
+    safety_warnings: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -44,11 +51,13 @@ class PreflightCheckItem:
 
 @dataclass(frozen=True)
 class LauncherConfig:
-    """Persistent user preferences for zero-arg `PlayAssistant.exe` startup."""
+    """Persistent user preferences for zero-arg `PlayAssistant.exe` startup & Safety Hub."""
 
     active_game_id: str = "hunger"
     port: int = 4173
     start_minimized_to_tray: bool = False
+    skip_hub_on_startup: bool = False
+    acknowledged_policies: dict[str, str] = field(default_factory=dict)
 
 
 def default_launcher_config_path() -> Path:
@@ -72,7 +81,20 @@ def load_launcher_config(config_path: str | Path | None = None) -> LauncherConfi
         if not 1 <= port <= 65535:
             port = 4173
         tray = bool(raw.get("start_minimized_to_tray", False))
-        return LauncherConfig(active_game_id=gid, port=port, start_minimized_to_tray=tray)
+        skip_hub = bool(raw.get("skip_hub_on_startup", False))
+        raw_ack = raw.get("acknowledged_policies")
+        ack = (
+            {str(k).strip().lower(): str(v).strip() for k, v in raw_ack.items() if str(k).strip() and str(v).strip()}
+            if isinstance(raw_ack, dict)
+            else {}
+        )
+        return LauncherConfig(
+            active_game_id=gid,
+            port=port,
+            start_minimized_to_tray=tray,
+            skip_hub_on_startup=skip_hub,
+            acknowledged_policies=ack,
+        )
     except Exception:
         return LauncherConfig()
 
@@ -82,6 +104,8 @@ def save_launcher_config(
     active_game_id: str | None = None,
     port: int | None = None,
     start_minimized_to_tray: bool | None = None,
+    skip_hub_on_startup: bool | None = None,
+    acknowledged_policies: dict[str, str] | None = None,
     config_path: str | Path | None = None,
 ) -> LauncherConfig:
     path = Path(config_path) if config_path is not None else default_launcher_config_path()
@@ -103,11 +127,20 @@ def save_launcher_config(
         next_port = p_int
 
     next_tray = cur.start_minimized_to_tray if start_minimized_to_tray is None else bool(start_minimized_to_tray)
+    next_skip = cur.skip_hub_on_startup if skip_hub_on_startup is None else bool(skip_hub_on_startup)
+    next_ack = dict(cur.acknowledged_policies)
+    if acknowledged_policies is not None:
+        for k, v in acknowledged_policies.items():
+            ck, cv = str(k).strip().lower(), str(v).strip()
+            if ck and cv:
+                next_ack[ck] = cv
 
     updated = LauncherConfig(
         active_game_id=next_gid,
         port=next_port,
         start_minimized_to_tray=next_tray,
+        skip_hub_on_startup=next_skip,
+        acknowledged_policies=next_ack,
     )
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(asdict(updated), ensure_ascii=False, indent=2), encoding="utf-8")
@@ -147,12 +180,20 @@ def discover_game_packs(
                 currency_symbol=spec.currency.base_unit_symbol,
                 has_data_dir=(spec_file.parent / "data").is_dir(),
                 capabilities={
-                    "icon_first": spec.vision.icon_first.enabled,
+                    "icon_first": spec.vision.icon_first.enabled and spec.safety.overlay_policy != "second_screen_only",
+                    "in_game_overlay": spec.safety.overlay_policy != "second_screen_only",
                     "quests": bool(spec.quest_tags.tag_regex),
                     "maps": bool(meta.get("supports_maps", spec.game_id == "hunger")),
                     "growth": bool(meta.get("supports_growth", spec.game_id == "hunger")),
                     "weapon_locker": bool(meta.get("supports_weapon_locker", spec.game_id == "hunger")),
                 },
+                genre=spec.safety.genre,
+                anti_cheat_name=spec.safety.anti_cheat_name,
+                risk_level=spec.safety.risk_level,
+                overlay_policy=spec.safety.overlay_policy,
+                policy_version=spec.safety.policy_version,
+                safety_summary_ko=spec.safety.summary_ko,
+                safety_warnings=spec.safety.bullet_warnings,
             )
         )
     return packs

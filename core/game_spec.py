@@ -195,6 +195,25 @@ class RecommendationSpec:
 
 
 @dataclass(frozen=True)
+class SafetyProfileSpec:
+    """Declarative anti-cheat risk disclosure & permitted companion mode per game pack."""
+
+    anti_cheat_name: str = "Third-Party Anti-Cheat"
+    genre: str = "extraction"  # 'extraction' | 'tactical_fps' | 'rpg'
+    risk_level: str = "moderate"  # 'low_moderate' | 'moderate' | 'strict_second_screen'
+    overlay_policy: str = "allowed_opt_in"  # 'allowed_opt_in' | 'second_screen_only'
+    policy_version: str = "2026.12-v1"
+    summary_ko: str = (
+        "본 도구는 게임 메모리·DLL·패킷·파일·입력 자동화(매크로)에 일절 개입하지 않는 비전투 정보 보조 도구입니다. "
+        "다만 외부 화면 캡처/오버레이 사용에 대한 최종 약관(EULA) 해석 및 계정 책임은 사용자 본인에게 있습니다."
+    )
+    bullet_warnings: tuple[str, ...] = (
+        "전투 보조(에임·패링·발소리 시각화·적 식별) 기능은 영구 제외되어 있습니다.",
+        "프레임 보호와 안전을 위해 보조 모니터(듀얼 모니터 웹 대시보드) 활용을 권장합니다.",
+    )
+
+
+@dataclass(frozen=True)
 class GameSpec:
     """Top-level declarative specification for any supported game."""
 
@@ -208,6 +227,7 @@ class GameSpec:
     vision: VisionGridSpec
     quest_tags: QuestTagRuleSpec
     recommendation: RecommendationSpec
+    safety: SafetyProfileSpec = field(default_factory=SafetyProfileSpec)
     metadata: dict[str, Any] = field(default_factory=dict)
 
 
@@ -368,6 +388,23 @@ def game_spec_from_dict(data: dict[str, Any]) -> GameSpec:
         status_labels={str(k): str(v) for k, v in rec_d.get("status_labels", {}).items()},
     )
 
+    saf_d = data.get("safety", {})
+    raw_bullets = saf_d.get("bullet_warnings")
+    bullets = (
+        tuple(str(b) for b in raw_bullets)
+        if isinstance(raw_bullets, (list, tuple)) and raw_bullets
+        else SafetyProfileSpec.bullet_warnings
+    )
+    safety = SafetyProfileSpec(
+        anti_cheat_name=str(saf_d.get("anti_cheat_name", SafetyProfileSpec.anti_cheat_name)),
+        genre=str(saf_d.get("genre", SafetyProfileSpec.genre)),
+        risk_level=str(saf_d.get("risk_level", SafetyProfileSpec.risk_level)),
+        overlay_policy=str(saf_d.get("overlay_policy", SafetyProfileSpec.overlay_policy)),
+        policy_version=str(saf_d.get("policy_version", SafetyProfileSpec.policy_version)),
+        summary_ko=str(saf_d.get("summary_ko", SafetyProfileSpec.summary_ko)),
+        bullet_warnings=bullets,
+    )
+
     return GameSpec(
         game_id=str(data["game_id"]),
         display_name=str(data["display_name"]),
@@ -379,6 +416,7 @@ def game_spec_from_dict(data: dict[str, Any]) -> GameSpec:
         vision=vision,
         quest_tags=quest_tags,
         recommendation=recommendation,
+        safety=safety,
         metadata=dict(data.get("metadata", {})),
     )
 
@@ -393,6 +431,7 @@ def load_game_spec(path: str | Path) -> GameSpec:
 
 _REGISTRY: dict[str, GameSpec] = {}
 _ACTIVE_GAME_ID: str | None = None
+_BUILTIN_GAMES_SCANNED: bool = False
 
 
 def register_game_spec(spec: GameSpec, *, make_active: bool = False) -> GameSpec:
@@ -435,8 +474,10 @@ def get_active_game_spec() -> GameSpec:
 
 
 def _ensure_builtin_games() -> None:
-    if _REGISTRY:
+    global _BUILTIN_GAMES_SCANNED
+    if _BUILTIN_GAMES_SCANNED:
         return
+    _BUILTIN_GAMES_SCANNED = True
     # Lazy discovery of built-in game profiles under games/*/game_spec.json (frozen EXE aware)
     from core.paths import resource_root
 
@@ -447,4 +488,8 @@ def _ensure_builtin_games() -> None:
         if spec_file.parent.name.startswith("_"):
             continue
         spec = load_game_spec(spec_file)
-        register_game_spec(spec, make_active=(spec.game_id == "hunger"))
+        if spec.game_id not in _REGISTRY:
+            register_game_spec(
+                spec,
+                make_active=(_ACTIVE_GAME_ID is None and spec.game_id == "hunger"),
+            )

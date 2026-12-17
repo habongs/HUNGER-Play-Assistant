@@ -1,0 +1,685 @@
+{
+  "verified_date": "2026-12-16",
+  "game_build": "EA 1.0-51930",
+  "default_source_url": "https://hunger-companion.com/ko/quests",
+  "chain_group_labels": {
+    "eloise_main": "엘루아즈 메인",
+    "louis_main": "루이 메인",
+    "piro_main": "피로 메인",
+    "reynauld_main": "레이노 메인",
+    "sweet_main": "스위트 씨 메인",
+    "sweet_side": "스위트 씨 사이드"
+  },
+  "raw_chains": [
+    {
+      "chain_key": "eloise:a_warm_welcome",
+      "quest_id": "[탐험] 엘루아즈 · 따뜻한 환영",
+      "giver": "엘루아즈",
+      "chain_group": "eloise_main",
+      "chain_order": 1,
+      "title_en": "A Warm Welcome",
+      "title_ko_patch": "따뜻한 환영",
+      "title_ko_companion": "따뜻한 환영",
+      "map_id": "chateau",
+      "prereq_keys": []
+    },
+    {
+      "chain_key": "eloise:making_dough",
+      "quest_id": "[메인] 엘루아즈 · 반죽 만들기",
+      "giver": "엘루아즈",
+      "chain_group": "eloise_main",
+      "chain_order": 2,
+      "title_en": "Making Dough",
+      "title_ko_patch": "반죽 만들기",
+      "title_ko_companion": "반죽 만들기",
+      "map_id": "sarlat_farm",
+      "prereq_keys": [
+        "eloise:a_warm_welcome"
+      ]
+    },
+    {
+      "chain_key": "eloise:the_gavroche_family",
+      "quest_id": "[탐험] 엘루아즈 · 가브로슈 가족",
+      "giver": "엘루아즈",
+      "chain_group": "eloise_main",
+      "chain_order": 3,
+      "title_en": "The Gavroche Family",
+      "title_ko_patch": "가브로슈 가족",
+      "title_ko_companion": "가브로슈 가족",
+      "map_id": "jacques_bridge",
+      "prereq_keys": [
+        "eloise:making_dough"
+      ]
+    },
+    {
+      "chain_key": "eloise:last_embers",
+      "quest_id": "[메인] 엘루아즈 · 마지막 불씨",
+      "giver": "엘루아즈",
+      "chain_group": "eloise_main",
+      "chain_order": 4,
+      "title_en": "Last Embers",
+      "title_ko_patch": "마지막 불씨",
+      "title_ko_companion": "마지막 불씨",
+      "map_id": "jacques_bridge",
+      "prereq_keys": [
+        "eloise:the_gavroche_family"
+      ]
+    },
+    {
+      "chain_key": "eloise:mapping_the_front",
+      "quest_id": "[탐험] 엘루아즈 · 전선 지도 그리기",
+      "giver": "엘루아즈",
+      "chain_group": "eloise_main",
+      "chain_order": 5,
+      "title_en": "Mapping The Front",
+      "title_ko_patch": "전선 지도 그리기",
+      "title_ko_companion": "전선 지도 작성",
+      "map_id": "sarlat_farm",
+      "prereq_keys": [
+        "eloise:last_embers"
+      ]
+    },
+    {
+      "chain_key": "eloise:bare_necessities",
+      "quest_id": "[메인] 엘루아즈 · 최소한의 생필품",
+      "giver": "엘루아즈",
+      "chain_group": "eloise_main",
+      "chain_order": 6,
+      "title_en": "Bare Necessities",
+      "title_ko_patch": "꼭 필요한 것들",
+      "title_ko_companion": "최소한의 생필품",
+      "map_id": "jacques_bridge",
+      "prereq_keys": [
+        "eloise:mapping_the_front"
+      ]
+    },
+    {
+      "chain_key": "eloise:ink_in_the_ashes",
+      "quest_id": "[탐험] 엘루아즈 · 잿더미 속의 잉크",
+      "giver": "엘루아즈",
+      "chain_group": "eloise_main",
+      "chain_order": 7,
+      "title_en": "Ink In The Ashes",
+      "title_ko_patch": "잿더미 속의 잉크",
+      "title_ko_companion": "잿더미 속의 잉크",
+      "map_id": "chateau",
+      "prereq_keys": [
+        "eloise:bare_necessities"
+      ]
+    },
+    {
+      "chain_key": "eloise:pushing_back_the_shadows",
+      "quest_id": "[메인] 엘루아즈 · 그림자를 밀어내며",
+      "giver": "엘루아즈",
+      "chain_group": "eloise_main",
+      "chain_order": 8,
+      "title_en": "Pushing Back The Shadows",
+      "title_ko_patch": "어둠 밀어내기",
+      "title_ko_companion": "그림자를 밀어내며",
+      "map_id": "sarlat_farm",
+      "prereq_keys": [
+        "eloise:ink_in_the_ashes"
+      ]
+    },
+    {
+      "chain_key": "eloise:down_from_mount_sinai",
+      "quest_id": "[메인] 엘루아즈 · 시나이산에서 내려와",
+      "giver": "엘루아즈",
+      "chain_group": "eloise_main",
+      "chain_order": 9,
+      "title_en": "Down From Mount Sinai",
+      "title_ko_patch": "시나이산에서 내려와",
+      "title_ko_companion": "시나이산에서 내려와",
+      "map_id": "multi",
+      "prereq_keys": [
+        "eloise:pushing_back_the_shadows"
+      ]
+    },
+    {
+      "chain_key": "eloise:crossing_the_threshold",
+      "quest_id": "[탐험] 엘루아즈 · 문턱을 넘어",
+      "giver": "엘루아즈",
+      "chain_group": "eloise_main",
+      "chain_order": 10,
+      "title_en": "Crossing The Threshold",
+      "title_ko_patch": "문턱을 넘어",
+      "title_ko_companion": "문턱을 넘어",
+      "map_id": "jacques_bridge",
+      "prereq_keys": [
+        "eloise:down_from_mount_sinai"
+      ]
+    },
+    {
+      "chain_key": "louis:still_alive",
+      "quest_id": "[탐험] 루이 · 아직 살아 있다",
+      "giver": "루이",
+      "chain_group": "louis_main",
+      "chain_order": 1,
+      "title_en": "Still Alive",
+      "title_ko_patch": "아직 살아 있다",
+      "title_ko_companion": "아직 살아 있다",
+      "map_id": "multi",
+      "prereq_keys": [
+        "eloise:a_warm_welcome"
+      ]
+    },
+    {
+      "chain_key": "louis:gardons_gambit",
+      "quest_id": "[메인] 루이 · 가르동의 승부수",
+      "giver": "루이",
+      "chain_group": "louis_main",
+      "chain_order": 2,
+      "title_en": "Gardon's Gambit",
+      "title_ko_patch": "가르동의 책략",
+      "title_ko_companion": "가르동의 승부수",
+      "map_id": "jacques_bridge",
+      "prereq_keys": [
+        "louis:still_alive"
+      ]
+    },
+    {
+      "chain_key": "louis:a_friend_in_need",
+      "quest_id": "[탐험] 루이 · 곤경에 처한 친구",
+      "giver": "루이",
+      "chain_group": "louis_main",
+      "chain_order": 3,
+      "title_en": "A Friend In Need",
+      "title_ko_patch": "곤경에 처한 친구",
+      "title_ko_companion": "곤경에 처한 친구",
+      "map_id": "chateau",
+      "prereq_keys": [
+        "louis:gardons_gambit"
+      ]
+    },
+    {
+      "chain_key": "louis:a_gift_for_the_giver",
+      "quest_id": "[메인] 루이 · 베푸는 이를 위한 선물",
+      "giver": "루이",
+      "chain_group": "louis_main",
+      "chain_order": 4,
+      "title_en": "A Gift For The Giver",
+      "title_ko_patch": "베푸는 이를 위한 선물",
+      "title_ko_companion": "베푸는 이를 위한 선물",
+      "map_id": "sarlat_farm",
+      "prereq_keys": [
+        "louis:a_friend_in_need"
+      ]
+    },
+    {
+      "chain_key": "louis:childs_play",
+      "quest_id": "[메인] 루이 · 아이 장난",
+      "giver": "루이",
+      "chain_group": "louis_main",
+      "chain_order": 5,
+      "title_en": "Child's Play",
+      "title_ko_patch": "애들 장난",
+      "title_ko_companion": "식은 죽 먹기",
+      "map_id": "multi",
+      "prereq_keys": [
+        "louis:a_gift_for_the_giver"
+      ]
+    },
+    {
+      "chain_key": "louis:returning_home",
+      "quest_id": "[메인] 루이 · 집으로 돌아가기",
+      "giver": "루이",
+      "chain_group": "louis_main",
+      "chain_order": 6,
+      "title_en": "Returning Home",
+      "title_ko_patch": "집으로 돌아가기",
+      "title_ko_companion": "집으로 돌아가기",
+      "map_id": "sarlat_farm",
+      "prereq_keys": [
+        "louis:childs_play"
+      ]
+    },
+    {
+      "chain_key": "louis:sleeping_eye_mill",
+      "quest_id": "[메인] 루이 · 잠든 눈 제분소",
+      "giver": "루이",
+      "chain_group": "louis_main",
+      "chain_order": 7,
+      "title_en": "Sleeping Eye Mill",
+      "title_ko_patch": "잠든 눈 방앗간",
+      "title_ko_companion": "잠든 눈 제분소",
+      "map_id": "jacques_bridge",
+      "prereq_keys": [
+        "louis:returning_home"
+      ]
+    },
+    {
+      "chain_key": "louis:a_sombre_revelation",
+      "quest_id": "[메인] 루이 · 음울한 진실",
+      "giver": "루이",
+      "chain_group": "louis_main",
+      "chain_order": 8,
+      "title_en": "A Sombre Revelation",
+      "title_ko_patch": "암울한 진실",
+      "title_ko_companion": "음울한 진실",
+      "map_id": "sombre_forest",
+      "prereq_keys": [
+        "louis:sleeping_eye_mill"
+      ]
+    },
+    {
+      "chain_key": "louis:the_black_swordsman",
+      "quest_id": "[탐험] 루이 · 검은 검객",
+      "giver": "루이",
+      "chain_group": "louis_main",
+      "chain_order": 9,
+      "title_en": "The Black Swordsman",
+      "title_ko_patch": "검은 검객",
+      "title_ko_companion": "검은 검객",
+      "map_id": "chateau",
+      "prereq_keys": [
+        "louis:a_sombre_revelation"
+      ]
+    },
+    {
+      "chain_key": "louis:the_last_prisoner",
+      "quest_id": "[메인] 루이 · 마지막 포로",
+      "giver": "루이",
+      "chain_group": "louis_main",
+      "chain_order": 10,
+      "title_en": "The Last Prisoner",
+      "title_ko_patch": "마지막 포로",
+      "title_ko_companion": "마지막 포로",
+      "map_id": "jacques_bridge",
+      "prereq_keys": [
+        "louis:the_black_swordsman"
+      ]
+    },
+    {
+      "chain_key": "piro:remains_of_the_day",
+      "quest_id": "[탐험] 피로 · 남아 있는 나날",
+      "giver": "피로",
+      "chain_group": "piro_main",
+      "chain_order": 1,
+      "title_en": "Remains Of The Day",
+      "title_ko_patch": "남아 있는 나날",
+      "title_ko_companion": "남아 있는 나날",
+      "map_id": "jacques_bridge",
+      "prereq_keys": [
+        "eloise:a_warm_welcome"
+      ]
+    },
+    {
+      "chain_key": "piro:seeing_clearly",
+      "quest_id": "[메인] 피로 · 선명한 시야",
+      "giver": "피로",
+      "chain_group": "piro_main",
+      "chain_order": 2,
+      "title_en": "Seeing Clearly",
+      "title_ko_patch": "또렷하게 보기",
+      "title_ko_companion": "선명한 시야",
+      "map_id": "jacques_bridge",
+      "prereq_keys": [
+        "piro:remains_of_the_day"
+      ]
+    },
+    {
+      "chain_key": "piro:under_the_skin",
+      "quest_id": "[메인] 피로 · 피부 아래",
+      "giver": "피로",
+      "chain_group": "piro_main",
+      "chain_order": 3,
+      "title_en": "Under The Skin",
+      "title_ko_patch": "피부 아래",
+      "title_ko_companion": "피부 아래",
+      "map_id": "jacques_bridge",
+      "prereq_keys": [
+        "piro:seeing_clearly"
+      ]
+    },
+    {
+      "chain_key": "piro:testing_the_waters",
+      "quest_id": "[메인] 피로 · 표본 채취",
+      "giver": "피로",
+      "chain_group": "piro_main",
+      "chain_order": 4,
+      "title_en": "Testing The Waters",
+      "title_ko_patch": "물 떠보기",
+      "title_ko_companion": "분위기를 살피다",
+      "map_id": "multi",
+      "prereq_keys": [
+        "piro:under_the_skin"
+      ]
+    },
+    {
+      "chain_key": "piro:of_blight_and_bezoars",
+      "quest_id": "[메인] 피로 · 역병과 위석",
+      "giver": "피로",
+      "chain_group": "piro_main",
+      "chain_order": 5,
+      "title_en": "Of Blight and Bezoars",
+      "title_ko_patch": "역병과 위석",
+      "title_ko_companion": "역병과 위석",
+      "map_id": "multi",
+      "prereq_keys": [
+        "piro:testing_the_waters"
+      ]
+    },
+    {
+      "chain_key": "piro:notes_of_experiments",
+      "quest_id": "[메인] 피로 · 실험 기록",
+      "giver": "피로",
+      "chain_group": "piro_main",
+      "chain_order": 6,
+      "title_en": "Notes of Experiments",
+      "title_ko_patch": "실험 기록",
+      "title_ko_companion": "실험 기록",
+      "map_id": "jacques_bridge",
+      "prereq_keys": [
+        "piro:of_blight_and_bezoars"
+      ]
+    },
+    {
+      "chain_key": "piro:tissue_and_blood",
+      "quest_id": "[메인] 피로 · 조직과 혈액",
+      "giver": "피로",
+      "chain_group": "piro_main",
+      "chain_order": 7,
+      "title_en": "Tissue and Blood",
+      "title_ko_patch": "조직과 피",
+      "title_ko_companion": "조직과 혈액",
+      "map_id": "multi",
+      "prereq_keys": [
+        "piro:notes_of_experiments"
+      ]
+    },
+    {
+      "chain_key": "piro:the_preserves_of_old",
+      "quest_id": "[메인] 피로 · 옛 시대의 보존물",
+      "giver": "피로",
+      "chain_group": "piro_main",
+      "chain_order": 8,
+      "title_en": "The Preserves of Old",
+      "title_ko_patch": "옛 보존물",
+      "title_ko_companion": "옛 시대의 보존물",
+      "map_id": "sarlat_farm",
+      "prereq_keys": [
+        "piro:tissue_and_blood"
+      ]
+    },
+    {
+      "chain_key": "piro:a_lucid_dream",
+      "quest_id": "[메인] 피로 · 자각몽",
+      "giver": "피로",
+      "chain_group": "piro_main",
+      "chain_order": 9,
+      "title_en": "A Lucid Dream",
+      "title_ko_patch": "자각몽",
+      "title_ko_companion": "자각몽",
+      "map_id": "jacques_bridge",
+      "prereq_keys": [
+        "piro:the_preserves_of_old"
+      ]
+    },
+    {
+      "chain_key": "reynauld:along_the_watchtowers",
+      "quest_id": "[탐험] 레이노 · 감시탑을 따라",
+      "giver": "레이노",
+      "chain_group": "reynauld_main",
+      "chain_order": 1,
+      "title_en": "Along The Watchtowers",
+      "title_ko_patch": "감시탑을 따라",
+      "title_ko_companion": "감시탑을 따라",
+      "map_id": "sombre_forest",
+      "prereq_keys": [
+        "eloise:making_dough"
+      ]
+    },
+    {
+      "chain_key": "reynauld:bearing_arms",
+      "quest_id": "[메인] 레이노 · 무장",
+      "giver": "레이노",
+      "chain_group": "reynauld_main",
+      "chain_order": 2,
+      "title_en": "Bearing Arms",
+      "title_ko_patch": "무장",
+      "title_ko_companion": "무장",
+      "map_id": "multi",
+      "prereq_keys": [
+        "reynauld:along_the_watchtowers"
+      ]
+    },
+    {
+      "chain_key": "reynauld:call_to_the_fallen",
+      "quest_id": "[탐험] 레이노 · 쓰러진 자들을 향한 부름",
+      "giver": "레이노",
+      "chain_group": "reynauld_main",
+      "chain_order": 3,
+      "title_en": "Call to the Fallen",
+      "title_ko_patch": "쓰러진 자들을 향한 부름",
+      "title_ko_companion": "쓰러진 자들을 향한 부름",
+      "map_id": "jacques_bridge",
+      "prereq_keys": [
+        "reynauld:bearing_arms"
+      ]
+    },
+    {
+      "chain_key": "reynauld:eat_the_messenger",
+      "quest_id": "[메인] 레이노 · 전령을 먹어라",
+      "giver": "레이노",
+      "chain_group": "reynauld_main",
+      "chain_order": 4,
+      "title_en": "Eat The Messenger",
+      "title_ko_patch": "전령을 먹어라",
+      "title_ko_companion": "전령을 먹어라",
+      "map_id": "jacques_bridge",
+      "prereq_keys": [
+        "reynauld:call_to_the_fallen"
+      ]
+    },
+    {
+      "chain_key": "reynauld:brother_in_arms",
+      "quest_id": "[메인] 레이노 · 전우",
+      "giver": "레이노",
+      "chain_group": "reynauld_main",
+      "chain_order": 5,
+      "title_en": "Brother In Arms",
+      "title_ko_patch": "전우",
+      "title_ko_companion": "전우",
+      "map_id": "sombre_forest",
+      "prereq_keys": [
+        "reynauld:eat_the_messenger"
+      ]
+    },
+    {
+      "chain_key": "reynauld:the_hide",
+      "quest_id": "[메인] 레이노 · 은신처",
+      "giver": "레이노",
+      "chain_group": "reynauld_main",
+      "chain_order": 6,
+      "title_en": "The Hide",
+      "title_ko_patch": "은신처",
+      "title_ko_companion": "은신처",
+      "map_id": "sombre_forest",
+      "prereq_keys": [
+        "reynauld:brother_in_arms"
+      ]
+    },
+    {
+      "chain_key": "reynauld:sweet_secrets",
+      "quest_id": "[메인] 레이노 · 일기 챙기기",
+      "giver": "레이노",
+      "chain_group": "reynauld_main",
+      "chain_order": 7,
+      "title_en": "Sweet Secrets",
+      "title_ko_patch": "달콤한 비밀",
+      "title_ko_companion": "일기 챙기기",
+      "map_id": "sarlat_farm",
+      "prereq_keys": [
+        "reynauld:the_hide"
+      ]
+    },
+    {
+      "chain_key": "reynauld:the_hidden_cache",
+      "quest_id": "[탐험] 레이노 · 숨겨진 저장고",
+      "giver": "레이노",
+      "chain_group": "reynauld_main",
+      "chain_order": 8,
+      "title_en": "The Hidden Cache",
+      "title_ko_patch": "숨겨진 저장고",
+      "title_ko_companion": "숨겨진 저장고",
+      "map_id": "sombre_forest",
+      "prereq_keys": [
+        "reynauld:sweet_secrets"
+      ]
+    },
+    {
+      "chain_key": "reynauld:the_shako",
+      "quest_id": "[메인] 레이노 · 샤코 모자",
+      "giver": "레이노",
+      "chain_group": "reynauld_main",
+      "chain_order": 9,
+      "title_en": "The Shako",
+      "title_ko_patch": "샤코",
+      "title_ko_companion": "샤코 모자",
+      "map_id": "sombre_forest",
+      "prereq_keys": [
+        "reynauld:the_hidden_cache"
+      ]
+    },
+    {
+      "chain_key": "sweet:sweet_lubrication",
+      "quest_id": "[메인] 스위트 씨 · 달콤한 윤활유",
+      "giver": "스위트 씨",
+      "chain_group": "sweet_main",
+      "chain_order": 1,
+      "title_en": "Sweet Lubrication",
+      "title_ko_patch": "달콤한 윤활유",
+      "title_ko_companion": "달콤한 윤활유",
+      "map_id": "multi",
+      "prereq_keys": [
+        "eloise:a_warm_welcome"
+      ]
+    },
+    {
+      "chain_key": "sweet:a_long_boy",
+      "quest_id": "[메인] 스위트 씨 · 길쭉한 녀석",
+      "giver": "스위트 씨",
+      "chain_group": "sweet_main",
+      "chain_order": 2,
+      "title_en": "A Long Boy",
+      "title_ko_patch": "롱 보이",
+      "title_ko_companion": "길쭉한 녀석",
+      "map_id": "sombre_forest",
+      "prereq_keys": [
+        "sweet:sweet_lubrication"
+      ]
+    },
+    {
+      "chain_key": "sweet:a_walk_in_the_woods",
+      "quest_id": "[탐험] 스위트 씨 · 숲속 산책",
+      "giver": "스위트 씨",
+      "chain_group": "sweet_main",
+      "chain_order": 3,
+      "title_en": "A Walk In The Woods",
+      "title_ko_patch": "숲속 산책",
+      "title_ko_companion": "숲속 산책",
+      "map_id": "sarlat_farm",
+      "prereq_keys": [
+        "sweet:a_long_boy"
+      ]
+    },
+    {
+      "chain_key": "sweet:an_unusual_necklace",
+      "quest_id": "[메인] 스위트 씨 · 기묘한 목걸이",
+      "giver": "스위트 씨",
+      "chain_group": "sweet_main",
+      "chain_order": 4,
+      "title_en": "An Unusual Necklace",
+      "title_ko_patch": "특이한 목걸이",
+      "title_ko_companion": "기묘한 목걸이",
+      "map_id": "jacques_bridge",
+      "prereq_keys": [
+        "sweet:a_walk_in_the_woods"
+      ]
+    },
+    {
+      "chain_key": "sweet:an_aristocratic_vice",
+      "quest_id": "[탐험] 스위트 씨 · 귀족적인 악덕",
+      "giver": "스위트 씨",
+      "chain_group": "sweet_main",
+      "chain_order": 5,
+      "title_en": "An Aristocratic Vice",
+      "title_ko_patch": "귀족적인 악덕",
+      "title_ko_companion": "귀족의 악습",
+      "map_id": "sarlat_farm",
+      "prereq_keys": [
+        "sweet:an_unusual_necklace"
+      ]
+    },
+    {
+      "chain_key": "sweet:sweet_sylvette",
+      "quest_id": "[탐험] 스위트 씨 · 달콤한 실베트",
+      "giver": "스위트 씨",
+      "chain_group": "sweet_main",
+      "chain_order": 6,
+      "title_en": "Sweet Sylvette",
+      "title_ko_patch": "달콤한 실베트",
+      "title_ko_companion": "달콤한 실베트",
+      "map_id": "sombre_forest",
+      "prereq_keys": [
+        "sweet:an_aristocratic_vice"
+      ]
+    },
+    {
+      "chain_key": "sweet:golden_smoke",
+      "quest_id": "[메인] 스위트 씨 · 시체 수색",
+      "giver": "스위트 씨",
+      "chain_group": "sweet_main",
+      "chain_order": 7,
+      "title_en": "Golden Smoke",
+      "title_ko_patch": "황금빛 연기",
+      "title_ko_companion": "시체 수색",
+      "map_id": "sarlat_farm",
+      "prereq_keys": [
+        "sweet:sweet_sylvette"
+      ]
+    },
+    {
+      "chain_key": "sweet:the_garrison",
+      "quest_id": "[탐험] 스위트 씨 · 주둔지",
+      "giver": "스위트 씨",
+      "chain_group": "sweet_main",
+      "chain_order": 8,
+      "title_en": "The Garrison",
+      "title_ko_patch": "주둔지",
+      "title_ko_companion": "주둔지",
+      "map_id": "sombre_forest",
+      "prereq_keys": [
+        "sweet:golden_smoke"
+      ]
+    },
+    {
+      "chain_key": "sweet:a_token_of_remembrance",
+      "quest_id": "[탐험] 스위트 씨 · 추모의 징표",
+      "giver": "스위트 씨",
+      "chain_group": "sweet_main",
+      "chain_order": 9,
+      "title_en": "A Token of Remembrance",
+      "title_ko_patch": "추모의 징표",
+      "title_ko_companion": "추모의 징표",
+      "map_id": "sombre_forest",
+      "prereq_keys": [
+        "sweet:the_garrison"
+      ]
+    },
+    {
+      "chain_key": "sweet:a_touch_of_bribery",
+      "quest_id": "[메인] 스위트 씨 · 약간의 뇌물",
+      "giver": "스위트 씨",
+      "chain_group": "sweet_side",
+      "chain_order": 1,
+      "title_en": "A Touch Of Bribery",
+      "title_ko_patch": "약간의 뇌물",
+      "title_ko_companion": "약간의 뇌물",
+      "map_id": "multi",
+      "prereq_keys": [
+        "eloise:pushing_back_the_shadows"
+      ]
+    }
+  ]
+}

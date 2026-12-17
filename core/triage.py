@@ -19,7 +19,6 @@ from typing import Any
 
 from core.currency import format_currency
 from core.game_spec import GameSpec, get_active_game_spec
-from recommendation import DEFAULT_PRICE, evaluate_item
 
 _PROTECTED_CATEGORIES = frozenset({"Keys", "Maps"})
 
@@ -50,6 +49,8 @@ def build_post_raid_triage(
     high_price: int | None = None,
 ) -> dict[str, Any]:
     """Classify all items currently in the active profile's bag (qty > 0) into 4 action buckets."""
+    from recommendation import evaluate_item
+
     active = spec or get_active_game_spec()
     hp = int(high_price) if high_price is not None else active.recommendation.default_high_price
     pid = store.active_profile_id
