@@ -345,3 +345,15 @@ PASS: test_v103_hotkeys_mouse_radial_and_hud.py (3/3):
 - Bottom-right translucent HotkeyHudWindow & HotkeyHudController: bottom-right anchor clears game footer (margin 18, 62), lists zero-conflict F6/F5/[/]/Radial keys (never F9/F10), enforces Win32 WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_LAYERED + smooth LWA_ALPHA (0x02) verified via GetLayeredWindowAttributes, and hides immediately on game focus loss or disable toggle.
 - REST API v1.0.3: GET /api/health (version='1.0.3'), GET/POST /api/settings/overlay round-trips radial_key ('mouse_back', 'mouse_forward'), hotkey_hud_enabled, and hotkey_hud_alpha_pct (20..95, rejects out-of-range with 400).
 NOT TESTED IN LIVE GAME AFTER v1.0.3 RESTART: Live visual balance & placement of bottom-right translucent Hotkey HUD over HUNGER gameplay/menus, live Mouse Back (MB4) / Forward (MB5) Hold-Flick-Release ergonomics in-game, live F5 quest sync alongside HUNGER's native F9/F10 keys, live Weapon Locker hover learning & sync, live `[` 4-tab sync, QHD/DPI scaling (deferred), and game policy approval.
+
+v2.2.0 Home Gaming PC Full Regression, Zero-OpenCV Native SIMD Vision Engine & 3-Profile EXE Build Smoke Verification (2026-12-17 KST)
+Environment: Windows 11 x64, Python 3.13.17, Tk 8.6.15, SQLite 3.50.4, PowerShell 5.1; .venv with numpy 2.5.5, pillow 13.0.0, pyinstaller 6.22.3 (cv2 excluded in EXE builds via --exclude-module cv2).
+PASS: compileall (. core games vision_v2 build_tools).
+PASS: 315/315 unittest cases (initial run 313/315 due to 2 stale v1.0.3 version-string assertions in test_v080_overlay_and_sync.py & test_v103_hotkeys_mouse_radial_and_hud.py; updated to semver regex matching APP_VERSION -> re-verified 23/23 PASS, full suite 315/315 PASS with 0 failures, 0 errors, 0 skips).
+PASS: verify.py (907 items / 11,398 strings per version / 907 mapped / 290 changed / 0 held) and verify_planner.py (65 quest labels / 136 requirements).
+PASS: Read-only live DB check (%LOCALAPPDATA%\HungerLocalAssistant\hunger.sqlite3): untouched, PRAGMA integrity_check = ok (907 active items, 49 stock rows, 26 quest_prog).
+PASS: build_tools/verify_home_builds.py --build-all (Zero-OpenCV native_simd, 3 EXE profiles x 3 game packs = 9/9 PASS):
+- standard (dist/PlayAssistant/PlayAssistant.exe, 6.10 MB): hunger 1189.1 ms, tarkov 505.8 ms, tactical_fps 476.4 ms (vision=native_simd, tray=OK).
+- portable (dist/PlayAssistant_Portable.exe, 31.46 MB single-file EXE): hunger 3033.7 ms, tarkov 2449.9 ms, tactical_fps 3528.7 ms (vision=native_simd, tray=OK).
+- diag (dist/PlayAssistant_Diag/PlayAssistant_Diag.exe, 6.11 MB): hunger 1133.9 ms, tarkov 457.5 ms, tactical_fps 458.1 ms (vision=native_simd, tray=OK).
+NOT TESTED IN LIVE GAME YET: Manual 5-scenario desktop/in-game checks in dist/TEST_1..4_*.bat and live HUNGER borderless gameplay with dist/PlayAssistant/PlayAssistant.exe (Context Hotkey HUD, MB4 Radial Wheel, F5 quest sync, F6 full-slot borders, Safety Hub, System Tray, Tarkov/Tactical FPS packs).
