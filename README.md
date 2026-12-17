@@ -1,10 +1,10 @@
 # HUNGER Play Assistant · Local Assistant
 
-**v2.2.0 · 2026-12-17 · 자체 경량 SIMD 비전 엔진(`Zero-OpenCV` · ~90MB 감량) & 핵심 아키텍처 모듈 리팩토링 완성 (인게임 직접 오버레이 1순위 유지 · `core/vision_ops.py` 적분 영상/2D FFT/RLE 자체 엔진 · `GameSpec` 연동 `core/win32_window.py` 분리 · `growth_ocr.py` & `web_ui/views/*.js` 대규모 분할)**
+**v2.3.0 · 2026-12-17 · 전체 슬롯·미래 퀘스트 테두리 복구 · `F4` 창고 스캔 단축키 · 단축키 HUD 1줄 자동 접기 · Lv.10→100(91pt) 단계별 숙련 로드맵 & 화살표 오버레이 · 3단계 하이브리드 AI 자연어 명령(`Ctrl+K`)**
 
-**`START.bat` 단 한 번의 실행**으로 게임 모니터 초경량 오버레이 엔진 + 초소형 프레임리스 다크 미니 컨트롤 바 + 보조 모니터용 **모던 다크 전술 웹 컴패니언(`127.0.0.1:4173`)**이 함께 켜지고 함께 종료됩니다. 선택한 캐릭터 프로필의 **진행 중 퀘스트 부족분(`Q!`)을 시세·기준가보다 최우선으로 판단**하고, **SQLite 스토리 퀘스트 체인·선행 DAG(48종)**로 지나간 과거 퀘스트를 자동 제외하며, **출격 브리핑(추천 원정 맵·필수 열쇠·부족 파밍품)**, **0.8초 Verdict 컴팩트 호버 HUD + 가방 꽉 참 실시간 교체 추천**, **일반 보관함·무기 보관함·가방·필드 상자 실시간 전체 슬롯 색상 테두리 오버레이**, **`F5` 다중 퀘스트 자동 동기화(게임 기본 `F9`/`F10` 무충돌)**, **`[` 4탭 통합 성장 스캔(능력·숙련 해골/세부·경험치·2직업)**, **`]` 인게임 지도 퀘스트 핀 오버레이**, **`\` 또는 마우스 측면 버튼(`뒤로`/`앞으로`) 클릭리스 6방향 라디얼 액션 휠**, **우측 하단 반투명 단축키 안내 HUD**, **상인 실매입가·`동/칸`·선택 직업 재료 연동** 및 **고신뢰 창고/무기 보관함/가방 재고 동기화**를 제공합니다.
+**`START.bat` 단 한 번의 실행**으로 게임 모니터 초경량 오버레이 엔진 + 초소형 프레임리스 다크 미니 컨트롤 바 + 보조 모니터용 **모던 다크 전술 웹 컴패니언(`127.0.0.1:4173`)**이 함께 켜지고 함께 종료됩니다. 선택한 캐릭터 프로필의 **진행 중 퀘스트 부족분(`Q!`)을 시세·기준가보다 최우선으로 판단**하고, **SQLite 스토리 퀘스트 체인·선행 DAG(48종)**로 지나간 과거 퀘스트를 자동 제외하며, **출격 브리핑(추천 원정 맵·필수 열쇠·부족 파밍품)**, **0.8초 Verdict 컴팩트 호버 HUD + 가방 꽉 참 실시간 교체 추천**, **일반 보관함·무기 보관함·가방·필드 상자 실시간 전체 슬롯 색상 테두리 오버레이(미래 퀘스트 노란 테두리 포함)**, **`F4` 1키 창고·가방 스캔**, **`F5` 다중 퀘스트 자동 동기화(게임 기본 `F9`/`F10` 무충돌)**, **`[` 4탭 통합 성장 스캔 & Lv.10→100(91pt) 숙련 프레임·화살표·카테고리 전환·서브 추천 오버레이**, **`]` 인게임 지도 퀘스트 핀 오버레이**, **`\` 또는 마우스 측면 버튼(`뒤로`/`앞으로`) 클릭리스 6방향 라디얼 액션 휠**, **일정 시간 후 1줄 안내로 자동 접히는 우측 하단 반투명 단축키 HUD**, **3단계 하이브리드 AI 자연어 명령(`Ctrl+K`: 무료 로컬 파서 · 무료 웹 AI 브릿지 · 선택형 API/로컬 Ollama)** 및 **고신뢰 창고/무기 보관함/가방 재고 동기화**를 제공합니다.
 
-**현재 상태**　v2.2.0은 **인게임 화면 위 직접 오버레이(시선 이탈 없는 즉각적 편의성)**를 핵심 제1원칙으로 고수하면서 무거운 범용 컴퓨터비전 라이브러리(`opencv-python-headless`, 약 90MB)를 완전히 대체하는 **자체 경량 C-SIMD 비전 엔진(`core/vision_ops.py`)**과 **전반적 구조 리팩토링**을 완성했습니다. (1) **Zero-OpenCV 자체 경량 SIMD 비전 엔진 (`core/vision_ops.py`, `vision_v2/*`, `map_overlay.py`, `build_tools/build_exe.py`)**: 순수 `NumPy + Pillow` C-SIMD 연산만으로 `mod-2^16` 링 누적합 고속 1D/2D 적분 `boxFilter`(1080p ~5ms), 2D Real-FFT + 적분 분산 `matchTemplate(TM_CCOEFF_NORMED)`, 포화 `uint8` SIMD 연산(`subtract`/`absdiff`/`compare`), 적분 형태학 닫힘(`MORPH_CLOSE`) + 행 RLE Union-Find `connectedComponentsWithStats`(<0.5ms), Jordan 쌍대성·Moore 경계 추적 `findContours(RETR_CCOMP)`를 자체 구현하여 `cv2` 설치가 전혀 없는 PC에서도 전체 슬롯 테두리·무기 보관함·지도 테두리·호버 자동 학습이 100% 동일하게 동작하며, `PlayAssistant.exe` 빌드에서도 `--exclude-module cv2`로 ~90MB 바이너리 비대화를 제거했습니다. (2) **단일 거대 파일·결합도 해소 리팩토링 (`core/win32_window.py`, `games/hunger/growth_ocr.py`, `web_ui/views/*.js`)**: 10개 UI/오버레이 모듈이 HUNGER 전용 `quest_ocr.py`에 의존하던 창 탐색 로직을 `GameSpec` 기반 범용 `core/win32_window.py`로 독립시키고, `growth.py`(2,354→1,408줄)에서 HUNGER 4탭 OCR 스캐너를 `games/hunger/growth_ocr.py`로 분리했으며, `web_ui/app.js`(1,796→576줄)를 4개 뷰 ES 모듈(`web_ui/views/{briefing,stash,quests_map,growth}_view.js`)로 분할했습니다.
+**현재 상태**　v2.3.0은 실게임 피드백에서 발견된 **미래 퀘스트·전체 슬롯 테두리 미표시 원인**을 근본 수정하고, 게이머 편의성 4종을 통합했습니다. (1) **전체 슬롯·미래 퀘스트 테두리 실게임 오류 수정 (`core/capture_backends.py`, `core/frame_broker.py`, `quest_auto_sync.py`, `full_slot_overlay.py`, `growth_scan_overlay.py`)**: `SharedFrameBroker` → `GDISrccopyCaptureBackend.capture()` 호출 시 필수 인자 `expected_hwnd`가 누락되어 전체 슬롯 워커가 매 틱 실패하던 원인을 진단·수정해 `Q!`/`Q?`/`미`(노란 테두리 `#FBBF24`)·고가 테두리가 정상 표시되도록 복구했습니다(불투명도 슬라이더 실시간 재도장 및 버튼 실행 캡처 안전성 포함). (2) **`F4` 창고·가방 스캔 단축키 & 우측 하단 단축키 HUD 1줄 자동 접기 (`app.py`, `hover_ui.py`, `mini_bar.py`, `hotkey_hud.py`, `companion_runtime.py`, `web_ui/settings_drawer.js`)**: `F4`(id=607)로 인게임에서 포커스 이탈 없이 창고·가방 페이지를 누적 스캔해 웹 `창고 & 루팅` 탭으로 즉시 전달하고, 우측 하단 단축키 HUD가 기본 7초(0~30초 설정 가능) 후 **`F6 키를 눌러 오버레이 펼치기 · [라디얼] · F4 창고`** 형태의 슬림 1줄 반투명 바로 자동 접히며 상태·문맥 변경 시 다시 펼쳐집니다. (3) **Lv.10→Lv.100(91pt) 단계별 숙련 로드맵 · 프레임/화살표/카테고리 전환 배너 · 잔여 포인트 서브 추천 (`core/mastery_roadmap.py`, `growth_scan_overlay.py`, `web_ui/views/growth_view.js`)**: 상위 카테고리→하위 스킬 순서(티어 해금 누적 포인트 포함)를 만렙 91pt까지 자동 설계하고, 세부 숙련 화면에서 대상 스킬 프레임 강조 + 다음 스킬 방향 화살표(`①→②`) + 다른 카테고리 이동 시 상단 전환 배너 + 만렙 잔여 포인트 서브 유틸리티 추천을 제공합니다. (4) **3단계 하이브리드 AI 자연어 명령 (`core/ai_commander.py`, `web_ui/ai_command_modal.js`, `local_api.py`, `Ctrl+K`)**: **1단계 무료 로컬 한국어 파서(0ms·오프라인)** · **2단계 무료 웹 AI 프롬프트 브릿지(복사→JSON 검증, 토큰 0원)** · **3단계 선택형 BYOK(Google Gemini AI Studio 무료 티어 / OpenAI) 또는 100% 무료 로컬 Ollama**를 지원하며, 모든 AI 제안은 비전투 안전 허용 목록 검증 및 **미리보기 카드 → 사용자 명시적 `[확인 · 그대로 적용]`**을 거쳐야만 로컬 SQLite에 반영됩니다.
 
 - [x] 다중 캐릭터 프로필(생성·즉시 전환·프로필별 재고/퀘스트/빌드/직업/출격/제작법/재고 되돌리기 완전 격리·계정 공용 보관함 확인 합산·전환 시 OCR/캐시 무효화) 및 안전 SQLite 이관 v4(`migrations.py`, 사전 자동 백업·복합 인덱스 9종·이미 이관된 DB `HA_QuestObjective` 백필·한글 태그 변경 1:1 연속성)
 - [x] 퀘스트 부족분 시세 최우선 공통 추천(`recommendation.py`): 진행 중 `Q!`(초록) → `Q?`(빨강) → 확보·제출 대기(슬레이트) → 개인 목표(0이어도 퀘스트 유지) → 미래 퀘스트(주황/금색 `#FBBF24`) → 고가(파랑) → 일반(회색), 색상 구분 호버 카드(`hover_border.py`), 가방 가득 참 시 퀘스트 우선 최소 손실 교체
@@ -49,8 +49,13 @@
 - [x] **v2.2.0 자체 경량 SIMD 비전 엔진(`Zero-OpenCV` · ~90MB 감량) & 핵심 아키텍처 리팩토링**:
   - **자체 경량 SIMD 비전 엔진 (`core/vision_ops.py`, `vision_v2/*`, `map_overlay.py`, `build_tools/build_exe.py`)**: `opencv-python-headless`(`cv2`) 의존성을 완전 제거하고 순수 `NumPy + Pillow` SIMD 기반 적분 `boxFilter`·2D Real-FFT `matchTemplate`·포화 `uint8` 연산·적분 형태학/RLE 연결요소·Moore 윤곽선 엔진으로 전면 전환(`PlayAssistant.exe` `--exclude-module cv2` 경량화 적용)
   - **`GameSpec` 범용 Win32 창 모듈 & 도메인 분할 리팩토링 (`core/win32_window.py`, `games/hunger/growth_ocr.py`, `web_ui/views/*.js`)**: `quest_ocr.py`에 결합되어 있던 창 탐색/캡처를 `GameSpec` 기반 `core/win32_window.py`로 독립, `growth.py`(2,354→1,408줄)에서 `games/hunger/growth_ocr.py` 분리, `web_ui/app.js`(1,796→576줄)에서 4개 ES 뷰 모듈 분리 및 Windows 고정 JS MIME 헤더 보강(`test_v220_native_vision_engine_and_refactoring.py` 통과)
+- [x] **v2.3.0 전체 슬롯·미래 퀘스트 테두리 복구, `F4` 창고 스캔, 단축키 HUD 1줄 자동 접기, Lv.10→100(91pt) 숙련 로드맵·화살표 오버레이 & 3단계 하이브리드 AI 명령(`Ctrl+K`)**:
+  - **전체 슬롯·미래 퀘스트 테두리 복구 (`core/capture_backends.py`, `core/frame_broker.py`, `quest_auto_sync.py`, `full_slot_overlay.py`)**: `SharedFrameBroker` → `GDISrccopyCaptureBackend` `expected_hwnd` 누락 크래시 해결로 전체 슬롯 및 노란 미래 퀘스트(`미` `#FBBF24`) 테두리 복구
+  - **`F4` 창고 스캔 단축키 & 우측 하단 단축키 HUD 1줄 자동 접기 (`app.py`, `hover_ui.py`, `mini_bar.py`, `hotkey_hud.py`, `web_ui/settings_drawer.js`)**: 포커스 미탈취 1키 창고/가방 누적 스캔 + 웹 `창고 & 루팅` 자동 전달, 설정 시간(기본 7초·0~30초) 경과 시 슬림 1줄 안내 바로 자동 접힘 및 문맥·상태 변화 시 자동 재펼침
+  - **Lv.10→Lv.100(91pt) 단계별 숙련 로드맵 · 프레임/화살표/카테고리 전환 배너 · 서브 추천 (`core/mastery_roadmap.py`, `growth_scan_overlay.py`, `web_ui/views/growth_view.js`)**: 상위 카테고리→하위 스킬 순서(티어 누적 포인트 포함), 세부 화면 프레임 강조 + 다음 스킬 방향 화살표 + 타 카테고리 전환 안내 배너 + 만렙 잔여 포인트 서브 유틸리티 추천
+  - **3단계 하이브리드 AI 자연어 명령 (`core/ai_commander.py`, `web_ui/ai_command_modal.js`, `/api/ai/*`, `Ctrl+K`)**: 1단계 무료 로컬 한국어 파서 · 2단계 무료 웹 AI 프롬프트 브릿지 · 3단계 BYOK(Gemini/OpenAI)/로컬 Ollama, 엄격한 비전투 허용 목록 검증 및 미리보기 후 사용자 확인 적용(`test_v230_future_fix_roadmap_hud_and_ai.py` 통과)
 - [ ] (선택 토글 확장) 인게임 직접 오버레이와 병행 사용 가능한 **보조 모니터 인터랙티브 인벤토리 미러 보드(ON/OFF 공존 모드)** 추가
-- [ ] 집 게이밍 PC에서 **`BUILD_ALL_HOME.bat`** 1회 실행으로 경량 3종 `PlayAssistant*.exe` 생성·자동 스모크 검증 및 실게임 체크리스트 확인
+- [ ] 실게임 라이브 확인: v2.3.0 미래 퀘스트 노란 테두리 복구, `F4` 창고 스캔, 우측 하단 1줄 자동 접기, `[` 숙련 세부 프레임·화살표·카테고리 전환 배너 및 `Ctrl+K` AI 명령 흐름 점검
 
 [기능 비교와 이용 범위](RESEARCH.md) · [테스트 결과](TEST_RESULTS.txt) · [로드맵](ROADMAP.md) · [변경 이력](CHANGELOG.md) · [DB 명세](Database/README.md)
 
@@ -68,6 +73,7 @@ Windows 10/11 x64, Python 3.11 이상과 Tcl/Tk가 필요합니다. 기본 관�
 
 | 키 | 동작 |
 |---|---|
+| `F4` | 활성 HUNGER 창의 창고·무기 보관함·가방 1키 누적 스캔(포커스 미탈취 · 클릭 통과 토스트 안내 · 웹 `창고 & 루팅` 탭으로 미리보기 자동 전달, 1클릭 반영 및 되돌리기 지원) |
 | `F5` | 활성 HUNGER 창에서 일지 / 우측 퀘스트 추적기 1회 자동 읽기·동기화 (게임 기본 `F9` 퀘스트 추적기·`F10` HUD 전환 키와 완전 무충돌) |
 | `F6` | 마우스 인식·전체 슬롯 색상 테두리 오버레이 중지·완전 숨김 / 재시작. 일반 모드에서는 선택한 아이템의 HUD 표시·완전 숨김. 숨김 시 F8과 자동 반영도 해제 |
 | `F7` | 관리창(미니 바) 열기 |
@@ -76,7 +82,8 @@ Windows 10/11 x64, Python 3.11 이상과 Tcl/Tk가 필요합니다. 기본 관�
 | `]` | 인게임 원정 지도(M)를 연 상태에서 지도 테두리·지역명 감지 후 현재 진행 중/해당 지역 퀘스트 핀 토글 (핀 위 마우스 호버 시 상세 공략·필요 아이템 부족량 카드 표시, `]`/`Esc`/`F6`/창 이탈 시 완전 숨김) |
 | `\` · 마우스 뒤로(`MB4`) · 앞으로(`MB5`) *(설정 변경 가능)* | 클릭리스 6방향 라디얼 액션 휠 호출(길게 누르고 커서 방향 이동 후 떼면 실행 · 중앙/Esc 취소 · 짧게 누르면 탭 선택 모드 · 클릭 통과/포커스 미탈취/저수준 훅 없음 · 마우스 측면 버튼은 HUNGER 활성 시에만 동작): 12시 오버레이 · 2시 지도 핀 · 4시 성장/숙련 · 6시 대시보드 · 8시 창고 스캔 · 10시 퀘스트 동기화 |
 | `Esc` | 관리창에서 마우스 인식·전체 슬롯·성장 가이드·지도 핀·라디얼 휠 중지. OCR 창에서는 영역 지정·인식 중지, 자동 반영 해제 |
-| *(우측 하단 반투명 HUD)* | 게임 활성 시 현재 배정 단축키와 오버레이 상태를 우측 하단에 반투명 표시 (미니 바 `⌨` 버튼 또는 웹 `⚙ 설정`에서 ON/OFF · 불투명도 20~95% 조절 가능) |
+| *(우측 하단 반투명 HUD)* | 게임 활성 시 현재 배정 단축키와 오버레이 상태를 우측 하단에 반투명 표시 후 일정 시간(기본 7초 · 0~30초 설정)이 지나면 1줄 안내(`F6 키를 눌러 오버레이 펼치기 · [라디얼] · F4 창고`)로 자동 접힘 (상태/문맥 변경 시 재펼침 · 미니 바 `⌨` 버튼 또는 웹 `⚙ 설정`에서 ON/OFF · 불투명도 20~95% 조절 가능) |
+| `Ctrl+K` *(웹 대시보드)* | 3단계 하이브리드 AI 자연어 명령 모달 열기 (1단계 무료 로컬 파서 · 2단계 무료 웹 AI 브릿지 · 3단계 BYOK Gemini/OpenAI 또는 로컬 Ollama — 항상 미리보기 확인 후 적용) |
 
 단축키가 충돌하면 창 안의 버튼을 사용하세요. HUD에는 클릭 통과와 포커스 방지 스타일을 적용합니다. 창을 숨기면 렌더링을 중지합니다. 게임과의 실제 호환성은 확인되지 않았습니다.
 

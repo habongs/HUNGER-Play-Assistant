@@ -72,6 +72,7 @@ export const api = {
     return request("GET", `/api/stash/cleanup${qs ? `?${qs}` : ""}`);
   },
   saveStashConfig: (payload) => request("POST", "/api/stash/config", payload),
+  stashSyncCurrent: () => request("GET", "/api/stash/sync-preview"),
   stashSyncPreview: (payload = {}) => request("POST", "/api/stash/sync-preview", payload),
   stashSyncCommit: () => request("POST", "/api/stash/sync-commit", {}),
   stashSyncUndo: () => request("POST", "/api/stash/sync-undo", {}),
@@ -100,4 +101,10 @@ export const api = {
   reassignTemplates: (payload) => request("POST", "/api/vision/reassign", payload),
   translationHistory: () => request("GET", "/api/translations/history"),
   rollbackTranslations: (payload) => request("POST", "/api/translations/rollback", payload),
+  aiConfig: () => request("GET", "/api/ai/config"),
+  saveAiConfig: (payload) => request("POST", "/api/ai/config", payload),
+  aiPlan: (payload) => request("POST", "/api/ai/plan", payload),
+  aiBridgePrompt: (payload) => request("POST", "/api/ai/bridge-prompt", payload),
+  aiParseJson: (payload) => request("POST", "/api/ai/parse-json", payload),
+  aiApply: (payload) => request("POST", "/api/ai/apply", payload),
 };

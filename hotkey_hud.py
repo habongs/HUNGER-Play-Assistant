@@ -16,6 +16,7 @@ from __future__ import annotations
 import ctypes
 from dataclasses import dataclass
 import sys
+import time
 import tkinter as tk
 from typing import Callable
 
@@ -25,8 +26,10 @@ from core.win32_window import get_active_window_bounds
 
 HOTKEY_HUD_ENABLED_KEY = "overlay.hotkey_hud.v1"
 HOTKEY_HUD_ALPHA_KEY = "overlay.hotkey_hud_alpha.v1"
+HOTKEY_HUD_AUTO_COLLAPSE_KEY = "overlay.hotkey_hud_auto_collapse_sec.v1"
 DEFAULT_HOTKEY_HUD_ENABLED = True
 DEFAULT_HOTKEY_HUD_ALPHA_PCT = 58
+DEFAULT_HOTKEY_HUD_AUTO_COLLAPSE_SEC = 7
 
 _BG = "#0A1216"
 _BORDER = "#243A46"
@@ -89,6 +92,7 @@ def build_hotkey_hud_entries(
             active=inv_active,
         ),
         HotkeyHudEntry("F5", "퀘스트 동기화", _GREEN if not inv_active else _MUTED),
+        HotkeyHudEntry("F4", "창고·가방 스캔", "#F97316", active=inv_active),
         HotkeyHudEntry("[", "성장 · 경험치 · 직업", _TEAL if not inv_active else _MUTED),
         HotkeyHudEntry("]", "지도 퀘스트 핀", _CYAN if not inv_active else _MUTED),
     ]
@@ -102,6 +106,36 @@ def build_hotkey_hud_entries(
             )
         )
     return tuple(rows)
+
+
+def build_collapsed_whisper_text(
+    *,
+    radial_short: str,
+    overlay_on: bool,
+    context: str = "default",
+) -> str:
+    """Return a concise 1-line translucent whisper hint when the bottom-right HUD auto-collapses."""
+    r_clean = (radial_short or "").strip()
+    has_radial = bool(r_clean and r_clean.upper() != "OFF")
+    if context == "map":
+        return "] 지도 핀 닫기 · Esc 숨김"
+    if context == "growth":
+        return "[ 성장 가이드 닫기 · Esc 숨김"
+    if not overlay_on:
+        if has_radial:
+            return f"F6 키를 눌러 오버레이 펼치기 · {r_clean} 라디얼 · F4 창고"
+        return "F6 키를 눌러 오버레이 펼치기 · F4 창고 스캔"
+    if has_radial:
+        return f"{r_clean} 꾹 눌러 라디얼 · F6 오버레이 숨김 · F4 창고"
+    return "F6 오버레이 숨김 · F4 창고 스캔 · F5 퀘스트"
+
+
+def clamp_hud_auto_collapse_sec(raw) -> int:
+    try:
+        val = int(raw)
+    except (TypeError, ValueError):
+        return DEFAULT_HOTKEY_HUD_AUTO_COLLAPSE_SEC
+    return max(0, min(30, val))
 
 
 def compute_corner_geometry(
@@ -164,22 +198,31 @@ class HotkeyHudWindow:
         overlay_on: bool = False,
         alpha_pct: int = DEFAULT_HOTKEY_HUD_ALPHA_PCT,
         context: str = "default",
+        collapsed: bool = False,
+        whisper_text: str = "",
     ) -> None:
         pct = clamp_hud_alpha_pct(alpha_pct)
         self._alpha_pct = pct
-        card_w = 216
-        row_h = 20
-        header_h = 24
-        pad_y = 8
-        card_h = header_h + len(entries) * row_h + pad_y
+        if collapsed and whisper_text:
+            card_w = max(216, min(370, 32 + len(whisper_text) * 8))
+            card_h = 24
+        else:
+            card_w = 216
+            row_h = 20
+            header_h = 24
+            pad_y = 8
+            card_h = header_h + len(entries) * row_h + pad_y
         px, py = compute_corner_geometry(game_bounds, card_w, card_h)
 
-        sig = (entries, bool(overlay_on), context)
+        sig = (entries, bool(overlay_on), context, bool(collapsed), whisper_text if collapsed else "")
         need_draw = (not self._visible) or (sig != self._last_sig)
         geom = (px, py, card_w, card_h)
 
         if need_draw:
-            self._render(card_w, card_h, entries, overlay_on=overlay_on, context=context)
+            if collapsed and whisper_text:
+                self._render_collapsed(card_w, card_h, whisper_text, overlay_on=overlay_on)
+            else:
+                self._render(card_w, card_h, entries, overlay_on=overlay_on, context=context)
             self._last_sig = sig
 
         if sys.platform != "win32":
@@ -201,12 +244,26 @@ class HotkeyHudWindow:
                 self.hide()
                 raise RuntimeError("클릭 통과 스타일을 적용할 수 없어 단축키 안내 HUD를 숨겼습니다.")
         exclude_from_capture(user, hwnd)
-        alpha_byte = max(40, min(245, int(round(pct * 2.55))))
+        eff_pct = max(18, int(round(pct * 0.80))) if (collapsed and whisper_text) else pct
+        alpha_byte = max(36, min(245, int(round(eff_pct * 2.55))))
         ctypes.windll.user32.SetLayeredWindowAttributes(hwnd, 0, alpha_byte, 0x02)  # LWA_ALPHA
         if (not self._visible) or (geom != self._last_geom):
             user.SetWindowPos(hwnd, -1, px, py, card_w, card_h, 0x10 | 0x40)
             self._last_geom = geom
         self._visible = True
+
+    def _render_collapsed(self, w: int, h: int, text: str, *, overlay_on: bool) -> None:
+        c = self.canvas
+        c.delete("all")
+        c.configure(width=w, height=h)
+        accent = _GREEN if overlay_on else _AMBER
+        c.create_rectangle(0, 0, w - 1, h - 1, fill=_BG, outline=_BORDER, width=1)
+        c.create_rectangle(1, 1, 4, h - 2, fill=accent, outline="")
+        c.create_text(
+            12, h // 2, text=text, anchor="w",
+            fill=_FG if overlay_on else _MUTED,
+            font=("맑은 고딕", -10, "bold"),
+        )
 
     def _render(
         self,
@@ -281,23 +338,30 @@ class HotkeyHudController:
         *,
         enabled: bool = DEFAULT_HOTKEY_HUD_ENABLED,
         alpha_pct: int = DEFAULT_HOTKEY_HUD_ALPHA_PCT,
+        auto_collapse_sec: int = DEFAULT_HOTKEY_HUD_AUTO_COLLAPSE_SEC,
         radial_short_provider: Callable[[], str],
         overlay_on_provider: Callable[[], bool],
         target_provider: Callable[[], object] | None = None,
         window_provider: Callable[[object], tuple[int, tuple[int, int, int, int]] | None] | None = None,
         context_provider: Callable[[], str] | None = None,
+        now_provider: Callable[[], float] | None = None,
     ):
         self.root = root
         self._enabled = bool(enabled)
         self._alpha_pct = clamp_hud_alpha_pct(alpha_pct)
+        self._auto_collapse_sec = clamp_hud_auto_collapse_sec(auto_collapse_sec)
         self._radial_short_provider = radial_short_provider
         self._overlay_on_provider = overlay_on_provider
         self._target_provider = target_provider or (lambda: None)
         self._window_provider = window_provider or get_active_window_bounds
         self._context_provider = context_provider or (lambda: "default")
+        self._now_provider = now_provider or time.monotonic
         self.window = HotkeyHudWindow(root)
         self._poll_job: str | None = None
         self._destroyed = False
+        self._expanded_since: float = 0.0
+        self._last_state_sig: tuple | None = None
+        self._collapsed: bool = False
         if self._enabled:
             self._schedule(450)
 
@@ -310,43 +374,98 @@ class HotkeyHudController:
         return self._alpha_pct
 
     @property
+    def auto_collapse_sec(self) -> int:
+        return self._auto_collapse_sec
+
+    @property
+    def collapsed(self) -> bool:
+        return self._collapsed
+
+    @property
     def visible(self) -> bool:
         return self.window.visible
 
-    def configure(self, *, enabled: bool | None = None, alpha_pct: int | None = None) -> None:
+    def expand_temporarily(self) -> None:
+        """Reset auto-collapse timer so the full hotkey card is shown cleanly again."""
+        self._expanded_since = float(self._now_provider())
+        self._collapsed = False
+
+    def configure(
+        self,
+        *,
+        enabled: bool | None = None,
+        alpha_pct: int | None = None,
+        auto_collapse_sec: int | None = None,
+    ) -> None:
         if self._destroyed:
             return
         if enabled is not None:
             self._enabled = bool(enabled)
         if alpha_pct is not None:
             self._alpha_pct = clamp_hud_alpha_pct(alpha_pct)
+        if auto_collapse_sec is not None:
+            self._auto_collapse_sec = clamp_hud_auto_collapse_sec(auto_collapse_sec)
         if not self._enabled:
             self._cancel_poll()
+            self._last_state_sig = None
+            self._collapsed = False
             self.window.hide()
             return
+        self.expand_temporarily()
         self.refresh_now()
         self._schedule(450)
 
     def refresh_now(self) -> bool:
         if self._destroyed or not self._enabled:
+            self._last_state_sig = None
+            self._collapsed = False
             self.window.hide()
             return False
         win_info = self._window_provider(self._target_provider())
         if win_info is None:
+            self._last_state_sig = None
+            self._collapsed = False
             self.window.hide()
             return False
         _hwnd, bounds = win_info
         if bounds[2] < 360 or bounds[3] < 240:
+            self._last_state_sig = None
+            self._collapsed = False
             self.window.hide()
             return False
         overlay_on = bool(self._overlay_on_provider())
         ctx = self._context_provider() or "default"
+        r_short = self._radial_short_provider()
+        state_sig = (overlay_on, ctx, r_short)
+        now = float(self._now_provider())
+        if self._last_state_sig != state_sig:
+            self._last_state_sig = state_sig
+            self._expanded_since = now
+            self._collapsed = False
+        elif self._auto_collapse_sec > 0 and (now - self._expanded_since) >= float(self._auto_collapse_sec):
+            self._collapsed = True
+        else:
+            self._collapsed = False
+
         entries = build_hotkey_hud_entries(
-            radial_short=self._radial_short_provider(),
+            radial_short=r_short,
             overlay_on=overlay_on,
             context=ctx,
         )
-        self.window.show(bounds, entries, overlay_on=overlay_on, alpha_pct=self._alpha_pct, context=ctx)
+        whisper = build_collapsed_whisper_text(
+            radial_short=r_short,
+            overlay_on=overlay_on,
+            context=ctx,
+        )
+        self.window.show(
+            bounds,
+            entries,
+            overlay_on=overlay_on,
+            alpha_pct=self._alpha_pct,
+            context=ctx,
+            collapsed=self._collapsed,
+            whisper_text=whisper,
+        )
         return True
 
     def _schedule(self, delay_ms: int) -> None:

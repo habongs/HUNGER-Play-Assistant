@@ -43,6 +43,7 @@ export function renderGrowthView(root, ctx) {
     .join("");
 
   const mp = g.mastery_plan;
+  const rm = g.mastery_roadmap;
   const circled = ["①", "②", "③", "④", "⑤"];
   const branchRankCards = (mp?.branches || [])
     .filter((br) => !br.excluded_combat)
@@ -161,6 +162,92 @@ export function renderGrowthView(root, ctx) {
     )
     .join("");
 
+  const roadmapStagesHtml = (rm?.stages || [])
+    .map((st) => {
+      const switchChip = st.branch_switch_label
+        ? `<span class="badge badge-quest" style="margin-right:4px">↪ ${esc(st.branch_switch_label)}</span>`
+        : "";
+      const phaseBadge =
+        st.phase === "surplus"
+          ? `<span class="badge badge-neutral">서브 추천</span>`
+          : st.phase === "tier_filler"
+            ? `<span class="badge badge-valuable">티어 해금 누적</span>`
+            : `<span class="badge ${st.is_active ? "badge-essential" : "badge-neutral"}">핵심</span>`;
+      return `
+        <div class="chain-step-row ${st.is_active ? "is-active" : st.completed ? "is-done" : ""}" style="padding:8px 10px">
+          <div style="flex:1">
+            <div class="chip-row" style="gap:6px; flex-wrap:wrap">
+              <span class="badge badge-neutral mono">Stage ${st.stage_num}</span>
+              ${switchChip}
+              <strong style="color:${st.is_active ? "var(--green)" : "var(--text-0)"}">[${esc(st.branch_ko)}] ${esc(st.skill_name_ko)}</strong>
+              <span class="mono muted" style="font-size:12px">${st.current_rank}→${st.target_rank} (${esc(st.branch_ko)} ${st.branch_cum_points}pt · 목표 Lv.${st.target_level})</span>
+              ${phaseBadge}
+            </div>
+            <div class="muted" style="font-size:11.5px; margin-top:3px">${esc(st.reason)}</div>
+          </div>
+          <span class="mono" style="font-size:11.5px; color:${st.completed ? "var(--text-2)" : "var(--accent)"}">
+            ${st.completed ? "✔ 완료" : `+${st.points_needed}pt`}
+          </span>
+        </div>
+      `;
+    })
+    .join("");
+
+  const surplusCardsHtml = (rm?.surplus_recommendations || [])
+    .slice(0, 6)
+    .map(
+      (sr) => `
+      <div class="key-row" style="padding:6px 0">
+        <div>
+          <span class="badge badge-valuable mono">서브 #${sr.rank}</span>
+          <strong style="margin-left:6px">[${esc(sr.branch_ko)}] ${esc(sr.name_ko)}</strong>
+          <span class="muted mono" style="margin-left:4px">${sr.current_rank}→${sr.suggested_target_rank}/${sr.max_rank} (+${sr.extra_points}pt)</span>
+          <span class="badge badge-neutral" style="margin-left:6px; font-size:10.5px">${esc(sr.synergy_tag)}</span>
+          <div class="muted" style="font-size:11.5px; margin-top:2px">${esc(sr.reason)}</div>
+        </div>
+      </div>
+    `
+    )
+    .join("");
+
+  const roadmapPanelHtml = rm
+    ? `
+      <div class="panel" style="margin-bottom:14px">
+        <div class="panel-header">
+          <div>
+            <h2 class="panel-title">Lv.10 → Lv.100 (91pt) 단계별 로드맵 & 잔여 포인트 서브 추천</h2>
+            <div class="muted" style="font-size:12px">${esc(rm.level_100_summary)}</div>
+          </div>
+          <span class="badge badge-essential mono">투자 ${rm.invested_points} / 91pt · 서브 여유 ${rm.surplus_points_at_100}pt</span>
+        </div>
+        ${
+          rm.active_stage
+            ? `<div style="padding:8px 10px; border:1px solid var(--green); border-radius:8px; background:rgba(83,242,145,0.08); margin-bottom:10px; font-size:12.5px">
+                <strong style="color:var(--green)">▶ 지금 투자할 단계 (Stage ${rm.active_stage.stage_num}):</strong>
+                [${esc(rm.active_stage.branch_ko)}] <strong>${esc(rm.active_stage.skill_name_ko)}</strong>
+                <span class="mono">${rm.active_stage.current_rank}→${rm.active_stage.target_rank}</span>
+                (완료 시 ${esc(rm.active_stage.branch_ko)} ${rm.active_stage.branch_cum_points}pt · 목표 Lv.${rm.active_stage.target_level})
+              </div>`
+            : ""
+        }
+        <div style="display:flex; flex-direction:column; gap:6px; max-height:360px; overflow:auto; padding-right:4px">
+          ${roadmapStagesHtml || `<div class="muted">로드맵 단계가 없습니다.</div>`}
+        </div>
+        ${
+          surplusCardsHtml
+            ? `<div style="margin-top:12px; padding-top:10px; border-top:1px solid rgba(255,255,255,0.08)">
+                <div class="row-between" style="margin-bottom:6px">
+                  <strong style="font-size:13px; color:#7DD3FC">만렙(Lv.100) 잔여 포인트 서브 추천 (${rm.surplus_points_at_100}pt 활용)</strong>
+                  <span class="muted" style="font-size:11px">비전투 유틸리티 · 현재 직업 시너지 자동 반영</span>
+                </div>
+                ${surplusCardsHtml}
+              </div>`
+            : ""
+        }
+      </div>
+    `
+    : "";
+
   root.innerHTML = `
     <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(340px, 1fr)); gap:12px; margin-bottom:14px">
       <div class="panel">
@@ -218,6 +305,8 @@ export function renderGrowthView(root, ctx) {
       </div>
       <div class="muted" style="font-size:11.5px; margin-top:8px">※ 근접 전투·총기술 계열은 비전투 원칙에 따라 추천 순위에서 제외됩니다. 이미 잘못 찍은 스킬이 있어도 남은 스킬 기준으로 자동 재계산합니다.</div>
     </div>
+
+    ${roadmapPanelHtml}
 
     <div class="panel" style="margin-bottom:14px">
       <div class="panel-header">

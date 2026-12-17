@@ -1,3 +1,4 @@
+import { closeAICommandModal, isAICommandModalOpen, openAICommandModal } from "./ai_command_modal.js";
 import { api } from "./api.js";
 import { openGameHubModal } from "./hub.js";
 import { ICONS } from "./icons.js";
@@ -212,7 +213,7 @@ async function loadCurrentViewData() {
       state.selectedBriefingMap = briefData.recommended_map_id || "jacques_bridge";
     }
   } else if (state.view === "stash") {
-    const [res, cleanupData, triageData, raidData] = await Promise.all([
+    const [res, cleanupData, triageData, raidData, curSync] = await Promise.all([
       api.items({
         q: state.itemQuery,
         category: state.itemCategory,
@@ -222,11 +223,16 @@ async function loadCurrentViewData() {
       api.stashCleanup(state.stashObservedUsed ? { observed_used: state.stashObservedUsed } : {}),
       api.triage().catch(() => null),
       api.raids(20).catch(() => null),
+      api.stashSyncCurrent().catch(() => null),
     ]);
     state.items = res.items || [];
     state.stashCleanup = cleanupData;
     state.triage = triageData;
     state.raidAnalytics = raidData;
+    if (curSync?.preview && !state.stashSyncPreview) {
+      state.stashSyncPreview = curSync.preview;
+      state.stashToolsOpen = true;
+    }
   } else if (state.view === "quests") {
     const hasMaps = state.health?.game?.capabilities?.maps !== false;
     const [qRes, mRes] = await Promise.all([
@@ -501,6 +507,10 @@ document.addEventListener("DOMContentLoaded", async () => {
 
   document.getElementById("btn-open-hub")?.addEventListener("click", () => triggerGameHub(true));
   document.getElementById("btn-open-settings").addEventListener("click", openSettingsDrawer);
+  document.getElementById("btn-top-ai-cmd")?.addEventListener("click", () =>
+    openAICommandModal({ esc, toast, onApplied: () => refreshAll(true) })
+  );
+  document.getElementById("ai-modal-backdrop")?.addEventListener("click", closeAICommandModal);
   document.getElementById("btn-refresh").addEventListener("click", () => refreshAll(false));
   document.getElementById("btn-top-quest-sync").addEventListener("click", async () => {
     try {
@@ -516,10 +526,18 @@ document.addEventListener("DOMContentLoaded", async () => {
   document.getElementById("drawer-backdrop").addEventListener("click", closeDrawer);
 
   document.addEventListener("keydown", (e) => {
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
+      e.preventDefault();
+      if (isAICommandModalOpen()) closeAICommandModal();
+      else openAICommandModal({ esc, toast, onApplied: () => refreshAll(true) });
+      return;
+    }
     const tag = (document.activeElement?.tagName || "").toLowerCase();
     const typing = tag === "input" || tag === "textarea" || tag === "select";
     if (e.key === "Escape") {
-      if (state.calibratingPin) {
+      if (isAICommandModalOpen()) {
+        closeAICommandModal();
+      } else if (state.calibratingPin) {
         state.calibratingPin = null;
         renderView();
       } else {

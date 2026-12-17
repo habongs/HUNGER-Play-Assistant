@@ -22,9 +22,19 @@ from auto_stock_sync import (
     commit_stock_sync,
     undo_last_stock_sync,
 )
+from core.ai_commander import (
+    apply_command_plan,
+    build_external_ai_prompt,
+    call_byok_llm,
+    get_ai_config,
+    parse_ai_json_response,
+    parse_local_command,
+    save_ai_config,
+)
 from core.api_platform_mixin import PlatformAndSafetyAPIMixin
 from core.app_log import get_logger
 from core.currency import format_currency, value_per_slot
+from core.mastery_roadmap import build_full_mastery_roadmap, mastery_roadmap_to_dict
 
 _LOG = get_logger("api_service")
 from core.game_spec import GameSpec, get_active_game_spec
@@ -39,9 +49,12 @@ from growth import GrowthGuide, _PROF_KO_BY_KEY, mastery_plan_to_dict
 from growth_seed import PROFESSION_PAIRS, PROFESSION_TIERS
 from hotkey_hud import (
     DEFAULT_HOTKEY_HUD_ALPHA_PCT,
+    DEFAULT_HOTKEY_HUD_AUTO_COLLAPSE_SEC,
     HOTKEY_HUD_ALPHA_KEY,
+    HOTKEY_HUD_AUTO_COLLAPSE_KEY,
     HOTKEY_HUD_ENABLED_KEY,
     clamp_hud_alpha_pct,
+    clamp_hud_auto_collapse_sec,
 )
 from core.vision_ops import BACKEND_NAME as VISION_BACKEND_NAME, HAS_NATIVE_VISION
 from quest_auto_sync import AutoQuestSyncController
@@ -52,7 +65,7 @@ from raid_briefing import build_raid_briefing
 from recommendation import DEFAULT_PRICE, evaluate_item
 from stash_planner import get_stash_config, plan_stash_cleanup, save_stash_config
 
-APP_VERSION = "2.2.0"
+APP_VERSION = "2.3.0"
 _MAP_IMAGE_FILES = {
     "jacques_bridge": "Jacques Bridge.png",
     "sarlat_farm": "Sarlat Farm.png",
@@ -564,6 +577,7 @@ class AssistantAPIService(PlatformAndSafetyAPIMixin):
                     for b in builds
                 ],
                 "mastery_plan": mastery_plan_to_dict(self.growth.compute_mastery_priority_plan()),
+                "mastery_roadmap": mastery_roadmap_to_dict(build_full_mastery_roadmap(self.store, profile_id=prof.profile_id)),
                 "xp_snapshot": self.growth.get_xp_snapshot(prof.profile_id),
                 "ability_guide": self.growth.ability_and_profession_guide(prof.profile_id),
                 "professions": self._list_professions_unlocked(),
@@ -632,6 +646,11 @@ class AssistantAPIService(PlatformAndSafetyAPIMixin):
         with self._lock:
             self._sync_external()
             return mastery_plan_to_dict(self.growth.compute_mastery_priority_plan())
+
+    def get_mastery_roadmap(self) -> dict[str, Any]:
+        with self._lock:
+            self._sync_external()
+            return mastery_roadmap_to_dict(build_full_mastery_roadmap(self.store))
 
     def record_trader_quote(self, body: dict[str, Any]) -> dict[str, Any]:
         item_id = str(body.get("item_id") or "").strip()
@@ -861,6 +880,42 @@ class AssistantAPIService(PlatformAndSafetyAPIMixin):
             "note": prev.note,
         }
 
+    def get_stock_sync_preview(self) -> dict[str, Any]:
+        with self._lock:
+            self._sync_external()
+            if (
+                self._last_stock_preview is None
+                or self._stock_sync_profile_id != self.store.active_profile_id
+            ):
+                return {"ok": True, "preview": None}
+            return {"ok": True, "preview": self._serialize_stock_preview(self._last_stock_preview)}
+
+    def inject_stock_sync_analysis(self, analysis, *, place: str | None = None) -> dict[str, Any]:
+        """Accept a live desktop F4-scanned ScreenAnalysis into the companion preview accumulator."""
+        with self._lock:
+            self._sync_external()
+            stype = str(getattr(analysis, "screen_type", "") or "")
+            eff_place = place or ("bag" if stype == "standalone_inventory" else "stash")
+            if (
+                self._stock_sync_acc.place != eff_place
+                or self._stock_sync_profile_id != self.store.active_profile_id
+            ):
+                self._stock_sync_acc = StashPageAccumulator(eff_place)
+                self._stock_sync_profile_id = self.store.active_profile_id
+                self._last_stock_preview = None
+            ok, merge_msg = self._stock_sync_acc.add_analysis(analysis)
+            if not ok:
+                return {"ok": False, "message": merge_msg, "preview": None}
+            prev = build_stock_sync_preview(
+                self.store,
+                self._stock_sync_acc.rows,
+                place=self._stock_sync_acc.place,
+                pages_merged=self._stock_sync_acc.pages,
+                source="screen",
+            )
+            self._last_stock_preview = prev
+            return {"ok": True, "message": merge_msg, "preview": self._serialize_stock_preview(prev)}
+
     def preview_stock_sync_live(self, *, place: str = "stash", reset: bool = False) -> dict[str, Any]:
         if place not in ("stash", "bag"):
             raise ValueError("place는 'stash' 또는 'bag'여야 합니다.")
@@ -1088,6 +1143,9 @@ class AssistantAPIService(PlatformAndSafetyAPIMixin):
             hotkey_hud_alpha_pct = clamp_hud_alpha_pct(
                 self.store.get(HOTKEY_HUD_ALPHA_KEY, str(DEFAULT_HOTKEY_HUD_ALPHA_PCT))
             )
+            hotkey_hud_auto_collapse_sec = clamp_hud_auto_collapse_sec(
+                self.store.get(HOTKEY_HUD_AUTO_COLLAPSE_KEY, str(DEFAULT_HOTKEY_HUD_AUTO_COLLAPSE_SEC))
+            )
             engine = self.store.get("vision.engine.v1", "opencv_v2")
             return {
                 "high_price": high_price,
@@ -1102,6 +1160,7 @@ class AssistantAPIService(PlatformAndSafetyAPIMixin):
                 ],
                 "hotkey_hud_enabled": hotkey_hud_enabled,
                 "hotkey_hud_alpha_pct": hotkey_hud_alpha_pct,
+                "hotkey_hud_auto_collapse_sec": hotkey_hud_auto_collapse_sec,
                 "vision_engine": engine,
             }
 
@@ -1137,6 +1196,11 @@ class AssistantAPIService(PlatformAndSafetyAPIMixin):
                     if isinstance(hpct, bool) or not isinstance(hpct, int) or not 20 <= hpct <= 95:
                         raise ValueError("hotkey_hud_alpha_pct는 20~95 사이의 정수(%)여야 합니다.")
                     self.store.set(HOTKEY_HUD_ALPHA_KEY, str(hpct))
+                if "hotkey_hud_auto_collapse_sec" in body:
+                    csec = body["hotkey_hud_auto_collapse_sec"]
+                    if isinstance(csec, bool) or not isinstance(csec, int) or not 0 <= csec <= 30:
+                        raise ValueError("hotkey_hud_auto_collapse_sec는 0~30 사이의 정수(초)여야 합니다.")
+                    self.store.set(HOTKEY_HUD_AUTO_COLLAPSE_KEY, str(csec))
                 if "vision_engine" in body:
                     eng = str(body["vision_engine"]).strip()
                     if eng not in ("legacy", "opencv_v2"):
@@ -1144,3 +1208,48 @@ class AssistantAPIService(PlatformAndSafetyAPIMixin):
                     self.store.set("vision.engine.v1", eng)
             self.store.invalidate_caches()
             return {"ok": True, "settings": self.get_overlay_settings()}
+
+    # ==================== v2.3.0 3-Tier Hybrid AI Command Assistant ====================
+
+    def get_ai_config(self) -> dict[str, Any]:
+        with self._lock:
+            self._sync_external()
+            return get_ai_config(self.store)
+
+    def update_ai_config(self, body: dict[str, Any]) -> dict[str, Any]:
+        with self._lock:
+            self._sync_external()
+            return save_ai_config(self.store, body)
+
+    def plan_ai_command(self, body: dict[str, Any]) -> dict[str, Any]:
+        prompt = str(body.get("prompt") or "").strip()
+        mode = str(body.get("mode") or "local").strip().lower()
+        if not prompt:
+            raise ValueError("명령 프롬프트를 입력하세요.")
+        if mode not in ("local", "byok"):
+            raise ValueError("mode는 'local' 또는 'byok'여야 합니다.")
+        with self._lock:
+            self._sync_external()
+            if mode == "local":
+                return parse_local_command(self.store, prompt).to_dict()
+            return call_byok_llm(self.store, prompt).to_dict()
+
+    def build_ai_bridge_prompt(self, body: dict[str, Any]) -> dict[str, Any]:
+        prompt = str(body.get("prompt") or "").strip()
+        with self._lock:
+            self._sync_external()
+            return build_external_ai_prompt(self.store, prompt)
+
+    def parse_ai_bridge_json(self, body: dict[str, Any]) -> dict[str, Any]:
+        raw_text = str(body.get("raw_text") or "")
+        with self._lock:
+            self._sync_external()
+            return parse_ai_json_response(self.store, raw_text, tier="bridge").to_dict()
+
+    def apply_ai_command(self, body: dict[str, Any]) -> dict[str, Any]:
+        actions = body.get("actions")
+        if not isinstance(actions, list) or not actions:
+            raise ValueError("적용할 actions 배열이 필요합니다.")
+        with self._lock:
+            self._sync_external()
+            return apply_command_plan(self, actions)

@@ -198,9 +198,16 @@
 - [x] **`GameSpec` 연동 Win32 창 유틸리티 분리 (`core/win32_window.py`)**: 10개 오버레이·동기화 모듈이 HUNGER 전용 `quest_ocr.py`를 역참조하던 결합도를 제거하고 활성 `GameSpec.window`(`HUNGER` / `Tarkov` / `Tactical FPS`) 규칙을 자동 따르는 범용 창 탐색 모듈로 독립(`quest_ocr.py` 하위 호환 재수출 유지)
 - [x] **거대 모듈 도메인 분할 리팩토링 (`games/hunger/growth_ocr.py`, `web_ui/views/*.js`, `local_api.py`)**: `growth.py`(2,354→1,408줄)에서 930줄 규모의 HUNGER 4탭·숙련 OCR 스캐너를 `games/hunger/growth_ocr.py`로 분리하고, `web_ui/app.js`(1,796→576줄)를 4개 뷰 ES 모듈(`briefing_view.js`, `stash_view.js`, `quests_map_view.js`, `growth_view.js`)로 분할 및 Windows 고정 JS MIME 헤더 보강(`test_v220_native_vision_engine_and_refactoring.py` 11건 포함 34개 스위트 연속 통과)
 
+## v2.3.0 · 전체 슬롯·미래 퀘스트 테두리 복구, `F4` 창고 스캔, 단축키 HUD 자동 접기, Lv.100 숙련 로드맵·화살표 & 3단계 하이브리드 AI 명령 (2026-12-17)
+
+- [x] **전체 슬롯·미래 퀘스트 노란 테두리 미표시 복구 (`core/capture_backends.py`, `core/frame_broker.py`, `quest_auto_sync.py`, `full_slot_overlay.py`)**: `SharedFrameBroker` → `GDISrccopyCaptureBackend` `expected_hwnd` 누락 버그 해결 및 `future_alpha` 실시간 재도장 반영
+- [x] **`F4` 창고·가방 1키 스캔 & 단축키 HUD 1줄 자동 접기 (`app.py`, `hover_ui.py`, `mini_bar.py`, `hotkey_hud.py`, `companion_runtime.py`, `web_ui/settings_drawer.js`)**: 포커스 미탈취 1키 누적 스캔 + 웹 미리보기 자동 연동, 우측 하단 단축키 HUD 7초(0~30초 설정) 후 슬림 1줄 안내 바 자동 접기·상태 변경 시 재펼침
+- [x] **Lv.10→Lv.100(91pt) 단계별 숙련 로드맵 · 세부 화면 프레임/화살표/카테고리 전환 배너 · 잔여 포인트 서브 추천 (`core/mastery_roadmap.py`, `growth_scan_overlay.py`, `web_ui/views/growth_view.js`)**: 티어 해금 누적·타 카테고리 이동 안내·직업 시너지 기반 만렙 잔여 서브 유틸리티 추천 통합
+- [x] **3단계 하이브리드 AI 자연어 명령 (`core/ai_commander.py`, `web_ui/ai_command_modal.js`, `/api/ai/*`, `Ctrl+K`)**: 무료 로컬 파서 · 무료 웹 AI 브릿지 · 선택형 BYOK(Gemini/OpenAI) & 로컬 Ollama, 비전투 허용 목록 검증 및 미리보기 확인 후 적용(`319/319` 단위 테스트 통과)
+
 ## 최우선 실기 점검 항목 (집 게이밍 PC)
 
-- [ ] 집 게이밍 PC에서 **`BUILD_ALL_HOME.bat`** 실행으로 Zero-OpenCV 경량 3종 빌드(`Standard` / `Portable` / `Diag`) 생성·자동 스모크 검증 통과 확인 후 `dist\TEST_1~5_*.bat` 및 실게임 라이브 점검
+- [ ] 실게임 라이브 검증: v2.3.0 `PlayAssistant.exe` / `START.bat` 환경에서 미래 퀘스트 노란 테두리 복구, `F4` 창고 스캔 → 웹 반영, 우측 하단 단축키 HUD 1줄 자동 접기, `[` 숙련 세부 화면 프레임·화살표·카테고리 전환 배너, `Ctrl+K` AI 명령(로컬/웹 브릿지/BYOK) 실동작 점검
 
 ## 후속 개발
 

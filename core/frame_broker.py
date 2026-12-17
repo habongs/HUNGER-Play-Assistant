@@ -14,9 +14,21 @@ Architecture guarantees:
 from __future__ import annotations
 
 from dataclasses import dataclass
+import inspect
 import threading
 import time
 from typing import Any, Callable, Protocol
+
+
+def _fn_accepts_expected_hwnd(fn: Callable[..., Any]) -> bool:
+    try:
+        sig = inspect.signature(fn)
+    except (TypeError, ValueError):
+        return False
+    for p in sig.parameters.values():
+        if p.name == "expected_hwnd" or p.kind == inspect.Parameter.VAR_KEYWORD:
+            return True
+    return False
 
 
 class CaptureBackend(Protocol):
@@ -79,11 +91,14 @@ def compute_fast_fingerprint(bgr: Any) -> bytes:
 class FunctionCaptureBackend:
     """Wrap any plain capture callable ``fn(bounds) -> bgr`` as a CaptureBackend."""
 
-    def __init__(self, fn: Callable[[tuple[int, int, int, int]], Any | None], name: str = "gdi_srccopy"):
+    def __init__(self, fn: Callable[..., Any | None], name: str = "gdi_srccopy"):
         self._fn = fn
         self.name = name
+        self._takes_hwnd = _fn_accepts_expected_hwnd(fn)
 
-    def capture(self, bounds: tuple[int, int, int, int]) -> Any | None:
+    def capture(self, bounds: tuple[int, int, int, int], *, expected_hwnd: int | None = None) -> Any | None:
+        if self._takes_hwnd:
+            return self._fn(bounds, expected_hwnd=expected_hwnd)
         return self._fn(bounds)
 
 
@@ -92,7 +107,7 @@ class SharedFrameBroker:
 
     def __init__(
         self,
-        backend: CaptureBackend | Callable[[tuple[int, int, int, int]], Any | None],
+        backend: CaptureBackend | Callable[..., Any | None],
         *,
         ttl_sec: float = 0.25,
         fingerprint_fn: Callable[[Any], bytes] = compute_fast_fingerprint,
@@ -100,6 +115,7 @@ class SharedFrameBroker:
         self._backend: CaptureBackend = (
             backend if hasattr(backend, "capture") else FunctionCaptureBackend(backend)  # type: ignore[arg-type]
         )
+        self._backend_takes_hwnd = _fn_accepts_expected_hwnd(self._backend.capture)
         self.ttl_sec = max(0.02, float(ttl_sec))
         self._fingerprint_fn = fingerprint_fn
         self._lock = threading.RLock()
@@ -168,7 +184,10 @@ class SharedFrameBroker:
                 )
 
             t0 = time.perf_counter()
-            bgr = self._backend.capture(bounds)
+            if self._backend_takes_hwnd:
+                bgr = self._backend.capture(bounds, expected_hwnd=hwnd)  # type: ignore[call-arg]
+            else:
+                bgr = self._backend.capture(bounds)
             elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
             if bgr is None:
                 return None

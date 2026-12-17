@@ -258,7 +258,7 @@ class FullSlotOverlayWindow:
             self.hide()
             return
 
-        sig = (bounds, tuple((m.x, m.y, m.w, m.h, m.color, m.tag) for m in marks))
+        sig = (bounds, self.future_alpha, tuple((m.x, m.y, m.w, m.h, m.color, m.tag) for m in marks))
         if self._visible and sig == self._last_signature:
             return
 

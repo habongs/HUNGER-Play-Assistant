@@ -56,7 +56,7 @@ class MiniControlBar:
         self.app = app
         gname = getattr(getattr(app, "game_spec", None), "display_name", "HUNGER")
         self.win = tk.Toplevel(app.root, bg=_BORDER)
-        self.win.title(f"{gname} Assistant · v1.3.0")
+        self.win.title(f"{gname} Assistant · v2.3.0")
         self.win.overrideredirect(True)
         self.win.resizable(False, False)
         self.win.protocol("WM_DELETE_WINDOW", self._on_close)
@@ -131,6 +131,12 @@ class MiniControlBar:
         )
         if self._overlay_allowed and g_id == "hunger":
             self.btn_quest.pack(side="left", padx=(0, 5))
+
+        self.btn_stash = self._make_btn(
+            self.mid, "F4 창고", lambda: app.hover.scan_stash_now(from_button=True), fg=_FG, bg=_SURFACE
+        )
+        if self._overlay_allowed and g_id == "hunger":
+            self.btn_stash.pack(side="left", padx=(0, 5))
 
         self.btn_map = self._make_btn(
             self.mid, "] 지도 핀", lambda: app.hover.toggle_map_overlay(from_button=True), fg=_FG, bg=_SURFACE
@@ -227,7 +233,7 @@ class MiniControlBar:
         rk = str(self.app.s.get(RADIAL_KEY_SETTING, DEFAULT_RADIAL_KEY) or DEFAULT_RADIAL_KEY).strip().lower()
         short = RADIAL_KEY_PRESETS.get(rk, RADIAL_KEY_PRESETS[DEFAULT_RADIAL_KEY])["short"]
         wheel_part = f" · {short} 꾹 눌러 6방향 라디얼 휠" if short != "OFF" else ""
-        return f"준비됨{wheel_part} · F5 퀘스트 · F6 오버레이 · [ 성장 · ] 지도 핀"
+        return f"준비됨{wheel_part} · F4 창고 · F5 퀘스트 · F6 오버레이 · [ 성장 · ] 지도 핀"
 
     def _load_initial_position(self) -> tuple[int, int]:
         vx, vy, vw, vh = _virtual_screen_rect()

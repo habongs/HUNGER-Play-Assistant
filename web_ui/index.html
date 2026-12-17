@@ -44,6 +44,7 @@
           <div class="hotkey-hint">
             <span><kbd>1</kbd>–<kbd>4</kbd> 화면</span>
             <span><kbd>/</kbd> 검색</span>
+            <span><kbd>Ctrl+K</kbd> AI</span>
             <span><kbd>,</kbd> 설정</span>
           </div>
         </div>
@@ -56,6 +57,9 @@
             <p class="page-subtitle" id="page-subtitle">원정 준비 · 루팅 판단 · 퀘스트 지도 통합 컴패니언</p>
           </div>
           <div class="topbar-actions">
+            <button type="button" class="btn btn-ghost btn-sm" id="btn-top-ai-cmd" title="AI 자연어 프로필·빌드·설정 명령 (Ctrl+K · 로컬 무료 / 무료 웹 브릿지 / API·Ollama)">
+              ✦ AI 명령 <kbd style="margin-left:3px">Ctrl+K</kbd>
+            </button>
             <button type="button" class="btn btn-primary btn-sm" id="btn-top-quest-sync" title="활성 HUNGER 일지/우측 추적기 즉시 읽기 (F5 · 게임 F9/F10 무충돌)">
               F5 퀘스트 동기화
             </button>
@@ -85,6 +89,9 @@
 
     <div class="hub-backdrop hidden" id="hub-modal-backdrop"></div>
     <div class="hub-modal-wrap hidden" id="hub-modal-root"></div>
+
+    <div class="hub-backdrop hidden" id="ai-modal-backdrop"></div>
+    <div class="hub-modal-wrap hidden" id="ai-modal-root"></div>
 
     <div class="toast-stack" id="toast-stack" aria-live="polite"></div>
 

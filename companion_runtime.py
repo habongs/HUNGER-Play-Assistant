@@ -79,6 +79,7 @@ class CompanionRuntime:
         self.db_path = db_path
         self.port = port
         self.url = ""
+        self.service: AssistantAPIService | None = None
         self._resources = ExitStack()
 
     def start(self) -> CompanionRuntime:
@@ -105,6 +106,7 @@ class CompanionRuntime:
             cleanup.callback(thread.join)
             cleanup.callback(server.shutdown)
             self.url = f"http://{_HOST}:{server.server_port}"
+            self.service = service
             self._resources = cleanup.pop_all()
         _LOG.info("Desktop companion listening on %s", self.url)
         return self
@@ -114,6 +116,7 @@ class CompanionRuntime:
 
     def close(self) -> None:
         self.url = ""
+        self.service = None
         # shutdown -> join -> server_close (drain requests) -> collectors -> DB.
         self._resources.close()
 

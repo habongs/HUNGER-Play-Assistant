@@ -1,5 +1,24 @@
 # 변경 이력
 
+## v2.3.0 — 2026-12-17
+
+### 전체 슬롯·미래 퀘스트 테두리 실게임 오류 수정, `F4` 창고 스캔, 단축키 HUD 1줄 자동 접기, Lv.10→100(91pt) 단계별 숙련 로드맵·화살표 오버레이 & 3단계 하이브리드 AI 명령(`Ctrl+K`)
+- **전체 슬롯·미래 퀘스트 노란 테두리 미표시 긴급 수정 (`core/capture_backends.py`, `core/frame_broker.py`, `quest_auto_sync.py`, `full_slot_overlay.py`, `growth_scan_overlay.py`)**:
+  - 실게임 로그(`desktop.log`) 추적 결과 `SharedFrameBroker.get_frame()` → `GDISrccopyCaptureBackend.capture(bounds)` 호출 시 `capture_window_region_bgr_fast()`의 필수 인자 `expected_hwnd`가 전달되지 않아 매 틱 `TypeError`로 전체 슬롯 오버레이가 자동 숨김되던 근본 원인을 수정했습니다.
+  - `SharedFrameBroker`, `GDISrccopyCaptureBackend`, `DXGIDxcamCaptureBackend`가 `expected_hwnd`를 안전하게 전달(기존 1인자 모의 백엔드 하위 호환 유지)하도록 보강하고, `FullSlotOverlayWindow` 서명에 `future_alpha`를 포함해 웹 불투명도 슬라이더 변경 즉시 재도장되도록 수정했으며, `growth_scan_overlay.py` 버튼 클릭 캡처(`require_foreground=not from_button`)도 함께 보강했습니다.
+- **`F4` 창고·가방 1키 스캔 단축키 & 웹 미리보기 자동 연동 (`app.py`, `hover_ui.py`, `mini_bar.py`, `companion_runtime.py`, `core/api_service.py`, `local_api.py`, `web_ui/app.js`)**:
+  - 게임 키와 충돌 없는 `F4`(id=607, 라디얼 키가 `f4`가 아닐 때 자동 등록) 전역 단축키와 미니 바 `F4 창고` 버튼·라디얼 휠 8시(`F4`) 동작을 연결해, 게임 포커스를 빼앗지 않고 백그라운드 스레드에서 창고·무기 보관함·가방 페이지를 누적 스캔합니다.
+  - 스캔된 미리보기는 `CompanionRuntime.service.inject_stock_sync_analysis()`와 `GET /api/stash/sync-preview`를 통해 웹 `창고 & 루팅` 탭으로 자동 전달되어 1클릭 `[반영]` 및 되돌리기를 지원합니다(자동 DB 덮어쓰기 금지 유지).
+- **우측 하단 단축키 HUD 1줄 자동 접기 (`hotkey_hud.py`, `hover_ui.py`, `core/api_service.py`, `web_ui/settings_drawer.js`)**:
+  - `overlay.hotkey_hud_auto_collapse_sec.v1`(기본 7초, `0~30초`, `0`=항상 펼침)을 추가했습니다. HUNGER 활성 후 지정 시간이 지나면 전체 단축키 카드가 초슬림 1줄 반투명 안내 바(`F6 키를 눌러 오버레이 펼치기 · [라디얼] · F4 창고`)로 자동 접히고, 오버레이 ON/OFF·화면 문맥 전환·단축키 조작 시 다시 펼쳐집니다.
+- **Lv.10→Lv.100(91pt) 단계별 숙련 로드맵, 세부 화면 프레임 강조·방향 화살표·카테고리 전환 배너 & 잔여 포인트 서브 추천 (`core/mastery_roadmap.py`, `growth_scan_overlay.py`, `core/api_service.py`, `local_api.py`, `web_ui/views/growth_view.js`)**:
+  - 활성 빌드와 현재 랭크·장착 2직업을 바탕으로 Lv.10→100 총 91pt까지의 상위 카테고리→하위 스킬 단계별 로드맵(티어 해금 누적 포인트 마일스톤, 카테고리 전환 지점, 목표 레벨, 만렙 잔여 포인트 서브 추천)을 계산하는 `build_full_mastery_roadmap()` 및 `GET /api/growth/roadmap`을 구현했습니다.
+  - `[` 키 숙련 세부 화면 오버레이에서 대상 스킬 프레임 강조 + 현재→다음 스킬 방향 화살표(`①→②`) + 해당 계열 핵심 단계가 끝나 타 카테고리로 이동해야 할 때 상단 전환 배너(`✔ 기교 핵심 단계 완료! → [뒤로] → [신체] 계열로 이동해 '무쇠 척추 0→5' 투자!`)를 표시하고, 웹 `캐릭터 & 성장` 탭에도 전체 91pt 단계별 로드맵과 서브 추천을 통합했습니다.
+- **3단계 하이브리드 AI 자연어 명령 (`core/ai_commander.py`, `web_ui/ai_command_modal.js`, `web_ui/index.html`, `web_ui/app.js`, `/api/ai/*`, `build_tools/build_exe.py`)**:
+  - **1단계 무료 로컬 한국어 파서(0ms·오프라인)**: 캐릭터 프로필 생성/전환, 레벨·숙련 포인트, 비전투 빌드/커스텀 스킬 순서, 2직업 레벨, 아이템 목표/보호, 오버레이 설정을 자연어로 즉시 해석합니다(전투 빌드 요청 시 비전투 정책을 안내하고 안전한 비전투 대안 제시).
+  - **2단계 무료 웹 AI 프롬프트 브릿지(토큰 0원)**: 현재 프로필·공식 직업·허용 비전투 스킬 ID 스키마가 담긴 프롬프트를 1클릭 복사해 무료 ChatGPT/Gemini/Claude에 묻고, 돌아온 JSON을 엄격 검증·미리보기 후 1클릭 적용합니다.
+  - **3단계 선택형 BYOK / 로컬 Ollama**: 무의존 `urllib.request`로 Google Gemini(AI Studio 무료 티어)·OpenAI 호환 API·로컬 Ollama(`127.0.0.1:11434`)를 직접 호출합니다. API 키는 로컬 SQLite에만 저장되며 응답에서는 마스킹되고, 모든 AI 출력은 허용 작업 화이트리스트 검증과 사용자 미리보기 확인을 거쳐야만 적용됩니다(`test_v230_future_fix_roadmap_hud_and_ai.py` 통과).
+
 ## v2.2.0 — 2026-12-17
 
 ### 자체 경량 SIMD 비전 엔진(`Zero-OpenCV` · ~90MB 감량) 제작 & 핵심 모듈 구조 리팩토링

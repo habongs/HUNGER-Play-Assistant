@@ -28,6 +28,7 @@ import tkinter as tk
 from typing import Callable
 
 from core.app_log import get_logger
+from core.mastery_roadmap import FullMasteryRoadmap, build_full_mastery_roadmap
 from growth import BranchPriorityPlan, GrowthScanResult, SkillPriorityItem, scan_growth_screen_bgr
 from hover_border import _MASK, _window_api, exclude_from_capture
 from quest_auto_sync import capture_window_region_bgr_fast
@@ -86,6 +87,7 @@ class GrowthScanOverlayWindow:
         self.canvas.pack(fill="both", expand=True)
         self._visible = False
         self._result: GrowthScanResult | None = None
+        self._roadmap: FullMasteryRoadmap | None = None
         self._bounds: tuple[int, int, int, int] = (0, 0, 1920, 1080)
         self._hover_branch: str | None = None
         self._branch_hit_rects: list[tuple[str, int, int, int, int]] = []
@@ -100,8 +102,15 @@ class GrowthScanOverlayWindow:
     def visible(self) -> bool:
         return self._visible
 
-    def show(self, result: GrowthScanResult, bounds: tuple[int, int, int, int]) -> None:
+    def show(
+        self,
+        result: GrowthScanResult,
+        bounds: tuple[int, int, int, int],
+        *,
+        roadmap: FullMasteryRoadmap | None = None,
+    ) -> None:
         self._result = result
+        self._roadmap = roadmap
         self._bounds = bounds
         self._hover_branch = None
         if sys.platform != "win32":
@@ -158,6 +167,7 @@ class GrowthScanOverlayWindow:
             self._draw_skull_badges(res, bw, bh, accent)
             self._draw_overview_roadmap_card(res, bw, bh, accent)
         elif res.screen_kind == "mastery_branch":
+            self._draw_branch_switch_banner(res, bw, bh, accent)
             self._draw_branch_node_badges(res, bw, bh, accent)
             self._draw_branch_card(res, bw, bh, accent)
         else:
@@ -245,6 +255,30 @@ class GrowthScanOverlayWindow:
         if plan.off_build_note:
             items_to_draw.append(("muted", _short(plan.off_build_note, 48), _WARN_AMBER))
             y += 18
+        if self._roadmap is not None:
+            rm = self._roadmap
+            if rm.active_stage is not None:
+                st = rm.active_stage
+                nxt_br = ""
+                bg = rm.branch_guides.get(st.branch)
+                if bg and bg.next_branch_ko:
+                    nxt_br = f" → 다음 [{bg.next_branch_ko}]"
+                items_to_draw.append(
+                    (
+                        "sub",
+                        _short(f"▶ Stage {st.stage_num} [{st.branch_ko}] {st.skill_name_ko} {st.current_rank}→{st.target_rank} (Lv.{st.target_level}){nxt_br}", 52),
+                        _OK_GREEN,
+                    )
+                )
+                y += 19
+            if rm.surplus_recommendations:
+                top_sub = " · ".join(
+                    f"{r.branch_ko}:{r.name_ko}" for r in rm.surplus_recommendations[:2]
+                )
+                items_to_draw.append(
+                    ("muted", _short(f"Lv.100(91pt) 잔여 {rm.surplus_points_at_100}pt 서브: {top_sub}", 50), "#7DD3FC")
+                )
+                y += 18
         y += 6
 
         non_combat = [b for b in plan.branches if not b.excluded_combat]
@@ -320,35 +354,129 @@ class GrowthScanOverlayWindow:
             anchor="w", fill=_DIM_FG, font=("맑은 고딕", -10),
         )
 
+    def _draw_branch_switch_banner(self, res: GrowthScanResult, bw: int, bh: int, accent: str) -> None:
+        """Top-center directive banner: active stage progress OR prominent category-switch alert."""
+        rm = self._roadmap
+        br = res.detected_branch or ""
+        if rm is None or br not in rm.branch_guides:
+            return
+        bg = rm.branch_guides[br]
+        is_switch = bool(bg.switch_banner)
+        msg = bg.switch_banner if is_switch else bg.progress_banner
+        if not msg:
+            return
+        c = self.canvas
+        banner_col = _WARN_AMBER if is_switch else accent
+        fill_col = "#24190C" if is_switch else "#0D2027"
+        txt = _short(msg, 78)
+        tid = c.create_text(
+            bw // 2, 86, text=txt, anchor="center",
+            fill="#FEF3C7" if is_switch else _TEXT_FG,
+            font=("맑은 고딕", -13, "bold"),
+        )
+        tb = c.bbox(tid) or (bw // 2 - 220, 72, bw // 2 + 220, 100)
+        pad_x = 18
+        rx0 = max(16, tb[0] - pad_x)
+        rx1 = min(bw - 16, tb[2] + pad_x)
+        ry0, ry1 = 70, 102
+        rect = c.create_rectangle(rx0, ry0, rx1, ry1, fill=fill_col, outline=banner_col, width=2)
+        stripe = c.create_rectangle(rx0, ry0, rx0 + 5, ry1, fill=banner_col, outline="")
+        c.tag_raise(stripe, rect)
+        c.tag_raise(tid, rect)
+
     def _draw_branch_node_badges(self, res: GrowthScanResult, bw: int, bh: int, accent: str) -> None:
+        """Highlight branch skill frames + numbered order badges + directional arrows toward next skill."""
         c = self.canvas
         sk_map: dict[str, SkillPriorityItem] = {}
         for bp in res.plan.branches:
             for sk in bp.skills:
                 sk_map[sk.skill_id] = sk
+
+        rm = self._roadmap
+        bg = rm.branch_guides.get(res.detected_branch or "") if rm is not None else None
+        active_sid = bg.active_skill_id if bg is not None else None
+
+        # 1. Draw glowing frame box + numbered priority badge on every uniquely located skill
+        ordered_located: list[tuple[int, str, tuple[int, int, int, int]]] = []
         for sid, (x, y, w, h) in res.node_boxes.items():
             sk = sk_map.get(sid)
             if sk is None:
                 continue
+            is_target = (sid == active_sid) or (active_sid is None and not sk.completed and sk.sub_rank == 1)
+            frame_col = _OK_GREEN if is_target else (accent if not sk.completed else "#475569")
+            frame_w = 3 if is_target else 2
+
+            # Frame highlight around the located skill label / icon block
+            fx0 = max(4, x - 10)
+            fy0 = max(4, y - 8)
+            fx1 = min(bw - 4, x + w + 10)
+            fy1 = min(bh - 4, y + h + 8)
+            c.create_rectangle(fx0, fy0, fx1, fy1, outline=frame_col, width=frame_w)
+            if is_target:
+                # Corner ticks + compact '▶ 지금 투자' pointer arrow pointing straight at the target frame!
+                c.create_rectangle(fx0 - 2, fy0 - 2, fx1 + 2, fy1 + 2, outline="#10B981", width=1)
+                arr_x0 = max(8, fx0 - 44)
+                if fx0 - arr_x0 >= 22:
+                    mid_y = (fy0 + fy1) // 2
+                    c.create_line(
+                        arr_x0, mid_y, fx0 - 4, mid_y,
+                        fill=_OK_GREEN, width=3, arrow=tk.LAST, arrowshape=(11, 14, 5),
+                    )
+
+            # Circled order badge + compact target rank pill
             label = "✔" if sk.completed else str(sk.sub_rank or "")
-            bg = _OK_GREEN if (not sk.completed and sk.sub_rank == 1) else (accent if not sk.completed else "#1F3038")
-            fg = "#071316" if not sk.completed else _MUTED_FG
-            px = max(6, min(bw - 34, x - 30 if x > 36 else x + w + 6))
-            py = max(6, min(bh - 30, y + h // 2 - 12))
-            c.create_oval(px, py, px + 24, py + 24, fill=bg, outline="#0C151B", width=2)
-            c.create_text(px + 12, py + 12, text=label, fill=fg, font=("맑은 고딕", -12, "bold"))
+            bg_col = _OK_GREEN if is_target else (accent if not sk.completed else "#1F3038")
+            fg_col = "#071316" if not sk.completed else _MUTED_FG
+            px = max(6, min(bw - 34, fx0 - 14))
+            py = max(6, min(bh - 30, fy0 - 12))
+            c.create_oval(px, py, px + 24, py + 24, fill=bg_col, outline="#0C151B", width=2)
+            c.create_text(px + 12, py + 12, text=label, fill=fg_col, font=("맑은 고딕", -12, "bold"))
+
+            if not sk.completed:
+                rank_pill = f"{sk.current_rank}→{sk.target_rank}"
+                rx = min(bw - 56, fx1 + 4)
+                ry = max(6, fy0)
+                c.create_rectangle(rx, ry, rx + 46, ry + 18, fill="#0D1920", outline=frame_col, width=1)
+                c.create_text(rx + 23, ry + 9, text=rank_pill, fill=frame_col, font=("맑은 고딕", -10, "bold"))
+                ordered_located.append((int(sk.sub_rank or 99), sid, (fx0, fy0, fx1, fy1)))
+
+        # 2. Draw directional arrows between consecutive located steps (① -> ② -> ③)
+        ordered_located.sort(key=lambda it: it[0])
+        for idx in range(len(ordered_located) - 1):
+            r1, _s1, (ax0, ay0, ax1, ay1) = ordered_located[idx]
+            r2, _s2, (bx0, by0, bx1, by1) = ordered_located[idx + 1]
+            cx1, cy1 = (ax0 + ax1) // 2, (ay0 + ay1) // 2
+            cx2, cy2 = (bx0 + bx1) // 2, (by0 + by1) // 2
+            # Start & end on frame edges so arrow never obscures node text
+            sx = ax1 if cx2 > ax1 else (ax0 if cx2 < ax0 else cx1)
+            sy = ay1 if cy2 > ay1 else (ay0 if cy2 < ay0 else cy1)
+            ex = bx0 if cx1 < bx0 else (bx1 if cx1 > bx1 else cx2)
+            ey = by0 if cy1 < by0 else (by1 if cy1 > by1 else cy2)
+            arr_col = _OK_GREEN if idx == 0 else accent
+            c.create_line(
+                sx, sy, ex, ey,
+                fill=arr_col, width=3, dash=(6, 3) if idx > 0 else (),
+                arrow=tk.LAST, arrowshape=(12, 16, 5),
+            )
+            mx, my = (sx + ex) // 2, (sy + ey) // 2
+            tag_txt = f"{_circle_num(r1)}→{_circle_num(r2)}"
+            c.create_rectangle(mx - 22, my - 9, mx + 22, my + 9, fill=_CARD_BG, outline=arr_col, width=1)
+            c.create_text(mx, my, text=tag_txt, fill=arr_col, font=("맑은 고딕", -10, "bold"))
 
     def _draw_branch_card(self, res: GrowthScanResult, bw: int, bh: int, accent: str) -> None:
         c = self.canvas
         plan = res.plan
         br = res.detected_branch
         bp = next((b for b in plan.branches if b.branch == br), None)
+        rm = self._roadmap
+        bg = rm.branch_guides.get(br or "") if rm is not None else None
         # Place card in the open bottom-right area (below '[강화]') so the left Tier I/II/III tree is 100% unobstructed!
-        card_w = max(390, min(520, int(bw * 0.30)))
+        card_w = max(410, min(540, int(bw * 0.31)))
         card_x = max(20, bw - card_w - max(24, int(bw * 0.025)))
         skills = bp.skills if bp else ()
-        card_h = min(int(bh * 0.36), 126 + len(skills) * 36)
-        card_y = max(92, bh - card_h - max(32, int(bh * 0.035)))
+        extra_h = (22 if (bg and bg.next_branch_ko) else 0) + (20 if (rm and rm.surplus_recommendations) else 0)
+        card_h = min(int(bh * 0.44), 134 + extra_h + len(skills) * 36)
+        card_y = max(112, bh - card_h - max(32, int(bh * 0.035)))
 
         c.create_rectangle(card_x, card_y, card_x + card_w, card_y + card_h, fill=_CARD_BG, outline=accent, width=1)
         c.create_rectangle(card_x, card_y, card_x + 4, card_y + card_h, fill=accent, outline="")
@@ -360,34 +488,48 @@ class GrowthScanOverlayWindow:
             text=f"{plan.build_name} · {plan.point_status_label}",
             anchor="nw", fill=_OK_GREEN if plan.remaining_points > 0 else _WARN_AMBER, font=("맑은 고딕", -11, "bold"),
         )
+        cy = card_y + 58
         if res.updates_applied:
             c.create_text(
-                card_x + 14, card_y + 56,
-                text=_short(" · ".join(res.updates_applied), 52),
+                card_x + 14, cy,
+                text=_short(" · ".join(res.updates_applied), 54),
                 anchor="nw", fill=_OK_GREEN, font=("맑은 고딕", -10),
             )
-            cy = card_y + 78
-        else:
-            cy = card_y + 62
+            cy += 18
+        if bg and bg.next_branch_ko:
+            nxt_line = f"다음 카테고리 전환: 이 계열 완료 후 → [{bg.next_branch_ko}] 계열로 이동"
+            c.create_text(card_x + 14, cy, text=_short(nxt_line, 56), anchor="nw", fill=_WARN_AMBER, font=("맑은 고딕", -10, "bold"))
+            cy += 19
+        if rm and rm.surplus_recommendations:
+            sub_line = f"Lv.100(91pt) 잔여 {rm.surplus_points_at_100}pt 서브: " + " · ".join(
+                f"{r.branch_ko}:{r.name_ko}" for r in rm.surplus_recommendations[:2]
+            )
+            c.create_text(card_x + 14, cy, text=_short(sub_line, 58), anchor="nw", fill="#7DD3FC", font=("맑은 고딕", -10))
+            cy += 18
 
+        inc_skills = [s for s in skills if not s.completed]
+        next_name_by_id = {
+            inc_skills[i].skill_id: inc_skills[i + 1].name_ko for i in range(len(inc_skills) - 1)
+        }
         for sk in skills:
             if cy > card_y + card_h - 42:
                 break
             prefix = f"{_circle_num(sk.sub_rank)}" if not sk.completed else "✔"
             fg = _DIM_FG if sk.completed else _TEXT_FG
+            nxt_arrow = f"  → {next_name_by_id[sk.skill_id]}" if sk.skill_id in next_name_by_id else ""
             c.create_text(
                 card_x + 14, cy,
-                text=f"{prefix} {sk.name_ko} ({sk.current_rank}→{sk.target_rank})",
+                text=_short(f"{prefix} {sk.name_ko} ({sk.current_rank}→{sk.target_rank}){nxt_arrow}", 44),
                 anchor="nw", fill=fg, font=("맑은 고딕", -12, "bold" if (not sk.completed and sk.sub_rank == 1) else "normal"),
             )
             st_col = _OK_GREEN if sk.status_label == "즉시 투자" else (_WARN_AMBER if sk.status_label == "다음 포인트" else _DIM_FG)
             c.create_text(card_x + card_w - 14, cy, text=sk.status_label, anchor="ne", fill=st_col, font=("맑은 고딕", -10, "bold"))
-            sub_txt = sk.unmet_reasons[0] if sk.unmet_reasons else _short(sk.reason, 54)
+            sub_txt = sk.unmet_reasons[0] if sk.unmet_reasons else _short(sk.reason, 56)
             c.create_text(card_x + 24, cy + 17, text=sub_txt, anchor="nw", fill=_MUTED_FG, font=("맑은 고딕", -10))
             cy += 36
 
         c.create_line(card_x + 10, card_y + card_h - 24, card_x + card_w - 10, card_y + card_h - 24, fill=_CARD_BORDER)
-        c.create_text(card_x + 14, card_y + card_h - 12, text="[ 또는 Esc 닫기 · 능력/숙련/경험치/직업 모두 [ 통합 지원", anchor="w", fill=_DIM_FG, font=("맑은 고딕", -10))
+        c.create_text(card_x + 14, card_y + card_h - 12, text="[ 또는 Esc 닫기 · 프레임 강조 + 화살표로 다음 스킬 안내", anchor="w", fill=_DIM_FG, font=("맑은 고딕", -10))
 
     def _draw_scan_summary_card(self, res: GrowthScanResult, bw: int, bh: int, accent: str) -> None:
         c = self.canvas
@@ -439,6 +581,7 @@ class GrowthScanOverlayWindow:
     def hide(self) -> None:
         self._visible = False
         self._result = None
+        self._roadmap = None
         self._hover_branch = None
         self._branch_hit_rects = []
         try:
@@ -506,7 +649,7 @@ class GrowthScanOverlayController:
 
         def _worker():
             try:
-                bgr = capture_window_region_bgr_fast(bounds, expected_hwnd=None if from_button else hwnd)
+                bgr = capture_window_region_bgr_fast(bounds, expected_hwnd=hwnd, require_foreground=not from_button)
                 if bgr is None:
                     self.root.after(0, lambda: self._finish_error(gen, "게임 화면 캡처를 중단했습니다 (창 비활성)."))
                     return
@@ -576,7 +719,8 @@ class GrowthScanOverlayController:
                 self.on_profile_updated()
             self._hwnd = hwnd
             self._bounds = bounds
-            self.overlay.show(res, bounds)
+            roadmap = build_full_mastery_roadmap(self.store, remaining_points_override=res.remaining_points)
+            self.overlay.show(res, bounds, roadmap=roadmap)
             self.on_status(res.status_message)
             self._schedule_poll()
         except Exception as exc:

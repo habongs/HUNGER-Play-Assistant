@@ -87,7 +87,7 @@ class App:
         self.tray = None
         self._enable_tray = bool(enable_tray)
         self._start_minimized_to_tray = bool(start_minimized_to_tray)
-        root.title(f"{self.game_spec.app_title_prefix} · v1.3.0")
+        root.title(f"{self.game_spec.app_title_prefix} · v2.3.0")
         root.geometry("1160x780")
         root.minsize(920, 640)
         style = ttk.Style(root)
@@ -251,6 +251,7 @@ class App:
         root.bind("<F7>", lambda _: self.show_main() if 601 not in self.hotkeys else None)
         root.bind_all("<F8>", lambda _: self.scan_once() if 602 not in self.hotkeys else None)
         root.bind("<F5>", lambda _: self.hover.sync_quests_now(from_button=True) if 603 not in self.hotkeys else None)
+        root.bind("<F4>", lambda _: self.hover.scan_stash_now(from_button=True) if (607 not in self.hotkeys and self._radial_key_active != "f4") else None)
         root.bind("<bracketright>", lambda _: self.hover.toggle_map_overlay(from_button=True) if 604 not in self.hotkeys else None)
         root.bind("<bracketleft>", lambda _: self.hover.toggle_growth_overlay(from_button=True) if 605 not in self.hotkeys else None)
         self._radial_key_active = normalize_radial_key(self.s.get(RADIAL_KEY_SETTING, DEFAULT_RADIAL_KEY))
@@ -599,6 +600,13 @@ class App:
                     _LOG.info("Global hotkey registered: radial %s (id=606)", r_preset["short"])
                 else:
                     _LOG.warning("Global radial %s registration failed (win_err=%d)", r_preset["short"], ctypes.get_last_error())
+            # Optional F4 (0x73) one-key live stash/bag scan (skipped only if user assigned F4 to Radial Wheel).
+            if self._radial_key_active != "f4":
+                if u.RegisterHotKey(None, 607, 0x4000, 0x73):
+                    self.hotkeys.append(607)
+                    _LOG.info("Global hotkey registered: F4 stash scan (id=607)")
+                else:
+                    _LOG.warning("Global F4 registration failed (win_err=%d)", ctypes.get_last_error())
             try:
                 while u.GetMessageW(ctypes.byref(m), None, 0, 0) > 0:
                     if m.message == 0x312:
@@ -617,12 +625,19 @@ class App:
                             u.UnregisterHotKey(None, 606)
                             self.hotkeys.remove(606)
                         new_mod, new_vk = int(m.wParam), int(m.lParam)
+                        if new_vk == 0x73 and 607 in self.hotkeys:
+                            u.UnregisterHotKey(None, 607)
+                            self.hotkeys.remove(607)
                         if new_vk > 0:
                             if u.RegisterHotKey(None, 606, 0x4000 | new_mod, new_vk):
                                 self.hotkeys.append(606)
                                 _LOG.info("Global radial hotkey updated (vk=0x%X mod=0x%X)", new_vk, new_mod)
                             else:
                                 _LOG.warning("Global radial hotkey update failed (win_err=%d)", ctypes.get_last_error())
+                        if new_vk != 0x73 and 607 not in self.hotkeys:
+                            if u.RegisterHotKey(None, 607, 0x4000, 0x73):
+                                self.hotkeys.append(607)
+                                _LOG.info("Global hotkey re-registered: F4 stash scan (id=607)")
             finally:
                 for id in self.hotkeys:
                     u.UnregisterHotKey(None, id)
@@ -678,6 +693,9 @@ class App:
                 elif event == 606:
                     _LOG.info("Global radial hotkey pressed (%s)", self._radial_key_active)
                     self.hover.trigger_radial_menu()
+                elif event == 607:
+                    _LOG.info("Global hotkey F4 stash scan pressed")
+                    self.hover.scan_stash_now(from_button=False)
                 elif event == -3:
                     self.hover.status("전역 F5 단축키가 다른 프로그램과 충돌했습니다 · [퀘스트 지금 읽기] 버튼 또는 자동 추적을 사용하세요.")
                 elif event == -4:

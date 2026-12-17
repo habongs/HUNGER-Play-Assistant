@@ -22,11 +22,14 @@ from full_slot_overlay import FullSlotOverlaySession, FullSlotOverlayWindow, Ove
 from growth_scan_overlay import GrowthScanOverlayController
 from hotkey_hud import (
     DEFAULT_HOTKEY_HUD_ALPHA_PCT,
+    DEFAULT_HOTKEY_HUD_AUTO_COLLAPSE_SEC,
     DEFAULT_HOTKEY_HUD_ENABLED,
     HOTKEY_HUD_ALPHA_KEY,
+    HOTKEY_HUD_AUTO_COLLAPSE_KEY,
     HOTKEY_HUD_ENABLED_KEY,
     HotkeyHudController,
     clamp_hud_alpha_pct,
+    clamp_hud_auto_collapse_sec,
 )
 from hover import Session
 from hover_border import Border
@@ -91,16 +94,23 @@ class HoverBar:
         raw_hud_on = str(app.s.get(HOTKEY_HUD_ENABLED_KEY, "1" if DEFAULT_HOTKEY_HUD_ENABLED else "0")).strip().lower()
         hud_on = raw_hud_on not in ("0", "false", "no", "off")
         hud_alpha = clamp_hud_alpha_pct(app.s.get(HOTKEY_HUD_ALPHA_KEY, str(DEFAULT_HOTKEY_HUD_ALPHA_PCT)))
+        hud_collapse = clamp_hud_auto_collapse_sec(
+            app.s.get(HOTKEY_HUD_AUTO_COLLAPSE_KEY, str(DEFAULT_HOTKEY_HUD_AUTO_COLLAPSE_SEC))
+        )
         self.hotkey_hud = HotkeyHudController(
             app.root,
             enabled=hud_on,
             alpha_pct=hud_alpha,
+            auto_collapse_sec=hud_collapse,
             radial_short_provider=self._current_radial_short,
             overlay_on_provider=lambda: bool(self.session or self.full_session),
             target_provider=self._selected_window_target,
             context_provider=self._current_hud_context,
         )
         self.quest_sync = AutoQuestSyncController(app.s, cooldown_sec=12.0)
+        self._stash_scan_busy = False
+        self._stash_scan_acc = None
+        self._stash_scan_profile_id = app.s.active_profile_id
         self._quest_queue = queue.SimpleQueue()
         self._quest_busy = False
         self._quest_force_pending = False
@@ -139,7 +149,7 @@ class HoverBar:
                    command=lambda: self.toggle_map_overlay(from_button=True)).pack(side="left", padx=(6, 0))
         ttk.Button(actions, text="성장 [", state=cv_state,
                    command=lambda: self.toggle_growth_overlay(from_button=True)).pack(side="left", padx=(6, 0))
-        ttk.Button(actions, text="재고 동기화", command=self.open_stock_sync).pack(side="left", padx=(6, 0))
+        ttk.Button(actions, text="재고 동기화 F4", command=lambda: self.scan_stash_now(from_button=True)).pack(side="left", padx=(6, 0))
         self.options_button = ttk.Button(actions, text="인식 설정 ▾", command=self.toggle_options)
         self.options_button.pack(side="left", padx=(6, 0))
 
@@ -353,6 +363,115 @@ class HoverBar:
         if win and hasattr(win, "select_sync_tab"):
             win.select_sync_tab()
 
+    def scan_stash_now(self, *, from_button: bool = False):
+        """One-key (F4) non-blocking live stash/bag scan -> accumulates preview safely without auto-overwriting DB."""
+        active_spec = getattr(self.app, "game_spec", None) or get_active_game_spec()
+        if not is_overlay_permitted(active_spec):
+            self.status(f"[{active_spec.display_name}] 보조 모니터 전용 모드에서는 인게임 창고 스캔이 차단됩니다.")
+            return
+        if not HAS_OPENCV or sys.platform != "win32":
+            self.status("창고 스캔은 Windows + 비전 엔진 환경에서 사용할 수 있습니다.")
+            return
+        if self._stash_scan_busy:
+            self.status("이전 창고 스캔이 진행 중입니다...")
+            return
+
+        from auto_stock_sync import StashPageAccumulator, build_stock_sync_preview, capture_live_inventory_bgr
+        from vision_v2.engine import VisionV2Engine
+
+        target = self._selected_window_target()
+        win_info = get_active_window_bounds(target)
+        bounds_hint = win_info[1] if win_info else None
+        raw_p = self.price.get().strip()
+        hp = int(raw_p) if raw_p.isdecimal() and int(raw_p) >= 1 else DEFAULT_PRICE
+        pid = self.app.s.active_profile_id
+        epoch = getattr(self.app.s, "profile_epoch", 0)
+
+        # Prepare template library on the Tk thread so worker thread never touches SQLite!
+        eng = VisionV2Engine(self.app.s, high_price=hp, allow_ocr_fallback=False)
+        eng.library.reload()
+        self._stash_scan_busy = True
+        self.hotkey_hud.expand_temporarily()
+        self.status("[F4] 창고·가방 화면 스캔 중...")
+        self._show_toast("[F4] 창고·가방 화면 스캔 중...", bounds=bounds_hint, color="#F97316", duration_ms=1800)
+
+        def _worker():
+            try:
+                bgr, cap_msg = capture_live_inventory_bgr(
+                    target=target,
+                    allow_visible_non_foreground=from_button,
+                )
+                if bgr is None:
+                    self.app.root.after(0, lambda: self._finish_stash_scan(pid, epoch, None, cap_msg, bounds_hint))
+                    return
+                analysis = eng.analyze_screen(bgr, evaluate_hints=False, use_cache=False)
+                self.app.root.after(0, lambda: self._finish_stash_scan(pid, epoch, analysis, cap_msg, bounds_hint))
+            except Exception as exc:
+                _LOG.warning("F4 stash scan worker failed: %s", exc)
+                self.app.root.after(0, lambda: self._finish_stash_scan(pid, epoch, None, f"스캔 오류 · {exc}", bounds_hint))
+
+        threading.Thread(target=_worker, daemon=True, name="StashQuickScanWorker").start()
+
+    def _finish_stash_scan(self, pid: int, epoch: int, analysis, msg: str, bounds_hint):
+        self._stash_scan_busy = False
+        if pid != self.app.s.active_profile_id or epoch != getattr(self.app.s, "profile_epoch", 0):
+            return
+        if analysis is None:
+            self.status(f"[F4] {msg}")
+            self._show_toast(f"[F4] {msg}", bounds=bounds_hint, color="#FBBF24", duration_ms=2600)
+            return
+
+        from auto_stock_sync import StashPageAccumulator, build_stock_sync_preview
+
+        stype = str(getattr(analysis, "screen_type", "") or "")
+        if stype in ("stash_split", "weapon_locker"):
+            place = "stash"
+        elif stype == "standalone_inventory":
+            place = "bag"
+        else:
+            note = "창고·가방 화면이 감지되지 않았습니다 (창고 또는 소지품을 연 뒤 F4)."
+            self.status(f"[F4] {note}")
+            self._show_toast(f"[F4] {note}", bounds=bounds_hint, color="#FBBF24", duration_ms=2600)
+            return
+
+        if (
+            self._stash_scan_acc is None
+            or self._stash_scan_acc.place != place
+            or self._stash_scan_profile_id != pid
+        ):
+            self._stash_scan_acc = StashPageAccumulator(place)
+            self._stash_scan_profile_id = pid
+
+        ok, merge_msg = self._stash_scan_acc.add_analysis(analysis)
+        if not ok:
+            self.status(f"[F4] {merge_msg}")
+            self._show_toast(f"[F4] {merge_msg}", bounds=bounds_hint, color="#FBBF24", duration_ms=2800)
+            return
+
+        prev = build_stock_sync_preview(
+            self.app.s,
+            self._stash_scan_acc.rows,
+            place=place,
+            pages_merged=self._stash_scan_acc.pages,
+            source="screen",
+        )
+        # Mirror analyzed page into embedded Web Companion API so Web UI '창고 & 루팅' shows 1-click [반영]
+        comp = getattr(self.app, "companion", None)
+        svc = getattr(comp, "service", None) if comp is not None else None
+        if svc is not None and hasattr(svc, "inject_stock_sync_analysis"):
+            try:
+                svc.inject_stock_sync_analysis(analysis, place=place)
+            except Exception:
+                _LOG.debug("Failed to mirror F4 scan to companion API", exc_info=True)
+
+        place_ko = "창고" if place == "stash" else "가방"
+        summary = (
+            f"[F4] {place_ko} {prev.pages_merged}페이지 스캔 ({len(prev.candidates)}종 확인 · 가림 {prev.occluded_slots})"
+            f" · 스크롤 후 F4 추가 또는 웹에서 반영"
+        )
+        self.status(summary)
+        self._show_toast(summary, bounds=bounds_hint, color="#53F291" if prev.candidates else "#53B4FF", duration_ms=3200)
+
     def _on_growth_profile_updated(self):
         try:
             self.app.refresh()
@@ -390,7 +509,7 @@ class HoverBar:
             RadialSlice("map_pins", "지도 핀", "원정 지도", "◈", "#38BDF8", "]"),
             RadialSlice("growth", "성장·숙련", "해골 순위", "✦", "#14B8A6", "["),
             RadialSlice("dashboard", "대시보드", "웹 열기", "▤", "#A855F7", "Web"),
-            RadialSlice("stock_sync", "창고 스캔", "재고 동기화", "◫", "#F97316", "Sync"),
+            RadialSlice("stock_sync", "창고 스캔", "재고 동기화", "◫", "#F97316", "F4"),
             RadialSlice("quest_sync", "퀘스트 동기화", "일지·추적기", "↻", "#53F291", "F5"),
         )
 
@@ -416,7 +535,10 @@ class HoverBar:
             else:
                 self.app.show_main()
         elif action_id == "stock_sync":
-            self.open_stock_sync()
+            if self._is_game_foreground():
+                self.scan_stash_now(from_button=False)
+            else:
+                self.open_stock_sync()
         elif action_id == "quest_sync":
             self.sync_quests_now(from_button=False)
 
@@ -657,7 +779,10 @@ class HoverBar:
             raw_hud_on = str(s.get(HOTKEY_HUD_ENABLED_KEY, "1")).strip().lower()
             hud_on = raw_hud_on not in ("0", "false", "no", "off")
             hud_alpha = clamp_hud_alpha_pct(s.get(HOTKEY_HUD_ALPHA_KEY, str(DEFAULT_HOTKEY_HUD_ALPHA_PCT)))
-            self.hotkey_hud.configure(enabled=hud_on, alpha_pct=hud_alpha)
+            hud_collapse = clamp_hud_auto_collapse_sec(
+                s.get(HOTKEY_HUD_AUTO_COLLAPSE_KEY, str(DEFAULT_HOTKEY_HUD_AUTO_COLLAPSE_SEC))
+            )
+            self.hotkey_hud.configure(enabled=hud_on, alpha_pct=hud_alpha, auto_collapse_sec=hud_collapse)
         except Exception:
             pass
 
@@ -693,6 +818,8 @@ class HoverBar:
         self.growth_ctrl.hide()
         self.radial_ctrl.hide()
         self.quest_sync.reset_for_profile_switch()
+        self._stash_scan_acc = None
+        self._stash_scan_profile_id = self.app.s.active_profile_id
         if self.toast:
             self.toast.hide()
         if self.timer is not None:

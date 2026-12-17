@@ -180,6 +180,16 @@ export async function renderSettingsDrawer({
           </div>
         </div>
 
+        <div style="margin-bottom:12px">
+          <div class="row-between">
+            <span class="field-label">단축키 HUD 1줄 자동 접기 (0초 = 항상 펼침)</span>
+            <span class="mono" id="set-hud-collapse-val" style="color:#38BDF8; font-weight:700">${(ov.hotkey_hud_auto_collapse_sec ?? 7) === 0 ? "항상 펼침" : `${ov.hotkey_hud_auto_collapse_sec ?? 7}초 후 1줄`}</span>
+          </div>
+          <div class="range-row" style="margin-top:4px">
+            <input id="set-hud-collapse" type="range" min="0" max="30" step="1" value="${ov.hotkey_hud_auto_collapse_sec ?? 7}" />
+          </div>
+        </div>
+
         <label class="field-label" style="display:block; margin-bottom:12px">
           인식 엔진
           <select id="set-engine" class="select-input" style="margin-top:4px; width:100%">
@@ -265,6 +275,11 @@ export async function renderSettingsDrawer({
     hudRng.addEventListener("input", () => {
       document.getElementById("set-hud-alpha-val").textContent = `${hudRng.value}%`;
     });
+    const hudColRng = document.getElementById("set-hud-collapse");
+    hudColRng.addEventListener("input", () => {
+      const v = Number(hudColRng.value);
+      document.getElementById("set-hud-collapse-val").textContent = v === 0 ? "항상 펼침" : `${v}초 후 1줄`;
+    });
 
     document.getElementById("btn-save-overlay-set").addEventListener("click", async () => {
       try {
@@ -276,6 +291,7 @@ export async function renderSettingsDrawer({
           radial_key: document.getElementById("set-radial-key").value,
           hotkey_hud_enabled: document.getElementById("set-hotkey-hud").checked,
           hotkey_hud_alpha_pct: Number(hudRng.value),
+          hotkey_hud_auto_collapse_sec: Number(hudColRng.value),
           vision_engine: document.getElementById("set-engine").value,
         });
         state.overlaySettings = res.settings;

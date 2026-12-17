@@ -36,7 +36,7 @@ RADIAL_KEY_PRESETS: dict[str, dict] = {
     "mouse_back": {"label": "마우스 뒤로가기 (MB4 · 추천)", "short": "마우스 뒤로", "vk": 0x05, "mod": 0, "kind": "mouse", "tk_seq": ""},
     "mouse_forward": {"label": "마우스 앞으로가기 (MB5)", "short": "마우스 앞으로", "vk": 0x06, "mod": 0, "kind": "mouse", "tk_seq": ""},
     "grave": {"label": "~ / ` (물결 키)", "short": "~", "vk": 0xC0, "mod": 0, "kind": "keyboard", "tk_seq": "<grave>"},
-    "f4": {"label": "F4", "short": "F4", "vk": 0x73, "mod": 0, "kind": "keyboard", "tk_seq": "<F4>"},
+    "f4": {"label": "F4 (창고 스캔 기본키와 공유 주의)", "short": "F4", "vk": 0x73, "mod": 0, "kind": "keyboard", "tk_seq": "<F4>"},
     "f3": {"label": "F3", "short": "F3", "vk": 0x72, "mod": 0, "kind": "keyboard", "tk_seq": "<F3>"},
     "alt_q": {"label": "Alt + Q (게임 Alt 회피 주의)", "short": "Alt+Q", "vk": 0x51, "mod": 0x0001, "kind": "keyboard", "tk_seq": "<Alt-q>"},
     "alt_e": {"label": "Alt + E (게임 Alt 회피 주의)", "short": "Alt+E", "vk": 0x45, "mod": 0x0001, "kind": "keyboard", "tk_seq": "<Alt-e>"},

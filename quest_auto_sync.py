@@ -63,7 +63,7 @@ class AutoQuestSyncResult:
 def capture_window_region_bgr_fast(
     region: tuple[int, int, int, int],
     *,
-    expected_hwnd: int,
+    expected_hwnd: int | None = None,
     cancel: threading.Event | None = None,
     require_foreground: bool = True,
 ):
@@ -78,7 +78,9 @@ def capture_window_region_bgr_fast(
     if cancel is not None and cancel.is_set():
         raise CancelledError("취소됨")
     x, y, w, h = (int(v) for v in region)
-    if w <= 0 or h <= 0 or not expected_hwnd:
+    if w <= 0 or h <= 0:
+        return None
+    if require_foreground and not expected_hwnd:
         return None
 
     user32 = ctypes.WinDLL("user32", use_last_error=True)
@@ -91,13 +93,14 @@ def capture_window_region_bgr_fast(
     except Exception:
         pass
 
-    if require_foreground:
-        fg = user32.GetForegroundWindow()
-        if int(fg or 0) != int(expected_hwnd) or user32.IsIconic(fg):
-            return None
-    else:
-        if not user32.IsWindowVisible(expected_hwnd) or user32.IsIconic(expected_hwnd):
-            return None
+    if expected_hwnd:
+        if require_foreground:
+            fg = user32.GetForegroundWindow()
+            if int(fg or 0) != int(expected_hwnd) or user32.IsIconic(fg):
+                return None
+        else:
+            if not user32.IsWindowVisible(expected_hwnd) or user32.IsIconic(expected_hwnd):
+                return None
 
     hdc_screen = user32.GetDC(0)
     if not hdc_screen:
@@ -111,10 +114,11 @@ def capture_window_region_bgr_fast(
         if not gdi32.BitBlt(hdc_mem, 0, 0, w, h, hdc_screen, x, y, SRCCOPY):
             return None
         # Post-capture guard
-        if require_foreground and int(user32.GetForegroundWindow() or 0) != int(expected_hwnd):
-            return None
-        if not require_foreground and (not user32.IsWindowVisible(expected_hwnd) or user32.IsIconic(expected_hwnd)):
-            return None
+        if expected_hwnd:
+            if require_foreground and int(user32.GetForegroundWindow() or 0) != int(expected_hwnd):
+                return None
+            if not require_foreground and (not user32.IsWindowVisible(expected_hwnd) or user32.IsIconic(expected_hwnd)):
+                return None
 
         class _BITMAPINFOHEADER(ctypes.Structure):
             _fields_ = [

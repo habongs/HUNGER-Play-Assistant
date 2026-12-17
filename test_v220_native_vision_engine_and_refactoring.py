@@ -275,7 +275,7 @@ class TestV220RefactoringAndPackaging(unittest.TestCase):
                     with urlopen(f"{base}/api/health", timeout=5) as r:
                         h = json.loads(r.read().decode("utf-8"))
                         self.assertEqual(h["version"], APP_VERSION)
-                        self.assertEqual(APP_VERSION, "2.2.0")
+                        self.assertRegex(APP_VERSION, r"^\d+\.\d+\.\d+")
                         self.assertTrue(h["runtime"]["opencv_available"])
                         self.assertEqual(h["runtime"]["vision_backend"], "native_simd")
 

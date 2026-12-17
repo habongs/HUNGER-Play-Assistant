@@ -227,6 +227,12 @@ def create_local_api_server(
                     self._send_json(HTTPStatus.OK, service.get_growth())
                 elif path == "/api/growth/mastery-plan":
                     self._send_json(HTTPStatus.OK, service.get_mastery_plan())
+                elif path == "/api/growth/roadmap":
+                    self._send_json(HTTPStatus.OK, service.get_mastery_roadmap())
+                elif path == "/api/stash/sync-preview":
+                    self._send_json(HTTPStatus.OK, service.get_stock_sync_preview())
+                elif path == "/api/ai/config":
+                    self._send_json(HTTPStatus.OK, service.get_ai_config())
                 elif path == "/api/professions":
                     self._send_json(HTTPStatus.OK, service.list_professions())
                 elif path == "/api/stash/cleanup":
@@ -353,6 +359,16 @@ def create_local_api_server(
                     self._send_json(HTTPStatus.OK, service.reset_map_pin_override(body))
                 elif path == "/api/settings/overlay":
                     self._send_json(HTTPStatus.OK, service.update_overlay_settings(body))
+                elif path == "/api/ai/config":
+                    self._send_json(HTTPStatus.OK, service.update_ai_config(body))
+                elif path == "/api/ai/plan":
+                    self._send_json(HTTPStatus.OK, service.plan_ai_command(body))
+                elif path == "/api/ai/bridge-prompt":
+                    self._send_json(HTTPStatus.OK, service.build_ai_bridge_prompt(body))
+                elif path == "/api/ai/parse-json":
+                    self._send_json(HTTPStatus.OK, service.parse_ai_bridge_json(body))
+                elif path == "/api/ai/apply":
+                    self._send_json(HTTPStatus.OK, service.apply_ai_command(body))
                 elif path == "/api/triage/deposit":
                     self._send_json(HTTPStatus.OK, service.deposit_triage(body))
                 elif path == "/api/vision/forget":
