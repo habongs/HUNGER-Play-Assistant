@@ -48,7 +48,7 @@ else:
     VisionV2Engine = None  # type: ignore[misc,assignment]
 
 
-_INVENTORY_SCREENS = frozenset({"stash_split", "weapon_locker", "standalone_inventory", "field_container"})
+_INVENTORY_SCREENS = frozenset({"stash_split", "weapon_locker", "standalone_inventory", "field_container", "shop"})
 _SECONDARY_OVERLAY_TAGS = frozenset({"미", "스", "직"})
 
 

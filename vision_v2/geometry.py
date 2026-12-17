@@ -51,6 +51,7 @@ class DetectedGrid:
     cell_h: int
     pitch: int
     region: str = "unknown"
+    pitch_y: int = 0
 
     @property
     def bounds(self) -> tuple[int, int, int, int]:
@@ -422,15 +423,25 @@ def _bottom_border_ratio(gray_u8: np.ndarray, maps: tuple[np.ndarray, np.ndarray
     return b_hits / float(span)
 
 
+# Shop/Merchant screens render a price row under every slot (~30px at FHD: 84px -> 114px vertical pitch).
+SHOP_PRICE_PITCH_RATIO = 114.0 / 84.0
+
+
 def _find_lattice_grids(bgr: np.ndarray, gray_u8: np.ndarray, geom: GridGeometry,
                         maps: tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray],
                         x_bounds: tuple[int, int], y_bounds: tuple[int, int],
-                        *, read_qty: bool = True, max_x_phases: int = 2, max_y_phases: int = 3) -> list[DetectedGrid]:
-    """Detect all regular slot grids within a viewport sub-region using fast border maps."""
+                        *, read_qty: bool = True, max_x_phases: int = 2, max_y_phases: int = 3,
+                        pitch_y: int | None = None) -> list[DetectedGrid]:
+    """Detect all regular slot grids within a viewport sub-region using fast border maps.
+
+    Supports non-square vertical row pitch via ``pitch_y`` (e.g. Shop/Merchant screens where
+    price rows beneath every slot expand vertical row pitch from 84px to ~114px at FHD).
+    """
     h, w = gray_u8.shape
     x0, x1 = max(2, x_bounds[0]), min(w - 2, x_bounds[1])
     y0, y1 = max(2, y_bounds[0]), min(h - 2, y_bounds[1])
     pitch, size = geom.pitch, geom.slot_size
+    py_step = pitch if pitch_y is None else max(size + 2, int(pitch_y))
     if x1 - x0 < size + 4 or y1 - y0 < size + 4:
         return []
 
@@ -445,17 +456,17 @@ def _find_lattice_grids(bgr: np.ndarray, gray_u8: np.ndarray, geom: GridGeometry
         return []
 
     x_phases = np.bincount(np.arange(nx) % pitch, weights=v_score[:nx] + v_score[span_x:span_x + nx], minlength=pitch)
-    y_phases = np.bincount(np.arange(ny) % pitch, weights=h_score[:ny] + h_score[span_x:span_x + ny], minlength=pitch)
+    y_phases = np.bincount(np.arange(ny) % py_step, weights=h_score[:ny] + h_score[span_x:span_x + ny], minlength=py_step)
 
-    def top_phases(arr: np.ndarray, k: int) -> list[int]:
+    def top_phases(arr: np.ndarray, k: int, mod: int) -> list[int]:
         order = np.argsort(arr)[::-1]
         picked: list[int] = []
-        min_sep = max(2, pitch // 14)
+        min_sep = max(2, mod // 14)
         for idx in order:
             p = int(idx)
             if arr[p] <= 0:
                 break
-            if all(min((p - q) % pitch, (q - p) % pitch) > min_sep for q in picked):
+            if all(min((p - q) % mod, (q - p) % mod) > min_sep for q in picked):
                 picked.append(p)
                 if len(picked) >= k:
                     break
@@ -464,11 +475,11 @@ def _find_lattice_grids(bgr: np.ndarray, gray_u8: np.ndarray, geom: GridGeometry
     used_rects: list[tuple[int, int, int, int]] = []
     grids: list[DetectedGrid] = []
 
-    for xp in top_phases(x_phases, max_x_phases):
-        for yp in top_phases(y_phases, max_y_phases):
+    for xp in top_phases(x_phases, max_x_phases, pitch):
+        for yp in top_phases(y_phases, max_y_phases, py_step):
             valid_coords: dict[tuple[int, int], tuple[int, int, float]] = {}
             xs = list(range(x0 + xp, x1 - size, pitch))
-            ys = list(range(y0 + yp, y1 - size, pitch))
+            ys = list(range(y0 + yp, y1 - size, py_step))
             if not xs or not ys:
                 continue
             for r, cy in enumerate(ys):
@@ -508,8 +519,8 @@ def _find_lattice_grids(bgr: np.ndarray, gray_u8: np.ndarray, geom: GridGeometry
                 min_c = min(c for _, c in comp)
                 max_c = max(c for _, c in comp)
                 ox = int(round(np.median([valid_coords[(r, c)][0] - (c - min_c) * pitch for r, c in comp])))
-                oy = int(round(np.median([valid_coords[(r, c)][1] - (r - min_r) * pitch for r, c in comp])))
-                comp_rect = (ox, oy, (max_c - min_c + 1) * pitch, (max_r - min_r + 1) * pitch)
+                oy = int(round(np.median([valid_coords[(r, c)][1] - (r - min_r) * py_step for r, c in comp])))
+                comp_rect = (ox, oy, (max_c - min_c + 1) * pitch, (max_r - min_r + 1) * py_step)
                 if any(_overlap_ratio(comp_rect, prev) > 0.35 for prev in used_rects):
                     continue
                 cells: list[DetectedCell] = []
@@ -519,7 +530,7 @@ def _find_lattice_grids(bgr: np.ndarray, gray_u8: np.ndarray, geom: GridGeometry
                     for cc in range(n_cols):
                         key = (min_r + rr, min_c + cc)
                         sx = ox + cc * pitch
-                        sy = oy + rr * pitch
+                        sy = oy + rr * py_step
                         if key in comp:
                             sx, sy, score = valid_coords[key]
                             cells.append(make_visible_cell(bgr, sx, sy, size, size, rr, cc, score, read_qty=read_qty))
@@ -538,6 +549,7 @@ def _find_lattice_grids(bgr: np.ndarray, gray_u8: np.ndarray, geom: GridGeometry
                     cell_w=size,
                     cell_h=size,
                     pitch=pitch,
+                    pitch_y=py_step,
                 ))
     return grids
 

@@ -11,6 +11,7 @@ from core import vision_ops as cv2
 from core.game_spec import GameSpec, get_active_game_spec
 from core.vision_rules import synthesize_mosaic_base
 from vision_v2.geometry import (
+    SHOP_PRICE_PITCH_RATIO,
     DetectedCell,
     DetectedGrid,
     GridGeometry,
@@ -181,12 +182,8 @@ def restore_bag_grid(bgr: np.ndarray, gray_u8: np.ndarray, geom: GridGeometry,
         if best_hits >= 4 and bx0 == base_x and by0 == base_y:
             break
 
-    # Scan up to 4 rows relative to the landmark anchor.
-    row_states: list[list[tuple[str, DetectedCell]]] = []
-    for r in range(4):
-        sy = by0 + r * pitch
-        if sy + sw >= h - 1:
-            break
+    # Detect exact vertical row pitch: standard (84px) vs Shop price-row pitch (~114px at FHD).
+    def _scan_row(r: int, sy: int) -> tuple[list[tuple[str, DetectedCell]], int, int]:
         row_items: list[tuple[str, DetectedCell]] = []
         vis_count = 0
         bot_occ_count = 0
@@ -214,10 +211,50 @@ def restore_bag_grid(bgr: np.ndarray, gray_u8: np.ndarray, geom: GridGeometry,
                 else:
                     cell = DetectedCell(sx, sy, sw, sw, r, c, False, True, False, 0.0, 0.0, occluded=False)
                     row_items.append(("none", cell))
-        # A valid bag row has at least one visible slot, OR is covered by tooltip with peeking bottom borders.
-        if vis_count == 0 and not (bot_occ_count >= 2 and r > 0 and row_states):
-            break
-        row_states.append(row_items)
+        return row_items, vis_count, bot_occ_count
+
+    row_states: list[list[tuple[str, DetectedCell]]] = []
+    row_pitch_y = pitch
+    if by0 + sw < h - 1:
+        r0_items, r0_vis, _r0_bot = _scan_row(0, by0)
+        if r0_vis > 0:
+            row_states.append(r0_items)
+
+    if row_states:
+        # Check Row 1 at standard pitch first; if empty, probe Shop price-row pitch (~1.357 * pitch).
+        sy_std = by0 + pitch
+        r1_items: list[tuple[str, DetectedCell]] = []
+        r1_vis, r1_bot = 0, 0
+        if sy_std + sw < h - 1:
+            r1_items, r1_vis, r1_bot = _scan_row(1, sy_std)
+        if r1_vis == 0 and r1_bot < 2:
+            exp_shop_py = int(round(pitch * SHOP_PRICE_PITCH_RATIO))
+            best_shop: tuple[int, int, int, list[tuple[str, DetectedCell]]] | None = None
+            for d in (0, -1, 1, -2, 2, -3, 3):
+                cand_py = exp_shop_py + d
+                sy_s = by0 + cand_py
+                if sy_s + sw >= h - 1:
+                    continue
+                s_items, s_vis, s_bot = _scan_row(1, sy_s)
+                if s_vis > 0 or s_bot >= 2:
+                    if best_shop is None or (s_vis, s_bot) > (best_shop[0], best_shop[1]):
+                        best_shop = (s_vis, s_bot, cand_py, s_items)
+                    if d == 0 and s_vis >= 3:
+                        break
+            if best_shop is not None:
+                r1_vis, r1_bot, row_pitch_y, r1_items = best_shop
+
+        if r1_vis > 0 or r1_bot >= 2:
+            row_states.append(r1_items)
+            # Scan remaining rows (up to 6 total rows for large upgraded bags / shop views)
+            for r in range(2, 6):
+                sy = by0 + r * row_pitch_y
+                if sy + sw >= h - 1:
+                    break
+                ri, rv, rb = _scan_row(r, sy)
+                if rv == 0 and rb < 2:
+                    break
+                row_states.append(ri)
 
     if not row_states:
         return None
@@ -262,6 +299,7 @@ def restore_bag_grid(bgr: np.ndarray, gray_u8: np.ndarray, geom: GridGeometry,
         cell_h=sw,
         pitch=pitch,
         region="bag",
+        pitch_y=row_pitch_y,
     )
 
 
@@ -498,21 +536,39 @@ def analyze_layout(bgr: np.ndarray, *, geom: GridGeometry | None = None,
 
         # Left external panel lives strictly to the left of the player inventory column.
         split_x = max(geom.pitch, bx0 - max(geom.gutter * 3, geom.pitch // 3))
+        shop_pitch_y = int(round(geom.pitch * SHOP_PRICE_PITCH_RATIO))
+        bag_is_shop_pitched = bool(bag_grid is not None and bag_grid.pitch_y > geom.pitch + 6)
         left_grids = _find_lattice_grids(
             bgr, gray_u8, geom, maps,
             (2, split_x), (int(h * 0.10), h - 2),
             read_qty=read_qty, max_x_phases=2, max_y_phases=3,
         )
-        # Deduplicate overlapping left sub-grids.
+        # If no standard multi-row stash on the left, also probe Shop price-row vertical pitch (~114px at FHD)
+        # so multi-row merchant wares (2+ rows with prices underneath) are detected in full!
+        has_std_stash_left = any(g.cols >= 9 and g.rows >= 3 for g in left_grids)
+        if not has_std_stash_left:
+            shop_left = _find_lattice_grids(
+                bgr, gray_u8, geom, maps,
+                (2, split_x), (int(h * 0.10), h - 2),
+                read_qty=read_qty, max_x_phases=2, max_y_phases=3,
+                pitch_y=shop_pitch_y,
+            )
+            # Only add multi-row shop-pitched grids (1-row grids are already covered by standard pitch)
+            left_grids.extend(g for g in shop_left if g.rows >= 2)
+        # Deduplicate overlapping left sub-grids (prefer grids with more total cells).
         dedup_left: list[DetectedGrid] = []
-        for g in sorted(left_grids, key=lambda item: len(item.cells), reverse=True):
+        for g in sorted(left_grids, key=lambda item: (len(item.cells), item.rows), reverse=True):
             if any(_overlap_ratio(g.bounds, prev.bounds) > 0.35 for prev in dedup_left):
                 continue
             dedup_left.append(g)
 
         for g in dedup_left:
             gx, gy = g.origin
-            if g.cols >= 9 and g.rows >= 3:
+            is_shop_grid = (g.pitch_y > geom.pitch + 6) or bag_is_shop_pitched
+            if is_shop_grid:
+                classified.append(replace(g, region="shop"))
+                has_shop = True
+            elif g.cols >= 9 and g.rows >= 3:
                 classified.append(replace(g, region="stash"))
                 has_stash = True
             elif bx0 < int(w * 0.475) or gx > int(w * 0.05):
@@ -575,7 +631,7 @@ def analyze_layout(bgr: np.ndarray, *, geom: GridGeometry | None = None,
             screen_type = "unknown"
         return screen_type, geom, classified, lm, tooltip
 
-    # Fallback when no '아이템' landmark is visible at all (e.g., stash-only or weapon-locker crop).
+    # Fallback when no '아이템' landmark is visible at all (e.g., stash-only, weapon-locker, or Shop -> Stash sell tab).
     all_grids = _find_lattice_grids(bgr, gray_u8, geom, maps, (2, w - 2), (int(h * 0.10), h - 2), read_qty=read_qty)
     mid_x = w * 0.48
     for g in all_grids:
@@ -589,6 +645,44 @@ def analyze_layout(bgr: np.ndarray, *, geom: GridGeometry | None = None,
         else:
             classified.append(replace(g, region="unknown"))
     if not has_stash:
+        # Also probe Shop price-row pitch (~114px at FHD) for Shop -> Stash sell tab (right 10-col stash + left merchant).
+        # Probe left and right panels independently so a large 10-col right stash never crowds out a smaller left merchant x-phase.
+        shop_pitch_y = int(round(geom.pitch * SHOP_PRICE_PITCH_RATIO))
+        split_mid = int(round(mid_x))
+        shop_left = _find_lattice_grids(
+            bgr, gray_u8, geom, maps,
+            (2, split_mid), (int(h * 0.10), h - 2),
+            read_qty=read_qty, pitch_y=shop_pitch_y,
+        )
+        shop_right = _find_lattice_grids(
+            bgr, gray_u8, geom, maps,
+            (split_mid, w - 2), (int(h * 0.10), h - 2),
+            read_qty=read_qty, pitch_y=shop_pitch_y,
+        )
+        multi_shop = [g for g in (shop_left + shop_right) if g.rows >= 2]
+        if multi_shop:
+            # Replace overlapping 1-row fragments with the complete multi-row shop-pitched grids
+            kept_base = [
+                prev for prev in classified
+                if not any(_overlap_ratio(prev.bounds, sg.bounds) > 0.35 for sg in multi_shop)
+            ]
+            # Any remaining non-overlapping left-panel 1-row grid (e.g. 1x4 Louis merchant beside 3x10 shop-stash)
+            # belongs to the merchant ("shop"), not a field_container.
+            classified = [
+                replace(prev, region="shop") if prev.region == "field_container" else prev
+                for prev in kept_base
+            ]
+            has_field = False
+            for sg in sorted(multi_shop, key=lambda item: len(item.cells), reverse=True):
+                if any(_overlap_ratio(sg.bounds, prev.bounds) > 0.35 for prev in classified):
+                    continue
+                gx, _ = sg.origin
+                if gx < mid_x:
+                    classified.append(replace(sg, region="shop"))
+                    has_shop = True
+                else:
+                    classified.append(replace(sg, region="stash"))
+                    has_shop = True
         wide_all = _find_wide_lattice_grids(bgr, gray_u8, geom, maps, (2, int(w * 0.60)), (int(h * 0.10), h - 2), read_qty=read_qty)
         for wg in wide_all:
             if any(_overlap_ratio(wg.bounds, prev.bounds) > 0.35 for prev in classified):
@@ -599,7 +693,7 @@ def analyze_layout(bgr: np.ndarray, *, geom: GridGeometry | None = None,
     classified = _apply_tooltip_occlusion(classified, tooltip)
     screen_type = (
         "stash_split" if has_stash
-        else ("weapon_locker" if has_weapon_locker else ("field_container" if has_field else "unknown"))
+        else ("weapon_locker" if has_weapon_locker else ("shop" if has_shop else ("field_container" if has_field else "unknown")))
     )
     return screen_type, geom, classified, None, tooltip
 

@@ -472,10 +472,10 @@ class HoverBar:
         stype = str(getattr(analysis, "screen_type", "") or "")
         if stype in ("stash_split", "weapon_locker"):
             place = "stash"
-        elif stype == "standalone_inventory":
+        elif stype in ("standalone_inventory", "shop"):
             place = "bag"
         else:
-            note = "창고·가방 화면이 감지되지 않았습니다 (창고 또는 소지품을 연 뒤 F4)."
+            note = "창고·가방·상점 화면이 감지되지 않았습니다 (창고·소지품·상점을 연 뒤 F4)."
             self.status(f"[F4] {note}")
             self._show_toast(f"[F4] {note}", bounds=bounds_hint, color="#FBBF24", duration_ms=2600)
             return

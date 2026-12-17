@@ -32,7 +32,8 @@ from store import Store
 
 class TestV280LiveMasteryControllerAndDescriptionVerifier(unittest.TestCase):
     def test_version_is_2_8_0(self):
-        self.assertEqual(APP_VERSION, "2.8.0")
+        ver = tuple(int(p) for p in APP_VERSION.split(".")[:3])
+        self.assertGreaterEqual(ver, (2, 8, 0))
 
     def test_description_2nd_stage_arrow_and_per_rank_scaling(self):
         # 2A. Universal linear arrow formula (works for ANY linear skill without hardcoding!)

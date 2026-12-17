@@ -592,8 +592,8 @@ def extract_inventory_capacities(
                 if ratio is not None:
                     out["stash_used"], out["stash_capacity"] = ratio
 
-        # 2. Bag capacity header ('아이템 · 1/18', '3/24', '5/29') right above bag grid (English OCR avoids Hanja!)
-        if stype in ("stash_split", "standalone_inventory", "field_container") and w >= 800 and h >= 500:
+        # 2. Bag capacity header ('아이템 · 1/18', '3/24', '26/26') right above bag grid (English OCR avoids Hanja!)
+        if stype in ("stash_split", "standalone_inventory", "field_container", "shop") and w >= 800 and h >= 500:
             if bag_grid is not None and bag_grid.origin:
                 gx, gy = int(bag_grid.origin[0]), int(bag_grid.origin[1])
                 bx0 = max(0, gx - 20)

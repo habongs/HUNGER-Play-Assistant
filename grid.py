@@ -145,10 +145,11 @@ def _bottom_border_visible(p, width, x, y):
     return hits >= 15
 
 
-def _slots(rgb, p, width, height, x0, y0, rows, cols=COLS, *, preserve_occluded=False):
+def _slots(rgb, p, width, height, x0, y0, rows, cols=COLS, *, preserve_occluded=False, pitch_y=None):
+    py = PITCH if pitch_y is None else int(pitch_y)
     result = []
     for row in range(rows):
-        y = y0 + row * PITCH
+        y = y0 + row * py
         if y + SIZE + 2 > height:
             break
         line = []
@@ -262,7 +263,15 @@ def _scan_bag_region(rgb, p, width, height, left, top, full_w, full_h, x_pct, y_
                         nx, ny = x + dx, y + dy
                         if nx < 2 or ny < 2 or nx + SIZE + 2 > width or ny + SIZE + 2 > height:
                             continue
-                        cand = _slots(rgb, p, width, height, nx, ny, 4, cols=cols, preserve_occluded=True)
+                        cand = _slots(rgb, p, width, height, nx, ny, 5, cols=cols, preserve_occluded=True)
+                        # If only 1 row was found at standard 84px pitch, also probe Shop 114px price-row pitch!
+                        if cand and max(s.row for s in cand) == 0:
+                            cand_shop = _slots(
+                                rgb, p, width, height, nx, ny, 5, cols=cols,
+                                preserve_occluded=True, pitch_y=114,
+                            )
+                            if sum(not s.blocked for s in cand_shop) > sum(not s.blocked for s in cand):
+                                cand = cand_shop
                         vis = sum(not s.blocked for s in cand)
                         if vis > best_vis:
                             best, best_vis = cand, vis
