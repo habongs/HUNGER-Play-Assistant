@@ -19,6 +19,71 @@ from quest_map_guide import EXPEDITION_MAPS
 
 BOOKMARK_SOURCE = "user_bookmark"
 
+MAP_BOOKMARK_KEY_SETTING = "overlay.map_bookmark_key.v1"
+DEFAULT_MAP_BOOKMARK_KEY = "alt_b"
+
+# Works on 60%/65%/75%/TKL/full-size keyboards & gaming mice; checked ONLY while `]` map overlay is visible.
+MAP_BOOKMARK_KEY_PRESETS: dict[str, dict[str, Any]] = {
+    "alt_b": {
+        "key": "alt_b",
+        "label": "Alt + B (권장 · 60%/텐키리스 포함 모든 키보드)",
+        "short": "Alt+B",
+        "vk": 0x42,       # VK_B
+        "mod_vk": 0x12,   # VK_MENU (Alt)
+    },
+    "b": {
+        "key": "b",
+        "label": "B (지도 열린 동안 단독 키)",
+        "short": "B",
+        "vk": 0x42,       # VK_B
+        "mod_vk": 0,
+    },
+    "mmb": {
+        "key": "mmb",
+        "label": "마우스 휠 클릭 (가운데 버튼 · 한 손 입력)",
+        "short": "휠클릭",
+        "vk": 0x04,       # VK_MBUTTON
+        "mod_vk": 0,
+    },
+    "semicolon": {
+        "key": "semicolon",
+        "label": "; (세미콜론 · ] 키 바로 옆)",
+        "short": ";",
+        "vk": 0xBA,       # VK_OEM_1 (;)
+        "mod_vk": 0,
+    },
+    "f2": {
+        "key": "f2",
+        "label": "F2",
+        "short": "F2",
+        "vk": 0x71,       # VK_F2
+        "mod_vk": 0,
+    },
+    "insert": {
+        "key": "insert",
+        "label": "Insert (풀배열 키보드)",
+        "short": "Ins",
+        "vk": 0x2D,       # VK_INSERT
+        "mod_vk": 0,
+    },
+    "off": {
+        "key": "off",
+        "label": "사용 안 함 (웹 지도에서만 북마크 추가)",
+        "short": "OFF",
+        "vk": 0,
+        "mod_vk": 0,
+    },
+}
+
+
+def normalize_map_bookmark_key(raw: str | None) -> str:
+    key = (raw or "").strip().lower()
+    return key if key in MAP_BOOKMARK_KEY_PRESETS else DEFAULT_MAP_BOOKMARK_KEY
+
+
+def map_bookmark_key_meta(raw: str | None) -> dict[str, Any]:
+    return dict(MAP_BOOKMARK_KEY_PRESETS[normalize_map_bookmark_key(raw)])
+
 # Strictly matches HA_MapBookmark SQLite CHECK constraint:
 # category IN ('quest','item','container','key','extract','bookmark')
 BOOKMARK_CATEGORIES: dict[str, dict[str, str]] = {

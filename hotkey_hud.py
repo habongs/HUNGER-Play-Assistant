@@ -67,18 +67,24 @@ def build_hotkey_hud_entries(
     radial_short: str,
     overlay_on: bool,
     context: str = "default",
+    bookmark_short: str = "Alt+B",
 ) -> tuple[HotkeyHudEntry, ...]:
     """Return context-aware zero-conflict hotkey rows for the corner cheat-sheet."""
     r_clean = (radial_short or "").strip()
     has_radial = bool(r_clean and r_clean.upper() != "OFF")
+    bm_clean = (bookmark_short or "").strip()
+    has_bm = bool(bm_clean and bm_clean.upper() != "OFF")
 
     if context == "map":
         rows = [
             HotkeyHudEntry("]", "지도 핀 닫기", _CYAN, active=True),
-            HotkeyHudEntry("Ins", "커서 영구 북마크", _GREEN, active=True),
+        ]
+        if has_bm:
+            rows.append(HotkeyHudEntry(bm_clean, "커서 영구 북마크", _GREEN, active=True))
+        rows.extend([
             HotkeyHudEntry("Esc", "오버레이 숨김", _AMBER, active=True),
             HotkeyHudEntry("F5", "퀘스트 동기화", _DIM),
-        ]
+        ])
         if has_radial:
             rows.append(HotkeyHudEntry(r_clean, "라디얼 휠 (꾹)", _VIOLET))
         return tuple(rows)
@@ -123,12 +129,15 @@ def build_collapsed_whisper_text(
     radial_short: str,
     overlay_on: bool,
     context: str = "default",
+    bookmark_short: str = "Alt+B",
 ) -> str:
     """Return a concise 1-line translucent whisper hint when the bottom-right HUD auto-collapses."""
     r_clean = (radial_short or "").strip()
     has_radial = bool(r_clean and r_clean.upper() != "OFF")
+    bm_clean = (bookmark_short or "").strip()
+    has_bm = bool(bm_clean and bm_clean.upper() != "OFF")
     if context == "map":
-        return "] 지도 핀 닫기 · Ins 북마크 추가 · Esc 숨김"
+        return f"] 지도 핀 닫기 · {bm_clean} 북마크 추가 · Esc 숨김" if has_bm else "] 지도 핀 닫기 · Esc 숨김"
     if context == "growth":
         return "[ 성장 가이드 닫기 · Esc 숨김"
     if not overlay_on:
@@ -383,6 +392,7 @@ class HotkeyHudController:
         target_provider: Callable[[], object] | None = None,
         window_provider: Callable[[object], tuple[int, tuple[int, int, int, int]] | None] | None = None,
         context_provider: Callable[[], str] | None = None,
+        bookmark_short_provider: Callable[[], str] | None = None,
         now_provider: Callable[[], float] | None = None,
     ):
         self.root = root
@@ -395,6 +405,7 @@ class HotkeyHudController:
         self._target_provider = target_provider or (lambda: None)
         self._window_provider = window_provider or get_active_window_bounds
         self._context_provider = context_provider or (lambda: "default")
+        self._bookmark_short_provider = bookmark_short_provider or (lambda: "Alt+B")
         self._now_provider = now_provider or time.monotonic
         self.window = HotkeyHudWindow(root)
         self._poll_job: str | None = None
@@ -483,7 +494,8 @@ class HotkeyHudController:
         overlay_on = bool(self._overlay_on_provider())
         ctx = self._context_provider() or "default"
         r_short = self._radial_short_provider()
-        state_sig = (overlay_on, ctx, r_short)
+        bm_short = self._bookmark_short_provider()
+        state_sig = (overlay_on, ctx, r_short, bm_short)
         now = float(self._now_provider())
         if self._last_state_sig != state_sig:
             self._last_state_sig = state_sig
@@ -498,11 +510,13 @@ class HotkeyHudController:
             radial_short=r_short,
             overlay_on=overlay_on,
             context=ctx,
+            bookmark_short=bm_short,
         )
         whisper = build_collapsed_whisper_text(
             radial_short=r_short,
             overlay_on=overlay_on,
             context=ctx,
+            bookmark_short=bm_short,
         )
         self.window.show(
             bounds,

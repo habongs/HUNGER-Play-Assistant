@@ -23,9 +23,12 @@ from core import vision_ops as cv2
 from core.api_service import APP_VERSION
 from core.map_bookmarks import (
     BOOKMARK_CATEGORIES,
+    DEFAULT_MAP_BOOKMARK_KEY,
+    MAP_BOOKMARK_KEY_PRESETS,
     cardinal_bearing_from,
     delete_permanent_bookmark,
     list_permanent_bookmarks,
+    map_bookmark_key_meta,
     save_permanent_bookmark,
 )
 from core.overlay_engine import (
@@ -346,6 +349,27 @@ class TestV240PermanentBookmarksAndZoomMapOverlay(unittest.TestCase):
                 ).fetchone()[0]
             )
             self.assertEqual(ov_count, 1)
+
+            # Configurable 60%/TKL-safe map bookmark key (default Alt+B, plus MMB/B/;/F2/Insert/OFF)
+            code_ov0, ov0 = _http_json(f"{base}/api/settings/overlay")
+            self.assertEqual(code_ov0, 200)
+            self.assertEqual(ov0["map_bookmark_key"], DEFAULT_MAP_BOOKMARK_KEY)
+            self.assertEqual(DEFAULT_MAP_BOOKMARK_KEY, "alt_b")
+            self.assertEqual(len(ov0["map_bookmark_key_options"]), len(MAP_BOOKMARK_KEY_PRESETS))
+            self.assertEqual(map_bookmark_key_meta("mmb")["short"], "휠클릭")
+            code_ov1, ov1 = _http_json(
+                f"{base}/api/settings/overlay",
+                method="POST",
+                payload={"map_bookmark_key": "mmb"},
+            )
+            self.assertEqual(code_ov1, 200)
+            self.assertEqual(ov1["settings"]["map_bookmark_key"], "mmb")
+            code_bad, _ = _http_json(
+                f"{base}/api/settings/overlay",
+                method="POST",
+                payload={"map_bookmark_key": "nonexistent_key"},
+            )
+            self.assertEqual(code_bad, 400)
         finally:
             server.shutdown()
             server.server_close()

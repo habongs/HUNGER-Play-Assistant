@@ -38,9 +38,12 @@ else:  # pragma: no cover
 
 from core.app_log import get_logger
 from core.map_bookmarks import (
+    DEFAULT_MAP_BOOKMARK_KEY,
+    MAP_BOOKMARK_KEY_SETTING,
     PermanentMapBookmark,
     cardinal_bearing_from,
     list_permanent_bookmarks,
+    map_bookmark_key_meta,
     save_permanent_bookmark,
 )
 from core.overlay_engine import enforce_clickthrough_hwnd
@@ -65,7 +68,6 @@ _MAP_REF_FILES: dict[str, str] = {
 }
 _REF_GRAY_CACHE: dict[str, Any] = {}
 _FULL_VIEWPORT: tuple[float, float, float, float] = (0.0, 0.0, 1.0, 1.0)
-_VK_INSERT = 0x2D
 
 
 @dataclass(frozen=True)
@@ -494,6 +496,7 @@ class MapQuestOverlayWindow:
         self._bm_coords: list[tuple[int, int]] = []   # Screen coordinates for permanent bookmarks
         self._bm_onscreen: list[bool] = []
         self._other_counts: dict[str, int] = {}
+        self._bm_key_short: str = "Alt+B"
         self._hovered_idx: int | None = None
         self._hovered_bm_idx: int | None = None
         if sys.platform == "win32":
@@ -544,6 +547,7 @@ class MapQuestOverlayWindow:
         *,
         bookmarks: list[PermanentMapBookmark] | None = None,
         viewport: tuple[float, float, float, float] = _FULL_VIEWPORT,
+        bookmark_key_short: str = "Alt+B",
     ) -> None:
         if sys.platform != "win32":
             raise RuntimeError("맵 퀘스트 오버레이는 Windows에서만 사용할 수 있습니다.")
@@ -557,6 +561,7 @@ class MapQuestOverlayWindow:
         self._pins = list(pins)
         self._bookmarks = list(bookmarks or [])
         self._other_counts = dict(other_counts)
+        self._bm_key_short = str(bookmark_key_short or "Alt+B")
         self._hovered_idx = None
         self._hovered_bm_idx = None
         self._recompute_projected_coords()
@@ -629,11 +634,12 @@ class MapQuestOverlayWindow:
         zoom_tag = f" · {zoom:.1f}×" if zoom >= 1.08 else ""
         active_cnt = sum(1 for p in self._pins if p.is_active)
         bm_tag = f" · 북마크 {len(self._bookmarks)}" if self._bookmarks else ""
+        bm_hint = f" · {self._bm_key_short} 북마크 추가" if self._bm_key_short and self._bm_key_short != "OFF" else ""
         if active_cnt > 0:
-            hdr_text = f"[{map_title}{zoom_tag}] 진행 {active_cnt}곳{bm_tag} · Ins 북마크 추가 · ] 닫기"
+            hdr_text = f"[{map_title}{zoom_tag}] 진행 {active_cnt}곳{bm_tag}{bm_hint} · ] 닫기"
             hdr_color = "#53F291"
         else:
-            hdr_text = f"[{map_title}{zoom_tag}] 참고 {len(self._pins)}곳{bm_tag} · Ins 북마크 추가 · ] 닫기"
+            hdr_text = f"[{map_title}{zoom_tag}] 참고 {len(self._pins)}곳{bm_tag}{bm_hint} · ] 닫기"
             hdr_color = "#FBBF24"
         if self._other_counts:
             others = ", ".join(
@@ -939,7 +945,8 @@ class MapQuestOverlayController:
         self._vp_busy: bool = False
         self._vp_last_fp: str = ""
         self._vp_queue: queue.SimpleQueue = queue.SimpleQueue()
-        self._ins_was_down: bool = False
+        self._bm_key_was_down: bool = False
+        self._bm_key_meta: dict[str, Any] = map_bookmark_key_meta(DEFAULT_MAP_BOOKMARK_KEY)
 
     @property
     def visible(self) -> bool:
@@ -1024,7 +1031,9 @@ class MapQuestOverlayController:
         self._vp_tick = 0
         self._vp_busy = False
         self._vp_last_fp = ""
-        self._ins_was_down = False
+        self._bm_key_was_down = False
+        raw_bmk = self.app.s.get(MAP_BOOKMARK_KEY_SETTING, DEFAULT_MAP_BOOKMARK_KEY) if hasattr(self.app, "s") else DEFAULT_MAP_BOOKMARK_KEY
+        self._bm_key_meta = map_bookmark_key_meta(raw_bmk)
 
         if self.overlay is None:
             self.overlay = MapQuestOverlayWindow(self.app.root)
@@ -1035,6 +1044,7 @@ class MapQuestOverlayController:
             other_counts,
             bookmarks=bookmarks,
             viewport=detected.viewport,
+            bookmark_key_short=self._bm_key_meta["short"],
         )
         info = EXPEDITION_MAPS.get(detected.map_id)
         mname = info.name_ko if info else detected.map_id
@@ -1043,9 +1053,11 @@ class MapQuestOverlayController:
             "Map quest overlay shown: map=%s rect=%s vp=%s active_pins=%d total_pins=%d bookmarks=%d (%.1fms)",
             detected.map_id, detected.map_rect, detected.viewport, act_cnt, len(pins), len(bookmarks), detected.elapsed_ms,
         )
+        bmk_short = self._bm_key_meta["short"]
+        bmk_status = f" · {bmk_short} 커서 북마크" if bmk_short != "OFF" else ""
         self.status(
             f"맵 퀘스트 표시 중 [{mname}] · 진행 {act_cnt}곳 · 영구 북마크 {len(bookmarks)}개 · "
-            f"확대/이동 자동 추적 · Ins 커서 북마크 · ] 또는 Esc로 숨김"
+            f"확대/이동 자동 추적{bmk_status} · ] 또는 Esc로 숨김"
         )
         self._schedule_hover_poll()
 
@@ -1060,19 +1072,20 @@ class MapQuestOverlayController:
         b_ko, b_deg = cardinal_bearing_from((0.5, 0.5), (nx, ny))
         existing = list_permanent_bookmarks(self.app.s, self._map_id)
         label = f"북마크 #{len(existing) + 1} ({b_ko})"
+        key_short = self._bm_key_meta.get("short", "Alt+B")
         bm = save_permanent_bookmark(
             self.app.s,
             map_id=self._map_id,
             nx=nx,
             ny=ny,
             label=label,
-            category="landmark",
-            memo=f"인게임 지도에서 Insert 키로 저장 ({b_ko} {b_deg}°)",
+            category="bookmark",
+            memo=f"인게임 지도에서 {key_short} 키로 저장 ({b_ko} {b_deg}°)",
             shared=True,
         )
         updated = list_permanent_bookmarks(self.app.s, self._map_id)
         self.overlay.update_viewport(self.overlay.viewport, bookmarks=updated)
-        msg = f"[Ins] 영구 북마크 저장: {bm.label} ({nx:.2f}, {ny:.2f}) · 웹 지도에서 이름/분류 변경 가능"
+        msg = f"[{key_short}] 영구 북마크 저장: {bm.label} ({nx:.2f}, {ny:.2f}) · 웹 지도에서 이름/분류 변경 가능"
         self.status(msg)
         self.toast(msg, bounds=self._bounds, color=bm.color_hex, duration_ms=2400)
         return True
@@ -1154,11 +1167,15 @@ class MapQuestOverlayController:
             if user.GetCursorPos(ctypes.byref(pt)):
                 cxy = (int(pt.x), int(pt.y))
                 self.overlay.update_hover_point(cxy)
-                # Edge-triggered Insert key ONLY while `]` map overlay is visible -> drop permanent bookmark!
-                ins_down = bool(user.GetAsyncKeyState(_VK_INSERT) & 0x8000)
-                if ins_down and not self._ins_was_down:
-                    self.add_bookmark_at_cursor(cxy)
-                self._ins_was_down = ins_down
+                # Edge-triggered configurable bookmark key (default Alt+B, 60%/TKL-safe) ONLY while map overlay is visible!
+                vk = int(self._bm_key_meta.get("vk", 0))
+                mod_vk = int(self._bm_key_meta.get("mod_vk", 0))
+                if vk > 0:
+                    mod_ok = (mod_vk == 0) or bool(user.GetAsyncKeyState(mod_vk) & 0x8000)
+                    key_down = mod_ok and bool(user.GetAsyncKeyState(vk) & 0x8000)
+                    if key_down and not self._bm_key_was_down:
+                        self.add_bookmark_at_cursor(cxy)
+                    self._bm_key_was_down = key_down
             # Change-gated live zoom/pan viewport tracking & map auto-close (~every 320ms, 0ms when static)
             self._drain_viewport_queue()
             self._vp_tick += 1

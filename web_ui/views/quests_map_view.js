@@ -260,7 +260,7 @@ export function renderQuestsAndMapView(root, ctx) {
         </div>
       </div>
     `
-    : `<div class="muted" style="margin-top:10px; font-size:11.5px">아직 영구 북마크가 없습니다. [+ 영구 북마크] 버튼이나 인게임 지도에서 <kbd>Insert</kbd> 키로 바로 찍을 수 있습니다.</div>`;
+    : `<div class="muted" style="margin-top:10px; font-size:11.5px">아직 영구 북마크가 없습니다. [+ 영구 북마크] 버튼이나 인게임 지도에서 <kbd>Alt+B</kbd>(설정에서 휠클릭·B·; 등 변경 가능)로 바로 찍을 수 있습니다.</div>`;
 
   const wrapModeCls = state.calibratingPin ? "calibrating" : state.bookmarkMode ? "bookmarking" : "";
 

@@ -165,6 +165,26 @@ export async function renderSettingsDrawer({
           </select>
         </label>
 
+        <label class="field-label" style="display:block; margin-bottom:12px">
+          인게임 지도 영구 북마크 단축키 (] 지도 열린 동안만 작동 · 60%/텐키리스 지원)
+          <select id="set-map-bm-key" class="select-input" style="margin-top:4px; width:100%">
+            ${(ov.map_bookmark_key_options || [
+              { key: "alt_b", label: "Alt + B (권장 · 60%/텐키리스 포함 모든 키보드)" },
+              { key: "b", label: "B (지도 열린 동안 단독 키)" },
+              { key: "mmb", label: "마우스 휠 클릭 (가운데 버튼 · 한 손 입력)" },
+              { key: "semicolon", label: "; (세미콜론 · ] 키 바로 옆)" },
+              { key: "f2", label: "F2" },
+              { key: "insert", label: "Insert (풀배열 키보드)" },
+              { key: "off", label: "사용 안 함 (웹 지도에서만 북마크 추가)" },
+            ])
+              .map(
+                (opt) =>
+                  `<option value="${esc(opt.key)}" ${(ov.map_bookmark_key || "alt_b") === opt.key ? "selected" : ""}>${esc(opt.label)}</option>`
+              )
+              .join("")}
+          </select>
+        </label>
+
         <label style="display:flex; align-items:center; gap:8px; cursor:pointer; margin-bottom:8px">
           <input id="set-hotkey-hud" type="checkbox" ${ov.hotkey_hud_enabled !== false ? "checked" : ""} />
           <span><strong>단축키 안내 HUD</strong> (반투명 · 클릭 통과 · 게임 활성 시 표시)</span>
@@ -309,6 +329,7 @@ export async function renderSettingsDrawer({
           hover_compact: document.getElementById("set-compact").checked,
           protect_prof_mats: document.getElementById("set-prot-prof").checked,
           radial_key: document.getElementById("set-radial-key").value,
+          map_bookmark_key: document.getElementById("set-map-bm-key").value,
           hotkey_hud_enabled: document.getElementById("set-hotkey-hud").checked,
           hotkey_hud_corner: document.getElementById("set-hud-corner").value,
           hotkey_hud_alpha_pct: Number(hudRng.value),

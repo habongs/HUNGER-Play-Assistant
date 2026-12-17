@@ -214,7 +214,7 @@
 
 - [x] **자체 범용 Win32 Per-Pixel ARGB 오버레이 엔진 구축 (`core/overlay_engine.py`, `full_slot_overlay.py`, `hotkey_hud.py`, `map_overlay.py`)**: Tkinter 마젠타 키잉 없는 32비트 Premultiplied ARGB `UpdateLayeredWindow` + `WDA_EXCLUDEFROMCAPTURE` + `OverlayEngine` 레지스트리(타 게임 독립 재사용 가능), 설정 UI 엔진 표기 명확화
 - [x] **자체 SIMD 비전 `INTER_AREA` OpenCV 0-오차 정밀화, `±1px`/3자리 숫자 판별 복구 & `조잡한 앰풀`/`해진 자루`/`아편` 호버 수정 (`core/vision_ops.py`, `vision_v2/*`, `tooltip_icons.py`, `hover.py`)**: 실사 A/B `real cv2` 대비 차이 0건 달성, 30배 빠른 강조 슬롯 탐색 및 툴팁 이동 시 레이아웃 캐시 유지
-- [x] **영구 지도 북마크(`HA_MapBookmark`) & 확대·이동(줌/팬) 자동 추적 인터랙티브 지도 (`core/map_bookmarks.py`, `map_overlay.py`, `local_api.py`, `web_ui/views/quests_map_view.js`)**: 웹 휠 확대/드래그 이동 + 1클릭 북마크 CRUD, 인게임 `]` 지도 다중 스케일 2D FFT 줌/팬 연동 + `Insert` 1키 커서 북마크 저장 + 지도 닫기 자동 숨김(`331/331` 단위 테스트 통과)
+- [x] **영구 지도 북마크(`HA_MapBookmark`) & 확대·이동(줌/팬) 자동 추적 인터랙티브 지도 (`core/map_bookmarks.py`, `map_overlay.py`, `local_api.py`, `web_ui/views/quests_map_view.js`, `web_ui/settings_drawer.js`)**: 웹 휠 확대/드래그 이동 + 1클릭 북마크 CRUD, 인게임 `]` 지도 다중 스케일 2D FFT 줌/팬 연동 + 60%/텐키리스 호환 **`Alt+B`**(설정에서 `휠클릭`/`B`/`;`/`F2`/`Insert` 선택 가능) 커서 북마크 저장 + 지도 닫기 자동 숨김(`v2.4.1` 완료)
 
 ## 최우선 실기 점검 항목 (집 게이밍 PC)
 

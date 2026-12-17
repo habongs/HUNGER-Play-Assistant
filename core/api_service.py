@@ -63,8 +63,12 @@ from hotkey_hud import (
 )
 from core.map_bookmarks import (
     BOOKMARK_CATEGORIES,
+    DEFAULT_MAP_BOOKMARK_KEY,
+    MAP_BOOKMARK_KEY_PRESETS,
+    MAP_BOOKMARK_KEY_SETTING,
     delete_permanent_bookmark,
     list_permanent_bookmarks,
+    normalize_map_bookmark_key,
     save_permanent_bookmark,
 )
 from core.overlay_engine import ENGINE_NAME as OVERLAY_ENGINE_NAME
@@ -77,7 +81,7 @@ from raid_briefing import build_raid_briefing
 from recommendation import DEFAULT_PRICE, evaluate_item
 from stash_planner import get_stash_config, plan_stash_cleanup, save_stash_config
 
-APP_VERSION = "2.4.0"
+APP_VERSION = "2.4.1"
 _MAP_IMAGE_FILES = {
     "jacques_bridge": "Jacques Bridge.png",
     "sarlat_farm": "Sarlat Farm.png",
@@ -1228,6 +1232,9 @@ class AssistantAPIService(PlatformAndSafetyAPIMixin):
             protect_prof_mats = str(raw_prot_prof).strip().lower() in ("1", "true", "yes", "on")
             onboarding_dismissed = str(self.store.get("onboarding.dismissed.v1", "0")).strip().lower() in ("1", "true", "yes", "on")
             radial_key = normalize_radial_key(self.store.get(RADIAL_KEY_SETTING, DEFAULT_RADIAL_KEY))
+            map_bookmark_key = normalize_map_bookmark_key(
+                self.store.get(MAP_BOOKMARK_KEY_SETTING, DEFAULT_MAP_BOOKMARK_KEY)
+            )
             hotkey_hud_enabled = str(self.store.get(HOTKEY_HUD_ENABLED_KEY, "1")).strip().lower() not in (
                 "0", "false", "no", "off"
             )
@@ -1251,6 +1258,11 @@ class AssistantAPIService(PlatformAndSafetyAPIMixin):
                 "radial_key_options": [
                     {"key": k, "label": v["label"], "short": v["short"], "kind": v.get("kind", "keyboard")}
                     for k, v in RADIAL_KEY_PRESETS.items()
+                ],
+                "map_bookmark_key": map_bookmark_key,
+                "map_bookmark_key_options": [
+                    {"key": k, "label": v["label"], "short": v["short"]}
+                    for k, v in MAP_BOOKMARK_KEY_PRESETS.items()
                 ],
                 "hotkey_hud_enabled": hotkey_hud_enabled,
                 "hotkey_hud_alpha_pct": hotkey_hud_alpha_pct,
@@ -1287,6 +1299,11 @@ class AssistantAPIService(PlatformAndSafetyAPIMixin):
                     if rk not in RADIAL_KEY_PRESETS:
                         raise ValueError(f"지원하지 않는 라디얼 휠 키입니다: {rk}")
                     self.store.set(RADIAL_KEY_SETTING, rk)
+                if "map_bookmark_key" in body:
+                    bmk = str(body["map_bookmark_key"]).strip().lower()
+                    if bmk not in MAP_BOOKMARK_KEY_PRESETS:
+                        raise ValueError(f"지원하지 않는 지도 북마크 단축키입니다: {bmk}")
+                    self.store.set(MAP_BOOKMARK_KEY_SETTING, bmk)
                 if "hotkey_hud_enabled" in body:
                     self.store.set(HOTKEY_HUD_ENABLED_KEY, "1" if bool(body["hotkey_hud_enabled"]) else "0")
                 if "hotkey_hud_alpha_pct" in body:

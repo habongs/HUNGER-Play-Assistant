@@ -18,6 +18,7 @@ from core.safety_gate import is_overlay_permitted
 from core.capture_backends import create_best_capture_backend
 from core.frame_broker import SharedFrameBroker
 from core.hud_context import resolve_hud_context
+from core.map_bookmarks import DEFAULT_MAP_BOOKMARK_KEY, MAP_BOOKMARK_KEY_SETTING, map_bookmark_key_meta
 from full_slot_overlay import FullSlotOverlaySession, FullSlotOverlayWindow, OverlayToastWindow
 from growth_scan_overlay import GrowthScanOverlayController
 from hotkey_hud import (
@@ -115,6 +116,7 @@ class HoverBar:
             overlay_on_provider=lambda: bool(self.session or self.full_session),
             target_provider=self._selected_window_target,
             context_provider=self._current_hud_context,
+            bookmark_short_provider=self._current_bookmark_short,
         )
         self.quest_sync = AutoQuestSyncController(app.s, cooldown_sec=12.0)
         self._stash_scan_busy = False
@@ -560,6 +562,10 @@ class HoverBar:
     def _current_radial_short(self) -> str:
         rk = normalize_radial_key(self.app.s.get(RADIAL_KEY_SETTING, DEFAULT_RADIAL_KEY))
         return str(RADIAL_KEY_PRESETS[rk]["short"])
+
+    def _current_bookmark_short(self) -> str:
+        meta = map_bookmark_key_meta(self.app.s.get(MAP_BOOKMARK_KEY_SETTING, DEFAULT_MAP_BOOKMARK_KEY))
+        return str(meta["short"])
 
     def _current_hud_context(self) -> str:
         stype = ""
