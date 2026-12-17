@@ -92,13 +92,25 @@ HIDDEN_IMPORTS: tuple[str, ...] = (
     "core.system_tray",
     "core.translation_rollback",
     "core.triage",
+    "core.vision_ops",
+    "core.win32_window",
     "core.sample_collector",
     "games.hunger",
+    "games.hunger.growth_ocr",
     "vision_v2",
 )
 
+# Exclude bloated ~90 MB OpenCV binaries by default — PlayAssistant uses core.vision_ops (NumPy+Pillow SIMD)
+EXCLUDED_MODULES: tuple[str, ...] = ("cv2",)
 
-def build_command(*, onefile: bool = False, console: bool = False, name: str = "PlayAssistant") -> list[str]:
+
+def build_command(
+    *,
+    onefile: bool = False,
+    console: bool = False,
+    name: str = "PlayAssistant",
+    include_cv2: bool = False,
+) -> list[str]:
     sep = ";" if sys.platform.startswith("win") else ":"
     ico_path = ensure_exe_icon_file(ROOT / "build" / "play_assistant.ico")
     datas = [
@@ -124,6 +136,9 @@ def build_command(*, onefile: bool = False, console: bool = False, name: str = "
             cmd.extend(["--add-data", f"{src}{sep}{dst}"])
     for hidden in HIDDEN_IMPORTS:
         cmd.extend(["--hidden-import", hidden])
+    if not include_cv2:
+        for ex in EXCLUDED_MODULES:
+            cmd.extend(["--exclude-module", ex])
     cmd.append(str(ROOT / "launcher.py"))
     return cmd
 
@@ -197,13 +212,18 @@ def _git_head_short() -> str:
         return "unknown"
 
 
-def write_build_manifest(dist_dir: Path, built_records: list[dict]) -> Path:
+def write_build_manifest(dist_dir: Path, built_records: list[dict], *, include_cv2: bool = False) -> Path:
+    from core.vision_ops import BACKEND_NAME, HAS_NATIVE_VISION
+
     manifest = {
         "built_at_utc": datetime.now(timezone.utc).isoformat(),
         "git_commit": _git_head_short(),
         "python_executable": sys.executable,
         "python_version": sys.version.split()[0],
-        "bundled_opencv": importlib.util.find_spec("cv2") is not None,
+        "vision_backend": BACKEND_NAME,
+        "native_vision_available": HAS_NATIVE_VISION,
+        "excluded_opencv_bloat": not include_cv2,
+        "bundled_opencv": bool(include_cv2 and importlib.util.find_spec("cv2") is not None),
         "builds": built_records,
     }
     out = dist_dir / "BUILD_MANIFEST.json"

@@ -35,7 +35,7 @@ from hover_target import WindowsTarget
 from loot_hint import COLORS, DEFAULT_PRICE, LEGEND
 from map_overlay import MapQuestOverlayController
 from quest_auto_sync import AutoQuestSyncController
-from quest_ocr import get_active_window_bounds
+from core.win32_window import get_active_window_bounds
 from radial_menu import (
     DEFAULT_RADIAL_KEY,
     RADIAL_KEY_PRESETS,

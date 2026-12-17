@@ -7,8 +7,9 @@ from dataclasses import dataclass
 import json
 import zlib
 
-import cv2
 import numpy as np
+
+from core import vision_ops as cv2
 
 from core.game_spec import GameSpec, get_active_game_spec
 from core.matching_math import extract_fused_template_features, fused_descriptor_dim

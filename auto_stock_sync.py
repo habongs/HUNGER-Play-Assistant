@@ -21,7 +21,7 @@ from typing import Any
 from core.app_log import get_logger
 import inventory
 from quest_auto_sync import capture_window_region_bgr_fast
-from quest_ocr import find_visible_game_window, get_active_window_bounds
+from core.win32_window import find_visible_game_window, get_active_window_bounds
 from vision_v2 import HAS_OPENCV
 
 _LOG = get_logger("auto_stock_sync")

@@ -89,13 +89,14 @@ def encode_bgra_to_png(bgra: bytes, width: int, height: int) -> bytes:
         raise ValueError(f"Expected {expected} BGRA bytes, got {len(bgra)}")
 
     try:
-        import cv2
         import numpy as np
+        from core import vision_ops as cv2
 
-        arr = np.frombuffer(bgra, dtype=np.uint8).reshape((height, width, 4))
-        ok, enc = cv2.imencode(".png", arr[:, :, :3])
-        if ok:
-            return enc.tobytes()
+        if cv2.HAS_NATIVE_VISION:
+            arr = np.frombuffer(bgra, dtype=np.uint8).reshape((height, width, 4))
+            ok, enc = cv2.imencode(".png", arr[:, :, :3])
+            if ok:
+                return enc.tobytes()
     except Exception:
         pass
 
@@ -166,15 +167,16 @@ def read_image_dimensions(raw: bytes, ext: str = ".png") -> tuple[int, int]:
         w, h = _read_jpeg_dimensions(raw)
         if w > 0 and h > 0:
             return w, h
-    # Fallback to OpenCV or Pillow if installed
+    # Fallback to custom native vision engine or Pillow
     try:
-        import cv2
         import numpy as np
+        from core import vision_ops as cv2
 
-        arr = np.frombuffer(raw, dtype=np.uint8)
-        im = cv2.imdecode(arr, cv2.IMREAD_COLOR)
-        if im is not None:
-            return int(im.shape[1]), int(im.shape[0])
+        if cv2.HAS_NATIVE_VISION:
+            arr = np.frombuffer(raw, dtype=np.uint8)
+            im = cv2.imdecode(arr, cv2.IMREAD_COLOR)
+            if im is not None:
+                return int(im.shape[1]), int(im.shape[0])
     except Exception:
         pass
     try:
@@ -193,13 +195,16 @@ def run_readonly_vision_diag(
     cursor_client: tuple[int, int] | None = None,
     spec: GameSpec | None = None,
 ) -> dict[str, Any]:
-    """Optional read-only vision_v2 summary (runs only when cv2+numpy are installed)."""
+    """Read-only vision_v2 summary powered by PlayAssistant's zero-OpenCV SIMD vision engine."""
     try:
-        import cv2
         import numpy as np
+        from core import vision_ops as cv2
         from vision_v2.geometry import estimate_grid_geometry
         from vision_v2.landmarks import analyze_layout
         from vision_v2.tooltip import detect_tooltip
+
+        if not cv2.HAS_NATIVE_VISION:
+            return {"opencv_available": False}
     except Exception:
         return {"opencv_available": False}
 

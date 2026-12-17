@@ -38,11 +38,12 @@ from quest_chain_seed import (
 from quest_names import QuestNames
 from recommendation import ACTIVE_QUEST_STATUSES, parse_quest_tag
 
-try:
-    import cv2
+from core import vision_ops as cv2
+
+if cv2.HAS_NATIVE_VISION:
     import numpy as np
     HAS_CV2 = True
-except ImportError:
+else:  # pragma: no cover
     cv2 = None
     np = None
     HAS_CV2 = False
@@ -1004,213 +1005,12 @@ def read_field_tracker_screen(path: str | Path, cancel=None) -> tuple[str, list[
     return read_field_tracker_bgr(bgr, cancel=cancel, is_already_cropped=False)
 
 
-# Constant local PowerShell script for one-shot foreground-checked in-memory capture (zero disk PNGs).
-_CAPTURE_REGION_PS = r"""
-$ErrorActionPreference = 'Stop'
-$data = ConvertFrom-Json -InputObject $env:HUNGER_CAP_INPUT
-Add-Type -AssemblyName System.Drawing
-Add-Type -AssemblyName System.Windows.Forms
-if (-not ("Hunger.CapWin" -as [type])) {
-    Add-Type -Name CapWin -Namespace Hunger -MemberDefinition '
-        [System.Runtime.InteropServices.DllImport("user32.dll")]
-        public static extern System.IntPtr SetThreadDpiAwarenessContext(System.IntPtr value);
-        [System.Runtime.InteropServices.DllImport("user32.dll")]
-        public static extern System.IntPtr GetForegroundWindow();'
-}
-[void][Hunger.CapWin]::SetThreadDpiAwarenessContext([IntPtr](-4))
-$expected = [long]$data.hwnd
-if ($expected -gt 0 -and [Hunger.CapWin]::GetForegroundWindow().ToInt64() -ne $expected) { exit 20 }
-$r = $data.region
-$rect = [Drawing.Rectangle]::new([int]$r[0], [int]$r[1], [int]$r[2], [int]$r[3])
-$bounds = [Windows.Forms.SystemInformation]::VirtualScreen
-if ($rect.Width -lt 32 -or $rect.Height -lt 32 -or -not $bounds.Contains($rect)) { exit 13 }
-if ($rect.Width * [long]$rect.Height -gt 16777216) { exit 12 }
-$bmp = [Drawing.Bitmap]::new($rect.Width, $rect.Height, [Drawing.Imaging.PixelFormat]::Format24bppRgb)
-$g = [Drawing.Graphics]::FromImage($bmp)
-try {
-    $g.CopyFromScreen($rect.Location, [Drawing.Point]::Empty, $rect.Size)
-    if ($expected -gt 0 -and [Hunger.CapWin]::GetForegroundWindow().ToInt64() -ne $expected) { exit 20 }
-    $ms = [IO.MemoryStream]::new()
-    try {
-        $bmp.Save($ms, [Drawing.Imaging.ImageFormat]::Png)
-        $bytes = $ms.ToArray()
-        $out = [Console]::OpenStandardOutput()
-        $out.Write($bytes, 0, $bytes.Length)
-        $out.Flush()
-    } finally {
-        $ms.Dispose()
-    }
-} finally {
-    $g.Dispose()
-    $bmp.Dispose()
-}
-"""
-
-
-def get_active_window_bounds(target=None) -> tuple[int, tuple[int, int, int, int]] | None:
-    """Return (hwnd, (left, top, width, height)) ONLY when the selected/HUNGER game window is foreground.
-
-    Uses public user32 window geometry only (no memory reads, no hooks, no game file access).
-    Returns None when the target window is inactive, minimized, hidden, or another app is focused.
-    """
-    if sys.platform != "win32":
-        return None
-    import ctypes as c
-    from ctypes import wintypes as w
-    from hover_target import WindowsTarget
-
-    wt = WindowsTarget(target)
-    u = wt.u
-    hwnd = u.GetForegroundWindow()
-    if not hwnd or not u.IsWindowVisible(hwnd) or u.IsIconic(hwnd):
-        return None
-    if target is not None:
-        if not u.IsWindow(target.hwnd) or hwnd != target.hwnd:
-            return None
-        current = wt._window(hwnd)
-        if not current or current != target:
-            return None
-    else:
-        current = wt._window(hwnd)
-        if not current:
-            return None
-        name = c.create_unicode_buffer(128)
-        u.GetClassNameW(hwnd, name, len(name))
-        if name.value != "UnrealWindow" or not re.match(r"^HUNGER\b", current.title, re.I):
-            return None
-
-    origin, rect = w.POINT(), w.RECT()
-    if not u.GetClientRect(hwnd, c.byref(rect)) or not u.ClientToScreen(hwnd, c.byref(origin)):
-        return None
-    if rect.right < 480 or rect.bottom < 270:
-        return None
-    return int(hwnd), (int(origin.x), int(origin.y), int(rect.right), int(rect.bottom))
-
-
-def find_visible_game_window(
-    target=None,
-    *,
-    avoid_rect: tuple[int, int, int, int] | None = None,
-) -> tuple[int, tuple[int, int, int, int], bool] | None:
-    """Locate a visible, non-minimized HUNGER game window (for dual-monitor button clicks).
-
-    Returns ``(hwnd, bounds, is_overlapped_by_avoid)`` or ``None`` if no visible game window exists.
-    Uses ONLY public user32 geometry queries (zero memory/process access).
-    """
-    if sys.platform != "win32":
-        return None
-    import ctypes as c
-    from ctypes import wintypes as w
-    from hover_target import WindowsTarget
-
-    wt = WindowsTarget(target)
-    u = wt.u
-
-    def _bounds_for(hwnd: int) -> tuple[int, int, int, int] | None:
-        if not hwnd or not u.IsWindowVisible(hwnd) or u.IsIconic(hwnd):
-            return None
-        origin, rect = w.POINT(), w.RECT()
-        if not u.GetClientRect(hwnd, c.byref(rect)) or not u.ClientToScreen(hwnd, c.byref(origin)):
-            return None
-        if rect.right < 480 or rect.bottom < 270:
-            return None
-        return (int(origin.x), int(origin.y), int(rect.right), int(rect.bottom))
-
-    def _overlaps(a: tuple[int, int, int, int], b: tuple[int, int, int, int] | None) -> bool:
-        if b is None:
-            return False
-        ax1, ay1, aw, ah = a
-        bx1, by1, bw, bh = b
-        return (ax1 < bx1 + bw) and (ax1 + aw > bx1) and (ay1 < by1 + bh) and (ay1 + ah > by1)
-
-    if target is not None:
-        if not u.IsWindow(target.hwnd):
-            return None
-        b = _bounds_for(target.hwnd)
-        return (int(target.hwnd), b, _overlaps(b, avoid_rect)) if b else None
-
-    # Prefer foreground if it already is HUNGER
-    fg = get_active_window_bounds(None)
-    if fg is not None:
-        return (fg[0], fg[1], False)
-
-    # Otherwise search visible top-level windows for UnrealWindow + ^HUNGER\b
-    for cand in wt.choices():
-        name = c.create_unicode_buffer(128)
-        u.GetClassNameW(cand.hwnd, name, len(name))
-        if name.value == "UnrealWindow" and re.match(r"^HUNGER\b", cand.title, re.I):
-            b = _bounds_for(cand.hwnd)
-            if b is not None:
-                return (int(cand.hwnd), b, _overlaps(b, avoid_rect))
-    return None
-
-
-def capture_region_bgr(
-    region: tuple[int, int, int, int],
-    *,
-    expected_hwnd: int | None = None,
-    cancel=None,
-):
-    """Capture a screen rectangle into an in-memory BGR ndarray (zero disk files).
-
-    Returns None if the target window lost focus before/during capture.
-    """
-    if not HAS_CV2:
-        raise RuntimeError("화면 캡처 분석에는 OpenCV(cv2)가 필요합니다.")
-    if cancel is not None and cancel.is_set():
-        raise CancelledError("취소됨")
-    if sys.platform != "win32":
-        raise RuntimeError("활성 창 캡처는 Windows에서만 지원됩니다.")
-
-    x, y, w, h = (int(v) for v in region)
-    payload = json.dumps({"region": [x, y, w, h], "hwnd": int(expected_hwnd or 0)})
-    env = os.environ.copy()
-    env["HUNGER_CAP_INPUT"] = payload
-    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-    proc = subprocess.Popen(
-        [
-            "powershell",
-            "-NoLogo",
-            "-NoProfile",
-            "-NonInteractive",
-            "-WindowStyle",
-            "Hidden",
-            "-Command",
-            _CAPTURE_REGION_PS,
-        ],
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        env=env,
-        creationflags=flags,
-    )
-    try:
-        while proc.poll() is None:
-            if cancel is not None and cancel.is_set():
-                proc.terminate()
-                try:
-                    proc.wait(timeout=1.5)
-                except subprocess.TimeoutExpired:
-                    proc.kill()
-                raise CancelledError("취소됨")
-            try:
-                out, err = proc.communicate(timeout=0.05)
-                break
-            except subprocess.TimeoutExpired:
-                continue
-        else:
-            out, err = proc.communicate()
-    except CancelledError:
-        raise
-    if proc.returncode == 20:
-        return None  # Target window became inactive/unfocused -> stop safely
-    if proc.returncode != 0 or not out:
-        msg = (err or b"").decode("utf-8", errors="replace").strip()
-        raise RuntimeError(f"활성 창 캡처 실패 (code={proc.returncode}): {msg[:180]}")
-    arr = np.frombuffer(out, dtype=np.uint8)
-    bgr = cv2.imdecode(arr, cv2.IMREAD_COLOR)
-    if bgr is None:
-        raise RuntimeError("캡처 이미지를 디코딩하지 못했습니다.")
-    return bgr
+from core.win32_window import (
+    _CAPTURE_REGION_PS,
+    capture_region_bgr,
+    find_visible_game_window,
+    get_active_window_bounds,
+)
 
 
 def tracker_crop_region(bounds: tuple[int, int, int, int]) -> tuple[int, int, int, int]:

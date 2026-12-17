@@ -22,8 +22,9 @@ import sys
 import tempfile
 import time
 
-import cv2
 import numpy as np
+
+from core import vision_ops as cv2
 
 import grid
 import hover_ocr

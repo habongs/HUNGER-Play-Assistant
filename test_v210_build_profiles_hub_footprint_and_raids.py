@@ -157,7 +157,7 @@ class RaidAnalyticsHttpE2ETests(unittest.TestCase):
     def test_record_aggregate_and_delete_raids_e2e(self):
         health = self._req("GET", "/api/health")
         self.assertEqual(health["version"], APP_VERSION)
-        self.assertEqual(APP_VERSION, "2.1.0")
+        self.assertGreaterEqual(tuple(int(x) for x in APP_VERSION.split(".")), (2, 1, 0))
         self.assertIn("capabilities", health["game"])
 
         self._req("POST", "/api/economy/raids", {"area": "사를라 농장", "outcome": "탈출", "revenue": 4200, "cost": 600})

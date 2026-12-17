@@ -128,9 +128,18 @@ def create_local_api_server(
                 self._send_json(HTTPStatus.NOT_FOUND, {"error": "Static file not found"})
                 return
             data = candidate.read_bytes()
-            ctype, _ = mimetypes.guess_type(str(candidate))
+            ext = candidate.suffix.lower()
+            fixed_mime = {
+                ".js": "text/javascript; charset=utf-8",
+                ".mjs": "text/javascript; charset=utf-8",
+                ".css": "text/css; charset=utf-8",
+                ".html": "text/html; charset=utf-8",
+                ".json": "application/json; charset=utf-8",
+                ".svg": "image/svg+xml",
+            }.get(ext)
+            ctype = fixed_mime or mimetypes.guess_type(str(candidate))[0] or "application/octet-stream"
             self.send_response(HTTPStatus.OK)
-            self.send_header("Content-Type", ctype or "application/octet-stream")
+            self.send_header("Content-Type", ctype)
             self.send_header("Content-Length", str(len(data)))
             self.send_header("X-Content-Type-Options", "nosniff")
             self.end_headers()

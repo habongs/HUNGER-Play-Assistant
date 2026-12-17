@@ -43,6 +43,7 @@ from hotkey_hud import (
     HOTKEY_HUD_ENABLED_KEY,
     clamp_hud_alpha_pct,
 )
+from core.vision_ops import BACKEND_NAME as VISION_BACKEND_NAME, HAS_NATIVE_VISION
 from quest_auto_sync import AutoQuestSyncController
 from quest_chain_seed import infer_passed_prerequisites_db, load_quest_chain_meta_db
 from quest_map_guide import EXPEDITION_MAPS, resolve_map_quest_pins
@@ -51,7 +52,7 @@ from raid_briefing import build_raid_briefing
 from recommendation import DEFAULT_PRICE, evaluate_item
 from stash_planner import get_stash_config, plan_stash_cleanup, save_stash_config
 
-APP_VERSION = "2.1.0"
+APP_VERSION = "2.2.0"
 _MAP_IMAGE_FILES = {
     "jacques_bridge": "Jacques Bridge.png",
     "sarlat_farm": "Sarlat Farm.png",
@@ -203,7 +204,6 @@ class AssistantAPIService(PlatformAndSafetyAPIMixin):
             self._sync_external()
             active_prof = self.store.profiles.active()
             total_items = int(self.store.db.execute("SELECT COUNT(*) FROM items WHERE active=1").fetchone()[0])
-            has_cv2 = importlib.util.find_spec("cv2") is not None
             return {
                 "status": "ok",
                 "version": APP_VERSION,
@@ -230,7 +230,8 @@ class AssistantAPIService(PlatformAndSafetyAPIMixin):
                     },
                 },
                 "runtime": {
-                    "opencv_available": has_cv2,
+                    "opencv_available": HAS_NATIVE_VISION,
+                    "vision_backend": VISION_BACKEND_NAME,
                     "active_profile_id": active_prof.profile_id,
                     "active_profile_tag": active_prof.display_tag,
                     "profile_epoch": int(getattr(self.store, "profile_epoch", 0)),

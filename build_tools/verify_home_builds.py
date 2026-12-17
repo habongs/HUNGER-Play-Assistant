@@ -68,14 +68,16 @@ def verify_single_exe(exe_path: Path, games: tuple[str, ...] = ("hunger", "tarko
 
 
 def format_home_checklist_ko(verification_rows: list[dict]) -> str:
+    from core.vision_ops import BACKEND_NAME, HAS_NATIVE_VISION
+
     lines = [
         "========================================================================",
-        "  Play Assistant v2.1.0 — 집 게이밍 PC 빌드별 자동 검증 & 실게임 체크리스트",
+        "  Play Assistant v2.2.0 — 집 게이밍 PC 빌드별 자동 검증 & 실게임 체크리스트",
         "========================================================================",
         f"Python 실행 환경 : {sys.executable}",
-        f"OpenCV (cv2)    : {'설치됨 (정상)' if importlib.util.find_spec('cv2') else '미설치 (.venv 환경으로 실행 권장!)'}",
+        f"자체 비전 엔진   : {BACKEND_NAME} ({'활성 · OpenCV 90MB 제외 경량화' if HAS_NATIVE_VISION else 'numpy/Pillow 미설치'})",
         "",
-        "[1] 빌드별 자동 스모크 테스트 (--smoke-test: 리소스/JSON/DB이관/트레이/3개 게임팩)",
+        "[1] 빌드별 자동 스모크 테스트 (--smoke-test: 리소스/JSON/뷰모듈/DB이관/자체비전엔진/트레이/3개 게임팩)",
     ]
     for row in verification_rows:
         status = "PASS" if row["ok"] else ("SKIP (미빌드)" if not row["exists"] else "FAIL")
@@ -83,9 +85,9 @@ def format_home_checklist_ko(verification_rows: list[dict]) -> str:
         for gid, res in row.get("results", {}).items():
             g_st = "OK" if res.get("ok") else "FAIL"
             ms = res.get("elapsed_ms", "-")
-            cv_tag = "cv2=ON" if res.get("report", {}).get("has_opencv") else "cv2=OFF"
+            vb = res.get("report", {}).get("vision_backend", "native_simd" if res.get("report", {}).get("has_opencv") else "OFF")
             tr_tag = "tray=OK" if res.get("report", {}).get("win32_tray_tested") else "tray=SKIP"
-            lines.append(f"      · game={gid:<13} -> {g_st} ({ms} ms, {cv_tag}, {tr_tag})")
+            lines.append(f"      · game={gid:<13} -> {g_st} ({ms} ms, vision={vb}, {tr_tag})")
 
     lines.extend(
         [

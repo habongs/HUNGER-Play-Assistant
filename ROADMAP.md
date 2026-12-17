@@ -192,12 +192,19 @@
 - [x] **3종 `.exe` 멀티 프로필 빌더 & 집 게이밍 PC 원클릭 자동 검증 키트 (`build_tools/build_exe.py`, `build_tools/verify_home_builds.py`, `BUILD_ALL_HOME.bat`)**: `standard`(폴더형 무콘솔) · `portable`(단일파일형) · `diag`(콘솔 진단형) 3종 동시 빌드, `--smoke-test` 기반 3개 게임 팩·JSON·SQLite·트레이 자동 검증, `dist/BUILD_MANIFEST.json` 및 5종 시나리오 테스트 실행기(`TEST_1~5_*.bat`) 자동 생성
 - [x] **실제 격자 크기(`1×1` vs `2×1`·커스텀 셀) 및 완전 스택 분할 제약 처분 후보 + 출격별 손익·생존율 통계 (`stash_planner.py`, `core/raid_analytics.py`, `/api/economy/raids`, `web_ui/app.js`)**: 장비 다중 칸 면적 기준 칸당 가치 계산, 자투리 부분 스택 제외(`full_stacks_only`) 제약, 지역별 출격 횟수·생존율·누적/평균 순이익 통계 및 귀환 정산 예상액 연동(`test_v210_build_profiles_hub_footprint_and_raids.py` 통과)
 
+## v2.2.0 · 자체 경량 SIMD 비전 엔진(`Zero-OpenCV`) 제작 & 핵심 구조 리팩토링 (2026-12-17)
+
+- [x] **Zero-OpenCV 자체 경량 SIMD 비전 엔진 구축 (`core/vision_ops.py`, `vision_v2/*`, `map_overlay.py`, `quest_ocr.py`, `build_tools/build_exe.py`)**: 인게임 직접 오버레이 방식을 1순위 핵심 경험으로 유지하면서 ~90MB의 `opencv-python-headless`(`cv2`) 의존성을 완전 제거. 순수 `NumPy + Pillow` C-SIMD로 `mod-2^16` 고속 적분 `boxFilter`, 2D Real-FFT `matchTemplate(TM_CCOEFF_NORMED)`, 포화 `uint8` 연산(`subtract`/`absdiff`/`compare`), 적분 `morphologyEx`, 행 RLE Union-Find `connectedComponentsWithStats`, Jordan 쌍대성·Moore 윤곽선 추적 `findContours(RETR_CCOMP)`를 자체 구현하고 PyInstaller 빌드에서 `--exclude-module cv2` 기본 적용
+- [x] **`GameSpec` 연동 Win32 창 유틸리티 분리 (`core/win32_window.py`)**: 10개 오버레이·동기화 모듈이 HUNGER 전용 `quest_ocr.py`를 역참조하던 결합도를 제거하고 활성 `GameSpec.window`(`HUNGER` / `Tarkov` / `Tactical FPS`) 규칙을 자동 따르는 범용 창 탐색 모듈로 독립(`quest_ocr.py` 하위 호환 재수출 유지)
+- [x] **거대 모듈 도메인 분할 리팩토링 (`games/hunger/growth_ocr.py`, `web_ui/views/*.js`, `local_api.py`)**: `growth.py`(2,354→1,408줄)에서 930줄 규모의 HUNGER 4탭·숙련 OCR 스캐너를 `games/hunger/growth_ocr.py`로 분리하고, `web_ui/app.js`(1,796→576줄)를 4개 뷰 ES 모듈(`briefing_view.js`, `stash_view.js`, `quests_map_view.js`, `growth_view.js`)로 분할 및 Windows 고정 JS MIME 헤더 보강(`test_v220_native_vision_engine_and_refactoring.py` 11건 포함 34개 스위트 연속 통과)
+
 ## 최우선 실기 점검 항목 (집 게이밍 PC)
 
-- [ ] 집 게이밍 PC(`.venv` OpenCV 포함 환경)에서 **`BUILD_ALL_HOME.bat`** 실행으로 3종 빌드(`Standard` / `Portable` / `Diag`) 생성·자동 스모크 검증 통과 확인 후 `dist\TEST_1~5_*.bat` 및 실게임 라이브 점검
+- [ ] 집 게이밍 PC에서 **`BUILD_ALL_HOME.bat`** 실행으로 Zero-OpenCV 경량 3종 빌드(`Standard` / `Portable` / `Diag`) 생성·자동 스모크 검증 통과 확인 후 `dist\TEST_1~5_*.bat` 및 실게임 라이브 점검
 
 ## 후속 개발
 
+- [ ] **듀얼 모드 공존 UX (인게임 직접 오버레이[기본] + 선택형 보조 모니터 인터랙티브 인벤토리 미러 보드[ON/OFF 토글])**: 시선 이동 없는 기존 인게임 오버레이를 기본 유지하면서, 사용자가 원할 때 보조 모니터 웹 대시보드에도 실시간 슬롯 격자 미러 보드를 함께 켜거나 끌 수 있는 하이브리드 뷰 추가
 - [x] 실제 크기와 분할 제약, 상인 단가·직업 재료까지 고려한 처분 후보. 미확인·보호 품목 제외 유지 (`v2.1.0` 완료)
 - [ ] 허가된 지도·컨테이너별 수량 분포, 지형을 반영한 이동 비용과 수익 비교
 - [x] 제작 재료와 숙련도 변화(`v1.0.0~v1.0.2`), 출격별 품목·손익 통계·정산 및 Windows 멀티 프로필 배포 패키지 구축 (`v2.1.0` 완료)

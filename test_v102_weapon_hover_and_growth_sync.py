@@ -36,8 +36,8 @@ from store import Store
 from vision_v2 import HAS_OPENCV
 
 if HAS_OPENCV:
-    import cv2
     import numpy as np
+    from core import vision_ops as cv2
     from hover_target import Sample, capture_box
     from vision_v2.engine import VisionV2Engine
     from vision_v2.hover_bridge import OpenCVHoverWorker
@@ -324,8 +324,7 @@ class TestV102GrowthXpTwoProfessionsAndAbilities(unittest.TestCase):
                 try:
                     st, h = _http_json(f"{base}/api/health")
                     self.assertEqual(st, 200)
-                    self.assertEqual(h["version"], "1.0.3")
-                    self.assertEqual(APP_VERSION, "1.0.3")
+                    self.assertEqual(h["version"], APP_VERSION)
 
                     # Save 2 professions simultaneously via POST /api/professions
                     st, pr = _http_json(

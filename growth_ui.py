@@ -29,7 +29,7 @@ from growth import (
 )
 from growth_overlay import GrowthOverlay
 from planner_ui import table
-from quest_ocr import get_active_window_bounds
+from core.win32_window import get_active_window_bounds
 
 
 def _analyze_mastery_worker(path, db_path, profile_id, compare_mode, cancel, out_q):

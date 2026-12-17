@@ -14,10 +14,10 @@ import webbrowser
 
 from planner import loot_estimate
 from quest_names import QuestNames, journal_lines
+from core.win32_window import get_active_window_bounds
 from quest_ocr import (
     apply_quest_sync,
     capture_active_window_quest,
-    get_active_window_bounds,
     plan_quest_sync,
     read_field_tracker_screen,
     read_journal_screen,

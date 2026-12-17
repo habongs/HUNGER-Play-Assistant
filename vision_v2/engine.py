@@ -11,8 +11,9 @@ import queue
 import threading
 import time
 
-import cv2
 import numpy as np
+
+from core import vision_ops as cv2
 
 from loot_hint import DEFAULT_PRICE, Hint, evaluate
 from tooltip_icons import resolve_hover

@@ -17,8 +17,9 @@ import re
 import threading
 import time
 
-import cv2
 import numpy as np
+
+from core import vision_ops as cv2
 
 from core.game_spec import GameSpec, get_active_game_spec
 from core.icon_first import IconCandidate, decide_icon_first_hover

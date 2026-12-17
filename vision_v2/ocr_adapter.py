@@ -6,8 +6,9 @@ from dataclasses import dataclass
 from pathlib import Path
 import tempfile
 
-import cv2
 import numpy as np
+
+from core import vision_ops as cv2
 
 from core.native_ocr import NativeWinRtOcrEngine
 import win_ocr

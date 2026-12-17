@@ -19,8 +19,8 @@ from tooltip_icons import TOOLTIPS, identify
 from vision_v2 import HAS_OPENCV
 
 if HAS_OPENCV:
-    import cv2
     import numpy as np
+    from core import vision_ops as cv2
     from vision_v2.engine import AsyncScreenAnalyzer, ScreenAnalysis, VisionV2Engine
 
 

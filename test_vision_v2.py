@@ -22,8 +22,8 @@ from tooltip_icons import TOOLTIPS
 from vision_v2 import ENGINE_VERSION, HAS_OPENCV
 
 if HAS_OPENCV:
-    import cv2
     import numpy as np
+    from core import vision_ops as cv2
     from vision_v2.benchmark import add_synthetic_badges, imread_unicode, make_synthetic_qhd_case
     from vision_v2.engine import AsyncScreenAnalyzer, VisionV2Engine
     from vision_v2.geometry import detect_slot_grids, estimate_grid_geometry

@@ -4,8 +4,9 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-import cv2
 import numpy as np
+
+from core import vision_ops as cv2
 
 from core.game_spec import GameSpec, get_active_game_spec
 from core.vision_rules import compute_wide_slot_width, expected_pitch_for_width, slot_size_from_pitch

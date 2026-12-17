@@ -216,26 +216,26 @@ def run_preflight_check(store, spec: GameSpec | None = None) -> dict[str, Any]:
         )
     )
 
-    # 2. OpenCV / NumPy availability
-    has_cv2 = importlib.util.find_spec("cv2") is not None
-    has_np = importlib.util.find_spec("numpy") is not None
-    if has_cv2 and has_np:
+    # 2. Custom Zero-OpenCV Lightweight SIMD Vision Engine (core/vision_ops.py)
+    from core.vision_ops import BACKEND_NAME, HAS_NATIVE_VISION
+
+    if HAS_NATIVE_VISION:
         checks.append(
             PreflightCheckItem(
                 key="opencv",
-                label="OpenCV 비전 엔진 (vision_v2)",
+                label="자체 경량 SIMD 비전 엔진 (Zero-OpenCV)",
                 status="ok",
-                detail="OpenCV + NumPy 사용 가능 (전체 슬롯 오버레이 · Icon-First 0.4ms 매칭 활성)",
+                detail=f"자체 엔진({BACKEND_NAME}: NumPy+Pillow SIMD) 활성 · OpenCV 90MB 의존성 불필요 · 전체 슬롯 오버레이 지원",
             )
         )
     else:
         checks.append(
             PreflightCheckItem(
                 key="opencv",
-                label="OpenCV 비전 엔진 (vision_v2)",
+                label="자체 경량 SIMD 비전 엔진 (Zero-OpenCV)",
                 status="warn",
-                detail="현재 환경에 opencv-python-headless 미설치 (경량 stdlib / 웹 관리 모드로 정상 동작)",
-                action_hint="실시간 전체 슬롯 오버레이를 쓰려면 .venv에 opencv-python-headless와 numpy를 설치하세요.",
+                detail="현재 환경에 numpy 또는 Pillow가 설치되어 있지 않습니다 (경량 stdlib / 웹 관리 모드로 정상 동작)",
+                action_hint="실시간 전체 슬롯 오버레이를 쓰려면 numpy와 pillow를 설치하세요.",
             )
         )
 

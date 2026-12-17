@@ -154,8 +154,10 @@ def run_smoke_test(game_id: str = "hunger") -> dict:
     else:
         tray_ok = True
 
+    from core.vision_ops import BACKEND_NAME as VISION_BACKEND_NAME, HAS_NATIVE_VISION
+
     packs = discover_game_packs(include_templates=False)
-    has_cv2 = importlib.util.find_spec("cv2") is not None
+    web_views = resolve_resource("web_ui/views/briefing_view.js")
     has_tk = False
     try:
         import tkinter as _tk
@@ -171,6 +173,8 @@ def run_smoke_test(game_id: str = "hunger") -> dict:
         "ok": bool(
             web_index.is_file()
             and web_hub.is_file()
+            and web_views.is_file()
+            and HAS_NATIVE_VISION
             and len(qc.get("raw_chains", [])) == 48
             and len(gs.get("living_characters", [])) == 6
             and len(mg.get("expedition_maps", {})) == 3
@@ -181,9 +185,10 @@ def run_smoke_test(game_id: str = "hunger") -> dict:
         "frozen_exe": is_frozen(),
         "active_game": game_id,
         "registered_games": registered,
-        "web_ui_bundled": web_index.is_file() and web_hub.is_file(),
+        "web_ui_bundled": web_index.is_file() and web_hub.is_file() and web_views.is_file(),
         "hunger_json_quests": len(qc.get("raw_chains", [])),
-        "has_opencv": has_cv2,
+        "has_opencv": HAS_NATIVE_VISION,
+        "vision_backend": VISION_BACKEND_NAME,
         "has_tkinter": has_tk,
         "win32_tray_tested": tray_ok,
     }

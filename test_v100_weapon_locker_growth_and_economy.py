@@ -30,8 +30,8 @@ from store import Store
 from vision_v2 import HAS_OPENCV
 
 if HAS_OPENCV:
-    import cv2
     import numpy as np
+    from core import vision_ops as cv2
     from vision_v2.engine import VisionV2Engine
     from vision_v2.matcher import WIDE_TEMPLATES_V2_KEY
 
@@ -366,20 +366,24 @@ class TestV100GrowthScanAndPriority(unittest.TestCase):
                 self.assertEqual(res_br.scanned_skill_ranks.get("mastery_cunning_discerning"), 2)
                 self.assertEqual(GrowthGuide(store).user_skill_ranks().get("mastery_cunning_discerning"), 2)
 
-                # 5. Overlay window show/hover/hide smoke test
-                root = tk.Tk()
-                root.withdraw()
+                # 5. Overlay window show/hover/hide smoke test (when Tcl/Tk runtime is present)
                 try:
-                    win = GrowthScanOverlayWindow(root)
-                    win.show(res_sk, (0, 0, 1920, 1080))
-                    self.assertTrue(win.visible)
-                    win.update_hover_cursor((1020, 196))
-                    self.assertEqual(win._hover_branch, "cunning")
-                    win.hide()
-                    self.assertFalse(win.visible)
-                    win.destroy()
-                finally:
-                    root.destroy()
+                    root = tk.Tk()
+                except tk.TclError:
+                    root = None
+                if root is not None:
+                    root.withdraw()
+                    try:
+                        win = GrowthScanOverlayWindow(root)
+                        win.show(res_sk, (0, 0, 1920, 1080))
+                        self.assertTrue(win.visible)
+                        win.update_hover_cursor((1020, 196))
+                        self.assertEqual(win._hover_branch, "cunning")
+                        win.hide()
+                        self.assertFalse(win.visible)
+                        win.destroy()
+                    finally:
+                        root.destroy()
             finally:
                 store.db.close()
 
@@ -422,8 +426,7 @@ class TestV100Sprint4EconomyAndAPI(unittest.TestCase):
                     # 1. Version check
                     st, h = _http_json(f"{base}/api/health")
                     self.assertEqual(st, 200)
-                    self.assertEqual(h["version"], "1.0.3")
-                    self.assertEqual(APP_VERSION, "1.0.3")
+                    self.assertEqual(h["version"], APP_VERSION)
 
                     # 2. Record trader quote exceeding high_price -> promotes Brass Cup to valuable & updates 동/칸
                     st, qres = _http_json(

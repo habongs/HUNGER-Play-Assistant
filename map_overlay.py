@@ -26,11 +26,12 @@ import time
 import tkinter as tk
 from typing import Any, Callable
 
-try:
-    import cv2
+from core import vision_ops as cv2
+
+if cv2.HAS_NATIVE_VISION:
     import numpy as np
     HAS_CV2 = True
-except ImportError:
+else:  # pragma: no cover
     cv2 = None  # type: ignore[assignment]
     np = None  # type: ignore[assignment]
     HAS_CV2 = False
@@ -45,7 +46,7 @@ from quest_map_guide import (
     identify_map_id_from_text,
     resolve_map_quest_pins,
 )
-from quest_ocr import find_visible_game_window, get_active_window_bounds
+from core.win32_window import find_visible_game_window, get_active_window_bounds
 
 _LOG = get_logger("map_overlay")
 

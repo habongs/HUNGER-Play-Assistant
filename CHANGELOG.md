@@ -1,5 +1,18 @@
 # 변경 이력
 
+## v2.2.0 — 2026-12-17
+
+### 자체 경량 SIMD 비전 엔진(`Zero-OpenCV` · ~90MB 감량) 제작 & 핵심 모듈 구조 리팩토링
+- **Zero-OpenCV 자체 경량 C-SIMD 비전 엔진 (`core/vision_ops.py`, `vision_v2/*`, `map_overlay.py`, `quest_ocr.py`, `quest_auto_sync.py`, `diag_ui.py`, `farming_map.py`, `core/sample_collector.py`, `core/game_pack.py`)**:
+  - 인게임 화면 위 직접 오버레이 경험을 그대로 유지하면서 약 90MB에 달하는 `opencv-python-headless`(`cv2`) 바이너리 의존성을 완전히 제거하고, 오버레이 UI 격자·아이콘·양피지 지도 검출에 특화된 순수 `NumPy + Pillow` C-SIMD 비전 백엔드(`core/vision_ops.py`)를 자체 제작했습니다.
+  - `uint8 -> uint16` `mod-2^16` 링 누적합 고속 1D/2D 적분 `boxFilter`(1080p ~5ms, `int64` 기준 비트 단위 동일), 2D Real-FFT + 적분 분산 정규화 상호상관 `matchTemplate(TM_CCOEFF_NORMED)`, 언더플로 없는 포화 `uint8` SIMD 연산(`subtract`/`absdiff`/`compare`), 적분 형태학 연산(`MORPH_CLOSE`/`MORPH_OPEN`), 행 RLE Union-Find `connectedComponentsWithStats`(< 0.5ms), Jordan 8/4 쌍대성 + Jacob 단일 루프 Moore 경계 추적 `findContours(RETR_CCOMP)`를 구현해 기존 `test_vision_v2.py`·`test_v100`(무기 보관함)·`test_v083`(지도 테두리) 스위트를 `cv2` 미설치 환경에서도 100% 통과시켰습니다.
+- **거대 단일 파일 분할 & `GameSpec` 창 탐색 결합도 해소 리팩토링 (`core/win32_window.py`, `games/hunger/growth_ocr.py`, `growth.py`, `quest_ocr.py`, `web_ui/views/*.js`, `web_ui/app.js`, `local_api.py`)**:
+  - 10개 UI/오버레이 모듈(`hotkey_hud.py`, `hover_ui.py`, `map_overlay.py`, `auto_stock_sync.py` 등)이 HUNGER 전용 `quest_ocr.py`를 import하던 구조를 해소하고, 활성 `GameSpec.window` 규칙(`HUNGER`/`Tarkov`/`Tactical FPS`)을 자동 적용하는 `core/win32_window.py`로 독립시켰습니다(`quest_ocr.py` 재수출 하위 호환 100% 유지).
+  - `growth.py`(2,354줄 → 1,408줄)에서 HUNGER 4탭·숙련 화면 OCR 스캐너 930여 줄을 `games/hunger/growth_ocr.py`로 분리했습니다(양방향 import 순환 참조 방지 검증 완료).
+  - `web_ui/app.js`(1,796줄 → 576줄)에서 4개 탭 렌더러를 `web_ui/views/{briefing_view,stash_view,quests_map_view,growth_view}.js` ES 모듈로 분할하고, Windows 레지스트리의 `.js -> text/plain` 오매핑에 영향받지 않도록 `local_api.py`에 고정 `text/javascript; charset=utf-8` MIME 매핑을 적용했습니다.
+- **Zero-OpenCV 슬림 `.exe` 패키징 기본화 (`build_tools/build_exe.py`, `build_tools/verify_home_builds.py`, `launcher.py`, `BUILD_ALL_HOME.bat`)**:
+  - PyInstaller 빌더가 기본적으로 `--exclude-module cv2`를 적용해 전역/가상환경에 OpenCV가 설치된 PC에서 빌드하더라도 약 90MB의 불필요한 OpenCV DLL이 `.exe`에 포함되지 않도록 경량화했습니다(`test_v220_native_vision_engine_and_refactoring.py` 11건 통과).
+
 ## v2.1.0 — 2026-12-17
 
 ### 기동 전 네이티브 게임·안전 동의 허브, 3종 멀티 빌드 검증 키트(`BUILD_ALL_HOME.bat`), 다중 칸/분할 제약 처분 계산 & 출격 손익 통계

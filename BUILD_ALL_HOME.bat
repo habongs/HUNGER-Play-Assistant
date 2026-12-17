@@ -2,7 +2,7 @@
 chcp 65001 >nul
 cd /d "%~dp0"
 echo ========================================================================
-echo   Play Assistant v2.1.0 — 집 게이밍 PC 전체 빌드(Standard/Portable/Diag) 및 자동 검증
+echo   Play Assistant v2.2.0 — 집 게이밍 PC 전체 빌드(Standard/Portable/Diag · Zero-OpenCV 경량 엔진) 및 자동 검증
 echo ========================================================================
 if exist ".venv\Scripts\python.exe" (
     ".venv\Scripts\python.exe" build_tools\verify_home_builds.py --build-all

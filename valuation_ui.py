@@ -14,7 +14,7 @@ from auto_stock_sync import (
 )
 from core.app_log import get_logger
 from planner_ui import table
-from quest_ocr import find_visible_game_window
+from core.win32_window import find_visible_game_window
 from stash_planner import get_stash_config, plan_stash_cleanup, save_stash_config
 from valuation import container_estimates, plan_bag
 from vision_v2 import HAS_OPENCV
@@ -349,8 +349,8 @@ class ValuationWindow:
 
         def worker():
             try:
-                import cv2
                 import numpy as np
+                from core import vision_ops as cv2
 
                 buf = np.fromfile(path, dtype=np.uint8)
                 bgr = cv2.imdecode(buf, cv2.IMREAD_COLOR)

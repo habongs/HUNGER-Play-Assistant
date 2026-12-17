@@ -22,11 +22,12 @@ import threading
 import time
 from typing import Any, Callable
 
-try:
-    import cv2
+from core import vision_ops as cv2
+
+if cv2.HAS_NATIVE_VISION:
     import numpy as np
     HAS_CV2 = True
-except ImportError:
+else:  # pragma: no cover
     cv2 = None  # type: ignore[assignment]
     np = None  # type: ignore[assignment]
     HAS_CV2 = False
@@ -34,11 +35,10 @@ except ImportError:
 from core.app_log import get_logger
 from core.sample_collector import _configure_win32_capture_api
 from quest_chain_seed import get_strict_ancestors, load_quest_prereq_graph_db
+from core.win32_window import find_visible_game_window, get_active_window_bounds
 from quest_ocr import (
     _find_parchment_box,
     apply_quest_sync,
-    find_visible_game_window,
-    get_active_window_bounds,
     plan_quest_sync,
     read_field_tracker_bgr,
     read_journal_bgr,

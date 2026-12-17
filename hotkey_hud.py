@@ -21,7 +21,7 @@ from typing import Callable
 
 from core.hud_context import HUD_CONTEXT_HEADERS
 from hover_border import _window_api, exclude_from_capture
-from quest_ocr import get_active_window_bounds
+from core.win32_window import get_active_window_bounds
 
 HOTKEY_HUD_ENABLED_KEY = "overlay.hotkey_hud.v1"
 HOTKEY_HUD_ALPHA_KEY = "overlay.hotkey_hud_alpha.v1"

@@ -19,11 +19,12 @@ from planner_ui import table
 from quest_names import QuestNames
 from recommendation import ACTIVE_QUEST_STATUSES, evaluate_item
 
-try:
-    import cv2
+from core import vision_ops as cv2
+
+if cv2.HAS_NATIVE_VISION:
     import numpy as np
     HAS_CV2 = True
-except ImportError:
+else:  # pragma: no cover
     cv2 = None
     np = None
     HAS_CV2 = False
