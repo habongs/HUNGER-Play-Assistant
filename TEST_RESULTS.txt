@@ -398,3 +398,17 @@ NOT TESTED IN LIVE GAME YET: Live in-game HUNGER map mouse-wheel zoom & drag-pan
 v2.4.1 Configurable 60%/TKL-Safe In-Game Map Bookmark Key (Default Alt+B + Mouse Middle Click / B / ; / F2 / Insert / OFF) (2026-12-17 KST)
 PASS: compileall, targeted regression suites (test_v240, test_v103, test_v120, test_v230, test_v082) verifying default map_bookmark_key='alt_b', presets (alt_b/b/mmb/semicolon/f2/insert/off), GET/POST /api/settings/overlay roundtrip & 400 validation, and Hotkey HUD 'map' context live label.
 PASS: build_tools/build_exe.py --profile standard (dist/PlayAssistant/PlayAssistant.exe, VERSION.txt=2.4.1, Zero-OpenCV native_simd): 3/3 game pack --smoke-test PASS (hunger, tarkov, tactical_fps).
+
+v2.5.0 M/Tab/Esc 30ms Instant Overlay Dismiss, Active Profession Current & Next-Tier Progression Materials (Lv.1-300), Cosmetic Skin Material Tracker & '[' Appearance/Château OCR Scanner (2026-12-17 KST)
+Environment: Windows 11 x64, Python 3.13.17, Tk 8.6.15, SQLite 3.50.4, PowerShell 5.1; .venv with numpy 2.5.5, pillow 13.0.0, pyinstaller 6.22.3 (Zero-OpenCV native_simd; cv2 excluded in EXE builds).
+PASS: Real Steam screenshot offline verification (5/5 = 100.0% exact on cloned temp DB; live DB untouched; screenshots never committed):
+- 20261217202833_1.jpg (외형 · 도망치는 애송이): detected cosmetic, status='discovered', matched ID_Common_FilthyBritches (더러운 바지 ×2) + ID_Common_LatchHook (걸쇠 갈고리 ×2), incl. WinRT Hanja '乂' -> '×' normalization.
+- 20261217202843_1.jpg (외형 · 영리한 여행자): detected cosmetic, status='locked_level', unlock_level=40 (reused seeded schema cleanly, zero duplicate rows, zero fabricated ingredients).
+- 20261217202849_1.jpg (외형 · 발롱 헌병): detected cosmetic, status='locked_drop' (reused seeded schema cleanly).
+- 20261217202919_1.jpg (샤토 제작 · 장비 장인): detected chateau_crafting, profession='outfitter', skill_level=2, recipe='눅눅한 주머니' (ID_HipBag_Common01), matched ID_Common_BoltOfBurlapCloth (삼베 원단 한 필 ×3) via dual-language KO/EN Y-aligned OCR.
+- 20261217203004_1.jpg (샤토 정제 · 수색꾼): detected chateau_crafting, profession='scavenger', skill_level=3, recipe='납괴' (ID_Common_LeadBar), matched ID_Common_LeadOre (납광석 ×2).
+PASS: compileall (. core games).
+PASS: 337/337 unittest cases (initial full discover caught concurrent SQLite write lock in ensure_profession_cosmetics_schema on test_cross_process_sqlite_data_version_syncs_web_service_immediately -> fixed with read-only SELECT guard before seeding -> re-verified test_v080_overlay_and_sync + test_v250_dismiss_professions_and_cosmetics 26/26 PASS, test_schema + test_v220 19/19 PASS; 0 failures, 0 errors, 0 skips).
+PASS: verify.py (907 items / 11,398 strings per version / 907 mapped / 290 changed / 0 held) and verify_planner.py (65 quest labels / 136 requirements).
+PASS: build_tools/build_exe.py --profile standard (dist/PlayAssistant/PlayAssistant.exe, 6.26 MB, Zero-OpenCV native_simd, VERSION.txt=2.5.0, includes core.profession_cosmetics & games.hunger.cosmetic_craft_ocr & games/hunger/data/profession_and_cosmetics.json): 3/3 game pack --smoke-test PASS (hunger, tarkov, tactical_fps).
+NOT TESTED IN LIVE GAME YET: Live HUNGER gameplay feel of M/Esc instant map dismiss & Tab/Esc instant stash/hover dismiss, live '[' hotkey capture on Appearance ('외형') & Château Crafting/Refining screens, live purple ('스')/teal ('직') slot borders over borderless HUNGER, QHD/DPI scaling, and game policy approval.

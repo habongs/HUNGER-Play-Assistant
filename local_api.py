@@ -44,6 +44,7 @@ _MAP_PINS_RE = re.compile(r"^/api/maps/([a-z_]+)/pins$")
 _MAP_BOOKMARKS_RE = re.compile(r"^/api/maps/([a-z_]+)/bookmarks$")
 _MAP_BOOKMARK_ITEM_RE = re.compile(r"^/api/maps/bookmarks/(\d+)$")
 _MAP_IMAGE_RE = re.compile(r"^/api/maps/([a-z_]+)/image$")
+_COSMETIC_ITEM_RE = re.compile(r"^/api/cosmetics/([^/]+)$")
 
 
 def _parse_bool(val: str | None) -> bool:
@@ -237,6 +238,10 @@ def create_local_api_server(
                     self._send_json(HTTPStatus.OK, service.get_ai_config())
                 elif path == "/api/professions":
                     self._send_json(HTTPStatus.OK, service.list_professions())
+                elif path == "/api/professions/materials":
+                    self._send_json(HTTPStatus.OK, service.get_profession_materials())
+                elif path == "/api/cosmetics":
+                    self._send_json(HTTPStatus.OK, service.list_cosmetics(character_key=q1("character_key") or None))
                 elif path == "/api/stash/cleanup":
                     cap = int(q1("capacity")) if q1("capacity") else None
                     obs = int(q1("observed_used")) if q1("observed_used") else None
@@ -341,6 +346,10 @@ def create_local_api_server(
                     self._send_json(HTTPStatus.CREATED, service.save_raid_record(body))
                 elif path == "/api/professions":
                     self._send_json(HTTPStatus.OK, service.save_profession_entry(body))
+                elif path == "/api/professions/recipes":
+                    self._send_json(HTTPStatus.OK, service.save_crafting_recipe(body))
+                elif path == "/api/cosmetics":
+                    self._send_json(HTTPStatus.OK, service.save_cosmetic(body))
                 elif path == "/api/stash/config":
                     self._send_json(HTTPStatus.OK, service.update_stash_config(body))
                 elif path == "/api/quests/auto-sync":
@@ -481,6 +490,8 @@ def create_local_api_server(
                     self._send_json(HTTPStatus.OK, service.delete_raid_record(int(m.group(1))))
                 elif m := _MAP_BOOKMARK_ITEM_RE.match(path):
                     self._send_json(HTTPStatus.OK, service.delete_map_bookmark(int(m.group(1))))
+                elif m := _COSMETIC_ITEM_RE.match(path):
+                    self._send_json(HTTPStatus.OK, service.delete_cosmetic(unquote(m.group(1))))
                 else:
                     self._send_json(HTTPStatus.NOT_FOUND, {"error": f"Unknown API endpoint: {path}"})
             except KeyError as exc:

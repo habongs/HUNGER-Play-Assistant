@@ -33,7 +33,7 @@ from core.frame_broker import SharedFrameBroker
 from core.overlay_engine import ArgbOverlaySurface, ArgbPainter, HAS_PIL, enforce_clickthrough_hwnd
 from hover_border import _MASK, _window_api, exclude_from_capture
 from quest_auto_sync import capture_window_region_bgr_fast, frame_fingerprint
-from recommendation import DEFAULT_PRICE, FUTURE_COLOR, evaluate_item
+from recommendation import COSMETIC_COLOR, DEFAULT_PRICE, FUTURE_COLOR, PROFESSION_COLOR, evaluate_item
 from vision_v2 import HAS_OPENCV
 
 _LOG = get_logger("full_slot_overlay")
@@ -111,6 +111,12 @@ def build_slot_marks(
         elif dec.kind == "valuable":
             tag = "₩"
             color = dec.color
+        elif dec.cosmetic_needed:
+            tag = "스"
+            color = COSMETIC_COLOR
+        elif dec.profession_material and (dec.category == "Recipes" and not dec.recipe_known):
+            tag = "직"
+            color = PROFESSION_COLOR
         elif show_neutral:
             tag = ""
             color = dec.color
@@ -476,6 +482,7 @@ class FullSlotOverlaySession:
         self.closed = False
         self.generation = 0
         self._next_check = 0.0
+        self._suppressed_until = 0.0
         self._last_fp = ""
         self._last_epoch = -1
         self._last_cache_ver = -1
@@ -498,6 +505,16 @@ class FullSlotOverlaySession:
         self._pending = None
         self._last_fp = ""
         self.overlay.hide()
+
+    def suppress_for(self, duration_sec: float = 0.65, *, now: float | None = None) -> None:
+        """Immediately hide full-slot borders & suppress re-scan briefly (e.g. Tab/Esc menu close)."""
+        cur = time.monotonic() if now is None else float(now)
+        self._invalidate()
+        self.last_marks = ()
+        self._unchanged_streak = 0
+        until = cur + max(0.0, float(duration_sec))
+        self._suppressed_until = max(self._suppressed_until, until)
+        self._next_check = max(self._next_check, until)
 
     def _submit(self, hwnd: int, bounds: tuple[int, int, int, int]) -> None:
         if self.engine is None:
@@ -629,6 +646,10 @@ class FullSlotOverlaySession:
 
     def tick(self, now: float) -> None:
         if self.closed:
+            return
+        if now < self._suppressed_until:
+            if self.overlay.visible or self._pending is not None:
+                self._invalidate()
             return
         sample = self.target()
         if sample is None:

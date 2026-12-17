@@ -10,6 +10,7 @@ import sqlite3
 import zipfile
 
 from core.app_log import get_logger
+from core.profession_cosmetics import ensure_profession_cosmetics_schema
 from economy import SCHEMA as ECONOMY_SCHEMA
 from inventory import SCHEMA as INVENTORY_SCHEMA
 
@@ -80,6 +81,7 @@ class Store:
         self.db.execute("PRAGMA busy_timeout=3000")
         self.planner = Planner(self)
         self.migration_info = migrate(self.db, path)
+        ensure_profession_cosmetics_schema(self.db, seed=True)
         self._cache_version = 0
         self.profile_epoch = 0
         self._profile_listeners = []

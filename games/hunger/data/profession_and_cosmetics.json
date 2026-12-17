@@ -1,0 +1,824 @@
+{
+  "schema_version": 1,
+  "verified_date": "2026-12-17",
+  "game_build": "EA 1.0-51930",
+  "sources": [
+    "In-game Château Crafting/Refining & Appearance screenshots (2026-12-17)",
+    "Local 907-item EA 1.0-51930 catalog (Recipes & tiered materials)",
+    "Public HUNGER Early Access profession tier structure (Lv.1/75/150/225/300)"
+  ],
+  "rank_tiers": [
+    {"tier": 1, "key": "apprentice", "name_ko": "견습생", "name_en": "Apprentice", "min_level": 1, "max_level": 74},
+    {"tier": 2, "key": "journeyman", "name_ko": "숙련공", "name_en": "Journeyman", "min_level": 75, "max_level": 149},
+    {"tier": 3, "key": "expert", "name_ko": "전문가", "name_en": "Expert", "min_level": 150, "max_level": 224},
+    {"tier": 4, "key": "artisan", "name_ko": "장인", "name_en": "Artisan", "min_level": 225, "max_level": 299},
+    {"tier": 5, "key": "mastercrafter", "name_ko": "대가", "name_en": "Mastercrafter", "min_level": 300, "max_level": 375}
+  ],
+  "professions": {
+    "scavenger": {
+      "name_ko": "수집가(수색꾼)",
+      "short_ko": "수색꾼",
+      "name_en": "Scavenger",
+      "role": "gathering",
+      "partners": ["outfitter", "metallurgist"],
+      "summary": "광석→주괴 및 원섬유→원단(2:1) 정제. 장비 장인·야금술사 핵심 공급원.",
+      "tiers": {
+        "1": {
+          "materials": ["ID_Common_LeadOre", "ID_Common_Burlap", "ID_Common_LeadBar", "ID_Common_BoltOfBurlapCloth", "ID_Common_BogIron"],
+          "note": "견습생(Lv.1): 납광석→납괴, 삼베→삼베 원단 한 필 정제"
+        },
+        "2": {
+          "materials": ["ID_Uncommon_CopperOre", "ID_Uncommon_Linen", "ID_Uncommon_CopperBar", "ID_Uncommon_BoltOfLinenCloth", "ID_Uncommon_Charcoal"],
+          "note": "숙련공(Lv.75): 구리 광석→구리 주괴, 리넨→리넨 원단 한 필 정제"
+        },
+        "3": {
+          "materials": ["ID_Rare_IronOre", "ID_Rare_Cotton", "ID_Rare_IronBar", "ID_Rare_BoltOfCottonCloth", "ID_Rare_ColdIron"],
+          "note": "전문가(Lv.150): 철광석→철괴, 면→면 원단 한 필 정제"
+        },
+        "4": {
+          "materials": ["ID_Epic_OreSilver", "ID_Epic_Wool", "ID_Epic_SilverBar", "ID_Epic_BoltOfFineWool"],
+          "note": "장인(Lv.225): 은광석→은괴, 양모→고급 양모 원단 한 필 정제"
+        },
+        "5": {
+          "materials": ["ID_Legendary_OreGold", "ID_Legendary_Silk", "ID_Legendary_GoldBar", "ID_Legendary_BoltOfSilkCloth"],
+          "note": "대가(Lv.300): 금광석→금괴, 비단→비단 원단 한 필 정제"
+        }
+      }
+    },
+    "outfitter": {
+      "name_ko": "복식 제작자(장비 장인)",
+      "short_ko": "장비 장인",
+      "name_en": "Outfitter",
+      "role": "crafting",
+      "partners": ["scavenger"],
+      "summary": "배낭·허리 가방·무기 가방·방어판·의복 제작. 원단·가죽·재봉 부자재 사용.",
+      "tiers": {
+        "1": {
+          "materials": [
+            "ID_Common_BoltOfBurlapCloth", "ID_Common_Burlap", "ID_Common_BoiledLeather",
+            "ID_Common_CanvasPatch", "ID_Common_Nettlecloth", "ID_Common_TwineBall",
+            "ID_Common_ImpeccableTwine", "ID_Common_SeamstressNeedle", "ID_Common_LatchHook"
+          ],
+          "note": "견습생(Lv.1): 삼베 원단 한 필(눅눅한 주머니 ×3 등), 삶은 가죽, 재봉 바늘"
+        },
+        "2": {
+          "materials": [
+            "ID_Uncommon_BoltOfLinenCloth", "ID_Uncommon_Linen", "ID_Uncommon_TannedHide",
+            "ID_Uncommon_BeltStrap", "ID_Uncommon_CoatToggle", "ID_Uncommon_IntactLeatherGasket",
+            "ID_Uncommon_ReinforcedGarter", "ID_Uncommon_IndigoFlakes", "ID_Uncommon_MadderRoot"
+          ],
+          "note": "숙련공(Lv.75): 리넨 원단 한 필, 무두질한 가죽, 허리띠 끈·염료"
+        },
+        "3": {
+          "materials": [
+            "ID_Rare_BoltOfCottonCloth", "ID_Rare_Cotton", "ID_Rare_LeatherTrimmings",
+            "ID_Rare_SinewString", "ID_Rare_ShinyBuckle", "ID_Rare_NacreButton",
+            "ID_Rare_TornDamask", "ID_Rare_Cochineal"
+          ],
+          "note": "전문가(Lv.150): 면 원단 한 필, 가죽 자투리, 힘줄 끈·자개 단추"
+        },
+        "4": {
+          "materials": [
+            "ID_Epic_BoltOfFineWool", "ID_Epic_Wool", "ID_Epic_HollandThread",
+            "ID_Epic_Baleen", "ID_Epic_CashmereShawl", "ID_Epic_TailHair"
+          ],
+          "note": "장인(Lv.225): 고급 양모 원단 한 필, 네덜란드 실, 고래 수염"
+        },
+        "5": {
+          "materials": [
+            "ID_Legendary_BoltOfSilkCloth", "ID_Legendary_Silk",
+            "ID_Legendary_Shagreen", "ID_Legendary_Vicuna"
+          ],
+          "note": "대가(Lv.300): 비단 원단 한 필, 상어 가죽, 비쿠냐"
+        }
+      }
+    },
+    "metallurgist": {
+      "name_ko": "야금술사",
+      "short_ko": "야금술사",
+      "name_en": "Metallurgist",
+      "role": "crafting",
+      "partners": ["scavenger"],
+      "summary": "근접 무기·금속 방어구·방어판 제작. 주괴·광물·연마 부자재 사용.",
+      "tiers": {
+        "1": {
+          "materials": [
+            "ID_Common_LeadBar", "ID_Common_LeadOre", "ID_Common_BogIron",
+            "ID_Common_Brassplate", "ID_Common_IronNails", "ID_Common_Whetstone",
+            "ID_Common_CopperFilament", "ID_Common_CopperTwine"
+          ],
+          "note": "견습생(Lv.1): 납괴, 늪철, 황동판, 숫돌"
+        },
+        "2": {
+          "materials": [
+            "ID_Uncommon_CopperBar", "ID_Uncommon_CopperOre", "ID_Uncommon_Charcoal",
+            "ID_Uncommon_Ferrite", "ID_Uncommon_LimeSlag", "ID_Uncommon_LodestoneSlag",
+            "ID_Uncommon_IronFile", "ID_Uncommon_Rottenstone"
+          ],
+          "note": "숙련공(Lv.75): 구리 주괴, 목탄, 페라이트, 쇠줄"
+        },
+        "3": {
+          "materials": [
+            "ID_Rare_IronBar", "ID_Rare_IronOre", "ID_Rare_ColdIron",
+            "ID_Rare_Steelband", "ID_Rare_IronHoldfast", "ID_Rare_DelicateChain",
+            "ID_Rare_BlacksmithsTongs", "ID_Rare_PumiceStone"
+          ],
+          "note": "전문가(Lv.150): 철괴, 냉철, 강철 띠, 대장장이의 집게"
+        },
+        "4": {
+          "materials": [
+            "ID_Epic_SilverBar", "ID_Epic_OreSilver", "ID_Common_LockspringSteel",
+            "ID_Epic_Pinchbeck", "ID_Epic_FineFile", "ID_Rare_Smokesilver"
+          ],
+          "note": "장인(Lv.225): 은괴, 격발 스프링강, 핀치벡 합금, 고운 줄"
+        },
+        "5": {
+          "materials": [
+            "ID_Legendary_GoldBar", "ID_Legendary_OreGold",
+            "ID_Legendary_DamascusSteel", "ID_Legendary_GoldLeaf"
+          ],
+          "note": "대가(Lv.300): 금괴, 다마스쿠스 강철, 금박"
+        }
+      }
+    },
+    "naturalist": {
+      "name_ko": "박물학자",
+      "short_ko": "박물학자",
+      "name_en": "Naturalist",
+      "role": "gathering",
+      "partners": ["physician", "cook"],
+      "summary": "약초·향신료 채집 및 정제(기름/가루/연고/유액). 의사·요리사 핵심 공급원.",
+      "tiers": {
+        "1": {
+          "materials": [
+            "ID_Herb_01_Lavender", "ID_Herb_01_LavenderOil",
+            "ID_Spice_01_GarlicBulb", "ID_Spice_01_SourGarlic",
+            "ID_Spice_01_GingerRoot", "ID_Spice_01_PreservedGinger",
+            "ID_Herb_Chervil", "ID_Herb_Thyme", "ID_Common_PineOil"
+          ],
+          "note": "견습생(Lv.1): 라벤더→기름, 마늘·생강 정제"
+        },
+        "2": {
+          "materials": [
+            "ID_Herb_02_Rosemary", "ID_Herb_02_DriedRosemary",
+            "ID_Spice_02_CloveBud", "ID_Spice_02_OilOfClove",
+            "ID_Herb_Basil", "ID_Herb_Tarragon", "ID_Uncommon_Beeswax"
+          ],
+          "note": "숙련공(Lv.75): 로즈메리→말린 로즈메리, 정향 꽃봉오리→정향 기름"
+        },
+        "3": {
+          "materials": [
+            "ID_Herb_03_PinkYarrow", "ID_Herb_03_PinkYarrowDust",
+            "ID_Spice_03_CinnamonBark", "ID_Spice_03_FineCinnamon",
+            "ID_Herb_Chives", "ID_Herb_Marjoram", "ID_Herb_Nymphaea", "ID_Herb_PallusWart"
+          ],
+          "note": "전문가(Lv.150): 서양톱풀→가루, 계피 껍질→고급 계피"
+        },
+        "4": {
+          "materials": [
+            "ID_Herb_04_Fungi", "ID_Herb_04_FungalUnguent",
+            "ID_Spice_04_SaffronFlower", "ID_Spice_04_SaffronThreads",
+            "ID_Herb_BarrowVein", "ID_Epic_PureHoney"
+          ],
+          "note": "장인(Lv.225): 약용 버섯→버섯 연고, 사프란 꽃→사프란 암술"
+        },
+        "5": {
+          "materials": [
+            "ID_Herb_05_Poppy", "ID_Herb_05_MilkofPoppy",
+            "ID_Spice_05_Peppercorn", "ID_Spice_05_MalabarPepper",
+            "ID_Legendary_RoyalJelly", "ID_Legendary_Isinglass"
+          ],
+          "note": "대가(Lv.300): 양귀비→양귀비 유액, 생 후추알→말라바르 후추"
+        }
+      }
+    },
+    "physician": {
+      "name_ko": "의사",
+      "short_ko": "의사",
+      "name_en": "Physician",
+      "role": "crafting",
+      "partners": ["naturalist"],
+      "summary": "붕대·앰풀·치료제·해독제 제작. 정제 약초·유리병·연고 재료 사용.",
+      "tiers": {
+        "1": {
+          "materials": [
+            "ID_Herb_01_LavenderOil", "ID_Herb_01_Lavender", "ID_Common_DampRag",
+            "ID_Common_TallowBalm", "ID_Common_PineOil", "ID_Common_AshSolution",
+            "ID_Common_BoneChar", "ID_Common_CorkStopper", "ID_Common_CrudePreservingJar", "ID_Common_MilkyGlass"
+          ],
+          "note": "견습생(Lv.1): 라벤더 기름, 축축한 헝겊, 우지 연고, 코르크 마개"
+        },
+        "2": {
+          "materials": [
+            "ID_Herb_02_DriedRosemary", "ID_Herb_02_Rosemary", "ID_Uncommon_DistilledWater",
+            "ID_Uncommon_Feverfew", "ID_Uncommon_Beeswax", "ID_Uncommon_Bezoar",
+            "ID_Uncommon_GristleWax", "ID_Uncommon_LyeCrumble", "ID_Uncommon_WalnutHusk"
+          ],
+          "note": "숙련공(Lv.75): 말린 로즈메리, 증류수, 피버퓨, 위석"
+        },
+        "3": {
+          "materials": [
+            "ID_Herb_03_PinkYarrowDust", "ID_Herb_03_PinkYarrow", "ID_Rare_WillowBark",
+            "ID_Rare_OxliverOil", "ID_Rare_Opium", "ID_Rare_Hartshorn",
+            "ID_Rare_Ambergris", "ID_Herb_Nymphaea", "ID_Herb_PallusWart"
+          ],
+          "note": "전문가(Lv.150): 서양톱풀 가루, 버드나무 껍질, 아편, 사슴뿔"
+        },
+        "4": {
+          "materials": [
+            "ID_Herb_04_FungalUnguent", "ID_Herb_04_Fungi", "ID_Epic_GlassVial",
+            "ID_Epic_Poison", "ID_Epic_OakGall", "ID_Epic_PureHoney", "ID_Herb_BarrowVein"
+          ],
+          "note": "장인(Lv.225): 버섯 연고, 유리병, 비소, 참나무 혹"
+        },
+        "5": {
+          "materials": [
+            "ID_Herb_05_MilkofPoppy", "ID_Herb_05_Poppy", "ID_Legendary_LiquidMercury",
+            "ID_Legendary_RoyalJelly", "ID_Legendary_BloodOfThePenitent"
+          ],
+          "note": "대가(Lv.300): 양귀비 유액, 증류 수은, 로열젤리"
+        }
+      }
+    },
+    "cook": {
+      "name_ko": "요리사",
+      "short_ko": "요리사",
+      "name_en": "Cook",
+      "role": "crafting",
+      "partners": ["naturalist"],
+      "summary": "식량·음료·지속 버프 요리 제작. 정제 향신료·식재료·허브 사용.",
+      "tiers": {
+        "1": {
+          "materials": [
+            "ID_Spice_01_SourGarlic", "ID_Spice_01_GarlicBulb",
+            "ID_Spice_01_PreservedGinger", "ID_Spice_01_GingerRoot",
+            "ID_Common_Flour", "ID_Common_Lard", "ID_Common_SeaSalt",
+            "ID_Common_Rye", "ID_Common_Apple", "ID_Common_BerryPaste",
+            "ID_Common_LemonPeel", "ID_Common_WetCabbage", "ID_Common_SproutingTuber",
+            "ID_Herb_Chervil", "ID_Herb_Thyme"
+          ],
+          "note": "견습생(Lv.1): 시큼한 마늘, 절인 생강, 밀가루, 돼지기름, 천일염"
+        },
+        "2": {
+          "materials": [
+            "ID_Spice_02_OilOfClove", "ID_Spice_02_CloveBud", "ID_Common_FreshEgg",
+            "ID_Uncommon_BrinedFlesh", "ID_Uncommon_CrispCarrot", "ID_Uncommon_GrapeMust",
+            "ID_Uncommon_DistilledWater", "ID_Herb_Basil", "ID_Herb_Tarragon"
+          ],
+          "note": "숙련공(Lv.75): 정향 기름, 신선한 달걀, 염장 살점, 포도 머스트"
+        },
+        "3": {
+          "materials": [
+            "ID_Spice_03_FineCinnamon", "ID_Spice_03_CinnamonBark", "ID_Rare_BrownOnion",
+            "ID_Rare_SunRipenedHaunch", "ID_Rare_Windfall", "ID_Herb_Chives", "ID_Herb_Marjoram"
+          ],
+          "note": "전문가(Lv.150): 고급 계피, 갈색 양파, 햇볕에 익은 뒷다릿살"
+        },
+        "4": {
+          "materials": [
+            "ID_Spice_04_SaffronThreads", "ID_Spice_04_SaffronFlower",
+            "ID_Epic_PureHoney", "ID_Epic_DriedGrapes", "ID_Epic_RoueDeCantal"
+          ],
+          "note": "장인(Lv.225): 사프란 암술, 순수한 꿀, 통 캉탈 치즈"
+        },
+        "5": {
+          "materials": [
+            "ID_Spice_05_MalabarPepper", "ID_Spice_05_Peppercorn",
+            "ID_Legendary_FoieGras", "ID_Legendary_RoyalJelly", "ID_Legendary_Isinglass"
+          ],
+          "note": "대가(Lv.300): 말라바르 후추, 푸아그라, 로열젤리"
+        }
+      }
+    },
+    "conservator": {
+      "name_ko": "보존가",
+      "short_ko": "보존가",
+      "name_en": "Conservator",
+      "role": "gathering",
+      "partners": ["gunsmith", "artificer"],
+      "summary": "화약·기계 부품·목재·광학 소재 복원 및 정제. 총기 장인·장인 핵심 공급원.",
+      "tiers": {
+        "1": {
+          "materials": [
+            "ID_Common_OldGunpowder", "ID_Common_FreshGunpowder",
+            "ID_Common_DamagedScrew", "ID_Common_SharpScrews",
+            "ID_Common_Saltpetre", "ID_Common_ChippedFlint", "ID_Common_IronNails",
+            "ID_Common_SpindlePulley", "ID_Common_Woodchips", "ID_Common_ThickBranch",
+            "ID_Common_CoalTar", "ID_Common_Brassplate"
+          ],
+          "note": "견습생(Lv.1): 오래된 화약→새 화약, 손상된 나사→날카로운 나사, 초석"
+        },
+        "2": {
+          "materials": [
+            "ID_Uncommon_Charcoal", "ID_Uncommon_RustySear", "ID_Uncommon_ForgedTriggerArm",
+            "ID_Mech_02_LeverArm", "ID_Uncommon_LinseedOil", "ID_Uncommon_PineRosin",
+            "ID_Uncommon_Pitch", "ID_Uncommon_Ferrite"
+          ],
+          "note": "숙련공(Lv.75): 지레 팔, 녹슨 시어, 담금질한 방아쇠 지레, 송진"
+        },
+        "3": {
+          "materials": [
+            "ID_Mech_03_BlackenedStriker", "ID_Rare_BlackenedStriker",
+            "ID_Rare_PolishedFiringPin", "ID_Rare_PolishedHandle",
+            "ID_Rare_Hornbeam", "ID_Rare_BurrWalnut", "ID_Rare_Blacksand",
+            "ID_Rare_Shellac", "ID_Rare_Steelband", "ID_Rare_IronHoldfast", "ID_Rare_WhaleOil"
+          ],
+          "note": "전문가(Lv.150): 그을린 타격쇠, 연마한 공이, 호두나무 혹, 셸락"
+        },
+        "4": {
+          "materials": [
+            "ID_Common_LockspringSteel", "ID_Epic_OiledSpring", "ID_Epic_ChromaticLens",
+            "ID_Epic_ConvexGlass", "ID_Epic_Gunblue", "ID_Epic_Hartwood",
+            "ID_Epic_Ebony", "ID_Epic_MammothGrain", "ID_Epic_PowderCake",
+            "ID_Epic_Pinchbeck", "ID_Rare_PolishedRod"
+          ],
+          "note": "장인(Lv.225): 격발 스프링강, 기름칠한 스프링, 색수차 렌즈, 매머드 화약"
+        },
+        "5": {
+          "materials": [
+            "ID_Legendary_SmoothBoreBarrel", "ID_Legendary_Bloodwood",
+            "ID_Legendary_DamascusSteel", "ID_Legendary_TarnishedQuicksilver",
+            "ID_Legendary_LiquidMercury", "ID_Legendary_GoldLeaf"
+          ],
+          "note": "대가(Lv.300): 활강 총열, 혈목, 다마스쿠스 강철, 증류 수은"
+        }
+      }
+    },
+    "gunsmith": {
+      "name_ko": "총기 장인",
+      "short_ko": "총기 장인",
+      "name_en": "Gunsmith",
+      "role": "crafting",
+      "partners": ["conservator"],
+      "summary": "화기·탄약·총기 부품 제작. 화약·기계 장치·목재·주괴 사용.",
+      "tiers": {
+        "1": {
+          "materials": [
+            "ID_Common_LeadBar", "ID_Common_FreshGunpowder", "ID_Common_OldGunpowder",
+            "ID_Common_Saltpetre", "ID_Common_ChippedFlint", "ID_Common_SharpScrews",
+            "ID_Common_Brassplate", "ID_Common_ThickBranch"
+          ],
+          "note": "견습생(Lv.1): 납괴, 새 화약, 초석, 깨진 부싯돌"
+        },
+        "2": {
+          "materials": [
+            "ID_Uncommon_CopperBar", "ID_Uncommon_ForgedTriggerArm", "ID_Uncommon_RustySear",
+            "ID_Mech_02_LeverArm", "ID_Uncommon_Charcoal", "ID_Uncommon_LinseedOil", "ID_Uncommon_PineRosin"
+          ],
+          "note": "숙련공(Lv.75): 구리 주괴, 지레 팔, 담금질한 방아쇠 지레, 아마인유"
+        },
+        "3": {
+          "materials": [
+            "ID_Rare_IronBar", "ID_Mech_03_BlackenedStriker", "ID_Rare_BlackenedStriker",
+            "ID_Rare_PolishedFiringPin", "ID_Rare_PolishedHandle",
+            "ID_Rare_Hornbeam", "ID_Rare_BurrWalnut", "ID_Rare_Blacksand", "ID_Rare_Shellac"
+          ],
+          "note": "전문가(Lv.150): 철괴, 그을린 타격쇠, 연마한 공이, 호두나무 혹"
+        },
+        "4": {
+          "materials": [
+            "ID_Epic_SilverBar", "ID_Common_LockspringSteel", "ID_Epic_OiledSpring",
+            "ID_Epic_Gunblue", "ID_Epic_Hartwood", "ID_Epic_Ebony",
+            "ID_Epic_MammothGrain", "ID_Epic_PowderCake", "ID_Rare_PolishedRod"
+          ],
+          "note": "장인(Lv.225): 은괴, 격발 스프링강, 총기 흑착제, 매머드 화약"
+        },
+        "5": {
+          "materials": [
+            "ID_Legendary_GoldBar", "ID_Legendary_SmoothBoreBarrel",
+            "ID_Legendary_DamascusSteel", "ID_Legendary_Bloodwood"
+          ],
+          "note": "대가(Lv.300): 금괴, 활강 총열, 다마스쿠스 강철, 혈목"
+        }
+      }
+    },
+    "artificer": {
+      "name_ko": "장인",
+      "short_ko": "장인",
+      "name_en": "Artificer",
+      "role": "crafting",
+      "partners": ["conservator"],
+      "summary": "수리 집게·랜턴·장신구·정밀 도구 제작. 렌즈·유리·스프링·보석 사용.",
+      "tiers": {
+        "1": {
+          "materials": [
+            "ID_Common_LeadBar", "ID_Common_SpindlePulley", "ID_Common_SharpScrews",
+            "ID_Common_CopperFilament", "ID_Common_CopperTwine", "ID_Common_MilkyGlass",
+            "ID_Common_CorkStopper", "ID_Common_PineOil", "ID_Common_CoarseSand"
+          ],
+          "note": "견습생(Lv.1): 납괴, 축 도르래, 날카로운 나사, 우윳빛 유리"
+        },
+        "2": {
+          "materials": [
+            "ID_Uncommon_CopperBar", "ID_Mech_02_LeverArm", "ID_Uncommon_Beeswax",
+            "ID_Uncommon_Amber", "ID_Uncommon_FineSand", "ID_Uncommon_Pitch", "ID_Uncommon_IntactLeatherGasket"
+          ],
+          "note": "숙련공(Lv.75): 구리 주괴, 지레 팔, 호박, 밀랍"
+        },
+        "3": {
+          "materials": [
+            "ID_Rare_IronBar", "ID_Rare_WhaleOil", "ID_Rare_DelicateChain",
+            "ID_Rare_Mortar", "ID_Rare_Pestle", "ID_Rare_Shellac", "ID_Rare_Ambergris"
+          ],
+          "note": "전문가(Lv.150): 철괴, 고래기름, 정교한 사슬, 절구·공이"
+        },
+        "4": {
+          "materials": [
+            "ID_Epic_SilverBar", "ID_Epic_ChromaticLens", "ID_Epic_ConvexGlass",
+            "ID_Epic_OiledSpring", "ID_Epic_GlassVial", "ID_Epic_UncutGems",
+            "ID_Epic_UncutDiamonds", "ID_Epic_Serpentstone", "ID_Epic_Bloodstone"
+          ],
+          "note": "장인(Lv.225): 은괴, 색수차 렌즈, 기름칠한 스프링, 보석 원석"
+        },
+        "5": {
+          "materials": [
+            "ID_Legendary_GoldBar", "ID_Legendary_LiquidMercury", "ID_Legendary_TarnishedQuicksilver",
+            "ID_Legendary_FlawlessDiamond", "ID_Legendary_Topaz", "ID_Legendary_GoldLeaf"
+          ],
+          "note": "대가(Lv.300): 금괴, 증류 수은, 흠 없는 다이아몬드, 황옥"
+        }
+      }
+    }
+  },
+  "seed_recipes": [
+    {
+      "recipe_key": "scavenger:lead_bar",
+      "profession": "scavenger",
+      "rank_tier": "apprentice",
+      "min_skill_level": 1,
+      "output_item_id": "ID_Common_LeadBar",
+      "name_ko": "납괴",
+      "name_en": "Lead Bar",
+      "learned": 1,
+      "source": "verified_screenshot_20261217",
+      "ingredients": [{"item_id": "ID_Common_LeadOre", "required_qty": 2}]
+    },
+    {
+      "recipe_key": "scavenger:bolt_burlap",
+      "profession": "scavenger",
+      "rank_tier": "apprentice",
+      "min_skill_level": 1,
+      "output_item_id": "ID_Common_BoltOfBurlapCloth",
+      "name_ko": "삼베 원단 한 필",
+      "name_en": "Bolt Of Burlap Cloth",
+      "learned": 1,
+      "source": "verified_public_guide",
+      "ingredients": [{"item_id": "ID_Common_Burlap", "required_qty": 2}]
+    },
+    {
+      "recipe_key": "scavenger:copper_bar",
+      "profession": "scavenger",
+      "rank_tier": "journeyman",
+      "min_skill_level": 75,
+      "output_item_id": "ID_Uncommon_CopperBar",
+      "name_ko": "구리 주괴",
+      "name_en": "Copper Bar",
+      "learned": 0,
+      "source": "verified_public_guide",
+      "ingredients": [{"item_id": "ID_Uncommon_CopperOre", "required_qty": 2}]
+    },
+    {
+      "recipe_key": "scavenger:bolt_linen",
+      "profession": "scavenger",
+      "rank_tier": "journeyman",
+      "min_skill_level": 75,
+      "output_item_id": "ID_Uncommon_BoltOfLinenCloth",
+      "name_ko": "리넨 원단 한 필",
+      "name_en": "Bolt Of Linen Cloth",
+      "learned": 0,
+      "source": "verified_public_guide",
+      "ingredients": [{"item_id": "ID_Uncommon_Linen", "required_qty": 2}]
+    },
+    {
+      "recipe_key": "scavenger:iron_bar",
+      "profession": "scavenger",
+      "rank_tier": "expert",
+      "min_skill_level": 150,
+      "output_item_id": "ID_Rare_IronBar",
+      "name_ko": "철괴",
+      "name_en": "Iron Bar",
+      "learned": 0,
+      "source": "verified_public_guide",
+      "ingredients": [{"item_id": "ID_Rare_IronOre", "required_qty": 2}]
+    },
+    {
+      "recipe_key": "scavenger:bolt_cotton",
+      "profession": "scavenger",
+      "rank_tier": "expert",
+      "min_skill_level": 150,
+      "output_item_id": "ID_Rare_BoltOfCottonCloth",
+      "name_ko": "면 원단 한 필",
+      "name_en": "Bolt of Cotton Cloth",
+      "learned": 0,
+      "source": "verified_public_guide",
+      "ingredients": [{"item_id": "ID_Rare_Cotton", "required_qty": 2}]
+    },
+    {
+      "recipe_key": "scavenger:silver_bar",
+      "profession": "scavenger",
+      "rank_tier": "artisan",
+      "min_skill_level": 225,
+      "output_item_id": "ID_Epic_SilverBar",
+      "name_ko": "은괴",
+      "name_en": "Silver Bar",
+      "learned": 0,
+      "source": "verified_public_guide",
+      "ingredients": [{"item_id": "ID_Epic_OreSilver", "required_qty": 2}]
+    },
+    {
+      "recipe_key": "scavenger:bolt_wool",
+      "profession": "scavenger",
+      "rank_tier": "artisan",
+      "min_skill_level": 225,
+      "output_item_id": "ID_Epic_BoltOfFineWool",
+      "name_ko": "고급 양모 원단 한 필",
+      "name_en": "Bolt of Fine Wool",
+      "learned": 0,
+      "source": "verified_public_guide",
+      "ingredients": [{"item_id": "ID_Epic_Wool", "required_qty": 2}]
+    },
+    {
+      "recipe_key": "scavenger:gold_bar",
+      "profession": "scavenger",
+      "rank_tier": "mastercrafter",
+      "min_skill_level": 300,
+      "output_item_id": "ID_Legendary_GoldBar",
+      "name_ko": "금괴",
+      "name_en": "Gold Bar",
+      "learned": 0,
+      "source": "verified_public_guide",
+      "ingredients": [{"item_id": "ID_Legendary_OreGold", "required_qty": 2}]
+    },
+    {
+      "recipe_key": "scavenger:bolt_silk",
+      "profession": "scavenger",
+      "rank_tier": "mastercrafter",
+      "min_skill_level": 300,
+      "output_item_id": "ID_Legendary_BoltOfSilkCloth",
+      "name_ko": "비단 원단 한 필",
+      "name_en": "Bolt of Silk Cloth",
+      "learned": 0,
+      "source": "verified_public_guide",
+      "ingredients": [{"item_id": "ID_Legendary_Silk", "required_qty": 2}]
+    },
+    {
+      "recipe_key": "outfitter:moist_pouch",
+      "profession": "outfitter",
+      "rank_tier": "apprentice",
+      "min_skill_level": 1,
+      "output_item_id": "ID_HipBag_Common01",
+      "name_ko": "눅눅한 주머니",
+      "name_en": "Moist Pouch",
+      "learned": 1,
+      "source": "verified_screenshot_20261217",
+      "ingredients": [{"item_id": "ID_Common_BoltOfBurlapCloth", "required_qty": 3}]
+    },
+    {
+      "recipe_key": "naturalist:lavender_oil",
+      "profession": "naturalist",
+      "rank_tier": "apprentice",
+      "min_skill_level": 1,
+      "output_item_id": "ID_Herb_01_LavenderOil",
+      "name_ko": "라벤더 기름",
+      "name_en": "Lavender Oil",
+      "learned": 1,
+      "source": "catalog_tier_chain",
+      "ingredients": [{"item_id": "ID_Herb_01_Lavender", "required_qty": null}]
+    },
+    {
+      "recipe_key": "naturalist:dried_rosemary",
+      "profession": "naturalist",
+      "rank_tier": "journeyman",
+      "min_skill_level": 75,
+      "output_item_id": "ID_Herb_02_DriedRosemary",
+      "name_ko": "말린 로즈메리",
+      "name_en": "Dried Rosemary",
+      "learned": 0,
+      "source": "catalog_tier_chain",
+      "ingredients": [{"item_id": "ID_Herb_02_Rosemary", "required_qty": null}]
+    },
+    {
+      "recipe_key": "naturalist:yarrow_dust",
+      "profession": "naturalist",
+      "rank_tier": "expert",
+      "min_skill_level": 150,
+      "output_item_id": "ID_Herb_03_PinkYarrowDust",
+      "name_ko": "서양톱풀 가루",
+      "name_en": "Yarrow Dust",
+      "learned": 0,
+      "source": "catalog_tier_chain",
+      "ingredients": [{"item_id": "ID_Herb_03_PinkYarrow", "required_qty": null}]
+    },
+    {
+      "recipe_key": "naturalist:fungal_unguent",
+      "profession": "naturalist",
+      "rank_tier": "artisan",
+      "min_skill_level": 225,
+      "output_item_id": "ID_Herb_04_FungalUnguent",
+      "name_ko": "버섯 연고",
+      "name_en": "Fungal Unguent",
+      "learned": 0,
+      "source": "catalog_tier_chain",
+      "ingredients": [{"item_id": "ID_Herb_04_Fungi", "required_qty": null}]
+    },
+    {
+      "recipe_key": "naturalist:milk_of_poppy",
+      "profession": "naturalist",
+      "rank_tier": "mastercrafter",
+      "min_skill_level": 300,
+      "output_item_id": "ID_Herb_05_MilkofPoppy",
+      "name_ko": "양귀비 유액",
+      "name_en": "Milk of Poppy",
+      "learned": 0,
+      "source": "catalog_tier_chain",
+      "ingredients": [{"item_id": "ID_Herb_05_Poppy", "required_qty": null}]
+    },
+    {
+      "recipe_key": "naturalist:oil_of_clove",
+      "profession": "naturalist",
+      "rank_tier": "journeyman",
+      "min_skill_level": 75,
+      "output_item_id": "ID_Spice_02_OilOfClove",
+      "name_ko": "정향 기름",
+      "name_en": "Oil of Clove",
+      "learned": 0,
+      "source": "catalog_tier_chain",
+      "ingredients": [{"item_id": "ID_Spice_02_CloveBud", "required_qty": null}]
+    },
+    {
+      "recipe_key": "naturalist:fine_cinnamon",
+      "profession": "naturalist",
+      "rank_tier": "expert",
+      "min_skill_level": 150,
+      "output_item_id": "ID_Spice_03_FineCinnamon",
+      "name_ko": "고급 계피",
+      "name_en": "Fine Cinnamon",
+      "learned": 0,
+      "source": "catalog_tier_chain",
+      "ingredients": [{"item_id": "ID_Spice_03_CinnamonBark", "required_qty": null}]
+    },
+    {
+      "recipe_key": "naturalist:saffron_threads",
+      "profession": "naturalist",
+      "rank_tier": "artisan",
+      "min_skill_level": 225,
+      "output_item_id": "ID_Spice_04_SaffronThreads",
+      "name_ko": "사프란 암술",
+      "name_en": "Saffron Threads",
+      "learned": 0,
+      "source": "catalog_tier_chain",
+      "ingredients": [{"item_id": "ID_Spice_04_SaffronFlower", "required_qty": null}]
+    },
+    {
+      "recipe_key": "naturalist:malabar_pepper",
+      "profession": "naturalist",
+      "rank_tier": "mastercrafter",
+      "min_skill_level": 300,
+      "output_item_id": "ID_Spice_05_MalabarPepper",
+      "name_ko": "말라바르 후추",
+      "name_en": "Malabar Pepper",
+      "learned": 0,
+      "source": "catalog_tier_chain",
+      "ingredients": [{"item_id": "ID_Spice_05_Peppercorn", "required_qty": null}]
+    },
+    {
+      "recipe_key": "conservator:fresh_gunpowder",
+      "profession": "conservator",
+      "rank_tier": "apprentice",
+      "min_skill_level": 1,
+      "output_item_id": "ID_Common_FreshGunpowder",
+      "name_ko": "새 화약",
+      "name_en": "Fresh Gunpowder",
+      "learned": 1,
+      "source": "catalog_tier_chain",
+      "ingredients": [{"item_id": "ID_Common_OldGunpowder", "required_qty": null}]
+    },
+    {
+      "recipe_key": "conservator:sharp_screws",
+      "profession": "conservator",
+      "rank_tier": "apprentice",
+      "min_skill_level": 1,
+      "output_item_id": "ID_Common_SharpScrews",
+      "name_ko": "날카로운 나사",
+      "name_en": "Sharp Screws",
+      "learned": 1,
+      "source": "catalog_tier_chain",
+      "ingredients": [{"item_id": "ID_Common_DamagedScrew", "required_qty": null}]
+    }
+  ],
+  "seed_cosmetics": [
+    {
+      "schema_id": "gabriel:outfit:fleeing_fledgling",
+      "character_key": "gabriel",
+      "slot_type": "outfit",
+      "name_ko": "도망치는 애송이",
+      "name_en": "Fleeing Fledgling",
+      "status": "discovered",
+      "unlock_level": null,
+      "source_note": "도안 발견 (2026-12-17 인게임 스크린샷 확인)",
+      "ingredients": [
+        {"item_id": "ID_Common_FilthyBritches", "required_qty": 2},
+        {"item_id": "ID_Common_LatchHook", "required_qty": 2}
+      ]
+    },
+    {
+      "schema_id": "gabriel:outfit:capable_apprentice",
+      "character_key": "gabriel",
+      "slot_type": "outfit",
+      "name_ko": "능숙한 견습생",
+      "name_en": "Capable Apprentice",
+      "status": "discovered",
+      "unlock_level": null,
+      "source_note": "도안 발견 · 외형 화면에서 선택 후 [ 키로 재료 자동 스캔",
+      "ingredients": []
+    },
+    {
+      "schema_id": "gabriel:outfit:bold_journeyman",
+      "character_key": "gabriel",
+      "slot_type": "outfit",
+      "name_ko": "당찬 숙련공",
+      "name_en": "Bold Journeyman",
+      "status": "discovered",
+      "unlock_level": null,
+      "source_note": "도안 발견 · 외형 화면에서 선택 후 [ 키로 재료 자동 스캔",
+      "ingredients": []
+    },
+    {
+      "schema_id": "gabriel:outfit:clever_traveller",
+      "character_key": "gabriel",
+      "slot_type": "outfit",
+      "name_ko": "영리한 여행자",
+      "name_en": "Clever Traveller",
+      "status": "locked_level",
+      "unlock_level": 40,
+      "source_note": "성장 외형 · 가브리엘 Lv.40 레벨업 시 설계도 자동 해제 (해제 후 [ 키로 재료 스캔)",
+      "ingredients": []
+    },
+    {
+      "schema_id": "gabriel:outfit:seasoned_survivor",
+      "character_key": "gabriel",
+      "slot_type": "outfit",
+      "name_ko": "노련한 생존자",
+      "name_en": "Seasoned Survivor",
+      "status": "locked_level",
+      "unlock_level": null,
+      "source_note": "성장 외형 · 레벨업 시 설계도 자동 해제",
+      "ingredients": []
+    },
+    {
+      "schema_id": "gabriel:outfit:cunning_expert",
+      "character_key": "gabriel",
+      "slot_type": "outfit",
+      "name_ko": "교활한 전문가",
+      "name_en": "Cunning Expert",
+      "status": "locked_level",
+      "unlock_level": null,
+      "source_note": "성장 외형 · 레벨업 시 설계도 자동 해제",
+      "ingredients": []
+    },
+    {
+      "schema_id": "gabriel:outfit:supreme_master",
+      "character_key": "gabriel",
+      "slot_type": "outfit",
+      "name_ko": "최고의 대가",
+      "name_en": "Supreme Master",
+      "status": "locked_level",
+      "unlock_level": null,
+      "source_note": "성장 외형 · 레벨업 시 설계도 자동 해제",
+      "ingredients": []
+    },
+    {
+      "schema_id": "gabriel:outfit:revered_legend",
+      "character_key": "gabriel",
+      "slot_type": "outfit",
+      "name_ko": "존경받는 전설",
+      "name_en": "Revered Legend",
+      "status": "locked_level",
+      "unlock_level": null,
+      "source_note": "성장 외형 · 레벨업 시 설계도 자동 해제",
+      "ingredients": []
+    },
+    {
+      "schema_id": "gabriel:outfit:prestige_1_silver_oath",
+      "character_key": "gabriel",
+      "slot_type": "outfit",
+      "name_ko": "프레스티지 I: 은의 맹세",
+      "name_en": "Prestige I: Silver Oath",
+      "status": "locked_level",
+      "unlock_level": null,
+      "source_note": "프레스티지 성장 외형 · 프레스티지 달성 시 해제",
+      "ingredients": []
+    },
+    {
+      "schema_id": "gabriel:outfit:walloon_gendarme",
+      "character_key": "gabriel",
+      "slot_type": "outfit",
+      "name_ko": "발롱 헌병",
+      "name_en": "Walloon Gendarme",
+      "status": "locked_drop",
+      "unlock_level": null,
+      "source_note": "발견 외형 · 원정 중 발견하거나 샤토에서 구매",
+      "ingredients": []
+    }
+  ]
+}

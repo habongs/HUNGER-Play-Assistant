@@ -60,15 +60,15 @@ def raid_summary(rows):
 _GATHER_PROFS = frozenset({"scavenger", "naturalist", "conservator"})
 _CRAFT_PROFS = frozenset({"outfitter", "physician", "cook", "artificer", "metallurgist", "gunsmith"})
 _PROF_ALIAS_TO_KEY = {
-    "scavenger": "scavenger", "수집가": "scavenger", "스캐빈저": "scavenger", "고물상": "scavenger",
+    "scavenger": "scavenger", "수집가": "scavenger", "수색꾼": "scavenger", "스캐빈저": "scavenger", "고물상": "scavenger",
     "naturalist": "naturalist", "박물학자": "naturalist", "자연학자": "naturalist",
     "conservator": "conservator", "보존가": "conservator", "복원가": "conservator",
-    "outfitter": "outfitter", "복식 제작자": "outfitter", "복식제작자": "outfitter", "장비 제작자": "outfitter", "장비제작자": "outfitter",
+    "outfitter": "outfitter", "복식 제작자": "outfitter", "복식제작자": "outfitter", "장비 장인": "outfitter", "장비장인": "outfitter", "장비 제작자": "outfitter", "장비제작자": "outfitter",
     "physician": "physician", "의사": "physician", "의무관": "physician",
     "cook": "cook", "요리사": "cook", "조리사": "cook",
     "artificer": "artificer", "장인": "artificer", "기술자": "artificer",
-    "metallurgist": "metallurgist", "야금술사": "metallurgist", "금속공": "metallurgist",
-    "gunsmith": "gunsmith", "총기 장인": "gunsmith", "총기장인": "gunsmith",
+    "metallurgist": "metallurgist", "야금술사": "metallurgist", "금속 공예가": "metallurgist", "금속공예가": "metallurgist", "금속공": "metallurgist",
+    "gunsmith": "gunsmith", "총기 장인": "gunsmith", "총기장인": "gunsmith", "총포 제작자": "gunsmith", "총포제작자": "gunsmith",
 }
 
 

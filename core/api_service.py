@@ -36,6 +36,14 @@ from core.api_platform_mixin import PlatformAndSafetyAPIMixin
 from core.app_log import get_logger
 from core.currency import format_currency, value_per_slot
 from core.mastery_roadmap import build_full_mastery_roadmap, mastery_roadmap_to_dict
+from core.profession_cosmetics import (
+    delete_cosmetic_schema,
+    get_profession_materials_roadmap,
+    list_cosmetic_schemas,
+    save_cosmetic_schema,
+    set_cosmetic_status,
+    upsert_crafting_recipe,
+)
 
 _LOG = get_logger("api_service")
 from core.game_spec import GameSpec, get_active_game_spec
@@ -81,7 +89,7 @@ from raid_briefing import build_raid_briefing
 from recommendation import DEFAULT_PRICE, evaluate_item
 from stash_planner import get_stash_config, plan_stash_cleanup, save_stash_config
 
-APP_VERSION = "2.4.1"
+APP_VERSION = "2.5.0"
 _MAP_IMAGE_FILES = {
     "jacques_bridge": "Jacques Bridge.png",
     "sarlat_farm": "Sarlat Farm.png",
@@ -186,6 +194,10 @@ class AssistantAPIService(PlatformAndSafetyAPIMixin):
             "value_per_slot_formatted": format_currency(vps, self.spec.currency),
             "profession_material": dec.profession_material,
             "profession_note": dec.profession_note,
+            "profession_next_tier": dec.profession_next_tier,
+            "cosmetic_needed": dec.cosmetic_needed,
+            "cosmetic_note": dec.cosmetic_note,
+            "cosmetic_schemas": list(dec.cosmetic_schemas),
             "tier": row["tier"] or "",
             "quests": json.loads(row["quests"] or "[]"),
             "stash_qty": dec.stash_qty,
@@ -603,6 +615,8 @@ class AssistantAPIService(PlatformAndSafetyAPIMixin):
                 "xp_snapshot": self.growth.get_xp_snapshot(prof.profile_id),
                 "ability_guide": self.growth.ability_and_profession_guide(prof.profile_id),
                 "professions": self._list_professions_unlocked(),
+                "profession_materials": get_profession_materials_roadmap(self.store),
+                "cosmetics": list_cosmetic_schemas(self.store),
                 "profession_catalog": [
                     {
                         "key": k,
@@ -694,11 +708,79 @@ class AssistantAPIService(PlatformAndSafetyAPIMixin):
             return {
                 "profile": _profile_to_dict(self.store.profiles.active()),
                 "professions": self._list_professions_unlocked(),
+                "materials_roadmap": get_profession_materials_roadmap(self.store),
                 "catalog": [
                     {"key": k, "kind": m["kind"], "partners": list(m["partners"])}
                     for k, m in PROFESSION_PAIRS.items()
                 ],
             }
+
+    def get_profession_materials(self) -> dict[str, Any]:
+        with self._lock:
+            self._sync_external()
+            return get_profession_materials_roadmap(self.store)
+
+    def save_crafting_recipe(self, body: dict[str, Any]) -> dict[str, Any]:
+        profession = str(body.get("profession") or "").strip()
+        name_ko = str(body.get("name_ko") or "").strip()
+        ingredients = body.get("ingredients") if isinstance(body.get("ingredients"), list) else []
+        if not profession or not name_ko:
+            raise ValueError("profession과 name_ko가 필요합니다.")
+        with self._lock:
+            self._sync_external()
+            rkey = upsert_crafting_recipe(
+                self.store,
+                profession=profession,
+                name_ko=name_ko,
+                ingredients=ingredients,
+                rank_tier=str(body.get("rank_tier") or "apprentice"),
+                min_skill_level=int(body.get("min_skill_level") or 1),
+                output_item_id=str(body.get("output_item_id") or ""),
+                name_en=str(body.get("name_en") or ""),
+                learned=bool(body.get("learned", True)),
+                source=str(body.get("source") or "web_manual"),
+                recipe_key=str(body.get("recipe_key") or "") or None,
+            )
+            return {"ok": True, "recipe_key": rkey, "materials": get_profession_materials_roadmap(self.store)}
+
+    def list_cosmetics(self, *, character_key: str | None = None) -> dict[str, Any]:
+        with self._lock:
+            self._sync_external()
+            prof = self.store.profiles.active()
+            return {
+                "profile": _profile_to_dict(prof),
+                "cosmetics": list_cosmetic_schemas(self.store, character_key=character_key),
+            }
+
+    def save_cosmetic(self, body: dict[str, Any]) -> dict[str, Any]:
+        schema_id = str(body.get("schema_id") or "").strip()
+        name_ko = str(body.get("name_ko") or "").strip()
+        status = str(body.get("status") or "discovered").strip()
+        with self._lock:
+            self._sync_external()
+            if schema_id and not name_ko and "status" in body and "ingredients" not in body:
+                saved = set_cosmetic_status(self.store, schema_id, status)
+            else:
+                ings = body.get("ingredients") if isinstance(body.get("ingredients"), list) else None
+                saved = save_cosmetic_schema(
+                    self.store,
+                    schema_id=schema_id or None,
+                    name_ko=name_ko,
+                    name_en=str(body.get("name_en") or ""),
+                    character_key=str(body.get("character_key") or "").strip() or None,
+                    slot_type=str(body.get("slot_type") or "outfit"),
+                    status=status,
+                    unlock_level=body.get("unlock_level"),
+                    source_note=str(body.get("source_note") or ""),
+                    ingredients=ings,
+                )
+            return {"ok": True, "cosmetic": saved, "cosmetics": list_cosmetic_schemas(self.store)}
+
+    def delete_cosmetic(self, schema_id: str) -> dict[str, Any]:
+        with self._lock:
+            self._sync_external()
+            ok = delete_cosmetic_schema(self.store, schema_id)
+            return {"ok": ok, "cosmetics": list_cosmetic_schemas(self.store)}
 
     def save_profession_entry(self, body: dict[str, Any]) -> dict[str, Any]:
         if isinstance(body.get("professions"), list):

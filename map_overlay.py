@@ -946,6 +946,8 @@ class MapQuestOverlayController:
         self._vp_last_fp: str = ""
         self._vp_queue: queue.SimpleQueue = queue.SimpleQueue()
         self._bm_key_was_down: bool = False
+        self._dismiss_m_was_down: bool = False
+        self._dismiss_esc_was_down: bool = False
         self._bm_key_meta: dict[str, Any] = map_bookmark_key_meta(DEFAULT_MAP_BOOKMARK_KEY)
 
     @property
@@ -1032,6 +1034,8 @@ class MapQuestOverlayController:
         self._vp_busy = False
         self._vp_last_fp = ""
         self._bm_key_was_down = False
+        self._dismiss_m_was_down = False
+        self._dismiss_esc_was_down = False
         raw_bmk = self.app.s.get(MAP_BOOKMARK_KEY_SETTING, DEFAULT_MAP_BOOKMARK_KEY) if hasattr(self.app, "s") else DEFAULT_MAP_BOOKMARK_KEY
         self._bm_key_meta = map_bookmark_key_meta(raw_bmk)
 
@@ -1146,7 +1150,7 @@ class MapQuestOverlayController:
             self._hover_job = None
         if not self.visible:
             return
-        self._hover_job = self.app.root.after(80, self._tick_hover)
+        self._hover_job = self.app.root.after(40, self._tick_hover)
 
     def _tick_hover(self) -> None:
         self._hover_job = None
@@ -1163,6 +1167,18 @@ class MapQuestOverlayController:
             if self._target_hwnd and fg != self._target_hwnd:
                 self.hide()
                 return
+            # Instant <30ms close when player presses M or Esc to close the in-game map!
+            m_down = bool(user.GetAsyncKeyState(0x4D) & 0x8000)
+            esc_down = bool(user.GetAsyncKeyState(0x1B) & 0x8000)
+            if (m_down and not self._dismiss_m_was_down) or (esc_down and not self._dismiss_esc_was_down):
+                self._dismiss_m_was_down = m_down
+                self._dismiss_esc_was_down = esc_down
+                key_lbl = "M" if m_down else "Esc"
+                self.hide(f"인게임 지도 종료({key_lbl}) 감지 — 맵 오버레이를 즉시 숨겼습니다.")
+                return
+            self._dismiss_m_was_down = m_down
+            self._dismiss_esc_was_down = esc_down
+
             pt = wintypes.POINT()
             if user.GetCursorPos(ctypes.byref(pt)):
                 cxy = (int(pt.x), int(pt.y))
@@ -1179,7 +1195,7 @@ class MapQuestOverlayController:
             # Change-gated live zoom/pan viewport tracking & map auto-close (~every 320ms, 0ms when static)
             self._drain_viewport_queue()
             self._vp_tick += 1
-            if self._vp_tick >= 4:
+            if self._vp_tick >= 8:
                 self._vp_tick = 0
                 self._submit_viewport_refresh()
         except Exception:

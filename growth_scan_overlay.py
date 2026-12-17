@@ -542,6 +542,8 @@ class GrowthScanOverlayWindow:
             "ability": "능력 스캔 · 캐릭터·직업별 성장 추천",
             "profession": "직업 2슬롯 스캔 · 채집/제작 시너지",
             "xp": "경험치 동기화 · 다음 해금 구간",
+            "cosmetic": "외형(스킨) 스캔 · 제작 재료 자동 등록",
+            "chateau_crafting": "샤토 제작·정제 스캔 · 직업 레벨 & 레시피 저장",
             "unknown": "캐릭터 성장 가이드 요약",
         }
         title = kind_titles.get(res.screen_kind, "캐릭터 성장 가이드")
@@ -645,7 +647,7 @@ class GrowthScanOverlayController:
         self._busy = True
         self._generation += 1
         gen = self._generation
-        self.on_status("캐릭터 성장 화면 스캔 중… (능력 / 숙련 / 경험치 / 직업)")
+        self.on_status("화면 스캔 중… (능력 / 숙련 / 경험치 / 직업 / 외형 / 샤토 제작)")
 
         def _worker():
             try:
@@ -683,6 +685,49 @@ class GrowthScanOverlayController:
             return
         self._busy = False
         try:
+            # v2.5.0: Check Appearance ('외형') and Château Crafting/Refining screens first!
+            from games.hunger.cosmetic_craft_ocr import (
+                detect_cosmetic_or_crafting_screen,
+                scan_chateau_crafting_screen_bgr,
+                scan_cosmetic_screen_bgr,
+            )
+
+            cc_kind = detect_cosmetic_or_crafting_screen(boxes, bgr.shape)
+            if cc_kind in ("cosmetic", "chateau_crafting"):
+                cc_res = (
+                    scan_cosmetic_screen_bgr(bgr, self.store, ocr_boxes=boxes, persist=True)
+                    if cc_kind == "cosmetic"
+                    else scan_chateau_crafting_screen_bgr(bgr, self.store, ocr_boxes=boxes, persist=True)
+                )
+                from growth import GrowthGuide
+
+                plan_cc = GrowthGuide(self.store).compute_mastery_priority_plan()
+                res = GrowthScanResult(
+                    screen_kind=cc_res.screen_kind,
+                    detected_branch=None,
+                    branch_boxes={},
+                    node_boxes={},
+                    remaining_points=plan_cc.remaining_points,
+                    scanned_character_key=None,
+                    scanned_level=None,
+                    scanned_professions=(),
+                    scanned_skill_ranks={},
+                    updates_applied=cc_res.updates_applied,
+                    plan=plan_cc,
+                    summary_lines=cc_res.summary_lines,
+                    status_message=cc_res.status_message,
+                    scanned_xp=None,
+                )
+                if res.updates_applied:
+                    self.on_profile_updated()
+                self._hwnd = hwnd
+                self._bounds = bounds
+                roadmap = build_full_mastery_roadmap(self.store)
+                self.overlay.show(res, bounds, roadmap=roadmap)
+                self.on_status(res.status_message)
+                self._schedule_poll()
+                return
+
             res = scan_growth_screen_bgr(
                 bgr, self.store, persist_scan=True, ocr_boxes_override=boxes,
             )

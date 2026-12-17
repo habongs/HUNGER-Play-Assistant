@@ -607,3 +607,127 @@ class OverlayEngine:
             "surfaces": len(self._surfaces),
             "visible_surfaces": [k for k, v in self._surfaces.items() if v.visible],
         }
+
+
+# ---------------------------------------------------------------------------
+# Zero-hook instant overlay dismiss watcher (M / Tab / Esc via GetAsyncKeyState)
+# ---------------------------------------------------------------------------
+
+VK_TAB = 0x09
+VK_ESCAPE = 0x1B
+VK_M = 0x4D
+
+
+class OverlayDismissKeyWatcher:
+    """Zero-hook read-only ``GetAsyncKeyState`` watcher that hides active overlays in <30ms.
+
+    Polls at 30ms ONLY while an overlay is actively displayed and the game is foreground;
+    backs off to 220ms (0% capture/render overhead) while no overlays are visible.
+    Never installs ``WH_KEYBOARD_LL`` / ``WH_MOUSE_LL`` hooks.
+    """
+
+    def __init__(
+        self,
+        root: Any,
+        *,
+        is_game_foreground,
+        is_map_visible,
+        is_menu_overlay_visible,
+        on_dismiss_map,
+        on_dismiss_menu,
+        key_state_fn=None,
+    ):
+        self.root = root
+        self._is_fg = is_game_foreground
+        self._is_map_vis = is_map_visible
+        self._is_menu_vis = is_menu_overlay_visible
+        self._on_dismiss_map = on_dismiss_map
+        self._on_dismiss_menu = on_dismiss_menu
+        self._key_state_fn = key_state_fn
+        self._was_down: dict[int, bool] = {VK_M: False, VK_TAB: False, VK_ESCAPE: False}
+        self._job: str | None = None
+        self._destroyed = False
+        if sys.platform == "win32" and self._key_state_fn is None:
+            api = _get_api()
+            api.user32.GetAsyncKeyState.argtypes = [ctypes.c_int]
+            api.user32.GetAsyncKeyState.restype = ctypes.c_short
+            self._key_state_fn = lambda vk: bool(api.user32.GetAsyncKeyState(int(vk)) & 0x8000)
+
+    def start(self) -> None:
+        if not self._destroyed and self._job is None:
+            self._schedule(180)
+
+    def _schedule(self, delay_ms: int) -> None:
+        if self._destroyed or self.root is None:
+            return
+        if self._job is not None:
+            try:
+                self.root.after_cancel(self._job)
+            except Exception:
+                pass
+            self._job = None
+        try:
+            self._job = self.root.after(delay_ms, self._tick)
+        except Exception:
+            self._job = None
+
+    def _is_down(self, vk: int) -> bool:
+        if self._key_state_fn is None:
+            return False
+        try:
+            return bool(self._key_state_fn(vk))
+        except Exception:
+            return False
+
+    def poll_once(self) -> list[str]:
+        """Run one rising-edge dismiss check and return triggered actions (e.g. ``['map:M']``)."""
+        triggered: list[str] = []
+        map_vis = bool(self._is_map_vis())
+        menu_vis = bool(self._is_menu_vis())
+        if not map_vis and not menu_vis:
+            for k in self._was_down:
+                self._was_down[k] = False
+            return triggered
+        if not self._is_fg():
+            for k in self._was_down:
+                self._was_down[k] = False
+            return triggered
+
+        m_down = self._is_down(VK_M)
+        tab_down = self._is_down(VK_TAB)
+        esc_down = self._is_down(VK_ESCAPE)
+
+        m_edge = m_down and not self._was_down[VK_M]
+        tab_edge = tab_down and not self._was_down[VK_TAB]
+        esc_edge = esc_down and not self._was_down[VK_ESCAPE]
+
+        self._was_down[VK_M] = m_down
+        self._was_down[VK_TAB] = tab_down
+        self._was_down[VK_ESCAPE] = esc_down
+
+        if map_vis and (m_edge or esc_edge):
+            key_name = "M" if m_edge else "Esc"
+            self._on_dismiss_map(key_name)
+            triggered.append(f"map:{key_name}")
+        if menu_vis and (tab_edge or esc_edge):
+            key_name = "Tab" if tab_edge else "Esc"
+            self._on_dismiss_menu(key_name)
+            triggered.append(f"menu:{key_name}")
+        return triggered
+
+    def _tick(self) -> None:
+        self._job = None
+        if self._destroyed:
+            return
+        self.poll_once()
+        active = bool(self._is_map_vis() or self._is_menu_vis())
+        self._schedule(30 if active else 220)
+
+    def destroy(self) -> None:
+        self._destroyed = True
+        if self._job is not None and self.root is not None:
+            try:
+                self.root.after_cancel(self._job)
+            except Exception:
+                pass
+            self._job = None

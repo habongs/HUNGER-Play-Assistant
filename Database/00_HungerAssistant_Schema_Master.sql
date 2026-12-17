@@ -701,3 +701,56 @@ CREATE TABLE IF NOT EXISTS HA_map_pins(
     item_id TEXT NOT NULL,
     UNIQUE(map_id, x, y, item_id)
 );
+
+-- 6. Local Assistant v2.5.0 — Cosmetic Skins & Château Crafting/Refining Recipes (core/profession_cosmetics.py)
+CREATE TABLE IF NOT EXISTS HA_CosmeticSchema (
+    schema_id     TEXT PRIMARY KEY,
+    character_key TEXT NOT NULL DEFAULT 'all',
+    slot_type     TEXT NOT NULL DEFAULT 'outfit'
+                  CHECK(slot_type IN ('outfit', 'bag', 'weapon', 'emblem')),
+    name_ko       TEXT NOT NULL,
+    name_en       TEXT NOT NULL DEFAULT '',
+    status        TEXT NOT NULL DEFAULT 'discovered'
+                  CHECK(status IN ('discovered', 'locked_level', 'locked_drop', 'crafted', 'excluded')),
+    unlock_level  INTEGER CHECK(unlock_level IS NULL OR unlock_level >= 1),
+    source_note   TEXT NOT NULL DEFAULT '',
+    updated_at    TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS HA_CosmeticRequirement (
+    schema_id     TEXT NOT NULL,
+    item_id       TEXT NOT NULL,
+    required_qty  INTEGER CHECK(required_qty IS NULL OR required_qty >= 1),
+    submitted_qty INTEGER NOT NULL DEFAULT 0 CHECK(submitted_qty >= 0),
+    PRIMARY KEY (schema_id, item_id)
+);
+
+CREATE TABLE IF NOT EXISTS HA_CraftingRecipe (
+    recipe_key      TEXT PRIMARY KEY,
+    profession      TEXT NOT NULL,
+    rank_tier       TEXT NOT NULL DEFAULT 'apprentice'
+                    CHECK(rank_tier IN ('apprentice', 'journeyman', 'expert', 'artisan', 'mastercrafter')),
+    min_skill_level INTEGER NOT NULL DEFAULT 1 CHECK(min_skill_level >= 1),
+    output_item_id  TEXT NOT NULL DEFAULT '',
+    name_ko         TEXT NOT NULL,
+    name_en         TEXT NOT NULL DEFAULT '',
+    learned         INTEGER NOT NULL DEFAULT 0 CHECK(learned IN (0, 1)),
+    source          TEXT NOT NULL DEFAULT 'seed',
+    updated_at      TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS HA_CraftingRequirement (
+    recipe_key    TEXT NOT NULL,
+    item_id       TEXT NOT NULL,
+    required_qty  INTEGER CHECK(required_qty IS NULL OR required_qty >= 1),
+    PRIMARY KEY (recipe_key, item_id)
+);
+
+CREATE INDEX IF NOT EXISTS IDX_HA_CosmeticSchema_CharStatus
+    ON HA_CosmeticSchema(character_key, status);
+CREATE INDEX IF NOT EXISTS IDX_HA_CosmeticReq_Item
+    ON HA_CosmeticRequirement(item_id, schema_id);
+CREATE INDEX IF NOT EXISTS IDX_HA_CraftingRecipe_ProfTier
+    ON HA_CraftingRecipe(profession, min_skill_level);
+CREATE INDEX IF NOT EXISTS IDX_HA_CraftingReq_Item
+    ON HA_CraftingRequirement(item_id, recipe_key);

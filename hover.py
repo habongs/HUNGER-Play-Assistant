@@ -102,6 +102,14 @@ class Session:
             self.displayed = False
             self.border.hide()
 
+    def dismiss_instant(self):
+        """Immediately hide visible hover card/border (e.g., Tab/Esc) while keeping warm worker armed."""
+        self.generation += 1
+        self._hide()
+        self.slot = self.slot_icon = self.slot_qty_sig = self.anchor = None
+        self.pending = None
+        self.probe_pending = None
+
     def _reset(self):
         self.generation += 1
         self._hide()

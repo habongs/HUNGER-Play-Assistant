@@ -19,6 +19,7 @@ from core.capture_backends import create_best_capture_backend
 from core.frame_broker import SharedFrameBroker
 from core.hud_context import resolve_hud_context
 from core.map_bookmarks import DEFAULT_MAP_BOOKMARK_KEY, MAP_BOOKMARK_KEY_SETTING, map_bookmark_key_meta
+from core.overlay_engine import OverlayDismissKeyWatcher
 from full_slot_overlay import FullSlotOverlaySession, FullSlotOverlayWindow, OverlayToastWindow
 from growth_scan_overlay import GrowthScanOverlayController
 from hotkey_hud import (
@@ -118,6 +119,19 @@ class HoverBar:
             context_provider=self._current_hud_context,
             bookmark_short_provider=self._current_bookmark_short,
         )
+        self.dismiss_watcher = OverlayDismissKeyWatcher(
+            app.root,
+            is_game_foreground=self._is_game_foreground,
+            is_map_visible=lambda: bool(self.map_ctrl.visible),
+            is_menu_overlay_visible=lambda: bool(
+                (self.session and self.session.displayed)
+                or (self.full_overlay and self.full_overlay.visible)
+                or self.growth_ctrl.visible
+            ),
+            on_dismiss_map=self._on_instant_dismiss_map,
+            on_dismiss_menu=self._on_instant_dismiss_menu,
+        )
+        self.dismiss_watcher.start()
         self.quest_sync = AutoQuestSyncController(app.s, cooldown_sec=12.0)
         self._stash_scan_busy = False
         self._stash_scan_acc = None
@@ -567,6 +581,22 @@ class HoverBar:
         meta = map_bookmark_key_meta(self.app.s.get(MAP_BOOKMARK_KEY_SETTING, DEFAULT_MAP_BOOKMARK_KEY))
         return str(meta["short"])
 
+    def _on_instant_dismiss_map(self, key_name: str) -> None:
+        if self.map_ctrl.visible:
+            self.map_ctrl.hide(f"인게임 지도 종료({key_name}) 감지 — 맵 오버레이를 즉시 숨겼습니다.")
+            self.refresh_hotkey_hud()
+
+    def _on_instant_dismiss_menu(self, key_name: str) -> None:
+        if self.session is not None and self.session.displayed:
+            self.session.dismiss_instant()
+        if self.full_session is not None:
+            self.full_session.suppress_for(0.65)
+        elif self.full_overlay is not None and self.full_overlay.visible:
+            self.full_overlay.hide()
+        if self.growth_ctrl.visible:
+            self.growth_ctrl.hide(f"메뉴 종료({key_name}) 감지 — 성장 오버레이를 즉시 숨겼습니다.")
+        self.refresh_hotkey_hud()
+
     def _current_hud_context(self) -> str:
         stype = ""
         if self.full_session is not None and self.full_session.last_analysis is not None:
@@ -872,6 +902,7 @@ class HoverBar:
         self.map_ctrl.destroy()
         self.growth_ctrl.destroy()
         self.radial_mouse_watcher.destroy()
+        self.dismiss_watcher.destroy()
         self.radial_ctrl.destroy()
         self.hotkey_hud.destroy()
         if self.toast:

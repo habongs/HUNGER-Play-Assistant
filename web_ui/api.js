@@ -62,7 +62,13 @@ export const api = {
   recordRaid: (payload) => request("POST", "/api/economy/raids", payload),
   deleteRaid: (raid_id) => request("DELETE", `/api/economy/raids/${encodeURIComponent(raid_id)}`),
   professions: () => request("GET", "/api/professions"),
+  professionMaterials: () => request("GET", "/api/professions/materials"),
+  saveCraftingRecipe: (payload) => request("POST", "/api/professions/recipes", payload),
   saveProfession: (payload) => request("POST", "/api/professions", payload),
+  cosmetics: (character_key = "") =>
+    request("GET", `/api/cosmetics${character_key ? `?character_key=${encodeURIComponent(character_key)}` : ""}`),
+  saveCosmetic: (payload) => request("POST", "/api/cosmetics", payload),
+  deleteCosmetic: (schema_id) => request("DELETE", `/api/cosmetics/${encodeURIComponent(schema_id)}`),
   stashCleanup: (params = {}) => {
     const sp = new URLSearchParams();
     for (const [k, v] of Object.entries(params)) {

@@ -107,14 +107,22 @@ class Border:
             return ("맑은 고딕", -14, "bold"), "#FF6B72"
         if t.startswith("진행 중인 퀘스트") or t.startswith("완료 퀘스트"):
             return ("맑은 고딕", -13), "#8FA6AE"
+        if t.startswith("외형("):
+            return ("맑은 고딕", -13, "bold"), "#C084FC"
+        if t.startswith("직업(현재)") or t.startswith("내 직업 제작법"):
+            return ("맑은 고딕", -13, "bold"), "#2DD4BF"
+        if t.startswith("직업(다음"):
+            return ("맑은 고딕", -13), "#67E8F9"
         if t.startswith("개인 목표"):
             return ("맑은 고딕", -14, "bold"), hint_color
         return ("맑은 고딕", -13), "#E2ECEF"
 
     def _select_lines(self, detail: str) -> list[str]:
-        """In 0.8s Verdict Compact mode, keep only the highest-signal 3 lines (strip verbose prose)."""
+        """In 0.8s Verdict Compact mode, keep only the highest-signal 3~4 lines (strip verbose prose)."""
         raw_lines = [ln.strip() for ln in (detail or "").splitlines() if ln.strip()]
-        if not self.compact or len(raw_lines) <= 3:
+        has_extra_signal = any(ln.startswith(("외형(", "직업(", "내 직업 제작법")) for ln in raw_lines)
+        max_lines = 4 if has_extra_signal else 3
+        if not self.compact or len(raw_lines) <= max_lines:
             return raw_lines
         picked: list[str] = []
         # 1. Always preserve swap advice, active quest, future quest, or personal target first
@@ -131,12 +139,16 @@ class Border:
                 if clean not in picked:
                     picked.append(clean)
                     break
-        # 3. Keep on-screen bag/bundle counter if room remains
+        # 3. Preserve Cosmetic Skin & Active Profession material lines right after stock/price!
         for ln in raw_lines:
-            if (ln.startswith("화면 가방") or ln.startswith("현재 묶음")) and ln not in picked and len(picked) < 3:
+            if ln.startswith(("외형(", "내 직업 제작법", "직업(")) and ln not in picked and len(picked) < max_lines:
+                picked.append(ln)
+        # 4. Keep on-screen bag/bundle counter if room remains
+        for ln in raw_lines:
+            if (ln.startswith("화면 가방") or ln.startswith("현재 묶음")) and ln not in picked and len(picked) < max_lines:
                 picked.append(ln)
                 break
-        return picked[:3] or raw_lines[:3]
+        return picked[:max_lines] or raw_lines[:max_lines]
 
     def _draw_card(self, hint, slot, bounds):
         canvas = self.canvas

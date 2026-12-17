@@ -5,6 +5,7 @@ import sqlite3
 import tempfile
 import unittest
 
+from core import profession_cosmetics
 import economy
 import farming_map
 import inventory
@@ -23,7 +24,13 @@ class SchemaTest(unittest.TestCase):
         self.assertFalse(db.execute("PRAGMA foreign_key_check").fetchall())
         runtime = sqlite3.connect(":memory:")
         self.addCleanup(runtime.close)
-        runtime.executescript(inventory.SCHEMA + economy.SCHEMA + farming_map.SCHEMA + migrations.SCHEMA)
+        runtime.executescript(
+            inventory.SCHEMA
+            + economy.SCHEMA
+            + farming_map.SCHEMA
+            + migrations.SCHEMA
+            + profession_cosmetics.PROFESSION_COSMETICS_SCHEMA
+        )
         objects = runtime.execute(
             "SELECT type, name, sql FROM sqlite_master WHERE type IN ('table', 'view') AND (name LIKE 'HA_%')"
         )

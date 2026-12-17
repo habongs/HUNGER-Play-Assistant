@@ -216,9 +216,15 @@
 - [x] **자체 SIMD 비전 `INTER_AREA` OpenCV 0-오차 정밀화, `±1px`/3자리 숫자 판별 복구 & `조잡한 앰풀`/`해진 자루`/`아편` 호버 수정 (`core/vision_ops.py`, `vision_v2/*`, `tooltip_icons.py`, `hover.py`)**: 실사 A/B `real cv2` 대비 차이 0건 달성, 30배 빠른 강조 슬롯 탐색 및 툴팁 이동 시 레이아웃 캐시 유지
 - [x] **영구 지도 북마크(`HA_MapBookmark`) & 확대·이동(줌/팬) 자동 추적 인터랙티브 지도 (`core/map_bookmarks.py`, `map_overlay.py`, `local_api.py`, `web_ui/views/quests_map_view.js`, `web_ui/settings_drawer.js`)**: 웹 휠 확대/드래그 이동 + 1클릭 북마크 CRUD, 인게임 `]` 지도 다중 스케일 2D FFT 줌/팬 연동 + 60%/텐키리스 호환 **`Alt+B`**(설정에서 `휠클릭`/`B`/`;`/`F2`/`Insert` 선택 가능) 커서 북마크 저장 + 지도 닫기 자동 숨김(`v2.4.1` 완료)
 
+## v2.5.0 · `M`/`Tab`/`Esc` 30ms 무지연 즉시 숨김, 선택 직업 현재·다음 등급 재료 & 외형(스킨) 재료 추적 + `[` 외형·샤토 제작 자동 스캔 (2026-12-17)
+
+- [x] **저수준 훅 없는 `M`/`Tab`/`Esc` 30ms 즉시 오버레이 숨김 (`core/overlay_engine.py`, `map_overlay.py`, `hover.py`, `full_slot_overlay.py`, `hover_ui.py`)**: `OverlayDismissKeyWatcher`(`GetAsyncKeyState` 상승 에지, 비활성 시 220ms 절전)로 `]` 지도 열린 중 `M`/`Esc` 즉시 종료, 인벤토리·창고·호버·성장 오버레이 열린 중 `Tab`/`Esc` 즉시 숨김 및 `suppress_for(0.65)` 잔상 방지
+- [x] **9개 직업 5등급(Lv.1/75/150/225/300) 활용·예정 재료 & 외형(스킨) 재료 추적 DB·추천 통합 (`core/profession_cosmetics.py`, `games/hunger/data/profession_and_cosmetics.json`, `recommendation.py`, `hover_border.py`, `full_slot_overlay.py`, `stash_planner.py`, `Database/00_HungerAssistant_Schema_Master.sql`)**: 신규 SQLite 테이블 4종(`HA_CosmeticSchema`, `HA_CosmeticRequirement`, `HA_CraftingRecipe`, `HA_CraftingRequirement`), `수색꾼`/`장비 장인` 별칭 보강, 163종 직업 제작법 + 129종 외형 도안 자동 판별, 호버·전체 슬롯(`스`/`직`)·창고 정리 보호·웹 `캐릭터 & 성장` 로드맵 통합
+- [x] **`[` 키 인게임 `외형` 및 `샤토 제작/정제` OCR 자동 스캔 (`games/hunger/cosmetic_craft_ocr.py`, `growth_scan_overlay.py`, `/api/cosmetics`, `/api/professions/materials`)**: 도안 발견 외형 재료(`더러운 바지 ×2`, `걸쇠 갈고리 ×2`), 레벨업 해제(`Lv.40`), 샤토 기술 레벨(`Lv.2`/`Lv.3`) 및 한/영 Y축 정렬 `Required Materials`(`0/3`, `0/2`) 자동 저장 (실제 Steam 스크린샷 5/5 100% 검증 완료)
+
 ## 최우선 실기 점검 항목 (집 게이밍 PC)
 
-- [ ] 실게임 라이브 검증: v2.4.0 `PlayAssistant.exe` / 바탕으로 `Play Assistant` 아이콘 실행 후 `]` 지도 확대·이동 핀 추적, `Insert` 영구 북마크 저장, 가방 내 `조잡한 앰풀`·숫자 인식, 자체 ARGB 토스트 및 `F4` 창고 스캔·`Ctrl+K` AI 명령 실동작 점검
+- [ ] 실게임 라이브 검증: v2.5.0 `PlayAssistant.exe` / 바탕화면 `Play Assistant` 아이콘 실행 후 `M`/`Tab`/`Esc` 30ms 즉시 숨김, `외형`·`샤토 제작/정제` 화면 `[` 라이브 스캔, `]` 지도 확대·이동 핀 추적 + `Alt+B` 영구 북마크, 가방 내 `조잡한 앰풀`·숫자 인식, `F4` 창고 스캔·`Ctrl+K` AI 명령 실동작 점검
 
 ## 후속 개발
 

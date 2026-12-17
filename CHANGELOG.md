@@ -1,5 +1,19 @@
 # 변경 이력
 
+## v2.5.0 — 2026-12-17
+
+### `M`/`Tab`/`Esc` 30ms 무지연 오버레이 즉시 숨김, 선택 직업 현재·다음 등급(Lv.75~300) 재료 & 외형(스킨) 재료 추적 + `[` 외형·샤토 제작/정제 자동 스캔
+- **`M` / `Tab` / `Esc` 30ms 무지연 오버레이 즉시 숨김 (`core/overlay_engine.py`, `map_overlay.py`, `hover.py`, `full_slot_overlay.py`, `hover_ui.py`)**:
+  - 저수준 키보드 훅 없이(`GetAsyncKeyState` 상승 에지 전용, 비활성·미표시 시 220ms 절전) `OverlayDismissKeyWatcher`를 구현했습니다.
+  - 인게임에서 `]` 지도 오버레이가 열린 상태에서 **`M` 또는 `Esc`**를 누르면 즉시 지도 오버레이를 종료하고, 창고·가방(`Tab`)·호버·전체 슬롯·성장 오버레이가 뜬 상태에서 **`Tab` 또는 `Esc`**를 누르면 다음 캡처 틱을 기다리지 않고 `<30ms` 내에 즉시 숨기며(`FullSlotOverlaySession.suppress_for(0.65)`), 닫힘 애니메이션 중 잔상 재표시를 방지합니다.
+- **선택 2직업 현재·다음 등급(Lv.1/75/150/225/300) 활용 재료 & 외형(스킨) 재료 추적 (`core/profession_cosmetics.py`, `games/hunger/data/profession_and_cosmetics.json`, `recommendation.py`, `hover_border.py`, `full_slot_overlay.py`, `stash_planner.py`, `economy.py`, `games/hunger/growth_ocr.py`, `Database/00_HungerAssistant_Schema_Master.sql`)**:
+  - 신규 SQLite 테이블 4종(`HA_CosmeticSchema`, `HA_CosmeticRequirement`, `HA_CraftingRecipe`, `HA_CraftingRequirement`) 및 복합 인덱스 4종을 추가하고(`INSERT OR IGNORE` 멱등 시드 · 외부 동기화 비대상), 한글패치 별칭(`수색꾼`→`scavenger`, `장비 장인`→`outfitter`)을 보강했습니다.
+  - 9개 공식 직업의 5등급(`견습생 Lv.1` / `숙련공 Lv.75` / `전문가 Lv.150` / `장인 Lv.225` / `대가 Lv.300`) 검증 재료와 카탈로그 `Recipes` 292종(직업 제작법 163종 + 외형 도안 129종)을 자동 분류해, 아이템 호버 카드·전체 슬롯 오버레이(`스` 보라 `#C084FC` / `직` 틸 `#2DD4BF`)·창고 정리 보호 계산·아이템 상세 서랍에 표시합니다(진행 중 퀘스트 `Q!` 최우선 원칙 100% 유지, 잠금 스킨 재료 임의 생성 금지).
+- **`[` 키 인게임 `외형` 및 `샤토 제작/정제` OCR 자동 스캔 & 웹 로드맵 UI (`games/hunger/cosmetic_craft_ocr.py`, `growth_scan_overlay.py`, `core/api_service.py`, `local_api.py`, `web_ui/api.js`, `web_ui/app.js`, `web_ui/views/growth_view.js`)**:
+  - 인게임 `외형` 화면에서 `[` 키를 누르면 도안 발견 스킨의 흰색 `재료 추가` 카드(`더러운 바지 ×2`, `걸쇠 갈고리 ×2`, WinRT `乂` 오독 보정 포함) 및 성장 외형 레벨업 해제 기준(`Lv.40`)·발견 외형을 자동 저장합니다.
+  - 인게임 `샤토 제작/정제` 화면에서 `[` 키를 누르면 직업명(`장비 장인`/`수색꾼`)·실시간 기술 레벨(`Lv.2`/`Lv.3`)·선택 제작품과 한/영 Y축 정렬 `Required Materials`(`삼베 원단 한 필 0/3`, `납광석 0/2`)를 자동 저장합니다(실제 Steam 스크린샷 5/5 100% 정확 검증 완료).
+  - REST API(`GET/POST/DELETE /api/cosmetics`, `GET /api/professions/materials`, `POST /api/professions/recipes`)와 웹 `캐릭터 & 성장` 탭의 **직업 현재·다음 등급 예정 재료 로드맵** + **외형(스킨) 재료 추적기**(1클릭 제작 완료 토글·필터)를 통합했습니다.
+
 ## v2.4.1 — 2026-12-17
 
 ### 60%/텐키리스 키보드 호환 인게임 지도 북마크 단축키 개선 (`Alt+B` 기본 · 7종 선택형)

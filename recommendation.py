@@ -27,6 +27,8 @@ import re
 
 from core.decision_rules import cadence_to_cycle_with_spec, parse_quest_tag_with_spec
 from core.game_spec import GameSpec, get_active_game_spec
+from core.profession_cosmetics import build_cosmetic_item_index, build_profession_item_index
+from economy import canonical_profession_key
 from quest_chain_seed import infer_passed_prerequisites_db
 
 _ACTIVE_SPEC = get_active_game_spec()
@@ -64,6 +66,8 @@ LEGEND = dict(_ACTIVE_SPEC.recommendation.legend) or {
 }
 
 FUTURE_COLOR = "#FBBF24"      # 주황·금색 (미래 퀘스트 예정 — 진행 중 Q!와 시각 구분)
+COSMETIC_COLOR = "#C084FC"    # 라벤더 (외형/스킨 제작 재료 · 미등록 외형 도안)
+PROFESSION_COLOR = "#2DD4BF"  # 틸 (내 직업 활용 재료 · 내 직업 제작법)
 
 COLORS = dict(_ACTIVE_SPEC.recommendation.colors) or {
     "essential": "#53F291",   # 초록 (Q! 필수 획득 / 보호 / 개인 목표 부족)
@@ -168,6 +172,11 @@ class ItemDecision:
     value_per_slot: int | None = None
     profession_material: bool = False
     profession_note: str = ""
+    profession_next_tier: bool = False
+    cosmetic_needed: bool = False
+    cosmetic_note: str = ""
+    cosmetic_schemas: tuple[str, ...] = ()
+    cosmetic_required_qty: int | None = None
 
 
 class ProfileRecommendationCache:
@@ -196,7 +205,10 @@ class ProfileRecommendationCache:
         self.unresolved_en: set[str] = set()
         self.best_quotes: dict[str, tuple[str, int]] = {}
         self.active_professions: set[str] = set()
+        self.active_profession_levels: dict[str, int] = {}
         self.recipe_professions: dict[str, str] = {}
+        self.profession_index: dict[str, dict] = {}
+        self.cosmetic_index: dict[str, dict] = {}
         self.protect_prof_mats: bool = False
 
     def invalidate(self) -> None:
@@ -467,20 +479,31 @@ class ProfileRecommendationCache:
             self.best_quotes = {}
 
         self.active_professions = set()
+        self.active_profession_levels = {}
         try:
             if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='HA_professions'").fetchone():
                 for r in db.execute(
-                    "SELECT name FROM HA_professions WHERE profile_id=?", (pid,)
+                    "SELECT name, level FROM HA_professions WHERE profile_id=?", (pid,)
                 ).fetchall():
-                    key = str(r["name"] or "").strip().lower()
+                    key = canonical_profession_key(str(r["name"] or "")).strip().lower()
                     if key:
                         self.active_professions.add(key)
+                        self.active_profession_levels[key] = max(
+                            self.active_profession_levels.get(key, 1), max(1, int(r["level"] or 1))
+                        )
         except Exception:
             pass
-        for pk in (prof.primary_profession, prof.secondary_profession):
-            key = (pk or "").strip().lower()
-            if key:
-                self.active_professions.add(key)
+        for pk, plv in (
+            (prof.primary_profession, prof.primary_prof_level),
+            (prof.secondary_profession, prof.secondary_prof_level),
+        ):
+            if pk and pk.strip():
+                key = canonical_profession_key(pk).strip().lower()
+                if key:
+                    self.active_professions.add(key)
+                    self.active_profession_levels[key] = max(
+                        self.active_profession_levels.get(key, 1), max(1, int(plv or 1))
+                    )
 
         self.recipe_professions = {}
         try:
@@ -488,9 +511,24 @@ class ProfileRecommendationCache:
                 for r in db.execute(
                     "SELECT item_id, profession FROM HA_recipe_jobs WHERE profile_id=?", (pid,)
                 ).fetchall():
-                    self.recipe_professions[str(r["item_id"])] = str(r["profession"] or "").strip().lower()
+                    self.recipe_professions[str(r["item_id"])] = canonical_profession_key(
+                        str(r["profession"] or "")
+                    ).strip().lower()
         except Exception:
             self.recipe_professions = {}
+
+        try:
+            self.profession_index = build_profession_item_index(
+                db, self.active_profession_levels, self.items, self.recipe_professions, self.prefs
+            )
+        except Exception:
+            self.profession_index = {}
+        try:
+            self.cosmetic_index = build_cosmetic_item_index(
+                db, prof.character_key, self.items, self.prefs
+            )
+        except Exception:
+            self.cosmetic_index = {}
 
         raw_prot = str(self.store.get("overlay.protect_prof_mats.v1", "0") or "0").strip().lower()
         self.protect_prof_mats = raw_prot in ("1", "true", "yes", "on")
@@ -839,9 +877,26 @@ def evaluate_item(store, item_id: str, high_price: int = DEFAULT_PRICE) -> ItemD
     val_per_slot: int | None = (
         int(effective_unit_price) * item_stack if effective_unit_price is not None else None
     )
-    prof_mat, prof_note = _match_profession_material(
-        item, cache.active_professions, cache.recipe_professions
-    )
+    prof_hit = cache.profession_index.get(item_id)
+    if prof_hit is not None:
+        prof_mat = bool(prof_hit["is_current"])
+        prof_next_tier = bool(prof_hit["is_next_tier"])
+        prof_note = str(prof_hit["note"] or "")
+    else:
+        prof_mat, prof_note = _match_profession_material(
+            item, cache.active_professions, cache.recipe_professions
+        )
+        prof_next_tier = False
+
+    cos_hit = cache.cosmetic_index.get(item_id)
+    cos_needed = bool(cos_hit and cos_hit["needed"])
+    cos_schemas: tuple[str, ...] = tuple(cos_hit["schemas"]) if cos_hit else ()
+    cos_req_qty: int | None = cos_hit.get("required_qty") if cos_hit else None
+    cos_note = str(cos_hit["note"] or "") if cos_hit else ""
+    if cos_needed and cos_req_qty and not (cos_hit and cos_hit.get("is_drop_blueprint")):
+        if total_known_qty is not None:
+            cos_short = max(0, cos_req_qty - total_known_qty)
+            cos_note += f" (부족 {cos_short}개)" if cos_short > 0 else " (확보됨)"
 
     # Determine protected quantity (only needed amount for satisfied quests!)
     protected_qty = 0
@@ -1031,13 +1086,17 @@ def evaluate_item(store, item_id: str, high_price: int = DEFAULT_PRICE) -> ItemD
     else:
         q_line = "진행 중인 퀘스트 연결 없음"
 
-    if prof_mat and prof_note:
-        q_line += f" · [{prof_note}]"
     if locked:
         q_line += " · [보호]"
 
+    card_lines = [line1, q_line]
+    if cos_note:
+        card_lines.append(cos_note)
+    if prof_note:
+        card_lines.append(prof_note)
+
     card_title = f"{_short_name(item['ko'])} · {badge}"
-    card_detail = f"{line1}\n{q_line}"
+    card_detail = "\n".join(card_lines)
 
     card_color = FUTURE_COLOR if (kind == "neutral" and future_objs) else COLORS[kind]
 
@@ -1094,6 +1153,11 @@ def evaluate_item(store, item_id: str, high_price: int = DEFAULT_PRICE) -> ItemD
         value_per_slot=val_per_slot,
         profession_material=prof_mat,
         profession_note=prof_note,
+        profession_next_tier=prof_next_tier,
+        cosmetic_needed=cos_needed,
+        cosmetic_note=cos_note,
+        cosmetic_schemas=cos_schemas,
+        cosmetic_required_qty=cos_req_qty,
     )
 
 

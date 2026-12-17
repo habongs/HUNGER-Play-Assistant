@@ -335,7 +335,8 @@ async function openItemDrawer(itemId) {
           <span class="badge badge-neutral mono">기준 ${esc(item.price_formatted)}</span>
           ${item.best_trader ? `<span class="badge badge-valuable mono">최고 ${esc(item.best_trader)} ${esc(item.best_trader_price_formatted)}</span>` : ""}
           ${item.value_per_slot ? `<span class="badge badge-neutral mono">칸당 ${esc(item.value_per_slot_formatted)}</span>` : ""}
-          ${item.profession_material ? `<span class="badge badge-neutral" style="color:#FDBA74">${esc(item.profession_note)}</span>` : ""}
+          ${item.profession_note ? `<span class="badge badge-neutral" style="color:${item.profession_material ? "#2DD4BF" : "#67E8F9"}">${esc(item.profession_note)}</span>` : ""}
+          ${item.cosmetic_note ? `<span class="badge badge-neutral" style="color:#C084FC">${esc(item.cosmetic_note)}</span>` : ""}
         </div>
         <div class="muted" style="font-size:12px; margin-bottom:6px">${esc(item.en)} · ${esc(item.id)}</div>
         <div style="white-space:pre-line; font-size:13px">${esc(d.card_detail)}</div>

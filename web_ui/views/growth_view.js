@@ -76,15 +76,15 @@ export function renderGrowthView(root, ctx) {
     .join("");
 
   const PROF_KO = {
-    scavenger: "수집가 (채집 · 금속/직물)",
-    naturalist: "박물학자 (채집 · 식물/약초)",
-    conservator: "보존가 (채집 · 부품/기술)",
-    outfitter: "복식 제작자 (제작 · 가방/방어구)",
+    scavenger: "수집가 / 수색꾼 (채집 · 광물/원단 정제)",
+    naturalist: "박물학자 (채집 · 약초/향신료 정제)",
+    conservator: "보존가 (채집 · 화약/기계부품 정제)",
+    outfitter: "복식 제작자 / 장비 장인 (제작 · 가방/방어판)",
     physician: "의사 (제작 · 의약품/앰풀)",
     cook: "요리사 (제작 · 음식/버프)",
-    artificer: "장인 (제작 · 도구/장갑판)",
-    metallurgist: "야금술사 (제작 · 금속 가공)",
-    gunsmith: "총기 장인 (제작 · 탄약/총기)",
+    artificer: "장인 (제작 · 집게/랜턴/장신구)",
+    metallurgist: "야금술사 (제작 · 방어구/근접무기)",
+    gunsmith: "총기 장인 (제작 · 총기/탄약)",
   };
   const profList = g.professions || [];
   const p1 = profList[0] || { name: g.profile?.primary_profession || "", level: g.profile?.primary_prof_level || 1 };
@@ -248,6 +248,117 @@ export function renderGrowthView(root, ctx) {
     `
     : "";
 
+  const pm = g.profession_materials || { professions: [] };
+  const renderMatChips = (mats) =>
+    (mats || [])
+      .slice(0, 12)
+      .map((m) => {
+        const owned = m.owned_total != null ? ` (${m.owned_total})` : "";
+        const req = m.required_qty != null ? ` ×${m.required_qty}` : "";
+        return `<span class="badge badge-neutral" style="font-size:11px; color:${m.owned_total > 0 ? "#53F291" : "var(--text-1)"}">${esc(m.name_ko)}${esc(req)}${esc(owned)}</span>`;
+      })
+      .join(" ");
+
+  const profMatCardsHtml = (pm.professions || []).length
+    ? (pm.professions || [])
+        .map((pc) => {
+          const curRecHtml = (pc.current_recipes || [])
+            .map((r) => {
+              const ingTxt = (r.ingredients || [])
+                .map((i) => `${i.name_ko} ${i.owned_total ?? "?"}/${i.required_qty ?? "?"}`)
+                .join(", ");
+              return `<div style="font-size:12px; padding:3px 0">• <strong>${esc(r.name_ko)}</strong> <span class="muted">← ${esc(ingTxt || "재료 스캔 필요")}</span></div>`;
+            })
+            .join("");
+          const nextRecHtml = (pc.next_recipes || [])
+            .map((r) => {
+              const ingTxt = (r.ingredients || [])
+                .map((i) => `${i.name_ko} ${i.owned_total ?? "?"}/${i.required_qty ?? "?"}`)
+                .join(", ");
+              return `<div style="font-size:12px; padding:3px 0; color:#7DD3FC">• <strong>${esc(r.name_ko)}</strong> (Lv.${r.min_skill_level}) <span class="muted">← ${esc(ingTxt || "재료 미확인")}</span></div>`;
+            })
+            .join("");
+          return `
+            <div class="panel" style="padding:12px; border-color:rgba(45,212,191,0.32)">
+              <div class="row-between" style="margin-bottom:6px">
+                <strong style="color:#2DD4BF">${esc(pc.name_ko)} · ${esc(pc.rank_ko)} (Lv.${pc.level})</strong>
+                ${
+                  pc.next_min_level
+                    ? `<span class="badge badge-valuable mono">다음: ${esc(pc.next_rank_ko)} Lv.${pc.next_min_level} (-${pc.levels_to_next_tier}Lv)</span>`
+                    : `<span class="badge badge-essential">최고 등급</span>`
+                }
+              </div>
+              <div class="muted" style="font-size:11.5px; margin-bottom:8px">${esc(pc.summary || "")}</div>
+              <div style="margin-bottom:8px">
+                <div style="font-size:11.5px; font-weight:700; color:#2DD4BF; margin-bottom:4px">현재 활용 (${esc(pc.rank_ko)} · ${esc(pc.current_tier_note || "")})</div>
+                ${curRecHtml}
+                <div class="chip-row" style="gap:4px; flex-wrap:wrap; margin-top:4px">${renderMatChips(pc.current_materials)}</div>
+              </div>
+              ${
+                pc.next_rank_ko
+                  ? `<div style="padding-top:8px; border-top:1px solid rgba(255,255,255,0.07)">
+                      <div style="font-size:11.5px; font-weight:700; color:#67E8F9; margin-bottom:4px">다음 등급 예정 (${esc(pc.next_rank_ko)} Lv.${pc.next_min_level} · 미리 모아둘 재료)</div>
+                      ${nextRecHtml}
+                      <div class="chip-row" style="gap:4px; flex-wrap:wrap; margin-top:4px">${renderMatChips(pc.next_materials)}</div>
+                    </div>`
+                  : ""
+              }
+            </div>
+          `;
+        })
+        .join("")
+    : `<div class="muted" style="font-size:12px">직업을 1개 이상 선택하거나 샤토 제작/정제 창에서 <kbd>[</kbd> 키를 누르면 현재·다음 등급 재료가 자동으로 표시됩니다.</div>`;
+
+  const cosmetics = g.cosmetics || [];
+  const cosFilter = state.cosmeticFilter || "active";
+  const filteredCos = cosmetics.filter((c) => {
+    if (cosFilter === "active") return c.status === "discovered" || c.status === "locked_level";
+    if (cosFilter === "discovered") return c.status === "discovered";
+    if (cosFilter === "locked_level") return c.status === "locked_level";
+    return true;
+  });
+  const cosStatusBadge = (c) => {
+    if (c.status === "discovered") return `<span class="badge" style="background:rgba(192,132,252,0.2); color:#C084FC; border:1px solid rgba(192,132,252,0.45)">도안 발견</span>`;
+    if (c.status === "locked_level") {
+      const lv = c.unlock_level ? `Lv.${c.unlock_level}` : "레벨업";
+      const rem = c.levels_remaining != null && c.levels_remaining > 0 ? ` (-${c.levels_remaining}Lv)` : "";
+      return `<span class="badge badge-valuable mono">성장 외형 ${esc(lv)}${esc(rem)}</span>`;
+    }
+    if (c.status === "crafted") return `<span class="badge badge-essential">제작 완료</span>`;
+    if (c.status === "locked_drop") return `<span class="badge badge-neutral">원정/상점 발견</span>`;
+    return `<span class="badge badge-neutral">${esc(c.status)}</span>`;
+  };
+  const cosmeticsHtml = filteredCos.length
+    ? filteredCos
+        .map((c) => {
+          const ingsHtml = (c.ingredients || []).length
+            ? (c.ingredients || [])
+                .map((ing) => {
+                  const ok = ing.shortage === 0;
+                  const qtyTxt = `${ing.owned_total ?? "?"}/${ing.required_qty ?? "?"}`;
+                  return `<span class="badge ${ok ? "badge-essential" : "badge-neutral"}" style="font-size:11px; ${!ok ? "color:#E9D5FF; border-color:rgba(192,132,252,0.4)" : ""}">${esc(ing.name_ko)} ${esc(qtyTxt)}</span>`;
+                })
+                .join(" ")
+            : `<span class="muted" style="font-size:11.5px">${c.status === "discovered" ? "인게임 외형 화면에서 이 스킨 선택 후 [ 키로 재료 자동 스캔" : esc(c.source_note || "해제 후 재료 확인")}</span>`;
+          const toggleNext = c.status === "crafted" ? "discovered" : "crafted";
+          const toggleLabel = c.status === "crafted" ? "다시 추적" : "제작 완료";
+          return `
+            <div class="key-row" style="padding:8px 0; align-items:flex-start; gap:8px">
+              <div style="flex:1">
+                <div class="chip-row" style="gap:6px; flex-wrap:wrap; margin-bottom:4px">
+                  <strong>${esc(c.name_ko)}</strong>
+                  ${cosStatusBadge(c)}
+                  ${c.can_craft_now ? `<span class="badge badge-essential">지금 제작 가능!</span>` : ""}
+                </div>
+                <div class="chip-row" style="gap:4px; flex-wrap:wrap">${ingsHtml}</div>
+              </div>
+              <button type="button" class="btn btn-ghost btn-sm" data-cos-toggle="${esc(c.schema_id)}" data-cos-next="${toggleNext}">${toggleLabel}</button>
+            </div>
+          `;
+        })
+        .join("")
+    : `<div class="muted" style="padding:8px 0; font-size:12px">표시할 외형(스킨)이 없습니다. 인게임 외형(의상/가방/무기) 화면에서 <kbd>[</kbd> 키를 누르면 자동 등록됩니다.</div>`;
+
   root.innerHTML = `
     <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(340px, 1fr)); gap:12px; margin-bottom:14px">
       <div class="panel">
@@ -332,6 +443,34 @@ export function renderGrowthView(root, ctx) {
       </div>
     </div>
 
+    <div class="panel" style="margin-bottom:14px">
+      <div class="panel-header">
+        <div>
+          <h2 class="panel-title">내 직업 활용 재료 & 다음 등급(Lv.75+) 예정 로드맵</h2>
+          <div class="muted" style="font-size:12px">샤토 제작/정제 화면에서 <kbd>[</kbd> 키를 누르면 기술 레벨과 새 레시피 재료가 자동 저장되고 호버·창고 오버레이에 표시됩니다.</div>
+        </div>
+      </div>
+      <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(320px, 1fr)); gap:10px; margin-top:8px">
+        ${profMatCardsHtml}
+      </div>
+    </div>
+
+    <div class="panel" style="margin-bottom:14px">
+      <div class="panel-header">
+        <div>
+          <h2 class="panel-title">외형(스킨) 재료 추적기 · 도안 발견 & 레벨업 예정</h2>
+          <div class="muted" style="font-size:12px">인게임 외형 화면에서 도안 발견 스킨을 선택하고 <kbd>[</kbd> 키를 누르면 필요한 재료가 자동 등록되며, 창고/루팅 시 <span style="color:#C084FC; font-weight:700">보라색(스)</span>으로 표시됩니다.</div>
+        </div>
+        <div class="chip-row" style="gap:4px">
+          <button type="button" class="btn ${cosFilter === "active" ? "btn-primary" : "btn-ghost"} btn-sm" data-cos-filter="active">진행·예정</button>
+          <button type="button" class="btn ${cosFilter === "discovered" ? "btn-primary" : "btn-ghost"} btn-sm" data-cos-filter="discovered">도안 발견</button>
+          <button type="button" class="btn ${cosFilter === "locked_level" ? "btn-primary" : "btn-ghost"} btn-sm" data-cos-filter="locked_level">레벨업 예정</button>
+          <button type="button" class="btn ${cosFilter === "all" ? "btn-primary" : "btn-ghost"} btn-sm" data-cos-filter="all">전체</button>
+        </div>
+      </div>
+      <div>${cosmeticsHtml}</div>
+    </div>
+
     <div class="panel">
       <div class="panel-header">
         <h2 class="panel-title">활성 빌드 세부 단계 · ${esc(g.profile?.display_tag || "")}</h2>
@@ -399,6 +538,29 @@ export function renderGrowthView(root, ctx) {
     btn.addEventListener("click", async () => {
       try {
         state.growth = await api.setSkillRank(btn.dataset.skill, Number(btn.dataset.rank));
+        renderView();
+      } catch (err) {
+        toast(err.message, "err");
+      }
+    });
+  });
+
+  root.querySelectorAll("[data-cos-filter]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      state.cosmeticFilter = btn.dataset.cosFilter;
+      renderView();
+    });
+  });
+
+  root.querySelectorAll("[data-cos-toggle]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      try {
+        const res = await api.saveCosmetic({
+          schema_id: btn.dataset.cosToggle,
+          status: btn.dataset.cosNext,
+        });
+        state.growth.cosmetics = res.cosmetics;
+        toast(btn.dataset.cosNext === "crafted" ? "외형(스킨)을 제작 완료로 표시했습니다." : "외형(스킨) 재료 추적을 다시 켰습니다.");
         renderView();
       } catch (err) {
         toast(err.message, "err");

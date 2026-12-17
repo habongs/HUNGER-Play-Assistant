@@ -1,4 +1,4 @@
-# Local Assistant v0.8.3 데이터베이스 (`Database/`)
+# Local Assistant v2.5.0 데이터베이스 (`Database/`)
 
 실행 앱은 기존 v0.2~v0.8.2 SQLite 파일(`%LOCALAPPDATA%\HungerLocalAssistant\hunger.sqlite3`)을 그대로 열며, **`migrations.py`가 버전별 트랜잭션(v1~v5)으로 안전하게 이관**합니다. **마스터 SQL(`00_HungerAssistant_Schema_Master.sql`) 전체를 개인 DB에 수동 실행하지 마십시오.**
 
@@ -26,6 +26,7 @@
 | **성장 가이드 (6종)** | `HA_Skill`, `HA_SkillPrerequisite`, `HA_Build`, `HA_BuildStep`, `HA_UserSkill`, `HA_UserBuild` | 비전투 숙련·규칙 로컬 시드(출처·확인일·빌드·권한·검증 상태 포함), 선행 조건, 프로필별 편집 가능 빌드(이름·색상·순서·목표 랭크), 현재 랭크·활성/비교 빌드 |
 | **인터랙티브 지도 (2종)** | `HA_MapBookmark`, `HA_map_pins` | 프로필별·층별·분류별(`quest`/`item`/`container`/`key`/`extract`/`bookmark`) 인터랙티브 마커(퀘스트/아이템 연결·메모) 및 기존 호환 `HA_map_pins` |
 | **재고·경제 기록 (5종)** | `HA_InventoryChange`, `HA_quotes`, `HA_raids`, `HA_professions`, `HA_recipe_jobs` | 프로필별 재고 동기화 되돌리기 이력(`profile_id`), 공용 상인 단가(`HA_quotes`), 프로필별 출격 손익·직업·제작법 연결(`profile_id`, 미분류 기존 기록 `profile_id=0` 보존) |
+| **외형·샤토 제작 (4종 · v2.5.0)** | `HA_CosmeticSchema`, `HA_CosmeticRequirement`, `HA_CraftingRecipe`, `HA_CraftingRequirement` | 캐릭터별 외형(스킨) 도안 발견·레벨업 해제·제작 완료 상태 및 필요 재료(`HA_Cosmetic*`), 9개 직업 5등급 샤토 제작/정제 레시피·`[` 스캔 저장 재료(`HA_Crafting*`, 외부 동기화 비대상·`INSERT OR IGNORE` 시드 보존) |
 | **런타임 뷰 (4종)** | `HA_V_ProfileStockSummary`, `HA_V_ActiveObjectiveNeeds`, `HA_V_BuildNextSteps`, `HA_V_QuestChainProgress` | 프로필 재고+사용가능 공용분 요약, 활성 퀘스트·목표 일괄 조회, 빌드 다음 투자 단계 조회, 프로필별 스토리 퀘스트 체인 진행 현황 조회 |
 
 `test_schema.py`는 런타임의 모든 `HA_` 테이블 및 `HA_V_` 뷰 DDL이 `Database/00_HungerAssistant_Schema_Master.sql`과 정확히 일치하는지 자동 검증합니다.
@@ -45,6 +46,10 @@
 | `IDX_HA_Raids_Profile` | `HA_raids(profile_id, id)` | 프로필별 출격 일지 최신순 조회 |
 | `IDX_HA_QuestChain_GiverOrder` | `HA_QuestChain(giver, chain_group, chain_order)` | NPC별 스토리 퀘스트 체인 순서 조회 |
 | `IDX_HA_QuestPrereq_Prereq` | `HA_QuestPrerequisite(prereq_quest_id, quest_id)` | 선행 퀘스트 DAG 역탐색·후행 판별 |
+| `IDX_HA_CosmeticSchema_CharStatus` | `HA_CosmeticSchema(character_key, status)` | 활성 캐릭터 외형(스킨) 상태별 조회 |
+| `IDX_HA_CosmeticReq_Item` | `HA_CosmeticRequirement(item_id, schema_id)` | 아이템 호버·슬롯 판정 시 스킨 재료 배치 조회 |
+| `IDX_HA_CraftingRecipe_ProfTier` | `HA_CraftingRecipe(profession, min_skill_level)` | 장착 직업별 현재/다음 등급 레시피 조회 |
+| `IDX_HA_CraftingReq_Item` | `HA_CraftingRequirement(item_id, recipe_key)` | 아이템별 제작/정제 재료 매핑 배치 조회 |
 
 ---
 

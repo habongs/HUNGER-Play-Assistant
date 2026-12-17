@@ -42,14 +42,14 @@ _PROF_KO_BY_KEY: dict[str, str] = {
     "gunsmith": "총기 장인",
 }
 
-# Ordered carefully so longer compound names ('총기 장인', '복식 제작자') match BEFORE short tokens ('장인').
+# Ordered carefully so longer compound names ('총기 장인', '장비 장인', '복식 제작자') match BEFORE short tokens ('장인').
 _PROF_SCAN_ORDER: tuple[tuple[str, tuple[str, ...]], ...] = (
-    ("gunsmith", ("총기장인", "총기 장인", "총포공", "gunsmith")),
-    ("outfitter", ("복식제작자", "복식 제작자", "장비제작자", "장비 제작자", "의상제작자", "재봉사", "outfitter")),
-    ("scavenger", ("수집가", "스캐빈저", "고물상", "약탈자", "scavenger")),
+    ("gunsmith", ("총기장인", "총기 장인", "총포제작자", "총포 제작자", "총포공", "gunsmith")),
+    ("outfitter", ("복식제작자", "복식 제작자", "장비장인", "장비 장인", "장비제작자", "장비 제작자", "의상제작자", "재봉사", "outfitter")),
+    ("scavenger", ("수집가", "수색꾼", "스캐빈저", "고물상", "약탈자", "scavenger")),
     ("naturalist", ("박물학자", "자연학자", "naturalist")),
     ("conservator", ("보존가", "복원가", "conservator")),
-    ("metallurgist", ("야금술사", "금속공", "대장장이", "metallurgist")),
+    ("metallurgist", ("야금술사", "금속공예가", "금속 공예가", "금속공", "대장장이", "metallurgist")),
     ("physician", ("의사", "의무관", "치료사", "약제사", "physician")),
     ("cook", ("요리사", "조리사", "cook")),
     ("artificer", ("장인", "기술자", "발명가", "artificer")),

@@ -92,6 +92,7 @@ HIDDEN_IMPORTS: tuple[str, ...] = (
     "core.matching_math",
     "core.native_ocr",
     "core.overlay_engine",
+    "core.profession_cosmetics",
     "core.raid_analytics",
     "core.safety_gate",
     "core.system_tray",
@@ -101,6 +102,7 @@ HIDDEN_IMPORTS: tuple[str, ...] = (
     "core.win32_window",
     "core.sample_collector",
     "games.hunger",
+    "games.hunger.cosmetic_craft_ocr",
     "games.hunger.growth_ocr",
     "vision_v2",
 )

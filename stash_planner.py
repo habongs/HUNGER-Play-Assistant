@@ -334,12 +334,13 @@ def plan_stash_cleanup(
             )
             continue
 
-        # 2. Quantity-based protection (exact active + optional future quest + personal target)
+        # 2. Quantity-based protection (exact active + optional future quest + personal target + discovered skins)
         active_keep = dec.required_total if (dec.has_active_quest and dec.required_total is not None) else 0
         future_keep = dec.future_known_qty_sum if (prot_future and dec.future_known_qty_sum > 0) else 0
+        cosmetic_keep = dec.cosmetic_required_qty if (dec.cosmetic_needed and dec.cosmetic_required_qty) else 0
         quest_keep = active_keep + future_keep
         personal_keep = dec.personal_target if (dec.personal_target is not None and dec.personal_target > 0) else 0
-        needed_keep = max(quest_keep, personal_keep)
+        needed_keep = max(quest_keep + cosmetic_keep, personal_keep)
         keep_qty = min(stash_qty, needed_keep)
         keep_stacks = math.ceil(keep_qty / stack) if keep_qty > 0 else 0
         keep_slots = keep_stacks * cells_per_stack
@@ -358,6 +359,8 @@ def plan_stash_cleanup(
                 reasons.append(f"진행 중 퀘스트 필요 {active_keep}개")
             if future_keep > 0:
                 reasons.append(f"미래 퀘스트 예정 {future_keep}개")
+            if cosmetic_keep > 0:
+                reasons.append(f"외형(스킨) 재료 {cosmetic_keep}개")
             if personal_keep > 0 and personal_keep >= quest_keep:
                 reasons.append(f"개인 목표 {personal_keep}개")
             if only_full and stack > 1 and tail > 0:
