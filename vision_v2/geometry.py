@@ -273,16 +273,30 @@ def read_slot_quantity(bgr: np.ndarray, x: int, y: int, sw: int, sh: int) -> tup
         return None, marker, None
     ink = {(int(u) + 52, int(v) + 58) for v, u in zip(ink_ys, ink_xs)}
     figures = sorted(c for c in _components(ink) if c[3] - c[1] >= 6)
-    if not 1 <= len(figures) <= 2 or not 72 <= figures[-1][2] <= 74:
+    if not 1 <= len(figures) <= 3 or not 71 <= figures[-1][2] <= 75:
         return None, marker, None
-    if len(figures) == 2 and not 1 <= figures[1][0] - figures[0][2] <= 3:
+    if len(figures) >= 2:
+        for i in range(len(figures) - 1):
+            gap = figures[i + 1][0] - figures[i][2]
+            if not 0 <= gap <= 4:
+                return None, marker, None
+    # Match exact vertical baseline first, then tolerate a uniform ±1px slot alignment shift
+    # (recovers bag / tool-belt / scaled slots whose detected y is off by 1 pixel).
+    value: int | None = None
+    for dy in (0, -1, 1):
+        cand = 0
+        ok = True
+        for left, top, right, bottom, area in figures:
+            form = _DIGITS.get((right - left, top - dy, bottom - dy))
+            if not form or not form[1] <= area <= form[2] or (not cand and not form[0]):
+                ok = False
+                break
+            cand = 10 * cand + form[0]
+        if ok:
+            value = cand
+            break
+    if value is None:
         return None, marker, None
-    value = 0
-    for left, top, right, bottom, area in figures:
-        form = _DIGITS.get((right - left, top, bottom))
-        if not form or not form[1] <= area <= form[2] or (not value and not form[0]):
-            return None, marker, None
-        value = 10 * value + form[0]
     qty = None if marker else value
     return qty, marker, value
 

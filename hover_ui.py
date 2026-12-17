@@ -61,10 +61,14 @@ AUTO = "HUNGER 자동 선택"
 PRICE_KEY = "hover.price.v1"
 ENGINE_KEY = "vision.engine.v1"
 ENGINE_LABELS = {
-    "legacy": "기본 엔진",
-    "opencv_v2": "OpenCV 엔진",
+    "legacy": "기본 엔진 (표준)",
+    "opencv_v2": "자체 비전 엔진 (Native SIMD)",
 }
-LABEL_TO_ENGINE = {v: k for k, v in ENGINE_LABELS.items()}
+LABEL_TO_ENGINE = {
+    **{v: k for k, v in ENGINE_LABELS.items()},
+    "기본 엔진": "legacy",
+    "OpenCV 엔진": "opencv_v2",
+}
 
 
 class HoverBar:

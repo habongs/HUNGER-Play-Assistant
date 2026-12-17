@@ -2,6 +2,7 @@
 
 from collections import defaultdict
 import json
+import re
 from statistics import median
 
 from recognition import _key, parse_lines
@@ -99,7 +100,48 @@ def _unique_jamo_preview_match(store, readings) -> str | None:
     return None
 
 
-def resolve_hover(store, icon, lines, alternative="", *, allow_fuzzy: bool = False):
+_TRAILING_OCR_NOISE = re.compile(r"\s+[Il|!\]\[]$")
+_ZERO_SPLIT_RE = re.compile(r"[0oO]([가-힣])")
+
+
+def _zero_split_preview_match(store, readings) -> str | None:
+    """Preview-only recovery when Windows OCR splits an 'ㅇ'-initial Hangul syllable into '0'+syllable
+    (e.g. '조잡한 0법풀' -> '조잡한 앰풀'). Strictly requires EXACTLY ONE active item match.
+    """
+    rows = list(store.db.execute("SELECT id, ko FROM items WHERE active=1"))
+    hits: set[str] = set()
+    for r in readings:
+        k = _key(r.text)
+        if not _ZERO_SPLIT_RE.search(k):
+            continue
+        # Replace each 0/o/O + Hangul pair with a wildcard matching any single 'ㅇ'-initial syllable (아..잏)
+        parts = _ZERO_SPLIT_RE.split(k)
+        # re.split with 1 capture group yields [lit0, grp0, lit1, grp1, ...]
+        pat_parts = [re.escape(parts[0])]
+        for idx in range(2, len(parts), 2):
+            pat_parts.append(r"[\uC544-\uC78F]")
+            pat_parts.append(re.escape(parts[idx]))
+        pat = re.compile("^" + "".join(pat_parts) + "$")
+        local_hits = {str(iid) for iid, ko in rows if ko and pat.match(_key(ko))}
+        if len(local_hits) > 1:
+            non_tut = {i for i in local_hits if not i.startswith("Tutorial_")}
+            if len(non_tut) == 1:
+                local_hits = non_tut
+        if len(local_hits) > 1:
+            return None
+        hits.update(local_hits)
+    return next(iter(hits)) if len(hits) == 1 else None
+
+
+def resolve_hover(
+    store,
+    icon,
+    lines,
+    alternative="",
+    *,
+    allow_fuzzy: bool = False,
+    visual_item_id: str | None = None,
+):
     """Distinguish a lookup from a new, reusable association."""
     if (len(lines) != 1 or not 0 < len(lines[0].strip()) <= 500
             or (icon is not None and (not isinstance(icon, bytes) or len(icon) != 75))):
@@ -112,17 +154,41 @@ def resolve_hover(store, icon, lines, alternative="", *, allow_fuzzy: bool = Fal
     spelling = False
     matched_id = None
     if not reading.exact:
-        # The Korean patch spells Ampoule with 풀. Common OCR/spelling reads
-        # with 플 can only preview the unique active item, never teach an icon.
-        if any(len(r.candidates) > 1 for r in readings):
-            return None, "ambiguous"
+        # Handle duplicate active Korean names (e.g. '아편' -> Epic Medicine vs Rare Generic)
+        # safely when our visual icon matcher already uniquely identifies one of the candidates.
+        ambig_cands: set[str] = set()
         for r in readings:
-            if "앰플" in r.text:
-                canonical, = parse_lines(store, [r.text.replace("앰플", "앰풀")])
-                if canonical.exact and len(canonical.candidates) == 1:
-                    spelling = True
-                    reading = canonical
-                    break
+            if len(r.candidates) > 1:
+                ambig_cands.update(r.candidates)
+        if ambig_cands:
+            if visual_item_id and visual_item_id in ambig_cands:
+                spelling = True
+                matched_id = visual_item_id
+            else:
+                return None, "ambiguous"
+        if not spelling:
+            for r in readings:
+                # 1. Strip isolated trailing OCR border artifacts (e.g. '해진자루 I' -> '해진자루').
+                cleaned_edge = _TRAILING_OCR_NOISE.sub("", r.text.strip())
+                if cleaned_edge and cleaned_edge != r.text.strip():
+                    c_edge, = parse_lines(store, [cleaned_edge])
+                    if c_edge.exact and len(c_edge.candidates) == 1:
+                        spelling = True
+                        reading = c_edge
+                        break
+                # 2. Korean patch spells Ampoule with 풀; OCR/spelling often reads 플.
+                if "앰플" in r.text:
+                    canonical, = parse_lines(store, [r.text.replace("앰플", "앰풀")])
+                    if canonical.exact and len(canonical.candidates) == 1:
+                        spelling = True
+                        reading = canonical
+                        break
+        if not spelling:
+            # 3. Hangul 'ㅇ'-initial syllable OCR split ('조잡한 0법풀' -> '조잡한 앰풀').
+            z_id = _zero_split_preview_match(store, readings)
+            if z_id:
+                spelling = True
+                matched_id = z_id
         if not spelling and allow_fuzzy:
             fuzzy_id = _unique_jamo_preview_match(store, readings)
             if fuzzy_id:

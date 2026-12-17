@@ -41,6 +41,8 @@ _SAMPLE_IMAGE_RE = re.compile(r"^/api/samples/([^/]+)/image$")
 _SAMPLE_ITEM_RE = re.compile(r"^/api/samples/([^/]+)$")
 _RAID_ITEM_RE = re.compile(r"^/api/economy/raids/(\d+)$")
 _MAP_PINS_RE = re.compile(r"^/api/maps/([a-z_]+)/pins$")
+_MAP_BOOKMARKS_RE = re.compile(r"^/api/maps/([a-z_]+)/bookmarks$")
+_MAP_BOOKMARK_ITEM_RE = re.compile(r"^/api/maps/bookmarks/(\d+)$")
 _MAP_IMAGE_RE = re.compile(r"^/api/maps/([a-z_]+)/image$")
 
 
@@ -283,6 +285,8 @@ def create_local_api_server(
                     self._send_json(HTTPStatus.OK, service.get_overlay_settings())
                 elif m := _MAP_PINS_RE.match(path):
                     self._send_json(HTTPStatus.OK, service.get_map_pins(m.group(1)))
+                elif m := _MAP_BOOKMARKS_RE.match(path):
+                    self._send_json(HTTPStatus.OK, service.list_map_bookmarks(m.group(1)))
                 elif m := _MAP_IMAGE_RE.match(path):
                     img_path = service.get_map_image_path(m.group(1))
                     data = img_path.read_bytes()
@@ -357,6 +361,8 @@ def create_local_api_server(
                     self._send_json(HTTPStatus.OK, service.save_map_pin_override(body))
                 elif path == "/api/maps/pin-reset":
                     self._send_json(HTTPStatus.OK, service.reset_map_pin_override(body))
+                elif path == "/api/maps/bookmarks":
+                    self._send_json(HTTPStatus.OK, service.save_map_bookmark(body))
                 elif path == "/api/settings/overlay":
                     self._send_json(HTTPStatus.OK, service.update_overlay_settings(body))
                 elif path == "/api/ai/config":
@@ -473,6 +479,8 @@ def create_local_api_server(
                     self._send_json(HTTPStatus.OK, service.delete_sample_by_id(unquote(m.group(1))))
                 elif m := _RAID_ITEM_RE.match(path):
                     self._send_json(HTTPStatus.OK, service.delete_raid_record(int(m.group(1))))
+                elif m := _MAP_BOOKMARK_ITEM_RE.match(path):
+                    self._send_json(HTTPStatus.OK, service.delete_map_bookmark(int(m.group(1))))
                 else:
                     self._send_json(HTTPStatus.NOT_FOUND, {"error": f"Unknown API endpoint: {path}"})
             except KeyError as exc:

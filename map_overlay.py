@@ -37,8 +37,15 @@ else:  # pragma: no cover
     HAS_CV2 = False
 
 from core.app_log import get_logger
+from core.map_bookmarks import (
+    PermanentMapBookmark,
+    cardinal_bearing_from,
+    list_permanent_bookmarks,
+    save_permanent_bookmark,
+)
+from core.overlay_engine import enforce_clickthrough_hwnd
 from hover_border import _MASK, _window_api, exclude_from_capture
-from quest_auto_sync import capture_window_region_bgr_fast
+from quest_auto_sync import capture_window_region_bgr_fast, frame_fingerprint
 from quest_map_guide import (
     EXPEDITION_MAPS,
     PRECISION_LABELS,
@@ -50,6 +57,16 @@ from core.win32_window import find_visible_game_window, get_active_window_bounds
 
 _LOG = get_logger("map_overlay")
 
+_REF_MAP_SIZE = 160
+_MAP_REF_FILES: dict[str, str] = {
+    "jacques_bridge": "Jacques Bridge.png",
+    "sarlat_farm": "Sarlat Farm.png",
+    "sombre_forest": "Sombre Forest.png",
+}
+_REF_GRAY_CACHE: dict[str, Any] = {}
+_FULL_VIEWPORT: tuple[float, float, float, float] = (0.0, 0.0, 1.0, 1.0)
+_VK_INSERT = 0x2D
+
 
 @dataclass(frozen=True)
 class DetectedInGameMap:
@@ -57,6 +74,193 @@ class DetectedInGameMap:
     map_rect: tuple[int, int, int, int]   # (mx, my, mw, mh) in client-frame coordinates
     title_raw: str
     elapsed_ms: float
+    viewport: tuple[float, float, float, float] = _FULL_VIEWPORT
+    viewport_score: float = 0.0
+
+
+def _load_ref_map_gray(map_id: str) -> Any:
+    """Load and cache the downscaled grayscale reference expedition map for zoom/pan tracking."""
+    if not HAS_CV2:
+        return None
+    mid = (map_id or "").strip().lower()
+    if mid in _REF_GRAY_CACHE:
+        return _REF_GRAY_CACHE[mid]
+    fname = _MAP_REF_FILES.get(mid)
+    if not fname:
+        _REF_GRAY_CACHE[mid] = None
+        return None
+    base = Path(__file__).resolve().parent / "Import" / "지도"
+    target = base / fname
+    if not target.is_file():
+        _REF_GRAY_CACHE[mid] = None
+        return None
+    try:
+        arr = cv2.imdecode(target.read_bytes(), cv2.IMREAD_COLOR)
+        if arr is None or arr.size == 0:
+            _REF_GRAY_CACHE[mid] = None
+            return None
+        gray = cv2.cvtColor(arr, cv2.COLOR_BGR2GRAY)
+        small = cv2.resize(gray, (_REF_MAP_SIZE, _REF_MAP_SIZE), interpolation=cv2.INTER_AREA).astype(np.float32)
+        _REF_GRAY_CACHE[mid] = small
+        return small
+    except Exception:
+        _REF_GRAY_CACHE[mid] = None
+        return None
+
+
+def prepare_ref_map_gray(ref_bgr: Any) -> Any:
+    """Convert any reference map BGR image to the canonical ``_REF_MAP_SIZE`` float32 template."""
+    if not HAS_CV2 or ref_bgr is None or getattr(ref_bgr, "size", 0) == 0:
+        return None
+    gray = cv2.cvtColor(ref_bgr, cv2.COLOR_BGR2GRAY) if ref_bgr.ndim == 3 else ref_bgr
+    return cv2.resize(gray, (_REF_MAP_SIZE, _REF_MAP_SIZE), interpolation=cv2.INTER_AREA).astype(np.float32)
+
+
+def _parchment_occupancy_ratio(parch_bgr: Any) -> float:
+    """Quickly verify the parchment map is still open inside the cached screen rect (~0.4 ms)."""
+    if not HAS_CV2 or parch_bgr is None or getattr(parch_bgr, "size", 0) == 0:
+        return 0.0
+    sub = parch_bgr[::8, ::8]
+    if sub.size == 0:
+        return 0.0
+    b = sub[:, :, 0].astype(np.int16)
+    g = sub[:, :, 1].astype(np.int16)
+    r = sub[:, :, 2].astype(np.int16)
+    parch = (r >= 105) & (g >= 98) & (b >= 82) & (np.abs(r - b) <= 58) & (r >= b - 18)
+    return float(np.mean(parch))
+
+
+def estimate_map_viewport(
+    parch_bgr: Any,
+    ref_gray: Any,
+    *,
+    min_score: float = 0.46,
+) -> tuple[tuple[float, float, float, float], float] | None:
+    """Estimate visible normalized viewport ``(vx0, vy0, vw, vh)`` on the zoomed/panned in-game map.
+
+    Uses multi-scale 2D FFT normalized cross-correlation (``TM_CCOEFF_NORMED``, invariant to
+    brightness/gamma shifts) of the central 56% parchment region against the cached reference map.
+    """
+    if not HAS_CV2 or parch_bgr is None or ref_gray is None:
+        return None
+    h, w = parch_bgr.shape[:2]
+    if h < 100 or w < 100:
+        return None
+
+    c0, c1 = 0.22, 0.78
+    crop_span = c1 - c0
+    crop = parch_bgr[int(h * c0):int(h * c1), int(w * c0):int(w * c1)]
+    if crop.size == 0:
+        return None
+    crop_gray = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY) if crop.ndim == 3 else crop
+    # Pre-shrink crop once to 112x112 so each scale template resize takes <0.1 ms
+    crop_base = cv2.resize(crop_gray, (112, 112), interpolation=cv2.INTER_AREA)
+    ref_h, ref_w = ref_gray.shape[:2]
+
+    best_score = -1.0
+    best_z = 1.0
+    best_loc = (0, 0)
+
+    def _probe(z: float) -> None:
+        nonlocal best_score, best_z, best_loc
+        tw = max(18, min(ref_w - 2, int(round((crop_span * ref_w) / z))))
+        th = max(18, min(ref_h - 2, int(round((crop_span * ref_h) / z))))
+        if tw >= ref_w or th >= ref_h:
+            return
+        q = cv2.resize(crop_base, (tw, th), interpolation=cv2.INTER_AREA).astype(np.float32)
+        res = cv2.matchTemplate(ref_gray, q, cv2.TM_CCOEFF_NORMED)
+        _, max_v, _, max_pt = cv2.minMaxLoc(res)
+        if max_v > best_score:
+            best_score = float(max_v)
+            best_z = z
+            best_loc = max_pt
+
+    for z in (1.0, 1.20, 1.44, 1.72, 2.05, 2.45, 2.95, 3.50):
+        _probe(z)
+    z0 = best_z
+    for mult in (0.90, 0.95, 1.05, 1.10):
+        zf = z0 * mult
+        if 0.96 <= zf <= 4.0:
+            _probe(zf)
+
+    if best_score < min_score:
+        return None
+    vw = 1.0 / best_z
+    vh = 1.0 / best_z
+    nx_c = best_loc[0] / float(ref_w)
+    ny_c = best_loc[1] / float(ref_h)
+    vx0 = nx_c - c0 * vw
+    vy0 = ny_c - c0 * vh
+    if best_z <= 1.06 and abs(vx0) <= 0.035 and abs(vy0) <= 0.035:
+        return _FULL_VIEWPORT, round(best_score, 4)
+    return (round(vx0, 4), round(vy0, 4), round(vw, 4), round(vh, 4)), round(best_score, 4)
+
+
+def identify_map_visually(parch_bgr: Any) -> tuple[str, tuple[float, float, float, float], float] | None:
+    """Identify which expedition map is shown even when zoomed in past the top-left title banner."""
+    if not HAS_CV2 or parch_bgr is None:
+        return None
+    ranked: list[tuple[float, str, tuple[float, float, float, float]]] = []
+    for mid in _MAP_REF_FILES:
+        ref_g = _load_ref_map_gray(mid)
+        if ref_g is None:
+            continue
+        est = estimate_map_viewport(parch_bgr, ref_g, min_score=0.52)
+        if est is not None:
+            vp, sc = est
+            ranked.append((sc, mid, vp))
+    if not ranked:
+        return None
+    ranked.sort(key=lambda t: t[0], reverse=True)
+    top_sc, top_mid, top_vp = ranked[0]
+    second_sc = ranked[1][0] if len(ranked) > 1 else 0.0
+    if top_sc >= 0.60 and (top_sc - second_sc) >= 0.10:
+        return top_mid, top_vp, top_sc
+    return None
+
+
+def project_norm_to_screen(
+    nx: float,
+    ny: float,
+    viewport: tuple[float, float, float, float],
+    map_screen_rect: tuple[int, int, int, int],
+) -> tuple[int, int, bool]:
+    """Project normalized map ``(nx, ny)`` through visible ``viewport`` into screen coords.
+
+    Returns ``(screen_x, screen_y, is_onscreen)``. Off-screen pins clamp to the parchment border.
+    """
+    vx0, vy0, vw, vh = viewport
+    mx, my, mw, mh = map_screen_rect
+    vw = max(0.05, float(vw))
+    vh = max(0.05, float(vh))
+    u = (float(nx) - float(vx0)) / vw
+    v = (float(ny) - float(vy0)) / vh
+    onscreen = (-0.01 <= u <= 1.01) and (-0.01 <= v <= 1.01)
+    cu = max(0.025, min(0.975, u))
+    cv = max(0.045, min(0.975, v))
+    sx = mx + int(round(cu * mw))
+    sy = my + int(round(cv * mh))
+    return sx, sy, onscreen
+
+
+def screen_to_norm_map(
+    cursor_xy: tuple[int, int],
+    viewport: tuple[float, float, float, float],
+    map_screen_rect: tuple[int, int, int, int],
+) -> tuple[float, float] | None:
+    """Inverse-project screen cursor coordinates onto normalized full-map coordinates ``(nx, ny)``."""
+    cx, cy = cursor_xy
+    mx, my, mw, mh = map_screen_rect
+    if mw <= 10 or mh <= 10:
+        return None
+    if not (mx <= cx <= mx + mw and my <= cy <= my + mh):
+        return None
+    vx0, vy0, vw, vh = viewport
+    u = (cx - mx) / float(mw)
+    v = (cy - my) / float(mh)
+    nx = max(0.01, min(0.99, float(vx0) + u * float(vw)))
+    ny = max(0.01, min(0.99, float(vy0) + v * float(vh)))
+    return round(nx, 4), round(ny, 4)
 
 
 def detect_ingame_map_rect(bgr) -> tuple[int, int, int, int] | None:
@@ -182,12 +386,13 @@ def detect_ingame_map(
     *,
     ocr_fn: Callable[[Any], str] | None = None,
 ) -> DetectedInGameMap | None:
-    """Detect the in-game expedition map rectangle and identify which map is currently displayed."""
+    """Detect the in-game expedition map rectangle, map ID, and live zoom/pan viewport."""
     t0 = time.perf_counter()
     rect = detect_ingame_map_rect(bgr)
     if rect is None:
         return None
     mx, my, mw, mh = rect
+    parch = bgr[my:my + mh, mx:mx + mw]
     # Top-left title banner region ('JACQUES BRIDGE', 'SARLAT FARM', 'SOMBRE FOREST')
     bx0 = mx + int(round(mw * 0.015))
     by0 = my + int(round(mh * 0.015))
@@ -198,10 +403,32 @@ def detect_ingame_map(
     reader = ocr_fn or _ocr_map_banner
     title_raw = (reader(banner) or "").strip()
     map_id = identify_map_id_from_text(title_raw)
-    if map_id is None:
-        return None
+    viewport = _FULL_VIEWPORT
+    vp_score = 0.0
+
+    if map_id is not None:
+        ref_g = _load_ref_map_gray(map_id)
+        if ref_g is not None:
+            est = estimate_map_viewport(parch, ref_g)
+            if est is not None:
+                viewport, vp_score = est
+    else:
+        # Fallback when the player pressed `]` while already zoomed past the title cartouche
+        vis = identify_map_visually(parch)
+        if vis is None:
+            return None
+        map_id, viewport, vp_score = vis
+        title_raw = title_raw or f"visual:{map_id}"
+
     elapsed = round((time.perf_counter() - t0) * 1000.0, 2)
-    return DetectedInGameMap(map_id=map_id, map_rect=rect, title_raw=title_raw, elapsed_ms=elapsed)
+    return DetectedInGameMap(
+        map_id=map_id,
+        map_rect=rect,
+        title_raw=title_raw,
+        elapsed_ms=elapsed,
+        viewport=viewport,
+        viewport_score=vp_score,
+    )
 
 
 def declutter_pin_positions(
@@ -258,14 +485,23 @@ class MapQuestOverlayWindow:
         self._visible = False
         self._map_id: str = ""
         self._screen_rect: tuple[int, int, int, int] = (0, 0, 0, 0)
+        self._viewport: tuple[float, float, float, float] = _FULL_VIEWPORT
         self._pins: list[ResolvedMapPin] = []
-        self._pin_coords: list[tuple[int, int]] = []  # Screen coordinates (px, py)
+        self._bookmarks: list[PermanentMapBookmark] = []
+        self._pin_coords: list[tuple[int, int]] = []  # Screen coordinates for quest pins
+        self._raw_pin_coords: list[tuple[int, int]] = []
+        self._pin_onscreen: list[bool] = []
+        self._bm_coords: list[tuple[int, int]] = []   # Screen coordinates for permanent bookmarks
+        self._bm_onscreen: list[bool] = []
         self._other_counts: dict[str, int] = {}
         self._hovered_idx: int | None = None
+        self._hovered_bm_idx: int | None = None
         if sys.platform == "win32":
             self.api = _window_api()
             self.api.GetCursorPos.argtypes = [ctypes.POINTER(wintypes.POINT)]
             self.api.GetCursorPos.restype = wintypes.BOOL
+            self.api.GetAsyncKeyState.argtypes = [ctypes.c_int]
+            self.api.GetAsyncKeyState.restype = ctypes.c_short
             self.win.attributes("-transparentcolor", _MASK)
             self.win.update_idletasks()
         else:
@@ -275,12 +511,39 @@ class MapQuestOverlayWindow:
     def visible(self) -> bool:
         return self._visible
 
+    @property
+    def viewport(self) -> tuple[float, float, float, float]:
+        return self._viewport
+
+    def _recompute_projected_coords(self) -> None:
+        raw_pins: list[tuple[int, int]] = []
+        on_pins: list[bool] = []
+        for p in self._pins:
+            sx, sy, on = project_norm_to_screen(p.nx, p.ny, self._viewport, self._screen_rect)
+            raw_pins.append((sx, sy))
+            on_pins.append(on)
+        self._raw_pin_coords = raw_pins
+        self._pin_onscreen = on_pins
+        self._pin_coords = declutter_pin_positions(raw_pins, self._screen_rect)
+
+        bm_coords: list[tuple[int, int]] = []
+        bm_on: list[bool] = []
+        for bm in self._bookmarks:
+            sx, sy, on = project_norm_to_screen(bm.nx, bm.ny, self._viewport, self._screen_rect)
+            bm_coords.append((sx, sy))
+            bm_on.append(on)
+        self._bm_coords = bm_coords
+        self._bm_onscreen = bm_on
+
     def show_map_pins(
         self,
         map_id: str,
         map_screen_rect: tuple[int, int, int, int],
         pins: list[ResolvedMapPin],
         other_counts: dict[str, int],
+        *,
+        bookmarks: list[PermanentMapBookmark] | None = None,
+        viewport: tuple[float, float, float, float] = _FULL_VIEWPORT,
     ) -> None:
         if sys.platform != "win32":
             raise RuntimeError("맵 퀘스트 오버레이는 Windows에서만 사용할 수 있습니다.")
@@ -290,18 +553,35 @@ class MapQuestOverlayWindow:
             return
         self._map_id = map_id
         self._screen_rect = map_screen_rect
+        self._viewport = viewport
         self._pins = list(pins)
+        self._bookmarks = list(bookmarks or [])
         self._other_counts = dict(other_counts)
         self._hovered_idx = None
-        self._raw_pin_coords = [
-            (mx + int(round(p.nx * mw)), my + int(round(p.ny * mh)))
-            for p in self._pins
-        ]
-        self._pin_coords = declutter_pin_positions(self._raw_pin_coords, map_screen_rect)
+        self._hovered_bm_idx = None
+        self._recompute_projected_coords()
         self._redraw()
 
+    def update_viewport(
+        self,
+        viewport: tuple[float, float, float, float],
+        *,
+        bookmarks: list[PermanentMapBookmark] | None = None,
+    ) -> None:
+        """Dynamically re-project pins and permanent bookmarks when the player zooms or pans."""
+        changed = False
+        if bookmarks is not None:
+            self._bookmarks = list(bookmarks)
+            changed = True
+        if any(abs(a - b) > 0.004 for a, b in zip(viewport, self._viewport)):
+            self._viewport = viewport
+            changed = True
+        if changed and self._visible:
+            self._recompute_projected_coords()
+            self._redraw()
+
     def update_hover_point(self, cursor_xy: tuple[int, int]) -> int | None:
-        """Update hovered pin index from cursor position; redraws ONLY when hovered pin changes."""
+        """Update hovered pin or bookmark index; redraws ONLY when hovered target changes."""
         if not self._visible:
             return None
         cx, cy = cursor_xy
@@ -312,10 +592,28 @@ class MapQuestOverlayWindow:
             if d2 <= best_d2:
                 best_d2 = d2
                 best_idx = idx
-        if best_idx != self._hovered_idx:
+        best_bm: int | None = None
+        if best_idx is None:
+            bm_d2 = 24 * 24
+            for bidx, (bx, by) in enumerate(self._bm_coords):
+                d2 = (cx - bx) ** 2 + (cy - by) ** 2
+                if d2 <= bm_d2:
+                    bm_d2 = d2
+                    best_bm = bidx
+        if best_idx != self._hovered_idx or best_bm != self._hovered_bm_idx:
             self._hovered_idx = best_idx
+            self._hovered_bm_idx = best_bm
             self._redraw()
         return best_idx
+
+    @staticmethod
+    def _edge_arrow(nx: float, ny: float, vp: tuple[float, float, float, float]) -> str:
+        vx0, vy0, vw, vh = vp
+        cx, cy = vx0 + vw * 0.5, vy0 + vh * 0.5
+        dx, dy = nx - cx, ny - cy
+        if abs(dx) > abs(dy):
+            return "▶" if dx > 0 else "◀"
+        return "▼" if dy > 0 else "▲"
 
     def _redraw(self) -> None:
         mx, my, mw, mh = self._screen_rect
@@ -323,16 +621,19 @@ class MapQuestOverlayWindow:
         canvas.delete("all")
         canvas.configure(width=mw, height=mh)
 
-        # 1. Subtle map border frame + top-right header status pill
+        # 1. Subtle map border frame + top-right header status pill (with live zoom indicator)
         canvas.create_rectangle(1, 1, mw - 2, mh - 2, outline="#53F291", width=2, tags="frame")
         info = EXPEDITION_MAPS.get(self._map_id)
         map_title = info.name_ko if info else self._map_id
+        zoom = 1.0 / max(0.1, float(self._viewport[2]))
+        zoom_tag = f" · {zoom:.1f}×" if zoom >= 1.08 else ""
         active_cnt = sum(1 for p in self._pins if p.is_active)
+        bm_tag = f" · 북마크 {len(self._bookmarks)}" if self._bookmarks else ""
         if active_cnt > 0:
-            hdr_text = f"[{map_title}] 진행 퀘스트 {active_cnt}곳 · 핀에 마우스 올리면 상세 설명 · ] / Esc 닫기"
+            hdr_text = f"[{map_title}{zoom_tag}] 진행 {active_cnt}곳{bm_tag} · Ins 북마크 추가 · ] 닫기"
             hdr_color = "#53F291"
         else:
-            hdr_text = f"[{map_title}] 진행 중 없음 · 주요 참고 지점 {len(self._pins)}곳 (F9로 일지 동기화) · ] 닫기"
+            hdr_text = f"[{map_title}{zoom_tag}] 참고 {len(self._pins)}곳{bm_tag} · Ins 북마크 추가 · ] 닫기"
             hdr_color = "#FBBF24"
         if self._other_counts:
             others = ", ".join(
@@ -352,9 +653,70 @@ class MapQuestOverlayWindow:
         )
         canvas.tag_raise(tid)
 
-        # 2. Draw all pins (with crisp connector tick back to true landmark when radially de-cluttered)
-        for idx, (pin, (spx, spy), (rpx, rpy)) in enumerate(
-            zip(self._pins, self._pin_coords, getattr(self, "_raw_pin_coords", self._pin_coords))
+        # 2. Draw permanent user bookmarks (distinct diamonds/triangles, persistent across sessions)
+        for bidx, (bm, (sbx, sby), on_scr) in enumerate(
+            zip(self._bookmarks, self._bm_coords, self._bm_onscreen)
+        ):
+            rx = sbx - mx
+            ry = sby - my
+            is_hov = (bidx == self._hovered_bm_idx)
+            col = bm.color_hex or "#38BDF8"
+            rad = 11 if is_hov else 9
+            if not on_scr:
+                arr = self._edge_arrow(bm.nx, bm.ny, self._viewport)
+                tag_txt = f"{arr}{bm.symbol} {bm.label[:10]}"
+                bt = canvas.create_text(
+                    max(14, min(mw - 14, rx)), max(42, min(mh - 14, ry)),
+                    text=tag_txt, fill=col, font=("맑은 고딕", -10, "bold"), tags="bookmark",
+                )
+                bb = canvas.bbox(bt)
+                if bb:
+                    canvas.create_rectangle(
+                        bb[0] - 4, bb[1] - 2, bb[2] + 4, bb[3] + 2,
+                        fill="#0E191E", outline=col, width=1, tags="bookmark_bg",
+                    )
+                    canvas.tag_raise(bt)
+                continue
+            if is_hov:
+                canvas.create_oval(
+                    rx - rad - 4, ry - rad - 4, rx + rad + 4, ry + rad + 4,
+                    outline="#FFFFFF", width=2, tags="bookmark",
+                )
+            if bm.shape == "triangle":
+                pts = [rx, ry - rad - 1, rx - rad, ry + rad - 2, rx + rad, ry + rad - 2]
+                canvas.create_polygon(pts, fill="#111E24", outline=col, width=2, tags="bookmark")
+            elif bm.shape == "diamond":
+                pts = [rx, ry - rad - 1, rx + rad + 1, ry, rx, ry + rad + 1, rx - rad - 1, ry]
+                canvas.create_polygon(pts, fill="#111E24", outline=col, width=2, tags="bookmark")
+            else:
+                canvas.create_oval(
+                    rx - rad, ry - rad, rx + rad, ry + rad,
+                    fill="#111E24", outline=col, width=2, tags="bookmark",
+                )
+            canvas.create_text(
+                rx, ry, text=bm.symbol, fill=col,
+                font=("맑은 고딕", -10, "bold"), tags="bookmark",
+            )
+            lbl_x = rx + rad + 5
+            anchor = "w"
+            if lbl_x + 110 > mw:
+                lbl_x = rx - rad - 5
+                anchor = "e"
+            lt = canvas.create_text(
+                lbl_x, ry, text=bm.label[:14], anchor=anchor, fill=col,
+                font=("맑은 고딕", -10, "bold"), tags="bookmark_lbl",
+            )
+            lb = canvas.bbox(lt)
+            if lb:
+                canvas.create_rectangle(
+                    lb[0] - 4, lb[1] - 2, lb[2] + 4, lb[3] + 2,
+                    fill="#0E191E", outline=col, width=1, tags="bookmark_bg",
+                )
+                canvas.tag_raise(lt)
+
+        # 3. Draw all quest pins (with connector tick when de-cluttered, or edge arrow when zoomed off-screen)
+        for idx, (pin, (spx, spy), (rpx, rpy), on_scr) in enumerate(
+            zip(self._pins, self._pin_coords, getattr(self, "_raw_pin_coords", self._pin_coords), self._pin_onscreen)
         ):
             rx = spx - mx
             ry = spy - my
@@ -362,6 +724,24 @@ class MapQuestOverlayWindow:
             ty = rpy - my
             is_hov = (idx == self._hovered_idx)
             color = "#FBBF24" if pin.precision == "user_bookmark" else ("#53F291" if pin.is_active else "#53B4FF")
+            if not on_scr:
+                # Show edge arrow only for active quests (avoid cluttering edges with reference pins when zoomed)
+                if not pin.is_active and not is_hov:
+                    continue
+                arr = self._edge_arrow(pin.nx, pin.ny, self._viewport)
+                et = canvas.create_text(
+                    max(24, min(mw - 24, rx)), max(44, min(mh - 16, ry)),
+                    text=f"{arr} #{idx + 1} {pin.title_ko[:10]}",
+                    fill=color, font=("맑은 고딕", -10, "bold"), tags="pin",
+                )
+                eb = canvas.bbox(et)
+                if eb:
+                    canvas.create_rectangle(
+                        eb[0] - 4, eb[1] - 2, eb[2] + 4, eb[3] + 2,
+                        fill="#0E191E", outline=color, width=1, tags="pin_bg",
+                    )
+                    canvas.tag_raise(et)
+                continue
             if (rx - tx) ** 2 + (ry - ty) ** 2 > 9:
                 canvas.create_line(tx, ty, rx, ry, fill=color, width=1, dash=(2, 2), tags="pin")
                 canvas.create_oval(tx - 3, ty - 3, tx + 3, ty + 3, fill=color, outline="#111E24", width=1, tags="pin")
@@ -398,23 +778,67 @@ class MapQuestOverlayWindow:
                 )
                 canvas.tag_raise(lt)
 
-        # 3. Draw rich hover detail card for the hovered pin (on top of all pins!)
+        # 4. Draw rich hover detail card for hovered quest pin OR permanent bookmark
         if self._hovered_idx is not None and 0 <= self._hovered_idx < len(self._pins):
             self._draw_detail_card(canvas, self._hovered_idx, mw, mh, mx, my)
+        elif self._hovered_bm_idx is not None and 0 <= self._hovered_bm_idx < len(self._bookmarks):
+            self._draw_bookmark_card(canvas, self._hovered_bm_idx, mw, mh, mx, my)
 
         user = self.api
         hwnd = user.GetAncestor(self.win.winfo_id(), 2)
         if not hwnd:
             raise ctypes.WinError(ctypes.get_last_error())
-        required = 0x08000000 | 0x80000 | 0x80 | 0x20
-        user.SetWindowLongW(hwnd, -20, user.GetWindowLongW(hwnd, -20) | required)
-        if user.GetWindowLongW(hwnd, -20) & required != required:
+        if not enforce_clickthrough_hwnd(hwnd):
             self.hide()
             raise RuntimeError("클릭 통과 스타일을 적용할 수 없어 맵 퀘스트 오버레이를 숨겼습니다.")
-        exclude_from_capture(user, hwnd)
         if not user.SetWindowPos(hwnd, -1, mx, my, mw, mh, 0x10 | 0x40):
             raise ctypes.WinError(ctypes.get_last_error())
         self._visible = True
+
+    def _draw_bookmark_card(self, canvas: tk.Canvas, bidx: int, mw: int, mh: int, mx: int, my: int) -> None:
+        bm = self._bookmarks[bidx]
+        sbx, sby = self._bm_coords[bidx]
+        rx, ry = sbx - mx, sby - my
+        accent = bm.color_hex or "#38BDF8"
+        scope_ko = "계정 공용 영구 북마크" if bm.shared else "현재 캐릭터 북마크"
+
+        card_w = min(360, max(260, mw - 40))
+        pad = 12
+        wrap = card_w - pad * 2 - 4
+        lines_spec: list[tuple[str, tuple, str]] = [
+            (f"{bm.symbol} {bm.label}", ("맑은 고딕", -13, "bold"), "#FFFFFF"),
+            (f"{bm.category_label}  ·  {bm.bearing_ko} ({bm.bearing_deg}°)  ·  {scope_ko}", ("맑은 고딕", -11, "bold"), accent),
+        ]
+        if bm.memo:
+            lines_spec.append((bm.memo, ("맑은 고딕", -11), "#E6F0F3"))
+        lines_spec.append((f"좌표 ({bm.nx:.3f}, {bm.ny:.3f}) · 웹 [퀘스트 & 지도]에서 편집/삭제 가능", ("맑은 고딕", -10), "#8FA5AD"))
+
+        items = []
+        cy = pad
+        for txt, font, fg in lines_spec:
+            it = canvas.create_text(
+                pad + 4, cy, text=txt, anchor="nw", width=wrap, fill=fg, font=font, tags="card_txt",
+            )
+            bb = canvas.bbox(it) or (pad, cy, pad + wrap, cy + 16)
+            cy = bb[3] + 5
+            items.append(it)
+        card_h = cy + pad - 2
+        cx = rx + 20 if (rx + 20 + card_w <= mw - 8) else max(8, rx - 20 - card_w)
+        cy_top = max(46, min(ry - card_h // 3, mh - card_h - 8))
+        bg = canvas.create_rectangle(
+            cx, cy_top, cx + card_w, cy_top + card_h,
+            fill="#101D23", outline=accent, width=1, tags="card_bg",
+        )
+        bar = canvas.create_rectangle(
+            cx, cy_top, cx + 5, cy_top + card_h,
+            fill=accent, outline="", tags="card_bg",
+        )
+        for it in items:
+            canvas.move(it, cx, cy_top)
+        canvas.tag_raise(bg)
+        canvas.tag_raise(bar)
+        for it in items:
+            canvas.tag_raise(it)
 
     def _draw_detail_card(self, canvas: tk.Canvas, idx: int, mw: int, mh: int, mx: int, my: int) -> None:
         pin = self._pins[idx]
@@ -475,6 +899,7 @@ class MapQuestOverlayWindow:
     def hide(self) -> None:
         self._visible = False
         self._hovered_idx = None
+        self._hovered_bm_idx = None
         try:
             self.win.withdraw()
         except tk.TclError:
@@ -508,6 +933,13 @@ class MapQuestOverlayController:
         self._target_hwnd: int = 0
         self._bounds: tuple[int, int, int, int] = (0, 0, 0, 0)
         self._epoch: int = -1
+        self._map_id: str = ""
+        self._map_screen_rect: tuple[int, int, int, int] = (0, 0, 0, 0)
+        self._vp_tick: int = 0
+        self._vp_busy: bool = False
+        self._vp_last_fp: str = ""
+        self._vp_queue: queue.SimpleQueue = queue.SimpleQueue()
+        self._ins_was_down: bool = False
 
     @property
     def visible(self) -> bool:
@@ -583,25 +1015,114 @@ class MapQuestOverlayController:
 
         detected: DetectedInGameMap = payload
         pins, other_counts = resolve_map_quest_pins(self.app.s, detected.map_id)
+        bookmarks = list_permanent_bookmarks(self.app.s, detected.map_id)
         ox, oy, _bw, _bh = self._bounds
         mx, my, mw, mh = detected.map_rect
         map_screen_rect = (ox + mx, oy + my, mw, mh)
+        self._map_id = detected.map_id
+        self._map_screen_rect = map_screen_rect
+        self._vp_tick = 0
+        self._vp_busy = False
+        self._vp_last_fp = ""
+        self._ins_was_down = False
 
         if self.overlay is None:
             self.overlay = MapQuestOverlayWindow(self.app.root)
-        self.overlay.show_map_pins(detected.map_id, map_screen_rect, pins, other_counts)
+        self.overlay.show_map_pins(
+            detected.map_id,
+            map_screen_rect,
+            pins,
+            other_counts,
+            bookmarks=bookmarks,
+            viewport=detected.viewport,
+        )
         info = EXPEDITION_MAPS.get(detected.map_id)
         mname = info.name_ko if info else detected.map_id
         act_cnt = sum(1 for p in pins if p.is_active)
         _LOG.info(
-            "Map quest overlay shown: map=%s rect=%s active_pins=%d total_pins=%d (%.1fms)",
-            detected.map_id, detected.map_rect, act_cnt, len(pins), detected.elapsed_ms,
+            "Map quest overlay shown: map=%s rect=%s vp=%s active_pins=%d total_pins=%d bookmarks=%d (%.1fms)",
+            detected.map_id, detected.map_rect, detected.viewport, act_cnt, len(pins), len(bookmarks), detected.elapsed_ms,
         )
         self.status(
-            f"맵 퀘스트 표시 중 [{mname}] · 진행 {act_cnt}곳 (전체 {len(pins)}곳) · "
-            f"핀에 마우스 올리면 상세 공략 · ] 또는 Esc로 숨김"
+            f"맵 퀘스트 표시 중 [{mname}] · 진행 {act_cnt}곳 · 영구 북마크 {len(bookmarks)}개 · "
+            f"확대/이동 자동 추적 · Ins 커서 북마크 · ] 또는 Esc로 숨김"
         )
         self._schedule_hover_poll()
+
+    def add_bookmark_at_cursor(self, cursor_xy: tuple[int, int]) -> bool:
+        """Drop a permanent bookmark at the live cursor coordinate (zoom/pan aware)."""
+        if not self.visible or self.overlay is None or not self._map_id:
+            return False
+        norm_xy = screen_to_norm_map(cursor_xy, self.overlay.viewport, self._map_screen_rect)
+        if norm_xy is None:
+            return False
+        nx, ny = norm_xy
+        b_ko, b_deg = cardinal_bearing_from((0.5, 0.5), (nx, ny))
+        existing = list_permanent_bookmarks(self.app.s, self._map_id)
+        label = f"북마크 #{len(existing) + 1} ({b_ko})"
+        bm = save_permanent_bookmark(
+            self.app.s,
+            map_id=self._map_id,
+            nx=nx,
+            ny=ny,
+            label=label,
+            category="landmark",
+            memo=f"인게임 지도에서 Insert 키로 저장 ({b_ko} {b_deg}°)",
+            shared=True,
+        )
+        updated = list_permanent_bookmarks(self.app.s, self._map_id)
+        self.overlay.update_viewport(self.overlay.viewport, bookmarks=updated)
+        msg = f"[Ins] 영구 북마크 저장: {bm.label} ({nx:.2f}, {ny:.2f}) · 웹 지도에서 이름/분류 변경 가능"
+        self.status(msg)
+        self.toast(msg, bounds=self._bounds, color=bm.color_hex, duration_ms=2400)
+        return True
+
+    def _submit_viewport_refresh(self) -> None:
+        if self._vp_busy or not self.visible or not self._map_id:
+            return
+        ref_g = _load_ref_map_gray(self._map_id)
+        if ref_g is None:
+            return
+        rect = self._map_screen_rect
+        hwnd = self._target_hwnd
+        prev_fp = self._vp_last_fp
+        epoch = self._epoch
+        self._vp_busy = True
+
+        def worker():
+            try:
+                parch = capture_window_region_bgr_fast(rect, expected_hwnd=hwnd, require_foreground=True)
+                if parch is None:
+                    self._vp_queue.put(("skip", None, prev_fp, epoch))
+                    return
+                fp = frame_fingerprint(parch)
+                if fp and fp == prev_fp:
+                    self._vp_queue.put(("skip", None, fp, epoch))
+                    return
+                if _parchment_occupancy_ratio(parch) < 0.34:
+                    self._vp_queue.put(("closed", None, fp, epoch))
+                    return
+                est = estimate_map_viewport(parch, ref_g)
+                self._vp_queue.put(("vp", est[0] if est is not None else None, fp, epoch))
+            except Exception:
+                self._vp_queue.put(("skip", None, prev_fp, epoch))
+
+        threading.Thread(target=worker, daemon=True, name="MapViewportTrackWorker").start()
+
+    def _drain_viewport_queue(self) -> None:
+        try:
+            kind, payload, fp, epoch = self._vp_queue.get_nowait()
+        except queue.Empty:
+            return
+        self._vp_busy = False
+        if not self.visible or epoch != self._epoch or self.overlay is None:
+            return
+        self._vp_last_fp = fp
+        if kind == "closed":
+            self.hide("인게임 지도가 닫혀 맵 오버레이를 자동으로 숨겼습니다.")
+            return
+        if kind == "vp" and payload is not None:
+            self.overlay.update_viewport(payload)
 
     def _schedule_hover_poll(self) -> None:
         if self._hover_job is not None:
@@ -631,7 +1152,19 @@ class MapQuestOverlayController:
                 return
             pt = wintypes.POINT()
             if user.GetCursorPos(ctypes.byref(pt)):
-                self.overlay.update_hover_point((int(pt.x), int(pt.y)))
+                cxy = (int(pt.x), int(pt.y))
+                self.overlay.update_hover_point(cxy)
+                # Edge-triggered Insert key ONLY while `]` map overlay is visible -> drop permanent bookmark!
+                ins_down = bool(user.GetAsyncKeyState(_VK_INSERT) & 0x8000)
+                if ins_down and not self._ins_was_down:
+                    self.add_bookmark_at_cursor(cxy)
+                self._ins_was_down = ins_down
+            # Change-gated live zoom/pan viewport tracking & map auto-close (~every 320ms, 0ms when static)
+            self._drain_viewport_queue()
+            self._vp_tick += 1
+            if self._vp_tick >= 4:
+                self._vp_tick = 0
+                self._submit_viewport_refresh()
         except Exception:
             pass
         self._schedule_hover_poll()

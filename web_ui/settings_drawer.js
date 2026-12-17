@@ -208,10 +208,10 @@ export async function renderSettingsDrawer({
         </div>
 
         <label class="field-label" style="display:block; margin-bottom:12px">
-          인식 엔진
+          비전 인식 엔진 (Zero-OpenCV 자체 SIMD)
           <select id="set-engine" class="select-input" style="margin-top:4px; width:100%">
-            <option value="opencv_v2" ${ov.vision_engine === "opencv_v2" ? "selected" : ""}>OpenCV 하이브리드 (권장)</option>
-            <option value="legacy" ${ov.vision_engine === "legacy" ? "selected" : ""}>기본 엔진 (표준 라이브러리)</option>
+            <option value="opencv_v2" ${ov.vision_engine === "opencv_v2" ? "selected" : ""}>자체 경량 비전 엔진 (Native SIMD · 권장)</option>
+            <option value="legacy" ${ov.vision_engine === "legacy" ? "selected" : ""}>기본 레거시 엔진 (표준)</option>
           </select>
         </label>
 
@@ -276,7 +276,7 @@ export async function renderSettingsDrawer({
         <summary style="cursor:pointer; font-weight:700; color:var(--text-1)">고급 · 개발자 도구 (표본 수집 ${sampleCount}장 · 시스템)</summary>
         <div style="margin-top:10px; display:flex; flex-direction:column; gap:8px">
           <div class="muted mono" style="font-size:11.5px">
-            버전: v${esc(state.health?.version || "-")} · OpenCV: ${state.health?.has_opencv ? "ON" : "OFF"} · DB: ${esc(state.health?.db_revision || "-")}
+            버전: v${esc(state.health?.version || "-")} · 비전: ${esc(state.health?.runtime?.vision_backend || "native_simd")} · 오버레이: ${esc(state.health?.runtime?.overlay_engine || "native_argb_layered")} · DB: ${esc(state.health?.runtime?.db_revision || "-")}
           </div>
           <div class="chip-row" style="gap:6px">
             <button type="button" class="btn btn-ghost btn-sm" id="btn-samp-hk-on">F3 표본 수집 켜기</button>

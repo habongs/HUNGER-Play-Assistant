@@ -21,6 +21,7 @@ import tkinter as tk
 from typing import Callable
 
 from core.hud_context import HUD_CONTEXT_HEADERS
+from core.overlay_engine import enforce_clickthrough_hwnd
 from hover_border import _window_api, exclude_from_capture
 from core.win32_window import get_active_window_bounds
 
@@ -74,6 +75,7 @@ def build_hotkey_hud_entries(
     if context == "map":
         rows = [
             HotkeyHudEntry("]", "지도 핀 닫기", _CYAN, active=True),
+            HotkeyHudEntry("Ins", "커서 영구 북마크", _GREEN, active=True),
             HotkeyHudEntry("Esc", "오버레이 숨김", _AMBER, active=True),
             HotkeyHudEntry("F5", "퀘스트 동기화", _DIM),
         ]
@@ -126,7 +128,7 @@ def build_collapsed_whisper_text(
     r_clean = (radial_short or "").strip()
     has_radial = bool(r_clean and r_clean.upper() != "OFF")
     if context == "map":
-        return "] 지도 핀 닫기 · Esc 숨김"
+        return "] 지도 핀 닫기 · Ins 북마크 추가 · Esc 숨김"
     if context == "growth":
         return "[ 성장 가이드 닫기 · Esc 숨김"
     if not overlay_on:
@@ -277,15 +279,9 @@ class HotkeyHudWindow:
         if not hwnd:
             self.hide()
             return
-        # WS_EX_NOACTIVATE | WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_TRANSPARENT
-        required = 0x08000000 | 0x80000 | 0x80 | 0x20
-        cur_ex = user.GetWindowLongW(hwnd, -20)
-        if (cur_ex & required) != required:
-            user.SetWindowLongW(hwnd, -20, cur_ex | required)
-            if (user.GetWindowLongW(hwnd, -20) & required) != required:
-                self.hide()
-                raise RuntimeError("클릭 통과 스타일을 적용할 수 없어 단축키 안내 HUD를 숨겼습니다.")
-        exclude_from_capture(user, hwnd)
+        if not enforce_clickthrough_hwnd(hwnd):
+            self.hide()
+            raise RuntimeError("클릭 통과 스타일을 적용할 수 없어 단축키 안내 HUD를 숨겼습니다.")
         eff_pct = max(18, int(round(pct * 0.80))) if (collapsed and whisper_text) else pct
         alpha_byte = max(36, min(245, int(round(eff_pct * 2.55))))
         ctypes.windll.user32.SetLayeredWindowAttributes(hwnd, 0, alpha_byte, 0x02)  # LWA_ALPHA

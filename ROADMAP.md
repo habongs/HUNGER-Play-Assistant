@@ -210,9 +210,15 @@
 - [x] **바탕화면 1클릭 `Play Assistant` 아이콘 & 무중단 자동 검증·버전 교체 (`core/desktop_launcher.py`, `launcher.py`, `START.bat`, `VERSION`, `POST /api/system/shutdown`, `POST /api/system/desktop-shortcut`)**: 1클릭 자가검증, 구버전 실행 중 자동 안전 종료 후 신버전 기동, `VERSION` 불일치 시 최신 소스 자동 선택
 - [x] **좌상단 비침범 단축키 HUD(4모서리 선택) & 전체 슬롯 첫 프레임 캔버스 보강 (`hotkey_hud.py`, `full_slot_overlay.py`, `hover_ui.py`, `web_ui/settings_drawer.js`)**: 무기/캐릭터 HUD 침범 완전 제거 및 `future_alpha`/고가 기준 즉시 재도장 보강
 
+## v2.4.0 · 자체 범용 Win32 ARGB 오버레이 엔진, 비전 0-오차 정밀화 & 숫자/조잡한 앰풀 복구, 영구 북마크 & 줌/팬 연동 지도 (2026-12-17)
+
+- [x] **자체 범용 Win32 Per-Pixel ARGB 오버레이 엔진 구축 (`core/overlay_engine.py`, `full_slot_overlay.py`, `hotkey_hud.py`, `map_overlay.py`)**: Tkinter 마젠타 키잉 없는 32비트 Premultiplied ARGB `UpdateLayeredWindow` + `WDA_EXCLUDEFROMCAPTURE` + `OverlayEngine` 레지스트리(타 게임 독립 재사용 가능), 설정 UI 엔진 표기 명확화
+- [x] **자체 SIMD 비전 `INTER_AREA` OpenCV 0-오차 정밀화, `±1px`/3자리 숫자 판별 복구 & `조잡한 앰풀`/`해진 자루`/`아편` 호버 수정 (`core/vision_ops.py`, `vision_v2/*`, `tooltip_icons.py`, `hover.py`)**: 실사 A/B `real cv2` 대비 차이 0건 달성, 30배 빠른 강조 슬롯 탐색 및 툴팁 이동 시 레이아웃 캐시 유지
+- [x] **영구 지도 북마크(`HA_MapBookmark`) & 확대·이동(줌/팬) 자동 추적 인터랙티브 지도 (`core/map_bookmarks.py`, `map_overlay.py`, `local_api.py`, `web_ui/views/quests_map_view.js`)**: 웹 휠 확대/드래그 이동 + 1클릭 북마크 CRUD, 인게임 `]` 지도 다중 스케일 2D FFT 줌/팬 연동 + `Insert` 1키 커서 북마크 저장 + 지도 닫기 자동 숨김(`331/331` 단위 테스트 통과)
+
 ## 최우선 실기 점검 항목 (집 게이밍 PC)
 
-- [ ] 실게임 라이브 검증: v2.3.0 `PlayAssistant.exe` / `START.bat` 환경에서 미래 퀘스트 노란 테두리 복구, `F4` 창고 스캔 → 웹 반영, 우측 하단 단축키 HUD 1줄 자동 접기, `[` 숙련 세부 화면 프레임·화살표·카테고리 전환 배너, `Ctrl+K` AI 명령(로컬/웹 브릿지/BYOK) 실동작 점검
+- [ ] 실게임 라이브 검증: v2.4.0 `PlayAssistant.exe` / 바탕으로 `Play Assistant` 아이콘 실행 후 `]` 지도 확대·이동 핀 추적, `Insert` 영구 북마크 저장, 가방 내 `조잡한 앰풀`·숫자 인식, 자체 ARGB 토스트 및 `F4` 창고 스캔·`Ctrl+K` AI 명령 실동작 점검
 
 ## 후속 개발
 

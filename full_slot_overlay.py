@@ -30,6 +30,7 @@ from typing import Any, Callable
 
 from core.app_log import get_logger
 from core.frame_broker import SharedFrameBroker
+from core.overlay_engine import ArgbOverlaySurface, ArgbPainter, HAS_PIL, enforce_clickthrough_hwnd
 from hover_border import _MASK, _window_api, exclude_from_capture
 from quest_auto_sync import capture_window_region_bgr_fast, frame_fingerprint
 from recommendation import DEFAULT_PRICE, FUTURE_COLOR, evaluate_item
@@ -292,22 +293,31 @@ class FullSlotOverlayWindow:
 
 
 class OverlayToastWindow:
-    """Brief, non-activating click-through toast pill shown over the game window (e.g., F9 feedback)."""
+    """Brief, non-activating click-through toast pill rendered via PlayAssistant's native Win32 ARGB engine."""
 
     def __init__(self, root: tk.Misc):
         self.root = root
-        self.win = tk.Toplevel(root, bg=_MASK, takefocus=False)
-        self.win.withdraw()
-        self.win.overrideredirect(True)
-        self.win.geometry("1x1")
-        self.canvas = tk.Canvas(self.win, bg=_MASK, highlightthickness=0, borderwidth=0)
-        self.canvas.pack(fill="both", expand=True)
+        self._use_argb = bool(sys.platform == "win32" and HAS_PIL)
+        self._surface: ArgbOverlaySurface | None = ArgbOverlaySurface("toast") if self._use_argb else None
+        self.win: tk.Toplevel | None = None
+        self.canvas: tk.Canvas | None = None
         self._visible = False
         self._hide_job: str | None = None
-        if sys.platform == "win32":
-            self.api = _window_api()
-            self.win.attributes("-transparentcolor", _MASK)
-            self.win.update_idletasks()
+        if not self._use_argb:
+            self.win = tk.Toplevel(root, bg=_MASK, takefocus=False)
+            self.win.withdraw()
+            self.win.overrideredirect(True)
+            self.win.geometry("1x1")
+            self.canvas = tk.Canvas(self.win, bg=_MASK, highlightthickness=0, borderwidth=0)
+            self.canvas.pack(fill="both", expand=True)
+            if sys.platform == "win32":
+                self.api = _window_api()
+                self.win.attributes("-transparentcolor", _MASK)
+                self.win.update_idletasks()
+
+    @property
+    def hwnd(self) -> int:
+        return self._surface.hwnd if self._surface is not None else 0
 
     @property
     def visible(self) -> bool:
@@ -331,6 +341,40 @@ class OverlayToastWindow:
             self._hide_job = None
 
         msg = str(text).strip()[:96]
+        if self._use_argb and self._surface is not None:
+            probe = ArgbPainter(16, 16)
+            txt_w, _txt_h = probe.measure_text(msg, size=13, bold=True)
+            tw = max(220, min(660, txt_w + 38))
+            th = 38
+            p = ArgbPainter(tw, th)
+            # Smooth rounded glass pill with anti-aliased border and glowing accent strip
+            p.rounded_panel(
+                0, 0, tw - 1, th - 1,
+                radius=9, fill="#0D181E", fill_alpha=236, outline=color, outline_alpha=235, width=1,
+            )
+            p.rounded_panel(
+                3, 5, 7, th - 6,
+                radius=2, fill=color, fill_alpha=255, outline=None, width=0,
+            )
+            p.text(18, th // 2, msg, color="#F4F9FB", alpha=255, size=13, bold=True, anchor="lm")
+
+            if bounds is not None:
+                bx, by, bw, _bh = bounds
+                ox = bx + max(12, (bw - tw) // 2)
+                oy = by + 18
+            else:
+                sw = self.root.winfo_screenwidth()
+                ox = max(12, (sw - tw) // 2)
+                oy = 22
+            if not self._surface.present(p.image, x=ox, y=oy, global_alpha=245):
+                self.hide()
+                return
+            self._visible = True
+            if duration_ms > 0:
+                self._hide_job = self.root.after(duration_ms, self.hide)
+            return
+
+        assert self.canvas is not None and self.win is not None
         canvas = self.canvas
         canvas.delete("all")
         tid = canvas.create_text(
@@ -356,14 +400,9 @@ class OverlayToastWindow:
 
         user = self.api
         hwnd = user.GetAncestor(self.win.winfo_id(), 2)
-        if not hwnd:
-            return
-        required = 0x08000000 | 0x80000 | 0x80 | 0x20
-        user.SetWindowLongW(hwnd, -20, user.GetWindowLongW(hwnd, -20) | required)
-        if user.GetWindowLongW(hwnd, -20) & required != required:
+        if not hwnd or not enforce_clickthrough_hwnd(hwnd):
             self.hide()
             return
-        exclude_from_capture(user, hwnd)
         user.SetWindowPos(hwnd, -1, ox, oy, tw, th, 0x10 | 0x40)
         self._visible = True
         if duration_ms > 0:
@@ -377,17 +416,24 @@ class OverlayToastWindow:
             except tk.TclError:
                 pass
             self._hide_job = None
-        try:
-            self.win.withdraw()
-        except tk.TclError:
-            pass
+        if self._surface is not None:
+            self._surface.hide()
+        if self.win is not None:
+            try:
+                self.win.withdraw()
+            except tk.TclError:
+                pass
 
     def destroy(self) -> None:
         self.hide()
-        try:
-            self.win.destroy()
-        except tk.TclError:
-            pass
+        if self._surface is not None:
+            self._surface.destroy()
+            self._surface = None
+        if self.win is not None:
+            try:
+                self.win.destroy()
+            except tk.TclError:
+                pass
 
 
 class FullSlotOverlaySession:

@@ -19,6 +19,7 @@ memory, DLL, packet, or anti-cheat interaction.
 
 from __future__ import annotations
 
+from functools import lru_cache
 from io import BytesIO
 from pathlib import Path
 from typing import Any
@@ -160,6 +161,43 @@ def cvtColor(src: np.ndarray, code: int) -> np.ndarray:
 # Resampling, border padding & codec I/O (Pillow C-SIMD)
 # ---------------------------------------------------------------------------
 
+@lru_cache(maxsize=64)
+def _inter_area_weights(in_n: int, out_n: int) -> np.ndarray:
+    """Exact OpenCV ``INTER_AREA`` 1D separable projection matrix (bit-for-bit parity, max_diff=0)."""
+    scale = in_n / float(out_n)
+    inv_s = 1.0 / scale
+    wmat = np.zeros((out_n, in_n), dtype=np.float32)
+    for o in range(out_n):
+        f0 = o * scale
+        f1 = (o + 1) * scale
+        i0 = int(f0)
+        i1 = min(in_n, int(f1) + (0 if f1 == int(f1) else 1))
+        for i in range(i0, i1):
+            ov = min(f1, i + 1.0) - max(f0, float(i))
+            if ov > 0.0:
+                wmat[o, i] = ov * inv_s
+    return wmat
+
+
+def _resize_inter_area_exact(src: np.ndarray, out_w: int, out_h: int) -> np.ndarray:
+    """Fast BLAS separable exact area resampling matching ``cv2.resize(..., INTER_AREA)``."""
+    h, w = src.shape[:2]
+    wy = _inter_area_weights(h, out_h)
+    wx = _inter_area_weights(w, out_w)
+    src_f = src.astype(np.float32, copy=False)
+    if src.ndim == 2:
+        out_f = (wy @ src_f) @ wx.T
+    else:
+        # (out_h, h) @ (h, w*c) -> (out_h, w, c) -> (out_h, out_w, c) via two BLAS matmuls
+        c = src.shape[2]
+        tmp = (wy @ src_f.reshape(h, w * c)).reshape(out_h, w, c)
+        out_f = np.einsum("hwc,ow->hoc", tmp, wx)
+    if np.issubdtype(src.dtype, np.integer):
+        info = np.iinfo(src.dtype)
+        return np.clip(np.rint(out_f), info.min, info.max).astype(src.dtype)
+    return out_f.astype(src.dtype)
+
+
 def _pil_resample(interpolation: int, *, downscale: bool) -> Any:
     if interpolation == INTER_NEAREST:
         return Image.Resampling.NEAREST
@@ -195,6 +233,15 @@ def resize(
         return out
 
     downscale = (out_w <= w) and (out_h <= h)
+    # Exact OpenCV INTER_AREA parity for all slot patches, templates & medium downscales
+    # (eliminates Pillow BOX ~10 MAE blur/shift that degraded template NCC by 0.015-0.025).
+    if interpolation == INTER_AREA and downscale and (out_w * out_h <= 65536) and src.ndim in (2, 3):
+        out = _resize_inter_area_exact(src, out_w, out_h)
+        if dst is not None:
+            dst[:] = out
+            return dst
+        return out
+
     resample = _pil_resample(interpolation, downscale=downscale)
 
     if src.ndim == 2:

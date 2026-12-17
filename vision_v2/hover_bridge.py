@@ -144,6 +144,7 @@ class OpenCVHoverWorker:
         self.total_ms = 0.0
         self.match_confidence: float | None = None
         self.match_source = ""
+        self.visual_match_id: str | None = None
         self.bag_total_slots: int | None = None
         self.bag_occluded_slots: int | None = None
         self.screen_type = "unknown"
@@ -248,11 +249,14 @@ class OpenCVHoverWorker:
     def _evaluate_match_confidence(self, patch: np.ndarray | None) -> None:
         self.match_confidence = None
         self.match_source = ""
+        self.visual_match_id = None
         if patch is None or self._library is None:
             return
         res = self._library.identify(patch, is_hover=True)
         self.match_confidence = round(float(res.score), 4)
         self.match_source = res.source
+        if res.item_id and not res.uncertain and float(res.score) >= 0.84:
+            self.visual_match_id = res.item_id
 
     def try_icon_first_on_frame(
         self,
@@ -338,6 +342,7 @@ class OpenCVHoverWorker:
         self.total_ms = 0.0
         self.match_confidence = None
         self.match_source = ""
+        self.visual_match_id = None
         self.bag_total_slots = None
         self.bag_occluded_slots = None
         self.screen_type = "unknown"

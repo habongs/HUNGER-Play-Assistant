@@ -81,6 +81,7 @@ class _LayoutCache:
     slot_thumbs: dict[tuple[str, int, int], np.ndarray]
     slot_cells: dict[tuple[str, int, int], DetectedCell]
     slot_results: dict[tuple[str, int, int], IdentifiedSlot | None]
+    structural_blocked: set[tuple[str, int, int]]
 
 
 def _slot_thumbnail(bgr: np.ndarray, x: int, y: int, w: int, h: int) -> np.ndarray:
@@ -134,8 +135,8 @@ class VisionV2Engine:
         else:
             return False
 
-        # 2. Verify tooltip appearance/disappearance/movement did not change occlusion.
-        # Fast-path: check cached grid cells first (< 1 ms) instead of scanning full 1920x1080 (87 ms).
+        # 2. Track hover tooltip movement in-place without throwing away the grid layout cache!
+        # Fast-path: check cached grid cells first (< 1 ms) instead of scanning full 1920x1080.
         hl = None
         for g in cache.grids:
             for c in g.cells:
@@ -145,13 +146,38 @@ class VisionV2Engine:
             if hl is not None:
                 break
         if hl is None:
-            if cache.tooltip_rect is not None:
-                return False
+            cur_rect = None
         else:
             tip = detect_tooltip(bgr, geom=cache.geom, slot=hl)
             cur_rect = tip.panel_rect if tip is not None else None
-            if cur_rect != cache.tooltip_rect:
-                return False
+        if cur_rect != cache.tooltip_rect:
+            cache.tooltip_rect = cur_rect
+            updated_grids: list[DetectedGrid] = []
+            for g in cache.grids:
+                new_cells: list[DetectedCell] = []
+                for c in g.cells:
+                    key = (g.region, c.x, c.y)
+                    is_struct = key in cache.structural_blocked
+                    overlaps_tip = (
+                        cur_rect is not None
+                        and rect_overlap_fraction((c.x, c.y, c.w, c.h), cur_rect) >= 0.08
+                    )
+                    if is_struct or overlaps_tip:
+                        occ_cell = replace(c, blocked=True, occluded=True, empty=False)
+                        cache.slot_cells[key] = occ_cell
+                        cache.slot_results[key] = None
+                        cache.slot_thumbs.pop(key, None)
+                        new_cells.append(occ_cell)
+                    elif c.blocked or c.occluded:
+                        # Tooltip moved away: clear occlusion so the fast loop re-analyzes ONLY this cell!
+                        uncovered = replace(c, blocked=False, occluded=False)
+                        cache.slot_cells[key] = uncovered
+                        cache.slot_thumbs.pop(key, None)
+                        new_cells.append(uncovered)
+                    else:
+                        new_cells.append(c)
+                updated_grids.append(replace(g, cells=tuple(new_cells)))
+            cache.grids = tuple(updated_grids)
         return True
 
     def _evaluate_hint(self, item_id: str | None, evaluate_hints: bool) -> Hint | None:
@@ -278,17 +304,29 @@ class VisionV2Engine:
                 identified.append(item_slot)
 
         if use_cache:
+            tip_rect0 = tooltip.panel_rect if tooltip is not None else None
+            struct_blocked: set[tuple[str, int, int]] = set()
+            for g in grids:
+                for cell in g.cells:
+                    if cell.blocked or cell.occluded:
+                        overlaps = (
+                            tip_rect0 is not None
+                            and rect_overlap_fraction((cell.x, cell.y, cell.w, cell.h), tip_rect0) >= 0.08
+                        )
+                        if not overlaps:
+                            struct_blocked.add((g.region, cell.x, cell.y))
             self._cache = _LayoutCache(
                 shape=bgr.shape[:2],
                 screen_type=screen_type,
                 geom=geom,
                 landmark=landmark,
                 grids=tuple(grids),
-                tooltip_rect=tooltip.panel_rect if tooltip is not None else None,
+                tooltip_rect=tip_rect0,
                 library_version=self.library.version,
                 slot_thumbs=slot_thumbs,
                 slot_cells=slot_cells,
                 slot_results=slot_results,
+                structural_blocked=struct_blocked,
             )
 
         elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)

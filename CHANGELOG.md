@@ -1,5 +1,20 @@
 # 변경 이력
 
+## v2.4.0 — 2026-12-17
+
+### 자체 범용 Win32 Per-Pixel ARGB 오버레이 엔진, 자체 SIMD 비전 `INTER_AREA` 0-오차 정밀화 & 숫자/조잡한 앰풀 복구, 영구 지도 북마크 & 확대·이동 자동 추적 `]` 지도
+- **자체 범용 Win32 Per-Pixel ARGB 오버레이 엔진 (`core/overlay_engine.py`, `full_slot_overlay.py`, `hotkey_hud.py`, `map_overlay.py`, `core/api_service.py`, `web_ui/settings_drawer.js`, `hover_ui.py`)**:
+  - 기존 여러 파일에 분산돼 있던 Tkinter `-transparentcolor #ff00ff` 마젠타 키잉의 한계를 넘어, **Tkinter 없이 타 게임·앱에서도 독립 재사용 가능한 순수 Win32 32비트 Premultiplied ARGB(`UpdateLayeredWindow` + `ULW_ALPHA` + `WDA_EXCLUDEFROMCAPTURE` + `WS_EX_TRANSPARENT|NOACTIVATE`)** 오버레이 엔진(`ArgbOverlaySurface`, `ArgbPainter`, `OverlayEngine`, `enforce_clickthrough_hwnd`)을 구축했습니다.
+  - `OverlayToastWindow`를 네이티브 ARGB 둥근 글래스 토스트로 전환하고 공통 클릭 통과 가드를 통합했으며, `/api/health`에 `runtime.overlay_engine: "native_argb_layered"`를 노출하고 설정 UI의 혼동되던 `"OpenCV 엔진"` 표기를 **`자체 경량 비전 엔진 (Native SIMD · 권장)`**으로 명확히 정리했습니다.
+- **자체 SIMD 비전 엔진 OpenCV 0-오차 정밀화, 숫자 판별 복구 & `조잡한 앰풀`/`해진 자루`/`아편` 호버 수정 (`core/vision_ops.py`, `vision_v2/geometry.py`, `vision_v2/tooltip.py`, `vision_v2/engine.py`, `vision_v2/hover_bridge.py`, `tooltip_icons.py`, `hover.py`)**:
+  - `core/vision_ops.py`의 `INTER_AREA` 축소가 Pillow `BOX`(`max_diff=54, MAE=10.065`)를 사용해 기존 학습 템플릿 NCC를 `-0.015~-0.025` 떨어뜨리던 근본 원인을 찾아, 캐시 행렬 투영 기반 exact `INTER_AREA`(`max_diff=0, MAE=0.0` 비트 동일)로 교체해 실사 A/B 테스트에서 `real cv2` 대비 차이 `0건`을 달성했습니다.
+  - `vision_v2/geometry.py` `read_slot_quantity`에 일관된 `±1px` 수직/수평 정렬 허용과 3자리 스택(`1..999`) 지원을 추가해 가방·공구 벨트 숫자(`5`, `1` 등) 누락을 복구했습니다.
+  - `vision_v2/tooltip.py` `find_highlighted_slot`에 활성 강조 픽셀 타이트 ROI 크롭(30배 가속)을 적용하고, `vision_v2/engine.py` `_layout_still_valid`가 호버 툴팁 이동 시 전체 레이아웃 캐시를 버리지 않고 가림(`occluded`)만 제자리 갱신하도록 최적화했습니다.
+  - 실게임 `desktop.log`에서 확인된 Windows OCR 오독 `'조잡한 0법풀'`(`ㅇ` 초성 분할)→`조잡한 앰풀`(`ID_Med_Ampoule_Common`), 끝 테두리 노이즈 `'해진자루 I'`→`해진 자루`, 동명이인 `'아편'`(`ID_Med_Epic02` vs `ID_Rare_Opium`)의 시각 아이콘 분별을 조회 전용(템플릿 오염 금지)으로 추가했습니다.
+- **영구 지도 북마크(`HA_MapBookmark`) & 확대·이동(줌/팬) 자동 추적 인터랙티브 지도 (`core/map_bookmarks.py`, `quest_map_guide.py`, `map_overlay.py`, `core/api_service.py`, `local_api.py`, `web_ui/api.js`, `web_ui/views/quests_map_view.js`, `web_ui/styles.css`, `hotkey_hud.py`)**:
+  - 기존 `HA_MapBookmark` 테이블을 스키마 변경 없이 재사용(`source='user_bookmark'`, `related_quest_id=''`, 퀘스트 좌표 보정과 완전 격리)해 6종 카테고리(`탈출구 ▲`·`파밍 ◆`·`열쇠 ✦`·`주요 아이템 ▲`·`거점 ★`·`퀘스트 ●`), 계정 공용/캐릭터 전용 스코프, 8방위/각도(`남 180°` 등), 메모를 저장하는 영구 북마크 CRUD API(`/api/maps/<map_id>/bookmarks`, `POST/DELETE`)를 구현했습니다.
+  - 웹 `퀘스트 & 지도` 탭에 **마우스 휠 확대(100%~350%)·드래그 이동 + `+ 영구 북마크` 1클릭 배치·위치 이동·삭제**를 추가했고, 인게임 `]` 지도 오버레이에서는 **다중 스케일 2D FFT 뷰포트 추정(`estimate_map_viewport`, 1.0×~3.5× 줌·팬 오차 `< 0.009`)**으로 확대·이동 시 모든 퀘스트 핀과 영구 북마크가 지형에 정확히 연동되며, 화면 밖 핀 가장자리 화살표, `Insert` 키 커서 위치 즉시 북마크 저장, `M` 지도 닫기 자동 숨김을 지원합니다(`test_v240_overlay_engine_bookmarks_zoom_and_vision.py` 11건 포함 331/331 통과).
+
 ## v2.3.1 — 2026-12-17
 
 ### 바탕화면 1클릭 실행 아이콘, 자동 검증·버전 교체 런처, 좌상단 비침범 단축키 HUD & 전체 슬롯 캔버스 보강

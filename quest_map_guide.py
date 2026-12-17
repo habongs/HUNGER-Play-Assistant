@@ -219,7 +219,8 @@ def resolve_map_quest_pins(
     try:
         bm_rows = store.db.execute(
             """SELECT bookmark_id, map_key, pos_x, pos_y, category, label, memo, related_quest_id
-               FROM HA_MapBookmark WHERE profile_id IN (?, 0)""",
+               FROM HA_MapBookmark
+               WHERE profile_id IN (?, 0) AND COALESCE(source, '') != 'user_bookmark'""",
             (pid,),
         ).fetchall()
     except Exception:

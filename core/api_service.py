@@ -61,6 +61,13 @@ from hotkey_hud import (
     clamp_hud_auto_collapse_sec,
     normalize_hud_corner,
 )
+from core.map_bookmarks import (
+    BOOKMARK_CATEGORIES,
+    delete_permanent_bookmark,
+    list_permanent_bookmarks,
+    save_permanent_bookmark,
+)
+from core.overlay_engine import ENGINE_NAME as OVERLAY_ENGINE_NAME
 from core.vision_ops import BACKEND_NAME as VISION_BACKEND_NAME, HAS_NATIVE_VISION
 from quest_auto_sync import AutoQuestSyncController
 from quest_chain_seed import infer_passed_prerequisites_db, load_quest_chain_meta_db
@@ -70,7 +77,7 @@ from raid_briefing import build_raid_briefing
 from recommendation import DEFAULT_PRICE, evaluate_item
 from stash_planner import get_stash_config, plan_stash_cleanup, save_stash_config
 
-APP_VERSION = "2.3.1"
+APP_VERSION = "2.4.0"
 _MAP_IMAGE_FILES = {
     "jacques_bridge": "Jacques Bridge.png",
     "sarlat_farm": "Sarlat Farm.png",
@@ -255,6 +262,7 @@ class AssistantAPIService(PlatformAndSafetyAPIMixin):
                     "pid": os.getpid(),
                     "opencv_available": HAS_NATIVE_VISION,
                     "vision_backend": VISION_BACKEND_NAME,
+                    "overlay_engine": OVERLAY_ENGINE_NAME,
                     "active_profile_id": active_prof.profile_id,
                     "active_profile_tag": active_prof.display_tag,
                     "profile_epoch": int(getattr(self.store, "profile_epoch", 0)),
@@ -1024,6 +1032,7 @@ class AssistantAPIService(PlatformAndSafetyAPIMixin):
         with self._lock:
             self._sync_external()
             pins, other_counts = resolve_map_quest_pins(self.store, mid, include_reference_when_empty=True)
+            bookmarks = list_permanent_bookmarks(self.store, mid)
             info = EXPEDITION_MAPS[mid]
             try:
                 has_img = self.get_map_image_path(mid).is_file()
@@ -1036,6 +1045,8 @@ class AssistantAPIService(PlatformAndSafetyAPIMixin):
                 "has_image": has_img,
                 "image_url": f"/api/maps/{mid}/image" if has_img else None,
                 "other_maps_active": other_counts,
+                "bookmark_categories": list(BOOKMARK_CATEGORIES.values()),
+                "bookmarks": [b.to_dict() for b in bookmarks],
                 "pins": [
                     {
                         "quest_id": p.quest_id,
@@ -1132,6 +1143,76 @@ class AssistantAPIService(PlatformAndSafetyAPIMixin):
                 "message": "기본 검증 좌표로 되돌렸습니다.",
                 "map": self.get_map_pins(mid),
             }
+
+    def list_map_bookmarks(self, map_id: str) -> dict[str, Any]:
+        mid = (map_id or "").strip().lower()
+        if mid not in EXPEDITION_MAPS:
+            raise KeyError(f"알 수 없는 원정 지도입니다: {map_id}")
+        with self._lock:
+            self._sync_external()
+            bms = list_permanent_bookmarks(self.store, mid)
+            return {
+                "map_id": mid,
+                "categories": list(BOOKMARK_CATEGORIES.values()),
+                "bookmarks": [b.to_dict() for b in bms],
+            }
+
+    def save_map_bookmark(self, body: dict[str, Any]) -> dict[str, Any]:
+        if not isinstance(body, dict):
+            raise ValueError("JSON 객체 본문이 필요합니다.")
+        mid = str(body.get("map_id") or "").strip().lower()
+        if mid not in EXPEDITION_MAPS:
+            raise ValueError(f"올바른 원정 지도 ID가 아닙니다: {mid}")
+        raw_bid = body.get("bookmark_id")
+        bid = int(raw_bid) if (raw_bid is not None and str(raw_bid).strip() != "") else None
+        with self._lock:
+            self._sync_external()
+            bm = save_permanent_bookmark(
+                self.store,
+                map_id=mid,
+                nx=body.get("nx"),
+                ny=body.get("ny"),
+                label=str(body.get("label") or ""),
+                category=str(body.get("category") or "landmark"),
+                color_hex=str(body.get("color_hex") or ""),
+                memo=str(body.get("memo") or ""),
+                shared=bool(body.get("shared", True)),
+                bookmark_id=bid,
+            )
+            action = "수정" if bid is not None else "추가"
+            _LOG.info("Permanent map bookmark %s: id=%d map=%s label=%s (%.3f, %.3f)", action, bm.bookmark_id, mid, bm.label, bm.nx, bm.ny)
+            return {
+                "ok": True,
+                "bookmark": bm.to_dict(),
+                "message": f"영구 북마크 '{bm.label}'을(를) {action}했습니다 ({bm.bearing_ko} {bm.bearing_deg}°) · 인게임 ] 지도에도 즉시 표시됩니다.",
+                "map": self.get_map_pins(mid),
+            }
+
+    def delete_map_bookmark(self, bookmark_id: int, *, map_id: str = "") -> dict[str, Any]:
+        with self._lock:
+            self._sync_external()
+            row = self.store.db.execute(
+                "SELECT map_key FROM HA_MapBookmark WHERE bookmark_id=? AND source='user_bookmark'",
+                (int(bookmark_id),),
+            ).fetchone()
+            ok = delete_permanent_bookmark(self.store, int(bookmark_id))
+            if not ok:
+                raise KeyError(f"삭제할 영구 북마크를 찾지 못했습니다: {bookmark_id}")
+            resolved_mid = (map_id or "").strip().lower()
+            if not resolved_mid and row is not None:
+                mk = str(row["map_key"] or "").strip().lower()
+                for mid_k, info in EXPEDITION_MAPS.items():
+                    if info.name_en.lower() == mk or mid_k == mk:
+                        resolved_mid = mid_k
+                        break
+            payload: dict[str, Any] = {
+                "ok": True,
+                "deleted_id": int(bookmark_id),
+                "message": "영구 북마크를 삭제했습니다.",
+            }
+            if resolved_mid in EXPEDITION_MAPS:
+                payload["map"] = self.get_map_pins(resolved_mid)
+            return payload
 
     def get_overlay_settings(self) -> dict[str, Any]:
         with self._lock:
