@@ -18,6 +18,8 @@
   - **1단계 무료 로컬 한국어 파서(0ms·오프라인)**: 캐릭터 프로필 생성/전환, 레벨·숙련 포인트, 비전투 빌드/커스텀 스킬 순서, 2직업 레벨, 아이템 목표/보호, 오버레이 설정을 자연어로 즉시 해석합니다(전투 빌드 요청 시 비전투 정책을 안내하고 안전한 비전투 대안 제시).
   - **2단계 무료 웹 AI 프롬프트 브릿지(토큰 0원)**: 현재 프로필·공식 직업·허용 비전투 스킬 ID 스키마가 담긴 프롬프트를 1클릭 복사해 무료 ChatGPT/Gemini/Claude에 묻고, 돌아온 JSON을 엄격 검증·미리보기 후 1클릭 적용합니다.
   - **3단계 선택형 BYOK / 로컬 Ollama**: 무의존 `urllib.request`로 Google Gemini(AI Studio 무료 티어)·OpenAI 호환 API·로컬 Ollama(`127.0.0.1:11434`)를 직접 호출합니다. API 키는 로컬 SQLite에만 저장되며 응답에서는 마스킹되고, 모든 AI 출력은 허용 작업 화이트리스트 검증과 사용자 미리보기 확인을 거쳐야만 적용됩니다(`test_v230_future_fix_roadmap_hud_and_ai.py` 통과).
+- **EXE 빌드 파일 잠금 사전 차단 & `START.bat` 불완전 번들 폴백 (`build_tools/build_exe.py`, `START.bat`)**:
+  - 실행 중인 `PlayAssistant.exe`가 파일을 잠그고 있을 때 PyInstaller가 `_internal/games/`를 절반만 삭제하다 중단되지 않도록 사전 잠금 검사(`_check_target_unlocked`)를 추가했고, `START.bat`이 `_internal/games/hunger/game_spec.json` 존재 여부를 확인한 뒤 누락 시 소스 실행(`.venv\Scripts\pythonw.exe launcher.py`)으로 안전하게 폴백하도록 보강했습니다.
 
 ## v2.2.0 — 2026-12-17
 

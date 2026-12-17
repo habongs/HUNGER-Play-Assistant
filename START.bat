@@ -1,8 +1,10 @@
 @echo off
 cd /d "%~dp0"
 if exist "dist\PlayAssistant\PlayAssistant.exe" (
-    start "" "dist\PlayAssistant\PlayAssistant.exe" %*
-    exit /b 0
+    if exist "dist\PlayAssistant\_internal\games\hunger\game_spec.json" (
+        start "" "dist\PlayAssistant\PlayAssistant.exe" %*
+        exit /b 0
+    )
 )
 if exist "dist\PlayAssistant.exe" (
     start "" "dist\PlayAssistant.exe" %*

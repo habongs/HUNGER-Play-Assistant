@@ -234,6 +234,23 @@ def write_build_manifest(dist_dir: Path, built_records: list[dict], *, include_c
     return out
 
 
+def _check_target_unlocked(out_exe: Path) -> str | None:
+    """Return an error message if an existing EXE/folder appears locked by a running process."""
+    if not out_exe.exists():
+        return None
+    try:
+        with out_exe.open("r+b"):
+            pass
+    except PermissionError:
+        return (
+            f"실행 중인 '{out_exe.name}' 프로세스가 파일을 잠그고 있습니다. "
+            "기존 프로그램을 완전히 종료한 뒤 다시 빌드하세요 (불완전 삭제 방지)."
+        )
+    except OSError:
+        pass
+    return None
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Build standalone PlayAssistant.exe variants via PyInstaller.")
     parser.add_argument(
@@ -265,6 +282,11 @@ def main(argv: list[str] | None = None) -> int:
         print(" ", " ".join(cmd))
         if args.dry_run:
             continue
+
+        lock_err = _check_target_unlocked(prof.output_exe_path(dist_dir))
+        if lock_err:
+            print(f"[BLOCKED] {lock_err}", file=sys.stderr)
+            return 2
 
         proc = subprocess.run(cmd, cwd=str(ROOT))
         if proc.returncode != 0:

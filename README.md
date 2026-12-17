@@ -54,6 +54,7 @@
   - **`F4` 창고 스캔 단축키 & 우측 하단 단축키 HUD 1줄 자동 접기 (`app.py`, `hover_ui.py`, `mini_bar.py`, `hotkey_hud.py`, `web_ui/settings_drawer.js`)**: 포커스 미탈취 1키 창고/가방 누적 스캔 + 웹 `창고 & 루팅` 자동 전달, 설정 시간(기본 7초·0~30초) 경과 시 슬림 1줄 안내 바로 자동 접힘 및 문맥·상태 변화 시 자동 재펼침
   - **Lv.10→Lv.100(91pt) 단계별 숙련 로드맵 · 프레임/화살표/카테고리 전환 배너 · 서브 추천 (`core/mastery_roadmap.py`, `growth_scan_overlay.py`, `web_ui/views/growth_view.js`)**: 상위 카테고리→하위 스킬 순서(티어 누적 포인트 포함), 세부 화면 프레임 강조 + 다음 스킬 방향 화살표 + 타 카테고리 전환 안내 배너 + 만렙 잔여 포인트 서브 유틸리티 추천
   - **3단계 하이브리드 AI 자연어 명령 (`core/ai_commander.py`, `web_ui/ai_command_modal.js`, `/api/ai/*`, `Ctrl+K`)**: 1단계 무료 로컬 한국어 파서 · 2단계 무료 웹 AI 프롬프트 브릿지 · 3단계 BYOK(Gemini/OpenAI)/로컬 Ollama, 엄격한 비전투 허용 목록 검증 및 미리보기 후 사용자 확인 적용(`test_v230_future_fix_roadmap_hud_and_ai.py` 통과)
+  - **EXE 빌드 잠금 사전 차단 & `START.bat` 안전 폴백 (`build_tools/build_exe.py`, `START.bat`)**: 실행 중 `.exe` 파일 잠금 시 불완전 삭제를 사전 차단하고, 손상된 `dist/PlayAssistant` 감지 시 소스 런처(`launcher.py`)로 자동 폴백
 - [ ] (선택 토글 확장) 인게임 직접 오버레이와 병행 사용 가능한 **보조 모니터 인터랙티브 인벤토리 미러 보드(ON/OFF 공존 모드)** 추가
 - [ ] 실게임 라이브 확인: v2.3.0 미래 퀘스트 노란 테두리 복구, `F4` 창고 스캔, 우측 하단 1줄 자동 접기, `[` 숙련 세부 프레임·화살표·카테고리 전환 배너 및 `Ctrl+K` AI 명령 흐름 점검
 
