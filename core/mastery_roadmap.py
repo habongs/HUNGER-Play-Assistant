@@ -33,6 +33,10 @@ _SURPLUS_PRIORITY: dict[str, tuple[float, str, str]] = {
     "mastery_cunning_discerning": (95.0, "수색 속도", "상자 식별 속도 최대 +100% — 모든 파밍 루프 핵심 유틸리티"),
     "mastery_phys_iron_spine": (92.0, "가방 확장", "일반 인벤토리 +5칸 확장 — 원정당 반출 가치 직접 증가"),
     "mastery_cunning_alternate_escape": (88.0, "안전 탈출", "비밀 탈출구 해금 — 퀘스트 품목 안전 반출"),
+    "mastery_cunning_sling": (72.0, "장비 휴대", "추가 무기 휴대 슬롯 해금 — 반출 가치·유연성 보조"),
+    "mastery_cunning_money_grubber": (70.0, "주화 수익", "발견 주화 수량 증가 — 원정 수익률 직접 개선"),
+    "mastery_cunning_sneaky": (66.0, "은신 이동", "웅크림 이동 속도 증가 — 저소음 파밍 동선 단축"),
+    "mastery_cunning_scavenge": (56.0, "보급 회수", "조잡·중형 탄약 발견 수량 증가 — 보급비 절감"),
     "mastery_phys_endurance": (85.0, "이동 효율", "질주 스태미나 소모 -30% — 장거리 파밍·탈출 동선 단축"),
     "mastery_cunning_softly_softly": (82.0, "은신 파밍", "문·컨테이너 상호작용 소음 감소 — 솔로 안전성 강화"),
     "mastery_phys_catching_breath": (78.0, "스태미나 회복", "스태미나 회복 지연 단축 — 연속 파밍 템포 유지"),
@@ -390,6 +394,10 @@ def build_full_mastery_roadmap(
     active_stage = stages[active_idx] if active_idx is not None else None
 
     # Build per-branch sub-tree guides (for '[' branch overlay frames, arrows & switch banners)
+    earned_by_lvl = max(0, min(MAX_MASTERY_POINTS, int(prof.character_level or 1) - (FIRST_MASTERY_LEVEL - 1)))
+    unaccounted_pts = max(0, earned_by_lvl - rem_pts - invested_total)
+    synced_brs = guide.synced_branches(pid)
+
     branch_guides: dict[str, BranchSubTreeGuide] = {}
     for br in NON_COMBAT_BRANCHES:
         br_ko = BRANCH_SHORT_KO[br]
@@ -426,12 +434,21 @@ def build_full_mastery_roadmap(
             )
         else:
             br_done_core = all(s.completed for s in br_stages if s.phase == "core")
-            prefix = f"✔ {br_ko} 핵심 단계 완료!" if (br_done_core and any(s.phase == "core" for s in br_stages)) else f"⏭ 현재 우선 카테고리는 [{active_stage.branch_ko}]"
-            switch_banner = (
-                f"{prefix} → [뒤로] → [{active_stage.branch_ko}] 계열로 이동해 "
-                f"'{active_stage.skill_name_ko} {active_stage.current_rank}→{active_stage.target_rank}' 투자!"
-            )
-            progress_banner = f"[{br_ko}] 참고 보기 · 다음 전체 순서: Stage {active_stage.stage_num} [{active_stage.branch_ko}]"
+            other_br_synced = (active_stage.branch in synced_brs) or (actual_branch_pts.get(active_stage.branch, 0) > 0)
+            if not br_done_core and not other_br_synced and invested_total == 0 and unaccounted_pts >= 3:
+                # Never falsely nag the player to level a skill in an UNSCANNED branch when points were already spent!
+                switch_banner = (
+                    f"⚠ [{active_stage.branch_ko}] 미스캔 (미반영 {unaccounted_pts}pt 추정) — "
+                    f"[{active_stage.branch_ko}] 탭에서 [ 한 번 눌러 실제 랭크 동기화 · 현재 [{br_ko}] 추천 표시"
+                )
+                progress_banner = f"[{br_ko}] 현재 탭 우선순위 표시 중 ([{active_stage.branch_ko}] 미동기화)"
+            else:
+                prefix = f"✔ {br_ko} 핵심 단계 완료!" if (br_done_core and any(s.phase == "core" for s in br_stages)) else f"⏭ 현재 우선 카테고리는 [{active_stage.branch_ko}]"
+                switch_banner = (
+                    f"{prefix} → [뒤로] → [{active_stage.branch_ko}] 계열로 이동해 "
+                    f"'{active_stage.skill_name_ko} {active_stage.current_rank}→{active_stage.target_rank}' 투자!"
+                )
+                progress_banner = f"[{br_ko}] 참고 보기 · 다음 전체 순서: Stage {active_stage.stage_num} [{active_stage.branch_ko}]"
 
         # Active & next skill IDs inside THIS branch for frame + directional arrow rendering
         br_incomplete_skills = [s for s in br_stages if not s.completed and s.skill_id]
@@ -490,7 +507,6 @@ def build_full_mastery_roadmap(
             steps=tuple(step_dicts),
         )
 
-    earned_by_lvl = max(0, min(MAX_MASTERY_POINTS, int(prof.character_level or 1) - (FIRST_MASTERY_LEVEL - 1)))
     core_total_pts = invested_total + core_remaining
     lv100_summary = (
         f"Lv.10→100 총 {MAX_MASTERY_POINTS}pt 예산 · 현재 투자 {invested_total}pt · "

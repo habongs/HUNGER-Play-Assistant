@@ -28,6 +28,10 @@ VERIFIED_DATE: str = str(_MG_DATA["verified_date"])
 GAME_BUILD: str = str(_MG_DATA["game_build"])
 DEFAULT_SOURCE_NOTE: str = str(_MG_DATA["default_source_note"])
 PRECISION_LABELS: dict[str, str] = {str(k): str(v) for k, v in _MG_DATA["precision_labels"].items()}
+MAP_LANDMARKS: dict[str, tuple[dict[str, Any], ...]] = {
+    str(mid): tuple(dict(entry) for entry in entries)
+    for mid, entries in (_MG_DATA.get("map_landmarks") or {}).items()
+}
 
 
 @dataclass(frozen=True)

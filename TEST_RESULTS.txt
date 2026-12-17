@@ -412,3 +412,18 @@ PASS: 337/337 unittest cases (initial full discover caught concurrent SQLite wri
 PASS: verify.py (907 items / 11,398 strings per version / 907 mapped / 290 changed / 0 held) and verify_planner.py (65 quest labels / 136 requirements).
 PASS: build_tools/build_exe.py --profile standard (dist/PlayAssistant/PlayAssistant.exe, 6.26 MB, Zero-OpenCV native_simd, VERSION.txt=2.5.0, includes core.profession_cosmetics & games.hunger.cosmetic_craft_ocr & games/hunger/data/profession_and_cosmetics.json): 3/3 game pack --smoke-test PASS (hunger, tarkov, tactical_fps).
 NOT TESTED IN LIVE GAME YET: Live HUNGER gameplay feel of M/Esc instant map dismiss & Tab/Esc instant stash/hover dismiss, live '[' hotkey capture on Appearance ('외형') & Château Crafting/Refining screens, live purple ('스')/teal ('직') slot borders over borderless HUNGER, QHD/DPI scaling, and game policy approval.
+
+v2.6.0 2D Similarity Map Camera (1.0x-4.5x Wide Zoom Tracking & 4x Pin Preview Thumbnail), Full-Slot '직'/'스' Colored Borders & Dynamic Mastery 3x3 Visual Rank Scanner (2026-12-17 KST)
+Environment: Windows 11 x64, Python 3.13.17, Tk 8.6.15, SQLite 3.50.4, PowerShell 5.1; .venv with numpy 2.5.5, pillow 13.0.0, pyinstaller 6.22.3 (Zero-OpenCV native_simd; cv2 excluded in EXE builds).
+PASS: Real live-game video frame offline verification (녹음_2026-12-17_211714.mp4 & 212208.mp4 — local temp frames only, never committed):
+- Sarlat Farm 1.0x (1918x1078): detect_ingame_map_rect=(449,29,1022,1022), MapCamera score=0.8817, Chapel (0.735,0.625) -> (1204,654).
+- Sarlat Farm 1.5x zoomed wide: detect_ingame_map_rect=(200,7,1520,1065), MapCamera score=0.8227 (auto-ID without banner OCR: 0.9739), patch-480 incremental 102.6ms, Chapel -> (1316,706).
+- Sarlat Farm 2.0x full-screen 16:9: detect_ingame_map_rect=(0,7,1918,1065), MapCamera score=0.8077 (auto-ID without banner OCR: 0.9498), patch-480 incremental 113.2ms, Chapel -> (1428,764).
+- build_pin_preview_pil('sarlat_farm', Aristocratic Vice): crisp 236x136 4x magnified inset centered on Chapel of Weeping Virgins southern porch doorway with tactical crosshair.
+PASS: Real Steam Mastery Cunning screenshot offline verification (20261217212453_1.jpg on cloned temp DB; live DB untouched; screenshot never committed):
+- 9/9 tiles classified with 100.0% accuracy: Discerning=5, Sling=1, Alternate Escape=1, Softly Softly=0, Scavenge=0, Efficient=0, Money Grubber=0, Sneaky=0, Pinpoint=0 (locked), remaining_points=2, branch='cunning', node_boxes=9; roadmap dynamically advances past completed Discerning/Alternate Escape to Physiology Iron Spine (0->5); before scanning Cunning, Physiology displays non-nagging unsynced sync banner ('⚠ [기교] 미스캔').
+PASS: compileall (-q -l .).
+PASS: 345/345 unittest cases in 92.147 s (0 failures, 0 errors, 0 skips; includes 8 new tests in test_v260_map_camera_slot_tags_and_mastery_scan.py).
+PASS: verify.py (907 items / 11,398 strings per version / 907 mapped / 290 changed / 0 held) and verify_planner.py (65 quest labels / 136 requirements).
+PASS: build_tools/build_exe.py --profile standard (dist/PlayAssistant/PlayAssistant.exe, 6.28 MB, Zero-OpenCV native_simd, VERSION.txt=2.6.0): 3/3 game pack --smoke-test PASS (hunger ExitCode=0, tarkov ExitCode=0, tactical_fps ExitCode=0).
+NOT TESTED IN LIVE GAME YET: Live HUNGER gameplay verification of v2.6.0 `]` map wheel zoom/pan pin tracking & 4x hover preview card, live stash/bag `'직'`/`'스'` colored slot borders, live `[` scan inside Cunning/Physiology/Survival Mastery tabs, QHD/DPI scaling, and game policy approval.

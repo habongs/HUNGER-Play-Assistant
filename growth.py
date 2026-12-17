@@ -202,6 +202,45 @@ class GrowthGuide:
     def __init__(self, store):
         self.store = store
         self.db = store.db
+        self._ensure_latest_skill_catalog()
+
+    def _ensure_latest_skill_catalog(self) -> None:
+        """Idempotently refresh HA_Skill catalog rows (e.g. new Tier 1-3 tiles) without touching HA_UserSkill."""
+        try:
+            row = self.db.execute(
+                "SELECT 1 FROM HA_Skill WHERE skill_id='mastery_cunning_sling' LIMIT 1"
+            ).fetchone()
+            if row is None:
+                from migrations import seed_growth_catalog
+                with self.db:
+                    seed_growth_catalog(self.db)
+        except Exception:
+            pass
+
+    def synced_branches(self, profile_id: int | None = None) -> set[str]:
+        """Return branch keys whose real skill ranks have been scanned or updated for this profile."""
+        pid = self._pid(profile_id)
+        raw = self.store.get(f"mastery.synced_branches.p{pid}", "[]")
+        try:
+            items = json.loads(raw or "[]")
+            if isinstance(items, list):
+                return {str(x).strip().lower() for x in items if str(x).strip()}
+        except (ValueError, TypeError):
+            pass
+        return set()
+
+    def mark_branch_synced(self, branch: str, profile_id: int | None = None) -> None:
+        br = (branch or "").strip().lower()
+        if not br:
+            return
+        pid = self._pid(profile_id)
+        cur = self.synced_branches(pid)
+        if br not in cur:
+            cur.add(br)
+            self.store.set(
+                f"mastery.synced_branches.p{pid}",
+                json.dumps(sorted(cur), ensure_ascii=False),
+            )
 
     def _pid(self, profile_id: int | None = None) -> int:
         return self.store.active_profile_id if profile_id is None else int(profile_id)
@@ -275,7 +314,7 @@ class GrowthGuide:
 
     def set_user_skill_rank(self, skill_id: str, rank: int, profile_id: int | None = None) -> None:
         pid = self._pid(profile_id)
-        sk = self.db.execute("SELECT max_rank FROM HA_Skill WHERE skill_id=?", (skill_id,)).fetchone()
+        sk = self.db.execute("SELECT max_rank, branch FROM HA_Skill WHERE skill_id=?", (skill_id,)).fetchone()
         if sk is None:
             raise ValueError("알 수 없는 스킬 ID입니다.")
         max_r = int(sk["max_rank"])
@@ -289,6 +328,8 @@ class GrowthGuide:
                        current_rank=excluded.current_rank, updated_at=CURRENT_TIMESTAMP""",
                 (pid, skill_id, rank),
             )
+        if sk["branch"]:
+            self.mark_branch_synced(str(sk["branch"]), pid)
 
     def set_active_build(self, build_id: str, profile_id: int | None = None) -> None:
         pid = self._pid(profile_id)

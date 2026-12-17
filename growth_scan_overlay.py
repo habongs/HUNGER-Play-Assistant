@@ -366,12 +366,13 @@ class GrowthScanOverlayWindow:
         if not msg:
             return
         c = self.canvas
-        banner_col = _WARN_AMBER if is_switch else accent
-        fill_col = "#24190C" if is_switch else "#0D2027"
-        txt = _short(msg, 78)
+        is_sync_warn = msg.startswith("⚠")
+        banner_col = "#38BDF8" if is_sync_warn else (_WARN_AMBER if is_switch else accent)
+        fill_col = "#0C1E28" if is_sync_warn else ("#24190C" if is_switch else "#0D2027")
+        txt = _short(msg, 82)
         tid = c.create_text(
             bw // 2, 86, text=txt, anchor="center",
-            fill="#FEF3C7" if is_switch else _TEXT_FG,
+            fill="#E0F2FE" if is_sync_warn else ("#FEF3C7" if is_switch else _TEXT_FG),
             font=("맑은 고딕", -13, "bold"),
         )
         tb = c.bbox(tid) or (bw // 2 - 220, 72, bw // 2 + 220, 100)
@@ -432,7 +433,13 @@ class GrowthScanOverlayWindow:
             c.create_oval(px, py, px + 24, py + 24, fill=bg_col, outline="#0C151B", width=2)
             c.create_text(px + 12, py + 12, text=label, fill=fg_col, font=("맑은 고딕", -12, "bold"))
 
-            if not sk.completed:
+            if sk.completed:
+                done_pill = f"✔ {sk.current_rank}/{sk.max_rank}"
+                rx = min(bw - 60, fx1 + 4)
+                ry = max(6, fy0)
+                c.create_rectangle(rx, ry, rx + 50, ry + 18, fill="#0D221B", outline="#34D399", width=1)
+                c.create_text(rx + 25, ry + 9, text=done_pill, fill="#34D399", font=("맑은 고딕", -10, "bold"))
+            else:
                 rank_pill = f"{sk.current_rank}→{sk.target_rank}"
                 rx = min(bw - 56, fx1 + 4)
                 ry = max(6, fy0)

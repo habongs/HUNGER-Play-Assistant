@@ -222,9 +222,15 @@
 - [x] **9개 직업 5등급(Lv.1/75/150/225/300) 활용·예정 재료 & 외형(스킨) 재료 추적 DB·추천 통합 (`core/profession_cosmetics.py`, `games/hunger/data/profession_and_cosmetics.json`, `recommendation.py`, `hover_border.py`, `full_slot_overlay.py`, `stash_planner.py`, `Database/00_HungerAssistant_Schema_Master.sql`)**: 신규 SQLite 테이블 4종(`HA_CosmeticSchema`, `HA_CosmeticRequirement`, `HA_CraftingRecipe`, `HA_CraftingRequirement`), `수색꾼`/`장비 장인` 별칭 보강, 163종 직업 제작법 + 129종 외형 도안 자동 판별, 호버·전체 슬롯(`스`/`직`)·창고 정리 보호·웹 `캐릭터 & 성장` 로드맵 통합
 - [x] **`[` 키 인게임 `외형` 및 `샤토 제작/정제` OCR 자동 스캔 (`games/hunger/cosmetic_craft_ocr.py`, `growth_scan_overlay.py`, `/api/cosmetics`, `/api/professions/materials`)**: 도안 발견 외형 재료(`더러운 바지 ×2`, `걸쇠 갈고리 ×2`), 레벨업 해제(`Lv.40`), 샤토 기술 레벨(`Lv.2`/`Lv.3`) 및 한/영 Y축 정렬 `Required Materials`(`0/3`, `0/2`) 자동 저장 (실제 Steam 스크린샷 5/5 100% 검증 완료)
 
+## v2.6.0 · 2D 유사 변환 지도 카메라(와이드 줌 추적 · 4× 썸네일), 전체 슬롯 `'직'`/`'스'` 태그 & 숙련 3×3 타일 동적 스캐너 (2026-12-17)
+
+- [x] **2D 유사 변환 지도 카메라, 16:9 와이드 줌 실시간 추적 & 핀 호버 4× 확대 지점 썸네일 (`map_overlay.py`, `quest_map_guide.py`, `games/hunger/data/map_guides.json`)**: Frozen EXE 상위 경로 참조 지도 자동 탐색 + 최초 1.0× 자동 캐시, `MapCamera(tx, ty, sx, sy)` 다중 스케일 2D FFT 중앙 패치 증분 추적(실게임 영상 1.0×/1.5×/2.0× 픽셀 고정 검증), 39개 지명 OCR 앵커 솔버, `236×136` 4× 확대 지점 썸네일(로컬 커스텀 `pin_thumbs` 지원)
+- [x] **전체 슬롯 `'직'`(청록 `#2DD4BF`) · `'스'`(보라 `#C084FC`) 색상 테두리 & 1글자 태그 (`full_slot_overlay.py`, `recommendation.py`)**: 장착 2직업 현재·다음 등급 재료 전체 및 미등록 제작법(`직`) + 외형(스킨) 재료·도안(`스`)을 70% 반투명 보조 레이어(`미`/`스`/`직`)로 표시, 호버 카드 색상·배지 일치 및 퀘스트/고가 우선순위 유지
+- [x] **숙련 3×3 타일 자동 랭크 스캐너 & 미동기화 계열 보호 (`games/hunger/growth_ocr.py`, `games/hunger/data/growth_seed.json`, `growth.py`, `core/mastery_roadmap.py`, `growth_scan_overlay.py`)**: 3× 반전 헤더 OCR + 설명문 폴백 + 금색 테두리/빨간 자물쇠/빈 `'0'` 3×3 시각 판독(실제 `기교` 스크린샷 9/9 타일 100% 정확 동기화), `mastery.synced_branches` 미스캔 보호 배너, 완료 타일 `✔ 5/5` 표시 및 동적 로드맵 진행
+
 ## 최우선 실기 점검 항목 (집 게이밍 PC)
 
-- [ ] 실게임 라이브 검증: v2.5.0 `PlayAssistant.exe` / 바탕화면 `Play Assistant` 아이콘 실행 후 `M`/`Tab`/`Esc` 30ms 즉시 숨김, `외형`·`샤토 제작/정제` 화면 `[` 라이브 스캔, `]` 지도 확대·이동 핀 추적 + `Alt+B` 영구 북마크, 가방 내 `조잡한 앰풀`·숫자 인식, `F4` 창고 스캔·`Ctrl+K` AI 명령 실동작 점검
+- [ ] 실게임 라이브 검증: v2.6.0 `PlayAssistant.exe` / 바탕화면 `Play Assistant` 아이콘 실행 후 `]` 지도 휠 확대·이동 실시간 핀 추적 및 호버 4× 썸네일, 창고·가방 `'직'`/`'스'` 테두리, 숙련 `기교`/`신체` `[` 자동 랭크 동기화, `M`/`Tab`/`Esc` 30ms 즉시 숨김, QHD 배율 및 게임사 정책 허용 여부 확인
 
 ## 후속 개발
 

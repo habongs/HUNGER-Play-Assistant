@@ -991,15 +991,28 @@ def evaluate_item(store, item_id: str, high_price: int = DEFAULT_PRICE) -> ItemD
             )
         else:
             advice_detail = f"[{cache.profile_tag}] 기준가 {price:,}동 (고가 기준 {high_price:,}동 이상)"
-    # 7. Neutral / category advice (or upcoming future main quest highlight)
+    # 7. Neutral / category advice (or upcoming future main quest / skin / profession highlight)
     else:
         kind = "neutral"
+        is_prof_highlight = bool(
+            (prof_mat or prof_next_tier)
+            and not (item["category"] == "Recipes" and recipe_known)
+        )
         if future_objs:
             badge = (
                 f"미래 퀘스트 ×{future_required_total}"
                 if (future_required_total is not None and not future_qty_uncertain)
                 else "미래 퀘스트"
             )
+        elif cos_needed:
+            badge = "스킨 도안" if (cos_hit and cos_hit.get("is_drop_blueprint")) else "스킨 재료"
+        elif is_prof_highlight:
+            if item["category"] == "Recipes":
+                badge = "직업 제작법"
+            elif prof_mat:
+                badge = "직업 재료"
+            else:
+                badge = "직업(다음 등급)"
         else:
             badge = "일반"
         advice_label, base_detail = _non_quest_advice(item, recipe_known, cache.unresolved_en, stock_uncertain)
@@ -1098,7 +1111,18 @@ def evaluate_item(store, item_id: str, high_price: int = DEFAULT_PRICE) -> ItemD
     card_title = f"{_short_name(item['ko'])} · {badge}"
     card_detail = "\n".join(card_lines)
 
-    card_color = FUTURE_COLOR if (kind == "neutral" and future_objs) else COLORS[kind]
+    is_prof_color = bool(
+        (prof_mat or prof_next_tier)
+        and not (item["category"] == "Recipes" and recipe_known)
+    )
+    if kind == "neutral" and future_objs:
+        card_color = FUTURE_COLOR
+    elif kind == "neutral" and cos_needed:
+        card_color = COSMETIC_COLOR
+    elif kind == "neutral" and is_prof_color:
+        card_color = PROFESSION_COLOR
+    else:
+        card_color = COLORS[kind]
 
     return ItemDecision(
         profile_id=cache.profile_id,

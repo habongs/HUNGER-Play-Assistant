@@ -6,6 +6,8 @@ Field Container slot using the shared `recommendation.evaluate_item()` engine:
   - Red   (#FF6068, 'Q?') : active quest needing qty/stock/conflict verification
   - Amber (#FBBF24, '미') : upcoming future main quest ('reference_candidate') item
   - Blue  (#53B4FF, '₩')  : high-value item (catalog unit price >= threshold)
+  - Purple(#C084FC, '스') : cosmetic skin required material or unlearned cosmetic blueprint
+  - Teal  (#2DD4BF, '직') : equipped profession crafting material (current & next tier) or unlearned recipe
   - Gray  (optional)      : neutral/satisfied items (hidden by default to avoid clutter)
 
 Strictly non-combat & EAC-safe:
@@ -47,6 +49,7 @@ else:
 
 
 _INVENTORY_SCREENS = frozenset({"stash_split", "weapon_locker", "standalone_inventory", "field_container"})
+_SECONDARY_OVERLAY_TAGS = frozenset({"미", "스", "직"})
 
 
 @dataclass(frozen=True)
@@ -60,7 +63,7 @@ class SlotOverlayMark:
     name_ko: str
     kind: str           # 'essential' | 'quest' | 'quest_ready' | 'valuable' | 'neutral'
     color: str
-    tag: str            # 'Q!' | 'Q?' | '미' | '₩' | '보' | ''
+    tag: str            # 'Q!' | 'Q?' | '미' | '₩' | '보' | '스' | '직' | ''
     qty: int | None
     score: float
 
@@ -99,6 +102,10 @@ def build_slot_marks(
             continue
 
         is_future = bool(dec.kind == "neutral" and dec.future_quests)
+        is_prof_use = bool(
+            (dec.profession_material or dec.profession_next_tier)
+            and not (dec.category == "Recipes" and dec.recipe_known)
+        )
         if dec.kind == "essential":
             tag = "Q!" if dec.has_active_quest else "보"
             color = dec.color
@@ -114,7 +121,7 @@ def build_slot_marks(
         elif dec.cosmetic_needed:
             tag = "스"
             color = COSMETIC_COLOR
-        elif dec.profession_material and (dec.category == "Recipes" and not dec.recipe_known):
+        elif is_prof_use:
             tag = "직"
             color = PROFESSION_COLOR
         elif show_neutral:
@@ -270,8 +277,8 @@ class FullSlotOverlayWindow:
         if self._visible and sig == self._last_signature:
             return
 
-        future_marks = [m for m in marks if m.tag == "미"]
-        primary_marks = [m for m in marks if m.tag != "미"]
+        future_marks = [m for m in marks if m.tag in _SECONDARY_OVERLAY_TAGS]
+        primary_marks = [m for m in marks if m.tag not in _SECONDARY_OVERLAY_TAGS]
 
         shown_primary = self._paint_layer(self.win, self.canvas, primary_marks, bounds, alpha=255)
         shown_future = self._paint_layer(
@@ -630,13 +637,15 @@ class FullSlotOverlaySession:
             q_cnt = sum(1 for m in marks if m.tag in ("Q!", "Q?"))
             f_cnt = sum(1 for m in marks if m.tag == "미")
             v_cnt = sum(1 for m in marks if m.tag == "₩")
+            s_cnt = sum(1 for m in marks if m.tag == "스")
+            p_cnt = sum(1 for m in marks if m.tag == "직")
             self.status(
                 f"전체 슬롯 표시 중 ({analysis.screen_type}) · 강조 {len(marks)}칸 "
-                f"[Q {q_cnt} / 미래 {f_cnt} / 고가 {v_cnt}] · {analysis.elapsed_ms:.0f}ms"
+                f"[Q {q_cnt} / 미래 {f_cnt} / 고가 {v_cnt} / 스킨 {s_cnt} / 직업 {p_cnt}] · {analysis.elapsed_ms:.0f}ms"
             )
             _LOG.info(
-                "Full-slot overlay shown: screen=%s marks=%d (Q=%d future=%d val=%d) %.1fms",
-                analysis.screen_type, len(marks), q_cnt, f_cnt, v_cnt, analysis.elapsed_ms,
+                "Full-slot overlay shown: screen=%s marks=%d (Q=%d future=%d val=%d skin=%d prof=%d) %.1fms",
+                analysis.screen_type, len(marks), q_cnt, f_cnt, v_cnt, s_cnt, p_cnt, analysis.elapsed_ms,
             )
         else:
             self.overlay.hide()

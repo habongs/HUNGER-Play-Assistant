@@ -1,14 +1,17 @@
-"""On-demand `]` key in-game map quest pin overlay with cursor-hover detail cards.
+"""On-demand `]` key in-game map quest pin & permanent bookmark overlay (v2.6.0).
 
-Strict EAC-safe & zero-FPS-impact design:
-  - Strictly on-demand: ZERO background capture/OCR when hidden (0% CPU/FPS impact)
-  - Triggered only when the user presses `]` (or the UI button) while the in-game map is open
-  - Detects the square parchment map border `(mx, my, mw, mh)` at any resolution/scale
-    and reads ONLY the top-left title cartouche via one fast OCR call
-  - Renders click-through pins (`WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WDA_EXCLUDEFROMCAPTURE`)
-    and polls ONLY `GetCursorPos()` (0.05 ms) while open to show a detailed quest card when
-    hovering a pin
-  - Hides immediately on `]`, `Esc`, `F6`, focus loss, or character profile switch
+Architecture (Leaflet CRS.Simple / 2D Similarity Camera + OCR Landmark Anchor):
+  - Strictly on-demand & EAC-safe: ZERO background capture/OCR when hidden (0% CPU/FPS)
+  - Models the in-game map as a continuous 2D similarity camera ``(tx, ty, sx, sy)`` over
+    the FULL game client window ``(ox, oy, bw, bh)``, handling BOTH 1.0x centered square
+    maps AND zoomed wide/full-screen 16:9 maps (1.0x -> 4.5x) seamlessly!
+  - Multi-path reference map resolution works identically in dev AND frozen PyInstaller EXE
+    (plus automatic local 1.0x reference caching under %LOCALAPPDATA%\\HungerLocalAssistant\\maps).
+  - Fast incremental center-patch multi-scale 2D FFT registration (~25ms) with parabolic
+    sub-pixel peak refinement + printed English map-landmark OCR cross-check.
+  - Clicking/hovering a quest pin renders a sleek dark-glass card WITH a crisp 4x magnified
+    tactical map inset (or custom user spot screenshot in %LOCALAPPDATA%\\...\\pin_thumbs\\).
+  - Instant <30ms hide on M / Esc / ] / F6 / focus loss / profile switch.
 """
 
 from __future__ import annotations
@@ -19,6 +22,7 @@ from dataclasses import dataclass
 import math
 from pathlib import Path
 import queue
+import re
 import sys
 import tempfile
 import threading
@@ -36,6 +40,15 @@ else:  # pragma: no cover
     np = None  # type: ignore[assignment]
     HAS_CV2 = False
 
+try:
+    from PIL import Image, ImageDraw, ImageTk
+    HAS_PIL_TK = True
+except Exception:  # pragma: no cover
+    Image = None  # type: ignore[assignment]
+    ImageDraw = None  # type: ignore[assignment]
+    ImageTk = None  # type: ignore[assignment]
+    HAS_PIL_TK = False
+
 from core.app_log import get_logger
 from core.map_bookmarks import (
     DEFAULT_MAP_BOOKMARK_KEY,
@@ -47,37 +60,148 @@ from core.map_bookmarks import (
     save_permanent_bookmark,
 )
 from core.overlay_engine import enforce_clickthrough_hwnd
+from core.paths import app_home_dir
+from core.win32_window import find_visible_game_window, get_active_window_bounds
 from hover_border import _MASK, _window_api, exclude_from_capture
 from quest_auto_sync import capture_window_region_bgr_fast, frame_fingerprint
 from quest_map_guide import (
     EXPEDITION_MAPS,
+    MAP_LANDMARKS,
     PRECISION_LABELS,
     ResolvedMapPin,
     identify_map_id_from_text,
     resolve_map_quest_pins,
 )
-from core.win32_window import find_visible_game_window, get_active_window_bounds
 
 _LOG = get_logger("map_overlay")
 
-_REF_MAP_SIZE = 160
+_REF_MAP_SIZE = 256
 _MAP_REF_FILES: dict[str, str] = {
     "jacques_bridge": "Jacques Bridge.png",
     "sarlat_farm": "Sarlat Farm.png",
     "sombre_forest": "Sombre Forest.png",
 }
 _REF_GRAY_CACHE: dict[str, Any] = {}
+_REF_ASPECT_CACHE: dict[str, float] = {}
+_REF_PIL_CACHE: dict[str, Any] = {}
 _FULL_VIEWPORT: tuple[float, float, float, float] = (0.0, 0.0, 1.0, 1.0)
+
+
+@dataclass(frozen=True)
+class MapCamera:
+    """2D similarity projection mapping normalized map ``(nx, ny) in [0,1]^2`` to client pixels."""
+
+    tx: float
+    ty: float
+    sx: float
+    sy: float
+    score: float = 1.0
+    method: str = "fft"
+
+    def to_viewport(self, frame_w: int, frame_h: int) -> tuple[float, float, float, float]:
+        """Express this camera as a normalized viewport ``(vx0, vy0, vw, vh)`` over ``(0, 0, frame_w, frame_h)``."""
+        sx = max(10.0, float(self.sx))
+        sy = max(10.0, float(self.sy))
+        return (
+            round(-float(self.tx) / sx, 5),
+            round(-float(self.ty) / sy, 5),
+            round(float(frame_w) / sx, 5),
+            round(float(frame_h) / sy, 5),
+        )
+
+    @classmethod
+    def from_viewport(
+        cls,
+        viewport: tuple[float, float, float, float],
+        frame_w: int,
+        frame_h: int,
+        *,
+        score: float = 1.0,
+    ) -> "MapCamera":
+        vx0, vy0, vw, vh = viewport
+        sx = float(frame_w) / max(0.05, float(vw))
+        sy = float(frame_h) / max(0.05, float(vh))
+        return cls(tx=-float(vx0) * sx, ty=-float(vy0) * sy, sx=sx, sy=sy, score=score)
 
 
 @dataclass(frozen=True)
 class DetectedInGameMap:
     map_id: str
-    map_rect: tuple[int, int, int, int]   # (mx, my, mw, mh) in client-frame coordinates
+    map_rect: tuple[int, int, int, int]   # Overlay rect in client coordinates (full window when camera-tracked)
     title_raw: str
     elapsed_ms: float
     viewport: tuple[float, float, float, float] = _FULL_VIEWPORT
     viewport_score: float = 0.0
+    camera: MapCamera | None = None
+
+
+def _candidate_ref_dirs() -> list[Path]:
+    """Search both source workspace, PyInstaller frozen EXE ancestors, CWD, and %LOCALAPPDATA% cache."""
+    dirs: list[Path] = []
+    here = Path(__file__).resolve().parent
+    dirs.append(here / "Import" / "지도")
+    try:
+        exe_dir = Path(sys.executable).resolve().parent
+        dirs.append(exe_dir / "Import" / "지도")
+        dirs.append(exe_dir.parent / "Import" / "지도")
+        dirs.append(exe_dir.parent.parent / "Import" / "지도")
+    except Exception:
+        pass
+    try:
+        dirs.append(Path.cwd() / "Import" / "지도")
+    except Exception:
+        pass
+    try:
+        dirs.append(app_home_dir() / "maps")
+    except Exception:
+        pass
+    # Deduplicate preserving priority order
+    seen: set[str] = set()
+    uniq: list[Path] = []
+    for d in dirs:
+        key = str(d).lower()
+        if key not in seen:
+            seen.add(key)
+            uniq.append(d)
+    return uniq
+
+
+def _find_ref_map_path(map_id: str) -> Path | None:
+    mid = (map_id or "").strip().lower()
+    fname = _MAP_REF_FILES.get(mid)
+    if not fname:
+        return None
+    for folder in _candidate_ref_dirs():
+        for cand_name in (fname, f"{mid}.png"):
+            p = folder / cand_name
+            if p.is_file():
+                return p
+    return None
+
+
+def _cache_live_reference_map(map_id: str, parch_bgr: Any) -> None:
+    """When no Import/지도 file exists on this PC, cache a clean 1.0x capture for future zoom tracking."""
+    if not HAS_CV2 or parch_bgr is None or getattr(parch_bgr, "size", 0) == 0:
+        return
+    mid = (map_id or "").strip().lower()
+    if mid not in _MAP_REF_FILES:
+        return
+    try:
+        maps_dir = app_home_dir() / "maps"
+        maps_dir.mkdir(parents=True, exist_ok=True)
+        out_path = maps_dir / f"{mid}.png"
+        if out_path.is_file():
+            return
+        ok, buf = cv2.imencode(".png", parch_bgr)
+        if ok:
+            out_path.write_bytes(buf.tobytes())
+            # Clear negative cache entries so the freshly cached map loads immediately
+            _REF_GRAY_CACHE.pop(mid, None)
+            _REF_ASPECT_CACHE.pop(mid, None)
+            _REF_PIL_CACHE.pop(mid, None)
+            _LOG.info("Cached live 1.0x reference map for %s -> %s", mid, out_path)
+    except Exception:
+        pass
 
 
 def _load_ref_map_gray(map_id: str) -> Any:
@@ -85,29 +209,39 @@ def _load_ref_map_gray(map_id: str) -> Any:
     if not HAS_CV2:
         return None
     mid = (map_id or "").strip().lower()
-    if mid in _REF_GRAY_CACHE:
+    if mid in _REF_GRAY_CACHE and _REF_GRAY_CACHE[mid] is not None:
         return _REF_GRAY_CACHE[mid]
-    fname = _MAP_REF_FILES.get(mid)
-    if not fname:
-        _REF_GRAY_CACHE[mid] = None
-        return None
-    base = Path(__file__).resolve().parent / "Import" / "지도"
-    target = base / fname
-    if not target.is_file():
-        _REF_GRAY_CACHE[mid] = None
+    target = _find_ref_map_path(mid)
+    if target is None:
         return None
     try:
         arr = cv2.imdecode(target.read_bytes(), cv2.IMREAD_COLOR)
         if arr is None or arr.size == 0:
-            _REF_GRAY_CACHE[mid] = None
             return None
+        rh, rw = arr.shape[:2]
         gray = cv2.cvtColor(arr, cv2.COLOR_BGR2GRAY)
         small = cv2.resize(gray, (_REF_MAP_SIZE, _REF_MAP_SIZE), interpolation=cv2.INTER_AREA).astype(np.float32)
         _REF_GRAY_CACHE[mid] = small
+        _REF_ASPECT_CACHE[mid] = float(rh) / max(1.0, float(rw))
+        if HAS_PIL_TK and Image is not None:
+            _REF_PIL_CACHE[mid] = Image.fromarray(arr[:, :, ::-1]).convert("RGB")
         return small
     except Exception:
-        _REF_GRAY_CACHE[mid] = None
         return None
+
+
+def _get_ref_map_aspect(map_id: str) -> float:
+    mid = (map_id or "").strip().lower()
+    if mid not in _REF_ASPECT_CACHE:
+        _load_ref_map_gray(mid)
+    return float(_REF_ASPECT_CACHE.get(mid, 1.0))
+
+
+def _get_ref_map_pil(map_id: str) -> Any:
+    mid = (map_id or "").strip().lower()
+    if mid not in _REF_PIL_CACHE:
+        _load_ref_map_gray(mid)
+    return _REF_PIL_CACHE.get(mid)
 
 
 def prepare_ref_map_gray(ref_bgr: Any) -> Any:
@@ -119,7 +253,7 @@ def prepare_ref_map_gray(ref_bgr: Any) -> Any:
 
 
 def _parchment_occupancy_ratio(parch_bgr: Any) -> float:
-    """Quickly verify the parchment map is still open inside the cached screen rect (~0.4 ms)."""
+    """Quickly verify the parchment map is still open (~0.3 ms)."""
     if not HAS_CV2 or parch_bgr is None or getattr(parch_bgr, "size", 0) == 0:
         return 0.0
     sub = parch_bgr[::8, ::8]
@@ -132,6 +266,210 @@ def _parchment_occupancy_ratio(parch_bgr: Any) -> float:
     return float(np.mean(parch))
 
 
+def _parabolic_subpixel(res: Any, px: int, py: int) -> tuple[float, float]:
+    """Sub-pixel parabolic peak refinement in the 3x3 neighborhood of ``(px, py)``."""
+    rh, rw = res.shape[:2]
+    dx = 0.0
+    dy = 0.0
+    if 0 < px < rw - 1:
+        l_v, c_v, r_v = float(res[py, px - 1]), float(res[py, px]), float(res[py, px + 1])
+        denom = (l_v - 2.0 * c_v + r_v)
+        if abs(denom) > 1e-6:
+            dx = max(-0.5, min(0.5, 0.5 * (l_v - r_v) / denom))
+    if 0 < py < rh - 1:
+        u_v, c_v, d_v = float(res[py - 1, px]), float(res[py, px]), float(res[py + 1, px])
+        denom = (u_v - 2.0 * c_v + d_v)
+        if abs(denom) > 1e-6:
+            dy = max(-0.5, min(0.5, 0.5 * (u_v - d_v) / denom))
+    return float(px) + dx, float(py) + dy
+
+
+def estimate_map_camera(
+    patch_or_frame_bgr: Any,
+    ref_gray: Any,
+    *,
+    frame_size: tuple[int, int] | None = None,
+    patch_center_xy: tuple[float, float] | None = None,
+    ref_aspect: float = 1.0,
+    prev_camera: MapCamera | None = None,
+    min_score: float = 0.44,
+) -> MapCamera | None:
+    """Estimate exact 2D similarity camera ``(tx, ty, sx, sy)`` via center-patch multi-scale 2D FFT.
+
+    Works identically whether the in-game map is 1.0x centered square, 1.5x expanded, or
+    2.0x..4.5x full-screen 16:9 — zero dependence on map borders or aspect ratio!
+
+    Supports both:
+      - Full game frame ``(1920x1080)`` (auto-crops clean center square patch)
+      - Pre-cropped center square patch ``(480x480)`` with explicit ``patch_center_xy`` (4x faster live capture!)
+    """
+    if not HAS_CV2 or patch_or_frame_bgr is None or ref_gray is None:
+        return None
+    ih, iw = patch_or_frame_bgr.shape[:2]
+    if ih < 96 or iw < 96:
+        return None
+
+    if patch_center_xy is None:
+        fw, fh = (iw, ih) if frame_size is None else frame_size
+        ps = min(480, max(120, int(round(min(iw, ih) * 0.46))))
+        cx, cy = iw * 0.5, ih * 0.5
+        x0 = max(0, int(round(cx - ps * 0.5)))
+        y0 = max(0, int(round(cy - ps * 0.5)))
+        patch = patch_or_frame_bgr[y0 : y0 + ps, x0 : x0 + ps]
+        ps_w, ps_h = patch.shape[1], patch.shape[0]
+        pcx = x0 + ps_w * 0.5
+        pcy = y0 + ps_h * 0.5
+    else:
+        fw, fh = frame_size if frame_size is not None else (iw, ih)
+        patch = patch_or_frame_bgr
+        ps_w, ps_h = iw, ih
+        pcx, pcy = float(patch_center_xy[0]), float(patch_center_xy[1])
+
+    if ps_w < 64 or ps_h < 64:
+        return None
+    patch_gray = cv2.cvtColor(patch, cv2.COLOR_BGR2GRAY) if patch.ndim == 3 else patch
+    # Pre-shrink once to 144x144 so every scale probe takes < 1.2 ms!
+    patch_base = cv2.resize(patch_gray, (144, 144), interpolation=cv2.INTER_AREA)
+    ref_h, ref_w = ref_gray.shape[:2]
+    aspect = max(0.75, min(1.35, float(ref_aspect or 1.0)))
+
+    best_score = -1.0
+    best_s = float(fh)
+    best_pt: tuple[float, float] = (0.0, 0.0)
+    best_tw_th: tuple[float, float] = (float(ref_w) * 0.5, float(ref_h) * 0.5)
+    tried_sizes: set[tuple[int, int]] = set()
+
+    def _probe(scale_px: float) -> None:
+        nonlocal best_score, best_s, best_pt, best_tw_th
+        tw_f = float(ref_w) * float(ps_w) / scale_px
+        th_f = float(ref_h) * float(ps_h) / (scale_px * aspect)
+        tw = int(round(tw_f))
+        th = int(round(th_f))
+        if tw < 22 or th < 22 or tw >= ref_w - 2 or th >= ref_h - 2:
+            return
+        if (tw, th) in tried_sizes:
+            return
+        tried_sizes.add((tw, th))
+        q = cv2.resize(patch_base, (tw, th), interpolation=cv2.INTER_AREA).astype(np.float32)
+        res = cv2.matchTemplate(ref_gray, q, cv2.TM_CCOEFF_NORMED)
+        _, max_v, _, max_loc = cv2.minMaxLoc(res)
+        if float(max_v) > best_score:
+            best_score = float(max_v)
+            best_s = float(scale_px)
+            best_pt = _parabolic_subpixel(res, int(max_loc[0]), int(max_loc[1]))
+            best_tw_th = (float(tw), float(th))
+
+    min_s = max(float(ps_w) * 1.05, float(fh) * 0.84)
+    max_s = float(fh) * 4.6
+
+    # 1. Fast incremental sweep around previous camera scale (~12 probes -> ~20ms!)
+    if prev_camera is not None and min_s <= prev_camera.sx <= max_s:
+        s_prev = float(prev_camera.sx)
+        for mult in (0.72, 0.80, 0.88, 0.94, 0.97, 1.00, 1.03, 1.06, 1.12, 1.20, 1.30, 1.42):
+            cand = s_prev * mult
+            if min_s <= cand <= max_s:
+                _probe(cand)
+
+    # 2. Full multi-scale sweep when cold-starting or when incremental score is weak (< 0.65)
+    if best_score < 0.65:
+        for mult in np.geomspace(min_s, max_s, 30):
+            _probe(float(mult))
+
+    # 3. Fine ±7% scale refinement around winning peak
+    if best_score >= min_score * 0.85:
+        s0 = best_s
+        for mult in (0.93, 0.955, 0.975, 0.99, 1.01, 1.025, 1.045, 1.07):
+            cand = s0 * mult
+            if min_s <= cand <= max_s:
+                _probe(cand)
+
+    if best_score < min_score:
+        return None
+
+    # Reconstruct exact full-map scale & translation from matched template size
+    tw_used, th_used = best_tw_th
+    sx = float(ref_w) * float(ps_w) / tw_used
+    sy = float(ref_h) * float(ps_h) / th_used
+    uc = (best_pt[0] + tw_used * 0.5) / float(ref_w)
+    vc = (best_pt[1] + th_used * 0.5) / float(ref_h)
+    tx = pcx - uc * sx
+    ty = pcy - vc * sy
+    return MapCamera(
+        tx=round(tx, 2),
+        ty=round(ty, 2),
+        sx=round(sx, 2),
+        sy=round(sy, 2),
+        score=round(best_score, 4),
+        method="fft_center",
+    )
+
+
+def solve_camera_from_ocr_landmarks(
+    ocr_boxes: list[dict[str, Any]],
+    map_id: str,
+    *,
+    ref_aspect: float = 1.0,
+) -> MapCamera | None:
+    """Compute a 2D similarity camera directly from >= 2 OCR-detected printed map place names.
+
+    Provides an independent landmark-anchored geometric fallback when zoomed deep (> 3.5x)
+    or when no reference map image exists yet.
+    """
+    landmarks = MAP_LANDMARKS.get((map_id or "").strip().lower(), ())
+    if not landmarks or not ocr_boxes:
+        return None
+
+    matches: list[tuple[float, float, float, float]] = []  # (nx, ny, sx_px, sy_px)
+    used_labels: set[str] = set()
+    for b in ocr_boxes:
+        txt = re.sub(r"[^a-zA-Z' ]+", " ", str(b.get("text") or "")).strip().lower()
+        if len(txt) < 4:
+            continue
+        bx = float(b.get("x", 0)) + float(b.get("w", 0)) * 0.5
+        by = float(b.get("y", 0)) + float(b.get("h", 0)) * 0.5
+        for lm in landmarks:
+            lbl = str(lm["label"])
+            if lbl in used_labels:
+                continue
+            aliases = lm.get("aliases", ())
+            if any(al in txt for al in aliases if len(al) >= 4):
+                matches.append((float(lm["nx"]), float(lm["ny"]), bx, by))
+                used_labels.add(lbl)
+                break
+    if len(matches) < 2:
+        return None
+
+    # Pairwise scale estimation (median of valid pairs with sufficient separation)
+    scales: list[float] = []
+    aspect = max(0.75, min(1.35, float(ref_aspect or 1.0)))
+    for i in range(len(matches)):
+        for j in range(i + 1, len(matches)):
+            dnx = matches[j][0] - matches[i][0]
+            dny = (matches[j][1] - matches[i][1]) * aspect
+            dnorm = math.hypot(dnx, dny)
+            if dnorm < 0.08:
+                continue
+            dsx = matches[j][2] - matches[i][2]
+            dsy = matches[j][3] - matches[i][3]
+            dpx = math.hypot(dsx, dsy)
+            if dpx >= 80.0:
+                scales.append(dpx / dnorm)
+    if not scales:
+        return None
+    scales.sort()
+    sx = scales[len(scales) // 2]
+    sy = sx * aspect
+    if not (500.0 <= sx <= 6500.0):
+        return None
+    txs = [m[2] - m[0] * sx for m in matches]
+    tys = [m[3] - m[1] * sy for m in matches]
+    txs.sort()
+    tys.sort()
+    tx = txs[len(txs) // 2]
+    ty = tys[len(tys) // 2]
+    return MapCamera(tx=round(tx, 2), ty=round(ty, 2), sx=round(sx, 2), sy=round(sy, 2), score=0.72, method="ocr_landmarks")
+
+
 def estimate_map_viewport(
     parch_bgr: Any,
     ref_gray: Any,
@@ -140,84 +478,48 @@ def estimate_map_viewport(
 ) -> tuple[tuple[float, float, float, float], float] | None:
     """Estimate visible normalized viewport ``(vx0, vy0, vw, vh)`` on the zoomed/panned in-game map.
 
-    Uses multi-scale 2D FFT normalized cross-correlation (``TM_CCOEFF_NORMED``, invariant to
-    brightness/gamma shifts) of the central 56% parchment region against the cached reference map.
+    Backward-compatible API used by unit tests and cropped-parchment diagnostics; internally powered
+    by the higher-accuracy ``estimate_map_camera`` engine.
     """
     if not HAS_CV2 or parch_bgr is None or ref_gray is None:
         return None
     h, w = parch_bgr.shape[:2]
     if h < 100 or w < 100:
         return None
-
-    c0, c1 = 0.22, 0.78
-    crop_span = c1 - c0
-    crop = parch_bgr[int(h * c0):int(h * c1), int(w * c0):int(w * c1)]
-    if crop.size == 0:
+    cam = estimate_map_camera(parch_bgr, ref_gray, frame_size=(w, h), ref_aspect=1.0, min_score=min_score)
+    if cam is None:
         return None
-    crop_gray = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY) if crop.ndim == 3 else crop
-    # Pre-shrink crop once to 112x112 so each scale template resize takes <0.1 ms
-    crop_base = cv2.resize(crop_gray, (112, 112), interpolation=cv2.INTER_AREA)
-    ref_h, ref_w = ref_gray.shape[:2]
-
-    best_score = -1.0
-    best_z = 1.0
-    best_loc = (0, 0)
-
-    def _probe(z: float) -> None:
-        nonlocal best_score, best_z, best_loc
-        tw = max(18, min(ref_w - 2, int(round((crop_span * ref_w) / z))))
-        th = max(18, min(ref_h - 2, int(round((crop_span * ref_h) / z))))
-        if tw >= ref_w or th >= ref_h:
-            return
-        q = cv2.resize(crop_base, (tw, th), interpolation=cv2.INTER_AREA).astype(np.float32)
-        res = cv2.matchTemplate(ref_gray, q, cv2.TM_CCOEFF_NORMED)
-        _, max_v, _, max_pt = cv2.minMaxLoc(res)
-        if max_v > best_score:
-            best_score = float(max_v)
-            best_z = z
-            best_loc = max_pt
-
-    for z in (1.0, 1.20, 1.44, 1.72, 2.05, 2.45, 2.95, 3.50):
-        _probe(z)
-    z0 = best_z
-    for mult in (0.90, 0.95, 1.05, 1.10):
-        zf = z0 * mult
-        if 0.96 <= zf <= 4.0:
-            _probe(zf)
-
-    if best_score < min_score:
-        return None
-    vw = 1.0 / best_z
-    vh = 1.0 / best_z
-    nx_c = best_loc[0] / float(ref_w)
-    ny_c = best_loc[1] / float(ref_h)
-    vx0 = nx_c - c0 * vw
-    vy0 = ny_c - c0 * vh
-    if best_z <= 1.06 and abs(vx0) <= 0.035 and abs(vy0) <= 0.035:
-        return _FULL_VIEWPORT, round(best_score, 4)
-    return (round(vx0, 4), round(vy0, 4), round(vw, 4), round(vh, 4)), round(best_score, 4)
+    vx0, vy0, vw, vh = cam.to_viewport(w, h)
+    # Snap tiny ~1.0x border rounding noise back to exact full viewport
+    if 0.94 <= vw <= 1.06 and 0.94 <= vh <= 1.06 and abs(vx0) <= 0.035 and abs(vy0) <= 0.035:
+        return _FULL_VIEWPORT, cam.score
+    return (round(vx0, 4), round(vy0, 4), round(vw, 4), round(vh, 4)), cam.score
 
 
-def identify_map_visually(parch_bgr: Any) -> tuple[str, tuple[float, float, float, float], float] | None:
+def identify_map_visually(frame_or_parch_bgr: Any) -> tuple[str, MapCamera] | None:
     """Identify which expedition map is shown even when zoomed in past the top-left title banner."""
-    if not HAS_CV2 or parch_bgr is None:
+    if not HAS_CV2 or frame_or_parch_bgr is None:
         return None
-    ranked: list[tuple[float, str, tuple[float, float, float, float]]] = []
+    ranked: list[tuple[float, str, MapCamera]] = []
     for mid in _MAP_REF_FILES:
         ref_g = _load_ref_map_gray(mid)
         if ref_g is None:
             continue
-        est = estimate_map_viewport(parch_bgr, ref_g, min_score=0.52)
-        if est is not None:
-            vp, sc = est
-            ranked.append((sc, mid, vp))
+        cam = estimate_map_camera(
+            frame_or_parch_bgr,
+            ref_g,
+            ref_aspect=_get_ref_map_aspect(mid),
+            min_score=0.50,
+        )
+        if cam is not None:
+            ranked.append((cam.score, mid, cam))
     if not ranked:
         return None
     ranked.sort(key=lambda t: t[0], reverse=True)
-    top_sc, top_mid, top_vp = ranked[0]
+    top_sc, top_mid, top_cam = ranked[0]
     second_sc = ranked[1][0] if len(ranked) > 1 else 0.0
-    if top_sc >= 0.60 and (top_sc - second_sc) >= 0.10:
-        return top_mid, top_vp, top_sc
+    if top_sc >= 0.58 and (top_sc - second_sc) >= 0.09:
+        return top_mid, top_cam
     return None
 
 
@@ -229,7 +531,7 @@ def project_norm_to_screen(
 ) -> tuple[int, int, bool]:
     """Project normalized map ``(nx, ny)`` through visible ``viewport`` into screen coords.
 
-    Returns ``(screen_x, screen_y, is_onscreen)``. Off-screen pins clamp to the parchment border.
+    Returns ``(screen_x, screen_y, is_onscreen)``. Off-screen pins clamp to the overlay border.
     """
     vx0, vy0, vw, vh = viewport
     mx, my, mw, mh = map_screen_rect
@@ -260,16 +562,20 @@ def screen_to_norm_map(
     vx0, vy0, vw, vh = viewport
     u = (cx - mx) / float(mw)
     v = (cy - my) / float(mh)
-    nx = max(0.01, min(0.99, float(vx0) + u * float(vw)))
-    ny = max(0.01, min(0.99, float(vy0) + v * float(vh)))
-    return round(nx, 4), round(ny, 4)
+    nx = float(vx0) + u * float(vw)
+    ny = float(vy0) + v * float(vh)
+    if not (-0.02 <= nx <= 1.02 and -0.02 <= ny <= 1.02):
+        return None
+    return round(max(0.005, min(0.995, nx)), 4), round(max(0.005, min(0.995, ny)), 4)
 
 
 def detect_ingame_map_rect(bgr) -> tuple[int, int, int, int] | None:
-    """Detect the square parchment expedition map border `(mx, my, mw, mh)` in a BGR frame.
+    """Detect the parchment expedition map border ``(mx, my, mw, mh)`` in a BGR frame.
 
-    Rejects portrait Journal parchment (`w/h < 0.78`) and dark inventory/combat screens.
-    Works across FHD, QHD, ultrawide, windowed, and standalone square map PNGs.
+    Accepts BOTH:
+      - 1.0x centered square parchment maps (``aspect 0.86..1.18``)
+      - Zoomed expanded / full-screen 16:9 parchment maps (``aspect 1.18..2.20``, ``fill >= 0.65``, ``rh >= 0.72*H``)
+    Strictly rejects portrait Journal parchment (``aspect < 0.82``) and dark inventory/combat screens.
     """
     if not HAS_CV2 or bgr is None or getattr(bgr, "size", 0) == 0:
         return None
@@ -277,7 +583,6 @@ def detect_ingame_map_rect(bgr) -> tuple[int, int, int, int] | None:
     if h < 200 or w < 200:
         return None
 
-    # Downscale to ~480px height for < 1.5 ms detection regardless of 1080p/1440p/4K
     scale = min(1.0, 480.0 / float(h))
     if scale < 0.99:
         small = cv2.resize(bgr, (int(round(w * scale)), int(round(h * scale))), interpolation=cv2.INTER_AREA)
@@ -289,13 +594,12 @@ def detect_ingame_map_rect(bgr) -> tuple[int, int, int, int] | None:
     b = small[:, :, 0].astype(np.int16)
     g = small[:, :, 1].astype(np.int16)
     r = small[:, :, 2].astype(np.int16)
-    # Warm parchment / parchment-gray paper tone (low saturation, high luminance)
     parch = (
-        (r >= 118)
-        & (g >= 112)
-        & (b >= 96)
-        & (np.abs(r - b) <= 52)
-        & (r >= b - 14)
+        (r >= 112)
+        & (g >= 106)
+        & (b >= 90)
+        & (np.abs(r - b) <= 56)
+        & (r >= b - 16)
     ).astype(np.uint8) * 255
 
     kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (7, 7))
@@ -317,11 +621,10 @@ def detect_ingame_map_rect(bgr) -> tuple[int, int, int, int] | None:
         if rh < min_h or rw < min_h:
             continue
         aspect = rw / max(1.0, float(rh))
-        # Expedition map is square (~1.0); portrait Journal parchment is ~0.45..0.78
-        if not (0.86 <= aspect <= 1.18):
-            continue
         fill_ratio = area / max(1.0, float(rw * rh))
-        if fill_ratio < 0.58:
+        is_square_map = (0.86 <= aspect <= 1.18) and (fill_ratio >= 0.58)
+        is_zoomed_wide_map = (1.18 < aspect <= 2.25) and (rh >= int(sh * 0.72)) and (fill_ratio >= 0.65)
+        if not (is_square_map or is_zoomed_wide_map):
             continue
         if area > best_area:
             best_area = area
@@ -331,10 +634,8 @@ def detect_ingame_map_rect(bgr) -> tuple[int, int, int, int] | None:
     if best_rect is None or best_lbl is None:
         return None
 
-    # Trim sparse edge protrusions (stray bright HUD icons / paper tears touching the border)
-    # using row/column parchment occupancy >= 42% so pins stay tightly locked on the map frame.
     rx, ry, rw, rh = best_rect
-    comp_mask = (labels[ry:ry + rh, rx:rx + rw] == best_lbl)
+    comp_mask = (labels[ry : ry + rh, rx : rx + rw] == best_lbl)
     row_cov = comp_mask.mean(axis=1)
     col_cov = comp_mask.mean(axis=0)
     good_rows = np.where(row_cov >= 0.42)[0]
@@ -343,7 +644,7 @@ def detect_ingame_map_rect(bgr) -> tuple[int, int, int, int] | None:
         tx0, tx1 = int(good_cols[0]), int(good_cols[-1]) + 1
         ty0, ty1 = int(good_rows[0]), int(good_rows[-1]) + 1
         tw_trim, th_trim = tx1 - tx0, ty1 - ty0
-        if 0.88 <= (tw_trim / max(1.0, float(th_trim))) <= 1.15:
+        if 0.86 <= (tw_trim / max(1.0, float(th_trim))) <= 2.25:
             rx, ry, rw, rh = rx + tx0, ry + ty0, tw_trim, th_trim
 
     mx = max(0, int(round(rx / scale)))
@@ -388,49 +689,158 @@ def detect_ingame_map(
     *,
     ocr_fn: Callable[[Any], str] | None = None,
 ) -> DetectedInGameMap | None:
-    """Detect the in-game expedition map rectangle, map ID, and live zoom/pan viewport."""
+    """Detect the in-game expedition map, identify map ID, and compute exact 2D similarity camera."""
     t0 = time.perf_counter()
     rect = detect_ingame_map_rect(bgr)
     if rect is None:
         return None
+    fh, fw = bgr.shape[:2]
     mx, my, mw, mh = rect
-    parch = bgr[my:my + mh, mx:mx + mw]
-    # Top-left title banner region ('JACQUES BRIDGE', 'SARLAT FARM', 'SOMBRE FOREST')
-    bx0 = mx + int(round(mw * 0.015))
-    by0 = my + int(round(mh * 0.015))
-    bx1 = min(mx + mw, mx + int(round(mw * 0.40)))
-    by1 = min(my + mh, my + int(round(mh * 0.115)))
-    banner = bgr[by0:by1, bx0:bx1]
+    is_square_1x = 0.86 <= (mw / max(1.0, float(mh))) <= 1.18 and mw < int(fw * 0.82)
 
-    reader = ocr_fn or _ocr_map_banner
-    title_raw = (reader(banner) or "").strip()
-    map_id = identify_map_id_from_text(title_raw)
-    viewport = _FULL_VIEWPORT
-    vp_score = 0.0
+    title_raw = ""
+    map_id: str | None = None
+    camera: MapCamera | None = None
+
+    if is_square_1x:
+        # Read top-left map title cartouche ('JACQUES BRIDGE', 'SARLAT FARM', 'SOMBRE FOREST')
+        bx0 = mx + int(round(mw * 0.015))
+        by0 = my + int(round(mh * 0.015))
+        bx1 = min(mx + mw, mx + int(round(mw * 0.40)))
+        by1 = min(my + mh, my + int(round(mh * 0.115)))
+        banner = bgr[by0:by1, bx0:bx1]
+        reader = ocr_fn or _ocr_map_banner
+        title_raw = (reader(banner) or "").strip()
+        map_id = identify_map_id_from_text(title_raw)
 
     if map_id is not None:
         ref_g = _load_ref_map_gray(map_id)
+        if ref_g is None and is_square_1x:
+            # Auto-cache this live 1.0x map capture for future zoom/pan tracking!
+            _cache_live_reference_map(map_id, bgr[my : my + mh, mx : mx + mw])
+            ref_g = _load_ref_map_gray(map_id)
         if ref_g is not None:
-            est = estimate_map_viewport(parch, ref_g)
-            if est is not None:
-                viewport, vp_score = est
+            camera = estimate_map_camera(
+                bgr,
+                ref_g,
+                frame_size=(fw, fh),
+                ref_aspect=_get_ref_map_aspect(map_id),
+            )
     else:
-        # Fallback when the player pressed `]` while already zoomed past the title cartouche
-        vis = identify_map_visually(parch)
-        if vis is None:
-            return None
-        map_id, viewport, vp_score = vis
-        title_raw = title_raw or f"visual:{map_id}"
+        # Already zoomed past title cartouche OR banner unreadable -> identify visually across all 3 maps!
+        vis = identify_map_visually(bgr)
+        if vis is not None:
+            map_id, camera = vis
+            title_raw = title_raw or f"visual:{map_id}"
+        else:
+            # Last fallback: try reading full-screen OCR landmarks if a single map has >= 2 hits
+            if ocr_fn is None:
+                try:
+                    from games.hunger.growth_ocr import _ocr_bgr_boxes
+
+                    en_boxes = _ocr_bgr_boxes(bgr, scale=1, language="en")
+                    for cand_mid in _MAP_REF_FILES:
+                        cam_ocr = solve_camera_from_ocr_landmarks(
+                            en_boxes, cand_mid, ref_aspect=_get_ref_map_aspect(cand_mid)
+                        )
+                        if cam_ocr is not None:
+                            map_id = cand_mid
+                            camera = cam_ocr
+                            title_raw = f"ocr_landmarks:{cand_mid}"
+                            break
+                except Exception:
+                    pass
+            if map_id is None:
+                return None
+
+    # Compute full-frame viewport when camera is known, else exact 1.0x rect viewport
+    if camera is not None:
+        overlay_rect = (0, 0, fw, fh)
+        viewport = camera.to_viewport(fw, fh)
+        vp_score = camera.score
+    else:
+        # Clean fallback (e.g., synthetic uniform test image with no reference features)
+        overlay_rect = rect
+        viewport = _FULL_VIEWPORT
+        vp_score = 0.0
+        camera = MapCamera(tx=float(mx), ty=float(my), sx=float(mw), sy=float(mh), score=0.0, method="rect_1x")
 
     elapsed = round((time.perf_counter() - t0) * 1000.0, 2)
     return DetectedInGameMap(
         map_id=map_id,
-        map_rect=rect,
+        map_rect=overlay_rect,
         title_raw=title_raw,
         elapsed_ms=elapsed,
         viewport=viewport,
         viewport_score=vp_score,
+        camera=camera,
     )
+
+
+def build_pin_preview_pil(
+    map_id: str,
+    pin: ResolvedMapPin,
+    *,
+    width: int = 236,
+    height: int = 136,
+) -> Any:
+    """Build a crisp 4x magnified tactical map inset (or load user spot photo) for hover cards.
+
+    Checks ``%LOCALAPPDATA%\\HungerLocalAssistant\\pin_thumbs\\<slug>.png|.jpg`` first so players
+    can optionally drop custom first-person spot screenshots; otherwise automatically crops a
+    high-contrast zoomed tactical view right around ``(pin.nx, pin.ny)`` from the local reference map!
+    """
+    if not HAS_PIL_TK or Image is None or ImageDraw is None:
+        return None
+    # 1. Optional user-supplied local spot screenshot
+    try:
+        slug = re.sub(r"[^0-9a-zA-Z]+", "_", (pin.title_en or pin.quest_id or "")).strip("_").lower()
+        thumb_dir = app_home_dir() / "pin_thumbs"
+        if slug and thumb_dir.is_dir():
+            for ext in (".png", ".jpg", ".jpeg", ".webp"):
+                cand = thumb_dir / f"{slug}{ext}"
+                if cand.is_file():
+                    im = Image.open(cand).convert("RGB")
+                    im = im.resize((width, height), Image.Resampling.LANCZOS)
+                    return im
+    except Exception:
+        pass
+
+    # 2. Automatic 4x magnified tactical crop around (pin.nx, pin.ny) from reference map
+    ref_pil = _get_ref_map_pil(map_id)
+    if ref_pil is None:
+        return None
+    rw, rh = ref_pil.size
+    # Crop ~16% width x ~9.5% height around pin (~4x visual magnification of the building/doorway!)
+    half_w = max(48, int(round(rw * 0.085)))
+    half_h = max(32, int(round(half_w * (height / max(1.0, float(width))))))
+    px = int(round(pin.nx * rw))
+    py = int(round(pin.ny * rh))
+    x0 = max(0, min(rw - half_w * 2, px - half_w))
+    y0 = max(0, min(rh - half_h * 2, py - half_h))
+    x1 = min(rw, x0 + half_w * 2)
+    y1 = min(rh, y0 + half_h * 2)
+    if x1 - x0 < 24 or y1 - y0 < 24:
+        return None
+    crop = ref_pil.crop((x0, y0, x1, y1)).resize((width, height), Image.Resampling.LANCZOS)
+    # Draw crisp target crosshair at the exact pin pixel inside the zoomed inset!
+    tx = int(round((px - x0) / max(1.0, float(x1 - x0)) * width))
+    ty = int(round((py - y0) / max(1.0, float(y1 - y0)) * height))
+    dr = ImageDraw.Draw(crop)
+    ring_col = (83, 242, 145) if pin.is_active else (251, 191, 36)
+    dr.line([(tx - 16, ty), (tx - 6, ty)], fill=(14, 24, 30), width=4)
+    dr.line([(tx + 6, ty), (tx + 16, ty)], fill=(14, 24, 30), width=4)
+    dr.line([(tx, ty - 16), (tx, ty - 6)], fill=(14, 24, 30), width=4)
+    dr.line([(tx, ty + 6), (tx, ty + 16)], fill=(14, 24, 30), width=4)
+    dr.line([(tx - 15, ty), (tx - 6, ty)], fill=ring_col, width=2)
+    dr.line([(tx + 6, ty), (tx + 15, ty)], fill=ring_col, width=2)
+    dr.line([(tx, ty - 15), (tx, ty - 6)], fill=ring_col, width=2)
+    dr.line([(tx, ty + 6), (tx, ty + 15)], fill=ring_col, width=2)
+    dr.ellipse([tx - 7, ty - 7, tx + 7, ty + 7], outline=(14, 24, 30), width=4)
+    dr.ellipse([tx - 7, ty - 7, tx + 7, ty + 7], outline=ring_col, width=2)
+    dr.ellipse([tx - 2, ty - 2, tx + 2, ty + 2], fill=(255, 64, 112))
+    dr.rectangle([0, 0, width - 1, height - 1], outline=ring_col, width=2)
+    return crop
 
 
 def declutter_pin_positions(
@@ -474,14 +884,14 @@ def declutter_pin_positions(
 
 
 class MapQuestOverlayWindow:
-    """Click-through transparent map pin overlay with interactive cursor-hover quest detail card."""
+    """Click-through transparent full-window map pin overlay with zoomed tactical hover inset."""
 
     def __init__(self, root: tk.Misc):
         self.root = root
         self.win = tk.Toplevel(root, bg=_MASK, takefocus=False)
         self.win.withdraw()
         self.win.overrideredirect(True)
-        self.win.geometry("1x1")
+        self.win.geometry("1x1+0+0")
         self.canvas = tk.Canvas(self.win, bg=_MASK, highlightthickness=0, borderwidth=0)
         self.canvas.pack(fill="both", expand=True)
         self._visible = False
@@ -490,15 +900,17 @@ class MapQuestOverlayWindow:
         self._viewport: tuple[float, float, float, float] = _FULL_VIEWPORT
         self._pins: list[ResolvedMapPin] = []
         self._bookmarks: list[PermanentMapBookmark] = []
-        self._pin_coords: list[tuple[int, int]] = []  # Screen coordinates for quest pins
+        self._pin_coords: list[tuple[int, int]] = []
         self._raw_pin_coords: list[tuple[int, int]] = []
         self._pin_onscreen: list[bool] = []
-        self._bm_coords: list[tuple[int, int]] = []   # Screen coordinates for permanent bookmarks
+        self._bm_coords: list[tuple[int, int]] = []
         self._bm_onscreen: list[bool] = []
         self._other_counts: dict[str, int] = {}
         self._bm_key_short: str = "Alt+B"
         self._hovered_idx: int | None = None
         self._hovered_bm_idx: int | None = None
+        self._hover_photo: Any = None
+        self._preview_cache: dict[tuple[str, str, float, float], Any] = {}
         if sys.platform == "win32":
             self.api = _window_api()
             self.api.GetCursorPos.argtypes = [ctypes.POINTER(wintypes.POINT)]
@@ -564,6 +976,7 @@ class MapQuestOverlayWindow:
         self._bm_key_short = str(bookmark_key_short or "Alt+B")
         self._hovered_idx = None
         self._hovered_bm_idx = None
+        self._hover_photo = None
         self._recompute_projected_coords()
         self._redraw()
 
@@ -578,7 +991,7 @@ class MapQuestOverlayWindow:
         if bookmarks is not None:
             self._bookmarks = list(bookmarks)
             changed = True
-        if any(abs(a - b) > 0.004 for a, b in zip(viewport, self._viewport)):
+        if any(abs(a - b) > 0.0025 for a, b in zip(viewport, self._viewport)):
             self._viewport = viewport
             changed = True
         if changed and self._visible:
@@ -620,26 +1033,53 @@ class MapQuestOverlayWindow:
             return "▶" if dx > 0 else "◀"
         return "▼" if dy > 0 else "▲"
 
+    def _get_pin_preview_photo(self, pin: ResolvedMapPin) -> Any:
+        if not HAS_PIL_TK or ImageTk is None:
+            return None
+        key = (self._map_id, pin.quest_id, round(pin.nx, 4), round(pin.ny, 4))
+        if key in self._preview_cache:
+            return self._preview_cache[key]
+        pil_im = build_pin_preview_pil(self._map_id, pin, width=236, height=136)
+        if pil_im is None:
+            return None
+        photo = ImageTk.PhotoImage(pil_im, master=self.win)
+        if len(self._preview_cache) > 32:
+            self._preview_cache.clear()
+        self._preview_cache[key] = photo
+        return photo
+
     def _redraw(self) -> None:
         mx, my, mw, mh = self._screen_rect
         canvas = self.canvas
         canvas.delete("all")
+        self._hover_photo = None
+        # Synchronize Tk Toplevel geometry to physical screen rect to guarantee 0px canvas offset!
+        self.win.geometry(f"{mw}x{mh}+{mx}+{my}")
         canvas.configure(width=mw, height=mh)
+        self.win.update_idletasks()
 
-        # 1. Subtle map border frame + top-right header status pill (with live zoom indicator)
-        canvas.create_rectangle(1, 1, mw - 2, mh - 2, outline="#53F291", width=2, tags="frame")
+        # 1. Crisp map boundary frame projected from true [0..1, 0..1] map corners
+        vx0, vy0, vw, vh = self._viewport
+        fx0 = max(1, min(mw - 2, int(round((0.0 - vx0) / max(0.05, vw) * mw))))
+        fy0 = max(1, min(mh - 2, int(round((0.0 - vy0) / max(0.05, vh) * mh))))
+        fx1 = max(2, min(mw - 2, int(round((1.0 - vx0) / max(0.05, vw) * mw))))
+        fy1 = max(2, min(mh - 2, int(round((1.0 - vy0) / max(0.05, vh) * mh))))
+        if fx1 - fx0 >= 80 and fy1 - fy0 >= 80:
+            canvas.create_rectangle(fx0, fy0, fx1, fy1, outline="#53F291", width=2, tags="frame")
+
+        # Top-right header status pill (zoom indicator based on map height ratio!)
         info = EXPEDITION_MAPS.get(self._map_id)
         map_title = info.name_ko if info else self._map_id
-        zoom = 1.0 / max(0.1, float(self._viewport[2]))
+        zoom = 1.0 / max(0.1, float(vh))
         zoom_tag = f" · {zoom:.1f}×" if zoom >= 1.08 else ""
         active_cnt = sum(1 for p in self._pins if p.is_active)
         bm_tag = f" · 북마크 {len(self._bookmarks)}" if self._bookmarks else ""
-        bm_hint = f" · {self._bm_key_short} 북마크 추가" if self._bm_key_short and self._bm_key_short != "OFF" else ""
+        bm_hint = f" · {self._bm_key_short} 북마크" if self._bm_key_short and self._bm_key_short != "OFF" else ""
         if active_cnt > 0:
-            hdr_text = f"[{map_title}{zoom_tag}] 진행 {active_cnt}곳{bm_tag}{bm_hint} · ] 닫기"
+            hdr_text = f"[{map_title}{zoom_tag}] 진행 {active_cnt}곳{bm_tag}{bm_hint} · M/]/Esc 닫기"
             hdr_color = "#53F291"
         else:
-            hdr_text = f"[{map_title}{zoom_tag}] 참고 {len(self._pins)}곳{bm_tag}{bm_hint} · ] 닫기"
+            hdr_text = f"[{map_title}{zoom_tag}] 참고 {len(self._pins)}곳{bm_tag}{bm_hint} · M/]/Esc 닫기"
             hdr_color = "#FBBF24"
         if self._other_counts:
             others = ", ".join(
@@ -648,18 +1088,20 @@ class MapQuestOverlayWindow:
             if others:
                 hdr_text += f"  |  다른 맵: {others}"
 
+        hdr_right = min(mw - 18, max(360, fx1 - 14))
+        hdr_y = max(22, fy0 + 22)
         tid = canvas.create_text(
-            mw - 18, 22, text=hdr_text, anchor="e", fill="#F4F9FB",
+            hdr_right, hdr_y, text=hdr_text, anchor="e", fill="#F4F9FB",
             font=("맑은 고딕", -12, "bold"), tags="hdr",
         )
-        hb = canvas.bbox(tid) or (mw - 380, 10, mw - 12, 34)
+        hb = canvas.bbox(tid) or (hdr_right - 380, hdr_y - 10, hdr_right, hdr_y + 10)
         canvas.create_rectangle(
             hb[0] - 12, hb[1] - 5, hb[2] + 10, hb[3] + 5,
             fill="#111E24", outline=hdr_color, width=1, tags="hdr_bg",
         )
         canvas.tag_raise(tid)
 
-        # 2. Draw permanent user bookmarks (distinct diamonds/triangles, persistent across sessions)
+        # 2. Draw permanent user bookmarks
         for bidx, (bm, (sbx, sby), on_scr) in enumerate(
             zip(self._bookmarks, self._bm_coords, self._bm_onscreen)
         ):
@@ -720,7 +1162,7 @@ class MapQuestOverlayWindow:
                 )
                 canvas.tag_raise(lt)
 
-        # 3. Draw all quest pins (with connector tick when de-cluttered, or edge arrow when zoomed off-screen)
+        # 3. Draw all quest pins (exact spot crosshair + badge + de-clutter tether)
         for idx, (pin, (spx, spy), (rpx, rpy), on_scr) in enumerate(
             zip(self._pins, self._pin_coords, getattr(self, "_raw_pin_coords", self._pin_coords), self._pin_onscreen)
         ):
@@ -731,7 +1173,6 @@ class MapQuestOverlayWindow:
             is_hov = (idx == self._hovered_idx)
             color = "#FBBF24" if pin.precision == "user_bookmark" else ("#53F291" if pin.is_active else "#53B4FF")
             if not on_scr:
-                # Show edge arrow only for active quests (avoid cluttering edges with reference pins when zoomed)
                 if not pin.is_active and not is_hov:
                     continue
                 arr = self._edge_arrow(pin.nx, pin.ny, self._viewport)
@@ -765,7 +1206,6 @@ class MapQuestOverlayWindow:
                 rx, ry, text=str(idx + 1), fill=color,
                 font=("맑은 고딕", -11, "bold"), tags="pin",
             )
-            # Short pin label beside the marker
             short_lbl = pin.title_ko[:16]
             lbl_x = rx + rad + 5
             anchor = "w"
@@ -784,7 +1224,7 @@ class MapQuestOverlayWindow:
                 )
                 canvas.tag_raise(lt)
 
-        # 4. Draw rich hover detail card for hovered quest pin OR permanent bookmark
+        # 4. Draw rich hover detail card (WITH 4x magnified tactical reference thumbnail!)
         if self._hovered_idx is not None and 0 <= self._hovered_idx < len(self._pins):
             self._draw_detail_card(canvas, self._hovered_idx, mw, mh, mx, my)
         elif self._hovered_bm_idx is not None and 0 <= self._hovered_bm_idx < len(self._bookmarks):
@@ -868,9 +1308,7 @@ class MapQuestOverlayWindow:
             lines_spec.append(("필요 아이템 · 현재 캐릭터 보유량:", ("맑은 고딕", -11, "bold"), "#FBBF24"))
             for sl in pin.stock_lines:
                 lines_spec.append((sl, ("맑은 고딕", -11), "#D8E7EC"))
-        lines_spec.append((pin.source_note, ("맑은 고딕", -10), "#8FA5AD"))
 
-        # Measure height off-canvas at (0, 0) first
         items = []
         cy = pad
         for txt, font, fg in lines_spec:
@@ -880,9 +1318,30 @@ class MapQuestOverlayWindow:
             bb = canvas.bbox(it) or (pad, cy, pad + wrap, cy + 16)
             cy = bb[3] + 5
             items.append(it)
-        card_h = cy + pad - 2
 
-        # Place card beside the pin without going outside the map bounds
+        # Embed 4x magnified tactical map inset (or user custom spot image!) right inside the card!
+        preview_photo = self._get_pin_preview_photo(pin)
+        if preview_photo is not None:
+            self._hover_photo = preview_photo
+            cap = canvas.create_text(
+                pad + 4, cy + 2, text="▶ 확대 위치 참고 (4× 정밀 지점 · pin_thumbs 커스텀 사진 지원)",
+                anchor="nw", fill="#7DD3FC", font=("맑은 고딕", -10, "bold"), tags="card_txt",
+            )
+            cb = canvas.bbox(cap) or (pad, cy + 2, pad + wrap, cy + 16)
+            items.append(cap)
+            cy = cb[3] + 4
+            img_item = canvas.create_image(pad + 4, cy, anchor="nw", image=preview_photo, tags="card_img")
+            items.append(img_item)
+            cy += 140
+
+        src_it = canvas.create_text(
+            pad + 4, cy, text=pin.source_note, anchor="nw", width=wrap,
+            fill="#8FA5AD", font=("맑은 고딕", -10), tags="card_txt",
+        )
+        sbb = canvas.bbox(src_it) or (pad, cy, pad + wrap, cy + 14)
+        items.append(src_it)
+        card_h = sbb[3] + pad
+
         cx = rx + 22 if (rx + 22 + card_w <= mw - 8) else max(8, rx - 22 - card_w)
         cy_top = max(46, min(ry - card_h // 3, mh - card_h - 8))
 
@@ -896,7 +1355,6 @@ class MapQuestOverlayWindow:
         )
         for it in items:
             canvas.move(it, cx, cy_top)
-            canvas.tag_raise(it)
         canvas.tag_raise(bg)
         canvas.tag_raise(bar)
         for it in items:
@@ -906,6 +1364,7 @@ class MapQuestOverlayWindow:
         self._visible = False
         self._hovered_idx = None
         self._hovered_bm_idx = None
+        self._hover_photo = None
         try:
             self.win.withdraw()
         except tk.TclError:
@@ -913,6 +1372,7 @@ class MapQuestOverlayWindow:
 
     def destroy(self) -> None:
         self.hide()
+        self._preview_cache.clear()
         try:
             self.win.destroy()
         except tk.TclError:
@@ -920,7 +1380,7 @@ class MapQuestOverlayWindow:
 
 
 class MapQuestOverlayController:
-    """On-demand `]` key controller coordinating worker detection and 80ms cursor-only hover."""
+    """On-demand `]` key controller coordinating 2D camera tracking & 40ms hover/dismiss polling."""
 
     def __init__(
         self,
@@ -941,6 +1401,7 @@ class MapQuestOverlayController:
         self._epoch: int = -1
         self._map_id: str = ""
         self._map_screen_rect: tuple[int, int, int, int] = (0, 0, 0, 0)
+        self._last_camera: MapCamera | None = None
         self._vp_tick: int = 0
         self._vp_busy: bool = False
         self._vp_last_fp: str = ""
@@ -979,7 +1440,7 @@ class MapQuestOverlayController:
         hwnd, bounds = win_info
         self._target_hwnd = hwnd
         self._bounds = bounds
-        self.status("인게임 지도 테두리와 맵 종류를 판별하는 중...")
+        self.status("인게임 지도 카메라·맵 종류를 판별하는 중...")
         self.toast("[]] 인게임 지도 퀘스트 위치 탐색 중...", bounds=bounds, color="#53B4FF", duration_ms=1800)
 
         def worker():
@@ -1030,6 +1491,7 @@ class MapQuestOverlayController:
         map_screen_rect = (ox + mx, oy + my, mw, mh)
         self._map_id = detected.map_id
         self._map_screen_rect = map_screen_rect
+        self._last_camera = detected.camera
         self._vp_tick = 0
         self._vp_busy = False
         self._vp_last_fp = ""
@@ -1054,19 +1516,26 @@ class MapQuestOverlayController:
         mname = info.name_ko if info else detected.map_id
         act_cnt = sum(1 for p in pins if p.is_active)
         _LOG.info(
-            "Map quest overlay shown: map=%s rect=%s vp=%s active_pins=%d total_pins=%d bookmarks=%d (%.1fms)",
-            detected.map_id, detected.map_rect, detected.viewport, act_cnt, len(pins), len(bookmarks), detected.elapsed_ms,
+            "Map quest overlay shown: map=%s rect=%s cam=%s vp=%s active_pins=%d total_pins=%d bookmarks=%d (%.1fms)",
+            detected.map_id,
+            detected.map_rect,
+            f"({detected.camera.tx:.1f},{detected.camera.ty:.1f},S={detected.camera.sx:.1f},sc={detected.camera.score:.3f})" if detected.camera else "-",
+            detected.viewport,
+            act_cnt,
+            len(pins),
+            len(bookmarks),
+            detected.elapsed_ms,
         )
         bmk_short = self._bm_key_meta["short"]
         bmk_status = f" · {bmk_short} 커서 북마크" if bmk_short != "OFF" else ""
         self.status(
             f"맵 퀘스트 표시 중 [{mname}] · 진행 {act_cnt}곳 · 영구 북마크 {len(bookmarks)}개 · "
-            f"확대/이동 자동 추적{bmk_status} · ] 또는 Esc로 숨김"
+            f"확대/이동 실시간 추적{bmk_status} · M/]/Esc 즉시 숨김"
         )
         self._schedule_hover_poll()
 
     def add_bookmark_at_cursor(self, cursor_xy: tuple[int, int]) -> bool:
-        """Drop a permanent bookmark at the live cursor coordinate (zoom/pan aware)."""
+        """Drop a permanent bookmark at the live cursor coordinate (2D camera zoom/pan aware)."""
         if not self.visible or self.overlay is None or not self._map_id:
             return False
         norm_xy = screen_to_norm_map(cursor_xy, self.overlay.viewport, self._map_screen_rect)
@@ -1100,27 +1569,45 @@ class MapQuestOverlayController:
         ref_g = _load_ref_map_gray(self._map_id)
         if ref_g is None:
             return
-        rect = self._map_screen_rect
+        ox, oy, bw, bh = self._bounds
+        if bw < 200 or bh < 200:
+            return
+        # Capture ONLY the clean center 480x480 parchment patch (~2ms GDI SRCCOPY, 4x faster than full screen!)
+        ps = min(480, max(160, int(round(min(bw, bh) * 0.46))))
+        px0 = (bw - ps) // 2
+        py0 = (bh - ps) // 2
+        patch_screen_rect = (ox + px0, oy + py0, ps, ps)
+        pcx = px0 + ps * 0.5
+        pcy = py0 + ps * 0.5
         hwnd = self._target_hwnd
         prev_fp = self._vp_last_fp
+        prev_cam = self._last_camera
+        aspect = _get_ref_map_aspect(self._map_id)
         epoch = self._epoch
         self._vp_busy = True
 
         def worker():
             try:
-                parch = capture_window_region_bgr_fast(rect, expected_hwnd=hwnd, require_foreground=True)
-                if parch is None:
+                patch = capture_window_region_bgr_fast(patch_screen_rect, expected_hwnd=hwnd, require_foreground=True)
+                if patch is None:
                     self._vp_queue.put(("skip", None, prev_fp, epoch))
                     return
-                fp = frame_fingerprint(parch)
+                fp = frame_fingerprint(patch)
                 if fp and fp == prev_fp:
                     self._vp_queue.put(("skip", None, fp, epoch))
                     return
-                if _parchment_occupancy_ratio(parch) < 0.34:
+                if _parchment_occupancy_ratio(patch) < 0.34:
                     self._vp_queue.put(("closed", None, fp, epoch))
                     return
-                est = estimate_map_viewport(parch, ref_g)
-                self._vp_queue.put(("vp", est[0] if est is not None else None, fp, epoch))
+                cam = estimate_map_camera(
+                    patch,
+                    ref_g,
+                    frame_size=(bw, bh),
+                    patch_center_xy=(pcx, pcy),
+                    ref_aspect=aspect,
+                    prev_camera=prev_cam,
+                )
+                self._vp_queue.put(("cam", cam, fp, epoch))
             except Exception:
                 self._vp_queue.put(("skip", None, prev_fp, epoch))
 
@@ -1138,8 +1625,15 @@ class MapQuestOverlayController:
         if kind == "closed":
             self.hide("인게임 지도가 닫혀 맵 오버레이를 자동으로 숨겼습니다.")
             return
-        if kind == "vp" and payload is not None:
-            self.overlay.update_viewport(payload)
+        if kind == "cam" and isinstance(payload, MapCamera):
+            self._last_camera = payload
+            ox, oy, bw, bh = self._bounds
+            # Ensure overlay covers full game window whenever camera is active
+            if self._map_screen_rect != (ox, oy, bw, bh):
+                self._map_screen_rect = (ox, oy, bw, bh)
+                self.overlay._screen_rect = (ox, oy, bw, bh)
+            vp = payload.to_viewport(bw, bh)
+            self.overlay.update_viewport(vp)
 
     def _schedule_hover_poll(self) -> None:
         if self._hover_job is not None:
@@ -1156,7 +1650,6 @@ class MapQuestOverlayController:
         self._hover_job = None
         if not self.visible or self.overlay is None or self.overlay.api is None:
             return
-        # Hide immediately if user switched away from HUNGER or changed character profile
         if self._epoch != getattr(self.app.s, "profile_epoch", 0):
             self.hide()
             return
@@ -1183,7 +1676,6 @@ class MapQuestOverlayController:
             if user.GetCursorPos(ctypes.byref(pt)):
                 cxy = (int(pt.x), int(pt.y))
                 self.overlay.update_hover_point(cxy)
-                # Edge-triggered configurable bookmark key (default Alt+B, 60%/TKL-safe) ONLY while map overlay is visible!
                 vk = int(self._bm_key_meta.get("vk", 0))
                 mod_vk = int(self._bm_key_meta.get("mod_vk", 0))
                 if vk > 0:
@@ -1192,10 +1684,10 @@ class MapQuestOverlayController:
                     if key_down and not self._bm_key_was_down:
                         self.add_bookmark_at_cursor(cxy)
                     self._bm_key_was_down = key_down
-            # Change-gated live zoom/pan viewport tracking & map auto-close (~every 320ms, 0ms when static)
+            # Responsive 120ms change-gated zoom/pan tracking (center patch only -> ~0.3ms when static, ~25ms when zoomed/panned!)
             self._drain_viewport_queue()
             self._vp_tick += 1
-            if self._vp_tick >= 8:
+            if self._vp_tick >= 3:
                 self._vp_tick = 0
                 self._submit_viewport_refresh()
         except Exception:
@@ -1204,6 +1696,7 @@ class MapQuestOverlayController:
 
     def hide(self, reason: str | None = None) -> None:
         self._busy = False
+        self._last_camera = None
         if self._poll_job is not None:
             try:
                 self.app.root.after_cancel(self._poll_job)

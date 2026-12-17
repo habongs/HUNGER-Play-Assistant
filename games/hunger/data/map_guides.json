@@ -48,6 +48,53 @@
       ]
     }
   },
+  "map_landmarks": {
+    "sarlat_farm": [
+      {"label": "SARLAT", "aliases": ["sarlat", "r lat", "arlat"], "nx": 0.498, "ny": 0.556},
+      {"label": "CHAPEL OF WEEPING VIRGINS", "aliases": ["weeping virgins", "virgins", "chapel", "weeping"], "nx": 0.735, "ny": 0.658},
+      {"label": "GARNIER'S FARM", "aliases": ["garnier's farm", "garniers farm"], "nx": 0.555, "ny": 0.355},
+      {"label": "GARNIER'S WINDMILL", "aliases": ["windmill", "garnier's windmill"], "nx": 0.300, "ny": 0.240},
+      {"label": "GUNLINE FORT", "aliases": ["gunline", "gunline fort"], "nx": 0.290, "ny": 0.325},
+      {"label": "SARLAT BRIDGE", "aliases": ["sarlat bridge", "bridge"], "nx": 0.578, "ny": 0.472},
+      {"label": "RIVER WATCH", "aliases": ["river watch"], "nx": 0.380, "ny": 0.545},
+      {"label": "WELL OF STARS", "aliases": ["well of stars"], "nx": 0.235, "ny": 0.700},
+      {"label": "DUPONT FARRIER", "aliases": ["dupont", "farrier"], "nx": 0.540, "ny": 0.848},
+      {"label": "FARRIER'S CROSSING", "aliases": ["farrier's crossing", "crossing"], "nx": 0.422, "ny": 0.882},
+      {"label": "NORTH ROAD", "aliases": ["north road"], "nx": 0.455, "ny": 0.042},
+      {"label": "SOUTH WOOD ROAD", "aliases": ["south wood"], "nx": 0.722, "ny": 0.975},
+      {"label": "EAST WOOD ROAD", "aliases": ["east wood"], "nx": 0.912, "ny": 0.665},
+      {"label": "FISHERMEN'S ROAD", "aliases": ["fishermen"], "nx": 0.825, "ny": 0.415}
+    ],
+    "jacques_bridge": [
+      {"label": "BELLEFONTAINE", "aliases": ["bellefontaine", "fontaine"], "nx": 0.415, "ny": 0.562},
+      {"label": "FORT SANG ROUGE", "aliases": ["sang rouge", "fort sang"], "nx": 0.245, "ny": 0.655},
+      {"label": "CAMP LAZARET", "aliases": ["lazaret", "camp lazaret"], "nx": 0.795, "ny": 0.805},
+      {"label": "VEINE RIVER", "aliases": ["veine river", "veine"], "nx": 0.602, "ny": 0.398},
+      {"label": "SLEEPING EYE", "aliases": ["sleeping eye"], "nx": 0.668, "ny": 0.438},
+      {"label": "GENTLE HAND", "aliases": ["gentle hand"], "nx": 0.382, "ny": 0.275},
+      {"label": "CARRIAGE HOUSE", "aliases": ["carriage house"], "nx": 0.498, "ny": 0.340},
+      {"label": "PIRO'S CONVOY", "aliases": ["convoy", "piro"], "nx": 0.205, "ny": 0.770},
+      {"label": "SOUTHERN BLUFF", "aliases": ["southern bluff"], "nx": 0.285, "ny": 0.935},
+      {"label": "OVERRUN REARGUARD", "aliases": ["rearguard", "overrun"], "nx": 0.470, "ny": 0.905}
+    ],
+    "sombre_forest": [
+      {"label": "DIOCLETIAN", "aliases": ["diocletian"], "nx": 0.258, "ny": 0.382},
+      {"label": "GALERIUS", "aliases": ["galerius"], "nx": 0.455, "ny": 0.295},
+      {"label": "CONSTANTIUS", "aliases": ["constantius"], "nx": 0.802, "ny": 0.522},
+      {"label": "MAXIMIAN", "aliases": ["maximian"], "nx": 0.250, "ny": 0.758},
+      {"label": "VOLTIGEUR BILLET", "aliases": ["voltigeur", "billet"], "nx": 0.255, "ny": 0.552},
+      {"label": "FUSILIERS GARRISON", "aliases": ["fusiliers", "garrison"], "nx": 0.585, "ny": 0.445},
+      {"label": "CUTTER'S HAMLET", "aliases": ["cutter", "hamlet"], "nx": 0.515, "ny": 0.548},
+      {"label": "THE PIT", "aliases": ["the pit"], "nx": 0.645, "ny": 0.500},
+      {"label": "AUMONT LAKE", "aliases": ["aumont", "lake"], "nx": 0.880, "ny": 0.405},
+      {"label": "BLACK WOOD MILL", "aliases": ["black wood", "wood mill"], "nx": 0.808, "ny": 0.610},
+      {"label": "PALE QUARRY", "aliases": ["pale quarry", "quarry"], "nx": 0.315, "ny": 0.698},
+      {"label": "HOLLOW VALLEY CAMP", "aliases": ["hollow valley"], "nx": 0.435, "ny": 0.708},
+      {"label": "OUTSKIRTS QUARANTINE CAMP", "aliases": ["quarantine", "outskirts"], "nx": 0.635, "ny": 0.755},
+      {"label": "BASIN BRIDGE REDOUBT", "aliases": ["redoubt", "basin bridge"], "nx": 0.678, "ny": 0.638},
+      {"label": "DEADCLIFF CAMP", "aliases": ["deadcliff"], "nx": 0.648, "ny": 0.312}
+    ]
+  },
   "quest_map_pins": [
     {
       "quest_id": "[메인] 엘루아즈 · 최소한의 생필품",
