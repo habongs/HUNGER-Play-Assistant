@@ -24,6 +24,10 @@ import sys
 import tempfile
 import urllib.request
 
+_LAUNCHER_ROOT = str(Path(__file__).resolve().parent)
+if _LAUNCHER_ROOT not in sys.path:
+    sys.path.insert(0, _LAUNCHER_ROOT)
+
 from core.api_service import APP_VERSION
 from core.desktop_launcher import (
     probe_running_instance,

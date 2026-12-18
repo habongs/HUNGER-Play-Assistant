@@ -28,9 +28,11 @@ from core.ai_commander import (
     build_external_ai_prompt,
     call_byok_llm,
     get_ai_config,
+    list_ai_action_history,
     parse_ai_json_response,
     parse_local_command,
     save_ai_config,
+    undo_last_ai_command,
 )
 from core.api_platform_mixin import PlatformAndSafetyAPIMixin
 from core.app_log import get_logger
@@ -89,7 +91,7 @@ from raid_briefing import build_raid_briefing
 from recommendation import DEFAULT_PRICE, evaluate_item
 from stash_planner import get_stash_config, plan_stash_cleanup, save_stash_config
 
-APP_VERSION = "2.8.1"
+APP_VERSION = "2.9.0"
 _MAP_IMAGE_FILES = {
     "jacques_bridge": "Jacques Bridge.png",
     "sarlat_farm": "Sarlat Farm.png",
@@ -1460,9 +1462,35 @@ class AssistantAPIService(PlatformAndSafetyAPIMixin):
         actions = body.get("actions")
         if not isinstance(actions, list) or not actions:
             raise ValueError("적용할 actions 배열이 필요합니다.")
+        prompt_text = str(body.get("prompt") or "")
+        tier = str(body.get("tier") or "local")
+        summary = str(body.get("summary") or "")
         with self._lock:
             self._sync_external()
-            return apply_command_plan(self, actions)
+            return apply_command_plan(
+                self,
+                actions,
+                prompt_text=prompt_text,
+                tier=tier,
+                summary=summary,
+            )
+
+    def get_ai_history(self, *, limit: int = 12) -> dict[str, Any]:
+        with self._lock:
+            self._sync_external()
+            history = list_ai_action_history(self.store, limit=limit)
+            return {
+                "ok": True,
+                "can_undo": any(not h["undone"] for h in history),
+                "history": history,
+            }
+
+    def undo_ai_command(self, body: dict[str, Any] | None = None) -> dict[str, Any]:
+        raw_id = (body or {}).get("log_id")
+        lid = int(raw_id) if raw_id is not None and raw_id != "" else None
+        with self._lock:
+            self._sync_external()
+            return undo_last_ai_command(self, log_id=lid)
 
     # ==================== v2.3.1 Desktop Launcher & Graceful Update Shutdown ====================
 

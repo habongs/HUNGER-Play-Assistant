@@ -15,6 +15,7 @@ export function renderStashView(root, ctx) {
     renderView,
     openItemDrawer,
     adjustStock,
+    openAICopilot,
   } = ctx;
 
   const cl = state.stashCleanup;
@@ -168,7 +169,18 @@ export function renderStashView(root, ctx) {
           `;
         })
         .join("")
-    : `<tr><td colspan="5" class="empty-state">조건에 맞는 아이템이 없습니다.</td></tr>`;
+    : `<tr><td colspan="5" class="empty-state">
+        <div>조건에 맞는 아이템이 없습니다.</div>
+        ${
+          state.itemQuery.trim()
+            ? `<div style="margin-top:10px">
+                 <button type="button" class="btn btn-primary btn-sm" id="btn-ai-register-missing">
+                   ✦ 프로그램에 없는 아이템인가요? AI로 '${esc(state.itemQuery.trim())}' 즉시 등록하기
+                 </button>
+               </div>`
+            : ""
+        }
+       </td></tr>`;
 
   const tr = state.triage;
   const triagePanel =
@@ -449,6 +461,12 @@ export function renderStashView(root, ctx) {
     }
   });
 
+  root.querySelector("#btn-ai-register-missing")?.addEventListener("click", () => {
+    const q = state.itemQuery.trim();
+    if (q && openAICopilot) {
+      openAICopilot(`미등록 아이템 '${q}' 기준가 1000동 1스택 추가해줘`);
+    }
+  });
   root.querySelectorAll("[data-open-item]").forEach((el) => {
     el.addEventListener("click", () => openItemDrawer(el.dataset.openItem));
   });

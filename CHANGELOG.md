@@ -1,5 +1,22 @@
 # 변경 이력
 
+## v2.9.0 — 2026-12-18
+
+### 도메인 샌드박스 AI 전술 코파일럿 고도화: 미등록 아이템·OCR 별칭 자연어 등록(`HA_CustomItem`), 다각도 전술 방향 어드바이저, 3중 차단 가드레일 & 1클릭 LIFO 되돌리기(`HA_AiActionLog`)
+- **미등록 아이템 & OCR/한글패치 오독 별칭 자연어 즉시 등록 (`core/ai_commander.py`, `store.py`, `Database/00_HungerAssistant_Schema_Master.sql`, `web_ui/views/stash_view.js`)**:
+  - 신규 SQLite 테이블 `HA_CustomItem`을 추가하고 `upsert_custom_item`(이름·영문명·기준가·최대 스택·격자 칸 크기·티어·카테고리·별칭·잠금·개인 목표) 및 `add_item_alias`(OCR 오독·신규 한글패치 번역 문자열을 기존 아이템에 즉시 매핑) 액션을 구현했습니다.
+  - `store.import_items()`가 외부 `items_db.json` 재동기화(`UPDATE items SET active=0`) 직후 `reapply_custom_items(self)`를 자동 실행해 사용자가 AI로 추가한 미등록 아이템과 커스텀 별칭이 외부 DB 업데이트에도 절대 유실되지 않도록 보장했습니다(`AGENTS.md` 규칙 3 준수).
+  - 카테고리·직업 재료 일괄 보호/목표 설정(`batch_update_items`), 퀘스트 진행 상태 변경(`update_quest_status`), 영구 지도 북마크 추가(`upsert_map_bookmark`)를 포함해 총 **14종 허용 액션 화이트리스트**로 확장했으며, 웹 `창고 & 루팅` 탭에서 검색 결과가 0건일 때 **`✦ AI로 "<검색어>" 신규 아이템 등록 / 별칭 연결`** 1클릭 버튼을 표시합니다.
+- **육성 빌드를 넘어선 다각도 전술 방향 어드바이저 (`build_tactical_advisory`, `web_ui/ai_command_modal.js`)**:
+  - 캐릭터 숙련 빌드 외에도 실시간 프로필 데이터를 교차 분석해 ① **다음 출격 추천 맵·필수 열쇠·부족 파밍품(`raid_briefing`)**, ② **퀘스트·잠금·직업 재료를 보호한 안전한 창고 여유 칸 정리 & 최고가 매입 상인 추천(`stash_planner` + `HA_quotes`)**, ③ **귀환 가방 4버킷 정산 & 지역별 생존율·평균 순이익 분석(`triage` + `raid_analytics`)**, ④ **장착 2직업 다음 등급(Lv.75~300) 및 발견 외형(스킨) 부족 재료(`profession_cosmetics`)**, ⑤ **솔로 돈벌이·은신 파밍 등 비전투 플레이스타일 세팅**을 조언하고 1클릭 제안 액션 버튼으로 바로 실행할 수 있습니다.
+- **3중 도메인 샌드박스 가드레일 (`evaluate_prompt_guardrail`)**:
+  - ① **소스코드·시스템 차단(`code_or_system`)**: 프로그램 소스코드(`.py`/`.js`/`.html`/`.css`/`.bat`), 파일 읽기·수정·삭제, Git/터미널/PowerShell 명령, Raw SQL(`DROP`/`DELETE`/`ALTER`), 메모리/DLL/패킷/매크로/치트 관련 요청을 원천 거부합니다.
+  - ② **전투 보조 차단(`combat_policy`)**: 실시간 패링·공격 타이밍, 발소리 방향 시각화, 무기 피해량/DPS/TTK 계산기, 교전 리플레이 복기 등 `AGENTS.md` 2항 금지 요청을 즉시 차단합니다(캐릭터 생성 시 전투형 빌드 언급은 비전투 안전 빌드로 우회 안내 유지).
+  - ③ **비게임 일상 요청 무시(`off_topic`)**: 날씨, 주식/코인, 요리, 이메일/자소서, 일반 코딩 과제 등 활성 게임 플레이 데이터와 무관한 요청을 모두 무시하며, BYOK(Gemini/OpenAI/Ollama) 모드에서도 차단 시 외부 HTTP 호출을 **0회**로 원천 봉쇄합니다.
+- **단건 즉시 반영 옵션 & `HA_AiActionLog` 1클릭 LIFO 되돌리기 (`core/ai_commander.py`, `core/api_service.py`, `local_api.py`, `mini_bar.py`, `companion_runtime.py`, `web_ui/*`)**:
+  - 신규 `HA_AiActionLog`(`IDX_HA_AiActionLog_ProfileUndone`)에 14종 모든 액션의 변경 전 상태를 JSON 스냅샷으로 저장하고 `GET /api/ai/history` 및 `POST /api/ai/undo`를 통해 언제든 최근 AI 수정 내역을 1클릭으로 완벽 복원합니다.
+  - **`단건 수정은 미리보기 없이 즉시 반영 (1클릭 되돌리기 지원)`**(`auto_apply_single`) 옵션과 데스크톱 미니 컨트롤 바의 **`✦ AI`** 원클릭 호출 버튼(`/?ai=1` 자동 오픈)을 추가했습니다(`test_v290_ai_copilot_custom_items_advisory_and_undo.py` 및 `test_schema.py` 통과).
+
 ## v2.8.1 — 2026-12-17
 
 ### 상점(상인) 화면 전체 슬롯 오버레이 활성화 & 가격표 행(`pitch_y=114px`) 다중 행 검출 복구

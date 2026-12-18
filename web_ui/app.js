@@ -282,6 +282,8 @@ function buildViewContext() {
     switchView,
     openItemDrawer,
     adjustStock,
+    openAICopilot: (initialPrompt = "") =>
+      openAICommandModal({ esc, toast, initialPrompt, onApplied: () => refreshAll(true) }),
   };
 }
 
@@ -566,6 +568,9 @@ document.addEventListener("DOMContentLoaded", async () => {
   renderHeader();
   await refreshAll(true);
   await triggerGameHub(false);
+  if (new URLSearchParams(window.location.search).get("ai") === "1") {
+    openAICommandModal({ esc, toast, onApplied: () => refreshAll(true) });
+  }
 
   // Live cross-process SQLite sync every 3 seconds when tab is visible
   setInterval(async () => {

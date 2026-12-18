@@ -52,7 +52,8 @@ def _draw_bag_landmark(bgr: np.ndarray, cx: int, cy: int) -> None:
 
 class TestV281ShopOverlayAndPitchY(unittest.TestCase):
     def test_version_and_shop_in_inventory_screens(self):
-        self.assertEqual(APP_VERSION, "2.8.1")
+        ver = tuple(int(p) for p in APP_VERSION.split(".")[:3])
+        self.assertGreaterEqual(ver, (2, 8, 1))
         self.assertIn("shop", _INVENTORY_SCREENS)
 
     def test_synthetic_shop_multi_row_pitch_y_114_and_full_slot_marks(self):

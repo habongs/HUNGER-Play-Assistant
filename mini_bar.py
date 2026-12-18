@@ -56,7 +56,7 @@ class MiniControlBar:
         self.app = app
         gname = getattr(getattr(app, "game_spec", None), "display_name", "HUNGER")
         self.win = tk.Toplevel(app.root, bg=_BORDER)
-        self.win.title(f"{gname} Assistant · v2.8.1")
+        self.win.title(f"{gname} Assistant · v2.9.0")
         self.win.overrideredirect(True)
         self.win.resizable(False, False)
         self.win.protocol("WM_DELETE_WINDOW", self._on_close)
@@ -154,6 +154,11 @@ class MiniControlBar:
             self.mid, "대시보드", self._open_dashboard, fg=_BLUE, bg=_BLUE_BG
         )
         self.btn_web.pack(side="left", padx=(0, 5))
+
+        self.btn_ai = self._make_btn(
+            self.mid, "✦ AI", self._open_ai_copilot, fg=_GREEN, bg=_GREEN_BG
+        )
+        self.btn_ai.pack(side="left", padx=(0, 5))
 
         self.btn_adv = self._make_btn(
             self.mid, "⚙ 고급", self._toggle_advanced, fg=_MUTED, bg=_SURFACE
@@ -386,6 +391,13 @@ class MiniControlBar:
         if self.app.companion and self.app.companion.url:
             self.app.companion.open_browser()
             self.set_status(f"웹 대시보드 열기 ({self.app.companion.url})")
+        else:
+            self.set_status("내장 웹 대시보드가 실행 중이 아닙니다.")
+
+    def _open_ai_copilot(self) -> None:
+        if self.app.companion and self.app.companion.url:
+            self.app.companion.open_browser("ai=1")
+            self.set_status("AI 전술 코파일럿 프롬프트 열기 (Ctrl+K)")
         else:
             self.set_status("내장 웹 대시보드가 실행 중이 아닙니다.")
 

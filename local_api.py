@@ -236,6 +236,9 @@ def create_local_api_server(
                     self._send_json(HTTPStatus.OK, service.get_stock_sync_preview())
                 elif path == "/api/ai/config":
                     self._send_json(HTTPStatus.OK, service.get_ai_config())
+                elif path == "/api/ai/history":
+                    limit = int(q1("limit", "12"))
+                    self._send_json(HTTPStatus.OK, service.get_ai_history(limit=limit))
                 elif path == "/api/professions":
                     self._send_json(HTTPStatus.OK, service.list_professions())
                 elif path == "/api/professions/materials":
@@ -384,6 +387,8 @@ def create_local_api_server(
                     self._send_json(HTTPStatus.OK, service.parse_ai_bridge_json(body))
                 elif path == "/api/ai/apply":
                     self._send_json(HTTPStatus.OK, service.apply_ai_command(body))
+                elif path == "/api/ai/undo":
+                    self._send_json(HTTPStatus.OK, service.undo_ai_command(body))
                 elif path == "/api/system/shutdown":
                     self._send_json(HTTPStatus.OK, service.request_shutdown(body))
                 elif path == "/api/system/desktop-shortcut":

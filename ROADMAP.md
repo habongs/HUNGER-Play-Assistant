@@ -245,9 +245,15 @@
 - [x] **상점 화면 전체 슬롯 오버레이·용량·`F4` 안전 스캔 (`full_slot_overlay.py`, `auto_stock_sync.py`, `hover_ui.py`)**: `_INVENTORY_SCREENS`에 `"shop"` 추가로 가방·보관함·상인 품목 전체 우선순위 테두리 활성화, 상점 가방 용량(`26/26`) 자동 스캔 및 `F4` 가방 안전 스캔 연동
 - [x] **상점 가격표 행(`pitch_y=114px`) 가변 세로 간격 복원 (`vision_v2/geometry.py`, `vision_v2/landmarks.py`, `grid.py`)**: 해상도 독립 `SHOP_PRICE_PITCH_RATIO(114/84)` 탐지로 상점 3행 가방(`26/26칸`), 다중 행 상인 목록, `상점 → 보관함` 판매 탭(좌·우 독립 위상) 및 레거시 `grid.scan_bag` 26칸 복원
 
+## v2.9.0 · 도메인 샌드박스 AI 전술 코파일럿 고도화 (미등록 아이템·별칭 등록 · 다각도 전술 방향 추천 · 3중 차단 가드레일 · 1클릭 되돌리기) (2026-12-18)
+
+- [x] **미등록 아이템 & OCR 오독 별칭 자연어 즉시 등록 및 외부 DB 갱신 보존 (`HA_CustomItem`, `core/ai_commander.py`, `store.py`, `web_ui/views/stash_view.js`)**: DB에 없는 신규 아이템 추가·수정(`upsert_custom_item`: 기준가·최대 스택·칸 크기·티어·별칭·잠금·개인 목표), OCR/한글패치 오독 별칭 매핑(`add_item_alias`), 카테고리/직업 재료 일괄 보호(`batch_update_items`), 퀘스트 진행 상태(`update_quest_status`)·지도 북마크(`upsert_map_bookmark`) 자연어 처리, 외부 `items_db.json` 재가져오기 시 `reapply_custom_items()` 자동 복원 및 `창고 & 루팅` 검색 0건 1클릭 AI 등록 버튼 추가
+- [x] **캐릭터 육성을 넘어선 다각도 전술 방향 어드바이저 (`build_tactical_advisory`, `web_ui/ai_command_modal.js`)**: 실시간 프로필 DB를 분석해 ① 다음 출격 최적 맵·필수 열쇠·부족 파밍품(`raid_briefing`), ② 보호 품목 제외 안전한 창고 정리 & 최고 매입 상인 처분(`stash_planner` + `HA_quotes`), ③ 귀환 가방 4버킷 정산 & 지역별 생존율·순이익 통계(`triage` + `raid_analytics`), ④ 장착 2직업 다음 등급(Lv.75~300)·발견 외형(스킨) 부족 재료(`profession_cosmetics`), ⑤ 비전투 플레이스타일(솔로 돈벌이/은신 등) 세팅을 브리핑하고 1클릭 제안 액션으로 즉시 연결
+- [x] **3중 도메인 샌드박스 가드레일 & 1클릭 LIFO 되돌리기 (`evaluate_prompt_guardrail`, `HA_AiActionLog`, `/api/ai/history`, `/api/ai/undo`, `mini_bar.py`)**: 프로그램 소스코드·파일·스크립트·Git·SQL·쉘·치트/매크로(`code_or_system`), 전투 계산기·패링·발소리(`combat_policy`, `AGENTS.md` 2항), 게임 외 일반 질문(`off_topic`)을 Tier 0/1/2 전 계층(BYOK 외부 API 호출 0회)에서 원천 차단·무시하며, 단건 즉시 반영(`auto_apply_single`), 14종 전 액션 사전 상태 스냅샷 기반 1클릭 되돌리기 및 데스크톱 미니 바 `✦ AI` 버튼을 통합(`test_v290_ai_copilot_custom_items_advisory_and_undo.py` 통과)
+
 ## 최우선 실기 점검 항목 (집 게이밍 PC)
 
-- [ ] 실게임 라이브 검증: v2.8.1 `PlayAssistant.exe` / 바탕화면 `Play Assistant` 아이콘 실행 후 상점(가방 3행 `26/26`·상인 품목·상점→보관함 판매 탭) 전체 슬롯 테두리 표시, 숙련 `기교`/`신체`/`생존` `[` 실시간 동기화(`안목 5/5`·`무쇠 척추 5/5`·`지구력 4/5`) 및 해골 좌클릭·타일/강화 클릭·좌하단 `뒤로`·세부 탭 `Esc` 자동 재스캔, `F4`/호버 가방 현재 칸수(`26칸` 등)·창고 용량 자동 갱신, QHD 배율 및 게임사 정책 허용 여부 확인
+- [ ] 실게임 라이브 검증: v2.9.0 `PlayAssistant.exe` / 바탕화면 `Play Assistant` 아이콘 실행 후 상점(가방 3행 `26/26`·상인 품목·상점→보관함 판매 탭) 전체 슬롯 테두리 표시, `Ctrl+K` / 미니 바 `✦ AI` 미등록 아이템·별칭 등록 및 1클릭 되돌리기, 숙련 `기교`/`신체`/`생존` `[` 실시간 동기화(`안목 5/5`·`무쇠 척추 5/5`·`지구력 4/5`) 및 해골 좌클릭·타일/강화 클릭·좌하단 `뒤로`·세부 탭 `Esc` 자동 재스캔, `F4`/호버 가방 현재 칸수(`26칸` 등)·창고 용량 자동 갱신, QHD 배율 및 게임사 정책 허용 여부 확인
 
 ## 후속 개발
 

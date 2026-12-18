@@ -47,7 +47,7 @@ def running_url(port: int = DEFAULT_PORT) -> str | None:
 
 def open_browser(url: str) -> bool:
     """Prefer the Windows browser app window. Keep the user's browser independent."""
-    match = re.fullmatch(r"http://127\.0\.0\.1:([1-9][0-9]{0,4})(?:/(?:\?hub=1)?)?", url)
+    match = re.fullmatch(r"http://127\.0\.0\.1:([1-9][0-9]{0,4})(?:/(?:\?(?:hub|ai)=1)?)?", url)
     if not match or int(match[1]) > 65535:
         return False
     if os.name == "nt":
@@ -114,8 +114,11 @@ class CompanionRuntime:
         _LOG.info("Desktop companion listening on %s", self.url)
         return self
 
-    def open_browser(self) -> bool:
-        return bool(self.url) and open_browser(self.url)
+    def open_browser(self, query: str = "") -> bool:
+        if not self.url:
+            return False
+        suffix = f"/?{query.lstrip('?')}" if query else ""
+        return open_browser(f"{self.url}{suffix}")
 
     def close(self) -> None:
         self.url = ""

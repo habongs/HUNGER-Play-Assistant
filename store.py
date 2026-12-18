@@ -82,6 +82,9 @@ class Store:
         self.planner = Planner(self)
         self.migration_info = migrate(self.db, path)
         ensure_profession_cosmetics_schema(self.db, seed=True)
+        from core.ai_commander import ensure_ai_commander_schema
+
+        ensure_ai_commander_schema(self.db)
         self._cache_version = 0
         self.profile_epoch = 0
         self._profile_listeners = []
@@ -252,6 +255,9 @@ class Store:
                 )
                 for a in (en, ko, current, i.get("display_ko"), f"{current} ({en})"):
                     self.alias(id, a)
+            from core.ai_commander import reapply_custom_items
+
+            reapply_custom_items(self)
             sync_catalog_objectives(self)
             self.set("item_source_sha", hashlib.sha256(raw).hexdigest())
             self.db.execute("INSERT INTO history(kind,detail) VALUES(?,?)", ("items", str(len(ids))))

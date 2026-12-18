@@ -754,3 +754,35 @@ CREATE INDEX IF NOT EXISTS IDX_HA_CraftingRecipe_ProfTier
     ON HA_CraftingRecipe(profession, min_skill_level);
 CREATE INDEX IF NOT EXISTS IDX_HA_CraftingReq_Item
     ON HA_CraftingRequirement(item_id, recipe_key);
+
+-- 7. Local Assistant v2.9.0 — AI Tactical Copilot Custom Items & Reversible Action Undo Log (core/ai_commander.py)
+CREATE TABLE IF NOT EXISTS HA_CustomItem (
+    item_id       TEXT PRIMARY KEY,
+    en            TEXT NOT NULL,
+    ko            TEXT NOT NULL,
+    category      TEXT NOT NULL DEFAULT 'Generic',
+    rarity        TEXT NOT NULL DEFAULT 'Common',
+    price         INTEGER CHECK(price IS NULL OR price >= 0),
+    stack         INTEGER NOT NULL DEFAULT 1 CHECK(stack >= 1),
+    tier          TEXT NOT NULL DEFAULT '',
+    quests_json   TEXT NOT NULL DEFAULT '[]',
+    aliases_json  TEXT NOT NULL DEFAULT '[]',
+    note          TEXT NOT NULL DEFAULT '',
+    source        TEXT NOT NULL DEFAULT 'ai_prompt',
+    updated_at    TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS HA_AiActionLog (
+    log_id        INTEGER PRIMARY KEY AUTOINCREMENT,
+    profile_id    INTEGER NOT NULL DEFAULT 1,
+    tier          TEXT NOT NULL DEFAULT 'local',
+    prompt_text   TEXT NOT NULL DEFAULT '',
+    summary       TEXT NOT NULL DEFAULT '',
+    actions_json  TEXT NOT NULL,
+    undo_json     TEXT NOT NULL,
+    undone        INTEGER NOT NULL DEFAULT 0 CHECK(undone IN (0, 1)),
+    created_at    TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE INDEX IF NOT EXISTS IDX_HA_AiActionLog_ProfileUndone
+    ON HA_AiActionLog(profile_id, undone, log_id DESC);

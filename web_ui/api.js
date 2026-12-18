@@ -116,5 +116,7 @@ export const api = {
   aiBridgePrompt: (payload) => request("POST", "/api/ai/bridge-prompt", payload),
   aiParseJson: (payload) => request("POST", "/api/ai/parse-json", payload),
   aiApply: (payload) => request("POST", "/api/ai/apply", payload),
+  aiHistory: (limit = 10) => request("GET", `/api/ai/history?limit=${encodeURIComponent(limit)}`),
+  aiUndo: (payload = {}) => request("POST", "/api/ai/undo", payload),
   createDesktopShortcut: (payload = {}) => request("POST", "/api/system/desktop-shortcut", payload),
 };
