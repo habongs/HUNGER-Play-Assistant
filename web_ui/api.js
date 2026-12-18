@@ -102,6 +102,9 @@ export const api = {
   hub: () => request("GET", "/api/hub"),
   acknowledgeHub: (payload) => request("POST", "/api/hub/acknowledge", payload),
   bootstrapStarter: () => request("POST", "/api/hub/bootstrap-starter", {}),
+  onboardingStatus: (ocr = false) => request("GET", `/api/onboarding/status${ocr ? "?ocr=1" : ""}`),
+  onboardingAutoImport: (payload = {}) => request("POST", "/api/onboarding/auto-import", payload),
+  onboardingUpload: (payload) => request("POST", "/api/onboarding/upload", payload),
   games: () => request("GET", "/api/games?include_templates=1"),
   selectGamePack: (payload) => request("POST", "/api/games/select", payload),
   visionTemplates: (item_id = "") =>

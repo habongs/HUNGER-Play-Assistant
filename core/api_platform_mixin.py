@@ -13,6 +13,11 @@ from typing import Any
 from core.game_data_loader import game_data_path
 from core.game_pack import discover_game_packs, load_launcher_config, run_preflight_check, save_launcher_config
 from core.icon_override import forget_item_templates, get_item_template_stats, reassign_item_templates
+from core.onboarding import (
+    auto_onboard_local_data,
+    detect_local_data_candidates,
+    import_uploaded_file_base64,
+)
 from core.raid_analytics import build_raid_analytics, delete_raid_entry, record_raid_entry
 from core.safety_gate import acknowledge_game_safety, evaluate_hub_state
 from core.sample_collector import (
@@ -265,3 +270,46 @@ class PlatformAndSafetyAPIMixin:
         with self._lock:
             self._sync_external()
             return delete_raid_entry(self.store, raid_id, spec=self.spec)
+
+    # ------------------------------------------------------------------
+    # v3.0.0: First-Run Data Onboarding, Steam LocRes Detection & Web Upload
+    # ------------------------------------------------------------------
+    def get_onboarding_status(self, *, include_ocr_check: bool = False) -> dict[str, Any]:
+        with self._lock:
+            self._sync_external()
+            item_cnt = int(
+                self.store.db.execute("SELECT COUNT(*) FROM items WHERE active=1").fetchone()[0]
+            )
+            has_loc = bool(self.store.get("loc_hash", ""))
+            detected = detect_local_data_candidates(
+                spec=self.spec,
+                include_ocr_check=include_ocr_check,
+            )
+            detected["active_item_count"] = item_cnt
+            detected["has_localization"] = has_loc
+            return detected
+
+    def run_auto_onboarding(self, body: dict[str, Any] | None = None) -> dict[str, Any]:
+        payload = body if isinstance(body, dict) else {}
+        fallback_starter = bool(payload.get("fallback_starter", True))
+        mode = str(payload.get("mode") or "korean").strip().lower()
+        with self._lock:
+            self._sync_external()
+            return auto_onboard_local_data(
+                self.store,
+                spec=self.spec,
+                fallback_starter=fallback_starter,
+                mode=mode,
+            )
+
+    def upload_onboarding_file(self, body: dict[str, Any] | None = None) -> dict[str, Any]:
+        payload = body if isinstance(body, dict) else {}
+        with self._lock:
+            self._sync_external()
+            return import_uploaded_file_base64(
+                self.store,
+                filename=str(payload.get("filename") or ""),
+                content_base64=str(payload.get("content_base64") or ""),
+                kind=str(payload.get("kind") or "auto"),
+                mode=str(payload.get("mode") or "korean"),
+            )

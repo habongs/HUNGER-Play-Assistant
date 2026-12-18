@@ -28,6 +28,10 @@ _LAUNCHER_ROOT = str(Path(__file__).resolve().parent)
 if _LAUNCHER_ROOT not in sys.path:
     sys.path.insert(0, _LAUNCHER_ROOT)
 
+from core.tcl_env import ensure_tcl_tk_environment
+
+ensure_tcl_tk_environment()
+
 from core.api_service import APP_VERSION
 from core.desktop_launcher import (
     probe_running_instance,

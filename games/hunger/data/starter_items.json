@@ -1,0 +1,268 @@
+{
+  "items": [
+    {
+      "id": "ID_Food_FreshEgg",
+      "en": "Fresh Egg",
+      "ko": "신선한 달걀",
+      "category": "Consumables",
+      "rarity": "Common",
+      "base_price": 85,
+      "max_stack": 5,
+      "tier": "A",
+      "quests": ["[메인] 가르동의 책략 × 5"]
+    },
+    {
+      "id": "ID_Food_Flour",
+      "en": "Flour",
+      "ko": "밀가루",
+      "category": "Consumables",
+      "rarity": "Common",
+      "base_price": 90,
+      "max_stack": 5,
+      "tier": "A",
+      "quests": ["[메인] 반죽 만들기 × 10"]
+    },
+    {
+      "id": "ID_Med_Ampoule_Common",
+      "en": "Crude Ampoule",
+      "ko": "조잡한 앰풀",
+      "category": "Medical",
+      "rarity": "Common",
+      "base_price": 120,
+      "max_stack": 3,
+      "tier": "B",
+      "quests": []
+    },
+    {
+      "id": "ID_Med_BasicAmpoule",
+      "en": "Basic Ampoule",
+      "ko": "기본 앰풀",
+      "category": "Medical",
+      "rarity": "Uncommon",
+      "base_price": 260,
+      "max_stack": 3,
+      "tier": "A",
+      "quests": []
+    },
+    {
+      "id": "ID_ArmorPatch_Common",
+      "en": "Cloth Armor Plate",
+      "ko": "천 방어판",
+      "category": "Armor",
+      "rarity": "Common",
+      "base_price": 55,
+      "max_stack": 5,
+      "tier": "B",
+      "quests": []
+    },
+    {
+      "id": "ID_Key_Bronze",
+      "en": "Bronze Key",
+      "ko": "청동 열쇠",
+      "category": "Keys",
+      "rarity": "Uncommon",
+      "base_price": 650,
+      "max_stack": 1,
+      "tier": "A",
+      "quests": []
+    },
+    {
+      "id": "ID_Key_Silver",
+      "en": "Silver Key",
+      "ko": "은 열쇠",
+      "category": "Keys",
+      "rarity": "Rare",
+      "base_price": 1450,
+      "max_stack": 1,
+      "tier": "S",
+      "quests": []
+    },
+    {
+      "id": "ID_Key_Gold",
+      "en": "Gold Key",
+      "ko": "금 열쇠",
+      "category": "Keys",
+      "rarity": "Epic",
+      "base_price": 3200,
+      "max_stack": 1,
+      "tier": "S",
+      "quests": []
+    },
+    {
+      "id": "ID_Common_LeadOre",
+      "en": "Lead Ore",
+      "ko": "납광석",
+      "category": "Materials",
+      "rarity": "Common",
+      "base_price": 65,
+      "max_stack": 5,
+      "tier": "B",
+      "quests": []
+    },
+    {
+      "id": "ID_Common_LeadBar",
+      "en": "Lead Bar",
+      "ko": "납괴",
+      "category": "Materials",
+      "rarity": "Common",
+      "base_price": 140,
+      "max_stack": 5,
+      "tier": "B",
+      "quests": []
+    },
+    {
+      "id": "ID_Common_Burlap",
+      "en": "Burlap",
+      "ko": "삼베",
+      "category": "Materials",
+      "rarity": "Common",
+      "base_price": 60,
+      "max_stack": 5,
+      "tier": "B",
+      "quests": []
+    },
+    {
+      "id": "ID_Common_BoltOfBurlapCloth",
+      "en": "Bolt of Burlap Cloth",
+      "ko": "삼베 원단 한 필",
+      "category": "Materials",
+      "rarity": "Common",
+      "base_price": 135,
+      "max_stack": 5,
+      "tier": "B",
+      "quests": []
+    },
+    {
+      "id": "ID_Common_BoiledLeather",
+      "en": "Boiled Leather",
+      "ko": "삶은 가죽",
+      "category": "Materials",
+      "rarity": "Common",
+      "base_price": 110,
+      "max_stack": 5,
+      "tier": "B",
+      "quests": []
+    },
+    {
+      "id": "ID_Common_LatchHook",
+      "en": "Latch Hook",
+      "ko": "걸쇠 갈고리",
+      "category": "Materials",
+      "rarity": "Common",
+      "base_price": 95,
+      "max_stack": 5,
+      "tier": "B",
+      "quests": []
+    },
+    {
+      "id": "ID_Uncommon_CopperOre",
+      "en": "Copper Ore",
+      "ko": "구리 광석",
+      "category": "Materials",
+      "rarity": "Uncommon",
+      "base_price": 150,
+      "max_stack": 5,
+      "tier": "A",
+      "quests": []
+    },
+    {
+      "id": "ID_Uncommon_CopperBar",
+      "en": "Copper Bar",
+      "ko": "구리 주괴",
+      "category": "Materials",
+      "rarity": "Uncommon",
+      "base_price": 320,
+      "max_stack": 5,
+      "tier": "A",
+      "quests": []
+    },
+    {
+      "id": "ID_Uncommon_Linen",
+      "en": "Linen",
+      "ko": "리넨",
+      "category": "Materials",
+      "rarity": "Uncommon",
+      "base_price": 145,
+      "max_stack": 5,
+      "tier": "A",
+      "quests": []
+    },
+    {
+      "id": "ID_Uncommon_BoltOfLinenCloth",
+      "en": "Bolt of Linen Cloth",
+      "ko": "리넨 원단 한 필",
+      "category": "Materials",
+      "rarity": "Uncommon",
+      "base_price": 310,
+      "max_stack": 5,
+      "tier": "A",
+      "quests": []
+    },
+    {
+      "id": "ID_Rare_IronOre",
+      "en": "Iron Ore",
+      "ko": "철광석",
+      "category": "Materials",
+      "rarity": "Rare",
+      "base_price": 340,
+      "max_stack": 5,
+      "tier": "A",
+      "quests": []
+    },
+    {
+      "id": "ID_Rare_IronBar",
+      "en": "Iron Bar",
+      "ko": "철괴",
+      "category": "Materials",
+      "rarity": "Rare",
+      "base_price": 720,
+      "max_stack": 5,
+      "tier": "S",
+      "quests": []
+    },
+    {
+      "id": "ID_Rare_Cotton",
+      "en": "Cotton",
+      "ko": "면",
+      "category": "Materials",
+      "rarity": "Rare",
+      "base_price": 330,
+      "max_stack": 5,
+      "tier": "A",
+      "quests": []
+    },
+    {
+      "id": "ID_Rare_BoltOfCottonCloth",
+      "en": "Bolt of Cotton Cloth",
+      "ko": "면 원단 한 필",
+      "category": "Materials",
+      "rarity": "Rare",
+      "base_price": 700,
+      "max_stack": 5,
+      "tier": "S",
+      "quests": []
+    },
+    {
+      "id": "ID_Epic_SilverBar",
+      "en": "Silver Bar",
+      "ko": "은괴",
+      "category": "Materials",
+      "rarity": "Epic",
+      "base_price": 1400,
+      "max_stack": 5,
+      "tier": "S",
+      "quests": []
+    },
+    {
+      "id": "ID_Legendary_GoldBar",
+      "en": "Gold Bar",
+      "ko": "금괴",
+      "category": "Materials",
+      "rarity": "Legendary",
+      "base_price": 2800,
+      "max_stack": 5,
+      "tier": "S",
+      "quests": []
+    }
+  ]
+}

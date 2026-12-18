@@ -33,6 +33,7 @@ from store import Store
 _LOG = get_logger("local_api")
 
 MAX_BODY_BYTES = 1 * 1024 * 1024
+MAX_UPLOAD_BODY_BYTES = 48 * 1024 * 1024
 _LOCAL_ORIGIN_RE = re.compile(r"^https?://(127\.0\.0\.1|localhost)(:\d+)?$", re.IGNORECASE)
 _ITEM_STOCK_RE = re.compile(r"^/api/items/([^/]+)/stock$")
 _ITEM_PREF_RE = re.compile(r"^/api/items/([^/]+)/pref$")
@@ -148,14 +149,15 @@ def create_local_api_server(
             self.end_headers()
             self.wfile.write(data)
 
-        def _read_json_body(self) -> dict[str, Any]:
+        def _read_json_body(self, *, max_bytes: int = MAX_BODY_BYTES) -> dict[str, Any]:
             length_s = self.headers.get("Content-Length", "0")
             try:
                 length = int(length_s)
             except ValueError as exc:
                 raise ValueError("잘못된 Content-Length 헤더입니다.") from exc
-            if length < 0 or length > MAX_BODY_BYTES:
-                raise ValueError("요청 본문이 허용 크기(1MB)를 초과했습니다.")
+            if length < 0 or length > max_bytes:
+                limit_mb = max(1, int(max_bytes // (1024 * 1024)))
+                raise ValueError(f"요청 본문이 허용 크기({limit_mb}MB)를 초과했습니다.")
             if length == 0:
                 return {}
             raw = self.rfile.read(length)
@@ -282,6 +284,11 @@ def create_local_api_server(
                     self._send_json(HTTPStatus.OK, service.get_preflight())
                 elif path == "/api/hub":
                     self._send_json(HTTPStatus.OK, service.get_hub())
+                elif path == "/api/onboarding/status":
+                    self._send_json(
+                        HTTPStatus.OK,
+                        service.get_onboarding_status(include_ocr_check=_parse_bool(q1("ocr"))),
+                    )
                 elif path == "/api/games":
                     self._send_json(HTTPStatus.OK, service.list_game_packs(include_templates=_parse_bool(q1("include_templates"))))
                 elif path == "/api/vision/templates":
@@ -334,7 +341,8 @@ def create_local_api_server(
         def do_POST(self) -> None:
             path = urlparse(self.path).path
             try:
-                body = self._read_json_body()
+                max_limit = MAX_UPLOAD_BODY_BYTES if path == "/api/onboarding/upload" else MAX_BODY_BYTES
+                body = self._read_json_body(max_bytes=max_limit)
                 if path == "/api/profiles":
                     self._send_json(HTTPStatus.CREATED, service.create_profile(body))
                 elif path == "/api/profiles/switch":
@@ -405,6 +413,10 @@ def create_local_api_server(
                     self._send_json(HTTPStatus.OK, service.acknowledge_hub(body))
                 elif path == "/api/hub/bootstrap-starter":
                     self._send_json(HTTPStatus.OK, service.bootstrap_starter_catalog())
+                elif path == "/api/onboarding/auto-import":
+                    self._send_json(HTTPStatus.OK, service.run_auto_onboarding(body))
+                elif path == "/api/onboarding/upload":
+                    self._send_json(HTTPStatus.OK, service.upload_onboarding_file(body))
                 elif path == "/api/translations/rollback":
                     self._send_json(HTTPStatus.OK, service.rollback_translations(body))
                 elif path == "/api/samples/hotkey":

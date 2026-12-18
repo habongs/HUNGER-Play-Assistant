@@ -33,12 +33,13 @@ export async function renderSettingsDrawer({
     });
 
   try {
-    const [ov, samp, preflight, games, transHist] = await Promise.all([
+    const [ov, samp, preflight, games, transHist, onboard] = await Promise.all([
       api.overlaySettings(),
       api.samples().catch(() => null),
       api.preflight().catch(() => null),
       api.games().catch(() => null),
       api.translationHistory().catch(() => null),
+      api.onboardingStatus(false).catch(() => null),
     ]);
     state.overlaySettings = ov;
     state.samples = samp;
@@ -279,6 +280,33 @@ export async function renderSettingsDrawer({
 
       <div class="settings-section">
         <div class="row-between" style="margin-bottom:6px">
+          <h3 style="margin:0">데이터 & 한글패치 가져오기 (웹 1클릭)</h3>
+          <span class="badge ${(onboard?.active_item_count || 0) > 0 ? "badge-essential" : "badge-quest"}">
+            활성 아이템 ${onboard?.active_item_count ?? 0}종
+          </span>
+        </div>
+        <div class="muted" style="font-size:11.5px; margin-bottom:8px">
+          구형 고급 창을 열지 않고 브라우저에서 <code>items_db.json</code>, 어시스턴트/한글패치 <code>.zip</code>, 또는 스팀 <code>Game.locres</code>를 바로 연결합니다.
+          ${
+            onboard
+              ? `<div style="margin-top:4px; color:var(--text-1)">감지됨: 아이템 후보 ${(onboard.items_candidates || []).length}건 · 한글패치 후보 ${(onboard.patch_candidates || []).length}건 · 스팀 locres ${(onboard.steam_locres || []).length}건</div>`
+              : ""
+          }
+        </div>
+        <div class="chip-row" style="gap:6px; flex-wrap:wrap">
+          <button type="button" class="btn btn-primary btn-sm" id="btn-set-auto-onboard">다운로드·스팀 자동 세팅</button>
+          <button type="button" class="btn btn-ghost btn-sm" id="btn-set-upload-data">파일 직접 선택 (.json/.zip/.locres)</button>
+          ${
+            onboard?.has_starter_catalog
+              ? `<button type="button" class="btn btn-ghost btn-sm" id="btn-set-seed-starter">내장 핵심 시드 로드</button>`
+              : ""
+          }
+          <input type="file" id="inp-set-upload-data" accept=".json,.zip,.locres" style="display:none" />
+        </div>
+      </div>
+
+      <div class="settings-section">
+        <div class="row-between" style="margin-bottom:6px">
           <h3 style="margin:0">한글패치 번역 이력 & 1클릭 롤백</h3>
           ${
             transHist?.can_reset_to_base
@@ -405,6 +433,61 @@ export async function renderSettingsDrawer({
         closeDrawer();
         if (openGameHub) openGameHub(true);
       });
+    });
+
+    document.getElementById("btn-set-auto-onboard")?.addEventListener("click", async (ev) => {
+      const btn = ev.currentTarget;
+      btn.disabled = true;
+      try {
+        const res = await api.onboardingAutoImport({ fallback_starter: true, mode: "korean" });
+        toast(res.message || "자동 데이터 세팅을 완료했습니다.");
+        await loadCoreState();
+        await loadCurrentViewData();
+        renderView();
+        await reopenSelf();
+      } catch (err) {
+        toast(err.message, "err");
+      } finally {
+        btn.disabled = false;
+      }
+    });
+
+    const setUploadInp = document.getElementById("inp-set-upload-data");
+    document.getElementById("btn-set-upload-data")?.addEventListener("click", () => setUploadInp?.click());
+    setUploadInp?.addEventListener("change", async () => {
+      const file = setUploadInp.files?.[0];
+      if (!file) return;
+      try {
+        const b64 = await new Promise((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(String(reader.result || ""));
+          reader.onerror = () => reject(new Error("파일을 읽지 못했습니다."));
+          reader.readAsDataURL(file);
+        });
+        const res = await api.onboardingUpload({ filename: file.name, content_base64: b64, kind: "auto", mode: "korean" });
+        toast(res.message || `'${file.name}' 가져오기를 완료했습니다.`);
+        await loadCoreState();
+        await loadCurrentViewData();
+        renderView();
+        await reopenSelf();
+      } catch (err) {
+        toast(err.message, "err");
+      } finally {
+        setUploadInp.value = "";
+      }
+    });
+
+    document.getElementById("btn-set-seed-starter")?.addEventListener("click", async () => {
+      try {
+        const res = await api.bootstrapStarter();
+        toast(`내장 핵심 시드 ${res.imported_items}종을 불러왔습니다.`);
+        await loadCoreState();
+        await loadCurrentViewData();
+        renderView();
+        await reopenSelf();
+      } catch (err) {
+        toast(err.message, "err");
+      }
     });
 
     document.querySelectorAll("[data-trans-rollback]").forEach((btn) => {

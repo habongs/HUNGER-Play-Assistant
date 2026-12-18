@@ -484,3 +484,14 @@ PASS: test_v290_ai_copilot_custom_items_advisory_and_undo.py (4/4 PASS) + regres
 - Multi-angle tactical direction advisor ('지금 다음에 어디 출격하고 창고 뭐 팔지 방향 추천해줘', '솔로 돈벌이 세팅 추천해줘') synthesizes live raid_briefing map/keys/shortages, protected stash cleanup surplus & trader quotes, equipped 2-profession/cosmetic material guidance, playstyle suggested actions, batch item protection, quest status updates, and map bookmark creation with full LIFO rollback.
 - Full HTTP REST E2E (/api/ai/config auto_apply_single, /api/ai/plan, /api/ai/apply, /api/ai/history, /api/ai/undo, and /?ai=1 static entrypoint) verified on loopback server.
 NOT TESTED IN LIVE GAME YET: Rebuilding dist/PlayAssistant/PlayAssistant.exe on home gaming PC (.venv with Tcl/Tk + PyInstaller) and live HUNGER gameplay verification of v2.8.1~v2.9.0 features.
+
+v3.0.0 Single-File Distributable Installer & Prerequisite Bootstrapper (PlayAssistant_Setup.exe), 1-Click Web Data Onboarding & WindowsApps Tcl/Tk Auto-Resolver (2026-12-18 KST)
+Environment: Windows 11 x64 (10.0.26200), Python 3.12.13, Tcl/Tk 8.6.12 (auto-resolved via core.tcl_env), NumPy 2.3.5, Pillow 12.3.0, PyInstaller 6.22.3, built-in .NET Framework 4.x csc.exe (Zero-OpenCV native_simd; cv2 excluded).
+PASS: Created 1-click Desktop shortcut on local PC (C:\Users\kws\Desktop\Play Assistant.lnk) with custom play_assistant.ico.
+PASS: Built dist\PlayAssistant\PlayAssistant.exe (6.32 MB) + single-file distributable installer dist\PlayAssistant_Setup_v3.0.0.exe & dist\PlayAssistant_Setup.exe (31.63 MB, 1,020 embedded runtime files including 24 KB Uninstall_PlayAssistant.exe; 0 personal DB/third-party files via FORBIDDEN_PAYLOAD_SUFFIXES filter).
+PASS: Frozen EXE 3-game --smoke-test PASS (hunger / tarkov / tactical_fps: ok=true, frozen_exe=true, vision_backend='native_simd', has_tkinter=true, win32_tray_tested=true).
+PASS: Real PlayAssistant_Setup_v3.0.0.exe end-to-end verification in isolated %TEMP% target directory:
+- PlayAssistant_Setup_v3.0.0.exe --self-test => ok=true, version='3.0.0', payload_entries=1020, has_main_exe=true, has_uninstaller=true.
+- PlayAssistant_Setup_v3.0.0.exe --silent --no-launch --no-desktop-shortcut --no-start-menu --skip-ocr-install --install-dir <temp> => extracted all 1,020 files; <temp>\PlayAssistant.exe --smoke-test --game hunger => ok=true, frozen_exe=true, has_tkinter=true; PlayAssistant_Setup_v3.0.0.exe --uninstall --silent --install-dir <temp> => cleanly removed <temp> while leaving C:\Users\kws\Desktop\Play Assistant.lnk untouched.
+PASS: node --check on all 10 web_ui/**/*.js ES modules, test_v300_installer_onboarding_and_shortcut.py (3/3 PASS), test_v290_ai_copilot_custom_items_advisory_and_undo.py (4/4 PASS), test_v281_shop_overlay_and_pitch_y.py (4/4 PASS), test_schema.py (2/2 PASS).
+NOT TESTED IN LIVE GAME YET: Live HUNGER gameplay verification of v2.8.1~v3.0.0 features on gaming PC.

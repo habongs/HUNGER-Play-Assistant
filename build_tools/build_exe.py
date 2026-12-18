@@ -31,6 +31,9 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from core.icon_asset import ensure_exe_icon_file
+from core.tcl_env import ensure_tcl_tk_environment, resolve_real_python_executable
+
+ensure_tcl_tk_environment()
 
 
 @dataclass(frozen=True)
@@ -91,11 +94,13 @@ HIDDEN_IMPORTS: tuple[str, ...] = (
     "core.mastery_roadmap",
     "core.matching_math",
     "core.native_ocr",
+    "core.onboarding",
     "core.overlay_engine",
     "core.profession_cosmetics",
     "core.raid_analytics",
     "core.safety_gate",
     "core.system_tray",
+    "core.tcl_env",
     "core.translation_rollback",
     "core.triage",
     "core.vision_ops",
@@ -125,8 +130,9 @@ def build_command(
         (ROOT / "games", "games"),
         (ROOT / "Database", "Database"),
     ]
+    real_py = resolve_real_python_executable(windowless=False)
     cmd = [
-        sys.executable,
+        str(real_py),
         "-m",
         "PyInstaller",
         "--noconfirm",

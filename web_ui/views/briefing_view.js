@@ -124,9 +124,14 @@ export function renderBriefingView(root, ctx) {
             <strong>1. 프로필 & 직업</strong>
             <div class="muted" style="font-size:12px">상단에서 캐릭터를 선택하거나, 게임 내 능력/직업 화면에서 <kbd>[</kbd> 키를 눌러 자동 스캔하세요.</div>
           </div>
-          <div class="chain-step-row" style="flex-direction:column; align-items:flex-start; gap:4px; padding:10px">
+          <div class="chain-step-row" style="flex-direction:column; align-items:flex-start; gap:6px; padding:10px">
             <strong>2. 아이템 DB (${totalItems > 0 ? `${totalItems}종 완료` : "미등록"})</strong>
-            <div class="muted" style="font-size:12px">${totalItems > 0 ? "아이템 DB와 한글패치가 준비되었습니다." : "미니 바 [⚙ 고급]에서 어시스턴트 ZIP과 한글패치를 불러오세요."}</div>
+            <div class="muted" style="font-size:12px">${totalItems > 0 ? "아이템 DB가 준비되었습니다. 추가 파일(전체 DB·한글패치)도 아래에서 언제든 덮어쓸 수 있습니다." : "다운로드/스팀 폴더 자동 감지 또는 파일 선택으로 즉시 세팅하세요 (파일이 없어도 내장 핵심 시드로 바로 시작 가능)."}</div>
+            <div class="chip-row" style="gap:6px; flex-wrap:wrap; margin-top:2px">
+              <button type="button" class="btn btn-primary btn-sm" id="btn-onboard-auto">자동 감지 · 1클릭 세팅</button>
+              <button type="button" class="btn btn-ghost btn-sm" id="btn-onboard-pick">파일 선택 (.json/.zip/.locres)</button>
+              <input type="file" id="inp-onboard-file" accept=".json,.zip,.locres" style="display:none" />
+            </div>
           </div>
           <div class="chain-step-row" style="flex-direction:column; align-items:flex-start; gap:4px; padding:10px">
             <strong>3. 핵심 단축키 & 라디얼 휠</strong>
@@ -184,6 +189,44 @@ export function renderBriefingView(root, ctx) {
       renderView();
     } catch (err) {
       toast(err.message, "err");
+    }
+  });
+  root.querySelector("#btn-onboard-auto")?.addEventListener("click", async (ev) => {
+    const btn = ev.currentTarget;
+    btn.disabled = true;
+    try {
+      const res = await api.onboardingAutoImport({ fallback_starter: true, mode: "korean" });
+      toast(res.message || "자동 데이터 온보딩을 완료했습니다.");
+      if (ctx.loadCoreState) await ctx.loadCoreState();
+      if (ctx.loadCurrentViewData) await ctx.loadCurrentViewData();
+      renderView();
+    } catch (err) {
+      toast(err.message, "err");
+    } finally {
+      btn.disabled = false;
+    }
+  });
+  const fileInp = root.querySelector("#inp-onboard-file");
+  root.querySelector("#btn-onboard-pick")?.addEventListener("click", () => fileInp?.click());
+  fileInp?.addEventListener("change", async () => {
+    const file = fileInp.files?.[0];
+    if (!file) return;
+    try {
+      const b64 = await new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result || ""));
+        reader.onerror = () => reject(new Error("파일을 읽는 중 오류가 발생했습니다."));
+        reader.readAsDataURL(file);
+      });
+      const res = await api.onboardingUpload({ filename: file.name, content_base64: b64, kind: "auto", mode: "korean" });
+      toast(res.message || `'${file.name}' 가져오기를 완료했습니다.`);
+      if (ctx.loadCoreState) await ctx.loadCoreState();
+      if (ctx.loadCurrentViewData) await ctx.loadCurrentViewData();
+      renderView();
+    } catch (err) {
+      toast(err.message, "err");
+    } finally {
+      fileInp.value = "";
     }
   });
   root.querySelectorAll("[data-bmap]").forEach((btn) => {

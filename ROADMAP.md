@@ -251,9 +251,15 @@
 - [x] **캐릭터 육성을 넘어선 다각도 전술 방향 어드바이저 (`build_tactical_advisory`, `web_ui/ai_command_modal.js`)**: 실시간 프로필 DB를 분석해 ① 다음 출격 최적 맵·필수 열쇠·부족 파밍품(`raid_briefing`), ② 보호 품목 제외 안전한 창고 정리 & 최고 매입 상인 처분(`stash_planner` + `HA_quotes`), ③ 귀환 가방 4버킷 정산 & 지역별 생존율·순이익 통계(`triage` + `raid_analytics`), ④ 장착 2직업 다음 등급(Lv.75~300)·발견 외형(스킨) 부족 재료(`profession_cosmetics`), ⑤ 비전투 플레이스타일(솔로 돈벌이/은신 등) 세팅을 브리핑하고 1클릭 제안 액션으로 즉시 연결
 - [x] **3중 도메인 샌드박스 가드레일 & 1클릭 LIFO 되돌리기 (`evaluate_prompt_guardrail`, `HA_AiActionLog`, `/api/ai/history`, `/api/ai/undo`, `mini_bar.py`)**: 프로그램 소스코드·파일·스크립트·Git·SQL·쉘·치트/매크로(`code_or_system`), 전투 계산기·패링·발소리(`combat_policy`, `AGENTS.md` 2항), 게임 외 일반 질문(`off_topic`)을 Tier 0/1/2 전 계층(BYOK 외부 API 호출 0회)에서 원천 차단·무시하며, 단건 즉시 반영(`auto_apply_single`), 14종 전 액션 사전 상태 스냅샷 기반 1클릭 되돌리기 및 데스크톱 미니 바 `✦ AI` 버튼을 통합(`test_v290_ai_copilot_custom_items_advisory_and_undo.py` 통과)
 
+## v3.0.0 · 배포용 단일 설치 파일(`PlayAssistant_Setup.exe`) & 필수 환경 부트스트래퍼, 웹 1클릭 온보딩 & Tcl/Tk 심 자동 복구 (2026-12-18)
+
+- [x] **단일 설치 EXE 빌더 & 필수 구성요소 자동 부트스트래퍼 (`build_tools/installer_bootstrap.cs`, `build_tools/build_installer.py`, `BUILD_INSTALLER.bat`, `BUILD_ALL_HOME.bat`)**: 별도 서드파티 설치 빌더 없이 Windows 내장 `.NET csc.exe`로 `dist/PlayAssistant_Setup_v3.0.0.exe` / `dist/PlayAssistant_Setup.exe`(31.63 MB · 1,020개 파일 내장) 단일 파일 생성, Windows OCR(`ko`/`en-US`) 설치 여부 사전 점검 및 누락 시 `Add-WindowsCapability` 자동 설치 옵션, 실행 중 구버전 `/api/system/shutdown` 무중단 교체, `%LOCALAPPDATA%\Programs\PlayAssistant` 설치(일반 설치 시 관리자 권한 불필요), 바탕화면·시작 메뉴 아이콘 생성, Windows `설치된 앱` 레지스트리 및 `Uninstall_PlayAssistant.exe` 등록(제거 시 개인 SQLite 보존), 개인 DB/서드파티 `.locres`/`.pak` 패키징 유출 원천 차단 필터 구현
+- [x] **웹 1클릭 초기 온보딩 · 스팀 `Game.locres` 읽기 전용 탐색 · 브라우저 파일 업로드 (`core/onboarding.py`, `games/hunger/data/starter_items.json`, `/api/onboarding/*`, `web_ui/views/briefing_view.js`, `web_ui/settings_drawer.js`)**: 다운로드/바탕화면 ZIP·JSON(하위 폴더 `items_db.json` 포함) 및 스팀 라이브러리 HUNGER `Game.locres` 읽기 전용 자동 탐색, 브라우저 직접 `.json`/`.zip`/`.locres` 업로드, 외부 데이터 파일 없이 즉시 시작 가능한 내장 핵심 퀘스트·직업 시드 통합
+- [x] **WindowsApps Python 심 Tcl/Tk 자동 복구 (`core/tcl_env.py`, `launcher.py`, `app.py`, `build_tools/build_exe.py`, `START.bat`)**: Microsoft Store/심 환경에서 `init.tcl` 누락 없이 네이티브 GUI 실행 및 PyInstaller 빌드가 완벽히 동작하도록 보강(`test_v300_installer_onboarding_and_shortcut.py` 및 실설치/제거 E2E 검증 통과)
+
 ## 최우선 실기 점검 항목 (집 게이밍 PC)
 
-- [ ] 실게임 라이브 검증: v2.9.0 `PlayAssistant.exe` / 바탕화면 `Play Assistant` 아이콘 실행 후 상점(가방 3행 `26/26`·상인 품목·상점→보관함 판매 탭) 전체 슬롯 테두리 표시, `Ctrl+K` / 미니 바 `✦ AI` 미등록 아이템·별칭 등록 및 1클릭 되돌리기, 숙련 `기교`/`신체`/`생존` `[` 실시간 동기화(`안목 5/5`·`무쇠 척추 5/5`·`지구력 4/5`) 및 해골 좌클릭·타일/강화 클릭·좌하단 `뒤로`·세부 탭 `Esc` 자동 재스캔, `F4`/호버 가방 현재 칸수(`26칸` 등)·창고 용량 자동 갱신, QHD 배율 및 게임사 정책 허용 여부 확인
+- [ ] 실게임 라이브 검증: v3.0.0 `PlayAssistant.exe` / `PlayAssistant_Setup_v3.0.0.exe` 실행 후 상점(가방 3행 `26/26`·상인 품목·상점→보관함 판매 탭) 전체 슬롯 테두리 표시, `Ctrl+K` / 미니 바 `✦ AI` 미등록 아이템·별칭 등록 및 1클릭 되돌리기, 숙련 `기교`/`신체`/`생존` `[` 실시간 동기화(`안목 5/5`·`무쇠 척추 5/5`·`지구력 4/5`) 및 해골 좌클릭·타일/강화 클릭·좌하단 `뒤로`·세부 탭 `Esc` 자동 재스캔, `F4`/호버 가방 현재 칸수(`26칸` 등)·창고 용량 자동 갱신, QHD 배율 및 게임사 정책 허용 여부 확인
 
 ## 후속 개발
 

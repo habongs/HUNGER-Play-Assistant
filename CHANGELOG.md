@@ -1,5 +1,18 @@
 # 변경 이력
 
+## v3.0.0 — 2026-12-18
+
+### 배포용 단일 설치 파일(`PlayAssistant_Setup.exe`) & 필수 구성요소 자동 부트스트래퍼, 웹 1클릭 초기 온보딩(스팀 `Game.locres` 탐색 · 파일 업로드 · 내장 시드) & Tcl/Tk 심 자동 복구
+- **배포용 단일 설치 파일 빌더 & 필수 환경 자동 구성 마법사 (`build_tools/installer_bootstrap.cs`, `build_tools/build_installer.py`, `BUILD_INSTALLER.bat`, `BUILD_ALL_HOME.bat`)**:
+  - 외부 인스톨러 도구(Inno Setup/NSIS 등) 없이 모든 Windows 10/11에 기본 탑재된 `.NET Framework 4.x csc.exe`를 활용해, Python 3.12 + Tcl/Tk 8.6 + NumPy + Pillow + Native SIMD 비전 + Win32 ARGB 오버레이 + 웹 UI + 3개 게임 팩 전체(1,020개 파일)를 압축 내장한 **단일 배포 파일 `dist/PlayAssistant_Setup_v3.0.0.exe` / `dist/PlayAssistant_Setup.exe` (31.63 MB)**를 생성합니다.
+  - 설치 마법사 실행 시 ① **Windows OCR(`ko-KR` 한국어 / `en-US` 영어) 언어 기능 설치 여부 실시간 점검 및 누락 시 `Add-WindowsCapability` 자동 설치 옵션**, ② **Edge/Chrome `--app` 웹 호스트 확인**, ③ **실행 중인 구버전 `POST /api/system/shutdown` 무중단 종료·업그레이드(개인 SQLite 100% 보존)**, ④ **`%LOCALAPPDATA%\Programs\PlayAssistant` 설치(일반 설치 시 UAC 관리자 권한 불필요)**, ⑤ **바탕화면·시작 메뉴 `Play Assistant` 아이콘 및 Windows `설치된 앱` 제거기(`Uninstall_PlayAssistant.exe`, `--uninstall`) 자동 등록 후 즉시 실행**까지 원스톱으로 처리합니다.
+  - 패키징 시 `.sqlite3`, `.db`, `.env`, `.log`, `.locres`, `.pak`, `items_db.json`, `samples/` 등 개인 데이터와 서드파티 파일이 설치 파일에 절대 포함되지 않도록 `is_allowed_payload_file()` 보안 필터를 강제했습니다(`AGENTS.md` 규칙 4 준수).
+- **웹 1클릭 초기 데이터 온보딩 & 스팀 `Game.locres` 읽기 전용 자동 탐색 (`core/onboarding.py`, `games/hunger/data/starter_items.json`, `core/api_platform_mixin.py`, `local_api.py`, `web_ui/api.js`, `web_ui/views/briefing_view.js`, `web_ui/settings_drawer.js`)**:
+  - 구형 Tkinter 고급 관리창을 열지 않고도 웹 `출격 브리핑` 빠른 시작 카드와 `⚙ 설정` 서랍에서 **다운로드/바탕화면 ZIP·JSON(하위 폴더 `items_db.json` 지원) 및 스팀 라이브러리 HUNGER `Game.locres` 읽기 전용 자동 탐색 연결(`POST /api/onboarding/auto-import`)**과 **브라우저 직접 파일 업로드(`POST /api/onboarding/upload`, `.json`/`.zip`/`.locres`)**를 지원합니다.
+  - 외부 `items_db.json`이 전혀 없는 사용자도 배포 EXE 설치 직후 즉시 시작할 수 있도록 자체 검증된 핵심 퀘스트·직업·열쇠·의약품 시드(`games/hunger/data/starter_items.json`)를 내장했습니다.
+- **WindowsApps Python 심 Tcl/Tk 자동 복구 (`core/tcl_env.py`, `launcher.py`, `app.py`, `build_tools/build_exe.py`, `START.bat`)**:
+  - `Microsoft\WindowsApps\python.com` 심 환경에서 발생하던 `init.tcl` 탐색 오류를 자동 복구하고 PyInstaller가 실제 Python 루트의 Tcl/Tk 런타임을 정확히 번들링하도록 보강했습니다(`test_v300_installer_onboarding_and_shortcut.py` 및 실파일 무인 설치·실행·제거 E2E 검증 완료).
+
 ## v2.9.0 — 2026-12-18
 
 ### 도메인 샌드박스 AI 전술 코파일럿 고도화: 미등록 아이템·OCR 별칭 자연어 등록(`HA_CustomItem`), 다각도 전술 방향 어드바이저, 3중 차단 가드레일 & 1클릭 LIFO 되돌리기(`HA_AiActionLog`)

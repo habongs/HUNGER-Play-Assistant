@@ -2,6 +2,15 @@
 
 import os, sys, ctypes, threading, queue, hashlib
 from pathlib import Path
+
+_APP_ROOT = str(Path(__file__).resolve().parent)
+if _APP_ROOT not in sys.path:
+    sys.path.insert(0, _APP_ROOT)
+
+from core.tcl_env import ensure_tcl_tk_environment
+
+ensure_tcl_tk_environment()
+
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox
 from core.app_log import close_file_handlers, get_logger, install_tk_exception_hook, setup_logging
@@ -87,7 +96,7 @@ class App:
         self.tray = None
         self._enable_tray = bool(enable_tray)
         self._start_minimized_to_tray = bool(start_minimized_to_tray)
-        root.title(f"{self.game_spec.app_title_prefix} · v2.9.0")
+        root.title(f"{self.game_spec.app_title_prefix} · v3.0.0")
         root.geometry("1160x780")
         root.minsize(920, 640)
         style = ttk.Style(root)

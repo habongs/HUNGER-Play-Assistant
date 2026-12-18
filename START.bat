@@ -22,8 +22,24 @@ if exist ".venv\Scripts\pythonw.exe" (
 )
 if exist ".venv\Scripts\python.exe" (
     ".venv\Scripts\python.exe" launcher.py %*
-) else if exist "%LOCALAPPDATA%\Programs\Python\Python313\python.exe" (
+    exit /b 0
+)
+if exist "%LOCALAPPDATA%\Programs\Python\Python313\pythonw.exe" (
+    start "" "%LOCALAPPDATA%\Programs\Python\Python313\pythonw.exe" launcher.py %*
+    exit /b 0
+)
+if exist "%LOCALAPPDATA%\Programs\Python\Python312\pythonw.exe" (
+    start "" "%LOCALAPPDATA%\Programs\Python\Python312\pythonw.exe" launcher.py %*
+    exit /b 0
+)
+if exist "%LOCALAPPDATA%\Programs\DevTools\Python312\pythonw.exe" (
+    start "" "%LOCALAPPDATA%\Programs\DevTools\Python312\pythonw.exe" launcher.py %*
+    exit /b 0
+)
+if exist "%LOCALAPPDATA%\Programs\Python\Python313\python.exe" (
     "%LOCALAPPDATA%\Programs\Python\Python313\python.exe" launcher.py %*
+) else if exist "%LOCALAPPDATA%\Programs\DevTools\Python312\python.exe" (
+    "%LOCALAPPDATA%\Programs\DevTools\Python312\python.exe" launcher.py %*
 ) else (
     where py >nul 2>nul
     if not errorlevel 1 (
