@@ -66,6 +66,12 @@ dist/
 *.exe
 *.msi
 *.spec
+*.pyd
+*.vault
+*.pdb
+*.obj
+*.exp
+*.lib
 # User / runtime data
 *.sqlite*
 *.db

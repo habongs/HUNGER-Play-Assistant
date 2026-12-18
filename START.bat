@@ -1,7 +1,10 @@
 @echo off
 cd /d "%~dp0"
 if exist "dist\PlayAssistant\PlayAssistant.exe" (
-    if exist "dist\PlayAssistant\_internal\games\hunger\game_spec.json" (
+    set "_PA_READY=0"
+    if exist "dist\PlayAssistant\_internal\games\hunger\game_spec.json" set "_PA_READY=1"
+    if exist "dist\PlayAssistant\_internal\assets.vault" set "_PA_READY=1"
+    if "%_PA_READY%"=="1" (
         if exist "VERSION" (
             if exist "dist\PlayAssistant\VERSION.txt" (
                 fc /b "VERSION" "dist\PlayAssistant\VERSION.txt" >nul 2>nul

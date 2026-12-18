@@ -257,9 +257,15 @@
 - [x] **웹 1클릭 초기 온보딩 · 스팀 `Game.locres` 읽기 전용 탐색 · 브라우저 파일 업로드 (`core/onboarding.py`, `games/hunger/data/starter_items.json`, `/api/onboarding/*`, `web_ui/views/briefing_view.js`, `web_ui/settings_drawer.js`)**: 다운로드/바탕화면 ZIP·JSON(하위 폴더 `items_db.json` 포함) 및 스팀 라이브러리 HUNGER `Game.locres` 읽기 전용 자동 탐색, 브라우저 직접 `.json`/`.zip`/`.locres` 업로드, 외부 데이터 파일 없이 즉시 시작 가능한 내장 핵심 퀘스트·직업 시드 통합
 - [x] **WindowsApps Python 심 Tcl/Tk 자동 복구 (`core/tcl_env.py`, `launcher.py`, `app.py`, `build_tools/build_exe.py`, `START.bat`)**: Microsoft Store/심 환경에서 `init.tcl` 누락 없이 네이티브 GUI 실행 및 PyInstaller 빌드가 완벽히 동작하도록 보강(`test_v300_installer_onboarding_and_shortcut.py` 및 실설치/제거 E2E 검증 통과)
 
+## v3.1.0 · 역공학·AI 디컴파일 방지 3중 보안 배포 파이프라인(`--hardened`) & 집 PC 이어하기 마스터 가이드 (2026-12-18)
+
+- [x] **AST 메타데이터 완전 소거 & Cython AOT x64 `.pyd` 네이티브 기계어 컴파일 파이프라인 (`build_tools/harden_build.py`, `build_tools/setup_hardened_env.ps1`, `BUILD_HARDENED_INSTALLER.bat`)**: 원본 Git 소스를 오염시키지 않는 격리 스테이징(`build/hardened_stage/`), `@dataclass` 보존 AST 독스트링·주석·함수 어노테이션 제거, 사전 AST `hiddenimports` 자동 추출, 98/98 전체 런타임 모듈 Cython 3 `.py → .c` 호환 검증(`core/icon_asset.py` `math.hypot` 및 `cpow=True` 적용), MSVC x64 `/O2` `.pyd` 컴파일 후 원본 `.py`/`.c`/`.pdb` 완전 파기(백신 오탐·EAC 의심 유발 패커 미사용)
+- [x] **빌드별 일회성 256-bit 키 주입 인메모리 인증 암호화 볼트 (`core/asset_vault.py`, `assets.vault`)**: 매 빌드 `os.urandom(32)` 키 주입 + `PAKV1`(`PBKDF2-HMAC-SHA256` + `BLAKE2b-512` CTR + `HMAC-SHA256`) 암호화로 `web_ui/*` 및 `games/*/*.json` 디스크 평문 노출 `0건` 달성, `core/game_data_loader.py`·`core/game_spec.py`·`core/profession_cosmetics.py`·`local_api.py` RAM 직접 서빙 연동
+- [x] **ES2022 상태 머신 웹 난독화(`build_tools/obfuscate_web.py`), 사후 누출 감사(`dist/HARDENED_AUDIT.json`) & 집 PC 이어하기 가이드(`docs/HARDENED_BUILD_GUIDE.md`)**: 주석 제거·비공개 식별자 치환(`_0x...`) + `node --check` 전수 구문 검증, 평문 누출 `0건` 및 3개 게임 팩 `--smoke-test`(`asset_vault_active: true`) 통과 시에만 `PlayAssistant_Setup_v3.1.0_Hardened.exe` 생성(`test_v310_hardened_build_and_vault.py` 통과)
+
 ## 최우선 실기 점검 항목 (집 게이밍 PC)
 
-- [ ] 실게임 라이브 검증: v3.0.0 `PlayAssistant.exe` / `PlayAssistant_Setup_v3.0.0.exe` 실행 후 상점(가방 3행 `26/26`·상인 품목·상점→보관함 판매 탭) 전체 슬롯 테두리 표시, `Ctrl+K` / 미니 바 `✦ AI` 미등록 아이템·별칭 등록 및 1클릭 되돌리기, 숙련 `기교`/`신체`/`생존` `[` 실시간 동기화(`안목 5/5`·`무쇠 척추 5/5`·`지구력 4/5`) 및 해골 좌클릭·타일/강화 클릭·좌하단 `뒤로`·세부 탭 `Esc` 자동 재스캔, `F4`/호버 가방 현재 칸수(`26칸` 등)·창고 용량 자동 갱신, QHD 배율 및 게임사 정책 허용 여부 확인
+- [ ] 실게임 라이브 검증: 집 PC에서 `git pull` → `powershell -ExecutionPolicy Bypass -File build_tools\setup_hardened_env.ps1 -InstallMsvc`(최초 1회) → `BUILD_HARDENED_INSTALLER.bat`으로 `full_cython_pyd_and_vault` 빌드 확인, 상점(가방 3행 `26/26`·상인 품목·판매 탭) 전체 슬롯 테두리, `Ctrl+K` / 미니 바 `✦ AI` 코파일럿, `[` 동적 숙련 자동 재스캔, `F4`/호버 용량 자동 갱신, QHD 배율 및 게임사 정책 허용 여부 확인
 
 ## 후속 개발
 

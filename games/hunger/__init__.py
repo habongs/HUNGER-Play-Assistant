@@ -2,10 +2,20 @@
 
 from pathlib import Path
 
-from core.game_spec import GameSpec, load_game_spec, register_game_spec
+from core.asset_vault import get_vault_json
+from core.game_spec import GameSpec, game_spec_from_dict, load_game_spec, register_game_spec
 
 SPEC_PATH = Path(__file__).resolve().parent / "game_spec.json"
-HUNGER_SPEC: GameSpec = register_game_spec(load_game_spec(SPEC_PATH), make_active=True)
+
+
+def _load_hunger_spec() -> GameSpec:
+    vault_raw = get_vault_json("games/hunger/game_spec.json")
+    if isinstance(vault_raw, dict):
+        return game_spec_from_dict(vault_raw)
+    return load_game_spec(SPEC_PATH)
+
+
+HUNGER_SPEC: GameSpec = register_game_spec(_load_hunger_spec(), make_active=True)
 
 
 def get_hunger_spec() -> GameSpec:

@@ -1,5 +1,19 @@
 # 변경 이력
 
+## v3.1.0 — 2026-12-18
+
+### 역공학·AI 디컴파일 방지 3중 보안 배포 파이프라인(`--hardened`: Cython x64 `.pyd` + 일회성 256-bit `assets.vault` 인메모리 볼트 + 웹 JS 난독화 + 사후 누출 감사) & 집 PC 이어하기 가이드
+- **AST 메타데이터 소거 & Cython AOT x64 `.pyd` 네이티브 기계어 컴파일 파이프라인 (`build_tools/harden_build.py`, `build_tools/setup_hardened_env.ps1`, `BUILD_HARDENED_INSTALLER.bat`, `core/icon_asset.py`)**:
+  - 백신 오탐 및 EAC 패커 시그니처 의심을 유발하는 EXE 패커(UPX/VMProtect) 대신, 표준 Windows C++ 기계어 DLL(`.pyd`)을 생성하는 격리 스테이징(`build/hardened_stage/`) 빌드 파이프라인을 구축했습니다.
+  - `@dataclass` 클래스 필드는 안전하게 유지하면서 전체 98개 런타임 Python 모듈의 독스트링·주석·함수 어노테이션을 제거하고, `.pyd` 변환 전 AST 전체에서 `import` 그래프를 자동 추출해 PyInstaller `--hidden-import` 누락을 원천 차단했습니다.
+  - Cython 3.3.2 기준 전체 **98/98 런타임 모듈 `.py → .c` C 코드 변환 100% 성공**을 검증했으며(`core/icon_asset.py` `math.hypot` 전환 및 `cpow=True`, `binding=True`, `annotation_typing=False`, `embedsignature=False`, `emit_code_comments=False` 적용), 집 PC에서 MSVC 설치를 1줄로 자동화하는 `build_tools/setup_hardened_env.ps1`을 함께 추가했습니다.
+- **빌드별 일회성 256-bit 키 주입 & 인메모리 인증 암호화 리소스 볼트 (`core/asset_vault.py`, `core/game_data_loader.py`, `core/game_spec.py`, `core/game_pack.py`, `core/profession_cosmetics.py`, `games/hunger/__init__.py`, `local_api.py`)**:
+  - 매 빌드마다 `os.urandom(32)` 기반 새 256-bit 키(`_BUILD_KEY_WORDS`)를 주입하고 `PAKV1` 포맷(`zlib` + `PBKDF2-HMAC-SHA256` + `BLAKE2b-512` CTR + `HMAC-SHA256`)으로 모든 `games/*/game_spec.json`, `games/*/data/*.json`, 난독화된 `web_ui/*`를 단일 `assets.vault`에 암호화 봉인합니다.
+  - 배포본 `_internal/` 폴더 내 평문 `.json`, `.js`, `.css`, `.html` 파일을 **0개**로 제거하고 첫 접근 시 RAM에서 ~1~3ms 만에 복호화해 직접 서빙합니다(실시간 오버레이·비전 루프 오버헤드 `0.0ms`).
+- **ES2022 상태 머신 웹 프론트엔드 난독화 & 평문 누출 `0건` 자동 감사 (`build_tools/obfuscate_web.py`, `build_tools/build_installer.py`, `docs/HARDENED_BUILD_GUIDE.md`)**:
+  - 정규식·템플릿 리터럴(`${...}`)·`export`·객체 축약 속성을 안전하게 보존하면서 주석을 제거하고 내부 비공개 심볼을 `_0x...`로 치환한 뒤 `node --check`로 전수 구문 검증합니다.
+  - 빌드 직후 `audit_hardened_bundle()`이 평문 누출 `0건`과 3개 게임 팩 `--smoke-test`(`asset_vault_active: true`)를 검증해 `dist/HARDENED_AUDIT.json`을 기록한 뒤 `dist/PlayAssistant_Setup_v3.1.0_Hardened.exe`를 생성하며, 집 PC 이어하기 절차를 `docs/HARDENED_BUILD_GUIDE.md`에 상세히 문서화했습니다.
+
 ## v3.0.0 — 2026-12-18
 
 ### 배포용 단일 설치 파일(`PlayAssistant_Setup.exe`) & 필수 구성요소 자동 부트스트래퍼, 웹 1클릭 초기 온보딩(스팀 `Game.locres` 탐색 · 파일 업로드 · 내장 시드) & Tcl/Tk 심 자동 복구

@@ -478,8 +478,24 @@ def _ensure_builtin_games() -> None:
     if _BUILTIN_GAMES_SCANNED:
         return
     _BUILTIN_GAMES_SCANNED = True
-    # Lazy discovery of built-in game profiles under games/*/game_spec.json (frozen EXE aware)
+    # Lazy discovery of built-in game profiles under games/*/game_spec.json (vault + frozen EXE aware)
+    from core.asset_vault import get_vault_json, list_vault_keys
     from core.paths import resource_root
+
+    for vkey in list_vault_keys("games"):
+        parts = vkey.split("/")
+        if len(parts) == 3 and parts[0] == "games" and parts[2] == "game_spec.json":
+            folder = parts[1]
+            if folder.startswith("_"):
+                continue
+            raw = get_vault_json(vkey)
+            if isinstance(raw, dict):
+                spec = game_spec_from_dict(raw)
+                if spec.game_id not in _REGISTRY:
+                    register_game_spec(
+                        spec,
+                        make_active=(_ACTIVE_GAME_ID is None and spec.game_id == "hunger"),
+                    )
 
     root = resource_root() / "games"
     if not root.is_dir():

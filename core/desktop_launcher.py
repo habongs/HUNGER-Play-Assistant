@@ -27,8 +27,9 @@ from core.paths import is_frozen, resolve_resource
 
 
 def verify_runtime_integrity() -> dict[str, Any]:
-    """Fast (<30ms) self-check before launching GUI/overlay runtime."""
+    """Fast (<30ms) self-check before launching GUI/overlay runtime (disk + encrypted vault aware)."""
     from core.api_service import APP_VERSION
+    from core.asset_vault import has_vault_asset, is_vault_active
     from core.game_spec import list_registered_games
     from core.vision_ops import BACKEND_NAME, HAS_NATIVE_VISION
 
@@ -36,9 +37,9 @@ def verify_runtime_integrity() -> dict[str, Any]:
     registered = list(list_registered_games())
     if not registered:
         missing.append("games/*/game_spec.json")
-    if not resolve_resource("web_ui", "index.html").is_file():
+    if not (resolve_resource("web_ui", "index.html").is_file() or has_vault_asset("web_ui/index.html")):
         missing.append("web_ui/index.html")
-    if not resolve_resource("web_ui", "app.js").is_file():
+    if not (resolve_resource("web_ui", "app.js").is_file() or has_vault_asset("web_ui/app.js")):
         missing.append("web_ui/app.js")
     if not HAS_NATIVE_VISION:
         missing.append("core.vision_ops (numpy/Pillow)")
@@ -47,6 +48,7 @@ def verify_runtime_integrity() -> dict[str, Any]:
         "ok": len(missing) == 0,
         "version": APP_VERSION,
         "frozen": is_frozen(),
+        "asset_vault_active": is_vault_active(),
         "vision_backend": BACKEND_NAME,
         "registered_games": registered,
         "missing": missing,

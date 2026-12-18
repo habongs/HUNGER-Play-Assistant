@@ -10,12 +10,13 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
-from core.game_data_loader import game_data_path
+from core.game_data_loader import game_data_path, has_game_json
 from core.game_pack import discover_game_packs, load_launcher_config, run_preflight_check, save_launcher_config
 from core.icon_override import forget_item_templates, get_item_template_stats, reassign_item_templates
 from core.onboarding import (
     auto_onboard_local_data,
     detect_local_data_candidates,
+    import_starter_catalog_for_game,
     import_uploaded_file_base64,
 )
 from core.raid_analytics import build_raid_analytics, delete_raid_entry, record_raid_entry
@@ -42,7 +43,6 @@ class PlatformAndSafetyAPIMixin:
     def get_hub(self) -> dict[str, Any]:
         with self._lock:
             self._sync_external()
-            starter_path = game_data_path(self.spec.game_id, "starter_items.json")
             item_cnt = int(
                 self.store.db.execute("SELECT COUNT(*) FROM items WHERE active=1").fetchone()[0]
             )
@@ -51,7 +51,7 @@ class PlatformAndSafetyAPIMixin:
                 config_path=self._launcher_config_path,
             )
             hub["active_item_count"] = item_cnt
-            hub["has_starter_catalog"] = starter_path.is_file()
+            hub["has_starter_catalog"] = has_game_json(self.spec.game_id, "starter_items.json")
             return hub
 
     def acknowledge_hub(self, body: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -74,12 +74,11 @@ class PlatformAndSafetyAPIMixin:
                 bool(payload.get("bootstrap_starter", False))
                 and gid == self.spec.game_id
             ):
-                starter_path = game_data_path(self.spec.game_id, "starter_items.json")
                 item_cnt = int(
                     self.store.db.execute("SELECT COUNT(*) FROM items WHERE active=1").fetchone()[0]
                 )
-                if item_cnt == 0 and starter_path.is_file():
-                    res["bootstrapped_items"] = self.store.import_items(starter_path)
+                if item_cnt == 0 and has_game_json(self.spec.game_id, "starter_items.json"):
+                    res["bootstrapped_items"] = import_starter_catalog_for_game(self.store, self.spec.game_id)
             if bool(payload.get("relaunch_now", False)) and res.get("requires_restart"):
                 from launcher import relaunch_assistant
 
@@ -87,15 +86,14 @@ class PlatformAndSafetyAPIMixin:
             return res
 
     def bootstrap_starter_catalog(self) -> dict[str, Any]:
-        """Import bundled non-proprietary ``games/<game_id>/data/starter_items.json`` when present."""
+        """Import bundled non-proprietary ``games/<game_id>/data/starter_items.json`` (vault or disk)."""
         with self._lock:
             self._sync_external()
-            starter_path = game_data_path(self.spec.game_id, "starter_items.json")
-            if not starter_path.is_file():
+            if not has_game_json(self.spec.game_id, "starter_items.json"):
                 raise ValueError(
                     f"'{self.spec.display_name}' 게임 팩에는 내장 샘플 카탈로그가 없습니다. [아이템 DB 가져오기]를 사용하세요."
                 )
-            imported = self.store.import_items(starter_path)
+            imported = import_starter_catalog_for_game(self.store, self.spec.game_id)
             return {
                 "ok": True,
                 "game_id": self.spec.game_id,

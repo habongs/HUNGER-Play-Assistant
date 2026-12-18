@@ -150,7 +150,12 @@ _KO_RECIPE_PREFIXES: tuple[tuple[str, str], ...] = (
 
 @lru_cache(maxsize=1)
 def load_profession_cosmetics_data() -> dict[str, Any]:
-    """Load and cache externalized 9-profession & cosmetic seed JSON."""
+    """Load and cache externalized 9-profession & cosmetic seed JSON (vault-first, disk fallback)."""
+    from core.asset_vault import get_vault_json
+
+    vault_obj = get_vault_json("games/hunger/data/profession_and_cosmetics.json")
+    if isinstance(vault_obj, dict):
+        return vault_obj
     path = resolve_resource("games", "hunger", "data", "profession_and_cosmetics.json")
     if not path.is_file():
         return {"rank_tiers": [], "professions": {}, "seed_recipes": [], "seed_cosmetics": []}

@@ -81,6 +81,7 @@ HIDDEN_IMPORTS: tuple[str, ...] = (
     "companion_runtime",
     "core.ai_commander",
     "core.api_platform_mixin",
+    "core.asset_vault",
     "core.capture_backends",
     "core.desktop_launcher",
     "core.frame_broker",

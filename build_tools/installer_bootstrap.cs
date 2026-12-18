@@ -19,8 +19,8 @@ using Microsoft.Win32;
 [assembly: AssemblyDescription("Play Assistant Single-File Installer & Prerequisite Bootstrapper")]
 [assembly: AssemblyCompany("Play Assistant Local Project")]
 [assembly: AssemblyProduct("Play Assistant")]
-[assembly: AssemblyVersion("3.0.0.0")]
-[assembly: AssemblyFileVersion("3.0.0.0")]
+[assembly: AssemblyVersion("3.1.0.0")]
+[assembly: AssemblyFileVersion("3.1.0.0")]
 
 namespace PlayAssistantInstaller
 {
@@ -34,7 +34,7 @@ namespace PlayAssistantInstaller
         public bool AutoInstallOcr = true;
         public bool LaunchAfterInstall = true;
         public string InstallDir = "";
-        public string AppVersion = "3.0.0";
+        public string AppVersion = "3.1.0";
         public int Port = 4173;
     }
 

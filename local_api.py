@@ -26,6 +26,7 @@ from urllib.parse import parse_qs, unquote, urlparse
 
 from core.api_service import AssistantAPIService
 from core.app_log import close_file_handlers, get_logger, setup_logging
+from core.asset_vault import get_vault_bytes, has_vault_asset
 from core.game_spec import GameSpec, get_active_game_spec
 from core.paths import resolve_resource
 from store import Store
@@ -114,6 +115,38 @@ def create_local_api_server(
             self.wfile.write(body)
 
         def _send_static(self, rel_path: str) -> None:
+            fixed_mime_map = {
+                ".js": "text/javascript; charset=utf-8",
+                ".mjs": "text/javascript; charset=utf-8",
+                ".css": "text/css; charset=utf-8",
+                ".html": "text/html; charset=utf-8",
+                ".json": "application/json; charset=utf-8",
+                ".svg": "image/svg+xml",
+            }
+            clean = (rel_path or "").replace("\\", "/").lstrip("/") or "index.html"
+            if ".." in clean.split("/"):
+                clean = "index.html"
+
+            # 1. Serve directly from encrypted in-memory vault (`assets.pak`) when active (zero plaintext web_ui on disk)
+            if static_dir is None and has_vault_asset("web_ui/index.html"):
+                vkey = f"web_ui/{clean}"
+                data = get_vault_bytes(vkey)
+                served_name = clean
+                if data is None:
+                    data = get_vault_bytes("web_ui/index.html")
+                    served_name = "index.html"
+                if data is not None:
+                    ext = Path(served_name).suffix.lower()
+                    ctype = fixed_mime_map.get(ext) or mimetypes.guess_type(served_name)[0] or "application/octet-stream"
+                    self.send_response(HTTPStatus.OK)
+                    self.send_header("Content-Type", ctype)
+                    self.send_header("Content-Length", str(len(data)))
+                    self.send_header("X-Content-Type-Options", "nosniff")
+                    self.end_headers()
+                    self.wfile.write(data)
+                    return
+
+            # 2. Disk static directory fallback (dev mode / custom static_dir)
             if not dist_dir.is_dir():
                 self._send_json(
                     HTTPStatus.OK,
@@ -123,7 +156,6 @@ def create_local_api_server(
                     },
                 )
                 return
-            clean = rel_path.lstrip("/") or "index.html"
             candidate = (dist_dir / clean).resolve()
             root_resolved = dist_dir.resolve()
             if not str(candidate).startswith(str(root_resolved)) or not candidate.is_file():
@@ -133,15 +165,7 @@ def create_local_api_server(
                 return
             data = candidate.read_bytes()
             ext = candidate.suffix.lower()
-            fixed_mime = {
-                ".js": "text/javascript; charset=utf-8",
-                ".mjs": "text/javascript; charset=utf-8",
-                ".css": "text/css; charset=utf-8",
-                ".html": "text/html; charset=utf-8",
-                ".json": "application/json; charset=utf-8",
-                ".svg": "image/svg+xml",
-            }.get(ext)
-            ctype = fixed_mime or mimetypes.guess_type(str(candidate))[0] or "application/octet-stream"
+            ctype = fixed_mime_map.get(ext) or mimetypes.guess_type(str(candidate))[0] or "application/octet-stream"
             self.send_response(HTTPStatus.OK)
             self.send_header("Content-Type", ctype)
             self.send_header("Content-Length", str(len(data)))

@@ -96,7 +96,7 @@ class App:
         self.tray = None
         self._enable_tray = bool(enable_tray)
         self._start_minimized_to_tray = bool(start_minimized_to_tray)
-        root.title(f"{self.game_spec.app_title_prefix} · v3.0.0")
+        root.title(f"{self.game_spec.app_title_prefix} · v3.1.0")
         root.geometry("1160x780")
         root.minsize(920, 640)
         style = ttk.Style(root)

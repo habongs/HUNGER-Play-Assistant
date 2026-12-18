@@ -22,7 +22,8 @@ import tempfile
 from typing import Any
 import zipfile
 
-from core.game_data_loader import game_data_path
+from core.asset_vault import get_vault_bytes
+from core.game_data_loader import game_data_path, has_game_json
 from core.game_spec import GameSpec, get_active_game_spec
 import locres
 
@@ -306,11 +307,12 @@ def detect_local_data_candidates(
 
     steam_locres = detect_steam_hunger_locres(extra_game_dirs=extra_steam_dirs) if active.game_id == "hunger" else []
     starter_path = game_data_path(active.game_id, "starter_items.json")
+    has_starter = has_game_json(active.game_id, "starter_items.json")
 
     res: dict[str, Any] = {
         "game_id": active.game_id,
-        "has_starter_catalog": starter_path.is_file(),
-        "starter_catalog_path": str(starter_path) if starter_path.is_file() else "",
+        "has_starter_catalog": has_starter,
+        "starter_catalog_path": str(starter_path) if starter_path.is_file() else (f"vault://games/{active.game_id}/data/starter_items.json" if has_starter else ""),
         "items_candidates": items_candidates[:8],
         "patch_candidates": patch_candidates[:8],
         "steam_locres": steam_locres[:6],
@@ -318,6 +320,24 @@ def detect_local_data_candidates(
     if include_ocr_check:
         res["windows_ocr"] = detect_windows_ocr_languages()
     return res
+
+
+def import_starter_catalog_for_game(store, game_id: str) -> int:
+    """Import bundled `starter_items.json` from encrypted vault or disk."""
+    vkey = f"games/{(game_id or '').strip().lower()}/data/starter_items.json"
+    raw = get_vault_bytes(vkey)
+    if raw is not None:
+        with tempfile.NamedTemporaryFile(prefix="pa_starter_", suffix=".json", delete=False) as tf:
+            tf.write(raw)
+            tmp_json = Path(tf.name)
+        try:
+            return int(store.import_items(tmp_json))
+        finally:
+            tmp_json.unlink(missing_ok=True)
+    starter_path = game_data_path(game_id, "starter_items.json")
+    if not starter_path.is_file():
+        raise FileNotFoundError(f"Starter catalog not found for {game_id}")
+    return int(store.import_items(starter_path))
 
 
 def smart_import_items(store, file_path: str | Path) -> int:
@@ -457,8 +477,7 @@ def auto_onboard_local_data(
         current_count = imported_items
         notes.append(f"로컬 '{cand['name']}'에서 아이템 {imported_items}종을 불러왔습니다.")
     elif current_count == 0 and fallback_starter and detected["has_starter_catalog"]:
-        starter = Path(detected["starter_catalog_path"])
-        imported_items = smart_import_items(store, starter)
+        imported_items = import_starter_catalog_for_game(store, active.game_id)
         items_source = "starter_items.json (내장 핵심 시드)"
         current_count = imported_items
         notes.append(

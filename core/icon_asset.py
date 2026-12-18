@@ -10,6 +10,7 @@ without requiring Pillow, external `.ico` binary commits, or disk temp files.
 from __future__ import annotations
 
 from pathlib import Path
+import math
 import struct
 import zlib
 
@@ -61,7 +62,7 @@ def render_tactical_emblem_png(size: int = 32, *, active: bool = True) -> bytes:
             # Signed distance to rounded square
             qx = max(dx - (inner_half - rad), 0.0)
             qy = max(dy - (inner_half - rad), 0.0)
-            dist_sq = (qx * qx + qy * qy) ** 0.5 - rad
+            dist_sq = math.hypot(qx, qy) - rad
 
             off = x * 4
             if dist_sq > 0.75:

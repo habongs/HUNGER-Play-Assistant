@@ -152,51 +152,75 @@ def discover_game_packs(
     games_root: str | Path | None = None,
     include_templates: bool = False,
 ) -> list[GamePackInfo]:
-    """Discover all declarative game packs under ``games/*/game_spec.json``."""
-    root = Path(games_root) if games_root is not None else (resource_root() / "games")
-    if not root.is_dir():
-        return []
+    """Discover all declarative game packs under ``games/*/game_spec.json`` (disk + encrypted vault)."""
+    from core.asset_vault import get_vault_json, list_vault_keys
+    from core.game_spec import game_spec_from_dict
+
     active_id = get_active_game_spec().game_id
-    packs: list[GamePackInfo] = []
-    for spec_file in sorted(root.glob("*/game_spec.json")):
-        folder = spec_file.parent.name
-        is_tpl = folder.startswith("_")
-        if is_tpl and not include_templates:
-            continue
-        try:
-            spec = load_game_spec(spec_file)
-        except Exception:
-            continue
+    packs_by_id: dict[str, GamePackInfo] = {}
+
+    def _record_spec(spec: GameSpec, spec_path_str: str, is_tpl: bool, has_data: bool) -> None:
         meta = spec.metadata or {}
-        packs.append(
-            GamePackInfo(
-                game_id=spec.game_id,
-                display_name=spec.display_name,
-                spec_path=str(spec_file),
-                is_template=is_tpl,
-                is_active=(spec.game_id == active_id),
-                engine=str(meta.get("engine", "")),
-                game_build=str(meta.get("game_build", "")),
-                currency_symbol=spec.currency.base_unit_symbol,
-                has_data_dir=(spec_file.parent / "data").is_dir(),
-                capabilities={
-                    "icon_first": spec.vision.icon_first.enabled and spec.safety.overlay_policy != "second_screen_only",
-                    "in_game_overlay": spec.safety.overlay_policy != "second_screen_only",
-                    "quests": bool(spec.quest_tags.tag_regex),
-                    "maps": bool(meta.get("supports_maps", spec.game_id == "hunger")),
-                    "growth": bool(meta.get("supports_growth", spec.game_id == "hunger")),
-                    "weapon_locker": bool(meta.get("supports_weapon_locker", spec.game_id == "hunger")),
-                },
-                genre=spec.safety.genre,
-                anti_cheat_name=spec.safety.anti_cheat_name,
-                risk_level=spec.safety.risk_level,
-                overlay_policy=spec.safety.overlay_policy,
-                policy_version=spec.safety.policy_version,
-                safety_summary_ko=spec.safety.summary_ko,
-                safety_warnings=spec.safety.bullet_warnings,
-            )
+        packs_by_id[spec.game_id] = GamePackInfo(
+            game_id=spec.game_id,
+            display_name=spec.display_name,
+            spec_path=spec_path_str,
+            is_template=is_tpl,
+            is_active=(spec.game_id == active_id),
+            engine=str(meta.get("engine", "")),
+            game_build=str(meta.get("game_build", "")),
+            currency_symbol=spec.currency.base_unit_symbol,
+            has_data_dir=has_data,
+            capabilities={
+                "icon_first": spec.vision.icon_first.enabled and spec.safety.overlay_policy != "second_screen_only",
+                "in_game_overlay": spec.safety.overlay_policy != "second_screen_only",
+                "quests": bool(spec.quest_tags.tag_regex),
+                "maps": bool(meta.get("supports_maps", spec.game_id == "hunger")),
+                "growth": bool(meta.get("supports_growth", spec.game_id == "hunger")),
+                "weapon_locker": bool(meta.get("supports_weapon_locker", spec.game_id == "hunger")),
+            },
+            genre=spec.safety.genre,
+            anti_cheat_name=spec.safety.anti_cheat_name,
+            risk_level=spec.safety.risk_level,
+            overlay_policy=spec.safety.overlay_policy,
+            policy_version=spec.safety.policy_version,
+            safety_summary_ko=spec.safety.summary_ko,
+            safety_warnings=spec.safety.bullet_warnings,
         )
-    return packs
+
+    if games_root is None:
+        vault_keys = list_vault_keys("games")
+        for vkey in vault_keys:
+            parts = vkey.split("/")
+            if len(parts) == 3 and parts[0] == "games" and parts[2] == "game_spec.json":
+                folder = parts[1]
+                is_tpl = folder.startswith("_")
+                if is_tpl and not include_templates:
+                    continue
+                try:
+                    raw = get_vault_json(vkey)
+                    if isinstance(raw, dict):
+                        sp = game_spec_from_dict(raw)
+                        has_data = any(k.startswith(f"games/{folder}/data/") for k in vault_keys)
+                        _record_spec(sp, f"vault://{vkey}", is_tpl, has_data)
+                except Exception:
+                    continue
+
+    root = Path(games_root) if games_root is not None else (resource_root() / "games")
+    if root.is_dir():
+        for spec_file in sorted(root.glob("*/game_spec.json")):
+            folder = spec_file.parent.name
+            is_tpl = folder.startswith("_")
+            if is_tpl and not include_templates:
+                continue
+            try:
+                spec = load_game_spec(spec_file)
+            except Exception:
+                continue
+            if spec.game_id not in packs_by_id:
+                _record_spec(spec, str(spec_file), is_tpl, (spec_file.parent / "data").is_dir())
+
+    return [packs_by_id[k] for k in sorted(packs_by_id.keys())]
 
 
 def run_preflight_check(store, spec: GameSpec | None = None) -> dict[str, Any]:

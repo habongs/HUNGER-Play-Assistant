@@ -133,6 +133,7 @@ def relaunch_assistant(
 
 def run_smoke_test(game_id: str = "hunger") -> dict:
     """Fast (< 2s) headless self-test verifying frozen EXE / source runtime integrity."""
+    from core.asset_vault import has_vault_asset, is_vault_active
     from core.game_data_loader import load_game_json
     from core.icon_asset import build_tactical_ico_bytes
     from core.system_tray import SystemTrayController, TrayStateSnapshot
@@ -142,8 +143,8 @@ def run_smoke_test(game_id: str = "hunger") -> dict:
     if game_id in registered:
         set_active_game_spec(game_id)
 
-    web_index = resolve_resource("web_ui", "index.html")
-    web_hub = resolve_resource("web_ui", "hub.js")
+    web_index_ok = resolve_resource("web_ui", "index.html").is_file() or has_vault_asset("web_ui/index.html")
+    web_hub_ok = resolve_resource("web_ui", "hub.js").is_file() or has_vault_asset("web_ui/hub.js")
     qc = load_game_json("hunger", "quest_chains.json")
     gs = load_game_json("hunger", "growth_seed.json")
     mg = load_game_json("hunger", "map_guides.json")
@@ -172,7 +173,9 @@ def run_smoke_test(game_id: str = "hunger") -> dict:
     from core.vision_ops import BACKEND_NAME as VISION_BACKEND_NAME, HAS_NATIVE_VISION
 
     packs = discover_game_packs(include_templates=False)
-    web_views = resolve_resource("web_ui/views/briefing_view.js")
+    web_views_ok = resolve_resource("web_ui/views/briefing_view.js").is_file() or has_vault_asset(
+        "web_ui/views/briefing_view.js"
+    )
     has_tk = False
     try:
         import tkinter as _tk
@@ -186,9 +189,9 @@ def run_smoke_test(game_id: str = "hunger") -> dict:
 
     report = {
         "ok": bool(
-            web_index.is_file()
-            and web_hub.is_file()
-            and web_views.is_file()
+            web_index_ok
+            and web_hub_ok
+            and web_views_ok
             and HAS_NATIVE_VISION
             and len(qc.get("raw_chains", [])) == 48
             and len(gs.get("living_characters", [])) == 6
@@ -198,9 +201,10 @@ def run_smoke_test(game_id: str = "hunger") -> dict:
             and bool(rev)
         ),
         "frozen_exe": is_frozen(),
+        "asset_vault_active": is_vault_active(),
         "active_game": game_id,
         "registered_games": registered,
-        "web_ui_bundled": web_index.is_file() and web_hub.is_file() and web_views.is_file(),
+        "web_ui_bundled": web_index_ok and web_hub_ok and web_views_ok,
         "hunger_json_quests": len(qc.get("raw_chains", [])),
         "has_opencv": HAS_NATIVE_VISION,
         "vision_backend": VISION_BACKEND_NAME,

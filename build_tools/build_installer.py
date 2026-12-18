@@ -181,16 +181,28 @@ def compile_bootstrapper_exe(
 def build_distributable_installer(
     *,
     skip_pyinstaller: bool = False,
+    hardened: bool = False,
+    require_cython: bool = False,
     dist_dir: Path | None = None,
     build_dir: Path | None = None,
     source_app_dir: Path | None = None,
 ) -> dict:
-    """End-to-end builder producing `dist/PlayAssistant_Setup_v<ver>.exe` + `dist/PlayAssistant_Setup.exe`."""
+    """End-to-end builder producing `dist/PlayAssistant_Setup_v<ver>.exe` (or `*_Hardened.exe`)."""
     dist_root = Path(dist_dir) if dist_dir is not None else (ROOT / "dist")
     work_root = Path(build_dir) if build_dir is not None else (ROOT / "build")
     app_dir = Path(source_app_dir) if source_app_dir is not None else (dist_root / "PlayAssistant")
 
-    if not skip_pyinstaller:
+    hardened_audit: dict | None = None
+    if hardened and not skip_pyinstaller:
+        from build_tools.harden_build import build_hardened_onedir
+
+        hardened_audit = build_hardened_onedir(
+            require_cython=require_cython,
+            dist_dir=dist_root,
+            build_dir=work_root,
+            exe_name=app_dir.name,
+        )
+    elif not skip_pyinstaller:
         from build_tools import build_exe
 
         rc = build_exe.main(["--profile", "standard"])
@@ -224,9 +236,10 @@ def build_distributable_installer(
     payload_zip = work_root / "installer_payload.zip"
     zip_stats = create_payload_zip(app_dir, payload_zip)
 
-    # 3. Compile single-file distributable `PlayAssistant_Setup_v<ver>.exe`
-    versioned_setup = dist_root / f"PlayAssistant_Setup_v{APP_VERSION}.exe"
-    latest_setup = dist_root / "PlayAssistant_Setup.exe"
+    # 3. Compile single-file distributable `PlayAssistant_Setup_v<ver>[_Hardened].exe`
+    suffix = "_Hardened" if hardened else ""
+    versioned_setup = dist_root / f"PlayAssistant_Setup_v{APP_VERSION}{suffix}.exe"
+    latest_setup = dist_root / ("PlayAssistant_Setup_Hardened.exe" if hardened else "PlayAssistant_Setup.exe")
     compile_bootstrapper_exe(
         csc_path=csc,
         cs_source=cs_source,
@@ -237,6 +250,9 @@ def build_distributable_installer(
         uninstaller_only=False,
     )
     shutil.copy2(versioned_setup, latest_setup)
+    if hardened:
+        # Also keep `dist/PlayAssistant_Setup.exe` pointing to the latest hardened installer for 1-file sharing
+        shutil.copy2(versioned_setup, dist_root / "PlayAssistant_Setup.exe")
 
     # 4. Run built-in `--self-test` on the compiled single-file installer
     probe = subprocess.run(
@@ -253,12 +269,15 @@ def build_distributable_installer(
     manifest = {
         "built_at_utc": datetime.now(timezone.utc).isoformat(),
         "version": APP_VERSION,
+        "hardened": bool(hardened),
+        "hardened_level": hardened_audit.get("hardened_level") if hardened_audit else "standard",
         "installer_exe": str(versioned_setup),
         "installer_alias_exe": str(latest_setup),
         "installer_size_mb": round(setup_bytes / (1024 * 1024), 2),
         "installer_sha256": _sha256_file(versioned_setup),
         "payload_stats": zip_stats,
         "self_test": self_test_report,
+        "hardened_audit": hardened_audit,
     }
     manifest_path = dist_root / "INSTALLER_MANIFEST.json"
     manifest_path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -274,10 +293,25 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="Reuse existing dist/PlayAssistant folder without re-running PyInstaller",
     )
+    parser.add_argument(
+        "--hardened",
+        action="store_true",
+        help="Enable anti-reverse-engineering hardened build (Cython .pyd + Ephemeral Encrypted Vault + JS Obfuscation)",
+    )
+    parser.add_argument(
+        "--require-cython",
+        action="store_true",
+        help="With --hardened, fail if Cython or MSVC cl.exe is missing instead of falling back to AST+Vault mode",
+    )
     args = parser.parse_args(argv)
 
-    print(f"=== Building Single-File Distributable Installer (v{APP_VERSION}) ===")
-    manifest = build_distributable_installer(skip_pyinstaller=args.skip_pyinstaller)
+    mode_str = "HARDENED Anti-RE" if args.hardened else "Standard"
+    print(f"=== Building Single-File Distributable Installer (v{APP_VERSION} · {mode_str}) ===")
+    manifest = build_distributable_installer(
+        skip_pyinstaller=args.skip_pyinstaller,
+        hardened=args.hardened,
+        require_cython=args.require_cython,
+    )
     print(f"[OK] Single-File Setup EXE : {manifest['installer_exe']} ({manifest['installer_size_mb']} MB)")
     print(f"[OK] Convenience Copy      : {manifest['installer_alias_exe']}")
     print(f"[OK] Payload Entries       : {manifest['self_test'].get('payload_entries')} files")
