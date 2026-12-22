@@ -94,6 +94,8 @@ HIDDEN_IMPORTS: tuple[str, ...] = (
     "core.map_bookmarks",
     "core.mastery_roadmap",
     "core.matching_math",
+    "core.metaforge_analyzer",
+    "core.metaforge_collector",
     "core.native_ocr",
     "core.onboarding",
     "core.overlay_engine",

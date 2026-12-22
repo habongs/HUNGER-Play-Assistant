@@ -245,7 +245,12 @@ async function loadCurrentViewData() {
       state.selectedPinIdx = 0;
     }
   } else if (state.view === "growth") {
-    state.growth = await api.growth();
+    const [gRes, mfRes] = await Promise.all([
+      api.growth(),
+      api.metaforgeConsensus().catch(() => null),
+    ]);
+    state.growth = gRes;
+    state.metaforgeConsensus = mfRes;
   }
 }
 

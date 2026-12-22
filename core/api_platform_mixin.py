@@ -13,6 +13,16 @@ from typing import Any
 from core.game_data_loader import game_data_path, has_game_json
 from core.game_pack import discover_game_packs, load_launcher_config, run_preflight_check, save_launcher_config
 from core.icon_override import forget_item_templates, get_item_template_stats, reassign_item_templates
+from core.metaforge_analyzer import analyze_metaforge_consensus
+from core.metaforge_collector import (
+    METAFORGE_ATTRIBUTION_TEXT,
+    METAFORGE_ATTRIBUTION_URL,
+    MetaForgeStore,
+    PoliteFetchConfig,
+    PoliteMetaForgeCollector,
+    default_metaforge_db_path,
+    default_metaforge_dir,
+)
 from core.onboarding import (
     auto_onboard_local_data,
     detect_local_data_candidates,
@@ -311,3 +321,105 @@ class PlatformAndSafetyAPIMixin:
                 kind=str(payload.get("kind") or "auto"),
                 mode=str(payload.get("mode") or "korean"),
             )
+
+    # ------------------------------------------------------------------
+    # v3.2.0: MetaForge Polite Collector & High-Reliability Consensus API
+    # ------------------------------------------------------------------
+    def _metaforge_db_path(self) -> Path:
+        custom = getattr(self, "_metaforge_db_override", None)
+        if custom is not None:
+            return Path(custom)
+        return default_metaforge_db_path()
+
+    def get_metaforge_consensus(self) -> dict[str, Any]:
+        """Read-only lookup of the latest locally cached MetaForge consensus report (0 network calls)."""
+        with self._lock:
+            self._sync_external()
+            prof = self.store.profiles.active()
+            char_key = (prof.character_key or "gabriel").strip().lower() if prof else "gabriel"
+
+        db_path = self._metaforge_db_path()
+        if not db_path.is_file():
+            return {
+                "has_snapshot": False,
+                "active_character_key": char_key,
+                "attribution": {
+                    "name": "MetaForge",
+                    "url": METAFORGE_ATTRIBUTION_URL,
+                    "text": METAFORGE_ATTRIBUTION_TEXT,
+                },
+                "message": "아직 MetaForge 합의 분석 스냅샷이 없습니다. [저부하 수집 & 분석] 버튼을 눌러 로컬 분석을 생성하세요.",
+            }
+        mf_store = MetaForgeStore(db_path)
+        try:
+            snap = mf_store.get_latest_consensus()
+            if snap is None:
+                return {
+                    "has_snapshot": False,
+                    "active_character_key": char_key,
+                    "attribution": {
+                        "name": "MetaForge",
+                        "url": METAFORGE_ATTRIBUTION_URL,
+                        "text": METAFORGE_ATTRIBUTION_TEXT,
+                    },
+                    "message": "캐시 DB는 있으나 아직 합의 분석이 실행되지 않았습니다.",
+                }
+            return {
+                "has_snapshot": True,
+                "active_character_key": char_key,
+                "snapshot_id": snap["snapshot_id"],
+                "generated_at": snap["generated_at"],
+                "source_release_date": snap["source_release_date"],
+                "report": snap["report"],
+                "export_dir": str(db_path.parent),
+            }
+        finally:
+            mf_store.close()
+
+    def sync_metaforge_consensus(self, body: dict[str, Any] | None = None) -> dict[str, Any]:
+        """Explicit user-triggered polite MetaForge sync (24h TTL + >=3.5s interval) & consensus analysis."""
+        payload = body if isinstance(body, dict) else {}
+        analyze_only = bool(payload.get("analyze_only", False))
+        force = bool(payload.get("force", False))
+        fetch_details = bool(payload.get("fetch_loadout_details", True))
+        interval = max(3.0, float(payload.get("interval_sec", 3.5)))
+        api_key = str(payload.get("api_key") or "").strip()
+
+        db_path = self._metaforge_db_path()
+        export_dir = db_path.parent
+        mf_store = MetaForgeStore(db_path)
+        try:
+            sync_stats = None
+            if not analyze_only:
+                cfg = PoliteFetchConfig(
+                    min_interval_sec=interval,
+                    cache_ttl_hours=24.0,
+                    fetch_loadout_details=fetch_details,
+                    api_key=api_key,
+                    force_refresh=force,
+                )
+                collector = PoliteMetaForgeCollector(mf_store, config=cfg)
+                st = collector.collect_all()
+                sync_stats = {
+                    "network_requests": st.network_requests,
+                    "cache_hits": st.cache_hits,
+                    "not_modified_hits": st.not_modified_hits,
+                    "items_count": st.items_count,
+                    "mastery_nodes_count": st.mastery_nodes_count,
+                    "builds_count": st.builds_count,
+                    "loadouts_count": st.loadouts_count,
+                    "loadout_details_count": st.loadout_details_count,
+                    "warnings": st.warnings,
+                }
+            res = analyze_metaforge_consensus(mf_store, export_dir=export_dir, save_snapshot=True)
+            out = self.get_metaforge_consensus()
+            out["ok"] = True
+            out["sync_stats"] = sync_stats
+            out["message"] = (
+                f"MetaForge 합의 분석 완료 (유효 빌드 {res['report']['quality_summary']['valid_builds_used']}건 · "
+                f"네트워크 {sync_stats['network_requests'] if sync_stats else 0}회 · "
+                f"캐시 {sync_stats['cache_hits'] if sync_stats else 0}회)"
+            )
+            return out
+        finally:
+            mf_store.close()

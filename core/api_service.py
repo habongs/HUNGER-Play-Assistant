@@ -91,7 +91,7 @@ from raid_briefing import build_raid_briefing
 from recommendation import DEFAULT_PRICE, evaluate_item
 from stash_planner import get_stash_config, plan_stash_cleanup, save_stash_config
 
-APP_VERSION = "3.1.0"
+APP_VERSION = "3.2.0"
 _MAP_IMAGE_FILES = {
     "jacques_bridge": "Jacques Bridge.png",
     "sarlat_farm": "Sarlat Farm.png",

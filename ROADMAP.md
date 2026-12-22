@@ -263,6 +263,12 @@
 - [x] **빌드별 일회성 256-bit 키 주입 인메모리 인증 암호화 볼트 (`core/asset_vault.py`, `assets.vault`)**: 매 빌드 `os.urandom(32)` 키 주입 + `PAKV1`(`PBKDF2-HMAC-SHA256` + `BLAKE2b-512` CTR + `HMAC-SHA256`) 암호화로 `web_ui/*` 및 `games/*/*.json` 디스크 평문 노출 `0건` 달성, `core/game_data_loader.py`·`core/game_spec.py`·`core/profession_cosmetics.py`·`local_api.py` RAM 직접 서빙 연동
 - [x] **ES2022 상태 머신 웹 난독화(`build_tools/obfuscate_web.py`), 사후 누출 감사(`dist/HARDENED_AUDIT.json`) & 집 PC 이어하기 가이드(`docs/HARDENED_BUILD_GUIDE.md`)**: 주석 제거·비공개 식별자 치환(`_0x...`) + `node --check` 전수 구문 검증, 평문 누출 `0건` 및 3개 게임 팩 `--smoke-test`(`asset_vault_active: true`) 통과 시에만 `PlayAssistant_Setup_v3.1.0_Hardened.exe` 생성(`test_v310_hardened_build_and_vault.py` 통과)
 
+## v3.2.0 · MetaForge 저부하 데이터 수집기 & 고신뢰 빌드 공통점 합의 분석 엔진 (2026-12-22)
+
+- [x] **저부하 MetaForge 수집기 & 격리 로컬 캐시 DB (`core/metaforge_collector.py`, `metaforge_intel.sqlite3`)**: `robots.txt` 준수, `3.5초±0.5초` 강제 간격(분당 15회 이하), 커스텀 `User-Agent`, 선택 `X-API-Key`, `ETag`/`304`, `429 Retry-After` 지수 백오프, 봇 차단 감지 시 무우회 즉시 중단 및 24시간 로컬 SQLite 캐시(`HA_MF_*` 9테이블, 개인 `hunger.sqlite3` 완전 격리)로 약 21회 경량 SvelteKit `__data.json` 요청만에 DB 774종 · 숙련 106종(한/영) · 커뮤니티 빌드 전 페이지 · 로드아웃 상세 슬롯 수집
+- [x] **품질 검증·중복 제거·Wilson 95% 신뢰 합의 분석 엔진 (`core/metaforge_analyzer.py`)**: 미완성(<25pt)·과다(>91pt)·선행 조건/티어 해금/Tier 8 캡스톤 규칙 위반 빌드 필터링, Jaccard `≥0.90` 유사 중복 및 작성자 도배 제거, Kish 유효 표본크기(`n_eff`) 기반 Wilson 95% 신뢰 하한·만렙 vs 1pt 경유 판별·캐릭터별 특화(Lift)·아키타입별 뼈대·동시 채택 시너지 쌍·로드아웃 비전투 보급품 공통점 산출(`AGENTS.md` 2항 준수: 전투 계열 및 무기 피해량 계산 제외, MetaForge 출처 표기, 로컬 JSON/Markdown 출력)
+- [x] **독립 CLI 실행기 & 웹 `캐릭터 & 성장` 탭 연동 (`tools/metaforge_sync.py`, `RUN_METAFORGE_ANALYZER.bat`, `/api/metaforge/*`, `web_ui/views/growth_view.js`)**: 원클릭 CLI/배치 실행 및 웹 대시보드 내 비전투 공통 코어·활성 캐릭터 특화·시너지·출격 보급품 요약 표시(`test_v320_metaforge_collector_and_analyzer.py` 및 실데이터 109건→유효 88건 수집 검증 통과)
+
 ## 최우선 실기 점검 항목 (집 게이밍 PC)
 
 - [ ] 실게임 라이브 검증: 집 PC에서 `git pull` → `powershell -ExecutionPolicy Bypass -File build_tools\setup_hardened_env.ps1 -InstallMsvc`(최초 1회) → `BUILD_HARDENED_INSTALLER.bat`으로 `full_cython_pyd_and_vault` 빌드 확인, 상점(가방 3행 `26/26`·상인 품목·판매 탭) 전체 슬롯 테두리, `Ctrl+K` / 미니 바 `✦ AI` 코파일럿, `[` 동적 숙련 자동 재스캔, `F4`/호버 용량 자동 갱신, QHD 배율 및 게임사 정책 허용 여부 확인

@@ -359,6 +359,131 @@ export function renderGrowthView(root, ctx) {
         .join("")
     : `<div class="muted" style="padding:8px 0; font-size:12px">표시할 외형(스킨)이 없습니다. 인게임 외형(의상/가방/무기) 화면에서 <kbd>[</kbd> 키를 누르면 자동 등록됩니다.</div>`;
 
+  const mf = state.metaforgeConsensus;
+  const mfRep = mf?.has_snapshot ? mf.report : null;
+  const mfQs = mfRep?.quality_summary || null;
+  const activeCharKey = mf?.active_character_key || g.profile?.character_key || "gabriel";
+  const mfChar = mfRep?.by_living?.[activeCharKey] || null;
+
+  let metaforgePanelHtml = "";
+  if (mfRep && mfQs) {
+    const coreChips = (mfRep.universal_noncombat_core || [])
+      .slice(0, 10)
+      .map((n) => {
+        const bCls =
+          n.confidence_grade === "CORE"
+            ? "badge-essential"
+            : n.confidence_grade === "HIGH"
+              ? "badge-valuable"
+              : "badge-neutral";
+        return `
+          <div style="display:flex; flex-direction:column; gap:2px; padding:8px; border:1px solid var(--border); border-radius:8px; background:rgba(255,255,255,0.02)">
+            <div class="row-between" style="gap:6px">
+              <strong style="font-size:12.5px">${esc(n.display_name)}</strong>
+              <span class="badge ${bCls} mono">${esc(n.confidence_grade)} · ${n.adoption_pct}%</span>
+            </div>
+            <div class="muted" style="font-size:11px">
+              ${esc(n.tree_ko)} T${n.tier} · Wilson95 <strong style="color:var(--text-0)">${n.wilson_low_95_pct}%</strong> · ${esc(n.invest_style)}
+            </div>
+          </div>
+        `;
+      })
+      .join("");
+
+    const charTopHtml = mfChar?.top_noncombat_skills?.length
+      ? mfChar.top_noncombat_skills
+          .slice(0, 6)
+          .map(
+            (s) =>
+              `<span class="badge badge-neutral" style="font-size:11px">${esc(s.display_name)} <strong>${s.adoption_pct}%</strong> (${esc(s.invest_style)})</span>`
+          )
+          .join(" ")
+      : `<span class="muted" style="font-size:11.5px">이 캐릭터 유효 표본 부족</span>`;
+
+    const charLiftHtml = mfChar?.distinctive_skills?.length
+      ? mfChar.distinctive_skills
+          .slice(0, 4)
+          .map(
+            (s) =>
+              `<span class="badge badge-valuable" style="font-size:11px">${esc(s.display_name)} Lift ${s.lift_vs_global}×</span>`
+          )
+          .join(" ")
+      : `<span class="muted" style="font-size:11.5px">전역 공통 코어와 유사</span>`;
+
+    const synHtml = (mfRep.synergy_pairs || [])
+      .slice(0, 5)
+      .map(
+        (p) =>
+          `<div class="row-between" style="font-size:11.5px; padding:3px 0; border-bottom:1px solid rgba(255,255,255,0.05)">
+            <span><strong>${esc(p.skill_a_name)}</strong> + <strong>${esc(p.skill_b_name)}</strong></span>
+            <span class="mono muted">동시 ${p.support_pct}% · Lift <strong style="color:#53F291">${p.lift}×</strong></span>
+          </div>`
+      )
+      .join("");
+
+    const lu = mfRep.loadout_utility_consensus || {};
+    const supplyRows = Object.entries(lu.by_category || {})
+      .slice(0, 4)
+      .map(([tab, items]) => {
+        const names = (items || [])
+          .slice(0, 3)
+          .map((it) => `${esc(it.name_en)}(${it.adoption_pct}%)`)
+          .join(" · ");
+        return `<div style="font-size:11.5px"><strong style="color:#38BDF8">${esc(tab)}</strong>: ${names}</div>`;
+      })
+      .join("");
+
+    metaforgePanelHtml = `
+      <div class="panel" style="margin-bottom:14px; border-color:rgba(56,189,248,0.32)">
+        <div class="panel-header">
+          <div>
+            <h2 class="panel-title">MetaForge 커뮤니티 고신뢰 합의 분석 (비전투 공통 코어)</h2>
+            <div class="muted" style="font-size:11.5px">
+              유효 빌드 <strong>${mfQs.valid_builds_used}건</strong> / 원본 ${mfQs.raw_build_candidates}건 (불량·중복 제외 · n_eff=${mfQs.effective_sample_size}) ·
+              비전투 평균 <strong>${mfQs.avg_noncombat_points}pt</strong> (기교 ${mfQs.avg_tree_points?.cunning ?? 0} · 신체 ${mfQs.avg_tree_points?.physiology ?? 0} · 생존 ${mfQs.avg_tree_points?.survival ?? 0}) ·
+              패치 기준 ${esc(mfRep.source_release_date || "-")}
+            </div>
+          </div>
+          <div class="chip-row" style="gap:6px">
+            <button type="button" class="btn btn-ghost btn-sm" id="btn-mf-sync">저부하 갱신 (24h 캐시)</button>
+          </div>
+        </div>
+        <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(220px, 1fr)); gap:8px; margin-top:8px">
+          ${coreChips}
+        </div>
+        <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(280px, 1fr)); gap:10px; margin-top:10px; padding-top:10px; border-top:1px solid rgba(255,255,255,0.07)">
+          <div>
+            <div style="font-size:12px; font-weight:700; margin-bottom:4px">${esc(mfChar?.label_ko || activeCharKey)} 공통 & 특화 (유효 ${mfChar?.valid_builds ?? 0}건)</div>
+            <div class="chip-row" style="gap:4px; flex-wrap:wrap; margin-bottom:6px">${charTopHtml}</div>
+            <div class="chip-row" style="gap:4px; flex-wrap:wrap">${charLiftHtml}</div>
+          </div>
+          <div>
+            <div style="font-size:12px; font-weight:700; margin-bottom:4px">비전투 동시 채택 시너지 & 출격 보급품 공통점</div>
+            ${synHtml || `<div class="muted" style="font-size:11.5px">시너지 표본 집계 중</div>`}
+            ${supplyRows ? `<div style="margin-top:6px; display:flex; flex-direction:column; gap:2px">${supplyRows}</div>` : ""}
+          </div>
+        </div>
+        <div class="muted" style="font-size:11px; margin-top:8px; display:flex; justify-content:space-between; flex-wrap:wrap; gap:6px">
+          <span>※ AGENTS.md 2항 준수: 전투 계열(Arms/Martial) 및 무기 피해량 계산은 추천에서 제외됩니다.</span>
+          <a href="${esc(mfRep.attribution?.url || "https://metaforge.app/hunger")}" target="_blank" rel="noopener noreferrer" style="color:var(--accent)">Data source: MetaForge (metaforge.app/hunger)</a>
+        </div>
+      </div>
+    `;
+  } else {
+    metaforgePanelHtml = `
+      <div class="panel" style="margin-bottom:14px">
+        <div class="panel-header">
+          <div>
+            <h2 class="panel-title">MetaForge 커뮤니티 고신뢰 합의 분석 (로컬 캐시)</h2>
+            <div class="muted" style="font-size:12px">MetaForge 공개 HUNGER 빌드·로드아웃·DB를 3.5초+ 저부하 간격(24시간 캐시)으로 수집해 비전투 공통 코어(Wilson 95% 신뢰 하한)를 분석합니다.</div>
+          </div>
+          <button type="button" class="btn btn-primary btn-sm" id="btn-mf-sync">저부하 수집 & 합의 분석</button>
+        </div>
+        <div class="muted" style="font-size:11px">Data source: <a href="https://metaforge.app/hunger" target="_blank" rel="noopener noreferrer" style="color:var(--accent)">MetaForge (metaforge.app/hunger)</a> · 독립 실행: <code>RUN_METAFORGE_ANALYZER.bat</code></div>
+      </div>
+    `;
+  }
+
   root.innerHTML = `
     <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(340px, 1fr)); gap:12px; margin-bottom:14px">
       <div class="panel">
@@ -418,6 +543,8 @@ export function renderGrowthView(root, ctx) {
     </div>
 
     ${roadmapPanelHtml}
+
+    ${metaforgePanelHtml}
 
     <div class="panel" style="margin-bottom:14px">
       <div class="panel-header">
@@ -479,6 +606,23 @@ export function renderGrowthView(root, ctx) {
       ${stepRows || `<div class="empty-state">등록된 빌드 단계가 없습니다.</div>`}
     </div>
   `;
+
+  root.querySelector("#btn-mf-sync")?.addEventListener("click", async (ev) => {
+    const btn = ev.currentTarget;
+    const prevTxt = btn.textContent;
+    btn.disabled = true;
+    btn.textContent = "저부하 수집·분석 중 (약 30~60초)...";
+    try {
+      const res = await api.metaforgeSync({ force: false, interval_sec: 3.5 });
+      state.metaforgeConsensus = res;
+      toast(res.message || "MetaForge 합의 분석을 완료했습니다.");
+      renderView();
+    } catch (err) {
+      toast(err.message, "err");
+      btn.disabled = false;
+      btn.textContent = prevTxt;
+    }
+  });
 
   root.querySelector("#btn-save-xp")?.addEventListener("click", async () => {
     try {

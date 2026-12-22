@@ -1,4 +1,4 @@
-# Local Assistant v2.9.0 데이터베이스 (`Database/`)
+# Local Assistant v3.2.0 데이터베이스 (`Database/`)
 
 실행 앱은 기존 v0.2~v0.8.2 SQLite 파일(`%LOCALAPPDATA%\HungerLocalAssistant\hunger.sqlite3`)을 그대로 열며, **`migrations.py`가 버전별 트랜잭션(v1~v5)으로 안전하게 이관**합니다. **마스터 SQL(`00_HungerAssistant_Schema_Master.sql`) 전체를 개인 DB에 수동 실행하지 마십시오.**
 
@@ -55,11 +55,23 @@
 
 ---
 
-## 4. Phase 0 외부 마스터 설계 영역 (참조용)
+## 4. 격리 로컬 분석 캐시 DB (`metaforge_intel.sqlite3` · v3.2.0)
+
+MetaForge 저부하 수집기(`core/metaforge_collector.py`)와 고신뢰 합의 분석 엔진(`core/metaforge_analyzer.py`)은 개인 `hunger.sqlite3`를 보호하기 위해 별도 로컬 SQLite 파일(`%LOCALAPPDATA%\HungerLocalAssistant\metaforge\metaforge_intel.sqlite3`, Git 미포함)에 `HA_MF_` 접두사 테이블 9종과 인덱스 4종을 격리 관리합니다.
+
+| 객체명 | 저장 내용 및 역할 |
+|---|---|
+| `HA_MF_HttpCache`, `HA_MF_SyncRun` | 24시간 TTL 로컬 HTTP 응답·`ETag`/`Last-Modified` 조건부 캐시 및 동기화 실행 이력 |
+| `HA_MF_Item`, `HA_MF_MasteryTree`, `HA_MF_MasteryNode`, `HA_MF_Living` | MetaForge HUNGER 아이템 DB(774종), 숙련 5계열 트리·106개 노드(영문/한국어 설명·선행 조건), 캐릭터 6인 참조 캐시 |
+| `HA_MF_Build`, `HA_MF_Loadout`, `HA_MF_ConsensusSnapshot` | 커뮤니티 숙련 빌드·로드아웃 상세 슬롯 원천 캐시 및 품질 검증·Wilson 95% 합의 분석 스냅샷(JSON/Markdown) |
+
+---
+
+## 5. Phase 0 외부 마스터 설계 영역 (참조용)
 
 `Database/00_HungerAssistant_Schema_Master.sql` 1절의 외부 마스터 10종(`HA_Item`, `HA_ItemLocalization`, `HA_WeaponSpec`, `HA_ArmorSpec`, `HA_Quest`, `HA_QuestRequirement`, `HA_ProfessionRecipe`, `HA_ContainerDrop`, `HA_MapPin`, `HA_SyncLog`) 및 3절의 설계 뷰 3종(`HA_V_QuestDeficit`, `HA_V_LootDecision`, `HA_V_EquipmentChecklistSummary`)은 향후 허가된 외부 동기화 연동용 설계 스키마로 유지됩니다.
 
-## 5. 스키마 변경 규칙
+## 6. 스키마 변경 규칙
 
 1. 모든 자체 테이블은 `HA_` 접두사, 뷰는 `HA_V_` 접두사를 유지합니다.
 2. 영문 정규 키(`item_id`, `quest_id`, `objective_id`, `skill_id`, `build_id`)를 사용하고 한글 번역명·패치 별칭은 분리합니다.

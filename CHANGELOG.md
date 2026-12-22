@@ -1,5 +1,18 @@
 # 변경 이력
 
+## v3.2.0 — 2026-12-22
+
+### MetaForge 저부하 HUNGER 데이터 수집기 & 고신뢰 빌드 공통점 합의 분석 엔진
+- **저부하 MetaForge 공개 데이터 수집기 & 격리 SQLite 캐시 (`core/metaforge_collector.py`)**:
+  - `https://metaforge.app/robots.txt` 준수, 강제 요청 간격(`3.5초±0.5초`, CLI 최소 하한 `3.0초`, 분당 15회 이하), 정직한 커스텀 `User-Agent`, 선택 `X-API-Key`, 조건부 요청(`If-None-Match`/`ETag` · `304`), `429 Retry-After` 지수 백오프, anti-bot/CAPTCHA 감지 시 무우회 즉시 중단, 24시간 TTL 로컬 SQLite 캐시를 적용했습니다.
+  - SvelteKit `__data.json` 경량 JSON 엔드포인트를 활용해 총 ~21회 초경량 요청만으로 전체 아이템 DB(774종), 숙련 5계열 106노드(영문+한국어 설명), 커뮤니티 숙련 빌드 전 페이지(97건), 로드아웃(14건) 및 장비 포함 상세 슬롯을 수집하며, 재실행 시 캐시 적중으로 네트워크 요청 `0회`를 유지합니다.
+  - 모든 수집 캐시와 합의 스냅샷은 개인 `hunger.sqlite3`와 완전히 분리된 `%LOCALAPPDATA%\HungerLocalAssistant\metaforge\metaforge_intel.sqlite3`(`HA_MF_*` 9테이블)에 로컬 저장되며 Git에 절대 커밋되지 않습니다(`AGENTS.md` 규칙 3·4 준수).
+- **품질 검증 · 중복 제거 · Wilson 95% 신뢰 합의 분석 엔진 (`core/metaforge_analyzer.py`)**:
+  - 미완성 초안(<25pt)·과다 배분(>91pt)·선행 스킬(`requires`)·누적 티어 해금(티어당 5pt)·Tier 8 캡스톤 초과 위반 빌드를 자동 필터링하고, Jaccard 유사도 `≥0.90` 유사 중복 및 단일 작성자 도배(캐릭터당 최대 2건)를 제거합니다.
+  - 규칙 정합성·추천수 로그 가중치·완성도·패치 최신성을 반영한 Kish 유효 표본크기(`n_eff`) 기반 **Wilson 95% 신뢰 하한**으로 ① 전 빌드 공통 비전투 핵심 코어(`CORE`/`HIGH`/`COMMON`/`NICHE`) 및 만렙 vs 1pt 가성비 경유 판별, ② 캐릭터(Living 6인)별 공통점 및 특화 스킬(Lift), ③ 비전투 4종 아키타입별 공통 뼈대, ④ 비전투 동시 채택 시너지 쌍(Lift·조건부 확률), ⑤ 로드아웃 비전투 보급품(가방·방어구·의약품·식량·수리도구·열쇠·락박스) 공통점을 산출합니다(`AGENTS.md` 2항 준수: 전투 계열 `Arms`/`Martial` 및 무기 피해량 계산 추천 제외, MetaForge 출처 표기).
+- **독립 CLI 실행기 · 로컬 REST API & 웹 `캐릭터 & 성장` 탭 연동 (`tools/metaforge_sync.py`, `RUN_METAFORGE_ANALYZER.bat`, `core/api_platform_mixin.py`, `local_api.py`, `web_ui/api.js`, `web_ui/app.js`, `web_ui/views/growth_view.js`)**:
+  - `RUN_METAFORGE_ANALYZER.bat` 또는 `python tools/metaforge_sync.py`(`--analyze-only`, `--interval`, `--force`)로 로컬 JSON/Markdown 리포트를 즉시 생성하고, 웹 `캐릭터 & 성장` 탭에서도 `GET /api/metaforge/consensus` · `POST /api/metaforge/sync`를 통해 비전투 공통 코어와 활성 캐릭터 특화 합의를 확인할 수 있습니다.
+
 ## v3.1.0 — 2026-12-18
 
 ### 역공학·AI 디컴파일 방지 3중 보안 배포 파이프라인(`--hardened`: Cython x64 `.pyd` + 일회성 256-bit `assets.vault` 인메모리 볼트 + 웹 JS 난독화 + 사후 누출 감사) & 집 PC 이어하기 가이드

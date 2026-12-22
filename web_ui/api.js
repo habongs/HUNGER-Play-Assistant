@@ -105,6 +105,8 @@ export const api = {
   onboardingStatus: (ocr = false) => request("GET", `/api/onboarding/status${ocr ? "?ocr=1" : ""}`),
   onboardingAutoImport: (payload = {}) => request("POST", "/api/onboarding/auto-import", payload),
   onboardingUpload: (payload) => request("POST", "/api/onboarding/upload", payload),
+  metaforgeConsensus: () => request("GET", "/api/metaforge/consensus"),
+  metaforgeSync: (payload = {}) => request("POST", "/api/metaforge/sync", payload),
   games: () => request("GET", "/api/games?include_templates=1"),
   selectGamePack: (payload) => request("POST", "/api/games/select", payload),
   visionTemplates: (item_id = "") =>

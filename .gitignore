@@ -28,6 +28,7 @@ data/*.db-shm
 data/*.sqlite
 data/*.sqlite3
 data/backup/
+data/metaforge/
 samples/
 
 # 4. 빌드 산출물 및 의존성 (Node.js / .NET / Tauri)

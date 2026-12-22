@@ -313,6 +313,8 @@ def create_local_api_server(
                         HTTPStatus.OK,
                         service.get_onboarding_status(include_ocr_check=_parse_bool(q1("ocr"))),
                     )
+                elif path == "/api/metaforge/consensus":
+                    self._send_json(HTTPStatus.OK, service.get_metaforge_consensus())
                 elif path == "/api/games":
                     self._send_json(HTTPStatus.OK, service.list_game_packs(include_templates=_parse_bool(q1("include_templates"))))
                 elif path == "/api/vision/templates":
@@ -441,6 +443,8 @@ def create_local_api_server(
                     self._send_json(HTTPStatus.OK, service.run_auto_onboarding(body))
                 elif path == "/api/onboarding/upload":
                     self._send_json(HTTPStatus.OK, service.upload_onboarding_file(body))
+                elif path == "/api/metaforge/sync":
+                    self._send_json(HTTPStatus.OK, service.sync_metaforge_consensus(body))
                 elif path == "/api/translations/rollback":
                     self._send_json(HTTPStatus.OK, service.rollback_translations(body))
                 elif path == "/api/samples/hotkey":
