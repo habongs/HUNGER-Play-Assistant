@@ -235,12 +235,16 @@ async function loadCurrentViewData() {
     }
   } else if (state.view === "quests") {
     const hasMaps = state.health?.game?.capabilities?.maps !== false;
-    const [qRes, mRes] = await Promise.all([
+    const [qRes, mRes, mfMapRes] = await Promise.all([
       api.quests({}),
       hasMaps ? api.mapPins(state.selectedMapId).catch(() => null) : Promise.resolve(null),
+      hasMaps
+        ? api.metaforgeMapIntel(state.selectedMapId, ["hg-navigation", "hg-quest", "hg-gathering"]).catch(() => null)
+        : Promise.resolve(null),
     ]);
     state.quests = qRes.quests || [];
     state.mapData = mRes;
+    state.metaforgeMapIntel = mfMapRes;
     if (state.selectedPinIdx >= (mRes?.pins?.length || 0)) {
       state.selectedPinIdx = 0;
     }

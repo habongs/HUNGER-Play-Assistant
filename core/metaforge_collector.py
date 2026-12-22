@@ -1,8 +1,8 @@
-"""Polite, Low-Load MetaForge HUNGER Collector & Local SQLite Cache (`v3.2.0`).
+"""Polite, Low-Load MetaForge HUNGER Collector & Local SQLite Cache (`v3.3.0`).
 
-Collects public HUNGER reference datasets from https://metaforge.app using lightweight
-SvelteKit `__data.json` endpoints with strict server-protection controls:
-  - Enforces `robots.txt` (`urllib.robotparser`) before any request.
+Collects public HUNGER reference datasets from https://metaforge.app and https://api.metaforge.app
+using lightweight SvelteKit `__data.json` & compact JSON map endpoints with strict server-protection controls:
+  - Enforces per-origin `robots.txt` (`urllib.robotparser`, RFC 9309) before any request.
   - Hard rate limiter: default `3.5s ± 0.5s` delay between network requests (~15 req/min max,
     safely under MetaForge's official 20 req/min anonymous limit) + optional `X-API-Key`.
   - Sends an honest custom `User-Agent` identifying the project (`HUNGER-Play-Assistant`).
@@ -11,8 +11,16 @@ SvelteKit `__data.json` endpoints with strict server-protection controls:
     runs make 0 unnecessary server requests.
   - Handles HTTP `429 Too Many Requests` (`Retry-After`) and transient `5xx` with capped
     exponential backoff, and aborts cleanly on anti-bot/CAPTCHA challenges without bypassing.
-  - Stores all data in a dedicated local SQLite DB (`%LOCALAPPDATA%\\HungerLocalAssistant\\metaforge_intel.sqlite3`)
+  - Stores all data in a dedicated local SQLite DB (`%LOCALAPPDATA%\\HungerLocalAssistant\\metaforge\\metaforge_intel.sqlite3`)
     completely isolated from personal `hunger.sqlite3` tables (`AGENTS.md` Rule #3 & #4).
+
+Collected datasets (`v3.3.0`):
+  - Database items (12 categories, 774+ items)
+  - Masteries (5 trees, 106 nodes EN+KO, 6 Living characters)
+  - Quests (99 quests EN+KO: 48 story + 32 daily + 12 weekly + 7 monthly)
+  - Quest needed items & container drop probabilities (`perOpening`)
+  - Expedition maps (3 maps + 3 multi-floor dungeons, landmarks & non-combat logistics pins)
+  - Community mastery builds & loadouts (with equipped item detail slots)
 
 Attribution required by MetaForge guidelines:
   Data source: MetaForge (https://metaforge.app/hunger)
@@ -36,10 +44,11 @@ import urllib.request
 import urllib.robotparser
 
 METAFORGE_BASE_URL = "https://metaforge.app"
+METAFORGE_API_BASE_URL = "https://api.metaforge.app"
 METAFORGE_ATTRIBUTION_URL = "https://metaforge.app/hunger"
 METAFORGE_ATTRIBUTION_TEXT = "Data source: MetaForge (https://metaforge.app/hunger)"
 DEFAULT_USER_AGENT = (
-    "HUNGER-Play-Assistant/3.2.0 (+https://github.com/habongs/HUNGER-Play-Assistant; polite-cache)"
+    "HUNGER-Play-Assistant/3.3.0 (+https://github.com/habongs/HUNGER-Play-Assistant; polite-cache)"
 )
 
 METAFORGE_CACHE_SCHEMA = """
@@ -64,6 +73,11 @@ CREATE TABLE IF NOT EXISTS HA_MF_SyncRun (
     mastery_nodes_count INTEGER DEFAULT 0,
     builds_count INTEGER DEFAULT 0,
     loadouts_count INTEGER DEFAULT 0,
+    quests_count INTEGER DEFAULT 0,
+    needed_items_count INTEGER DEFAULT 0,
+    drop_sources_count INTEGER DEFAULT 0,
+    maps_count INTEGER DEFAULT 0,
+    map_pins_count INTEGER DEFAULT 0,
     latest_release_date TEXT DEFAULT '',
     notes TEXT DEFAULT ''
 );
@@ -173,13 +187,99 @@ CREATE TABLE IF NOT EXISTS HA_MF_ConsensusSnapshot (
     report_markdown TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS HA_MF_Quest (
+    gid TEXT PRIMARY KEY,
+    slug TEXT DEFAULT '',
+    name_en TEXT NOT NULL,
+    giver TEXT DEFAULT '',
+    giver_name TEXT DEFAULT '',
+    kind TEXT DEFAULT '',
+    difficulty TEXT DEFAULT '',
+    line TEXT DEFAULT '',
+    line_pos INTEGER,
+    order_num INTEGER,
+    blurb_en TEXT DEFAULT '',
+    blurb_ko TEXT DEFAULT '',
+    hand_in_en TEXT DEFAULT '',
+    hand_in_ko TEXT DEFAULT '',
+    requires_json TEXT DEFAULT '[]',
+    unlocks_json TEXT DEFAULT '[]',
+    maps_json TEXT DEFAULT '[]',
+    stages_en_json TEXT DEFAULT '[]',
+    stages_ko_json TEXT DEFAULT '[]',
+    rewards_json TEXT DEFAULT '[]',
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS HA_MF_QuestNeededItem (
+    item_slug TEXT NOT NULL,
+    quest_gid TEXT NOT NULL,
+    qty INTEGER,
+    repeatable INTEGER NOT NULL DEFAULT 0,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY(item_slug, quest_gid)
+);
+
+CREATE TABLE IF NOT EXISTS HA_MF_DropSource (
+    item_slug TEXT PRIMARY KEY,
+    source_slug TEXT DEFAULT '',
+    source_name TEXT NOT NULL,
+    source_kind TEXT DEFAULT 'container',
+    per_opening_prob REAL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS HA_MF_Map (
+    slug TEXT PRIMARY KEY,
+    gid TEXT DEFAULT '',
+    name TEXT NOT NULL,
+    kind TEXT DEFAULT 'expedition',
+    version TEXT DEFAULT '',
+    width INTEGER DEFAULT 4096,
+    height INTEGER DEFAULT 4096,
+    metres_per_px REAL DEFAULT 0.0,
+    points_total INTEGER DEFAULT 0,
+    counts_json TEXT DEFAULT '{}',
+    dungeons_json TEXT DEFAULT '[]',
+    categories_json TEXT DEFAULT '[]',
+    labels_json TEXT DEFAULT '[]',
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS HA_MF_MapPin (
+    map_slug TEXT NOT NULL,
+    pin_id TEXT NOT NULL,
+    category_key TEXT NOT NULL,
+    category_name TEXT DEFAULT '',
+    sub_key TEXT NOT NULL,
+    sub_name TEXT DEFAULT '',
+    name TEXT NOT NULL,
+    lat REAL NOT NULL,
+    lng REAL NOT NULL,
+    nx REAL NOT NULL,
+    ny REAL NOT NULL,
+    zlayers INTEGER NOT NULL DEFAULT 1,
+    is_combat INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY(map_slug, pin_id)
+);
+
 CREATE INDEX IF NOT EXISTS IDX_HA_MF_Item_Tab ON HA_MF_Item(tab, rarity);
 CREATE INDEX IF NOT EXISTS IDX_HA_MF_Node_TreeTier ON HA_MF_MasteryNode(tree_slug, tier_index);
 CREATE INDEX IF NOT EXISTS IDX_HA_MF_Build_LivingUpvotes ON HA_MF_Build(living, upvotes DESC);
 CREATE INDEX IF NOT EXISTS IDX_HA_MF_Loadout_LivingUpvotes ON HA_MF_Loadout(living, upvotes DESC);
+CREATE INDEX IF NOT EXISTS IDX_HA_MF_Quest_KindGiver ON HA_MF_Quest(kind, giver);
+CREATE INDEX IF NOT EXISTS IDX_HA_MF_Needed_Item ON HA_MF_QuestNeededItem(item_slug);
+CREATE INDEX IF NOT EXISTS IDX_HA_MF_MapPin_MapCatSub ON HA_MF_MapPin(map_slug, category_key, sub_key);
 """
 
 COMBAT_TREE_SLUGS: frozenset[str] = frozenset({"arms", "martial"})
+COMBAT_MAP_CATEGORIES: frozenset[str] = frozenset({"hg-creatures", "hg-miniboss"})
+MAP_SLUG_TO_LOCAL_ID: dict[str, str] = {
+    "sarlat-farm": "sarlat_farm",
+    "jacques-bridge": "jacques_bridge",
+    "sombre-forest": "sombre_forest",
+}
+LOCAL_ID_TO_MAP_SLUG: dict[str, str] = {v: k for k, v in MAP_SLUG_TO_LOCAL_ID.items()}
 
 
 def default_metaforge_dir() -> Path:
@@ -296,6 +396,10 @@ class PoliteFetchConfig:
     fetch_loadout_details: bool = True
     max_loadout_details: int = 25
     include_korean_masteries: bool = True
+    include_quests: bool = True
+    include_korean_quests: bool = True
+    include_maps: bool = True
+    include_map_pins: bool = True
     user_agent: str = DEFAULT_USER_AGENT
     api_key: str = ""
     force_refresh: bool = False
@@ -312,6 +416,11 @@ class CollectionStats:
     builds_count: int = 0
     loadouts_count: int = 0
     loadout_details_count: int = 0
+    quests_count: int = 0
+    needed_items_count: int = 0
+    drop_sources_count: int = 0
+    maps_count: int = 0
+    map_pins_count: int = 0
     latest_release_date: str = ""
     warnings: list[str] = field(default_factory=list)
 
@@ -327,7 +436,169 @@ class MetaForgeStore:
         self.db.execute("PRAGMA journal_mode=WAL")
         self.db.execute("PRAGMA busy_timeout=3000")
         self.db.executescript(METAFORGE_CACHE_SCHEMA)
+        self._ensure_sync_run_columns()
         self.db.commit()
+
+    def _ensure_sync_run_columns(self) -> None:
+        existing = {
+            str(r["name"])
+            for r in self.db.execute("PRAGMA table_info(HA_MF_SyncRun)").fetchall()
+        }
+        additions = (
+            ("quests_count", "INTEGER DEFAULT 0"),
+            ("needed_items_count", "INTEGER DEFAULT 0"),
+            ("drop_sources_count", "INTEGER DEFAULT 0"),
+            ("maps_count", "INTEGER DEFAULT 0"),
+            ("map_pins_count", "INTEGER DEFAULT 0"),
+        )
+        for col, ddl in additions:
+            if col not in existing:
+                self.db.execute(f"ALTER TABLE HA_MF_SyncRun ADD COLUMN {col} {ddl}")
+
+    def get_map_intel(
+        self,
+        map_key: str,
+        *,
+        categories: list[str] | None = None,
+        include_combat: bool = False,
+        pin_limit: int = 1200,
+    ) -> dict[str, Any]:
+        """Return cached non-combat map metadata, landmarks, dungeons, and pins (0 network calls)."""
+        slug = LOCAL_ID_TO_MAP_SLUG.get(map_key, map_key).strip().lower()
+        mrow = self.db.execute("SELECT * FROM HA_MF_Map WHERE slug=?", (slug,)).fetchone()
+        if mrow is None:
+            return {
+                "has_map_data": False,
+                "map_slug": slug,
+                "map_id": MAP_SLUG_TO_LOCAL_ID.get(slug, slug),
+                "attribution": {"name": "MetaForge", "url": METAFORGE_ATTRIBUTION_URL, "text": METAFORGE_ATTRIBUTION_TEXT},
+                "pins": [],
+                "labels": [],
+                "dungeons": [],
+                "category_counts": {},
+            }
+        width = max(1, int(mrow["width"] or 4096))
+        height = max(1, int(mrow["height"] or 4096))
+        labels_raw = json.loads(mrow["labels_json"] or "[]")
+        labels = [
+            {
+                "text": str(lb.get("text") or ""),
+                "nx": round(max(0.0, min(1.0, float(lb.get("lng", 0.0)) / width)), 5),
+                "ny": round(max(0.0, min(1.0, float(lb.get("lat", 0.0)) / height)), 5),
+            }
+            for lb in labels_raw
+            if isinstance(lb, dict) and lb.get("text")
+        ]
+        dungeons = json.loads(mrow["dungeons_json"] or "[]")
+        cat_counts = {
+            str(r["category_key"]): int(r["cnt"])
+            for r in self.db.execute(
+                """
+                SELECT category_key, COUNT(*) AS cnt
+                FROM HA_MF_MapPin
+                WHERE map_slug=? AND (? = 1 OR is_combat = 0)
+                GROUP BY category_key
+                """,
+                (slug, 1 if include_combat else 0),
+            ).fetchall()
+        }
+        sql = """
+            SELECT pin_id, category_key, category_name, sub_key, sub_name, name, nx, ny, zlayers
+            FROM HA_MF_MapPin
+            WHERE map_slug=?
+        """
+        params: list[Any] = [slug]
+        if not include_combat:
+            sql += " AND is_combat = 0"
+        if categories:
+            clean_cats = [c.strip() for c in categories if c and c.strip()]
+            if clean_cats:
+                placeholders = ",".join("?" for _ in clean_cats)
+                sql += f" AND category_key IN ({placeholders})"
+                params.extend(clean_cats)
+        sql += " ORDER BY category_key, sub_key, name LIMIT ?"
+        params.append(max(1, min(int(pin_limit), 5000)))
+        pins = [
+            {
+                "pin_id": str(r["pin_id"]),
+                "category_key": str(r["category_key"]),
+                "category_name": str(r["category_name"] or ""),
+                "sub_key": str(r["sub_key"]),
+                "sub_name": str(r["sub_name"] or ""),
+                "name": str(r["name"]),
+                "nx": round(float(r["nx"]), 5),
+                "ny": round(float(r["ny"]), 5),
+                "zlayers": int(r["zlayers"]),
+            }
+            for r in self.db.execute(sql, params).fetchall()
+        ]
+        return {
+            "has_map_data": True,
+            "map_slug": slug,
+            "map_id": MAP_SLUG_TO_LOCAL_ID.get(slug, slug),
+            "name": str(mrow["name"]),
+            "version": str(mrow["version"] or ""),
+            "width": width,
+            "height": height,
+            "metres_per_px": float(mrow["metres_per_px"] or 0.0),
+            "points_total": int(mrow["points_total"] or 0),
+            "dungeons": dungeons,
+            "labels": labels,
+            "category_counts": cat_counts,
+            "pins": pins,
+            "attribution": {"name": "MetaForge", "url": METAFORGE_ATTRIBUTION_URL, "text": METAFORGE_ATTRIBUTION_TEXT},
+        }
+
+    def get_quests_intel(self, *, kind: str = "", limit: int = 200) -> dict[str, Any]:
+        """Return cached MetaForge quests (EN+KO), needed items, and container drop probabilities."""
+        sql = "SELECT * FROM HA_MF_Quest"
+        params: list[Any] = []
+        if kind and kind.strip().lower() in ("story", "daily", "weekly", "monthly"):
+            sql += " WHERE kind=?"
+            params.append(kind.strip().lower())
+        sql += " ORDER BY CASE kind WHEN 'story' THEN 0 WHEN 'daily' THEN 1 WHEN 'weekly' THEN 2 ELSE 3 END, giver, COALESCE(line_pos, order_num, 999), name_en LIMIT ?"
+        params.append(max(1, min(int(limit), 500)))
+        quests = []
+        for r in self.db.execute(sql, params).fetchall():
+            quests.append(
+                {
+                    "gid": str(r["gid"]),
+                    "slug": str(r["slug"] or ""),
+                    "name_en": str(r["name_en"]),
+                    "giver": str(r["giver"] or ""),
+                    "giver_name": str(r["giver_name"] or r["giver"] or ""),
+                    "kind": str(r["kind"] or ""),
+                    "difficulty": str(r["difficulty"] or ""),
+                    "line": str(r["line"] or ""),
+                    "line_pos": r["line_pos"],
+                    "blurb_en": str(r["blurb_en"] or ""),
+                    "blurb_ko": str(r["blurb_ko"] or ""),
+                    "hand_in_ko": str(r["hand_in_ko"] or r["hand_in_en"] or ""),
+                    "requires": json.loads(r["requires_json"] or "[]"),
+                    "unlocks": json.loads(r["unlocks_json"] or "[]"),
+                    "maps": json.loads(r["maps_json"] or "[]"),
+                    "stages_ko": json.loads(r["stages_ko_json"] or "[]"),
+                }
+            )
+        drops = [
+            {
+                "item_slug": str(r["item_slug"]),
+                "source_slug": str(r["source_slug"] or ""),
+                "source_name": str(r["source_name"]),
+                "source_kind": str(r["source_kind"] or "container"),
+                "per_opening_prob": float(r["per_opening_prob"]) if r["per_opening_prob"] is not None else None,
+            }
+            for r in self.db.execute(
+                "SELECT * FROM HA_MF_DropSource WHERE source_kind='container' ORDER BY per_opening_prob DESC"
+            ).fetchall()
+        ]
+        return {
+            "has_quest_data": bool(quests),
+            "quests_count": len(quests),
+            "quests": quests,
+            "container_drop_sources": drops,
+            "attribution": {"name": "MetaForge", "url": METAFORGE_ATTRIBUTION_URL, "text": METAFORGE_ATTRIBUTION_TEXT},
+        }
 
     def close(self) -> None:
         try:
@@ -398,7 +669,7 @@ class PoliteMetaForgeCollector:
         self._sleep = sleep_fn or time.sleep
         self._progress = progress_cb
         self._last_request_monotonic: float = 0.0
-        self._robots: urllib.robotparser.RobotFileParser | None = None
+        self._robots_by_origin: dict[str, urllib.robotparser.RobotFileParser] = {}
 
     def _emit(self, msg: str) -> None:
         if self._progress is not None:
@@ -434,20 +705,33 @@ class PoliteMetaForgeCollector:
         if elapsed < target_gap:
             self._sleep(target_gap - elapsed)
 
-    def _ensure_robots_loaded(self, stats: CollectionStats) -> None:
-        if not self.cfg.respect_robots_txt or self._robots is not None:
-            return
-        robots_url = f"{METAFORGE_BASE_URL}/robots.txt"
-        body = self._fetch_text(robots_url, stats, accept="text/plain,*/*", check_robots=False)
+    @staticmethod
+    def _origin_of(url: str) -> str:
+        parsed = urllib.parse.urlparse(url)
+        return f"{parsed.scheme}://{parsed.netloc}".lower()
+
+    def _ensure_robots_loaded(self, url: str, stats: CollectionStats) -> urllib.robotparser.RobotFileParser | None:
+        if not self.cfg.respect_robots_txt:
+            return None
+        origin = self._origin_of(url)
+        if origin in self._robots_by_origin:
+            return self._robots_by_origin[origin]
+        robots_url = f"{origin}/robots.txt"
+        body = self._fetch_text(robots_url, stats, accept="text/plain,*/*", check_robots=False, allow_404=True)
         rp = urllib.robotparser.RobotFileParser()
         rp.set_url(robots_url)
-        rp.parse((body or "").splitlines())
-        self._robots = rp
+        if body is None:
+            # RFC 9309: HTTP 404 for robots.txt means no crawl restrictions on this origin.
+            rp.parse(["User-agent: *", "Allow: /"])
+        else:
+            rp.parse(body.splitlines())
+        self._robots_by_origin[origin] = rp
+        return rp
 
-    def _check_robots_allowed(self, url: str) -> bool:
-        if not self.cfg.respect_robots_txt or self._robots is None:
+    def _check_robots_allowed(self, url: str, rp: urllib.robotparser.RobotFileParser | None) -> bool:
+        if not self.cfg.respect_robots_txt or rp is None:
             return True
-        return bool(self._robots.can_fetch(self.cfg.user_agent, url))
+        return bool(rp.can_fetch(self.cfg.user_agent, url))
 
     def _fetch_text(
         self,
@@ -456,17 +740,21 @@ class PoliteMetaForgeCollector:
         *,
         accept: str = "application/json",
         check_robots: bool = True,
-    ) -> str:
+        allow_404: bool = False,
+    ) -> str | None:
         if check_robots:
-            self._ensure_robots_loaded(stats)
-            if not self._check_robots_allowed(url):
+            rp = self._ensure_robots_loaded(url, stats)
+            if not self._check_robots_allowed(url, rp):
                 raise PermissionError(f"robots.txt 정책에 의해 차단된 경로입니다: {url}")
 
         cached = self.store.get_http_cache(url)
         if cached is not None and not self.cfg.force_refresh:
             if _is_cache_fresh(cached["fetched_at"], self.cfg.cache_ttl_hours):
                 stats.cache_hits += 1
-                return str(cached["body_text"])
+                if int(cached["status_code"]) == 404 and allow_404:
+                    return None
+                if int(cached["status_code"]) == 200:
+                    return str(cached["body_text"])
 
         headers = {
             "User-Agent": self.cfg.user_agent,
@@ -475,7 +763,7 @@ class PoliteMetaForgeCollector:
         api_key = (self.cfg.api_key or os.getenv("METAFORGE_API_KEY", "")).strip()
         if api_key:
             headers["X-API-Key"] = api_key
-        if cached is not None:
+        if cached is not None and int(cached["status_code"]) == 200:
             if cached["etag"]:
                 headers["If-None-Match"] = str(cached["etag"])
             if cached["last_modified"]:
@@ -508,6 +796,16 @@ class PoliteMetaForgeCollector:
                 )
                 return body
 
+            if status == 404 and allow_404:
+                self.store.put_http_cache(
+                    url,
+                    status_code=404,
+                    body_text="",
+                    etag="",
+                    last_modified="",
+                )
+                return None
+
             if status == 429 or (500 <= status <= 599):
                 if attempt >= self.cfg.max_retries:
                     raise RuntimeError(f"MetaForge HTTP {status} 재시도 한도 초과: {url}")
@@ -529,7 +827,7 @@ class PoliteMetaForgeCollector:
         raise RuntimeError(f"MetaForge 요청 실패: {url}")
 
     def collect_all(self) -> CollectionStats:
-        """Politely collect HUNGER database, masteries (EN+KO), mastery builds, and loadouts."""
+        """Politely collect HUNGER database, masteries, quests, maps, mastery builds, and loadouts."""
         stats = CollectionStats()
         started_at = _utc_now_iso()
         cur = self.store.db.execute(
@@ -540,16 +838,24 @@ class PoliteMetaForgeCollector:
         self.store.db.commit()
 
         try:
-            self._emit("1/4 숙련 트리 · 스킬 106종 · 캐릭터 정보 수집 중...")
+            self._emit("1/6 숙련 트리 · 스킬 106종 · 캐릭터 정보 수집 중...")
             self._collect_masteries(stats)
 
-            self._emit("2/4 전체 아이템 데이터베이스(12개 분류) 수집 중...")
+            self._emit("2/6 전체 아이템 데이터베이스(12개 분류) 수집 중...")
             self._collect_database_items(stats)
 
-            self._emit("3/4 커뮤니티 숙련 빌드 전 페이지 수집 중...")
+            if self.cfg.include_quests:
+                self._emit("3/6 퀘스트(EN+KO) · 필수 아이템 & 컨테이너 드롭률 수집 중...")
+                self._collect_quests_and_needed_items(stats)
+
+            if self.cfg.include_maps:
+                self._emit("4/6 탐험 지도(3종 + 던전 3종) & 비전투 마커 수집 중...")
+                self._collect_maps(stats)
+
+            self._emit("5/6 커뮤니티 숙련 빌드 전 페이지 수집 중...")
             self._collect_mastery_builds(stats)
 
-            self._emit("4/4 커뮤니티 로드아웃 및 상세 장비 슬롯 수집 중...")
+            self._emit("6/6 커뮤니티 로드아웃 및 상세 장비 슬롯 수집 중...")
             self._collect_loadouts(stats)
 
             with self.store.db:
@@ -558,7 +864,9 @@ class PoliteMetaForgeCollector:
                     UPDATE HA_MF_SyncRun
                     SET finished_at=?, status='ok', network_requests=?, cache_hits=?,
                         not_modified_hits=?, items_count=?, mastery_nodes_count=?,
-                        builds_count=?, loadouts_count=?, latest_release_date=?, notes=?
+                        builds_count=?, loadouts_count=?, quests_count=?,
+                        needed_items_count=?, drop_sources_count=?,
+                        maps_count=?, map_pins_count=?, latest_release_date=?, notes=?
                     WHERE run_id=?
                     """,
                     (
@@ -570,6 +878,11 @@ class PoliteMetaForgeCollector:
                         stats.mastery_nodes_count,
                         stats.builds_count,
                         stats.loadouts_count,
+                        stats.quests_count,
+                        stats.needed_items_count,
+                        stats.drop_sources_count,
+                        stats.maps_count,
+                        stats.map_pins_count,
                         stats.latest_release_date,
                         "; ".join(stats.warnings),
                         run_id,
@@ -577,7 +890,8 @@ class PoliteMetaForgeCollector:
                 )
             self._emit(
                 f"수집 완료 (네트워크 {stats.network_requests}회 · 캐시 {stats.cache_hits}회 · "
-                f"아이템 {stats.items_count}종 · 숙련 {stats.mastery_nodes_count}종 · "
+                f"아이템 {stats.items_count}종 · 퀘스트 {stats.quests_count}종 · "
+                f"지도 {stats.maps_count}종/{stats.map_pins_count}핀 · "
                 f"빌드 {stats.builds_count}건 · 로드아웃 {stats.loadouts_count}건)"
             )
             return stats
@@ -742,6 +1056,291 @@ class PoliteMetaForgeCollector:
                     ),
                 )
                 stats.items_count += 1
+
+    def _collect_quests_and_needed_items(self, stats: CollectionStats) -> None:
+        raw_q = self._fetch_text(f"{METAFORGE_BASE_URL}/hunger/quests/__data.json", stats, allow_404=True)
+        if not raw_q:
+            return
+        nodes_q = extract_sveltekit_nodes(raw_q)
+        p2 = nodes_q[2] if len(nodes_q) > 2 else {}
+        q_bundle = p2.get("quests") if isinstance(p2.get("quests"), dict) else {}
+        q_list_en = q_bundle.get("quests") or []
+        givers_by_slug = {
+            str(g.get("slug") or "").strip().lower(): str(g.get("name") or g.get("slug") or "")
+            for g in (q_bundle.get("givers") or [])
+            if isinstance(g, dict) and g.get("slug")
+        }
+
+        # Optional Korean quest descriptions/stages (1 lightweight request)
+        ko_by_gid: dict[str, dict[str, Any]] = {}
+        if self.cfg.include_korean_quests:
+            try:
+                raw_ko = self._fetch_text(f"{METAFORGE_BASE_URL}/hunger/ko/quests/__data.json", stats, allow_404=True)
+                if raw_ko:
+                    nodes_ko = extract_sveltekit_nodes(raw_ko)
+                    p2_ko = nodes_ko[2] if len(nodes_ko) > 2 else {}
+                    q_bundle_ko = p2_ko.get("quests") if isinstance(p2_ko.get("quests"), dict) else {}
+                    for qk in q_bundle_ko.get("quests") or []:
+                        if isinstance(qk, dict) and qk.get("gid"):
+                            ko_by_gid[str(qk["gid"])] = qk
+            except Exception as exc:
+                stats.warnings.append(f"한국어 퀘스트 설명 로드 생략: {exc}")
+
+        # Needed items & container drop probabilities (1 lightweight request)
+        ni_keep: list[dict[str, Any]] = []
+        ni_sources: dict[str, Any] = {}
+        ni_items: dict[str, Any] = {}
+        ni_slug_by_gid: dict[str, str] = {}
+        try:
+            raw_ni = self._fetch_text(f"{METAFORGE_BASE_URL}/hunger/needed-items/__data.json", stats, allow_404=True)
+            if raw_ni:
+                nodes_ni = extract_sveltekit_nodes(raw_ni)
+                p2_ni = nodes_ni[2] if len(nodes_ni) > 2 else {}
+                keep_obj = p2_ni.get("keep") if isinstance(p2_ni.get("keep"), dict) else {}
+                ni_keep = keep_obj.get("keep") or []
+                ni_sources = keep_obj.get("sources") if isinstance(keep_obj.get("sources"), dict) else {}
+                ni_items = keep_obj.get("items") if isinstance(keep_obj.get("items"), dict) else {}
+                for qn in keep_obj.get("quests") or []:
+                    if isinstance(qn, dict) and qn.get("gid") and qn.get("slug"):
+                        ni_slug_by_gid[str(qn["gid"])] = str(qn["slug"])
+        except Exception as exc:
+            stats.warnings.append(f"퀘스트 필수품/드롭률 로드 생략: {exc}")
+
+        now = _utc_now_iso()
+        with self.store.db:
+            for q in q_list_en:
+                if not isinstance(q, dict) or not q.get("gid"):
+                    continue
+                gid = str(q["gid"])
+                qk = ko_by_gid.get(gid, {})
+                giver_slug = str(q.get("giver") or "").strip().lower()
+                giver_name = givers_by_slug.get(giver_slug, giver_slug)
+                q_slug = str(q.get("slug") or ni_slug_by_gid.get(gid) or "")
+                self.store.db.execute(
+                    """
+                    INSERT OR REPLACE INTO HA_MF_Quest
+                    (gid, slug, name_en, giver, giver_name, kind, difficulty, line, line_pos, order_num,
+                     blurb_en, blurb_ko, hand_in_en, hand_in_ko, requires_json, unlocks_json, maps_json,
+                     stages_en_json, stages_ko_json, rewards_json, updated_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        gid,
+                        q_slug,
+                        str(q.get("name") or gid),
+                        giver_slug,
+                        giver_name,
+                        str(q.get("kind") or ""),
+                        str(q.get("difficulty") or ""),
+                        str(q.get("line") or ""),
+                        int(q["linePos"]) if q.get("linePos") is not None else None,
+                        int(q["order"]) if q.get("order") is not None else None,
+                        str(q.get("blurb") or ""),
+                        str(qk.get("blurb") or ""),
+                        str(q.get("handIn") or ""),
+                        str(qk.get("handIn") or ""),
+                        json.dumps(q.get("requires") or [], ensure_ascii=False),
+                        json.dumps(q.get("unlocks") or [], ensure_ascii=False),
+                        json.dumps(q.get("maps") or [], ensure_ascii=False),
+                        json.dumps(q.get("stages") or [], ensure_ascii=False),
+                        json.dumps(qk.get("stages") or [], ensure_ascii=False),
+                        json.dumps(q.get("rewards") or [], ensure_ascii=False),
+                        now,
+                    ),
+                )
+                stats.quests_count += 1
+
+            # Ensure any item referenced in needed-items exists in HA_MF_Item
+            for slug, it in ni_items.items():
+                if not isinstance(it, dict) or not slug:
+                    continue
+                val = it.get("value")
+                clean_val = int(val) if isinstance(val, (int, float)) else None
+                stack = max(1, int(it.get("stack") or 1))
+                self.store.db.execute(
+                    """
+                    INSERT OR IGNORE INTO HA_MF_Item
+                    (slug, name_en, name_ko, tab, sub, rarity, value, max_stack, icon, raw_json, updated_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        str(slug),
+                        str(it.get("name") or slug),
+                        "",
+                        str(it.get("tab") or ""),
+                        str(it.get("sub") or ""),
+                        str(it.get("rarity") or ""),
+                        clean_val,
+                        stack,
+                        str(it.get("icon") or ""),
+                        json.dumps(it, ensure_ascii=False),
+                        now,
+                    ),
+                )
+
+            if ni_keep:
+                self.store.db.execute("DELETE FROM HA_MF_QuestNeededItem")
+                for entry in ni_keep:
+                    if not isinstance(entry, dict) or not entry.get("item"):
+                        continue
+                    islug = str(entry["item"])
+                    for qref in entry.get("quests") or []:
+                        if not isinstance(qref, dict) or not qref.get("quest"):
+                            continue
+                        qty = qref.get("qty")
+                        self.store.db.execute(
+                            """
+                            INSERT OR REPLACE INTO HA_MF_QuestNeededItem
+                            (item_slug, quest_gid, qty, repeatable, updated_at)
+                            VALUES (?, ?, ?, ?, ?)
+                            """,
+                            (
+                                islug,
+                                str(qref["quest"]),
+                                int(qty) if isinstance(qty, (int, float)) else None,
+                                1 if qref.get("repeatable") else 0,
+                                now,
+                            ),
+                        )
+                        stats.needed_items_count += 1
+
+            for islug, src in ni_sources.items():
+                if not isinstance(src, dict) or not islug or not src.get("name"):
+                    continue
+                prob = src.get("perOpening")
+                clean_prob = float(prob) if isinstance(prob, (int, float)) and 0.0 <= float(prob) <= 1.0 else None
+                self.store.db.execute(
+                    """
+                    INSERT OR REPLACE INTO HA_MF_DropSource
+                    (item_slug, source_slug, source_name, source_kind, per_opening_prob, updated_at)
+                    VALUES (?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        str(islug),
+                        str(src.get("slug") or ""),
+                        str(src["name"]),
+                        str(src.get("kind") or "container"),
+                        clean_prob,
+                        now,
+                    ),
+                )
+                stats.drop_sources_count += 1
+
+    def _collect_maps(self, stats: CollectionStats) -> None:
+        raw_root = self._fetch_text(f"{METAFORGE_BASE_URL}/hunger/map/__data.json", stats, allow_404=True)
+        if not raw_root:
+            return
+        nodes_root = extract_sveltekit_nodes(raw_root)
+        p2 = nodes_root[2] if len(nodes_root) > 2 else {}
+        maps_list = p2.get("maps") or []
+        now = _utc_now_iso()
+
+        for m in maps_list:
+            if not isinstance(m, dict) or not m.get("slug"):
+                continue
+            mslug = str(m["slug"]).strip().lower()
+            m_version = ""
+            width = 4096
+            height = 4096
+            m_per_px = 0.0
+            categories: list[dict[str, Any]] = []
+            labels: list[dict[str, Any]] = []
+            dungeons = m.get("dungeons") or []
+            pin_rows: list[tuple[Any, ...]] = []
+
+            if self.cfg.include_map_pins:
+                try:
+                    raw_map = self._fetch_text(
+                        f"{METAFORGE_API_BASE_URL}/hunger/map/{urllib.parse.quote(mslug)}",
+                        stats,
+                        allow_404=True,
+                    )
+                    if raw_map:
+                        mobj = json.loads(raw_map)
+                        if isinstance(mobj, dict):
+                            m_version = str(mobj.get("version") or "")
+                            minfo = mobj.get("map") if isinstance(mobj.get("map"), dict) else {}
+                            width = max(1, int(minfo.get("width") or 4096))
+                            height = max(1, int(minfo.get("height") or 4096))
+                            m_per_px = float(minfo.get("metresPerPx") or 0.0)
+                            categories = mobj.get("categories") or []
+                            labels = mobj.get("labels") or []
+                            if mobj.get("dungeons"):
+                                dungeons = mobj["dungeons"]
+
+                            # Build lookup: sub_key -> (category_key, category_name, sub_name)
+                            sub_meta: dict[str, tuple[str, str, str]] = {}
+                            for cat in categories:
+                                if not isinstance(cat, dict):
+                                    continue
+                                ckey = str(cat.get("key") or "")
+                                cname = str(cat.get("name") or ckey)
+                                for sub in cat.get("subs") or []:
+                                    if isinstance(sub, dict) and sub.get("key"):
+                                        sub_meta[str(sub["key"])] = (ckey, cname, str(sub.get("name") or sub["key"]))
+
+                            subs_arr = mobj.get("subs") or []
+                            names_arr = mobj.get("names") or []
+                            for p in mobj.get("pins") or []:
+                                if not isinstance(p, list) or len(p) < 5:
+                                    continue
+                                pid = str(p[0])
+                                lat = float(p[1])
+                                lng = float(p[2])
+                                s_idx = int(p[3])
+                                n_idx = int(p[4])
+                                zlayers = int(p[5]) if len(p) > 5 and p[5] is not None else 1
+                                sub_key = str(subs_arr[s_idx]) if 0 <= s_idx < len(subs_arr) else "unknown"
+                                pin_name = str(names_arr[n_idx]) if 0 <= n_idx < len(names_arr) else sub_key
+                                ckey, cname, sname = sub_meta.get(sub_key, ("other", "Other", sub_key))
+                                is_combat = 1 if ckey in COMBAT_MAP_CATEGORIES else 0
+                                nx = max(0.0, min(1.0, lng / width))
+                                ny = max(0.0, min(1.0, lat / height))
+                                pin_rows.append(
+                                    (mslug, pid, ckey, cname, sub_key, sname, pin_name, lat, lng, nx, ny, zlayers, is_combat)
+                                )
+                except Exception as exc:
+                    stats.warnings.append(f"지도 상세 마커({mslug}) 생략: {exc}")
+
+            with self.store.db:
+                self.store.db.execute(
+                    """
+                    INSERT OR REPLACE INTO HA_MF_Map
+                    (slug, gid, name, kind, version, width, height, metres_per_px,
+                     points_total, counts_json, dungeons_json, categories_json, labels_json, updated_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        mslug,
+                        str(m.get("gid") or ""),
+                        str(m.get("name") or mslug),
+                        str(m.get("kind") or "expedition"),
+                        m_version,
+                        width,
+                        height,
+                        m_per_px,
+                        int(m.get("points") or len(pin_rows)),
+                        json.dumps(m.get("counts") or {}, ensure_ascii=False),
+                        json.dumps(dungeons, ensure_ascii=False),
+                        json.dumps(categories, ensure_ascii=False),
+                        json.dumps(labels, ensure_ascii=False),
+                        now,
+                    ),
+                )
+                if pin_rows:
+                    self.store.db.execute("DELETE FROM HA_MF_MapPin WHERE map_slug=?", (mslug,))
+                    self.store.db.executemany(
+                        """
+                        INSERT OR REPLACE INTO HA_MF_MapPin
+                        (map_slug, pin_id, category_key, category_name, sub_key, sub_name,
+                         name, lat, lng, nx, ny, zlayers, is_combat)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        pin_rows,
+                    )
+                    stats.map_pins_count += len(pin_rows)
+            stats.maps_count += 1
+            self._emit(f"지도 수집 중 ({m.get('name', mslug)} · {len(pin_rows)}개 마커)...")
 
     def _collect_mastery_builds(self, stats: CollectionStats) -> None:
         page = 1

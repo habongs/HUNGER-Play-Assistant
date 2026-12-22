@@ -107,6 +107,12 @@ export const api = {
   onboardingUpload: (payload) => request("POST", "/api/onboarding/upload", payload),
   metaforgeConsensus: () => request("GET", "/api/metaforge/consensus"),
   metaforgeSync: (payload = {}) => request("POST", "/api/metaforge/sync", payload),
+  metaforgeQuests: (kind = "") =>
+    request("GET", `/api/metaforge/quests${kind ? `?kind=${encodeURIComponent(kind)}` : ""}`),
+  metaforgeMapIntel: (map_id, categories = []) => {
+    const qs = categories?.length ? `?categories=${encodeURIComponent(categories.join(","))}` : "";
+    return request("GET", `/api/metaforge/maps/${encodeURIComponent(map_id)}${qs}`);
+  },
   games: () => request("GET", "/api/games?include_templates=1"),
   selectGamePack: (payload) => request("POST", "/api/games/select", payload),
   visionTemplates: (item_id = "") =>

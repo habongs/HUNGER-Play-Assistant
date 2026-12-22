@@ -1,5 +1,18 @@
 # 변경 이력
 
+## v3.3.0 — 2026-12-22
+
+### MetaForge 퀘스트(99종 한/영)·컨테이너 드롭률(80종)·탐험 지도(3종 + 던전 3종 · 비전투 9,616핀) 수집 확장 & 안전 비파괴 로컬 DB 최신화
+- **저부하 MetaForge 퀘스트·필수 아이템·탐험 지도 수집 확장 (`core/metaforge_collector.py`, `core/metaforge_analyzer.py`)**:
+  - `metaforge.app`과 `api.metaforge.app` 도메인별 `robots.txt` 캐싱(RFC 9309, 404 결과 포함 24시간 TTL 캐싱)과 5개 신규 격리 테이블(`HA_MF_Quest`, `HA_MF_QuestNeededItem`, `HA_MF_DropSource`, `HA_MF_Map`, `HA_MF_MapPin` — 총 14테이블 · 7인덱스)을 추가했습니다.
+  - 기존 24시간 캐시를 재사용하면서 단 8회 추가 저부하 요청(`≥3.5s` 간격)만으로 **퀘스트 99종(스토리 48 · 일간 32 · 주간 12 · 월간 7, 한국어 설명·목표 단계 포함)**, **퀘스트 필수 아이템 88종 & 컨테이너 개봉당 드롭률 80종**, **탐험 지도 3종(`사를라 농장`·`자크 다리`·`어두운 숲`) + 다층 던전 3종(`The Undercroft` 3층 · `Jacques Folly` 1층 · `The Pit` 2층)의 총 11,856핀 중 비전투 마커 9,616핀**(탈출구 38 · 잠금문 78 · 퀘스트 지점 161 · 채집 노드 1,263 · 루팅 상자 6,497; `AGENTS.md` 2항에 따라 몬스터/보스 2,240핀 자동 제외)을 수집하며, 재실행 시 네트워크 요청 `0회`를 검증했습니다.
+  - `consensus_report.json` / `consensus_report.md`에 **8장(퀘스트 99종 & 핵심 파밍 컨테이너 순위)**과 **9장(탐험 지도 3종 · 던전 3종 비전투 물류 요약)**을 추가했습니다.
+- **안전 비파괴 로컬 플레이 어시스턴트 DB 최신화 (`core/metaforge_db_sync.py`, `tools/metaforge_sync.py`, `RUN_METAFORGE_ANALYZER.bat`)**:
+  - `sync_metaforge_to_local_assistant_db()`를 신설해 `HA_UserProfile`, `HA_StashInventory`, `HA_ProfilePreference`, `HA_UserQuestProgress`, `HA_UserObjectiveProgress`, `HA_MapBookmark`, `HA_CustomItem` 등 **모든 개인화 테이블과 기존 한글패치 번역명(`ko`)·`loc_keys`를 100% 보존**하면서 마스터 참조 정보(`items` 시세/스택/신규 774종, `HA_QuestChain` 영문명 대조로 중복 없는 퀘스트 태그, `HA_MF_MapPin` 컨테이너 분포가 결합된 `loot_sources` 80종, `HA_QuestObjective`)만 안전하게 최신화합니다.
+  - `RUN_METAFORGE_ANALYZER.bat`이 기본으로 `--sync-app-db`를 실행하도록 연결해 더블클릭 1회로 최신 수집·합의 분석·로컬 DB 최신화를 완료할 수 있습니다.
+- **로컬 REST API & 웹 UI 지도 비전투 레이어·1클릭 DB 최신화 (`core/api_platform_mixin.py`, `local_api.py`, `web_ui/api.js`, `web_ui/app.js`, `web_ui/views/quests_map_view.js`, `web_ui/views/growth_view.js`, `web_ui/styles.css`, `build_tools/build_exe.py`)**:
+  - `GET /api/metaforge/maps/<map_id>`(비전투 핀 전용), `GET /api/metaforge/quests`, `POST /api/metaforge/sync`(`sync_app_db: true`)를 추가하고, 웹 `퀘스트 & 지도` 탭에 토글형 MetaForge 비전투 물류 레이어(`▲ 탈출구`·`✦ 잠금문`·`● MF 퀘스트`·`❖ 채집 노드`, MetaForge 출처 링크 포함)와 `캐릭터 & 성장` 탭의 `[저부하 갱신 & DB 최신화]` 버튼을 통합했습니다.
+
 ## v3.2.0 — 2026-12-22
 
 ### MetaForge 저부하 HUNGER 데이터 수집기 & 고신뢰 빌드 공통점 합의 분석 엔진

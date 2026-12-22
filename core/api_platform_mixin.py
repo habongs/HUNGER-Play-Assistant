@@ -23,6 +23,7 @@ from core.metaforge_collector import (
     default_metaforge_db_path,
     default_metaforge_dir,
 )
+from core.metaforge_db_sync import sync_metaforge_to_local_assistant_db
 from core.onboarding import (
     auto_onboard_local_data,
     detect_local_data_candidates,
@@ -376,12 +377,62 @@ class PlatformAndSafetyAPIMixin:
         finally:
             mf_store.close()
 
+    def get_metaforge_map_intel(
+        self,
+        map_id: str,
+        *,
+        categories: list[str] | None = None,
+    ) -> dict[str, Any]:
+        """Read-only lookup of locally cached non-combat MetaForge map pins & landmarks (0 network calls)."""
+        db_path = self._metaforge_db_path()
+        if not db_path.is_file():
+            return {
+                "has_map_data": False,
+                "map_id": map_id,
+                "pins": [],
+                "labels": [],
+                "dungeons": [],
+                "category_counts": {},
+                "attribution": {
+                    "name": "MetaForge",
+                    "url": METAFORGE_ATTRIBUTION_URL,
+                    "text": METAFORGE_ATTRIBUTION_TEXT,
+                },
+            }
+        mf_store = MetaForgeStore(db_path)
+        try:
+            return mf_store.get_map_intel(map_id, categories=categories, include_combat=False)
+        finally:
+            mf_store.close()
+
+    def get_metaforge_quests_intel(self, *, kind: str = "") -> dict[str, Any]:
+        """Read-only lookup of locally cached MetaForge 99 quests (EN+KO) & container drop rates."""
+        db_path = self._metaforge_db_path()
+        if not db_path.is_file():
+            return {
+                "has_quest_data": False,
+                "quests_count": 0,
+                "quests": [],
+                "container_drop_sources": [],
+                "attribution": {
+                    "name": "MetaForge",
+                    "url": METAFORGE_ATTRIBUTION_URL,
+                    "text": METAFORGE_ATTRIBUTION_TEXT,
+                },
+            }
+        mf_store = MetaForgeStore(db_path)
+        try:
+            return mf_store.get_quests_intel(kind=kind)
+        finally:
+            mf_store.close()
+
     def sync_metaforge_consensus(self, body: dict[str, Any] | None = None) -> dict[str, Any]:
-        """Explicit user-triggered polite MetaForge sync (24h TTL + >=3.5s interval) & consensus analysis."""
+        """Explicit user-triggered polite MetaForge sync (24h TTL + >=3.5s interval), consensus & optional local DB refresh."""
         payload = body if isinstance(body, dict) else {}
         analyze_only = bool(payload.get("analyze_only", False))
         force = bool(payload.get("force", False))
         fetch_details = bool(payload.get("fetch_loadout_details", True))
+        sync_app_db = bool(payload.get("sync_app_db", False))
         interval = max(3.0, float(payload.get("interval_sec", 3.5)))
         api_key = str(payload.get("api_key") or "").strip()
 
@@ -409,17 +460,33 @@ class PlatformAndSafetyAPIMixin:
                     "builds_count": st.builds_count,
                     "loadouts_count": st.loadouts_count,
                     "loadout_details_count": st.loadout_details_count,
+                    "quests_count": st.quests_count,
+                    "needed_items_count": st.needed_items_count,
+                    "drop_sources_count": st.drop_sources_count,
+                    "maps_count": st.maps_count,
+                    "map_pins_count": st.map_pins_count,
                     "warnings": st.warnings,
                 }
             res = analyze_metaforge_consensus(mf_store, export_dir=export_dir, save_snapshot=True)
+            db_sync_res = None
+            if sync_app_db:
+                with self._lock:
+                    self._sync_external()
+                    db_sync_res = sync_metaforge_to_local_assistant_db(mf_store, self.store)
             out = self.get_metaforge_consensus()
             out["ok"] = True
             out["sync_stats"] = sync_stats
-            out["message"] = (
-                f"MetaForge 합의 분석 완료 (유효 빌드 {res['report']['quality_summary']['valid_builds_used']}건 · "
+            out["db_sync"] = db_sync_res
+            base_msg = (
+                f"MetaForge 수집·합의 분석 완료 (유효 빌드 {res['report']['quality_summary']['valid_builds_used']}건 · "
+                f"퀘스트 {res['report'].get('quest_intel', {}).get('total_quests', 0)}종 · "
+                f"지도 {res['report'].get('map_intel', {}).get('maps_count', 0)}종 · "
                 f"네트워크 {sync_stats['network_requests'] if sync_stats else 0}회 · "
                 f"캐시 {sync_stats['cache_hits'] if sync_stats else 0}회)"
             )
+            if db_sync_res and db_sync_res.get("ok"):
+                base_msg += f" · {db_sync_res['message']}"
+            out["message"] = base_msg
             return out
         finally:
             mf_store.close()

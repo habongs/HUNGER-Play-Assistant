@@ -1,4 +1,4 @@
-# Local Assistant v3.2.0 데이터베이스 (`Database/`)
+# Local Assistant v3.3.0 데이터베이스 (`Database/`)
 
 실행 앱은 기존 v0.2~v0.8.2 SQLite 파일(`%LOCALAPPDATA%\HungerLocalAssistant\hunger.sqlite3`)을 그대로 열며, **`migrations.py`가 버전별 트랜잭션(v1~v5)으로 안전하게 이관**합니다. **마스터 SQL(`00_HungerAssistant_Schema_Master.sql`) 전체를 개인 DB에 수동 실행하지 마십시오.**
 
@@ -55,15 +55,19 @@
 
 ---
 
-## 4. 격리 로컬 분석 캐시 DB (`metaforge_intel.sqlite3` · v3.2.0)
+## 4. 격리 로컬 분석 캐시 DB (`metaforge_intel.sqlite3` · v3.2.0~v3.3.0) & 비파괴 로컬 DB 최신화
 
-MetaForge 저부하 수집기(`core/metaforge_collector.py`)와 고신뢰 합의 분석 엔진(`core/metaforge_analyzer.py`)은 개인 `hunger.sqlite3`를 보호하기 위해 별도 로컬 SQLite 파일(`%LOCALAPPDATA%\HungerLocalAssistant\metaforge\metaforge_intel.sqlite3`, Git 미포함)에 `HA_MF_` 접두사 테이블 9종과 인덱스 4종을 격리 관리합니다.
+MetaForge 저부하 수집기(`core/metaforge_collector.py`)와 고신뢰 합의 분석 엔진(`core/metaforge_analyzer.py`)은 개인 `hunger.sqlite3`를 보호하기 위해 별도 로컬 SQLite 파일(`%LOCALAPPDATA%\HungerLocalAssistant\metaforge\metaforge_intel.sqlite3`, Git 미포함)에 `HA_MF_` 접두사 테이블 **14종**과 인덱스 **7종**을 격리 관리합니다.
 
 | 객체명 | 저장 내용 및 역할 |
 |---|---|
-| `HA_MF_HttpCache`, `HA_MF_SyncRun` | 24시간 TTL 로컬 HTTP 응답·`ETag`/`Last-Modified` 조건부 캐시 및 동기화 실행 이력 |
+| `HA_MF_HttpCache`, `HA_MF_SyncRun` | 24시간 TTL 도메인별 로컬 HTTP 응답·`ETag`/`Last-Modified` 조건부 캐시(404 `robots.txt` 캐시 포함) 및 동기화 실행 이력 |
 | `HA_MF_Item`, `HA_MF_MasteryTree`, `HA_MF_MasteryNode`, `HA_MF_Living` | MetaForge HUNGER 아이템 DB(774종), 숙련 5계열 트리·106개 노드(영문/한국어 설명·선행 조건), 캐릭터 6인 참조 캐시 |
+| `HA_MF_Quest`, `HA_MF_QuestNeededItem`, `HA_MF_DropSource` *(v3.3.0)* | 전체 99개 퀘스트(스토리 48·일간 32·주간 12·월간 7, 영문/한국어 설명·목표 단계), 퀘스트 필수 아이템 88종, 컨테이너 개봉당 드롭률(`perOpening`) 80종 |
+| `HA_MF_Map`, `HA_MF_MapPin` *(v3.3.0)* | 탐험 지도 3종(`sarlat-farm`, `jacques-bridge`, `sombre-forest`) + 다층 던전 3종 메타데이터·랜드마크·비전투 물류 마커 9,616핀(`is_combat=1` 몬스터/보스 마커는 분석·API·UI에서 자동 제외) |
 | `HA_MF_Build`, `HA_MF_Loadout`, `HA_MF_ConsensusSnapshot` | 커뮤니티 숙련 빌드·로드아웃 상세 슬롯 원천 캐시 및 품질 검증·Wilson 95% 합의 분석 스냅샷(JSON/Markdown) |
+
+- **비파괴 로컬 DB 최신화 (`core/metaforge_db_sync.py`, `tools/metaforge_sync.py --sync-app-db`)**: `AGENTS.md` 규칙 3에 따라 6종+ 개인화 테이블(`HA_UserProfile`, `HA_StashInventory`, `HA_ProfilePreference`, `HA_UserQuestProgress`, `HA_UserObjectiveProgress`, `HA_MapBookmark`, `HA_CustomItem` 등)과 기존 한글패치 번역명(`ko`)·`loc_keys`를 절대 초기화하거나 덮어쓰지 않으며, 마스터 참조 데이터(`items` 시세/스택/신규 패치 품목, `HA_QuestChain` 연계 중복 없는 퀘스트 태그, 지도별 컨테이너 밀집도가 반영된 `loot_sources` 드롭률 80종, `HA_QuestObjective`)만 안전하게 최신화합니다.
 
 ---
 

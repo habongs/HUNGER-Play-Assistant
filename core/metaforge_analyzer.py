@@ -733,6 +733,200 @@ def _analyze_database_summary(store: MetaForgeStore) -> dict[str, Any]:
     }
 
 
+GIVER_KO_LABELS: dict[str, str] = {
+    "eloise": "엘루아즈 (Eloise)",
+    "louis": "루이 (Louis)",
+    "piro": "피로 (Piro)",
+    "reynauld": "레이노 (Reynauld)",
+    "mrsweet": "스위트 씨 (Mr Sweet)",
+}
+MAP_KO_LABELS: dict[str, str] = {
+    "sarlat-farm": "사를라 농장 (Sarlat Farm)",
+    "jacques-bridge": "자크 다리 (Jacques Bridge)",
+    "sombre-forest": "어두운 숲 (Sombre Forest)",
+}
+
+
+def _analyze_quest_intel(store: MetaForgeStore) -> dict[str, Any]:
+    """Summarize MetaForge 99 quests & 88 needed items with non-combat container drop priorities."""
+    q_rows = list(store.db.execute("SELECT gid, giver, kind, name_en FROM HA_MF_Quest"))
+    by_kind: Counter[str] = Counter()
+    by_giver: Counter[str] = Counter()
+    for r in q_rows:
+        by_kind[str(r["kind"] or "other")] += 1
+        by_giver[str(r["giver"] or "unknown")] += 1
+
+    item_names = {
+        str(r["slug"]): str(r["name_en"])
+        for r in store.db.execute("SELECT slug, name_en FROM HA_MF_Item")
+    }
+    needed_rows = list(
+        store.db.execute(
+            "SELECT item_slug, quest_gid, qty, repeatable FROM HA_MF_QuestNeededItem"
+        )
+    )
+    needed_items_set = {str(r["item_slug"]) for r in needed_rows}
+    story_qty_by_item: dict[str, int] = defaultdict(int)
+    for r in needed_rows:
+        if not r["repeatable"] and r["qty"]:
+            story_qty_by_item[str(r["item_slug"])] += int(r["qty"])
+
+    # Aggregate top non-combat loot containers by how many distinct quest items they drop
+    container_items: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    container_source_count = 0
+    for r in store.db.execute(
+        "SELECT item_slug, source_slug, source_name, source_kind, per_opening_prob FROM HA_MF_DropSource"
+    ):
+        if str(r["source_kind"] or "") != "container":
+            continue
+        container_source_count += 1
+        cname = str(r["source_name"])
+        islug = str(r["item_slug"])
+        prob = float(r["per_opening_prob"]) if r["per_opening_prob"] is not None else 0.0
+        container_items[cname].append(
+            {
+                "item_slug": islug,
+                "item_name": item_names.get(islug, islug),
+                "per_opening_pct": round(prob * 100.0, 2),
+                "story_qty_total": story_qty_by_item.get(islug, 0),
+            }
+        )
+
+    top_containers = []
+    for cname, items in sorted(
+        container_items.items(),
+        key=lambda kv: (-len(kv[1]), -max((x["per_opening_pct"] for x in kv[1]), default=0.0), kv[0]),
+    )[:12]:
+        items_sorted = sorted(items, key=lambda x: (-x["per_opening_pct"], x["item_name"]))
+        top_containers.append(
+            {
+                "container_name": cname,
+                "quest_item_count": len(items_sorted),
+                "sample_items": items_sorted[:5],
+            }
+        )
+
+    return {
+        "total_quests": len(q_rows),
+        "by_kind": dict(by_kind),
+        "by_giver": {GIVER_KO_LABELS.get(k, k): v for k, v in by_giver.most_common()},
+        "needed_items_unique": len(needed_items_set),
+        "container_drop_sources": container_source_count,
+        "top_quest_containers": top_containers,
+    }
+
+
+def _analyze_map_intel(store: MetaForgeStore) -> dict[str, Any]:
+    """Summarize MetaForge expedition maps & dungeons strictly for non-combat logistics (AGENTS.md Rule #2)."""
+    maps_out: list[dict[str, Any]] = []
+    total_noncombat_pins = 0
+    total_dungeons = 0
+    for mrow in store.db.execute("SELECT * FROM HA_MF_Map ORDER BY gid, slug"):
+        slug = str(mrow["slug"])
+        dungeons = json.loads(mrow["dungeons_json"] or "[]")
+        labels = json.loads(mrow["labels_json"] or "[]")
+        total_dungeons += len(dungeons)
+
+        cat_counts: dict[str, int] = {}
+        for r in store.db.execute(
+            """
+            SELECT category_key, COUNT(*) AS cnt
+            FROM HA_MF_MapPin
+            WHERE map_slug=? AND is_combat=0
+            GROUP BY category_key
+            """,
+            (slug,),
+        ):
+            cat_counts[str(r["category_key"])] = int(r["cnt"])
+        nc_total = sum(cat_counts.values())
+        total_noncombat_pins += nc_total
+
+        nav_counts: dict[str, int] = {}
+        for r in store.db.execute(
+            """
+            SELECT sub_key, COUNT(*) AS cnt
+            FROM HA_MF_MapPin
+            WHERE map_slug=? AND category_key='hg-navigation' AND is_combat=0
+            GROUP BY sub_key
+            """,
+            (slug,),
+        ):
+            nav_counts[str(r["sub_key"])] = int(r["cnt"])
+
+        top_gathering = [
+            {"sub_key": str(r["sub_key"]), "name": str(r["sub_name"] or r["sub_key"]), "count": int(r["cnt"])}
+            for r in store.db.execute(
+                """
+                SELECT sub_key, sub_name, COUNT(*) AS cnt
+                FROM HA_MF_MapPin
+                WHERE map_slug=? AND category_key='hg-gathering' AND is_combat=0
+                GROUP BY sub_key, sub_name
+                ORDER BY cnt DESC LIMIT 8
+                """,
+                (slug,),
+            )
+        ]
+        top_containers = [
+            {"sub_key": str(r["sub_key"]), "name": str(r["sub_name"] or r["sub_key"]), "count": int(r["cnt"])}
+            for r in store.db.execute(
+                """
+                SELECT sub_key, sub_name, COUNT(*) AS cnt
+                FROM HA_MF_MapPin
+                WHERE map_slug=? AND category_key='hg-loot' AND is_combat=0
+                GROUP BY sub_key, sub_name
+                ORDER BY cnt DESC LIMIT 8
+                """,
+                (slug,),
+            )
+        ]
+        quest_spots = [
+            {"sub_key": str(r["sub_key"]), "quest_name": str(r["sub_name"] or r["sub_key"]), "pins": int(r["cnt"])}
+            for r in store.db.execute(
+                """
+                SELECT sub_key, sub_name, COUNT(*) AS cnt
+                FROM HA_MF_MapPin
+                WHERE map_slug=? AND category_key='hg-quest' AND is_combat=0
+                GROUP BY sub_key, sub_name
+                ORDER BY sub_name
+                """,
+                (slug,),
+            )
+        ]
+
+        maps_out.append(
+            {
+                "slug": slug,
+                "name": str(mrow["name"]),
+                "label_ko": MAP_KO_LABELS.get(slug, str(mrow["name"])),
+                "version": str(mrow["version"] or ""),
+                "landmarks_count": len(labels),
+                "dungeons": [
+                    {"key": d.get("key"), "name": d.get("name"), "floors": len(d.get("floors") or [])}
+                    for d in dungeons
+                    if isinstance(d, dict)
+                ],
+                "noncombat_pins_total": nc_total,
+                "extraction_points": nav_counts.get("hg-extraction-dirigibles", 0),
+                "locked_doors": nav_counts.get("hg-lock-locked-doors", 0),
+                "quest_pin_count": cat_counts.get("hg-quest", 0),
+                "quest_spot_titles_count": len(quest_spots),
+                "gathering_nodes": cat_counts.get("hg-gathering", 0),
+                "loot_containers": cat_counts.get("hg-loot", 0),
+                "top_gathering": top_gathering,
+                "top_containers": top_containers,
+                "quest_spots": quest_spots,
+            }
+        )
+
+    return {
+        "policy_note": "AGENTS.md 2항에 따라 몬스터/보스(hg-creatures, hg-miniboss) 전투 마커는 제외하고 탈출구·잠금문·퀘스트 지점·채집·컨테이너 비전투 물류 정보만 집계합니다.",
+        "maps_count": len(maps_out),
+        "dungeons_count": total_dungeons,
+        "noncombat_pins_total": total_noncombat_pins,
+        "maps": maps_out,
+    }
+
+
 def render_consensus_markdown(report: dict[str, Any]) -> str:
     """Render a clean, readable Korean Markdown analytical report with MetaForge attribution."""
     qs = report["quality_summary"]
@@ -844,6 +1038,48 @@ def render_consensus_markdown(report: dict[str, Any]) -> str:
         med = f"{row['median_value']:,}" if row["median_value"] is not None else "-"
         mx = f"{row['max_value']:,}" if row["max_value"] is not None else "-"
         lines.append(f"| {row['label_ko']} | {row['count']} | {med} | {mx} |")
+
+    qi = report.get("quest_intel") or {}
+    if qi.get("total_quests"):
+        bk = qi.get("by_kind") or {}
+        lines.extend(
+            [
+                "",
+                f"## 8. 퀘스트({qi['total_quests']}종 EN+KO) · 필수 아이템 컨테이너 파밍 요약",
+                "",
+                f"- **유형별 퀘스트:** 스토리 `{bk.get('story', 0)}종` · 일간 `{bk.get('daily', 0)}종` · 주간 `{bk.get('weekly', 0)}종` · 월간 `{bk.get('monthly', 0)}종`",
+                f"- **퀘스트 필수품:** `{qi.get('needed_items_unique', 0)}종` · **비전투 컨테이너 드롭률 소스:** `{qi.get('container_drop_sources', 0)}종`",
+                "",
+                "| 핵심 파밍 컨테이너 | 드롭 퀘스트품 수 | 대표 퀘스트 아이템 (개봉당 확률) |",
+                "|---|---:|---|",
+            ]
+        )
+        for c in (qi.get("top_quest_containers") or [])[:10]:
+            s_items = ", ".join(
+                f"{it['item_name']}({it['per_opening_pct']}%)" for it in c["sample_items"][:4]
+            )
+            lines.append(f"| **{c['container_name']}** | {c['quest_item_count']}종 | {s_items} |")
+
+    mi = report.get("map_intel") or {}
+    if mi.get("maps_count"):
+        lines.extend(
+            [
+                "",
+                f"## 9. 탐험 지도 {mi['maps_count']}종 · 던전 {mi['dungeons_count']}종 비전투 물류 요약 (총 {mi['noncombat_pins_total']:,}핀)",
+                "",
+                f"_{mi.get('policy_note', '')}_",
+                "",
+                "| 지도 | 랜드마크 | 탈출구 | 잠금문 | 퀘스트 지점 | 채집 노드 | 루팅 상자 | 던전 |",
+                "|---|---:|---:|---:|---:|---:|---:|---|",
+            ]
+        )
+        for mp in mi.get("maps") or []:
+            dg_str = ", ".join(f"{d['name']}({d['floors']}층)" for d in mp.get("dungeons") or []) or "-"
+            lines.append(
+                f"| **{mp['label_ko']}** | {mp['landmarks_count']} | {mp['extraction_points']} | "
+                f"{mp['locked_doors']} | {mp['quest_pin_count']} ({mp['quest_spot_titles_count']}종) | "
+                f"{mp['gathering_nodes']} | {mp['loot_containers']} | {dg_str} |"
+            )
 
     lines.append("")
     return "\n".join(lines)
@@ -1001,13 +1237,15 @@ def analyze_metaforge_consensus(
     # 4. Non-combat synergy pairs
     synergy_pairs = _compute_synergy_pairs(valid_builds, nodes)
 
-    # 5. Loadout utility supplies & DB summary
+    # 5. Loadout utility supplies, DB summary, quest intel & non-combat map logistics
     loadout_utils = _analyze_loadout_utilities(store)
     db_summary = _analyze_database_summary(store)
+    quest_intel = _analyze_quest_intel(store)
+    map_intel = _analyze_map_intel(store)
 
     generated_at = datetime.now(timezone.utc).isoformat()
     report: dict[str, Any] = {
-        "schema_version": 1,
+        "schema_version": 2,
         "generated_at": generated_at,
         "source_release_date": release_date,
         "attribution": {
@@ -1038,6 +1276,8 @@ def analyze_metaforge_consensus(
         "synergy_pairs": synergy_pairs,
         "loadout_utility_consensus": loadout_utils,
         "database_summary": db_summary,
+        "quest_intel": quest_intel,
+        "map_intel": map_intel,
     }
 
     md_text = render_consensus_markdown(report)

@@ -46,6 +46,7 @@ _MAP_PINS_RE = re.compile(r"^/api/maps/([a-z_]+)/pins$")
 _MAP_BOOKMARKS_RE = re.compile(r"^/api/maps/([a-z_]+)/bookmarks$")
 _MAP_BOOKMARK_ITEM_RE = re.compile(r"^/api/maps/bookmarks/(\d+)$")
 _MAP_IMAGE_RE = re.compile(r"^/api/maps/([a-z_]+)/image$")
+_METAFORGE_MAP_RE = re.compile(r"^/api/metaforge/maps/([a-z_-]+)$")
 _COSMETIC_ITEM_RE = re.compile(r"^/api/cosmetics/([^/]+)$")
 
 
@@ -315,6 +316,12 @@ def create_local_api_server(
                     )
                 elif path == "/api/metaforge/consensus":
                     self._send_json(HTTPStatus.OK, service.get_metaforge_consensus())
+                elif path == "/api/metaforge/quests":
+                    self._send_json(HTTPStatus.OK, service.get_metaforge_quests_intel(kind=q1("kind")))
+                elif m := _METAFORGE_MAP_RE.match(path):
+                    cats_raw = q1("categories")
+                    cats = [c.strip() for c in cats_raw.split(",") if c.strip()] if cats_raw else None
+                    self._send_json(HTTPStatus.OK, service.get_metaforge_map_intel(m.group(1), categories=cats))
                 elif path == "/api/games":
                     self._send_json(HTTPStatus.OK, service.list_game_packs(include_templates=_parse_bool(q1("include_templates"))))
                 elif path == "/api/vision/templates":

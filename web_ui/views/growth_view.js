@@ -433,19 +433,25 @@ export function renderGrowthView(root, ctx) {
       })
       .join("");
 
+    const mfQi = mfRep.quest_intel || {};
+    const mfMi = mfRep.map_intel || {};
+    const extraIntelTag =
+      mfQi.total_quests || mfMi.maps_count
+        ? ` · 퀘스트 <strong>${mfQi.total_quests || 0}종</strong> (드롭률 ${mfQi.container_drop_sources || 0}종) · 지도 <strong>${mfMi.maps_count || 0}종</strong> (${(mfMi.noncombat_pins_total || 0).toLocaleString()} 비전투 핀)`
+        : "";
     metaforgePanelHtml = `
       <div class="panel" style="margin-bottom:14px; border-color:rgba(56,189,248,0.32)">
         <div class="panel-header">
           <div>
-            <h2 class="panel-title">MetaForge 커뮤니티 고신뢰 합의 분석 (비전투 공통 코어)</h2>
+            <h2 class="panel-title">MetaForge 커뮤니티 고신뢰 합의 분석 & 로컬 DB 최신화</h2>
             <div class="muted" style="font-size:11.5px">
               유효 빌드 <strong>${mfQs.valid_builds_used}건</strong> / 원본 ${mfQs.raw_build_candidates}건 (불량·중복 제외 · n_eff=${mfQs.effective_sample_size}) ·
-              비전투 평균 <strong>${mfQs.avg_noncombat_points}pt</strong> (기교 ${mfQs.avg_tree_points?.cunning ?? 0} · 신체 ${mfQs.avg_tree_points?.physiology ?? 0} · 생존 ${mfQs.avg_tree_points?.survival ?? 0}) ·
+              비전투 평균 <strong>${mfQs.avg_noncombat_points}pt</strong> (기교 ${mfQs.avg_tree_points?.cunning ?? 0} · 신체 ${mfQs.avg_tree_points?.physiology ?? 0} · 생존 ${mfQs.avg_tree_points?.survival ?? 0})${extraIntelTag} ·
               패치 기준 ${esc(mfRep.source_release_date || "-")}
             </div>
           </div>
           <div class="chip-row" style="gap:6px">
-            <button type="button" class="btn btn-ghost btn-sm" id="btn-mf-sync">저부하 갱신 (24h 캐시)</button>
+            <button type="button" class="btn btn-primary btn-sm" id="btn-mf-sync">저부하 갱신 & DB 최신화</button>
           </div>
         </div>
         <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(220px, 1fr)); gap:8px; margin-top:8px">
@@ -611,11 +617,12 @@ export function renderGrowthView(root, ctx) {
     const btn = ev.currentTarget;
     const prevTxt = btn.textContent;
     btn.disabled = true;
-    btn.textContent = "저부하 수집·분석 중 (약 30~60초)...";
+    btn.textContent = "저부하 수집 · DB 최신화 중...";
     try {
-      const res = await api.metaforgeSync({ force: false, interval_sec: 3.5 });
+      const res = await api.metaforgeSync({ force: false, interval_sec: 3.5, sync_app_db: true });
       state.metaforgeConsensus = res;
-      toast(res.message || "MetaForge 합의 분석을 완료했습니다.");
+      await loadCoreState();
+      toast(res.message || "MetaForge 수집·합의 분석 및 로컬 DB 최신화를 완료했습니다.");
       renderView();
     } catch (err) {
       toast(err.message, "err");

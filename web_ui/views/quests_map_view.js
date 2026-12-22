@@ -32,6 +32,41 @@ export function renderQuestsAndMapView(root, ctx) {
   if (!state.bmDraft) {
     state.bmDraft = { label: "", category: "bookmark", memo: "", shared: true };
   }
+  if (!state.mfMapLayers) {
+    state.mfMapLayers = { extract: false, locked: false, quest: false, gathering: false };
+  }
+  const mfIntel = state.metaforgeMapIntel;
+  const mfAllPins = mfIntel?.pins || [];
+  const mfLayerDefs = [
+    {
+      key: "extract",
+      label: "탈출구",
+      symbol: "▲",
+      color: "#53F291",
+      match: (p) => p.sub_key === "hg-extraction-dirigibles",
+    },
+    {
+      key: "locked",
+      label: "잠금문",
+      symbol: "✦",
+      color: "#C084FC",
+      match: (p) => p.sub_key === "hg-lock-locked-doors",
+    },
+    {
+      key: "quest",
+      label: "MF 퀘스트",
+      symbol: "●",
+      color: "#FBBF24",
+      match: (p) => p.category_key === "hg-quest",
+    },
+    {
+      key: "gathering",
+      label: "채집 노드",
+      symbol: "❖",
+      color: "#2DD4BF",
+      match: (p) => p.category_key === "hg-gathering",
+    },
+  ];
   const mv = state.mapView;
   const selBm = state.selectedBookmarkId
     ? bookmarks.find((b) => b.bookmark_id === state.selectedBookmarkId) || null
@@ -155,6 +190,46 @@ export function renderQuestsAndMapView(root, ctx) {
       `;
     })
     .join("");
+
+  const mfPinDots = mfIntel?.has_map_data
+    ? mfLayerDefs
+        .filter((ld) => state.mfMapLayers[ld.key])
+        .flatMap((ld) =>
+          mfAllPins
+            .filter(ld.match)
+            .slice(0, ld.key === "gathering" ? 180 : 250)
+            .map(
+              (p) => `
+              <button
+                type="button"
+                class="map-mf-dot"
+                style="left:${(p.nx * 100).toFixed(2)}%; top:${(p.ny * 100).toFixed(2)}%; --mf-color:${ld.color}; transform:translate(-50%,-50%) scale(${invScale.toFixed(3)})"
+                title="[MetaForge ${esc(ld.label)}] ${esc(p.name)}${p.sub_name && p.sub_name !== p.name ? ` · ${esc(p.sub_name)}` : ""}"
+              >${ld.symbol}</button>`
+            )
+        )
+        .join("")
+    : "";
+
+  const mfLayerBar = mfIntel?.has_map_data
+    ? `
+      <div class="chip-row" style="gap:5px; margin-bottom:8px; align-items:center; flex-wrap:wrap">
+        <span class="muted" style="font-size:11px">MetaForge 비전투 레이어:</span>
+        ${mfLayerDefs
+          .map((ld) => {
+            const cnt = mfAllPins.filter(ld.match).length;
+            const on = Boolean(state.mfMapLayers[ld.key]);
+            return `<button type="button" class="chip ${on ? "active" : ""}" data-mf-layer="${ld.key}" style="padding:2px 8px; font-size:11px; border-color:${on ? ld.color : "rgba(255,255,255,0.14)"}">
+              <span style="color:${ld.color}">${ld.symbol}</span> ${ld.label} (${cnt})
+            </button>`;
+          })
+          .join("")}
+        <span class="muted" style="font-size:10.5px; margin-left:auto">
+          ${mfIntel.dungeons?.length ? `던전 ${mfIntel.dungeons.length}종 · ` : ""}<a href="https://metaforge.app/hunger" target="_blank" rel="noopener noreferrer" style="color:var(--accent)">Data source: MetaForge</a>
+        </span>
+      </div>
+    `
+    : "";
 
   const calBanner = state.calibratingPin
     ? `
@@ -299,9 +374,10 @@ export function renderQuestsAndMapView(root, ctx) {
                     <button type="button" class="btn btn-ghost btn-sm" id="btn-zoom-reset" title="원본 배율">100%</button>
                   </div>
                 </div>
-                <div class="muted" style="font-size:11px; margin-bottom:8px">
+                <div class="muted" style="font-size:11px; margin-bottom:6px">
                   🟢 진행 퀘스트 · 🔵 참고 · 🟡 보정 핀 · ★▲◆ 영구 북마크 · 휠 확대/드래그 이동 · 인게임 ] 지도 확대·이동 자동 연동
                 </div>
+                ${mfLayerBar}
                 ${calBanner}
                 ${bmModeBanner}
                 <div class="map-canvas-wrap ${wrapModeCls}" id="map-canvas-wrap">
@@ -311,6 +387,7 @@ export function renderQuestsAndMapView(root, ctx) {
                         ? `<img class="map-canvas-img" src="${esc(md.image_url)}" alt="${esc(md.name_ko)}" draggable="false" />`
                         : `<div class="empty-state" style="padding:80px 20px">Import/지도 폴더에 지도 PNG를 두면 여기에 표시됩니다.</div>`
                     }
+                    ${mfPinDots}
                     ${pinDots}
                     ${bookmarkDots}
                   </div>
@@ -355,7 +432,19 @@ export function renderQuestsAndMapView(root, ctx) {
       state.calibratingPin = null;
       state.bookmarkMode = null;
       state.mapView = { zoom: 1.0, tx: 0, ty: 0 };
-      state.mapData = await api.mapPins(state.selectedMapId);
+      const [mRes, mfMapRes] = await Promise.all([
+        api.mapPins(state.selectedMapId),
+        api.metaforgeMapIntel(state.selectedMapId, ["hg-navigation", "hg-quest", "hg-gathering"]).catch(() => null),
+      ]);
+      state.mapData = mRes;
+      state.metaforgeMapIntel = mfMapRes;
+      renderView();
+    });
+  });
+  root.querySelectorAll("[data-mf-layer]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const k = btn.dataset.mfLayer;
+      state.mfMapLayers[k] = !state.mfMapLayers[k];
       renderView();
     });
   });
@@ -476,7 +565,7 @@ export function renderQuestsAndMapView(root, ctx) {
     const zLbl = root.querySelector("#map-zoom-pct");
     if (zLbl) zLbl.textContent = `${Math.round(mv.zoom * 100)}%`;
     const isc = (1 / Math.max(1, Math.sqrt(mv.zoom))).toFixed(3);
-    stageEl.querySelectorAll(".map-pin-dot, .map-bookmark-dot").forEach((el) => {
+    stageEl.querySelectorAll(".map-pin-dot, .map-bookmark-dot, .map-mf-dot").forEach((el) => {
       el.style.transform = `translate(-50%,-50%) scale(${isc})`;
     });
   };
