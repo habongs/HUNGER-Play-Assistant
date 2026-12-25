@@ -844,7 +844,7 @@ class PhaseB2AndPhaseCNativeEngineTests(unittest.TestCase):
                         pass
                 self.assertIsNotNone(health)
                 assert health is not None
-                self.assertEqual(health["version"], "4.3.0-native")
+                self.assertEqual(health["version"], "4.3.1-native")
 
                 # 1) Fresh starter catalog prices > 0 & offset pagination works
                 code_p0, page0 = _req(f"{base}/api/items?limit=10&offset=0")
@@ -986,7 +986,12 @@ class PhaseB2AndPhaseCNativeEngineTests(unittest.TestCase):
                     "compass_skipped_unchanged",
                     "compass_hidden_empty_fov",
                     "map_indicator_probes",
+                    "map_patch_probes",
                     "map_full_captures",
+                    "map_pins_uploads",
+                    "map_pins_render_us",
+                    "map_pins_submit_us",
+                    "map_drag_moves",
                     "player_position_known",
                     "matcher_chroma_rejects",
                 ):

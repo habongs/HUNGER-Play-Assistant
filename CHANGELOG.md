@@ -1,5 +1,13 @@
 # 변경 이력
 
+## v4.3.1-native (Map HUD Frame-Drop Root-Cause Fix: Zero-`WDA_EXCLUDE` 3-Layer Tight BBox + `0.10MB` Static Motion Gate + Zero-Upload Drag `MoveLayer`) — 2026-12-26
+
+### 실게임 지도 HUD(`M`/`]`) 활성화 시 프레임 저하 4대 근본 원인 해결 (`pa-app/src/overlay_runtime.rs`, `pa-vision/src/map_detect.rs`)
+- **1. 정적 지도 열람 중 `18.2Hz`(`55ms`) `1920×1080`(`6.22MB`) 전체 화면 캡처 폭주 제거**: 실기 텔레메트리에서 확인된 `map_full_captures: 500` 원인을 해결했습니다. `DirectDibCapturer::capture_bgr_into`로 캡처 힙 할당을 `0`으로 제거하고, 지도가 잠금 표시 중일 때는 `240×140`(`0.10MB`, 62배 경량) 중앙 양피지 변화 게이트(`140ms → 정지 시 360ms`)만 검사해 휠 줌·드래그 해제·지도 닫힘 시에만 1회 전체 캡처로 승격합니다.
+- **2. Windows 11 DWM `WDA_EXCLUDEFROMCAPTURE(0x11)` 보호 재합성 스톨(`14.4ms`) 원천 제거**: 실기 텔레메트리의 `compass_capture_us: 14,424µs` 및 지도 오픈 시 DWM 강등 원인이었던 `map_pins`(`1920×1080`)의 `AffinityPolicy::Exclude`를 `AffinityPolicy::None`(`WDA_NONE = 0`)으로, `hotkey_hud`를 `AffinityPolicy::AutoDisjoint`로 전환했습니다. 동시에 `detect_map_view_tracked_masked`가 그려진 핀·빨간 핑·범례 영역(`overlay_mask_rects`)을 2D FFT·`3×3` 그리드·붉은 플레이어 화살표 검출에서 마스킹해 `WDA_NONE` 상태에서도 자가 오인식 `0건`을 보장합니다.
+- **3. 3레이어 타이트 바운딩 박스 분리 · `GlyphMaskCache` · 드래그 무업로드 `MoveLayer`**: 지도 오버레이를 `map_status`(`~380×24` 우상단 범례) · `map_hover`(`336×72` 핀 상세 카드) · `map_pins`(표시 핀 최소 바운딩 박스) 3개 경량 레이어로 분리하고 재사용 캔버스 + `GlyphMaskCache`를 적용해 핀 호버 시 `8.29MB` 풀스크린 재도장/업로드를 `0회`로 없앴습니다. 좌클릭 드래그 중에는 `compositor.move_layer`(`0.02ms`, 업로드 `0 bytes`)로 즉시 평행이동하고, 정지 상태의 100Hz JSON 클론 및 O(N²) 핀 분산 재계산을 캐싱으로 제거했습니다.
+- **4. HUD 진단 텔레메트리 확장 (`/api/diagnostics/hud`)**: `map_patch_probes`, `map_pins_uploads`, `map_pins_render_us`, `map_pins_submit_us`, `map_drag_moves` 지표를 추가해 실게임 중 지도 캡처·업로드 빈도를 즉시 검증할 수 있습니다.
+
 ## v4.3.0-native (`4.2.1` Full Audit P0·P1·P2 18-Item Resolution & Overwolf-Style Compass/HUD Optimization) — 2026-12-26
 
 ### `HUNGER-4.2.1-review`(18건 로드맵) 및 `HUNGER-4.2.1-HUD-overwolf` 기술 감사 전 항목 해결: P0 DB 무결성·프로필 `409` 보호·원정 `settlement_id` 멱등성·백업 안전성 8건 복구, `5,001`품목 페이징 `83~90%` 가속(`5.5~9.4ms`), 나침반 전용 스레드 분리·`GlyphMaskCache`·동일 프레임 `UpdateLayeredWindow` 생략·미표시 지도 `0.17MB` ROI(`9.3µs`), 동형 이색 아이콘 오인식 `0/64`, 선언적 `GameSpec.rules` 완전 게임 비종속화

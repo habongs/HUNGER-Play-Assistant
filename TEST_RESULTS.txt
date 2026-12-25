@@ -829,3 +829,15 @@ PASS: Python Syntax, E2E HTTP/Sidecar, Schema, Bilingual Dictionary & Original A
 - `verify.py` & `verify_planner.py` on user archives (`907/907` items mapped, `0` held, `65` quests / `136` requirements): PASS.
 NOT YET MEASURED / LIVE-VERIFIED IN REAL GAMEPLAY:
 - Live in-game `PresentMon` / `CapFrameX` FPS & `1% Low` frame-time delta of `v4.3.0-native` across `/api/diagnostics/hud` modes (`off` vs `compass_only` vs `full`) during active 3D camera rotation (isolated component latencies were measured above; actual in-game FPS improvement percentage is intentionally left unestimated until live gameplay capture).
+
+v4.3.1-native — Map HUD Frame-Drop Root-Cause Fix (Zero-`WDA_EXCLUDE` 3-Layer Tight BBox + `0.10MB` Static Motion Gate + Zero-Upload Drag `MoveLayer`) Verification (2026-12-26 KST)
+Environment: Windows 11 Pro 24H2 Build 26300 x64 (Ryzen 5 5600X + Radeon RX 9060 XT), rustc 1.101.0 + cargo 1.101.0, Python 3.13.17.
+Forensic Telemetry Before Fix (live user session on `v4.3.0-native`):
+- `map_full_captures = 500` (`55ms` / `18.2Hz` full `1920x1080` `6.22MB` BitBlt while map was open) vs `map_indicator_probes = 36`.
+- `compass_capture_us = 14,424 us` (`14.42ms` DWM protected-surface stall caused by `AffinityPolicy::Exclude` on `hotkey_hud` and full-screen `1920x1080` `map_pins`).
+PASS: Release Compilation, Masked Map/Arrow Unit Tests & E2E Verification (`0` warnings, `0` errors):
+- `cargo test --release --manifest-path native_engine/Cargo.toml -p pa-vision --lib`: **8/8 PASS** in `0.31s` including `test_wda_none_overlay_mask_blocks_red_ping_decoy_and_keeps_player_arrow` (verified `detect_crimson_player_arrow` ignores a larger bright `#FF4757` red ping decoy when masked via `overlay_mask_rects` and locks onto the true player arrow) and `[2D-FFT + 3x3-Grid bench] 1x=17.48ms | 2.65x_cold=83.01ms | 3.40x_tracked=38.12ms`.
+- `build_tools/build_native_exe.py`: `dist/PlayAssistant.exe` (**6.67 MB**, `version = "4.3.1-native"`), `dist/PlayAssistant_Native_Setup.exe` (**3.28 MB**).
+- `test_native_sidecar_engine` (4/4 PASS) + `test_phase_c_pure_native_engine` (5/5 PASS including new `/api/diagnostics/hud` telemetry keys `map_patch_probes`, `map_pins_uploads`, `map_pins_render_us`, `map_pins_submit_us`, `map_drag_moves`): **9/9 PASS in `8.904s`**.
+NOT YET LIVE-VERIFIED IN REAL GAMEPLAY:
+- Live in-game FPS / frame-time confirmation with HUNGER Map (`M`/`]`) open after hot-deploying `v4.3.1-native` (user can verify live via `GET http://127.0.0.1:4173/api/diagnostics/hud` that `map_full_captures` stays near `1` while viewing a static map and `compass_capture_us` drops sharply).

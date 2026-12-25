@@ -928,6 +928,31 @@ impl MapAutoDetector {
         prev_camera: Option<MapViewCamera>,
         already_open: bool,
     ) -> Option<DetectedMapView> {
+        self.detect_map_view_tracked_masked(
+            bgr,
+            w,
+            h,
+            preferred_map_id,
+            prev_camera,
+            already_open,
+            &[],
+        )
+    }
+
+    /// Mask-aware variant allowing `WDA_NONE(0)` map pin overlays (zero Windows 11 DWM protected
+    /// re-composition stall!) without letting drawn pins/pings perturb 2D FFT, `3x3` grid polish,
+    /// or crimson player-arrow detection.
+    #[allow(clippy::too_many_arguments)]
+    pub fn detect_map_view_tracked_masked(
+        &mut self,
+        bgr: &[u8],
+        w: usize,
+        h: usize,
+        preferred_map_id: &str,
+        prev_camera: Option<MapViewCamera>,
+        already_open: bool,
+        overlay_mask_rects: &[ScreenRect],
+    ) -> Option<DetectedMapView> {
         let (parch, is_sq_1x) = self.detect_parchment_rect_tracked(bgr, w, h, already_open)?;
 
         let mut sq_map_idx: Option<usize> = None;
@@ -987,7 +1012,15 @@ impl MapAutoDetector {
                 .position(|r| r.map_id == preferred_map_id && !r.fft256.is_empty())
             {
                 let prior = prev_camera.or(sq_hint_cam);
-                if let Some(cam) = estimate_fft_and_grid_camera(bgr, w, h, parch, &self.refs[p_idx], prior) {
+                if let Some(cam) = estimate_fft_and_grid_camera(
+                    bgr,
+                    w,
+                    h,
+                    parch,
+                    &self.refs[p_idx],
+                    prior,
+                    overlay_mask_rects,
+                ) {
                     let fast_thr = if already_open { 0.42 } else { 0.68 };
                     if cam.score >= fast_thr {
                         detected_idx = Some(p_idx);
@@ -1001,9 +1034,15 @@ impl MapAutoDetector {
                 if let Some(s_idx) = sq_map_idx {
                     if sq_hint_cam.is_some_and(|c| c.score >= 0.54) && sq_top_margin >= 0.16 {
                         let prior = prev_camera.or(sq_hint_cam);
-                        if let Some(cam) =
-                            estimate_fft_and_grid_camera(bgr, w, h, parch, &self.refs[s_idx], prior)
-                        {
+                        if let Some(cam) = estimate_fft_and_grid_camera(
+                            bgr,
+                            w,
+                            h,
+                            parch,
+                            &self.refs[s_idx],
+                            prior,
+                            overlay_mask_rects,
+                        ) {
                             if cam.score >= 0.48 {
                                 detected_idx = Some(s_idx);
                                 camera = Some(cam);
@@ -1026,7 +1065,15 @@ impl MapAutoDetector {
                     } else {
                         None
                     };
-                    if let Some(cam) = estimate_fft_and_grid_camera(bgr, w, h, parch, r, prior) {
+                    if let Some(cam) = estimate_fft_and_grid_camera(
+                        bgr,
+                        w,
+                        h,
+                        parch,
+                        r,
+                        prior,
+                        overlay_mask_rects,
+                    ) {
                         ranked.push((cam.score, idx, cam));
                     }
                 }
@@ -1146,7 +1193,7 @@ impl MapAutoDetector {
         let cam = camera?;
         let map_id = self.refs[idx].map_id.clone();
         let effective_sq_1x = is_sq_1x && cam.sx <= (parch.w as f64) * 1.07;
-        let arrow = detect_crimson_player_arrow(bgr, w, h, parch, &cam);
+        let arrow = detect_crimson_player_arrow(bgr, w, h, parch, &cam, overlay_mask_rects);
 
         Some(DetectedMapView {
             map_id,
@@ -1160,6 +1207,16 @@ impl MapAutoDetector {
 
 /// Stage 1 (`128x128` -> `256x256` Exact 2D Radix-2 FFT `TM_CCOEFF_NORMED` across every pixel)
 /// + Stage 2 (`3x3` Grid Multi-Sector `512x512`/`1024x1024` Sub-Pixel Polish & Scale Triangulation).
+#[inline]
+fn point_in_any_rect_pad(x: i32, y: i32, rects: &[ScreenRect], pad: i32) -> bool {
+    for r in rects {
+        if x >= r.x - pad && x < r.x + r.w + pad && y >= r.y - pad && y < r.y + r.h + pad {
+            return true;
+        }
+    }
+    false
+}
+
 fn estimate_fft_and_grid_camera(
     bgr: &[u8],
     fw: usize,
@@ -1167,6 +1224,7 @@ fn estimate_fft_and_grid_camera(
     parch: ScreenRect,
     rmap: &RefMapEntry,
     prev_cam: Option<MapViewCamera>,
+    overlay_mask_rects: &[ScreenRect],
 ) -> Option<MapViewCamera> {
     if rmap.fft128.is_empty() || rmap.fft256.is_empty() {
         return None;
@@ -1185,14 +1243,36 @@ fn estimate_fft_and_grid_camera(
     let pcy = (py0 as f64) + (ps_u as f64) * 0.5;
 
     let mut patch_gray = vec![0u8; ps_u * ps_u];
+    let has_masks = !overlay_mask_rects.is_empty();
+    let mut masked_indices: Vec<usize> = Vec::new();
+    let mut clean_sum = 0u64;
+    let mut clean_cnt = 0u64;
     for yy in 0..ps_u {
-        let srow = (py0 + yy) * fw + px0;
+        let sy = py0 + yy;
+        let srow = sy * fw + px0;
         let drow = yy * ps_u;
         for xx in 0..ps_u {
+            let sx = px0 + xx;
+            if has_masks && point_in_any_rect_pad(sx as i32, sy as i32, overlay_mask_rects, 2) {
+                masked_indices.push(drow + xx);
+                continue;
+            }
             let o = (srow + xx) * 3;
-            patch_gray[drow + xx] =
-                ((bgr[o] as u32 * 29 + bgr[o + 1] as u32 * 150 + bgr[o + 2] as u32 * 77 + 128) >> 8)
-                    as u8;
+            let g = ((bgr[o] as u32 * 29 + bgr[o + 1] as u32 * 150 + bgr[o + 2] as u32 * 77 + 128)
+                >> 8) as u8;
+            patch_gray[drow + xx] = g;
+            clean_sum += g as u64;
+            clean_cnt += 1;
+        }
+    }
+    if !masked_indices.is_empty() {
+        let fill_g = if clean_cnt > 0 {
+            (clean_sum / clean_cnt) as u8
+        } else {
+            136u8
+        };
+        for idx in masked_indices {
+            patch_gray[idx] = fill_g;
         }
     }
 
@@ -1335,13 +1415,24 @@ fn estimate_fft_and_grid_camera(
     // Stage 2: `3x3` Grid Multi-Sector `512x512` / `1024x1024` Sub-Pixel Refinement!
     // Polishes `(tx, ty, sx, sy)` across spaced screen quadrants within `±6` ref-px (`< half a hatching period`)
     // and NEVER discards `cam_fft` if fewer than 2 grid sectors lock cleanly.
-    if let Some(polished) = polish_camera_with_3x3_grid(bgr, fw, fh, parch, rmap, cam_fft, min_s, max_s) {
+    if let Some(polished) = polish_camera_with_3x3_grid(
+        bgr,
+        fw,
+        fh,
+        parch,
+        rmap,
+        cam_fft,
+        min_s,
+        max_s,
+        overlay_mask_rects,
+    ) {
         return Some(polished);
     }
 
     Some(cam_fft)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn polish_camera_with_3x3_grid(
     bgr: &[u8],
     fw: usize,
@@ -1351,6 +1442,7 @@ fn polish_camera_with_3x3_grid(
     base_cam: MapViewCamera,
     min_s: f64,
     max_s: f64,
+    overlay_mask_rects: &[ScreenRect],
 ) -> Option<MapViewCamera> {
     let (ref_w, ref_gray) = if base_cam.sx >= (fh as f64) * 1.75 {
         if rmap.gray1024.is_empty() {
@@ -1415,10 +1507,19 @@ fn polish_camera_with_3x3_grid(
 
             let mut patch = vec![0u8; spw * sph];
             let mut dark_cnt = 0usize;
+            let mut masked_cnt = 0usize;
+            let has_masks = !overlay_mask_rects.is_empty();
             for yy in 0..sph {
-                let srow = (ly0 + yy) * fw + lx0;
+                let sy = ly0 + yy;
+                let srow = sy * fw + lx0;
                 let drow = yy * spw;
                 for xx in 0..spw {
+                    let sx = lx0 + xx;
+                    if has_masks
+                        && point_in_any_rect_pad(sx as i32, sy as i32, overlay_mask_rects, 2)
+                    {
+                        masked_cnt += 1;
+                    }
                     let o = (srow + xx) * 3;
                     let g = ((bgr[o] as u32 * 29 + bgr[o + 1] as u32 * 150 + bgr[o + 2] as u32 * 77 + 128)
                         >> 8) as u8;
@@ -1427,6 +1528,9 @@ fn polish_camera_with_3x3_grid(
                     }
                     patch[drow + xx] = g;
                 }
+            }
+            if masked_cnt * 100 > spw * sph * 12 {
+                continue;
             }
             // Reject grid cells occluded by dark UI tooltips
             if (dark_cnt as f32 / ((spw * sph) as f32)) > 0.30 {
@@ -1736,6 +1840,7 @@ fn detect_crimson_player_arrow(
     h: usize,
     parch: ScreenRect,
     cam: &MapViewCamera,
+    overlay_mask_rects: &[ScreenRect],
 ) -> Option<(f64, f64)> {
     let x0 = (parch.x.max(4)) as usize;
     let y0 = (parch.y.max(4)) as usize;
@@ -1750,11 +1855,15 @@ fn detect_crimson_player_arrow(
     if gw < 10 || gh < 10 {
         return None;
     }
+    let has_masks = !overlay_mask_rects.is_empty();
     let mut red_mask = vec![0u8; gw * gh];
     for gy in 0..gh {
         let yy = y0 + gy * 2;
         for gx in 0..gw {
             let xx = x0 + gx * 2;
+            if has_masks && point_in_any_rect_pad(xx as i32, yy as i32, overlay_mask_rects, 3) {
+                continue;
+            }
             let o = (yy * w + xx) * 3;
             let b = bgr[o] as i32;
             let g = bgr[o + 1] as i32;
@@ -2123,5 +2232,63 @@ mod tests {
             );
             prev_c = det_z.camera;
         }
+    }
+
+    #[test]
+    fn test_wda_none_overlay_mask_blocks_red_ping_decoy_and_keeps_player_arrow() {
+        let (w, h) = (1280usize, 720usize);
+        let parch = ScreenRect {
+            x: 240,
+            y: 40,
+            w: 800,
+            h: 640,
+        };
+        let cam = MapViewCamera {
+            tx: 240.0,
+            ty: 40.0,
+            sx: 800.0,
+            sy: 640.0,
+            score: 1.0,
+        };
+        // Fill desaturated parchment paper
+        let mut bgr = vec![0u8; w * h * 3];
+        for i in 0..(w * h) {
+            bgr[i * 3] = 126;
+            bgr[i * 3 + 1] = 148;
+            bgr[i * 3 + 2] = 164;
+        }
+        // Draw genuine player crimson arrow around (0.30, 0.40) -> (480, 296), size 14x14
+        let (ax, ay) = (480usize, 296usize);
+        for y in (ay - 7)..=(ay + 7) {
+            for x in (ax - 7)..=(ax + 7) {
+                let o = (y * w + x) * 3;
+                bgr[o] = 40;
+                bgr[o + 1] = 35;
+                bgr[o + 2] = 178;
+            }
+        }
+        // Draw a larger bright red `#FF4757` user ping decoy at (0.75, 0.70) -> (840, 488), size 18x18
+        let (dx, dy) = (840usize, 488usize);
+        for y in (dy - 9)..=(dy + 9) {
+            for x in (dx - 9)..=(dx + 9) {
+                let o = (y * w + x) * 3;
+                bgr[o] = 87;
+                bgr[o + 1] = 71;
+                bgr[o + 2] = 255;
+            }
+        }
+        let masks = vec![ScreenRect {
+            x: (dx - 11) as i32,
+            y: (dy - 11) as i32,
+            w: 24,
+            h: 24,
+        }];
+        let found = detect_crimson_player_arrow(&bgr, w, h, parch, &cam, &masks)
+            .expect("must still detect genuine crimson player arrow when red user pings are masked");
+        assert!(
+            (found.0 - 0.30).abs() <= 0.03 && (found.1 - 0.40).abs() <= 0.03,
+            "expected player arrow near (0.30, 0.40), got {:?}",
+            found
+        );
     }
 }
