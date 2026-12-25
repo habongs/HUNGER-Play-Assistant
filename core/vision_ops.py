@@ -182,6 +182,19 @@ def _inter_area_weights(in_n: int, out_n: int) -> np.ndarray:
 def _resize_inter_area_exact(src: np.ndarray, out_w: int, out_h: int) -> np.ndarray:
     """Fast BLAS separable exact area resampling matching ``cv2.resize(..., INTER_AREA)``."""
     h, w = src.shape[:2]
+    if src.dtype == np.uint8 and out_w > 0 and out_h > 0 and (h % out_h == 0) and (w % out_w == 0):
+        bh = h // out_h
+        bw = w // out_w
+        inv_area = np.float32(1.0 / float(bh * bw))
+        if src.ndim == 2:
+            s1 = src.reshape(out_h, bh, w).sum(axis=1, dtype=np.uint32)
+            s2 = s1.reshape(out_h, out_w, bw).sum(axis=2, dtype=np.uint32)
+        else:
+            c = src.shape[2]
+            s1 = src.reshape(out_h, bh, w * c).sum(axis=1, dtype=np.uint32)
+            s2 = s1.reshape(out_h, out_w, bw, c).sum(axis=2, dtype=np.uint32)
+        return np.clip(np.rint(s2.astype(np.float32) * inv_area), 0, 255).astype(np.uint8)
+
     wy = _inter_area_weights(h, out_h)
     wx = _inter_area_weights(w, out_w)
     src_f = src.astype(np.float32, copy=False)
@@ -191,7 +204,7 @@ def _resize_inter_area_exact(src: np.ndarray, out_w: int, out_h: int) -> np.ndar
         # (out_h, h) @ (h, w*c) -> (out_h, w, c) -> (out_h, out_w, c) via two BLAS matmuls
         c = src.shape[2]
         tmp = (wy @ src_f.reshape(h, w * c)).reshape(out_h, w, c)
-        out_f = np.einsum("hwc,ow->hoc", tmp, wx)
+        out_f = (tmp.transpose(0, 2, 1) @ wx.T).transpose(0, 2, 1)
     if np.issubdtype(src.dtype, np.integer):
         info = np.iinfo(src.dtype)
         return np.clip(np.rint(out_f), info.min, info.max).astype(src.dtype)
@@ -233,9 +246,15 @@ def resize(
         return out
 
     downscale = (out_w <= w) and (out_h <= h)
-    # Exact OpenCV INTER_AREA parity for all slot patches, templates & medium downscales
-    # (eliminates Pillow BOX ~10 MAE blur/shift that degraded template NCC by 0.015-0.025).
-    if interpolation == INTER_AREA and downscale and (out_w * out_h <= 65536) and src.ndim in (2, 3):
+    # Exact OpenCV INTER_AREA parity for all slot patches, templates & integer-divisible frames
+    # while routing large non-divisible windowed frames (>512x512) to Pillow C-SIMD BOX (14ms vs 172ms).
+    if (
+        interpolation == INTER_AREA
+        and downscale
+        and (out_w * out_h <= 65536)
+        and src.ndim in (2, 3)
+        and ((h * w <= 262144) or (src.dtype == np.uint8 and (h % out_h == 0) and (w % out_w == 0)))
+    ):
         out = _resize_inter_area_exact(src, out_w, out_h)
         if dst is not None:
             dst[:] = out

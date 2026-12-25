@@ -111,7 +111,7 @@ def run_native_launch_hub(
     ).pack(anchor="w", pady=(2, 0))
     tk.Label(
         hdr,
-        text="선택한 단 1개 게임의 JSON 프로필과 DB만 메모리에 로드됩니다 (비활성 게임 CPU·RAM 점유 0%).",
+        text="선택한 단 1개 게임의 JSON 프로필과 로컬 DB만 메모리에 로드합니다 (제3자 도구 사용 시 각 게임 약관 확인 필요).",
         bg=BG_1,
         fg=FG_2,
         font=("맑은 고딕", 9),

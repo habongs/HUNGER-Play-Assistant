@@ -56,7 +56,7 @@ class MiniControlBar:
         self.app = app
         gname = getattr(getattr(app, "game_spec", None), "display_name", "HUNGER")
         self.win = tk.Toplevel(app.root, bg=_BORDER)
-        self.win.title(f"{gname} Assistant · v3.3.0")
+        self.win.title(f"{gname} Assistant · v4.3.0")
         self.win.overrideredirect(True)
         self.win.resizable(False, False)
         self.win.protocol("WM_DELETE_WINDOW", self._on_close)
@@ -139,8 +139,9 @@ class MiniControlBar:
             self.btn_stash.pack(side="left", padx=(0, 5))
 
         self.btn_map = self._make_btn(
-            self.mid, "] 지도 핀", lambda: app.hover.toggle_map_overlay(from_button=True), fg=_FG, bg=_SURFACE
+            self.mid, "] 지도(자동)", lambda: app.hover.toggle_map_overlay(from_button=True), fg=_FG, bg=_SURFACE
         )
+        self.btn_map.bind("<Button-3>", lambda _e: self._toggle_map_auto_mode())
         if supports_maps:
             self.btn_map.pack(side="left", padx=(0, 5))
 
@@ -213,7 +214,8 @@ class MiniControlBar:
             widget.bind("<B1-Motion>", self._on_drag_motion)
             widget.bind("<ButtonRelease-1>", self._on_drag_end)
 
-        self.win.bind("<Escape>", lambda _: app.hover.stop("Esc로 인식을 중지했습니다."))
+        self.win.bind("<Escape>", self._on_escape)
+        self.win.bind("<F6>", lambda _: self._toggle_overlay())
         self.win.bind("<Unmap>", self._on_unmap)
 
         # Position cleanly (restoring saved position clamped to virtual screen)
@@ -224,13 +226,7 @@ class MiniControlBar:
 
         if sys.platform == "win32":
             self.win.update_idletasks()
-            try:
-                user = _window_api()
-                root_hwnd = user.GetAncestor(self.win.winfo_id(), 2)
-                if root_hwnd:
-                    exclude_from_capture(user, root_hwnd)
-            except Exception:
-                pass
+            self._sync_capture_affinity()
 
         self.refresh()
 
@@ -340,11 +336,31 @@ class MiniControlBar:
         self.app.hover.toggle_hotkey_hud()
         self.refresh()
 
+    def _sync_capture_affinity(self) -> None:
+        """Apply WDA_EXCLUDEFROMCAPTURE ONLY when pinned always-on-top over the game.
+
+        Leaving WDA_EXCLUDEFROMCAPTURE (0x11) on a non-topmost background window sitting on DISPLAY1
+        keeps the primary output flagged in Windows 11 DWM's protected-affinity tracking table.
+        """
+        if sys.platform != "win32":
+            return
+        try:
+            user = _window_api()
+            root_hwnd = user.GetAncestor(self.win.winfo_id(), 2)
+            if root_hwnd:
+                if self._topmost:
+                    exclude_from_capture(user, root_hwnd)
+                elif hasattr(user, "SetWindowDisplayAffinity"):
+                    user.SetWindowDisplayAffinity(root_hwnd, 0x00)
+        except Exception:
+            pass
+
     def _apply_topmost(self) -> None:
         try:
             self.win.attributes("-topmost", bool(self._topmost))
         except tk.TclError:
             pass
+        self._sync_capture_affinity()
         if hasattr(self, "btn_pin"):
             self._style_icon_idle(self.btn_pin, _MUTED)
         if hasattr(self, "btn_hud_hint"):
@@ -376,15 +392,11 @@ class MiniControlBar:
         self.win.geometry("")  # Auto-fit tightly to collapsed/expanded width
 
     def _toggle_overlay(self) -> None:
-        h = self.app.hover
-        if h.session or h.full_session:
-            h.stop("오버레이 일시 중지 · F6 또는 라디얼 휠로 재시작")
-        else:
-            h.mode.set(True)
-            h.start()
-            if h.full_slot_toggle["state"] != "disabled":
-                h.full_slot_var.set(True)
-                h.start_full_slot()
+        self.app.hover.toggle_master_overlay(announce_toast=True)
+        self.refresh()
+
+    def _toggle_map_auto_mode(self) -> None:
+        self.app.hover.toggle_map_auto_mode()
         self.refresh()
 
     def _open_dashboard(self) -> None:
@@ -408,9 +420,14 @@ class MiniControlBar:
             self.app.show_advanced_window()
         self.refresh()
 
+    def _on_escape(self, _event=None) -> None:
+        # Esc on MiniControlBar must only dismiss visible transient overlays, never turn F6 master overlay OFF.
+        self.app.hover._on_instant_dismiss_map("Esc")
+        self.app.hover._on_instant_dismiss_menu("Esc")
+
     def _on_unmap(self, event) -> None:
-        if event.widget is self.win and not self.app.is_host_active():
-            self.app.hover.stop("미니 바가 숨겨져 인식을 중지했습니다.")
+        # Never stop in-game overlays when Windows transiently minimizes desktop windows (e.g. Win+D / mode switch).
+        return
 
     def _on_close(self) -> None:
         self._save_position()
@@ -455,6 +472,14 @@ class MiniControlBar:
             self.dot.configure(fg=_AMBER)
             self.accent_bar.configure(bg=_AMBER)
 
+        if hasattr(self, "btn_map") and getattr(self, "_overlay_allowed", True):
+            auto_on = bool(getattr(h.map_ctrl, "auto_open_enabled", True)) and not bool(getattr(h.map_ctrl, "muted", False))
+            self.btn_map.configure(
+                text="] 지도(자동)" if auto_on else "] 지도(수동)",
+                fg=_BLUE if auto_on else _FG,
+                bg=_BLUE_BG if auto_on else _SURFACE,
+                highlightbackground=_BLUE if auto_on else _BORDER,
+            )
         adv_open = bool(self.app.root.winfo_exists() and self.app.root.winfo_viewable())
         self.btn_adv.configure(
             text="⚙ 닫기" if adv_open else "⚙ 고급",

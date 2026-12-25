@@ -26,7 +26,7 @@ from radial_menu import (
 from store import Store
 from locres import MAX
 from planner_ui import PlannerWindow
-from hover_ui import HoverBar
+from hover_ui import HoverBar, OVERLAY_ENABLED_KEY
 
 _LOG = get_logger("app")
 
@@ -90,13 +90,16 @@ class App:
         self.hot_events = queue.Queue()
         self.tray_events = queue.Queue()
         self.hot_thread_id = None
+        self._last_fg_hwnd: int = -1
+        self._hotkeys_armed_fg: bool | None = None
+        self._f8_scan_armed: bool = False
         self.windows = {}
         self.companion = None
         self.mini_bar = None
         self.tray = None
         self._enable_tray = bool(enable_tray)
         self._start_minimized_to_tray = bool(start_minimized_to_tray)
-        root.title(f"{self.game_spec.app_title_prefix} · v3.3.0")
+        root.title(f"{self.game_spec.app_title_prefix} · v4.3.0")
         root.geometry("1160x780")
         root.minsize(920, 640)
         style = ttk.Style(root)
@@ -262,12 +265,14 @@ class App:
         root.bind("<F5>", lambda _: self.hover.sync_quests_now(from_button=True) if 603 not in self.hotkeys else None)
         root.bind("<F4>", lambda _: self.hover.scan_stash_now(from_button=True) if (607 not in self.hotkeys and self._radial_key_active != "f4") else None)
         root.bind("<bracketright>", lambda _: self.hover.toggle_map_overlay(from_button=True) if 604 not in self.hotkeys else None)
+        root.bind("<Alt-bracketright>", lambda _: self.hover.toggle_map_auto_mode() if 608 not in self.hotkeys else None)
         root.bind("<bracketleft>", lambda _: self.hover.toggle_growth_overlay(from_button=True) if 605 not in self.hotkeys else None)
+        root.bind("<braceleft>", lambda _: self.hover.toggle_growth_overlay(from_button=True) if 611 not in self.hotkeys else None)
         self._radial_key_active = normalize_radial_key(self.s.get(RADIAL_KEY_SETTING, DEFAULT_RADIAL_KEY))
         self.hover.sync_radial_mouse_watcher(self._radial_key_active)
         self.register_hotkeys()
         self.refresh()
-        self.root.after(100, self.poll_hotkeys)
+        self.root.after(60, self.poll_hotkeys)
         self.root.after(250, self.poll_results)
         self.root.after(1500, self.watch)
         if start_companion:
@@ -308,6 +313,18 @@ class App:
         if self._start_minimized_to_tray and self.tray is not None and self.tray.is_running:
             self.mini_bar.hide_to_tray(quiet=True)
         self.hover.sync_live_overlay_settings()
+        raw_ov = str(self.s.get(OVERLAY_ENABLED_KEY, "1") or "1").strip().lower()
+        want_overlay = raw_ov not in ("0", "false", "no", "off")
+        has_catalog = bool(self.s.db.execute("SELECT 1 FROM items WHERE active=1 LIMIT 1").fetchone())
+        if want_overlay and has_catalog:
+            self.hover.set_master_overlay(True, persist=False, announce_toast=False)
+        elif not want_overlay:
+            self.hover.set_master_overlay(
+                False,
+                persist=False,
+                announce_toast=False,
+                reason_off="오버레이 대기 중 · F6 또는 미니 바에서 켜기",
+            )
         if self.companion and open_dashboard:
             self.companion.open_browser()
             self.mini_bar.set_status(
@@ -447,7 +464,10 @@ class App:
 
     def on_profile_switched(self):
         """Invalidate pending OCR/caches and refresh all open windows on character profile switch."""
-        self.hover.stop("프로필 전환으로 이전 마우스 인식을 중지했습니다. F6으로 다시 시작하세요.")
+        was_overlay_on = bool(self.mini_bar is not None and self.hover.is_master_overlay_on())
+        self.hover.stop("프로필 전환으로 이전 마우스 인식을 중지했습니다. F6으로 다시 시작하세요.", mute_nav=False)
+        if was_overlay_on:
+            self.hover.set_master_overlay(True, persist=False, announce_toast=False)
         if self.tool("scan"):
             self.tool("scan").reset()
         if self.tool("slots"):
@@ -550,8 +570,18 @@ class App:
             scan.capture()
 
     def arm_hotkey(self, enabled):
+        self._f8_scan_armed = bool(enabled)
         if sys.platform == "win32" and self.hot_thread_id:
             ctypes.windll.user32.PostThreadMessageW(self.hot_thread_id, 0x8001, int(enabled), 0)
+
+    def _should_arm_global_hotkeys(self) -> bool:
+        """Register OS-wide hotkeys ONLY while the target game window is foreground so chat/browsers are never blocked."""
+        if sys.platform != "win32":
+            return False
+        try:
+            return bool(self.hover._is_game_foreground())
+        except Exception:
+            return False
 
     def open_planner(self):
         self.open_tool("planner", PlannerWindow)
@@ -565,6 +595,8 @@ class App:
     def register_hotkeys(self):
         if sys.platform != "win32":
             return
+        initial_arm = self._should_arm_global_hotkeys()
+        self._hotkeys_armed_fg = initial_arm
 
         def loop():
             from ctypes import wintypes
@@ -574,86 +606,110 @@ class App:
             m = wintypes.MSG()
             self.hot_thread_id = k.GetCurrentThreadId()
             u.PeekMessageW(ctypes.byref(m), None, 0, 0, 0)
-            for id, vk, label in [(600, 0x75, "F6"), (601, 0x76, "F7")]:
-                if u.RegisterHotKey(None, id, 0x4000, vk):
-                    self.hotkeys.append(id)
-                    _LOG.info("Global hotkey registered: %s (id=%d)", label, id)
-                else:
-                    _LOG.warning("Global hotkey registration failed: %s (win_err=%d)", label, ctypes.get_last_error())
-            if len(self.hotkeys) != 2:
-                self.hot_events.put(-1)
-            # Optional F5 (0x74) one-key live quest sync (liberates HUNGER's native F9/F10 keys!).
-            if u.RegisterHotKey(None, 603, 0x4000, 0x74):
-                self.hotkeys.append(603)
-                _LOG.info("Global hotkey registered: F5 (id=603)")
+
+            r_preset0 = RADIAL_KEY_PRESETS.get(self._radial_key_active, RADIAL_KEY_PRESETS[DEFAULT_RADIAL_KEY])
+            cur_rad_mod = int(r_preset0["mod"]) if (r_preset0.get("kind") == "keyboard" and int(r_preset0["vk"]) > 0) else 0
+            cur_rad_vk = int(r_preset0["vk"]) if (r_preset0.get("kind") == "keyboard" and int(r_preset0["vk"]) > 0) else 0
+            f8_armed = bool(self._f8_scan_armed)
+            is_armed = False
+            logged_once = False
+
+            def _unregister_all() -> None:
+                nonlocal is_armed
+                for hid in list(self.hotkeys):
+                    u.UnregisterHotKey(None, hid)
+                self.hotkeys.clear()
+                is_armed = False
+
+            def _register_all(*, first_log: bool = False) -> None:
+                nonlocal is_armed
+                if is_armed:
+                    return
+                specs: list[tuple[int, int, int, str, int | None]] = [
+                    (600, 0x4000, 0x75, "F6", None),
+                    (601, 0x4000, 0x76, "F7", None),
+                    (603, 0x4000, 0x74, "F5", -3),
+                    (604, 0x4000, 0xDD, "]", -4),
+                    (608, 0x4000 | 0x0001, 0xDD, "Alt+] map auto/manual toggle", None),
+                    (609, 0x4000 | 0x0001, 0x43, "Alt+C compass pings-only toggle", None),
+                    (610, 0x4000 | 0x0001, 0x4E, "Alt+N next waypoint route cycle", None),
+                    (605, 0x4000, 0xDB, "[", None),
+                    (611, 0x4000 | 0x0004, 0xDB, "{ (Shift+[)", None),
+                ]
+                if cur_rad_vk > 0:
+                    specs.append((606, 0x4000 | cur_rad_mod, cur_rad_vk, f"radial 0x{cur_rad_vk:X}", None))
+                if cur_rad_vk != 0x73:
+                    specs.append((607, 0x4000, 0x73, "F4 stash scan", None))
+                if f8_armed:
+                    specs.append((602, 0x4000, 0x77, "F8", -2))
+
+                core_ok = 0
+                for hid, mod_f, vk_c, lbl, err_evt in specs:
+                    if hid in self.hotkeys:
+                        continue
+                    if u.RegisterHotKey(None, hid, mod_f, vk_c):
+                        self.hotkeys.append(hid)
+                        if hid in (600, 601):
+                            core_ok += 1
+                        if first_log:
+                            _LOG.info("Global hotkey registered (game-foreground scoped): %s (id=%d)", lbl, hid)
+                    else:
+                        werr = ctypes.get_last_error()
+                        if first_log:
+                            _LOG.warning("Global hotkey registration failed: %s (win_err=%d)", lbl, werr)
+                        if err_evt is not None:
+                            self.hot_events.put(err_evt)
+                if core_ok < 2 and 600 not in self.hotkeys and 601 not in self.hotkeys:
+                    self.hot_events.put(-1)
+                is_armed = True
+
+            if initial_arm:
+                _register_all(first_log=True)
+                logged_once = True
             else:
-                err5 = ctypes.get_last_error()
-                _LOG.warning("Global F5 registration failed (win_err=%d)", err5)
-                self.hot_events.put(-3)
-            # Optional ] (VK_OEM_6 = 0xDD) in-game map quest pin overlay toggle.
-            if u.RegisterHotKey(None, 604, 0x4000, 0xDD):
-                self.hotkeys.append(604)
-                _LOG.info("Global hotkey registered: ] (id=604)")
-            else:
-                err_br = ctypes.get_last_error()
-                _LOG.warning("Global ] registration failed (win_err=%d)", err_br)
-                self.hot_events.put(-4)
-            # Optional [ (VK_OEM_4 = 0xDB) character growth scan & Mastery priority overlay toggle.
-            if u.RegisterHotKey(None, 605, 0x4000, 0xDB):
-                self.hotkeys.append(605)
-                _LOG.info("Global hotkey registered: [ (id=605)")
-            else:
-                err_bl = ctypes.get_last_error()
-                _LOG.warning("Global [ registration failed (win_err=%d)", err_bl)
-            # Optional clickless 6-slice Radial Action Wheel keyboard hotkey (mouse buttons handled via passive watcher).
-            r_preset = RADIAL_KEY_PRESETS.get(self._radial_key_active, RADIAL_KEY_PRESETS[DEFAULT_RADIAL_KEY])
-            if r_preset.get("kind") == "keyboard" and r_preset["vk"] > 0:
-                if u.RegisterHotKey(None, 606, 0x4000 | int(r_preset["mod"]), int(r_preset["vk"])):
-                    self.hotkeys.append(606)
-                    _LOG.info("Global hotkey registered: radial %s (id=606)", r_preset["short"])
-                else:
-                    _LOG.warning("Global radial %s registration failed (win_err=%d)", r_preset["short"], ctypes.get_last_error())
-            # Optional F4 (0x73) one-key live stash/bag scan (skipped only if user assigned F4 to Radial Wheel).
-            if self._radial_key_active != "f4":
-                if u.RegisterHotKey(None, 607, 0x4000, 0x73):
-                    self.hotkeys.append(607)
-                    _LOG.info("Global hotkey registered: F4 stash scan (id=607)")
-                else:
-                    _LOG.warning("Global F4 registration failed (win_err=%d)", ctypes.get_last_error())
+                _LOG.info("Global hotkeys standby (foreground-scoped: active only inside game window; normal chat free)")
+
             try:
                 while u.GetMessageW(ctypes.byref(m), None, 0, 0) > 0:
                     if m.message == 0x312:
                         self.hot_events.put(int(m.wParam))
+                    elif m.message == 0x8003:
+                        if int(m.wParam):
+                            _register_all(first_log=not logged_once)
+                            logged_once = True
+                        else:
+                            _unregister_all()
                     elif m.message == 0x8001:
-                        if m.wParam and 602 not in self.hotkeys:
-                            if u.RegisterHotKey(None, 602, 0x4000, 0x77):
-                                self.hotkeys.append(602)
-                            else:
-                                self.hot_events.put(-2)
-                        elif not m.wParam and 602 in self.hotkeys:
-                            u.UnregisterHotKey(None, 602)
-                            self.hotkeys.remove(602)
+                        f8_armed = bool(m.wParam)
+                        if is_armed:
+                            if f8_armed and 602 not in self.hotkeys:
+                                if u.RegisterHotKey(None, 602, 0x4000, 0x77):
+                                    self.hotkeys.append(602)
+                                else:
+                                    self.hot_events.put(-2)
+                            elif not f8_armed and 602 in self.hotkeys:
+                                u.UnregisterHotKey(None, 602)
+                                self.hotkeys.remove(602)
                     elif m.message == 0x8002:
-                        if 606 in self.hotkeys:
-                            u.UnregisterHotKey(None, 606)
-                            self.hotkeys.remove(606)
-                        new_mod, new_vk = int(m.wParam), int(m.lParam)
-                        if new_vk == 0x73 and 607 in self.hotkeys:
-                            u.UnregisterHotKey(None, 607)
-                            self.hotkeys.remove(607)
-                        if new_vk > 0:
-                            if u.RegisterHotKey(None, 606, 0x4000 | new_mod, new_vk):
-                                self.hotkeys.append(606)
-                                _LOG.info("Global radial hotkey updated (vk=0x%X mod=0x%X)", new_vk, new_mod)
-                            else:
-                                _LOG.warning("Global radial hotkey update failed (win_err=%d)", ctypes.get_last_error())
-                        if new_vk != 0x73 and 607 not in self.hotkeys:
-                            if u.RegisterHotKey(None, 607, 0x4000, 0x73):
-                                self.hotkeys.append(607)
-                                _LOG.info("Global hotkey re-registered: F4 stash scan (id=607)")
+                        cur_rad_mod, cur_rad_vk = int(m.wParam), int(m.lParam)
+                        if is_armed:
+                            if 606 in self.hotkeys:
+                                u.UnregisterHotKey(None, 606)
+                                self.hotkeys.remove(606)
+                            if cur_rad_vk == 0x73 and 607 in self.hotkeys:
+                                u.UnregisterHotKey(None, 607)
+                                self.hotkeys.remove(607)
+                            if cur_rad_vk > 0:
+                                if u.RegisterHotKey(None, 606, 0x4000 | cur_rad_mod, cur_rad_vk):
+                                    self.hotkeys.append(606)
+                                    _LOG.info("Global radial hotkey updated (vk=0x%X mod=0x%X)", cur_rad_vk, cur_rad_mod)
+                                else:
+                                    _LOG.warning("Global radial hotkey update failed (win_err=%d)", ctypes.get_last_error())
+                            if cur_rad_vk != 0x73 and 607 not in self.hotkeys:
+                                if u.RegisterHotKey(None, 607, 0x4000, 0x73):
+                                    self.hotkeys.append(607)
             finally:
-                for id in self.hotkeys:
-                    u.UnregisterHotKey(None, id)
+                _unregister_all()
 
         threading.Thread(target=loop, daemon=True).start()
 
@@ -685,10 +741,24 @@ class App:
             )
 
     def poll_hotkeys(self):
+        if sys.platform == "win32" and self.hot_thread_id:
+            try:
+                fg = int(ctypes.windll.user32.GetForegroundWindow() or 0)
+                if fg != self._last_fg_hwnd or self._hotkeys_armed_fg is None:
+                    self._last_fg_hwnd = fg
+                    want_arm = self._should_arm_global_hotkeys()
+                    if want_arm != self._hotkeys_armed_fg:
+                        if ctypes.windll.user32.PostThreadMessageW(
+                            self.hot_thread_id, 0x8003, 1 if want_arm else 0, 0
+                        ):
+                            self._hotkeys_armed_fg = want_arm
+            except Exception:
+                pass
         try:
             while True:
                 event = self.hot_events.get_nowait()
                 if event == 600:
+                    _LOG.info("Global hotkey F6 pressed")
                     self.toggle_hud()
                 elif event == 601:
                     self.show_main()
@@ -700,8 +770,8 @@ class App:
                 elif event == 604:
                     _LOG.info("Global hotkey ] pressed")
                     self.hover.toggle_map_overlay(from_button=False)
-                elif event == 605:
-                    _LOG.info("Global hotkey [ pressed")
+                elif event in (605, 611):
+                    _LOG.info("Global hotkey %s pressed", "{" if event == 611 else "[")
                     self.hover.toggle_growth_overlay(from_button=False)
                 elif event == 606:
                     _LOG.info("Global radial hotkey pressed (%s)", self._radial_key_active)
@@ -709,6 +779,15 @@ class App:
                 elif event == 607:
                     _LOG.info("Global hotkey F4 stash scan pressed")
                     self.hover.scan_stash_now(from_button=False)
+                elif event == 608:
+                    _LOG.info("Global hotkey Alt+] map auto/manual mode toggle pressed")
+                    self.hover.toggle_map_auto_mode()
+                elif event == 609:
+                    _LOG.info("Global hotkey Alt+C compass pings-only toggle pressed")
+                    self.hover.toggle_compass_pings_only()
+                elif event == 610:
+                    _LOG.info("Global hotkey Alt+N next temp waypoint pressed")
+                    self.hover.advance_temp_waypoint()
                 elif event == -3:
                     self.hover.status("전역 F5 단축키가 다른 프로그램과 충돌했습니다 · [퀘스트 지금 읽기] 버튼 또는 자동 추적을 사용하세요.")
                 elif event == -4:
@@ -727,7 +806,7 @@ class App:
             pass
         if not self.root.winfo_exists():
             return
-        self.root.after(100, self.poll_hotkeys)
+        self.root.after(60, self.poll_hotkeys)
 
     def show_main(self):
         if self.mini_bar is not None:
@@ -747,17 +826,17 @@ class App:
             self.tool("growth").hide_overlay()
 
     def toggle_hud(self):
-        if self.hud_visible or self.hover.session or self.hover.full_session or self.hover.map_ctrl.visible:
+        if self.mini_bar is not None:
+            if self.hud_visible:
+                self.hud.withdraw()
+                self.hud_visible = False
+            self.hover.toggle_master_overlay(announce_toast=True)
+            return
+        if self.hud_visible or self.hover.session or self.hover.full_session:
             self.hide_hud()
             return
-        if self.hover.mode.get() or self.mini_bar is not None:
-            self.hover.mode.set(True)
+        if self.hover.mode.get():
             self.hover.start()
-            if self.mini_bar is not None and self.hover.full_slot_toggle["state"] != "disabled":
-                self.hover.full_slot_var.set(True)
-                self.hover.start_full_slot()
-            self.hover.sync_live_overlay_settings()
-            self.sync_mini_bar()
             return
         if not self.selected:
             self.status.set("아이템을 선택하거나 툴팁을 인식한 뒤 F6을 누르세요.")
@@ -931,7 +1010,7 @@ class App:
         except Exception as e:
             _LOG.warning("Watch loop check error: %s", e)
             self.status.set("번역 파일 감시 확인 필요: " + str(e))
-        self.root.after(4000, self.watch)
+        self.root.after(1500, self.watch)
 
     def schedule_search(self, *_):
         if self.job:
@@ -1097,11 +1176,27 @@ def main(argv: list[str] | None = None) -> None:
             ctypes.windll.user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))
         except AttributeError:
             ctypes.windll.shcore.SetProcessDpiAwareness(2)
-    root = tk.Tk()
-    install_tk_exception_hook(root, _LOG)
     legacy_flag = "--legacy" in args_list
     no_web_flag = "--no-web" in args_list
     min_tray_flag = "--minimized-tray" in args_list
+    _app_mutex = None
+    if sys.platform == "win32" and not legacy_flag:
+        from companion_runtime import DEFAULT_PORT, open_browser, running_url
+
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        mutex_name = f"Local\\PlayAssistant_{GAME_SPEC.game_id}_{DEFAULT_PORT}"
+        _app_mutex = kernel32.CreateMutexW(None, False, mutex_name)
+        already = ctypes.get_last_error() == 183
+        existing_url = running_url(DEFAULT_PORT)
+        if existing_url:
+            _LOG.info("Existing PlayAssistant instance already active at %s; focusing & exiting duplicate.", existing_url)
+            if not no_web_flag and not min_tray_flag:
+                open_browser(existing_url)
+            return
+        if already:
+            _LOG.info("Single-instance mutex %s already held; proceeding after health probe.", mutex_name)
+    root = tk.Tk()
+    install_tk_exception_hook(root, _LOG)
     App(
         root,
         start_companion=not legacy_flag,

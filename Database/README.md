@@ -28,7 +28,9 @@
 | **재고·경제 기록 (5종)** | `HA_InventoryChange`, `HA_quotes`, `HA_raids`, `HA_professions`, `HA_recipe_jobs` | 프로필별 재고 동기화 되돌리기 이력(`profile_id`), 공용 상인 단가(`HA_quotes`), 프로필별 출격 손익·직업·제작법 연결(`profile_id`, 미분류 기존 기록 `profile_id=0` 보존) |
 | **외형·샤토 제작 (4종 · v2.5.0)** | `HA_CosmeticSchema`, `HA_CosmeticRequirement`, `HA_CraftingRecipe`, `HA_CraftingRequirement` | 캐릭터별 외형(스킨) 도안 발견·레벨업 해제·제작 완료 상태 및 필요 재료(`HA_Cosmetic*`), 9개 직업 5등급 샤토 제작/정제 레시피·`[` 스캔 저장 재료(`HA_Crafting*`, 외부 동기화 비대상·`INSERT OR IGNORE` 시드 보존) |
 | **AI 코파일럿·커스텀 아이템 (2종 · v2.9.0)** | `HA_CustomItem`, `HA_AiActionLog` | 사용자·AI가 자연어로 추가한 미등록 패치 아이템 및 커스텀 별칭(`HA_CustomItem`, 외부 `items_db.json` 재동기화 시 `reapply_custom_items`로 100% 보존), AI 명령 실행 전 상태 스냅샷·감사 로그 및 1클릭 LIFO 되돌리기(`HA_AiActionLog`) |
-| **런타임 뷰 (4종)** | `HA_V_ProfileStockSummary`, `HA_V_ActiveObjectiveNeeds`, `HA_V_BuildNextSteps`, `HA_V_QuestChainProgress` | 프로필 재고+사용가능 공용분 요약, 활성 퀘스트·목표 일괄 조회, 빌드 다음 투자 단계 조회, 프로필별 스토리 퀘스트 체인 진행 현황 조회 |
+| **아이템 드롭·스폰 좌표 (2종 · v3.5.0)** | `HA_ItemDropSource`, `HA_ItemSpawnPoint` | 컨테이너·채집·월드 배치 드롭 확률(`%`/`1/N`·요구 직업) 및 `4096×4096` 정규화 맵 스폰 좌표(`HA_V_ItemBestDropSource` 뷰 제공) |
+| **통합 정규 데이터 딕셔너리 (1종 · v4.0.1)** | `HA_CanonicalDictionary` | 8대 비대사 도메인(`item`/`quest`/`skill`/`branch`/`place`/`profession`/`cosmetic`/`container`)의 불변 영문 원문(`name_en`) + UE5 `source_hash`(`UTF-32-LE CRC32`) + `(locres_ns, locres_key)` + 현행 한글 번역(`name_ko_current`) + `한글 (English)` + 역대 한패 별칭(`aliases_json`) 통합 사전 (개인화 테이블 무변경) |
+| **런타임 뷰 (5종)** | `HA_V_ProfileStockSummary`, `HA_V_ActiveObjectiveNeeds`, `HA_V_BuildNextSteps`, `HA_V_QuestChainProgress`, `HA_V_ItemBestDropSource` | 프로필 재고+사용가능 공용분 요약, 활성 퀘스트·목표 일괄 조회, 빌드 다음 투자 단계 조회, 프로필별 스토리 퀘스트 체인 진행 현황 조회, 아이템별 최우선 획득처 조회 |
 
 `test_schema.py`는 런타임의 모든 `HA_` 테이블 및 `HA_V_` 뷰 DDL이 `Database/00_HungerAssistant_Schema_Master.sql`과 정확히 일치하는지 자동 검증합니다.
 
@@ -52,6 +54,8 @@
 | `IDX_HA_CraftingRecipe_ProfTier` | `HA_CraftingRecipe(profession, min_skill_level)` | 장착 직업별 현재/다음 등급 레시피 조회 |
 | `IDX_HA_CraftingReq_Item` | `HA_CraftingRequirement(item_id, recipe_key)` | 아이템별 제작/정제 재료 매핑 배치 조회 |
 | `IDX_HA_AiActionLog_ProfileUndone` | `HA_AiActionLog(profile_id, undone, log_id)` | 프로필별 최근 AI 적용 내역 조회 및 1클릭 LIFO 되돌리기 |
+| `IDX_HA_CanonDict_TypeHash` | `HA_CanonicalDictionary(entity_type, ue_source_hash)` | `Game.locres` 가져올 때 UE5 `StrCrc32` 원문 해시 기준 비대사 엔티티 자동 매칭 |
+| `IDX_HA_CanonDict_TypeEn` | `HA_CanonicalDictionary(entity_type, name_en)` | 한영 병기 `(English)` 불변 원문 앵커 기반 고속 역검색 |
 
 ---
 

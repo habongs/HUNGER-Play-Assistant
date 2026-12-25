@@ -1,0 +1,6 @@
+3.5.3 3.13.17
+생성 문자열에 활성·비활성 이름 포함 False False
+ID_Med_BasicAmpoule 창고 None 분류 Medical 표시 보급품 허용 False 분류별 개수 {'turn_in_ready': 0, 'keep_store': 1, 'safe_sell': 0, 'verify_needed': 0} 예상 판매액 0
+ID_Med_BasicAmpoule 창고 0 분류 Medical 표시 보급품 허용 False 분류별 개수 {'turn_in_ready': 0, 'keep_store': 1, 'safe_sell': 0, 'verify_needed': 0} 예상 판매액 0
+실제 품목 수 900 한 페이지 반환 수 180 total 900 마지막 무기 분류 검색 1 직접 검색 1 1페이지 7회 ms [10.67, 10.5, 10.21, 10.59, 10.55, 10.65, 11.86] 중앙값 10.59
+실제 품목 수 5001 한 페이지 반환 수 180 total 5001 마지막 무기 분류 검색 1 직접 검색 1 1페이지 7회 ms [11.9, 11.97, 11.69, 11.3, 11.43, 12.89, 13.47] 중앙값 11.9

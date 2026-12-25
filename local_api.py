@@ -21,10 +21,11 @@ import mimetypes
 import os
 from pathlib import Path
 import re
+import sqlite3
 from typing import Any
 from urllib.parse import parse_qs, unquote, urlparse
 
-from core.api_service import AssistantAPIService
+from core.api_service import AssistantAPIService, ProfileConflictError
 from core.app_log import close_file_handlers, get_logger, setup_logging
 from core.asset_vault import get_vault_bytes, has_vault_asset
 from core.game_spec import GameSpec, get_active_game_spec
@@ -38,13 +39,17 @@ MAX_UPLOAD_BODY_BYTES = 48 * 1024 * 1024
 _LOCAL_ORIGIN_RE = re.compile(r"^https?://(127\.0\.0\.1|localhost)(:\d+)?$", re.IGNORECASE)
 _ITEM_STOCK_RE = re.compile(r"^/api/items/([^/]+)/stock$")
 _ITEM_PREF_RE = re.compile(r"^/api/items/([^/]+)/pref$")
+_ITEM_LOCATIONS_RE = re.compile(r"^/api/items/([^/]+)/locations$")
 _ITEM_DETAIL_RE = re.compile(r"^/api/items/([^/]+)$")
 _SAMPLE_IMAGE_RE = re.compile(r"^/api/samples/([^/]+)/image$")
 _SAMPLE_ITEM_RE = re.compile(r"^/api/samples/([^/]+)$")
 _RAID_ITEM_RE = re.compile(r"^/api/economy/raids/(\d+)$")
 _MAP_PINS_RE = re.compile(r"^/api/maps/([a-z_]+)/pins$")
+_MAP_ITEM_SPAWNS_RE = re.compile(r"^/api/maps/([a-z_]+)/item-spawns$")
 _MAP_BOOKMARKS_RE = re.compile(r"^/api/maps/([a-z_]+)/bookmarks$")
 _MAP_BOOKMARK_ITEM_RE = re.compile(r"^/api/maps/bookmarks/(\d+)$")
+_MAP_TEMP_BOOKMARKS_CLEAR_RE = re.compile(r"^/api/maps/([a-z_]+)/temp-bookmarks$")
+_MAP_TEMP_BOOKMARK_ITEM_RE = re.compile(r"^/api/maps/temp-bookmarks/(\d+)$")
 _MAP_IMAGE_RE = re.compile(r"^/api/maps/([a-z_]+)/image$")
 _METAFORGE_MAP_RE = re.compile(r"^/api/metaforge/maps/([a-z_-]+)$")
 _COSMETIC_ITEM_RE = re.compile(r"^/api/cosmetics/([^/]+)$")
@@ -224,16 +229,19 @@ def create_local_api_server(
                     self._send_json(HTTPStatus.OK, service.list_categories())
                 elif path == "/api/items":
                     hp = int(q1("high_price")) if q1("high_price") else None
-                    limit = int(q1("limit", "200"))
+                    limit = int(q1("limit", "500") or "500")
+                    offset = int(q1("offset", "0") or "0")
                     self._send_json(
                         HTTPStatus.OK,
                         service.list_items(
                             q=q1("q"),
                             category=q1("category"),
                             tier=q1("tier"),
+                            macro=q1("macro"),
                             only_needed=_parse_bool(q1("only_needed")),
                             high_price=hp,
                             limit=limit,
+                            offset=offset,
                         ),
                     )
                 elif path == "/api/quests":
@@ -261,6 +269,9 @@ def create_local_api_server(
                     self._send_json(HTTPStatus.OK, service.get_mastery_roadmap())
                 elif path == "/api/stash/sync-preview":
                     self._send_json(HTTPStatus.OK, service.get_stock_sync_preview())
+                elif path == "/api/mirror/board":
+                    hp = int(q1("high_price")) if q1("high_price") else None
+                    self._send_json(HTTPStatus.OK, service.get_mirror_board(high_price=hp))
                 elif path == "/api/ai/config":
                     self._send_json(HTTPStatus.OK, service.get_ai_config())
                 elif path == "/api/ai/history":
@@ -297,6 +308,8 @@ def create_local_api_server(
                 elif path == "/api/economy/raids":
                     limit = int(q1("limit", "40"))
                     self._send_json(HTTPStatus.OK, service.get_raid_analytics(limit=limit))
+                elif path == "/api/economy/shop-status":
+                    self._send_json(HTTPStatus.OK, service.get_shop_passive_status())
                 elif path == "/api/samples":
                     limit = int(q1("limit", "80"))
                     self._send_json(HTTPStatus.OK, service.get_samples_overview(limit=limit))
@@ -331,8 +344,26 @@ def create_local_api_server(
                     self._send_json(HTTPStatus.OK, service.get_translation_history(preview_limit=preview))
                 elif path == "/api/settings/overlay":
                     self._send_json(HTTPStatus.OK, service.get_overlay_settings())
+                elif path == "/api/diagnostics/hud":
+                    self._send_json(
+                        HTTPStatus.OK,
+                        service.get_hud_diagnostics(reset_stats=_parse_bool(q1("reset"))),
+                    )
+                elif path == "/api/backup/export":
+                    self._send_json(HTTPStatus.OK, service.export_personal_data_backup())
+                elif path == "/api/items/locations/search":
+                    lim = int(q1("limit", "30") or "30")
+                    self._send_json(
+                        HTTPStatus.OK,
+                        service.search_location_items(q=q1("q"), map_id=q1("map_id"), limit=lim),
+                    )
                 elif m := _MAP_PINS_RE.match(path):
                     self._send_json(HTTPStatus.OK, service.get_map_pins(m.group(1)))
+                elif m := _MAP_ITEM_SPAWNS_RE.match(path):
+                    self._send_json(HTTPStatus.OK, service.get_map_item_spawns_api(m.group(1), q1("item_id")))
+                elif m := _ITEM_LOCATIONS_RE.match(path):
+                    item_id = unquote(m.group(1))
+                    self._send_json(HTTPStatus.OK, service.get_item_locations(item_id, map_id=q1("map_id")))
                 elif m := _MAP_BOOKMARKS_RE.match(path):
                     self._send_json(HTTPStatus.OK, service.list_map_bookmarks(m.group(1)))
                 elif m := _MAP_IMAGE_RE.match(path):
@@ -363,10 +394,21 @@ def create_local_api_server(
                     self._send_json(HTTPStatus.NOT_FOUND, {"error": f"Unknown API endpoint: {path}"})
                 else:
                     self._send_static(path)
+            except ProfileConflictError as exc:
+                self._send_json(
+                    HTTPStatus.CONFLICT,
+                    {"error": str(exc), "code": "profile_conflict", "active_profile_id": service.store.active_profile_id},
+                )
             except KeyError as exc:
                 self._send_json(HTTPStatus.NOT_FOUND, {"error": str(exc)})
             except ValueError as exc:
                 self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+            except sqlite3.ProgrammingError as exc:
+                if getattr(service, "_closing", False) or "closed database" in str(exc).lower():
+                    self._send_json(HTTPStatus.SERVICE_UNAVAILABLE, {"status": "shutting_down"})
+                else:
+                    _LOG.exception("Unhandled SQLite error on %s %s", self.command, path)
+                    self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": f"Internal error: {exc}"})
             except Exception as exc:
                 _LOG.exception("Unhandled API error on %s %s", self.command, path)
                 self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": f"Internal error: {exc}"})
@@ -374,7 +416,11 @@ def create_local_api_server(
         def do_POST(self) -> None:
             path = urlparse(self.path).path
             try:
-                max_limit = MAX_UPLOAD_BODY_BYTES if path == "/api/onboarding/upload" else MAX_BODY_BYTES
+                max_limit = (
+                    MAX_UPLOAD_BODY_BYTES
+                    if path in ("/api/onboarding/upload", "/api/backup/import", "/api/items/locations/import")
+                    else MAX_BODY_BYTES
+                )
                 body = self._read_json_body(max_bytes=max_limit)
                 if path == "/api/profiles":
                     self._send_json(HTTPStatus.CREATED, service.create_profile(body))
@@ -398,6 +444,10 @@ def create_local_api_server(
                     self._send_json(HTTPStatus.OK, service.update_stash_config(body))
                 elif path == "/api/quests/auto-sync":
                     self._send_json(HTTPStatus.OK, service.auto_sync_quests_live())
+                elif path == "/api/quests/reset":
+                    self._send_json(HTTPStatus.OK, service.reset_repeatable_quests(body))
+                elif path == "/api/quests/undo":
+                    self._send_json(HTTPStatus.OK, service.undo_quest_changes(body))
                 elif path == "/api/stash/sync-preview":
                     self._send_json(
                         HTTPStatus.OK,
@@ -410,14 +460,20 @@ def create_local_api_server(
                     self._send_json(HTTPStatus.OK, service.commit_stock_sync_preview())
                 elif path == "/api/stash/sync-undo":
                     self._send_json(HTTPStatus.OK, service.undo_stock_sync())
+                elif path == "/api/mirror/config":
+                    self._send_json(HTTPStatus.OK, service.configure_mirror_board(body))
                 elif path == "/api/maps/pin-override":
                     self._send_json(HTTPStatus.OK, service.save_map_pin_override(body))
                 elif path == "/api/maps/pin-reset":
                     self._send_json(HTTPStatus.OK, service.reset_map_pin_override(body))
                 elif path == "/api/maps/bookmarks":
                     self._send_json(HTTPStatus.OK, service.save_map_bookmark(body))
+                elif path == "/api/maps/temp-bookmarks":
+                    self._send_json(HTTPStatus.OK, service.save_map_temp_bookmark(body))
                 elif path == "/api/settings/overlay":
                     self._send_json(HTTPStatus.OK, service.update_overlay_settings(body))
+                elif path == "/api/diagnostics/hud":
+                    self._send_json(HTTPStatus.OK, service.configure_hud_diagnostics(body))
                 elif path == "/api/ai/config":
                     self._send_json(HTTPStatus.OK, service.update_ai_config(body))
                 elif path == "/api/ai/plan":
@@ -436,6 +492,8 @@ def create_local_api_server(
                     self._send_json(HTTPStatus.OK, service.create_desktop_shortcut_action(body))
                 elif path == "/api/triage/deposit":
                     self._send_json(HTTPStatus.OK, service.deposit_triage(body))
+                elif path == "/api/triage/settle":
+                    self._send_json(HTTPStatus.OK, service.settle_raid(body))
                 elif path == "/api/vision/forget":
                     self._send_json(HTTPStatus.OK, service.forget_vision_templates(body))
                 elif path == "/api/vision/reassign":
@@ -454,6 +512,10 @@ def create_local_api_server(
                     self._send_json(HTTPStatus.OK, service.sync_metaforge_consensus(body))
                 elif path == "/api/translations/rollback":
                     self._send_json(HTTPStatus.OK, service.rollback_translations(body))
+                elif path == "/api/backup/import":
+                    self._send_json(HTTPStatus.OK, service.import_personal_data_backup(body))
+                elif path == "/api/items/locations/import":
+                    self._send_json(HTTPStatus.OK, service.import_item_location_html(body))
                 elif path == "/api/samples/hotkey":
                     self._send_json(
                         HTTPStatus.OK,
@@ -482,10 +544,21 @@ def create_local_api_server(
                     )
                 else:
                     self._send_json(HTTPStatus.NOT_FOUND, {"error": f"Unknown API endpoint: {path}"})
+            except ProfileConflictError as exc:
+                self._send_json(
+                    HTTPStatus.CONFLICT,
+                    {"error": str(exc), "code": "profile_conflict", "active_profile_id": service.store.active_profile_id},
+                )
             except KeyError as exc:
                 self._send_json(HTTPStatus.NOT_FOUND, {"error": str(exc)})
             except ValueError as exc:
                 self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+            except sqlite3.ProgrammingError as exc:
+                if getattr(service, "_closing", False) or "closed database" in str(exc).lower():
+                    self._send_json(HTTPStatus.SERVICE_UNAVAILABLE, {"status": "shutting_down"})
+                else:
+                    _LOG.exception("Unhandled SQLite error on %s %s", self.command, path)
+                    self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": f"Internal error: {exc}"})
             except Exception as exc:
                 _LOG.exception("Unhandled API error on %s %s", self.command, path)
                 self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": f"Internal error: {exc}"})
@@ -497,12 +570,13 @@ def create_local_api_server(
                 if m := _ITEM_STOCK_RE.match(path):
                     item_id = unquote(m.group(1))
                     kwargs: dict[str, Any] = {}
-                    if "stash" in body:
-                        kwargs["stash"] = body["stash"]
-                    if "bag" in body:
-                        kwargs["bag"] = body["bag"]
+                    for k in ("stash", "bag", "safe_pocket", "target", "locked", "recipe_known"):
+                        if k in body:
+                            kwargs[k] = body[k]
                     if not kwargs:
-                        raise ValueError("stash 또는 bag 필드가 필요합니다.")
+                        raise ValueError("변경할 재고 또는 목표·보호 필드가 필요합니다.")
+                    if "expected_profile_id" in body:
+                        kwargs["expected_profile_id"] = body["expected_profile_id"]
                     self._send_json(HTTPStatus.OK, service.update_item_stock(item_id, **kwargs))
                 elif m := _ITEM_PREF_RE.match(path):
                     item_id = unquote(m.group(1))
@@ -512,6 +586,8 @@ def create_local_api_server(
                             kwargs[k] = body[k]
                     if not kwargs:
                         raise ValueError("target, locked, recipe_known 중 하나 이상 필요합니다.")
+                    if "expected_profile_id" in body:
+                        kwargs["expected_profile_id"] = body["expected_profile_id"]
                     self._send_json(HTTPStatus.OK, service.update_item_pref(item_id, **kwargs))
                 elif path == "/api/quests/status":
                     self._send_json(
@@ -525,10 +601,21 @@ def create_local_api_server(
                     )
                 else:
                     self._send_json(HTTPStatus.NOT_FOUND, {"error": f"Unknown API endpoint: {path}"})
+            except ProfileConflictError as exc:
+                self._send_json(
+                    HTTPStatus.CONFLICT,
+                    {"error": str(exc), "code": "profile_conflict", "active_profile_id": service.store.active_profile_id},
+                )
             except KeyError as exc:
                 self._send_json(HTTPStatus.NOT_FOUND, {"error": str(exc)})
             except ValueError as exc:
                 self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+            except sqlite3.ProgrammingError as exc:
+                if getattr(service, "_closing", False) or "closed database" in str(exc).lower():
+                    self._send_json(HTTPStatus.SERVICE_UNAVAILABLE, {"status": "shutting_down"})
+                else:
+                    _LOG.exception("Unhandled SQLite error on %s %s", self.command, path)
+                    self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": f"Internal error: {exc}"})
             except Exception as exc:
                 _LOG.exception("Unhandled API error on %s %s", self.command, path)
                 self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": f"Internal error: {exc}"})
@@ -542,14 +629,29 @@ def create_local_api_server(
                     self._send_json(HTTPStatus.OK, service.delete_raid_record(int(m.group(1))))
                 elif m := _MAP_BOOKMARK_ITEM_RE.match(path):
                     self._send_json(HTTPStatus.OK, service.delete_map_bookmark(int(m.group(1))))
+                elif m := _MAP_TEMP_BOOKMARK_ITEM_RE.match(path):
+                    self._send_json(HTTPStatus.OK, service.delete_map_temp_bookmark(int(m.group(1))))
+                elif m := _MAP_TEMP_BOOKMARKS_CLEAR_RE.match(path):
+                    self._send_json(HTTPStatus.OK, service.clear_map_temp_bookmarks(m.group(1)))
                 elif m := _COSMETIC_ITEM_RE.match(path):
                     self._send_json(HTTPStatus.OK, service.delete_cosmetic(unquote(m.group(1))))
                 else:
                     self._send_json(HTTPStatus.NOT_FOUND, {"error": f"Unknown API endpoint: {path}"})
+            except ProfileConflictError as exc:
+                self._send_json(
+                    HTTPStatus.CONFLICT,
+                    {"error": str(exc), "code": "profile_conflict", "active_profile_id": service.store.active_profile_id},
+                )
             except KeyError as exc:
                 self._send_json(HTTPStatus.NOT_FOUND, {"error": str(exc)})
             except ValueError as exc:
                 self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+            except sqlite3.ProgrammingError as exc:
+                if getattr(service, "_closing", False) or "closed database" in str(exc).lower():
+                    self._send_json(HTTPStatus.SERVICE_UNAVAILABLE, {"status": "shutting_down"})
+                else:
+                    _LOG.exception("Unhandled SQLite error on %s %s", self.command, path)
+                    self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": f"Internal error: {exc}"})
             except Exception as exc:
                 _LOG.exception("Unhandled API error on %s %s", self.command, path)
                 self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": f"Internal error: {exc}"})

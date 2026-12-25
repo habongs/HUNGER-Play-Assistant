@@ -1,0 +1,33 @@
+백업 원본
+1 기본 캐릭터 창고·가방·금고 None None None
+2 X 창고·가방·금고 4 1 2
+복원 대상
+1 기본 캐릭터 창고·가방·금고 None None None
+2 Y 창고·가방·금고 9 1 7
+병합 후
+1 기본 캐릭터 창고·가방·금고 None None None
+2 Y 창고·가방·금고 9 1 7
+3 X 창고·가방·금고 4 1 2
+저장 도중 가방 쓰기 오류 주입
+IntegrityError mock failure
+1 기본 캐릭터 창고·가방·금고 None None None
+2 X 창고·가방·금고 4 1 2
+초기 품목 · 잠금/목표 없음 · 가방 1 · 금고 0 · 창고 0 또는 미등록
+ID_Food_FreshEgg Consumables 85 창고 0 판매 비교 후보 True keep_store 0
+ID_Food_FreshEgg Consumables 85 창고 None 확인 필요 False keep_store 0
+ID_Food_Flour Consumables 90 창고 0 판매 비교 후보 True keep_store 0
+ID_Food_Flour Consumables 90 창고 None 확인 필요 False keep_store 0
+ID_Med_Ampoule_Common Medical 120 창고 0 보급품 False keep_store 0
+ID_Med_Ampoule_Common Medical 120 창고 None 보급품 False keep_store 0
+ID_Med_BasicAmpoule Medical 260 창고 0 보급품 False keep_store 0
+ID_Med_BasicAmpoule Medical 260 창고 None 보급품 False keep_store 0
+ID_ArmorPatch_Common Armor 55 창고 0 직업 확인 False keep_store 0
+ID_ArmorPatch_Common Armor 55 창고 None 직업 확인 False keep_store 0
+ID_Key_Bronze Keys 650 창고 0 보관 권장 False keep_store 0
+ID_Key_Bronze Keys 650 창고 None 보관 권장 False keep_store 0
+ID_Key_Silver Keys 1450 창고 0 보관 권장 False keep_store 0
+ID_Key_Silver Keys 1450 창고 None 보관 권장 False keep_store 0
+ID_Key_Gold Keys 3200 창고 0 보관 권장 False keep_store 0
+ID_Key_Gold Keys 3200 창고 None 보관 권장 False keep_store 0
+extra Generic 100 창고 0 판매 비교 후보 True safe_sell 100
+extra Generic 100 창고 None 판매 비교 후보 True safe_sell 100

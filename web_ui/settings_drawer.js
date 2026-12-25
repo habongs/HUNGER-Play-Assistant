@@ -144,9 +144,35 @@ export async function renderSettingsDrawer({
           </div>
         </div>
 
+        <label class="field-label" style="display:block; margin-bottom:12px">
+          아이템 호버 표시 스킨 (시야 가림 최소화)
+          <select id="set-hover-skin" class="select-input" style="margin-top:4px; width:100%">
+            ${(ov.hover_skin_options || [
+              { key: "stamp", label: "초슬림 인-툴팁 스탬프 (1~2줄 미니 배지 · 권장)" },
+              { key: "compact", label: "0.8초 컴팩트 카드 (3~4줄 핵심 요약)" },
+              { key: "full", label: "상세 분석 카드 (전체 퀘스트·재고 줄 표시)" },
+            ])
+              .map(
+                (opt) =>
+                  `<option value="${esc(opt.key)}" ${(ov.hover_skin || "stamp") === opt.key ? "selected" : ""}>${esc(opt.label)}</option>`
+              )
+              .join("")}
+          </select>
+        </label>
+
+        <div style="margin-bottom:12px">
+          <div class="row-between">
+            <span class="field-label">숙련(<kbd>[</kbd>) 오버레이 불투명도 (우측 강화 버튼 비침범)</span>
+            <span class="mono" id="set-mastery-alpha-val" style="color:#2DD4BF; font-weight:700">${ov.mastery_alpha_pct ?? 74}%</span>
+          </div>
+          <div class="range-row" style="margin-top:4px">
+            <input id="set-mastery-alpha" type="range" min="35" max="95" step="5" value="${ov.mastery_alpha_pct ?? 74}" />
+          </div>
+        </div>
+
         <label style="display:flex; align-items:center; gap:8px; cursor:pointer; margin-bottom:10px">
-          <input id="set-compact" type="checkbox" ${ov.hover_compact ? "checked" : ""} />
-          <span><strong>0.8초 컴팩트 Verdict 호버 카드</strong> (핵심 결론 우선)</span>
+          <input id="set-capture-visible" type="checkbox" ${ov.capture_visible ? "checked" : ""} />
+          <span><strong>녹화·화면공유(OBS/Windows 녹화)에 오버레이 표시</strong> <span class="muted" style="font-size:11px">(기본 OFF = 슬롯·호버·지도·성장 캡처 숨김 / 상단 방향 HUD는 회전 프레임 보호용 직접 합성 유지)</span></span>
         </label>
 
         <label style="display:flex; align-items:center; gap:8px; cursor:pointer; margin-bottom:12px">
@@ -166,8 +192,32 @@ export async function renderSettingsDrawer({
           </select>
         </label>
 
+        <label style="display:flex; align-items:center; gap:8px; cursor:pointer; margin-bottom:8px">
+          <input id="set-map-auto" type="checkbox" ${ov.map_auto_open !== false ? "checked" : ""} />
+          <span><strong>인게임 지도(M) 열 때 지도 오버레이 자동 표시</strong> (<kbd>Alt+]</kbd>로 인게임 자동/수동 전환)</span>
+        </label>
+
+        <label style="display:flex; align-items:center; gap:8px; cursor:pointer; margin-bottom:8px">
+          <input id="set-compass-hud" type="checkbox" ${ov.compass_hud_enabled !== false ? "checked" : ""} />
+          <span><strong>상단 방향 HUD (나침반) 오버레이</strong> (임시·영구 북마크 방향·거리 실시간 정렬)</span>
+        </label>
+
+        <label style="display:flex; align-items:center; gap:8px; cursor:pointer; margin-bottom:8px; padding-left:18px">
+          <input id="set-compass-quests" type="checkbox" ${ov.compass_show_quests !== false ? "checked" : ""} />
+          <span>상단 방향 HUD에 <strong>현재 맵 진행 중 퀘스트 방향·거리</strong> 함께 표시 (<kbd>Alt+C</kbd>로 인게임 내 핑만 보기 전환)</span>
+        </label>
+
+        <label class="field-label" style="display:block; margin-bottom:12px; padding-left:18px">
+          상단 방향 HUD 렌더링 엔진 (단일 모니터 프레임 보호)
+          <select id="set-compass-mode" class="select-input" style="margin-top:4px; width:100%">
+            <option value="sidecar" ${(ov.compass_mode || "dcomp") === "sidecar" ? "selected" : ""}>네이티브 사이드카 엔진 (안 B Zero-GIL · 기하학적 WDA_NONE · 권장)</option>
+            <option value="dcomp" ${(ov.compass_mode || "dcomp") === "dcomp" ? "selected" : ""}>DirectComposition + D3D11 GPU 합성</option>
+            <option value="single_argb" ${(ov.compass_mode || "dcomp") === "single_argb" ? "selected" : ""}>단일 창 Win32 ARGB 레이어 (호환 모드)</option>
+          </select>
+        </label>
+
         <label class="field-label" style="display:block; margin-bottom:12px">
-          인게임 지도 영구 북마크 단축키 (] 지도 열린 동안만 작동 · 60%/텐키리스 지원)
+          인게임 지도 영구 북마크 단축키 (지도 열린 동안 작동 · SQLite 영구 저장)
           <select id="set-map-bm-key" class="select-input" style="margin-top:4px; width:100%">
             ${(ov.map_bookmark_key_options || [
               { key: "alt_b", label: "Alt + B (권장 · 60%/텐키리스 포함 모든 키보드)" },
@@ -181,6 +231,41 @@ export async function renderSettingsDrawer({
               .map(
                 (opt) =>
                   `<option value="${esc(opt.key)}" ${(ov.map_bookmark_key || "alt_b") === opt.key ? "selected" : ""}>${esc(opt.label)}</option>`
+              )
+              .join("")}
+          </select>
+        </label>
+
+        <label class="field-label" style="display:block; margin-bottom:12px">
+          인게임 지도 이번 판 임시 경유지 단축키 (①→②→③ 순서 자동 부여 · <kbd>Alt+N</kbd> 우선 목표 전환)
+          <select id="set-map-temp-bm-key" class="select-input" style="margin-top:4px; width:100%">
+            ${(ov.map_temp_bookmark_key_options || [
+              { key: "mmb", label: "마우스 휠 클릭 + Alt+T (권장 · 한 손 핑 찍기/해제)" },
+              { key: "alt_t", label: "Alt + T (60%/텐키리스 포함 모든 키보드)" },
+              { key: "t", label: "T (지도 열린 동안 단독 키)" },
+              { key: "off", label: "사용 안 함" },
+            ])
+              .map(
+                (opt) =>
+                  `<option value="${esc(opt.key)}" ${(ov.map_temp_bookmark_key || "mmb") === opt.key ? "selected" : ""}>${esc(opt.label)}</option>`
+              )
+              .join("")}
+          </select>
+        </label>
+
+        <label class="field-label" style="display:block; margin-bottom:12px">
+          인게임 지도 북마크 간편 삭제 단축키 (영구·임시 북마크 핀에 커서를 올린 뒤 누름)
+          <select id="set-map-del-bm-key" class="select-input" style="margin-top:4px; width:100%">
+            ${(ov.map_bookmark_delete_key_options || [
+              { key: "del_or_alt_x", label: "Delete 또는 Alt + X (권장 · 풀배열 + 60%/텐키리스 모두 호환)" },
+              { key: "alt_x", label: "Alt + X (60%/텐키리스 권장)" },
+              { key: "delete", label: "Delete 단독 키" },
+              { key: "backspace", label: "Backspace (지도 열린 동안 호버 삭제)" },
+              { key: "off", label: "인게임 삭제 단축키 끄기 (웹 지도에서만 삭제)" },
+            ])
+              .map(
+                (opt) =>
+                  `<option value="${esc(opt.key)}" ${(ov.map_bookmark_delete_key || "del_or_alt_x") === opt.key ? "selected" : ""}>${esc(opt.label)}</option>`
               )
               .join("")}
           </select>
@@ -240,6 +325,42 @@ export async function renderSettingsDrawer({
       </div>
 
       <div class="settings-section">
+        <div class="row-between" style="margin-bottom:6px">
+          <h3 style="margin:0">보유 캐릭터 프로필 관리 (${(state.profiles || []).length}개)</h3>
+          <span class="muted" style="font-size:11px">최소 1개 유지</span>
+        </div>
+        <div style="display:flex; flex-direction:column; gap:6px; margin-bottom:12px">
+          ${(state.profiles || [])
+            .map((p) => {
+              const canDel = (state.profiles || []).length > 1;
+              return `
+                <div class="row-between" style="padding:6px 8px; border:1px solid var(--border); border-radius:8px; gap:8px">
+                  <div style="display:flex; flex-direction:column; gap:2px; min-width:0">
+                    <strong style="font-size:12.5px; color:${p.is_active ? "var(--green)" : "var(--text-0)"}">${esc(p.display_tag || p.profile_name)}</strong>
+                    <span class="muted mono" style="font-size:11px">ID #${p.profile_id} · ${esc(p.character_key)} Lv.${p.character_level}</span>
+                  </div>
+                  <div class="chip-row" style="gap:6px; flex-shrink:0">
+                    ${
+                      p.is_active
+                        ? `<span class="badge badge-essential">현재 활성</span>`
+                        : `<button type="button" class="btn btn-ghost btn-sm" data-switch-prof="${p.profile_id}">전환</button>`
+                    }
+                    <button
+                      type="button"
+                      class="btn btn-ghost btn-sm"
+                      data-delete-prof="${p.profile_id}"
+                      data-delete-prof-name="${esc(p.display_tag || p.profile_name)}"
+                      style="color:${canDel ? "var(--red)" : "var(--text-2)"}"
+                      ${canDel ? "" : 'disabled title="최소 1개의 프로필은 남겨야 합니다"'}
+                    >
+                      삭제
+                    </button>
+                  </div>
+                </div>
+              `;
+            })
+            .join("")}
+        </div>
         <h3>새 캐릭터 프로필 추가</h3>
         <div style="display:flex; flex-direction:column; gap:8px">
           <input id="np-name" class="text-input" placeholder="프로필 별명 (예: 부캐 에바)" />
@@ -276,6 +397,25 @@ export async function renderSettingsDrawer({
           <input id="set-min-tray" type="checkbox" ${launcherCfg.start_minimized_to_tray ? "checked" : ""} />
           <span><strong>PlayAssistant.exe 실행 시 시스템 트레이로 조용히 시작</strong></span>
         </label>
+      </div>
+
+      <div class="settings-section">
+        <div class="row-between" style="margin-bottom:6px">
+          <h3 style="margin:0">PC 간 개인 데이터 1클릭 백업 · 복원 (JSON)</h3>
+          <span class="badge badge-essential">마스터 DB·키 제외 안전 포맷</span>
+        </div>
+        <div class="muted" style="font-size:11.5px; margin-bottom:8px">
+          설계 PC ↔ 게이밍 PC 간 캐릭터 프로필·창고/가방 재고·퀘스트·숙련 트리·외형 소모 현황·지도 영구 북마크·출격 기록·학습된 아이콘만 휴대용 JSON으로 내보내고 복원합니다 (복원 직전 자동 <code>.bak</code> 스냅샷 생성).
+        </div>
+        <div class="chip-row" style="gap:6px; flex-wrap:wrap">
+          <button type="button" class="btn btn-primary btn-sm" id="btn-export-personal-backup">개인 데이터 JSON 다운로드</button>
+          <select id="sel-backup-import-mode" class="select-input" style="width:auto; min-width:170px; height:30px; font-size:12px">
+            <option value="merge" selected>안전 병합 복원 (권장 · 양쪽 PC 통합)</option>
+            <option value="replace">전체 덮어쓰기 복원 (백업 상태로 교체)</option>
+          </select>
+          <button type="button" class="btn btn-ghost btn-sm" id="btn-import-personal-backup">백업 JSON 파일 선택 복원</button>
+          <input type="file" id="inp-import-personal-backup" accept=".json,application/json" style="display:none" />
+        </div>
       </div>
 
       <div class="settings-section">
@@ -339,6 +479,10 @@ export async function renderSettingsDrawer({
     rng.addEventListener("input", () => {
       document.getElementById("set-alpha-val").textContent = `${rng.value}%`;
     });
+    const mastRng = document.getElementById("set-mastery-alpha");
+    mastRng.addEventListener("input", () => {
+      document.getElementById("set-mastery-alpha-val").textContent = `${mastRng.value}%`;
+    });
     const hudRng = document.getElementById("set-hud-alpha");
     hudRng.addEventListener("input", () => {
       document.getElementById("set-hud-alpha-val").textContent = `${hudRng.value}%`;
@@ -351,13 +495,23 @@ export async function renderSettingsDrawer({
 
     document.getElementById("btn-save-overlay-set").addEventListener("click", async () => {
       try {
+        const chosenSkin = document.getElementById("set-hover-skin").value;
         const res = await api.updateOverlaySettings({
           high_price: Number(document.getElementById("set-high-price").value),
           future_alpha_pct: Number(rng.value),
-          hover_compact: document.getElementById("set-compact").checked,
+          hover_skin: chosenSkin,
+          hover_compact: chosenSkin !== "full",
+          mastery_alpha_pct: Number(mastRng.value),
+          capture_visible: document.getElementById("set-capture-visible").checked,
           protect_prof_mats: document.getElementById("set-prot-prof").checked,
           radial_key: document.getElementById("set-radial-key").value,
           map_bookmark_key: document.getElementById("set-map-bm-key").value,
+          map_temp_bookmark_key: document.getElementById("set-map-temp-bm-key").value,
+          map_bookmark_delete_key: document.getElementById("set-map-del-bm-key").value,
+          map_auto_open: document.getElementById("set-map-auto").checked,
+          compass_hud_enabled: document.getElementById("set-compass-hud").checked,
+          compass_show_quests: document.getElementById("set-compass-quests").checked,
+          compass_mode: document.getElementById("set-compass-mode")?.value || "sidecar",
           hotkey_hud_enabled: document.getElementById("set-hotkey-hud").checked,
           hotkey_hud_corner: document.getElementById("set-hud-corner").value,
           hotkey_hud_alpha_pct: Number(hudRng.value),
@@ -369,6 +523,46 @@ export async function renderSettingsDrawer({
       } catch (err) {
         toast(err.message, "err");
       }
+    });
+
+    document.querySelectorAll("[data-switch-prof]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        try {
+          const pid = Number(btn.getAttribute("data-switch-prof"));
+          await api.switchProfile(pid);
+          toast("캐릭터 프로필을 전환했습니다.");
+          await loadCoreState();
+          await loadCurrentViewData();
+          renderView();
+          await reopenSelf();
+        } catch (err) {
+          toast(err.message, "err");
+        }
+      });
+    });
+
+    document.querySelectorAll("[data-delete-prof]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const pid = Number(btn.getAttribute("data-delete-prof"));
+        const pName = btn.getAttribute("data-delete-prof-name") || `#${pid}`;
+        if (
+          !window.confirm(
+            `'${pName}' 프로필과 해당 캐릭터의 재고·퀘스트·숙련 기록을 삭제할까요?\n(남아 있는 다른 캐릭터 프로필 데이터는 100% 보존됩니다.)`
+          )
+        ) {
+          return;
+        }
+        try {
+          const res = await api.deleteProfile(pid);
+          toast(`프로필을 삭제했습니다 (현재 활성: ${res.active?.profile_name || "자동 전환"}).`);
+          await loadCoreState();
+          await loadCurrentViewData();
+          renderView();
+          await reopenSelf();
+        } catch (err) {
+          toast(err.message, "err");
+        }
+      });
     });
 
     document.getElementById("btn-create-prof").addEventListener("click", async () => {
@@ -433,6 +627,57 @@ export async function renderSettingsDrawer({
         closeDrawer();
         if (openGameHub) openGameHub(true);
       });
+    });
+
+    document.getElementById("btn-export-personal-backup")?.addEventListener("click", async (ev) => {
+      const btn = ev.currentTarget;
+      btn.disabled = true;
+      try {
+        const data = await api.exportPersonalBackup();
+        const blob = new Blob([JSON.stringify(data, null, 2)], { type: "application/json;charset=utf-8" });
+        const url = URL.createObjectURL(blob);
+        const stamp = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = `play_assistant_personal_backup_${stamp}.json`;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 1500);
+        toast("개인 데이터 JSON 백업 파일을 다운로드했습니다.");
+      } catch (err) {
+        toast(err.message, "err");
+      } finally {
+        btn.disabled = false;
+      }
+    });
+
+    const backupFileInp = document.getElementById("inp-import-personal-backup");
+    document.getElementById("btn-import-personal-backup")?.addEventListener("click", () => backupFileInp?.click());
+    backupFileInp?.addEventListener("change", async () => {
+      const file = backupFileInp.files?.[0];
+      if (!file) return;
+      const mode = document.getElementById("sel-backup-import-mode")?.value || "merge";
+      if (mode === "replace" && !window.confirm("현재 PC의 개인 프로필·재고·북마크를 선택한 백업 JSON으로 완전히 교체할까요? (복원 전 자동 .bak 백업이 생성됩니다)")) {
+        backupFileInp.value = "";
+        return;
+      }
+      try {
+        const rawText = await file.text();
+        const parsed = JSON.parse(rawText);
+        const res = await api.importPersonalBackup({ mode, backup: parsed });
+        const profCnt = res.restored_counts?.HA_UserProfile ?? 0;
+        const stashCnt = res.restored_counts?.HA_StashInventory ?? 0;
+        toast(`개인 데이터 복원 완료 (${mode === "merge" ? "안전 병합" : "덮어쓰기"} · 프로필 ${profCnt}개 · 재고 ${stashCnt}건)`);
+        await loadCoreState();
+        await loadCurrentViewData();
+        renderView();
+        await reopenSelf();
+      } catch (err) {
+        toast(`백업 복원 실패: ${err.message}`, "err");
+      } finally {
+        backupFileInp.value = "";
+      }
     });
 
     document.getElementById("btn-set-auto-onboard")?.addEventListener("click", async (ev) => {

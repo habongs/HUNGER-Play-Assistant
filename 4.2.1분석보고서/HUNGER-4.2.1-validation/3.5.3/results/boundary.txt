@@ -1,0 +1,35 @@
+
+stats_failure
+start stock (5, 2, 1) raids 0 connection open transaction False
+IntegrityError test stats failure
+result stock (6, 0, 0) raids 0 connection open transaction False
+undo ('stash', 2)
+undo stock (5, 2, 0) raids 0 connection open transaction False
+
+safe_failure
+start stock (5, 2, 1) raids 0 connection open transaction False
+candidates main/safe 1 1
+IntegrityError test safe failure
+result stock (5, 4, 1) raids 0 connection open transaction False
+undo ('bag', 1)
+undo stock (5, 2, 1) raids 0 connection open transaction False
+
+equal_loadouts
+start stock (5, 2, 1) raids 0 connection open transaction False
+event_1 1bc65da4e8fad39ceca8 dedup=None stock (8, 0, 0) raids 1 connection open transaction False
+event_2 1bc65da4e8fad39ceca8 dedup=None stock (11, 0, 0) raids 1 connection open transaction False
+result stock (11, 0, 0) raids 1 connection open transaction False
+undo ('stash', 3)
+undo stock (8, 2, 1) raids 0 connection open transaction False
+
+one_empty_slot
+start stock (5, 2, 1) raids 0 connection open transaction False
+candidates 1
+changed 1
+result stock (5, 0, 1) raids 0 connection open transaction False
+
+stale_repeat
+start stock (5, 2, 1) raids 0 connection open transaction False
+event_1 1bc65da4e8fad39ceca8 dedup=None stock (8, 0, 0) raids 1 connection open transaction False
+new raid inserted same 2+1, previous web request replayed (no settlement_id in UI)
+result stock (11, 0, 0) raids 1 connection open transaction False

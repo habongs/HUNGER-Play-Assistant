@@ -1,11 +1,14 @@
 """One-shot Windows OCR and the shared, local PowerShell image routines."""
 
 from concurrent.futures import CancelledError
+import atexit
 import json
 import os
 from pathlib import Path
+import struct
 import subprocess
 import sys
+import threading
 import time
 
 
@@ -63,7 +66,10 @@ function Get-Frame($inputData, $allowCapture) {
     }
     if ($region) {
         $rect = [Drawing.Rectangle]::new($region[0], $region[1], $region[2], $region[3])
-        if (-not $bounds.Contains($rect)) { exit 13 }
+        if (-not $bounds.Contains($rect)) {
+            if ($allowCapture -and (-not $file)) { return }
+            exit 13
+        }
     } elseif ($file) {
         $rect = $bounds
     } else {
@@ -84,7 +90,11 @@ function Get-Frame($inputData, $allowCapture) {
                                 $rect, [Drawing.GraphicsUnit]::Pixel)
         } else {
             if ($allowCapture -and -not (& $allowCapture)) { return }
-            $graphics.CopyFromScreen($rect.Location, [Drawing.Point]::Empty, $rect.Size)
+            try {
+                $graphics.CopyFromScreen($rect.Location, [Drawing.Point]::Empty, $rect.Size)
+            } catch [System.ComponentModel.Win32Exception] {
+                return
+            }
             if ($allowCapture -and -not (& $allowCapture)) { return }
         }
         $ok = $true
@@ -770,3 +780,352 @@ def recognize_boxes(*, path=None, region=None, language="auto", cancel=None) -> 
     except (UnicodeDecodeError, json.JSONDecodeError, TypeError, ValueError):
         pass
     raise RuntimeError("Windows OCR 박스 응답을 읽지 못했습니다.")
+
+
+# Persistent warm in-memory WinRT OCR pipe daemon (zero temp PNG disk I/O, zero per-scan PowerShell cold spawn).
+_WARM_DAEMON_SCRIPT = r"""
+$ErrorActionPreference = 'Stop'
+[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+Add-Type -AssemblyName System.Runtime.WindowsRuntime
+Add-Type -AssemblyName System.Web.Extensions
+$js = [System.Web.Script.Serialization.JavaScriptSerializer]::new()
+$ocr = [Windows.Media.Ocr.OcrEngine, Windows.Foundation, ContentType=WindowsRuntime]
+$bitmap = [Windows.Graphics.Imaging.SoftwareBitmap, Windows.Foundation, ContentType=WindowsRuntime]
+$resultType = [Windows.Media.Ocr.OcrResult, Windows.Foundation, ContentType=WindowsRuntime]
+
+$languages = $ocr::AvailableRecognizerLanguages
+$engines = @{}
+foreach ($tag in @('ko', 'en')) {
+    $langObj = $languages | Where-Object { $_.LanguageTag.Split('-')[0] -eq $tag } | Select-Object -First 1
+    if ($langObj) {
+        $eng = $ocr::TryCreateFromLanguage($langObj)
+        if ($eng) { $engines[$tag] = $eng }
+    }
+}
+if ($engines.Count -eq 0) { exit 10 }
+
+$asTaskMethod = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object {
+    $_.Name -eq 'AsTask' -and $_.IsGenericMethod -and $_.GetParameters().Count -eq 1 -and
+    $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1'
+} | Select-Object -First 1).MakeGenericMethod($resultType)
+
+$maxDim = [int]$ocr::MaxImageDimension
+$inStream = [Console]::OpenStandardInput()
+$br = [System.IO.BinaryReader]::new($inStream)
+
+while ($true) {
+    $hdrLenBytes = $br.ReadBytes(4)
+    if ($null -eq $hdrLenBytes -or $hdrLenBytes.Length -lt 4) { break }
+    $hdrLen = [BitConverter]::ToInt32($hdrLenBytes, 0)
+    if ($hdrLen -le 0 -or $hdrLen -gt 65536) { break }
+    $metaBytes = $br.ReadBytes($hdrLen)
+    if ($null -eq $metaBytes -or $metaBytes.Length -lt $hdrLen) { break }
+    $req = ConvertFrom-Json ([Text.Encoding]::UTF8.GetString($metaBytes))
+    $w = [int]$req.w
+    $h = [int]$req.h
+    if ($w -le 0 -or $h -le 0) {
+        try {
+            $warmEng = if ($engines.ContainsKey('ko')) { $engines['ko'] } else { $engines['en'] }
+            $warmBuf = [Runtime.InteropServices.WindowsRuntime.WindowsRuntimeBufferExtensions]::AsBuffer([byte[]]::new(16 * 16 * 4))
+            $warmPix = $bitmap::CreateCopyFromBuffer($warmBuf, [Windows.Graphics.Imaging.BitmapPixelFormat]::Bgra8, 16, 16, [Windows.Graphics.Imaging.BitmapAlphaMode]::Ignore)
+            [void]$asTaskMethod.Invoke($null, @($warmEng.RecognizeAsync($warmPix))).GetAwaiter().GetResult()
+            $warmPix.Dispose()
+            [void]$js.Serialize('ok')
+        } catch {}
+        [Console]::Out.WriteLine('{"ok":true}')
+        [Console]::Out.Flush()
+        continue
+    }
+    $byteCount = $w * $h * 4
+    $raw = $br.ReadBytes($byteCount)
+    if ($null -eq $raw -or $raw.Length -lt $byteCount) { break }
+
+    try {
+        if ($w -gt $maxDim -or $h -gt $maxDim -or ($w * [long]$h) -gt 16777216) {
+            [Console]::Out.WriteLine('{"error":"dimension_limit"}')
+            [Console]::Out.Flush()
+            continue
+        }
+        $reqLang = [string]$req.lang
+        $engine = $null
+        if ($reqLang -eq 'auto' -or -not $reqLang) {
+            if ($engines.ContainsKey('ko')) { $engine = $engines['ko'] }
+            elseif ($engines.ContainsKey('en')) { $engine = $engines['en'] }
+        } else {
+            if ($engines.ContainsKey($reqLang)) { $engine = $engines[$reqLang] }
+            elseif ($engines.ContainsKey('ko')) { $engine = $engines['ko'] }
+            elseif ($engines.ContainsKey('en')) { $engine = $engines['en'] }
+        }
+        if (-not $engine) {
+            [Console]::Out.WriteLine('{"error":"no_engine"}')
+            [Console]::Out.Flush()
+            continue
+        }
+        $buffer = [Runtime.InteropServices.WindowsRuntime.WindowsRuntimeBufferExtensions]::AsBuffer($raw)
+        $pixels = $bitmap::CreateCopyFromBuffer(
+            $buffer,
+            [Windows.Graphics.Imaging.BitmapPixelFormat]::Bgra8,
+            $w,
+            $h,
+            [Windows.Graphics.Imaging.BitmapAlphaMode]::Ignore
+        )
+        try {
+            $task = $asTaskMethod.Invoke($null, @($engine.RecognizeAsync($pixels)))
+            $res = $task.GetAwaiter().GetResult()
+            $sb = [System.Text.StringBuilder]::new(2048)
+            if ([bool]$req.boxes) {
+                [void]$sb.Append('{"boxes":[')
+                $first = $true
+                foreach ($line in $res.Lines) {
+                    $x0 = [double]::PositiveInfinity; $y0 = [double]::PositiveInfinity
+                    $x1 = [double]::NegativeInfinity; $y1 = [double]::NegativeInfinity
+                    $wcnt = 0
+                    foreach ($wd in $line.Words) {
+                        $r = $wd.BoundingRect
+                        if ($r.X -lt $x0) { $x0 = $r.X }
+                        if ($r.Y -lt $y0) { $y0 = $r.Y }
+                        $rx1 = $r.X + $r.Width
+                        $ry1 = $r.Y + $r.Height
+                        if ($rx1 -gt $x1) { $x1 = $rx1 }
+                        if ($ry1 -gt $y1) { $y1 = $ry1 }
+                        $wcnt++
+                    }
+                    if ($wcnt -eq 0 -or [double]::IsInfinity($x0)) { continue }
+                    if (-not $first) { [void]$sb.Append(',') }
+                    $first = $false
+                    $bx = [int][Math]::Round($x0)
+                    $by = [int][Math]::Round($y0)
+                    $bw = [int][Math]::Max(1, [Math]::Round($x1 - $x0))
+                    $bh = [int][Math]::Max(1, [Math]::Round($y1 - $y0))
+                    [void]$sb.Append('{"text":').Append($js.Serialize([string]$line.Text)).Append(',"x":').Append($bx).Append(',"y":').Append($by).Append(',"w":').Append($bw).Append(',"h":').Append($bh).Append('}')
+                }
+                [void]$sb.Append(']}')
+            } else {
+                [void]$sb.Append('{"lines":[')
+                $first = $true
+                foreach ($line in $res.Lines) {
+                    if (-not $first) { [void]$sb.Append(',') }
+                    $first = $false
+                    [void]$sb.Append($js.Serialize([string]$line.Text))
+                }
+                [void]$sb.Append(']}')
+            }
+            [Console]::Out.WriteLine($sb.ToString())
+            [Console]::Out.Flush()
+        } finally {
+            $pixels.Dispose()
+        }
+    } catch {
+        [Console]::Out.WriteLine('{"error":' + $js.Serialize([string]$_.Exception.Message) + '}')
+        [Console]::Out.Flush()
+    }
+}
+"""
+
+
+class _WarmInMemoryOcrWorker:
+    """Thread-safe persistent PowerShell WinRT OCR pipe worker."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._proc: subprocess.Popen | None = None
+
+    def _ensure_started_locked(self) -> subprocess.Popen:
+        if self._proc is not None and self._proc.poll() is None:
+            return self._proc
+        self._close_locked()
+        proc = _start_worker(_WARM_DAEMON_SCRIPT, "{}", interactive=True)
+        # Verify readiness ping so startup cost is paid during prewarm, not during gameplay
+        ping_hdr = b'{"w":0,"h":0,"lang":"ko","boxes":false}'
+        assert proc.stdin is not None and proc.stdout is not None
+        proc.stdin.write(struct.pack("<I", len(ping_hdr)) + ping_hdr)
+        proc.stdin.flush()
+        line = proc.stdout.readline()
+        if not line:
+            try:
+                proc.kill()
+            except OSError:
+                pass
+            raise RuntimeError("Windows Warm OCR 워커 초기화 실패.")
+        self._proc = proc
+        return proc
+
+    def _close_locked(self) -> None:
+        proc = self._proc
+        self._proc = None
+        if proc is None:
+            return
+        try:
+            if proc.stdin:
+                proc.stdin.close()
+        except OSError:
+            pass
+        try:
+            if proc.poll() is None:
+                proc.kill()
+                proc.communicate(timeout=0.5)
+        except Exception:
+            pass
+
+    def close(self) -> None:
+        with self._lock:
+            self._close_locked()
+
+    def prewarm(self) -> bool:
+        if sys.platform != "win32":
+            return False
+        with self._lock:
+            try:
+                self._ensure_started_locked()
+                return True
+            except Exception:
+                self._close_locked()
+                return False
+
+    def request_bgra(
+        self,
+        bgra_buf,
+        width: int,
+        height: int,
+        *,
+        language: str = "ko",
+        want_boxes: bool = False,
+        cancel=None,
+    ) -> dict:
+        if cancel is not None and cancel.is_set():
+            raise CancelledError()
+        lang = _LANGUAGES.get(str(language).lower())
+        if lang is None:
+            raise ValueError("OCR 언어는 자동, 한국어 또는 영어를 선택하세요.")
+        hdr = json.dumps(
+            {"w": int(width), "h": int(height), "lang": lang, "boxes": bool(want_boxes)},
+            separators=(",", ":"),
+        ).encode("utf-8")
+        prefix = struct.pack("<I", len(hdr)) + hdr
+
+        with self._lock:
+            if cancel is not None and cancel.is_set():
+                raise CancelledError()
+            last_err: Exception | None = None
+            for _attempt in range(2):
+                try:
+                    proc = self._ensure_started_locked()
+                    assert proc.stdin is not None and proc.stdout is not None
+                    proc.stdin.write(prefix)
+                    proc.stdin.write(bgra_buf)
+                    proc.stdin.flush()
+                    raw_line = proc.stdout.readline()
+                    if not raw_line:
+                        raise RuntimeError("Warm OCR 파이프가 예기치 않게 종료되었습니다.")
+                    parsed = json.loads(raw_line.decode("utf-8-sig"))
+                    if not isinstance(parsed, dict):
+                        raise RuntimeError("Warm OCR 응답 형식 오류.")
+                    if "error" in parsed and parsed["error"]:
+                        raise RuntimeError(f"Warm OCR 오류: {parsed['error']}")
+                    if cancel is not None and cancel.is_set():
+                        raise CancelledError()
+                    return parsed
+                except CancelledError:
+                    raise
+                except Exception as exc:
+                    last_err = exc
+                    self._close_locked()
+            raise RuntimeError(f"Warm OCR 실행 실패: {last_err}")
+
+
+SHARED_WARM_OCR = _WarmInMemoryOcrWorker()
+atexit.register(SHARED_WARM_OCR.close)
+_PREWARM_STARTED = False
+_PREWARM_LOCK = threading.Lock()
+
+
+def prewarm_ocr_async() -> None:
+    """Pre-spawn the persistent WinRT OCR pipe worker on a daemon thread so the first '[' scan is instant."""
+    global _PREWARM_STARTED
+    if sys.platform != "win32":
+        return
+    with _PREWARM_LOCK:
+        if _PREWARM_STARTED:
+            return
+        _PREWARM_STARTED = True
+    threading.Thread(target=SHARED_WARM_OCR.prewarm, name="WarmWinRtOcrPrewarm", daemon=True).start()
+
+
+def recognize_bgr_warm(
+    bgr_or_gray,
+    *,
+    language: str = "ko",
+    want_boxes: bool = False,
+    cancel=None,
+) -> list:
+    """Run in-memory WinRT OCR directly on a NumPy BGR/BGRA/Gray array via SHARED_WARM_OCR (zero disk I/O)."""
+    import numpy as np
+
+    if cancel is not None and cancel.is_set():
+        raise CancelledError()
+    if bgr_or_gray is None or getattr(bgr_or_gray, "size", 0) == 0:
+        return []
+    arr = np.asarray(bgr_or_gray, dtype=np.uint8)
+    # Match legacy win_ocr._SCRIPT behavior: 2x bilinear enlargement for small line crops (w * h <= 524288)
+    if not want_boxes and arr.ndim in (2, 3):
+        ah, aw = int(arr.shape[0]), int(arr.shape[1])
+        if 0 < (aw * ah) <= 524288 and (2 * aw) <= 4096 and (2 * ah) <= 4096:
+            from PIL import Image
+
+            arr = np.asarray(
+                Image.fromarray(arr).resize((2 * aw, 2 * ah), Image.Resampling.BILINEAR),
+                dtype=np.uint8,
+            )
+    if arr.ndim == 2:
+        h, w = arr.shape
+        bgra = np.empty((h, w, 4), dtype=np.uint8)
+        bgra[..., 0] = arr
+        bgra[..., 1] = arr
+        bgra[..., 2] = arr
+        bgra[..., 3] = 255
+    elif arr.ndim == 3 and arr.shape[2] == 3:
+        h, w = arr.shape[:2]
+        bgra = np.empty((h, w, 4), dtype=np.uint8)
+        bgra[..., :3] = arr
+        bgra[..., 3] = 255
+    elif arr.ndim == 3 and arr.shape[2] == 4:
+        h, w = arr.shape[:2]
+        bgra = np.ascontiguousarray(arr, dtype=np.uint8)
+    else:
+        raise ValueError(f"지원하지 않는 이미지 배열 shape: {arr.shape}")
+
+    if w <= 0 or h <= 0:
+        return []
+
+    parsed = SHARED_WARM_OCR.request_bgra(
+        memoryview(bgra),
+        w,
+        h,
+        language=language,
+        want_boxes=want_boxes,
+        cancel=cancel,
+    )
+    if want_boxes:
+        raw_boxes = parsed.get("boxes") or []
+        if isinstance(raw_boxes, dict):
+            raw_boxes = [raw_boxes]
+        out_boxes: list[dict] = []
+        for item in raw_boxes:
+            if not isinstance(item, dict):
+                continue
+            text = str(item.get("text") or "").strip()
+            if not text:
+                continue
+            out_boxes.append({
+                "text": text,
+                "x": int(item.get("x", 0)),
+                "y": int(item.get("y", 0)),
+                "w": max(1, int(item.get("w", 1))),
+                "h": max(1, int(item.get("h", 1))),
+            })
+        return out_boxes
+
+    raw_lines = parsed.get("lines") or []
+    if isinstance(raw_lines, str):
+        raw_lines = [raw_lines]
+    return [str(ln).strip() for ln in raw_lines if str(ln).strip()]

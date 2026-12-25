@@ -115,7 +115,7 @@ class MigrationSafetyTests(unittest.TestCase):
             store = Store(db_path)
             try:
                 info = store.migration_info
-                self.assertEqual(info["migrated"], [1, 2, 3, 4, 5, 6])
+                self.assertEqual(info["migrated"], [1, 2, 3, 4, 5, 6, 7])
                 self.assertEqual(info["integrity"], "ok")
                 self.assertTrue(Path(info["backup_path"]).is_file())
                 self.assertEqual(store.count("ID_A", "stash"), 7)

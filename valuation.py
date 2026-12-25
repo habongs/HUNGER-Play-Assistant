@@ -82,12 +82,16 @@ def _safe_bag_slots(store, exclude):
         if item["category"] not in {"Generic", "Herbal", "Spice", "Mechanisms", "Trophies", "Recipes"}:
             continue
         dec = evaluate_item(store, iid)
-        # Strictly exclude any protected, quest-linked/uncertain, targeted, or uncertain-stock item.
+        # Strictly exclude any protected, quest-linked/uncertain, future-quest, cosmetic, profession, targeted, or uncertain-stock item.
         if (
             dec.do_not_dispose
             or dec.has_active_quest
             or dec.quest_uncertain
             or dec.stock_uncertain
+            or bool(dec.future_quests)
+            or dec.cosmetic_needed
+            or dec.profession_material
+            or dec.profession_next_tier
             or not dec.allow_sell_or_discard
         ):
             continue

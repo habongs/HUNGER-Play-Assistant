@@ -249,7 +249,14 @@ class TestV250ProfessionsAndCosmetics(unittest.TestCase):
                 self.assertEqual(traveller["status"], "locked_level")
                 self.assertEqual(traveller["unlock_level"], 40)
                 self.assertEqual(traveller["levels_remaining"], 16)
-                self.assertEqual(traveller["ingredients"], [])
+                self.assertEqual(
+                    [(i["item_id"], i["required_qty"]) for i in traveller["ingredients"]],
+                    [
+                        ("ID_Rare_LeatherTrimmings", 7),
+                        ("ID_Uncommon_TannedHide", 5),
+                        ("ID_Common_Brassplate", 1),
+                    ],
+                )
 
                 # 10. Profession roadmap splits current vs next tier cleanly
                 roadmap = get_profession_materials_roadmap(store)
@@ -353,6 +360,74 @@ class TestV250ProfessionsAndCosmetics(unittest.TestCase):
             for t in ("1", "2", "3", "4", "5"):
                 self.assertIn(t, pmeta["tiers"], f"Missing tier {t} for {pkey}")
                 self.assertTrue(len(pmeta["tiers"][t]["materials"]) >= 2)
+
+    def test_seed_70_cosmetics_schlag_shortsword_and_warm_mastery_ocr(self):
+        import sys
+        import numpy as np
+        from games.hunger.growth_ocr import boxes_already_resolve_mastery_branch
+
+        data = load_profession_cosmetics_data()
+        seeds = data["seed_cosmetics"]
+        self.assertGreaterEqual(len(seeds), 70)
+        by_id = {s["schema_id"]: s for s in seeds}
+        self.assertIn("all:weapon:schlag_shortsword", by_id)
+        schlag = by_id["all:weapon:schlag_shortsword"]
+        self.assertEqual(schlag["name_ko"], "슐라크 - 숏소드")
+        self.assertEqual(schlag["name_en"], "Schlag - Short Sword")
+        ing_map = {it["item_id"]: it["required_qty"] for it in schlag["ingredients"]}
+        self.assertEqual(
+            ing_map,
+            {
+                "ID_Uncommon_TannedHide": 1,
+                "ID_Uncommon_Pitch": 2,
+                "ID_Common_BogIron": 5,
+            },
+        )
+
+        # Verify shared weapon blueprint material ('all') highlights for ANY character & suppresses discovered blueprint drop
+        from core.profession_cosmetics import ensure_profession_cosmetics_schema
+
+        with tempfile.TemporaryDirectory() as td:
+            store = Store(Path(td) / "schlag.sqlite3")
+            try:
+                rows = [
+                    ("ID_Uncommon_TannedHide", "Tanned Hide", "무두질한 가죽", "무두질한 가죽", "Generic", "Uncommon", 10, 10, "C", "[]"),
+                    ("ID_Uncommon_Pitch", "Pitch", "역청", "역청", "Generic", "Uncommon", 10, 10, "C", "[]"),
+                    ("ID_Common_BogIron", "Bog Iron", "늪철", "늪철", "Generic", "Common", 10, 10, "D", "[]"),
+                    ("ID_Rec_C_ShortSword_Uncommon01", "Schlag - Short Sword", "슐라크 - 숏소드", "슐라크 - 숏소드", "Recipes", "Uncommon", 10, 1, "C", "[]"),
+                ]
+                with store.db:
+                    store.db.executemany(
+                        "INSERT OR REPLACE INTO items(id, en, ko, base_ko, category, rarity, price, stack, tier, quests, active) VALUES(?,?,?,?,?,?,?,?,?,?,1)",
+                        rows,
+                    )
+                store.invalidate_caches()
+                store.profiles.update(store.active_profile_id, character_key="eva", character_level=20)
+                ensure_profession_cosmetics_schema(store.db, seed=True)
+                store.invalidate_caches()
+
+                dec_pitch = evaluate_item(store, "ID_Uncommon_Pitch")
+                self.assertTrue(dec_pitch.cosmetic_needed)
+                self.assertIn("슐라크 - 숏소드", dec_pitch.cosmetic_note)
+
+                dec_bp = evaluate_item(store, "ID_Rec_C_ShortSword_Uncommon01")
+                self.assertFalse(dec_bp.cosmetic_needed)
+            finally:
+                store.db.close()
+
+        # Verify 0.1ms branch short-circuit helper & warm WinRT OCR daemon
+        boxes = [
+            {"text": "지구력", "x": 1340, "y": 210, "w": 90, "h": 32},
+            {"text": "달리기 기력 소모가 24% -> 30% 감소합니다.", "x": 1340, "y": 268, "w": 420, "h": 24},
+        ]
+        self.assertTrue(boxes_already_resolve_mastery_branch(boxes, (1080, 1920, 3)))
+        self.assertFalse(boxes_already_resolve_mastery_branch([], (1080, 1920, 3)))
+
+        if sys.platform == "win32":
+            import win_ocr
+
+            blank = np.full((64, 160, 3), 20, dtype=np.uint8)
+            self.assertEqual(win_ocr.recognize_bgr_warm(blank, language="ko", want_boxes=False), [])
 
 
 if __name__ == "__main__":

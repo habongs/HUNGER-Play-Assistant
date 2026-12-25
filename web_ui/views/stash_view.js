@@ -20,6 +20,108 @@ export function renderStashView(root, ctx) {
 
   const cl = state.stashCleanup;
   const sp = state.stashSyncPreview;
+  const mb = state.mirrorBoard;
+  const mbEnabled = mb?.enabled !== false;
+  const mbCounts = mb?.summary_counts || {};
+
+  const mirrorPanel = `
+    <div class="panel mirror-board-panel" style="margin-bottom:14px">
+      <div class="panel-header" style="margin-bottom:${mbEnabled ? "10px" : "0"}">
+        <div>
+          <div class="row-between" style="justify-content:flex-start; gap:8px; flex-wrap:wrap">
+            <h2 class="panel-title" style="margin:0">보조 모니터 실시간 인벤토리 격자 미러 보드</h2>
+            <span class="badge ${mbEnabled ? "badge-essential" : "badge-neutral"}">
+              ${mbEnabled ? "미러 보드 ON · 인게임 오버레이 OFF 상태에서도 F4/웹 스캔 공존 작동" : "미러 보드 OFF"}
+            </span>
+          </div>
+          <div class="muted" style="margin-top:3px">
+            ${
+              mbEnabled
+                ? mb?.has_snapshot
+                  ? `${esc(mb.screen_label_ko)} · ${esc(mb.source_label_ko)} · 분석 ${mb.elapsed_ms}ms · 셀 클릭: 상세 / 우측 🔒 클릭: 즉시 보관 잠금`
+                  : "게임에서 창고·무기함·가방·상자를 열거나(F6 ON 시 자동) F4 / [지금 미러 스캔]을 누르면 2D 격자가 그대로 미러링됩니다."
+                : "보조 모니터 2D 슬롯 격자 미러링이 꺼져 있습니다. 우측 [미러 보드 켜기]로 언제든 활성화할 수 있습니다."
+            }
+          </div>
+        </div>
+        <div class="chip-row" style="gap:6px">
+          ${
+            mbEnabled
+              ? `<button type="button" class="btn btn-primary btn-sm" id="btn-mirror-scan-now" ${state.mirrorBusy ? "disabled" : ""}>지금 미러 스캔</button>`
+              : ""
+          }
+          <button type="button" class="btn btn-ghost btn-sm" id="btn-mirror-toggle">
+            ${mbEnabled ? "미러 보드 끄기" : "미러 보드 켜기"}
+          </button>
+        </div>
+      </div>
+      ${
+        mbEnabled && mb?.has_snapshot
+          ? `
+            <div class="chip-row" style="gap:6px; flex-wrap:wrap; margin-bottom:10px">
+              <span class="badge badge-essential">Q!/Q? 현행 퀘스트 ${mbCounts.urgent_quest ?? 0}</span>
+              <span class="badge badge-ready">🔒 보관 잠금 ${mbCounts.locked ?? 0}</span>
+              <span class="badge" style="background:rgba(251,191,36,0.16); color:#FBBF24">미 미래 퀘스트 ${mbCounts.future ?? 0}</span>
+              <span class="badge badge-valuable">₩ 고가 ${mbCounts.valuable ?? 0}</span>
+              <span class="badge" style="background:rgba(192,132,252,0.16); color:#C084FC">스 외형 재료 ${mbCounts.cosmetic ?? 0}</span>
+              <span class="badge" style="background:rgba(45,212,191,0.16); color:#2DD4BF">직 직업 재료 ${mbCounts.profession ?? 0}</span>
+              ${(mbCounts.unknown ?? 0) > 0 ? `<span class="badge badge-neutral">? 미학습 ${mbCounts.unknown}</span>` : ""}
+            </div>
+            <div class="mirror-grids-layout">
+              ${(mb.grids || [])
+                .map((g, gi) => {
+                  const cols = Math.max(1, Number(g.cols || 6));
+                  const cellsHtml = (g.cells || [])
+                    .map((cell, ci) => {
+                      const cls = [
+                        "mirror-slot-cell",
+                        cell.is_wide ? "wide-cell" : "",
+                        `cell-${cell.state || "empty"}`,
+                      ]
+                        .filter(Boolean)
+                        .join(" ");
+                      const styleCol = cell.color ? `style="--slot-color:${esc(cell.color)}"` : "";
+                      const dataAttrs =
+                        cell.state === "item" && cell.item_id
+                          ? `data-mirror-item="${esc(cell.item_id)}" data-mirror-name="${esc(cell.name_ko)}" data-mirror-detail="${esc(cell.detail_line || cell.badge)}" data-mirror-locked="${cell.locked ? "1" : "0"}" data-mirror-qty="${cell.qty ?? 1}"`
+                          : cell.detail_line
+                            ? `data-mirror-name="${esc(cell.short_ko || cell.state)}" data-mirror-detail="${esc(cell.detail_line)}"`
+                            : "";
+                      return `
+                        <div class="${cls}" ${styleCol} ${dataAttrs} data-cell-key="${gi}-${ci}">
+                          ${cell.tag ? `<span class="mirror-slot-tag">${esc(cell.tag)}</span>` : ""}
+                          ${cell.locked ? `<span class="mirror-slot-lock" title="보관 잠금됨">🔒</span>` : ""}
+                          ${cell.short_ko ? `<span class="mirror-slot-label">${esc(cell.short_ko)}</span>` : ""}
+                          ${cell.qty && cell.qty > 1 ? `<span class="mirror-slot-qty mono">×${cell.qty}</span>` : ""}
+                        </div>
+                      `;
+                    })
+                    .join("");
+                  return `
+                    <div class="mirror-grid-card">
+                      <div class="row-between">
+                        <strong style="font-size:12.5px">${esc(g.region_ko)} (${g.cols}×${g.rows})</strong>
+                        <span class="muted mono" style="font-size:11.5px">점유 ${g.occupied_count}칸 · 식별 ${g.identified_count}칸</span>
+                      </div>
+                      <div class="mirror-slot-grid" style="grid-template-columns: repeat(${cols}, minmax(0, 1fr))">
+                        ${cellsHtml}
+                      </div>
+                    </div>
+                  `;
+                })
+                .join("")}
+            </div>
+            <div class="mirror-inspector-bar" id="mirror-inspector-bar">
+              <div class="muted" id="mirror-inspector-text" style="font-size:12px">
+                격자 슬롯에 마우스를 올리면 판정 사유와 단가를 표시하고, 클릭하면 아이템 상세 서랍을 엽니다.
+              </div>
+              <div class="chip-row" id="mirror-inspector-actions" style="gap:6px"></div>
+            </div>
+          `
+          : ""
+      }
+    </div>
+  `;
 
   let filtered = state.items;
   if (state.itemMacro === "FUTURE") {
@@ -38,16 +140,25 @@ export function renderStashView(root, ctx) {
     ["EQUIP", "무기·방어구·제작법"],
   ];
 
+  const PAGE_SIZE = 180;
+  const curOffset = Math.max(0, Number(state.itemOffset || 0));
+  const totalItemsCount = Math.max(filtered.length, Number(state.itemsTotal ?? filtered.length));
+  const rangeStart = filtered.length > 0 ? curOffset + 1 : 0;
+  const rangeEnd = curOffset + filtered.length;
+  const hasPrevPage = curOffset > 0;
+  const hasNextPage = rangeEnd < totalItemsCount;
+  const hasActiveFilter = Boolean(state.itemQuery.trim() || state.itemCategory || (state.itemMacro && state.itemMacro !== "ALL"));
+
   const clRows = cl?.recommended?.length
     ? cl.recommended
         .slice(0, 10)
         .map(
           (c) => `
-          <tr data-open-item="${esc(c.item_id)}" style="cursor:pointer">
+          <tr data-open-item="${esc(c.item_id)}" tabindex="0" style="cursor:pointer">
             <td><strong>${esc(c.name_ko)}</strong></td>
-            <td class="mono">${c.dispose_qty}개</td>
-            <td class="mono">${c.keep_qty}개</td>
-            <td class="mono" style="color:var(--green); font-weight:700">+${c.slots_freed}칸</td>
+            <td class="mono">${c.dispose_qty ?? c.remove_qty ?? 0}개</td>
+            <td class="mono">${c.keep_qty ?? c.keep_after_qty ?? 0}개</td>
+            <td class="mono" style="color:var(--green); font-weight:700">+${c.slots_freed ?? c.freed_slots ?? 0}칸</td>
             <td class="mono">${esc(c.est_value_formatted)}</td>
             <td class="muted">${esc(c.reason)}</td>
           </tr>
@@ -62,7 +173,7 @@ export function renderStashView(root, ctx) {
         .map(
           (c) => `
           <tr>
-            <td>${esc(c.name_ko)}</td>
+            <td>${c.place === "safe_pocket" ? '<span class="badge badge-ready" style="margin-right:5px">🔒 금고</span>' : ""}${esc(c.name_ko)}</td>
             <td class="mono">${c.before_qty ?? "미등록"}</td>
             <td class="mono" style="color:var(--green); font-weight:700">${c.observed_qty}</td>
             <td class="mono">${c.stack_count}칸</td>
@@ -121,7 +232,6 @@ export function renderStashView(root, ctx) {
 
   const rowsHtml = filtered.length
     ? filtered
-        .slice(0, 180)
         .map((it) => {
           const d = it.decision;
           const futureBadge =
@@ -131,6 +241,10 @@ export function renderStashView(root, ctx) {
           const profBadge = it.profession_material
             ? `<span class="badge badge-neutral" style="border-color:rgba(249,115,22,0.45); color:#FDBA74">${esc(it.profession_note || "직업 재료")}</span>`
             : "";
+          const safeBadge =
+            (it.safe_pocket_qty || 0) > 0
+              ? `<span class="badge badge-ready" title="사망 시에도 보존되는 금고 수량">금고 ×${it.safe_pocket_qty}</span>`
+              : "";
           const priceMain = it.best_trader
             ? `<div><strong>${esc(it.best_trader_price_formatted)}</strong> <span class="muted" style="font-size:11px">(${esc(it.best_trader)})</span></div>`
             : `<div>${esc(it.price_formatted)}</div>`;
@@ -139,29 +253,30 @@ export function renderStashView(root, ctx) {
             : "";
           return `
             <tr>
-              <td data-open-item="${esc(it.id)}" style="cursor:pointer">
+              <td data-open-item="${esc(it.id)}" tabindex="0" role="button" aria-label="${esc(it.ko)} 상세 설정 열기" style="cursor:pointer">
                 <div class="item-name-ko">${esc(it.ko)}</div>
                 <div class="item-name-en">${esc(it.en)} · ${esc(it.category || "-")}</div>
               </td>
               <td>
                 <div class="chip-row" style="gap:4px">
                   <span class="badge ${badgeClass(d.kind)}">${esc(d.badge)}</span>
+                  ${safeBadge}
                   ${futureBadge}
                   ${profBadge}
                 </div>
               </td>
               <td>
                 <div class="stepper">
-                  <button type="button" data-step="${esc(it.id)}" data-place="stash" data-delta="-1" data-cur="${it.stash_qty ?? 0}">−</button>
-                  <span class="mono">${it.stash_qty ?? "—"}</span>
-                  <button type="button" data-step="${esc(it.id)}" data-place="stash" data-delta="1" data-cur="${it.stash_qty ?? 0}">+</button>
+                  <button type="button" class="step-btn" aria-label="${esc(it.ko)} 창고 1개 감소" data-step="${esc(it.id)}" data-place="stash" data-delta="-1" data-cur="${it.stash_qty ?? 0}">−</button>
+                  <span class="step-val mono">${it.stash_qty ?? "—"}</span>
+                  <button type="button" class="step-btn" aria-label="${esc(it.ko)} 창고 1개 추가" data-step="${esc(it.id)}" data-place="stash" data-delta="1" data-cur="${it.stash_qty ?? 0}">+</button>
                 </div>
               </td>
               <td>
                 <div class="stepper">
-                  <button type="button" data-step="${esc(it.id)}" data-place="bag" data-delta="-1" data-cur="${it.bag_qty ?? 0}">−</button>
-                  <span class="mono">${it.bag_qty ?? "—"}</span>
-                  <button type="button" data-step="${esc(it.id)}" data-place="bag" data-delta="1" data-cur="${it.bag_qty ?? 0}">+</button>
+                  <button type="button" class="step-btn" aria-label="${esc(it.ko)} 가방 1개 감소" data-step="${esc(it.id)}" data-place="bag" data-delta="-1" data-cur="${it.bag_qty ?? 0}">−</button>
+                  <span class="step-val mono">${it.bag_qty ?? "—"}</span>
+                  <button type="button" class="step-btn" aria-label="${esc(it.ko)} 가방 1개 추가" data-step="${esc(it.id)}" data-place="bag" data-delta="1" data-cur="${it.bag_qty ?? 0}">+</button>
                 </div>
               </td>
               <td class="mono">${priceMain}${vpsSub}</td>
@@ -171,51 +286,81 @@ export function renderStashView(root, ctx) {
         .join("")
     : `<tr><td colspan="5" class="empty-state">
         <div>조건에 맞는 아이템이 없습니다.</div>
-        ${
-          state.itemQuery.trim()
-            ? `<div style="margin-top:10px">
-                 <button type="button" class="btn btn-primary btn-sm" id="btn-ai-register-missing">
+        <div class="chip-row" style="margin-top:10px; justify-content:center; gap:8px; flex-wrap:wrap">
+          ${
+            hasActiveFilter
+              ? `<button type="button" class="btn btn-ghost btn-sm" id="btn-reset-item-filters">필터 초기화</button>`
+              : ""
+          }
+          ${
+            state.itemQuery.trim()
+              ? `<button type="button" class="btn btn-primary btn-sm" id="btn-ai-register-missing">
                    ✦ 프로그램에 없는 아이템인가요? AI로 '${esc(state.itemQuery.trim())}' 즉시 등록하기
-                 </button>
-               </div>`
-            : ""
-        }
+                 </button>`
+              : ""
+          }
+        </div>
        </td></tr>`;
 
   const tr = state.triage;
-  const triagePanel =
-    tr && tr.bag_item_types > 0
+  const activeTag = state.summary?.active_profile?.display_tag || "현재 캐릭터";
+  const triageReasonRows = tr
+    ? [
+        ...(tr.buckets?.turn_in_ready || []).map((x) => `• [제출 가능] ${esc(x.name_ko)} (가방 ${x.bag_qty} / 금고 ${x.safe_pocket_qty || 0}) — ${esc(x.reason || "탈출 성공 시 제출 가능")}`),
+        ...(tr.buckets?.keep_store || []).map((x) => `• [보존 대상] ${esc(x.name_ko)} (가방 ${x.bag_qty} / 금고 ${x.safe_pocket_qty || 0}) — ${esc(x.reason || "목표·의뢰 보존")}`),
+        ...(tr.buckets?.safe_sell || []).map((x) => `• [잉여 판매] ${esc(x.name_ko)} ×${x.sellable_qty ?? x.bag_qty} (${esc(x.est_value_formatted)}) — ${esc(x.reason || "보존 수량 충족 후 잉여")}`),
+        ...(tr.buckets?.verify_needed || []).map((x) => `• [판단 보류] ${esc(x.name_ko)} (가방 ${x.bag_qty}) — ${esc(x.reason || "수량·시세 확인 필요")}`),
+      ]
+    : [];
+  const triagePanel = state.triageError
+    ? `
+      <div class="panel" style="margin-bottom:14px; border-color: rgba(255, 96, 104, 0.4)">
+        <div class="muted" style="color:var(--red)">⚠ 귀환 정산 계산 중 오류가 발생했습니다: ${esc(state.triageError)} (확인 전 자동 처분을 보류합니다)</div>
+      </div>
+    `
+    : tr && (tr.bag_item_types > 0 || (tr.safe_pocket_total_units || 0) > 0)
       ? `
       <div class="panel" style="margin-bottom:14px; border-color: rgba(83, 242, 145, 0.28)">
         <div class="panel-header">
           <div>
-            <h2 class="panel-title">귀환 정산 (Post-Raid Triage · 가방 ${tr.bag_item_types}종 / ${tr.bag_total_units}개)</h2>
-            <div class="muted">즉시 판매 가능 품목 예상 수익: <strong style="color:var(--blue)">${esc(tr.safe_sell_total_formatted)}</strong></div>
+            <h2 class="panel-title">귀환 정산 (${esc(activeTag)} · 가방 ${tr.bag_item_types}종 / ${tr.bag_total_units}개${(tr.safe_pocket_total_units || 0) > 0 ? ` · 금고 보호 ${tr.safe_pocket_total_units}개` : ""})</h2>
+            <div class="muted">사망 시 일반 가방 <strong>${tr.bag_total_units}개 손실</strong> · 금고 <strong style="color:var(--green)">${tr.safe_pocket_total_units || 0}개 보존</strong> | 목표·의뢰 보존 후 판매 가능 잉여 예상 수익: <strong style="color:var(--blue)">${esc(tr.safe_sell_total_formatted)}</strong></div>
           </div>
-          <div class="chip-row" style="gap:6px">
-            <button type="button" class="btn btn-primary btn-sm" id="btn-triage-deposit-keep">보관품만 창고 반출</button>
-            <button type="button" class="btn btn-ghost btn-sm" id="btn-triage-deposit-all">가방 전체 반출</button>
+          <div class="chip-row" style="gap:6px; flex-wrap:wrap">
+            ${
+              (tr.safe_sell_total_value || 0) > 0
+                ? `<button type="button" class="btn btn-ghost btn-sm" id="btn-triage-record-raid" style="border-color:rgba(83,180,255,0.45); color:var(--blue)" title="생존율 통계에 산입하지 않고 원정 예상 수익 초안으로만 임시 보관합니다">₩ 예상 수익 초안 저장</button>`
+                : ""
+            }
+            <button type="button" class="btn btn-primary btn-sm" id="btn-triage-deposit-keep">탈출 · 보관품 창고 반출</button>
+            <button type="button" class="btn btn-ghost btn-sm" id="btn-triage-deposit-all">탈출 · 전체 반출</button>
+            <button type="button" class="btn btn-ghost btn-sm" id="btn-triage-settle-died" style="border-color:rgba(255,96,104,0.42); color:var(--red)" title="일반 가방은 손실 처리하고 금고 보호품만 창고에 보존합니다 (되돌리기 가능)">사망 · 금고만 보존</button>
           </div>
         </div>
         <div class="chip-row" style="gap:8px; flex-wrap:wrap; margin-bottom:8px">
-          <span class="badge badge-essential">제출 가능 ${tr.counts?.turn_in_ready ?? 0}</span>
-          <span class="badge badge-ready">창고 보관 ${tr.counts?.keep_store ?? 0}</span>
-          <span class="badge badge-valuable">안전 판매 ${tr.counts?.safe_sell ?? 0} (${esc(tr.safe_sell_total_formatted)})</span>
-          <span class="badge badge-quest">확인 필요 ${tr.counts?.verify_needed ?? 0}</span>
+          <span class="badge badge-essential">탈출 시 제출 가능 ${tr.counts?.turn_in_ready ?? 0}</span>
+          <span class="badge badge-ready">목표·의뢰 보존 ${tr.counts?.keep_store ?? 0}</span>
+          <span class="badge badge-valuable">판매 가능 잉여 ${tr.counts?.safe_sell ?? 0} (${esc(tr.safe_sell_total_formatted)})</span>
+          <span class="badge badge-quest">판단 보류 (확인 필요) ${tr.counts?.verify_needed ?? 0}</span>
         </div>
         ${
           (tr.buckets?.turn_in_ready || []).length
-            ? `<div class="muted" style="font-size:12px; color:var(--green)">✓ 제출 가능: ${(tr.buckets.turn_in_ready || [])
+            ? `<div class="muted" style="font-size:12px; color:var(--green)">✓ 탈출 시 제출 가능: ${(tr.buckets.turn_in_ready || [])
                 .map((x) => `${esc(x.name_ko)} ×${x.bag_qty}`)
                 .join(", ")}</div>`
             : ""
         }
         ${
           (tr.buckets?.safe_sell || []).length
-            ? `<div class="muted" style="font-size:12px; margin-top:4px">₩ 안전 판매 상위: ${(tr.buckets.safe_sell || [])
+            ? `<div class="muted" style="font-size:12px; margin-top:4px">₩ 판매 가능 잉여 상위: ${(tr.buckets.safe_sell || [])
                 .slice(0, 6)
-                .map((x) => `${esc(x.name_ko)} ×${x.bag_qty} (${esc(x.est_value_formatted)})`)
+                .map((x) => `${esc(x.name_ko)} ×${x.sellable_qty ?? x.bag_qty} (${esc(x.est_value_formatted)})`)
                 .join(" · ")}</div>`
+            : ""
+        }
+        ${
+          triageReasonRows.length
+            ? `<details style="margin-top:8px; font-size:12px"><summary class="muted" style="cursor:pointer; user-select:none">정산 분류 근거 펼쳐 보기 (${triageReasonRows.length}건)</summary><div class="muted" style="margin-top:6px; display:flex; flex-direction:column; gap:3px">${triageReasonRows.join("<br/>")}</div></details>`
             : ""
         }
       </div>
@@ -243,10 +388,9 @@ export function renderStashView(root, ctx) {
           <select id="raid-outcome" class="select-input" style="width:95px">
             <option value="탈출">탈출</option>
             <option value="사망">사망</option>
-            <option value="미확인">미확인</option>
           </select>
           <input id="raid-rev" class="text-input mono" type="number" min="0" style="width:120px" placeholder="수익" value="${tr?.safe_sell_total_value || 0}" />
-          <input id="raid-cost" class="text-input mono" type="number" min="0" style="width:110px" placeholder="소모 비용" value="0" />
+          <input id="raid-cost" class="text-input mono" type="number" min="0" style="width:128px" placeholder="소모 비용 (선택)" value="" />
           <button type="button" class="btn btn-primary btn-sm" id="btn-raid-add">출격 기록 저장</button>
         </div>
         ${
@@ -275,12 +419,19 @@ export function renderStashView(root, ctx) {
     : "";
 
   root.innerHTML = `
+    ${mirrorPanel}
     ${triagePanel}
     <div class="toolbar" style="margin-bottom:12px; flex-wrap:wrap; gap:8px">
       <input id="item-search" class="text-input" style="min-width:220px; flex:1" type="search" placeholder="아이템 한글·영문 검색 (/)" value="${esc(state.itemQuery)}" />
-      <select id="item-category" class="select-input" style="width:140px">
+      <select id="item-category" class="select-input" style="width:168px">
         <option value="">전체 분류</option>
-        ${state.categories.map((c) => `<option value="${esc(c)}" ${state.itemCategory === c ? "selected" : ""}>${esc(c)}</option>`).join("")}
+        ${state.categories
+          .map((c) => {
+            const name = typeof c === "object" && c ? c.name : String(c);
+            const cnt = typeof c === "object" && c && c.count != null ? ` (${c.count})` : "";
+            return `<option value="${esc(name)}" ${state.itemCategory === name ? "selected" : ""}>${esc(name)}${esc(cnt)}</option>`;
+          })
+          .join("")}
       </select>
       <button type="button" class="btn ${state.raidPanelOpen ? "btn-primary" : "btn-ghost"} btn-sm" id="btn-toggle-raid-panel">
         출격 통계 (${raSum.total_runs ?? 0})
@@ -301,7 +452,20 @@ export function renderStashView(root, ctx) {
             `<button type="button" class="chip ${state.itemMacro === k ? "active" : ""}" data-macro="${k}">${lbl}</button>`
         )
         .join("")}
-      <span class="muted mono" style="margin-left:auto">${filtered.length}개 표시</span>
+      <div class="chip-row" style="margin-left:auto; gap:6px; align-items:center">
+        ${
+          hasActiveFilter
+            ? `<button type="button" class="btn btn-ghost btn-sm" id="btn-clear-filter-chip" style="padding:2px 8px; font-size:11.5px">필터 초기화</button>`
+            : ""
+        }
+        <span class="muted mono">${filtered.length > 0 ? `${rangeStart}–${rangeEnd} / ${totalItemsCount}개` : `0 / ${totalItemsCount}개`}</span>
+        ${
+          hasPrevPage || hasNextPage
+            ? `<button type="button" class="btn btn-ghost btn-sm" id="btn-items-prev" ${hasPrevPage ? "" : "disabled"} aria-label="이전 페이지">◀ 이전</button>
+               <button type="button" class="btn btn-ghost btn-sm" id="btn-items-next" ${hasNextPage ? "" : "disabled"} aria-label="다음 페이지">다음 ▶</button>`
+            : ""
+        }
+      </div>
     </div>
 
     ${raidPanel}
@@ -325,26 +489,181 @@ export function renderStashView(root, ctx) {
     </div>
   `;
 
-  root.querySelector("#btn-triage-deposit-keep")?.addEventListener("click", async () => {
+  root.querySelector("#btn-mirror-toggle")?.addEventListener("click", async () => {
     try {
-      const res = await api.depositTriage({ only_keep_buckets: true });
-      toast(`보관품 ${res.moved_types}종 (${res.moved_units}개)을 창고로 반출했습니다.`);
-      await loadCoreState();
-      await loadCurrentViewData();
+      const nextEnabled = !(state.mirrorBoard?.enabled !== false);
+      state.mirrorBoard = await api.configureMirrorBoard({ enabled: nextEnabled });
+      state.lastMirrorSeq = state.mirrorBoard?.seq ?? state.lastMirrorSeq;
+      toast(nextEnabled ? "보조 모니터 인벤토리 격자 미러 보드를 켰습니다." : "보조 모니터 인벤토리 격자 미러 보드를 껐습니다.");
       renderView();
     } catch (err) {
       toast(err.message, "err");
     }
   });
-  root.querySelector("#btn-triage-deposit-all")?.addEventListener("click", async () => {
+  root.querySelector("#btn-mirror-scan-now")?.addEventListener("click", async () => {
+    state.mirrorBusy = true;
+    renderView();
     try {
-      const res = await api.depositTriage({ only_keep_buckets: false });
-      toast(`가방 전체 ${res.moved_types}종 (${res.moved_units}개)을 창고로 반출했습니다.`);
+      const board = await api.configureMirrorBoard({ scan_now: true });
+      state.mirrorBoard = board;
+      state.lastMirrorSeq = board?.seq ?? state.lastMirrorSeq;
+      toast(board?.message || "인벤토리 격자 미러 보드를 갱신했습니다.", board?.has_snapshot ? "ok" : "err");
+    } catch (err) {
+      toast(err.message, "err");
+    } finally {
+      state.mirrorBusy = false;
+      renderView();
+    }
+  });
+
+  const inspectorText = root.querySelector("#mirror-inspector-text");
+  const inspectorActions = root.querySelector("#mirror-inspector-actions");
+  root.querySelectorAll(".mirror-slot-cell").forEach((cellEl) => {
+    const iid = cellEl.getAttribute("data-mirror-item") || "";
+    const nm = cellEl.getAttribute("data-mirror-name") || "";
+    const det = cellEl.getAttribute("data-mirror-detail") || "";
+    const lck = cellEl.getAttribute("data-mirror-locked") === "1";
+    const qty = Number(cellEl.getAttribute("data-mirror-qty") || "1");
+    if (!nm && !iid) return;
+
+    cellEl.addEventListener("mouseenter", () => {
+      if (!inspectorText) return;
+      const qtyTxt = qty > 1 ? ` ×${qty}` : "";
+      inspectorText.innerHTML = `<strong style="color:var(--text-0)">${esc(nm)}${esc(qtyTxt)}</strong> · ${esc(det)}`;
+      if (inspectorActions) {
+        inspectorActions.innerHTML = iid
+          ? `
+            <button type="button" class="btn btn-ghost btn-sm" id="btn-mirror-ins-lock">
+              ${lck ? "🔓 잠금 해제" : "🔒 보관 잠금"}
+            </button>
+            <button type="button" class="btn btn-primary btn-sm" id="btn-mirror-ins-open">상세 열기</button>
+          `
+          : "";
+        inspectorActions.querySelector("#btn-mirror-ins-open")?.addEventListener("click", () => openItemDrawer(iid));
+        inspectorActions.querySelector("#btn-mirror-ins-lock")?.addEventListener("click", async () => {
+          try {
+            await api.updatePref(iid, { locked: !lck });
+            toast(!lck ? `'${nm}' 품목을 보관 잠금(🔒)했습니다.` : `'${nm}' 보관 잠금을 해제했습니다.`);
+            state.mirrorBoard = await api.mirrorBoard();
+            await loadCurrentViewData();
+            renderView();
+          } catch (err) {
+            toast(err.message, "err");
+          }
+        });
+      }
+    });
+    if (iid) {
+      cellEl.addEventListener("click", () => openItemDrawer(iid));
+    }
+  });
+
+  const expectedTriageProfileId = tr?.profile_id ?? state.summary?.active_profile?.profile_id ?? state.activeProfileId;
+  const expectedGameId = state.health?.game?.game_id || "";
+  const expectedTriageSig = tr?.triage_signature || "";
+  const makeSettlementId = (actionKey) =>
+    `ui_${expectedTriageProfileId || 0}_${expectedTriageSig || Date.now()}_${actionKey}`;
+  const handleTriageConflict = async (err) => {
+    toast(err.message, "err");
+    await loadCoreState();
+    await loadCurrentViewData();
+    renderView();
+  };
+
+  const resolveKnownRaidArea = () => {
+    const knownMapId = state.userSelectedBriefingMap || state.briefing?.recommended_map_id || "";
+    return state.briefing?.maps?.find((m) => m.map_id === knownMapId)?.name_ko || "미확인";
+  };
+
+  root.querySelector("#btn-triage-record-raid")?.addEventListener("click", async () => {
+    try {
+      const areaName = resolveKnownRaidArea();
+      const rev = Number(tr?.safe_sell_total_value || 0);
+      const res = await api.recordRaid({
+        area: areaName,
+        outcome: "견적",
+        is_estimate_draft: true,
+        revenue: rev,
+        cost: null,
+        dedup_key: expectedTriageSig,
+        expected_profile_id: expectedTriageProfileId,
+      });
+      state.raidAnalytics = res.analytics;
+      state.raidPanelOpen = true;
+      toast(
+        res.deduplicated
+          ? `동일 정산 내역의 예상 수익 초안을 유지했습니다 (${areaName} · ${tr?.safe_sell_total_formatted || rev} · 생존율 통계 제외)`
+          : `예상 수익 초안 저장 완료 (${areaName} · ${tr?.safe_sell_total_formatted || rev} · 탈출 반출 시 확정 반영)`
+      );
+      renderView();
+    } catch (err) {
+      await handleTriageConflict(err);
+    }
+  });
+
+  root.querySelector("#btn-triage-deposit-keep")?.addEventListener("click", async () => {
+    try {
+      const areaName = resolveKnownRaidArea();
+      const res = await api.settleRaid({
+        outcome: "탈출",
+        area: areaName,
+        deposit_keep_only: true,
+        record_analytics: true,
+        settlement_id: makeSettlementId("extract_keep"),
+        expected_game_id: expectedGameId,
+        expected_profile_id: expectedTriageProfileId,
+        expected_triage_signature: expectedTriageSig,
+      });
+      if (res.analytics) state.raidAnalytics = res.analytics;
+      toast(res.message || `보관품 ${res.saved_to_stash_units ?? 0}개를 창고로 반출했습니다.`);
       await loadCoreState();
       await loadCurrentViewData();
       renderView();
     } catch (err) {
-      toast(err.message, "err");
+      await handleTriageConflict(err);
+    }
+  });
+  root.querySelector("#btn-triage-deposit-all")?.addEventListener("click", async () => {
+    try {
+      const areaName = resolveKnownRaidArea();
+      const res = await api.settleRaid({
+        outcome: "탈출",
+        area: areaName,
+        deposit_keep_only: false,
+        record_analytics: true,
+        settlement_id: makeSettlementId("extract_all"),
+        expected_game_id: expectedGameId,
+        expected_profile_id: expectedTriageProfileId,
+        expected_triage_signature: expectedTriageSig,
+      });
+      if (res.analytics) state.raidAnalytics = res.analytics;
+      toast(res.message || `가방·금고 전체 ${res.saved_to_stash_units ?? 0}개를 창고로 반출했습니다.`);
+      await loadCoreState();
+      await loadCurrentViewData();
+      renderView();
+    } catch (err) {
+      await handleTriageConflict(err);
+    }
+  });
+  root.querySelector("#btn-triage-settle-died")?.addEventListener("click", async () => {
+    try {
+      const areaName = resolveKnownRaidArea();
+      const res = await api.settleRaid({
+        outcome: "사망",
+        area: areaName,
+        record_analytics: true,
+        settlement_id: makeSettlementId("died"),
+        expected_game_id: expectedGameId,
+        expected_profile_id: expectedTriageProfileId,
+        expected_triage_signature: expectedTriageSig,
+      });
+      if (res.analytics) state.raidAnalytics = res.analytics;
+      toast(res.message || "사망 정산 완료 (금고 보존 · 일반 가방 손실 처리)");
+      await loadCoreState();
+      await loadCurrentViewData();
+      renderView();
+    } catch (err) {
+      await handleTriageConflict(err);
     }
   });
   root.querySelector("#btn-toggle-raid-panel")?.addEventListener("click", () => {
@@ -355,8 +674,10 @@ export function renderStashView(root, ctx) {
     try {
       const area = (root.querySelector("#raid-area")?.value || "").trim();
       const outcome = root.querySelector("#raid-outcome")?.value || "탈출";
-      const revenue = Number(root.querySelector("#raid-rev")?.value || 0);
-      const cost = Number(root.querySelector("#raid-cost")?.value || 0);
+      const revRaw = (root.querySelector("#raid-rev")?.value || "").trim();
+      const costRaw = (root.querySelector("#raid-cost")?.value || "").trim();
+      const revenue = revRaw === "" ? null : Number(revRaw);
+      const cost = costRaw === "" ? null : Number(costRaw);
       const res = await api.recordRaid({ area, outcome, revenue, cost });
       state.raidAnalytics = res.analytics;
       toast("출격 손익 기록을 저장했습니다.");
@@ -371,6 +692,7 @@ export function renderStashView(root, ctx) {
   });
   root.querySelector("#item-search")?.addEventListener("input", (e) => {
     state.itemQuery = e.target.value;
+    state.itemOffset = 0;
     clearTimeout(searchTimer);
     searchTimer = setTimeout(async () => {
       await loadCurrentViewData();
@@ -384,12 +706,14 @@ export function renderStashView(root, ctx) {
   });
   root.querySelector("#item-category")?.addEventListener("change", async (e) => {
     state.itemCategory = e.target.value;
+    state.itemOffset = 0;
     await loadCurrentViewData();
     renderView();
   });
   root.querySelectorAll("[data-macro]").forEach((btn) => {
     btn.addEventListener("click", async () => {
       state.itemMacro = btn.dataset.macro;
+      state.itemOffset = 0;
       await loadCurrentViewData();
       renderView();
     });
@@ -461,6 +785,28 @@ export function renderStashView(root, ctx) {
     }
   });
 
+  const resetAllItemFilters = async () => {
+    state.itemQuery = "";
+    state.itemCategory = "";
+    state.itemMacro = "ALL";
+    state.itemOffset = 0;
+    await loadCurrentViewData();
+    renderView();
+  };
+  root.querySelector("#btn-reset-item-filters")?.addEventListener("click", resetAllItemFilters);
+  root.querySelector("#btn-clear-filter-chip")?.addEventListener("click", resetAllItemFilters);
+  root.querySelector("#btn-items-prev")?.addEventListener("click", async () => {
+    state.itemOffset = Math.max(0, curOffset - PAGE_SIZE);
+    await loadCurrentViewData();
+    renderView();
+  });
+  root.querySelector("#btn-items-next")?.addEventListener("click", async () => {
+    if (hasNextPage) {
+      state.itemOffset = curOffset + PAGE_SIZE;
+      await loadCurrentViewData();
+      renderView();
+    }
+  });
   root.querySelector("#btn-ai-register-missing")?.addEventListener("click", () => {
     const q = state.itemQuery.trim();
     if (q && openAICopilot) {
@@ -469,6 +815,12 @@ export function renderStashView(root, ctx) {
   });
   root.querySelectorAll("[data-open-item]").forEach((el) => {
     el.addEventListener("click", () => openItemDrawer(el.dataset.openItem));
+    el.addEventListener("keydown", (ev) => {
+      if (ev.key === "Enter" || ev.key === " ") {
+        ev.preventDefault();
+        openItemDrawer(el.dataset.openItem);
+      }
+    });
   });
   root.querySelectorAll("[data-step]").forEach((btn) => {
     btn.addEventListener("click", () =>

@@ -38,6 +38,17 @@ def parse(data):
 
 def patch_sources(path):
     p=Path(path)
+    if p.is_dir():
+        found={}
+        for f in sorted(p.rglob('*')):
+            if f.is_file() and f.name.lower()=='game.locres':
+                if f.stat().st_size>MAX: raise ValueError('locres too large')
+                rel=str(f.relative_to(p))
+                name='bilingual' if ('한영 병기' in rel or '영문' in rel) else 'korean' if '한글' in rel else rel
+                if name in found: raise ValueError('중복 번역 파일')
+                found[name]=f.read_bytes()
+        if not found: raise ValueError('Game.locres 없음')
+        return found
     if p.suffix.lower()=='.zip':
         with zipfile.ZipFile(p) as z:
             found={}
@@ -70,3 +81,54 @@ def split_bilingual(text):
             if level==0:
                 return text[:i].strip(),text[i+1:-1].strip()
     return None
+
+def _write_ue_string(buf: io.BytesIO, s: str) -> None:
+    if not s:
+        buf.write(struct.pack('<i', 0))
+        return
+    if s.isascii():
+        raw = s.encode('ascii') + b'\x00'
+        buf.write(struct.pack('<i', len(raw)))
+        buf.write(raw)
+    else:
+        raw = s.encode('utf-16-le') + b'\x00\x00'
+        buf.write(struct.pack('<i', -(len(raw) // 2)))
+        buf.write(raw)
+
+def serialize(records: dict[tuple[str, str], tuple[int, str]]) -> bytes:
+    """Serialize `(namespace, key) -> (source_hash, localized_text)` into UE Compact v1 `.locres` bytes."""
+    by_ns: dict[str, list[tuple[str, int, str]]] = {}
+    strings: list[str] = []
+    str_idx: dict[str, int] = {}
+    for (ns, key), (h, text) in records.items():
+        t = str(text or '')
+        if t not in str_idx:
+            str_idx[t] = len(strings)
+            strings.append(t)
+        by_ns.setdefault(str(ns), []).append((str(key), int(h) & 0xFFFFFFFF, t))
+
+    keys_buf = io.BytesIO()
+    keys_buf.write(struct.pack('<i', len(by_ns)))
+    for ns, entries in by_ns.items():
+        _write_ue_string(keys_buf, ns)
+        keys_buf.write(struct.pack('<i', len(entries)))
+        for key, h, t in entries:
+            _write_ue_string(keys_buf, key)
+            keys_buf.write(struct.pack('<Ii', h, str_idx[t]))
+
+    keys_bytes = keys_buf.getvalue()
+    str_offset = 17 + 8 + len(keys_bytes)
+
+    str_buf = io.BytesIO()
+    str_buf.write(struct.pack('<i', len(strings)))
+    for s in strings:
+        _write_ue_string(str_buf, s)
+
+    out = io.BytesIO()
+    out.write(MAGIC)
+    out.write(b'\x01')
+    out.write(struct.pack('<q', str_offset))
+    out.write(keys_bytes)
+    out.write(str_buf.getvalue())
+    return out.getvalue()
+

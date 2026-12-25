@@ -134,6 +134,26 @@
       "커널 안티치트가 화면 오버레이에 민감한 게임은 overlay_policy를 'second_screen_only'로 설정하세요."
     ]
   },
+  "rules": {
+    "has_characters": false,
+    "default_character_key": "",
+    "has_safe_pocket": true,
+    "death_safe_pocket_behavior": "keep_in_pocket",
+    "map_scale_meters": 1000.0
+  },
+  "capabilities": {
+    "in_game_overlay": true,
+    "quest_ocr": false,
+    "maps": false,
+    "map_pins": false,
+    "compass_hud": false,
+    "growth": false,
+    "growth_planner": false,
+    "cosmetics": false,
+    "professions": false,
+    "safe_pocket": true,
+    "characters": false
+  },
   "metadata": {
     "engine": "Generic",
     "steam_app_id": "",

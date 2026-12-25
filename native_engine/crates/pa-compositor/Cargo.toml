@@ -1,0 +1,9 @@
+[package]
+name = "pa-compositor"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+pa-protocol = { path = "../pa-protocol" }
+serde.workspace = true
+windows-sys.workspace = true

@@ -129,6 +129,12 @@ class LauncherConfigAndCliResolutionTests(unittest.TestCase):
             self.assertEqual(opts_cli.port, 4399)
             self.assertTrue(opts_cli.minimized_tray)
 
+            # --smoke-test --game tactical_fps must NEVER overwrite saved active_game_id
+            opts_smoke = resolve_launch_options(["--smoke-test", "--game", "tactical_fps"], config_path=cfg_path)
+            self.assertTrue(opts_smoke.smoke_test)
+            self.assertEqual(opts_smoke.game, "tactical_fps")
+            self.assertEqual(load_launcher_config(cfg_path).active_game_id, "hunger")
+
 
 class TranslationRollbackAndRestApiTests(unittest.TestCase):
     def setUp(self):

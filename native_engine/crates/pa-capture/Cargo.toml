@@ -1,0 +1,8 @@
+[package]
+name = "pa-capture"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+pa-protocol = { path = "../pa-protocol" }
+windows-sys.workspace = true

@@ -725,6 +725,22 @@ def _apply_v6_growth_catalog_korean_sync(db: sqlite3.Connection, backup_path: st
     )
 
 
+def _apply_v7_growth_tier4_8_live_sync(db: sqlite3.Connection, backup_path: str) -> None:
+    """Version 7: Add EA 1.0 (52195-20261219) live-patch Tier 3-8 Mastery nodes to HA_Skill catalog.
+
+    Strictly upserts HA_Skill / HA_SkillPrerequisite catalog rows; NEVER touches HA_UserSkill or user builds.
+    """
+    seed_growth_catalog(db)
+    db.execute(
+        "INSERT INTO HA_SchemaMigration(version, name, backup_path, checksum) VALUES(7, ?, ?, ?)",
+        (
+            "v3.5.3_growth_tier4_8_live_patch_sync",
+            backup_path,
+            _schema_checksum("v7_growth_tier4_8_live"),
+        ),
+    )
+
+
 MIGRATIONS = (
     (1, _apply_v1_schema),
     (2, _apply_v2_legacy_migration),
@@ -732,6 +748,7 @@ MIGRATIONS = (
     (4, _apply_v4_isolation_and_objective_backfill),
     (5, _apply_v5_quest_chains),
     (6, _apply_v6_growth_catalog_korean_sync),
+    (7, _apply_v7_growth_tier4_8_live_sync),
 )
 
 

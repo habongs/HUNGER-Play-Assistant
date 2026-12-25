@@ -12,14 +12,34 @@ import time
 import tkinter as tk
 from tkinter import filedialog, ttk
 
+from compass_overlay import CompassHudController
 from core.app_log import get_logger
 from core.game_spec import get_active_game_spec
 from core.safety_gate import is_overlay_permitted
 from core.capture_backends import create_best_capture_backend
 from core.frame_broker import SharedFrameBroker
 from core.hud_context import resolve_hud_context
-from core.map_bookmarks import DEFAULT_MAP_BOOKMARK_KEY, MAP_BOOKMARK_KEY_SETTING, map_bookmark_key_meta
-from core.overlay_engine import OverlayDismissKeyWatcher
+from core.map_bookmarks import (
+    DEFAULT_MAP_BOOKMARK_DELETE_KEY,
+    DEFAULT_MAP_BOOKMARK_KEY,
+    DEFAULT_MAP_TEMP_BOOKMARK_KEY,
+    MAP_BOOKMARK_DELETE_KEY_SETTING,
+    MAP_BOOKMARK_KEY_SETTING,
+    MAP_TEMP_BOOKMARK_KEY_SETTING,
+    SHARED_SESSION_NAV,
+    compute_target_vector,
+    format_distance_m,
+    map_bookmark_delete_key_meta,
+    map_bookmark_key_meta,
+    map_temp_bookmark_key_meta,
+    waypoint_order_badge,
+)
+from core.overlay_engine import (
+    OVERLAY_CAPTURE_VISIBLE_SETTING,
+    OverlayDismissKeyWatcher,
+    set_overlay_capture_visible,
+)
+from core.shop_passive_reader import SHARED_SHOP_TRACKER
 from full_slot_overlay import FullSlotOverlaySession, FullSlotOverlayWindow, OverlayToastWindow
 from growth_scan_overlay import GrowthScanOverlayController
 from hotkey_hud import (
@@ -37,8 +57,9 @@ from hotkey_hud import (
     normalize_hud_corner,
 )
 from hover import Session
-from hover_border import Border
+from hover_border import Border, DEFAULT_HOVER_SKIN, HOVER_SKIN_KEY, normalize_hover_skin
 from hover_ocr import HoverOCR
+_ORIG_HOVER_OCR = HoverOCR
 from hover_target import WindowsTarget
 from loot_hint import COLORS, DEFAULT_PRICE, LEGEND
 from map_overlay import MapQuestOverlayController
@@ -62,6 +83,7 @@ _LOG = get_logger("hover_ui")
 AUTO = "HUNGER 자동 선택"
 PRICE_KEY = "hover.price.v1"
 ENGINE_KEY = "vision.engine.v1"
+OVERLAY_ENABLED_KEY = "overlay.enabled.v1"
 ENGINE_LABELS = {
     "legacy": "기본 엔진 (표준)",
     "opencv_v2": "자체 비전 엔진 (Native SIMD)",
@@ -82,9 +104,25 @@ class HoverBar:
         self.auto_quest_var = tk.BooleanVar(value=False)
         self.session = self.border = self.timer = None
         self.full_overlay = self.full_session = self.full_timer = None
+        self._warm_hover = None
         self.frame_broker = SharedFrameBroker(create_best_capture_backend(), ttl_sec=0.25)
         self.toast = None
-        self.map_ctrl = MapQuestOverlayController(app, self.status, self._show_toast)
+        self.session_nav = SHARED_SESSION_NAV
+        active_spec = getattr(app, "game_spec", None) or get_active_game_spec()
+        overlay_ok = is_overlay_permitted(active_spec)
+        self.map_ctrl = MapQuestOverlayController(
+            app,
+            self.status,
+            self._show_toast,
+            session_nav=self.session_nav,
+            target_provider=self._selected_window_target,
+            is_suppressed_fn=lambda: bool(
+                (self.full_overlay and self.full_overlay.visible)
+                or self.growth_ctrl.visible
+                or self.radial_ctrl.visible
+            ),
+            on_activated=self._on_map_overlay_activated,
+        )
         self.growth_ctrl = GrowthScanOverlayController(
             app.root, app.s, on_status=self.status, on_profile_updated=self._on_growth_profile_updated,
         )
@@ -94,6 +132,22 @@ class HoverBar:
             on_action=self._run_radial_action,
             on_status=self.status,
         )
+        self.compass_ctrl = CompassHudController(
+            app.root,
+            app.s,
+            session_nav=self.session_nav,
+            target_provider=self._selected_window_target,
+            is_suppressed_fn=lambda: bool(
+                self.map_ctrl.is_active_or_probing
+                or self.growth_ctrl.visible
+                or getattr(self.growth_ctrl, "_busy", False)
+                or self.radial_ctrl.visible
+                or (self.full_overlay and self.full_overlay.visible)
+            ),
+        )
+        if not overlay_ok:
+            self.map_ctrl.set_muted(True)
+            self.compass_ctrl.set_muted(True)
         self.radial_mouse_watcher = RadialMouseTriggerWatcher(
             app.root,
             on_trigger=self._on_mouse_radial_trigger,
@@ -118,6 +172,9 @@ class HoverBar:
             target_provider=self._selected_window_target,
             context_provider=self._current_hud_context,
             bookmark_short_provider=self._current_bookmark_short,
+            temp_bookmark_short_provider=self._current_temp_bookmark_short,
+            delete_bookmark_short_provider=self._current_delete_bookmark_short,
+            map_auto_open_provider=lambda: bool(self.map_ctrl.auto_open_enabled),
         )
         self.dismiss_watcher = OverlayDismissKeyWatcher(
             app.root,
@@ -140,6 +197,11 @@ class HoverBar:
         self._quest_busy = False
         self._quest_force_pending = False
         self._quest_timer = None
+        self._shop_alert_timer = None
+        raw_cap_vis = str(app.s.get(OVERLAY_CAPTURE_VISIBLE_SETTING, "0")).strip().lower()
+        set_overlay_capture_visible(raw_cap_vis in ("1", "true", "yes", "on"))
+        if sys.platform == "win32":
+            self._shop_alert_timer = app.root.after(4000, self._poll_shop_alerts)
         self.last_diag = None
         self.targets = {}
         self.message = tk.StringVar(value="마우스 인식을 켜면 커서를 올린 아이템의 추천을 표시하고 아이콘을 이 PC에 기억합니다.")
@@ -190,7 +252,8 @@ class HoverBar:
         self.combo.pack(side="left", padx=(6, 16))
         self.combo.bind("<<ComboboxSelected>>", self.retarget)
         ttk.Label(target, text="인식 방식").pack(side="left")
-        saved_engine = app.s.get(ENGINE_KEY, "legacy")
+        default_eng = "opencv_v2" if HAS_OPENCV else "legacy"
+        saved_engine = app.s.get(ENGINE_KEY, default_eng) or default_eng
         if saved_engine == "opencv_v2" and not HAS_OPENCV:
             saved_engine = "legacy"
         self.engine_var = tk.StringVar(value=ENGINE_LABELS.get(saved_engine, ENGINE_LABELS["legacy"]))
@@ -230,7 +293,16 @@ class HoverBar:
 
         controls.bind("<Configure>", fit_controls)
         app.root.bind("<Unmap>", self.unmap, add=True)
-        app.root.bind("<Escape>", lambda _: self.stop(), add=True)
+        app.root.bind("<Escape>", self._on_root_escape, add=True)
+
+    def _on_root_escape(self, _event=None):
+        # In unified companion mode (MiniControlBar active), Esc must only dismiss visible popups/cards,
+        # NEVER shut down the F6 master overlay. Preserve legacy standalone stop() when mini_bar is None.
+        if getattr(self.app, "mini_bar", None) is not None:
+            self._on_instant_dismiss_map("Esc")
+            self._on_instant_dismiss_menu("Esc")
+            return
+        self.stop()
 
     def toggle_options(self):
         if self.options.grid_info():
@@ -300,6 +372,8 @@ class HoverBar:
             self.message.set("마우스 인식 꺼짐 · F6은 선택한 아이템의 오버레이를 전환합니다.")
 
     def unmap(self, event):
+        if getattr(self.app, "mini_bar", None) is not None:
+            return
         if event.widget is self.app.root and not self.app.is_host_active():
             self.stop()
 
@@ -308,6 +382,82 @@ class HoverBar:
             self.message.set(text)
         if getattr(self.app, "mini_bar", None) is not None:
             self.app.mini_bar.set_status(text)
+
+    def is_master_overlay_on(self) -> bool:
+        """Return True when the active in-game item/slot overlay sessions are running."""
+        return bool(self.session or self.full_session)
+
+    def set_master_overlay(
+        self,
+        enabled: bool,
+        *,
+        persist: bool = True,
+        announce_toast: bool = False,
+        reason_off: str = "오버레이 전체 숨김 · F6 또는 라디얼 휠로 재시작",
+    ) -> bool:
+        """Single unified ON/OFF master switch for Hover, Full-Slot, Map, and Compass overlays."""
+        active_spec = getattr(self.app, "game_spec", None) or get_active_game_spec()
+        if enabled:
+            if not is_overlay_permitted(active_spec):
+                self.map_ctrl.set_muted(True)
+                self.compass_ctrl.set_muted(True)
+                self.status(
+                    f"[{active_spec.display_name}] 안티치트 안전 정책(보조 모니터 전용 모드)에 의해 인게임 오버레이가 차단되었습니다."
+                )
+                self.app.sync_mini_bar()
+                self.refresh_hotkey_hud()
+                return False
+            if persist:
+                try:
+                    with self.app.s.db:
+                        self.app.s.set(OVERLAY_ENABLED_KEY, "1")
+                except sqlite3.Error:
+                    pass
+            self.map_ctrl.set_muted(False)
+            self.compass_ctrl.set_muted(False)
+            self.hotkey_hud.set_master_hidden(False)
+            self.mode.set(True)
+            self.start()
+            if self.full_slot_toggle["state"] != "disabled":
+                self.full_slot_var.set(True)
+                self.start_full_slot()
+            self.sync_live_overlay_settings()
+            is_on = self.is_master_overlay_on()
+            _LOG.info(
+                "Master overlay enabled: hover=%s full_slot=%s map_auto=%s compass=%s",
+                bool(self.session),
+                bool(self.full_session),
+                bool(self.map_ctrl.auto_open_enabled),
+                bool(self.compass_ctrl.enabled),
+            )
+            if announce_toast and is_on:
+                win_info = get_active_window_bounds(self._selected_window_target())
+                self._show_toast(
+                    "[F6] 인게임 오버레이 ON (슬롯 테두리 · 호버 · 지도 · 방향 HUD)",
+                    bounds=win_info[1] if win_info else None,
+                    color="#53F291",
+                    duration_ms=2000,
+                )
+            self.app.sync_mini_bar()
+            self.refresh_hotkey_hud()
+            return is_on
+
+        if persist:
+            try:
+                with self.app.s.db:
+                    self.app.s.set(OVERLAY_ENABLED_KEY, "0")
+            except sqlite3.Error:
+                pass
+        self.hotkey_hud.set_master_hidden(True)
+        self.stop(reason_off, mute_nav=True)
+        _LOG.info("Master overlay disabled (F6 Hide)")
+        return False
+
+    def toggle_master_overlay(self, *, announce_toast: bool = True) -> bool:
+        """Toggle master overlay ON <-> OFF without getting inverted by passive map/compass visibility."""
+        if self.is_master_overlay_on():
+            return self.set_master_overlay(False, persist=True, announce_toast=False)
+        return self.set_master_overlay(True, persist=True, announce_toast=announce_toast)
 
     def start(self):
         if self.session:
@@ -318,6 +468,8 @@ class HoverBar:
                 f"[{active_spec.display_name}] 안티치트 안전 정책(보조 모니터 전용 모드)에 의해 인게임 오버레이·화면 캡처가 자동 차단되었습니다."
             )
             return
+        self.map_ctrl.set_muted(False)
+        self.compass_ctrl.set_muted(False)
         self.app.hud_button.configure(text="인식 시작 F6")
         if sys.platform != "win32":
             self.status("마우스 인식은 Windows 10/11에서 사용할 수 있습니다.")
@@ -340,14 +492,29 @@ class HoverBar:
             if self.app.s.get(PRICE_KEY, str(DEFAULT_PRICE)) != str(int(raw)):
                 with self.app.s.db:
                     self.app.s.set(PRICE_KEY, int(raw))
+            raw_compact = self.app.s.get("overlay.hover_compact.v1", "1")
+            compact = str(raw_compact).strip().lower() not in ("0", "false", "no", "off")
+            eff_skin = normalize_hover_skin(
+                self.app.s.get(HOVER_SKIN_KEY, DEFAULT_HOVER_SKIN if compact else "full"),
+                hover_compact=compact,
+            )
             if not self.border:
-                self.border = Border(self.app.root)
+                self.border = Border(self.app.root, compact=(eff_skin != "full"), skin=eff_skin, use_argb=True)
+            else:
+                self.border.skin = eff_skin
             if scan := self.app.tool("scan"):
                 scan.stop()
             engine_code = self.selected_engine()
-            if engine_code == "opencv_v2" and HAS_OPENCV:
-                from vision_v2.hover_bridge import OpenCVHoverWorker
-                factory = partial(OpenCVHoverWorker, self.app.s, read_bag=self.bag.get())
+            if engine_code == "opencv_v2" and HAS_OPENCV and HoverOCR is _ORIG_HOVER_OCR:
+                from vision_v2.hover_bridge import OpenCVHoverWorker, WarmHoverBackend
+                if self._warm_hover is None:
+                    self._warm_hover = WarmHoverBackend(self.app.s)
+                factory = partial(
+                    OpenCVHoverWorker,
+                    self.app.s,
+                    read_bag=self.bag.get(),
+                    warm_backend=self._warm_hover,
+                )
             else:
                 factory = partial(HoverOCR, read_bag=self.bag.get())
             self.session = Session(self.app.s, WindowsTarget(target), factory, self.border, int(raw), self.status)
@@ -366,20 +533,57 @@ class HoverBar:
         self.timer = None
         if not self.session:
             return
+        backoff_ms = None
         try:
-            if self.map_ctrl.visible:
-                # Pause item-tooltip hover scans while user inspects the in-game map pin overlay
-                if self.border:
+            overlay_modal = bool(
+                self.map_ctrl.is_active_or_probing
+                or self.growth_ctrl.visible
+                or getattr(self.growth_ctrl, "_busy", False)
+                or self.radial_ctrl.visible
+            )
+            if overlay_modal:
+                # Pause item-tooltip hover scans & cancel armed dwell/in-flight reads while Map, Growth, or Radial is active
+                if self.session and (self.session.displayed or self.session.anchor is not None or self.session.pending is not None):
+                    self.session.dismiss_instant()
+                elif self.border:
                     self.border.hide()
             else:
                 self.session.tick(time.monotonic())
                 if self.session and self.session.pending:
                     self.frame_broker.mark_hover_busy(0.35)
         except Exception as exc:
-            self.stop(f"인식 중지 · {exc} · F6으로 다시 시작")
-            return
+            if self.combo.get() != AUTO and isinstance(exc, ValueError):
+                _LOG.warning("Explicit window target closed during hover poll: %s", exc)
+                self.stop(f"인식 중지 · {exc} · F6으로 다시 시작")
+                return
+            is_auto_win_closed = (
+                self.combo.get() == AUTO
+                and isinstance(exc, ValueError)
+                and ("대상 창이 닫혔습니다" in str(exc) or "대상 창 정보가 바뀌어" in str(exc))
+            )
+            if is_auto_win_closed:
+                _LOG.info("Target game window closed in AUTO mode; resetting hover target cleanly")
+            else:
+                _LOG.warning("Hover session transient error (auto-recovering without stopping overlay): %s", exc, exc_info=True)
+            if self.session is not None:
+                try:
+                    self.session._reset()
+                except Exception:
+                    pass
+                if self.combo.get() == AUTO and hasattr(self.session.target, "target"):
+                    self.session.target.target = None
+            backoff_ms = 500
         if self.session:
-            delay = 220 if self.map_ctrl.visible else (50 if self.session.anchor else 180)
+            if backoff_ms is not None:
+                delay = backoff_ms
+            else:
+                overlay_modal = bool(
+                    self.map_ctrl.is_active_or_probing
+                    or self.growth_ctrl.visible
+                    or getattr(self.growth_ctrl, "_busy", False)
+                    or self.radial_ctrl.visible
+                )
+                delay = 240 if overlay_modal else (70 if self.session.anchor else 200)
             self.timer = self.app.root.after(delay, self.poll)
 
     def open_stock_sync(self):
@@ -412,9 +616,18 @@ class HoverBar:
         pid = self.app.s.active_profile_id
         epoch = getattr(self.app.s, "profile_epoch", 0)
 
-        # Prepare template library on the Tk thread so worker thread never touches SQLite!
-        eng = VisionV2Engine(self.app.s, high_price=hp, allow_ocr_fallback=False)
-        eng.library.reload()
+        # Reuse cached template library on the Tk thread unless icon templates actually changed (saves ~120ms per F4 press!)
+        cur_lib_ver = getattr(self.app.s, "icon_template_version", self.app.s.db.total_changes)
+        eng = getattr(self, "_cached_f4_engine", None)
+        if eng is None or getattr(self, "_cached_f4_hp", None) != hp:
+            eng = VisionV2Engine(self.app.s, high_price=hp, allow_ocr_fallback=False)
+            eng.library.reload()
+            self._cached_f4_engine = eng
+            self._cached_f4_hp = hp
+            self._cached_f4_lib_ver = cur_lib_ver
+        elif getattr(self, "_cached_f4_lib_ver", -1) != cur_lib_ver:
+            eng.library.reload()
+            self._cached_f4_lib_ver = cur_lib_ver
         self._stash_scan_busy = True
         self.hotkey_hud.expand_temporarily()
         self.status("[F4] 창고·가방 화면 스캔 중...")
@@ -435,8 +648,12 @@ class HoverBar:
                 caps = extract_inventory_capacities(bgr, analysis, run_header_ocr=True)
                 self.app.root.after(0, lambda: self._finish_stash_scan(pid, epoch, analysis, cap_msg, bounds_hint, caps))
             except Exception as exc:
+                err_msg = f"스캔 오류 · {exc}"
                 _LOG.warning("F4 stash scan worker failed: %s", exc)
-                self.app.root.after(0, lambda: self._finish_stash_scan(pid, epoch, None, f"스캔 오류 · {exc}", bounds_hint, None))
+                try:
+                    self.app.root.after(0, lambda msg=err_msg: self._finish_stash_scan(pid, epoch, None, msg, bounds_hint, None))
+                except Exception:
+                    self._stash_scan_busy = False
 
         threading.Thread(target=_worker, daemon=True, name="StashQuickScanWorker").start()
 
@@ -468,12 +685,30 @@ class HoverBar:
             if caps.get("bag_capacity") is not None:
                 bu = caps.get("bag_used")
                 cap_notes.append(f"가방 {bu}/{caps['bag_capacity']}칸" if bu is not None else f"가방 {caps['bag_capacity']}칸")
+            if caps.get("safe_pocket_capacity") is not None:
+                spu = caps.get("safe_pocket_used")
+                cap_notes.append(
+                    f"금고 {spu}/{caps['safe_pocket_capacity']}칸"
+                    if spu is not None
+                    else f"금고 {caps['safe_pocket_capacity']}칸"
+                )
 
         stype = str(getattr(analysis, "screen_type", "") or "")
+        try:
+            from core.inventory_mirror import SHARED_INVENTORY_MIRROR
+
+            SHARED_INVENTORY_MIRROR.record_analysis(analysis, profile_id=pid, source="f4_scan")
+        except Exception:
+            pass
         if stype in ("stash_split", "weapon_locker"):
             place = "stash"
         elif stype in ("standalone_inventory", "shop"):
             place = "bag"
+        elif stype == "field_container":
+            note = "원정 상자·가방 격자를 보조 모니터 미러 보드에 반영했습니다."
+            self.status(f"[F4] {note}")
+            self._show_toast(f"[F4] {note}", bounds=bounds_hint, color="#38BDF8", duration_ms=2600)
+            return
         else:
             note = "창고·가방·상점 화면이 감지되지 않았습니다 (창고·소지품·상점을 연 뒤 F4)."
             self.status(f"[F4] {note}")
@@ -500,6 +735,7 @@ class HoverBar:
             place=place,
             pages_merged=self._stash_scan_acc.pages,
             source="screen",
+            safe_pocket_rows=self._stash_scan_acc.safe_pocket_rows,
         )
         # Mirror analyzed page into embedded Web Companion API so Web UI '창고 & 루팅' shows 1-click [반영]
         comp = getattr(self.app, "companion", None)
@@ -512,12 +748,30 @@ class HoverBar:
 
         place_ko = "창고" if place == "stash" else "가방"
         cap_str = f" · {' / '.join(cap_notes)}" if cap_notes else ""
+        triage_str = ""
+        if place == "bag" and (prev.candidates or prev.safe_pocket_candidates):
+            try:
+                from core.triage import summarize_live_bag_triage
+
+                tr_live = summarize_live_bag_triage(
+                    self.app.s,
+                    {c.item_id: c.observed_qty for c in prev.candidates},
+                    live_safe_counts={c.item_id: c.observed_qty for c in prev.safe_pocket_candidates},
+                )
+                tc = tr_live["counts"]
+                triage_str = (
+                    f" · 정산[제출 {tc['turn_in_ready']} / 보관 {tc['keep_store']} / "
+                    f"판매 {tc['safe_sell']}({tr_live['safe_sell_total_formatted']})]"
+                )
+            except Exception:
+                triage_str = ""
+        total_cand_cnt = len(prev.candidates) + len(prev.safe_pocket_candidates)
         summary = (
-            f"[F4] {place_ko} {prev.pages_merged}페이지 스캔 ({len(prev.candidates)}종 확인 · 가림 {prev.occluded_slots}{cap_str})"
-            f" · 스크롤 후 F4 추가 또는 웹에서 반영"
+            f"[F4] {place_ko} {prev.pages_merged}p 스캔 ({total_cand_cnt}종{cap_str}){triage_str}"
+            f" · 웹에서 [반영]"
         )
         self.status(summary)
-        self._show_toast(summary, bounds=bounds_hint, color="#53F291" if prev.candidates else "#53B4FF", duration_ms=3200)
+        self._show_toast(summary, bounds=bounds_hint, color="#53F291" if total_cand_cnt else "#53B4FF", duration_ms=3600)
 
     def _on_growth_profile_updated(self):
         try:
@@ -526,13 +780,105 @@ class HoverBar:
         except Exception:
             pass
 
+    def _on_map_overlay_activated(self) -> None:
+        """Immediately silence Hover, Full-Slot, and Compass capture/render when Map HUD opens (`M` or `]`)."""
+        if self.session is not None:
+            self.session.dismiss_instant()
+        elif self.border is not None:
+            self.border.hide()
+        if self.full_session is not None:
+            self.full_session.suppress_for(0.55)
+        elif self.full_overlay is not None and self.full_overlay.visible:
+            self.full_overlay.hide()
+        self.compass_ctrl.hide()
+        self.refresh_hotkey_hud()
+
     def toggle_map_overlay(self, *, from_button: bool = False):
         if not HAS_OPENCV:
-            self.status("OpenCV(cv2)가 없어 맵 퀘스트 오버레이를 실행할 수 없습니다.")
+            self.status("비전 엔진이 없어 맵 퀘스트 오버레이를 실행할 수 없습니다.")
             return
         self.growth_ctrl.hide()
+        self.compass_ctrl.hide()
         target = self.targets.get(self.combo.get()) if self.combo.get() != AUTO else None
         self.map_ctrl.toggle(target=target, allow_visible=from_button)
+        self.app.sync_mini_bar()
+        self.refresh_hotkey_hud()
+
+    def toggle_map_auto_mode(self) -> bool:
+        active_spec = getattr(self.app, "game_spec", None) or get_active_game_spec()
+        if not is_overlay_permitted(active_spec):
+            self.status(f"[{active_spec.display_name}] 보조 모니터 전용 모드에서는 지도 자동 오버레이가 차단됩니다.")
+            return False
+        self.map_ctrl.set_muted(False)
+        new_state = self.map_ctrl.toggle_auto_open(announce=True)
+        self.app.sync_mini_bar()
+        self.refresh_hotkey_hud()
+        return new_state
+
+    def toggle_compass_pings_only(self) -> bool:
+        """1-key (`Alt+C`) minimal toggle: hide/show active quest pins on Top Compass Direction HUD."""
+        pings_only = self.compass_ctrl.toggle_pings_only_mode()
+        msg = (
+            "[Alt+C] 방향 HUD: 내 핑(북마크)만 표시 (퀘스트 핀 일시 숨김)"
+            if pings_only
+            else "[Alt+C] 방향 HUD: 내 핑 + 진행 중 퀘스트 모두 표시"
+        )
+        self.status(msg)
+        win_info = get_active_window_bounds(self._selected_window_target())
+        self._show_toast(
+            msg,
+            bounds=win_info[1] if win_info else None,
+            color="#38BDF8" if pings_only else "#53F291",
+            duration_ms=2200,
+        )
+        self.app.sync_mini_bar()
+        self.refresh_hotkey_hud()
+        return pings_only
+
+    def advance_temp_waypoint(self):
+        """Cycle the active primary waypoint along the numbered session route (`Alt+N`: ① → ② → ③)."""
+        nxt = self.session_nav.advance_primary_temp_bookmark()
+        win_info = get_active_window_bounds(self._selected_window_target())
+        bounds = win_info[1] if win_info else None
+        if nxt is None:
+            msg = "[Alt+N] 현재 지도에 등록된 임시 경유지가 없습니다."
+            self.status(msg)
+            self._show_toast(msg, bounds=bounds, color="#FBBF24", duration_ms=2000)
+            return None
+        self.map_ctrl.refresh_temp_route_now()
+        if self.compass_ctrl.visible:
+            self.compass_ctrl.step_smooth_heading()
+        badge = waypoint_order_badge(nxt.order_num)
+        ppos = self.session_nav.get_player_position(nxt.map_id)
+        if ppos is not None:
+            b_ko, _b_deg, _nd, meters = compute_target_vector((ppos.nx, ppos.ny), (nxt.nx, nxt.ny), map_id=nxt.map_id)
+            dist_note = f" ({b_ko} · {format_distance_m(meters)})"
+        else:
+            dist_note = f" ({nxt.bearing_ko})" if nxt.bearing_ko else ""
+        msg = f"[Alt+N] 우선 경유지 전환: {nxt.symbol}{badge} {nxt.label}{dist_note}"
+        self.status(msg)
+        self._show_toast(msg, bounds=bounds, color="#FB7185", duration_ms=2300)
+        return nxt
+
+    def _poll_shop_alerts(self) -> None:
+        self._shop_alert_timer = None
+        try:
+            SHARED_SHOP_TRACKER.drain_to_store(self.app.s)
+            alerts = SHARED_SHOP_TRACKER.check_due_restock_alerts()
+            if alerts:
+                win_info = get_active_window_bounds(self._selected_window_target())
+                bounds = win_info[1] if win_info else None
+                for msg in alerts:
+                    self.status(msg)
+                    self._show_toast(msg, bounds=bounds, color="#FBBF24", duration_ms=4500)
+        except Exception:
+            pass
+        if sys.platform == "win32":
+            try:
+                if self.app.root.winfo_exists():
+                    self._shop_alert_timer = self.app.root.after(4000, self._poll_shop_alerts)
+            except Exception:
+                self._shop_alert_timer = None
 
     def toggle_growth_overlay(self, *, from_button: bool = False):
         if not HAS_OPENCV:
@@ -553,7 +899,14 @@ class HoverBar:
                 "#FBBF24" if overlay_on else "#53F291",
                 "F6",
             ),
-            RadialSlice("map_pins", "지도 핀", "원정 지도", "◈", "#38BDF8", "]"),
+            RadialSlice(
+                "map_pins",
+                "지도 핀",
+                "자동 켜짐" if self.map_ctrl.auto_open_enabled else "수동 모드",
+                "◈",
+                "#38BDF8",
+                "]",
+            ),
             RadialSlice("growth", "성장·숙련", "해골 순위", "✦", "#14B8A6", "["),
             RadialSlice("dashboard", "대시보드", "웹 열기", "▤", "#A855F7", "Web"),
             RadialSlice("stock_sync", "창고 스캔", "재고 동기화", "◫", "#F97316", "F4"),
@@ -562,15 +915,15 @@ class HoverBar:
 
     def _run_radial_action(self, action_id: str) -> None:
         if action_id == "overlay":
-            if self.session or self.full_session:
-                self.stop("라디얼 휠로 오버레이를 숨겼습니다.")
+            if self.is_master_overlay_on():
+                self.set_master_overlay(
+                    False,
+                    persist=True,
+                    announce_toast=False,
+                    reason_off="라디얼 휠로 오버레이를 숨겼습니다.",
+                )
             else:
-                self.mode.set(True)
-                self.start()
-                if self.full_slot_toggle["state"] != "disabled":
-                    self.full_slot_var.set(True)
-                    self.start_full_slot()
-            self.app.sync_mini_bar()
+                self.set_master_overlay(True, persist=True, announce_toast=True)
         elif action_id == "map_pins":
             self.toggle_map_overlay(from_button=False)
         elif action_id == "growth":
@@ -601,6 +954,18 @@ class HoverBar:
 
     def _current_bookmark_short(self) -> str:
         meta = map_bookmark_key_meta(self.app.s.get(MAP_BOOKMARK_KEY_SETTING, DEFAULT_MAP_BOOKMARK_KEY))
+        return str(meta["short"])
+
+    def _current_temp_bookmark_short(self) -> str:
+        raw_perm = self.app.s.get(MAP_BOOKMARK_KEY_SETTING, DEFAULT_MAP_BOOKMARK_KEY)
+        raw_tmp = self.app.s.get(MAP_TEMP_BOOKMARK_KEY_SETTING, DEFAULT_MAP_TEMP_BOOKMARK_KEY)
+        meta = map_temp_bookmark_key_meta(raw_tmp, permanent_key=raw_perm)
+        return str(meta["short"])
+
+    def _current_delete_bookmark_short(self) -> str:
+        meta = map_bookmark_delete_key_meta(
+            self.app.s.get(MAP_BOOKMARK_DELETE_KEY_SETTING, DEFAULT_MAP_BOOKMARK_DELETE_KEY)
+        )
         return str(meta["short"])
 
     def _on_instant_dismiss_map(self, key_name: str) -> None:
@@ -707,10 +1072,21 @@ class HoverBar:
         if self._quest_busy or self.auto_quest_var.get():
             if self.auto_quest_var.get() and not self._quest_busy and not processed:
                 self._launch_quest_sync(force=False, allow_visible=False)
-            self._quest_timer = self.app.root.after(1500 if self.auto_quest_var.get() else 200, self._poll_quest_results)
+            if self._quest_timer is None:
+                self._quest_timer = self.app.root.after(
+                    1500 if self.auto_quest_var.get() else 200,
+                    self._poll_quest_results,
+                )
 
     def _launch_quest_sync(self, *, force: bool, allow_visible: bool = False):
         if not HAS_OPENCV or sys.platform != "win32":
+            return
+        if not force and (
+            self.map_ctrl.is_active_or_probing
+            or self.growth_ctrl.visible
+            or getattr(self.growth_ctrl, "_busy", False)
+            or self.radial_ctrl.visible
+        ):
             return
         if self._quest_busy:
             if force:
@@ -808,8 +1184,9 @@ class HoverBar:
                 self.status,
                 is_busy_fn=lambda: bool(
                     (self.session and self.session.pending)
-                    or self.map_ctrl.visible
+                    or self.map_ctrl.is_active_or_probing
                     or self.growth_ctrl.visible
+                    or getattr(self.growth_ctrl, "_busy", False)
                     or self.radial_ctrl.visible
                 ),
                 frame_broker=self.frame_broker,
@@ -832,6 +1209,7 @@ class HoverBar:
                 if self.price.get() != str(new_price):
                     self.price.set(str(new_price))
                 if self.session is not None:
+                    self.session.price = new_price
                     self.session.high_price = new_price
                 if self.full_session is not None:
                     if self.full_session.high_price != new_price:
@@ -845,10 +1223,16 @@ class HoverBar:
                     self.full_overlay.future_alpha = alpha
                     if self.full_session is not None:
                         self.full_session._last_fp = ""
+            raw_cap_vis = str(s.get(OVERLAY_CAPTURE_VISIBLE_SETTING, "0")).strip().lower()
+            set_overlay_capture_visible(raw_cap_vis in ("1", "true", "yes", "on"))
             raw_compact = s.get("overlay.hover_compact.v1", "1")
             compact = str(raw_compact).strip().lower() not in ("0", "false", "no", "off")
-            if self.border is not None and hasattr(self.border, "compact"):
-                self.border.compact = compact
+            eff_skin = normalize_hover_skin(
+                s.get(HOVER_SKIN_KEY, DEFAULT_HOVER_SKIN if compact else "full"),
+                hover_compact=compact,
+            )
+            if self.border is not None:
+                self.border.skin = eff_skin
             if hasattr(self.app, "reload_radial_hotkey"):
                 self.app.reload_radial_hotkey(s.get(RADIAL_KEY_SETTING, DEFAULT_RADIAL_KEY))
             raw_hud_on = str(s.get(HOTKEY_HUD_ENABLED_KEY, "1")).strip().lower()
@@ -861,6 +1245,10 @@ class HoverBar:
             self.hotkey_hud.configure(
                 enabled=hud_on, alpha_pct=hud_alpha, auto_collapse_sec=hud_collapse, corner=hud_corner
             )
+            self.map_ctrl.reload_settings()
+            self.compass_ctrl.reload_settings()
+            self.growth_ctrl.reload_settings()
+            self.app.sync_mini_bar()
         except Exception:
             pass
 
@@ -868,13 +1256,33 @@ class HoverBar:
         self.full_timer = None
         if not self.full_session:
             return
+        delay = 220
         try:
             self.full_session.tick(time.monotonic())
         except Exception as exc:
-            self.stop_full_slot(f"전체 슬롯 오버레이 중지 · {exc}")
-            return
+            if self.combo.get() != AUTO and isinstance(exc, ValueError):
+                _LOG.warning("Explicit window target closed during full-slot poll: %s", exc)
+                self.stop_full_slot(f"전체 슬롯 오버레이 중지 · {exc}")
+                return
+            is_auto_win_closed = (
+                self.combo.get() == AUTO
+                and isinstance(exc, ValueError)
+                and ("대상 창이 닫혔습니다" in str(exc) or "대상 창 정보가 바뀌어" in str(exc))
+            )
+            if is_auto_win_closed:
+                _LOG.info("Target game window closed in AUTO mode; resetting full-slot target cleanly")
+            else:
+                _LOG.warning("Full-slot overlay transient error (auto-recovering): %s", exc, exc_info=True)
+            if self.full_session is not None:
+                try:
+                    self.full_session._invalidate()
+                except Exception:
+                    pass
+                if self.combo.get() == AUTO and hasattr(self.full_session.target, "target"):
+                    self.full_session.target.target = None
+            delay = 600
         if self.full_session:
-            self.full_timer = self.app.root.after(220, self._poll_full_slot)
+            self.full_timer = self.app.root.after(delay, self._poll_full_slot)
 
     def stop_full_slot(self, reason: str | None = None):
         if self.full_timer is not None:
@@ -889,10 +1297,22 @@ class HoverBar:
             self.status(reason)
         self.app.sync_mini_bar()
 
-    def stop(self, reason="마우스 인식 중지 · F6을 누르면 다시 시작합니다."):
+    def stop(self, reason="마우스 인식 중지 · F6을 누르면 다시 시작합니다.", *, mute_nav: bool = True):
+        if self.session or self.full_session:
+            _LOG.info(
+                "HoverBar.stop called: reason=%s mute_nav=%s hover=%s full_slot=%s",
+                reason,
+                mute_nav,
+                bool(self.session),
+                bool(self.full_session),
+            )
         self.frame_broker.invalidate()
         self.stop_full_slot()
         self.map_ctrl.hide()
+        self.compass_ctrl.hide()
+        if mute_nav:
+            self.map_ctrl.set_muted(True)
+            self.compass_ctrl.set_muted(True)
         self.growth_ctrl.hide()
         self.radial_ctrl.hide()
         self.quest_sync.reset_for_profile_switch()
@@ -914,6 +1334,10 @@ class HoverBar:
             self.app.hud_button.configure(text="인식 시작 F6")
             count = len(session.identities)
             self.status(reason + (f"   ·   이번 세션 {count}종 인식" if count else ""))
+        elif mute_nav:
+            self.status(reason)
+        if self._warm_hover is not None:
+            self._warm_hover.shutdown()
         self.app.sync_mini_bar()
         self.refresh_hotkey_hud()
 
@@ -922,10 +1346,17 @@ class HoverBar:
         if self._quest_timer is not None:
             self.app.root.after_cancel(self._quest_timer)
             self._quest_timer = None
+        if self._shop_alert_timer is not None:
+            try:
+                self.app.root.after_cancel(self._shop_alert_timer)
+            except Exception:
+                pass
+            self._shop_alert_timer = None
         self.stop()
         if self.full_overlay:
             self.full_overlay.destroy()
         self.map_ctrl.destroy()
+        self.compass_ctrl.destroy()
         self.growth_ctrl.destroy()
         self.radial_mouse_watcher.destroy()
         self.dismiss_watcher.destroy()

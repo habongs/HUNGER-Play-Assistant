@@ -2,6 +2,7 @@ import { closeAICommandModal, isAICommandModalOpen, openAICommandModal } from ".
 import { api } from "./api.js";
 import { openGameHubModal } from "./hub.js";
 import { ICONS } from "./icons.js";
+import { bindItemLocationsDrawerEvents, renderItemLocationsDrawerSection } from "./item_locations_ui.js";
 import { renderSettingsDrawer } from "./settings_drawer.js";
 import { renderBriefingView } from "./views/briefing_view.js";
 import { renderGrowthView } from "./views/growth_view.js";
@@ -16,65 +17,26 @@ const NAV_ITEMS = [
 ];
 
 const QUEST_STATUS_OPTIONS = [
-  ["in_progress", "진행 중"],
-  ["pinned", "추적기 고정"],
-  ["satisfied", "목표 충족"],
-  ["ready_to_turn_in", "제출 대기"],
-  ["completed", "완료"],
-  ["reference_candidate", "참고 후보"],
-  ["excluded", "제외"],
+  ["in_progress", "진행 중"], ["pinned", "추적기 고정"], ["satisfied", "목표 충족"],
+  ["ready_to_turn_in", "제출 대기"], ["completed", "완료"], ["reference_candidate", "참고 후보"], ["excluded", "제외"],
 ];
 
 const EQUIPMENT_CATS = new Set(["Weapons", "Armor", "Bags", "Recipes"]);
 const MAP_IDS = ["jacques_bridge", "sarlat_farm", "sombre_forest"];
 
 const state = {
-  view: "briefing",
-  health: null,
-  summary: null,
-  profiles: [],
-  categories: [],
-  briefing: null,
-  selectedBriefingMap: "",
-  // Stash & Looting
-  items: [],
-  itemQuery: "",
-  itemCategory: "",
-  itemMacro: "ALL", // ALL | NEEDED | FUTURE | VALUABLE | EQUIP
-  stashCleanup: null,
-  triage: null,
-  stashObservedUsed: "",
-  stashSyncPreview: null,
-  stashSyncBusy: false,
-  stashToolsOpen: false,
-  raidPanelOpen: false,
-  raidAnalytics: null,
-  // Quests & Map
-  quests: [],
-  questFilter: "CHAIN", // CHAIN | ACTIVE | ALL
-  showPassedChain: false,
-  selectedMapId: "sarlat_farm",
-  mapData: null,
-  selectedPinIdx: 0,
-  calibratingPin: null, // { quest_id, title_ko, map_id } | null
-  // Growth
-  growth: null,
-  // Settings Drawer (overlay + profiles + advanced samples)
-  overlaySettings: null,
-  samples: null,
-  preflight: null,
-  gamePacks: null,
-  drawerMode: null, // 'item' | 'settings' | null
-  selectedItemId: null,
-  lastDbRevision: null,
+  view: "briefing", health: null, summary: null, profiles: [], categories: [], briefing: null, selectedBriefingMap: "",
+  items: [], itemsTotal: 0, itemOffset: 0, itemQuery: "", itemCategory: "", itemMacro: "ALL",
+  stashCleanup: null, triage: null, triageError: "", stashObservedUsed: "", stashSyncPreview: null,
+  stashSyncBusy: false, stashToolsOpen: false, raidPanelOpen: false, raidAnalytics: null,
+  quests: [], questFilter: "CHAIN", showPassedChain: false, selectedMapId: "sarlat_farm", mapData: null,
+  selectedPinIdx: 0, calibratingPin: null, growth: null, overlaySettings: null, samples: null,
+  preflight: null, gamePacks: null, drawerMode: null, selectedItemId: null, drawerProfileId: null,
+  activeProfileId: null, lastDbRevision: null,
 };
 
 function esc(v) {
-  return String(v ?? "")
-    .replaceAll("&", "&amp;")
-    .replaceAll("<", "&lt;")
-    .replaceAll(">", "&gt;")
-    .replaceAll('"', "&quot;");
+  return String(v ?? "").replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;");
 }
 
 function toast(msg, kind = "ok") {
@@ -109,8 +71,10 @@ function visibleNavItems() {
 function renderNav() {
   const nav = document.getElementById("nav-list");
   const s = state.summary;
-  const activeQ = s?.quests?.active_count || 0;
-  const neededQ = (s?.items?.essential_count || 0) + (s?.items?.quest_uncertain_count || 0);
+  const activeQ = s?.quests?.active ?? s?.quests?.active_count ?? 0;
+  const neededQ =
+    (s?.decision_counts?.essential ?? s?.items?.essential_count ?? 0) +
+    (s?.decision_counts?.quest ?? s?.items?.quest_uncertain_count ?? 0);
   const mapQ = state.briefing?.total_active_map_quests || 0;
   const items = visibleNavItems();
 
@@ -138,6 +102,10 @@ function renderProfiles() {
   sel.innerHTML = state.profiles
     .map((p) => `<option value="${p.profile_id}" ${p.is_active ? "selected" : ""}>${esc(p.display_tag)}</option>`)
     .join("");
+  const delBtn = document.getElementById("btn-delete-active-profile");
+  if (delBtn) {
+    delBtn.classList.toggle("hidden", (state.profiles || []).length <= 1);
+  }
 }
 
 function renderHeader() {
@@ -182,7 +150,9 @@ async function loadCoreState() {
     api.overlaySettings(),
   ]);
   state.health = health;
-  state.lastDbRevision = health.db_revision || null;
+  state.lastDbRevision = health.db_revision ?? health.runtime?.db_revision ?? null;
+  state.activeProfileId =
+    profData.active_profile_id ?? health.active_profile_id ?? health.runtime?.active_profile_id ?? null;
   state.summary = summary;
   state.profiles = profData.profiles || [];
   state.categories = catData.categories || [];
@@ -213,21 +183,34 @@ async function loadCurrentViewData() {
       state.selectedBriefingMap = briefData.recommended_map_id || "jacques_bridge";
     }
   } else if (state.view === "stash") {
-    const [res, cleanupData, triageData, raidData, curSync] = await Promise.all([
+    let triageErrMsg = "";
+    const [res, cleanupData, triageData, raidData, curSync, mirrorData] = await Promise.all([
       api.items({
         q: state.itemQuery,
         category: state.itemCategory,
+        macro: state.itemMacro !== "ALL" ? state.itemMacro : "",
         only_needed: state.itemMacro === "NEEDED",
-        limit: 400,
+        limit: 180,
+        offset: state.itemOffset || 0,
       }),
       api.stashCleanup(state.stashObservedUsed ? { observed_used: state.stashObservedUsed } : {}),
-      api.triage().catch(() => null),
+      api.triage().catch((err) => {
+        triageErrMsg = err?.message || "귀환 정산 데이터를 불러오지 못했습니다.";
+        return null;
+      }),
       api.raids(20).catch(() => null),
       api.stashSyncCurrent().catch(() => null),
+      api.mirrorBoard().catch(() => null),
     ]);
     state.items = res.items || [];
+    state.itemsTotal = res.total ?? state.items.length;
     state.stashCleanup = cleanupData;
     state.triage = triageData;
+    state.triageError = triageErrMsg;
+    state.mirrorBoard = mirrorData;
+    if (mirrorData?.seq != null) {
+      state.lastMirrorSeq = mirrorData.seq;
+    }
     state.raidAnalytics = raidData;
     if (curSync?.preview && !state.stashSyncPreview) {
       state.stashSyncPreview = curSync.preview;
@@ -235,24 +218,27 @@ async function loadCurrentViewData() {
     }
   } else if (state.view === "quests") {
     const hasMaps = state.health?.game?.capabilities?.maps !== false;
-    const [qRes, mRes, mfMapRes] = await Promise.all([
+    const [qRes, mRes, mfMapRes, spRes, locHints] = await Promise.all([
       api.quests({}),
       hasMaps ? api.mapPins(state.selectedMapId).catch(() => null) : Promise.resolve(null),
-      hasMaps
-        ? api.metaforgeMapIntel(state.selectedMapId, ["hg-navigation", "hg-quest", "hg-gathering"]).catch(() => null)
-        : Promise.resolve(null),
+      hasMaps ? api.metaforgeMapIntel(state.selectedMapId, ["hg-navigation", "hg-quest", "hg-gathering"]).catch(() => null) : Promise.resolve(null),
+      hasMaps && state.mapLootItemId ? api.mapItemSpawns(state.selectedMapId, state.mapLootItemId).catch(() => null) : Promise.resolve(null),
+      hasMaps && !state.mapLootSearchResults ? api.searchLocationItems({ q: state.mapLootQuery || "", map_id: state.selectedMapId, limit: 10 }).catch(() => null) : Promise.resolve(null),
     ]);
     state.quests = qRes.quests || [];
     state.mapData = mRes;
     state.metaforgeMapIntel = mfMapRes;
-    if (state.selectedPinIdx >= (mRes?.pins?.length || 0)) {
+    if (state.mapLootItemId) state.mapItemSpawns = spRes;
+    if (locHints?.items) state.mapLootSearchResults = locHints.items;
+    if (state.focusPinId || state.focusQuestId) {
+      const fIdx = (mRes?.pins || []).findIndex((p) => (state.focusPinId && p.pin_id === state.focusPinId) || (state.focusQuestId && p.quest_id === state.focusQuestId));
+      if (fIdx >= 0) state.selectedPinIdx = fIdx;
+      state.focusPinId = state.focusQuestId = "";
+    } else if (state.selectedPinIdx >= (mRes?.pins?.length || 0)) {
       state.selectedPinIdx = 0;
     }
   } else if (state.view === "growth") {
-    const [gRes, mfRes] = await Promise.all([
-      api.growth(),
-      api.metaforgeConsensus().catch(() => null),
-    ]);
+    const [gRes, mfRes] = await Promise.all([api.growth(), api.metaforgeConsensus().catch(() => null)]);
     state.growth = gRes;
     state.metaforgeConsensus = mfRes;
   }
@@ -309,7 +295,10 @@ function renderView() {
 async function adjustStock(itemId, place, delta, cur) {
   const next = Math.max(0, (Number.isFinite(cur) ? cur : 0) + delta);
   try {
-    await api.updateStock(itemId, { [place]: next });
+    await api.updateStock(itemId, {
+      [place]: next,
+      expected_profile_id: state.activeProfileId,
+    });
     await loadCoreState();
     await loadCurrentViewData();
     renderView();
@@ -318,6 +307,7 @@ async function adjustStock(itemId, place, delta, cur) {
     }
   } catch (err) {
     toast(err.message, "err");
+    await refreshAll(true);
   }
 }
 
@@ -335,10 +325,23 @@ async function openItemDrawer(itemId) {
       api.itemDetail(itemId),
       api.visionTemplates(itemId).catch(() => null),
     ]);
+    const drawerProfileId = item.profile_id ?? state.activeProfileId;
+    state.drawerProfileId = drawerProfileId;
+    const savedTarget = item.personal_target ?? item.target ?? null;
+    const origStashStr = item.stash_qty != null ? String(item.stash_qty) : "";
+    const origBagStr = item.bag_qty != null ? String(item.bag_qty) : "";
+    const origSafeStr = String(item.safe_pocket_qty ?? 0);
+    const origTargetStr = savedTarget != null ? String(savedTarget) : "";
+    const origLocked = Boolean(item.locked);
+    const origRecipe = Boolean(item.recipe_known);
+    let explicitClearTarget = false;
     const d = item.decision;
     const itTmpl = tmplStats?.item || { square_templates: 0, wide_templates: 0, tooltip_75: 0 };
     document.getElementById("drawer-title").textContent = item.ko;
     document.getElementById("drawer-body").innerHTML = `
+      <div id="dr-profile-warn" class="hidden" style="padding:8px 10px; border-radius:8px; background:rgba(255,96,104,0.14); border:1px solid rgba(255,96,104,0.45); color:var(--red); font-size:12px">
+        ⚠ 다른 화면에서 활성 캐릭터가 변경되었습니다. 오기록 방지를 위해 다시 불러온 뒤 저장하세요.
+      </div>
       <div class="settings-section">
         <div class="chip-row" style="gap:6px; margin-bottom:8px; flex-wrap:wrap">
           <span class="badge ${badgeClass(d.kind)}">${esc(d.badge)}</span>
@@ -351,8 +354,17 @@ async function openItemDrawer(itemId) {
         </div>
         <div class="muted" style="font-size:12px; margin-bottom:6px">${esc(item.en)} · ${esc(item.id)}</div>
         <div style="white-space:pre-line; font-size:13px">${esc(d.card_detail)}</div>
+        <div style="margin-top:10px; padding:8px 10px; border-radius:8px; background:var(--bg-1); border:1px solid var(--border); font-size:12px">
+          <div style="font-weight:700; margin-bottom:4px">원정 위험 분리 상태</div>
+          <div class="muted mono">
+            창고 확정 ${item.stash_qty ?? "미등록"} · 금고 보호 ${item.safe_pocket_qty ?? 0} · 가방 위험 ${item.bag_qty ?? "미등록"} · 예약 ${d.reserved_qty ?? 0}
+          </div>
+          <div class="muted" style="margin-top:2px">
+            탈출 성공 시 총 <strong class="mono" style="color:var(--green)">${d.total_if_extracted ?? "?"}</strong>개 확보 · 사망 시 가방 <strong class="mono" style="color:var(--red)">${d.at_risk_if_died ?? 0}</strong>개 손실${d.shortage_if_died > 0 ? ` (부족 ${d.shortage_if_died}개)` : ""}
+          </div>
+        </div>
       </div>
-
+      ${renderItemLocationsDrawerSection(item, esc)}
       <div class="settings-section">
         <h3>상인 실매입가 기록 (시세·칸당 가치 반영)</h3>
         ${
@@ -370,14 +382,22 @@ async function openItemDrawer(itemId) {
       </div>
 
       <div class="settings-section">
-        <h3>수동 재고 · 보호 설정</h3>
+        <h3>수동 재고 · ${state.health?.game?.rules?.has_safe_pocket === false ? "보유" : "금고"} · 보호 설정</h3>
         <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px; margin-bottom:10px">
-          <label class="field-label">창고 <input id="dr-stash" class="text-input mono" type="number" min="0" value="${item.stash_qty ?? ""}" placeholder="미등록" /></label>
-          <label class="field-label">가방 <input id="dr-bag" class="text-input mono" type="number" min="0" value="${item.bag_qty ?? ""}" placeholder="미등록" /></label>
-          <label class="field-label">개인 목표 <input id="dr-target" class="text-input mono" type="number" min="0" value="${item.personal_target ?? ""}" placeholder="자동" /></label>
+          <label class="field-label">창고 (확정 보관) <input id="dr-stash" class="text-input mono" type="number" min="0" value="${item.stash_qty ?? ""}" placeholder="미등록" /></label>
+          <label class="field-label">가방 (사망 시 손실) <input id="dr-bag" class="text-input mono" type="number" min="0" value="${item.bag_qty ?? ""}" placeholder="미등록" /></label>
+          ${
+            state.health?.game?.rules?.has_safe_pocket === false
+              ? ""
+              : `<label class="field-label">금고 (사망 보호) <input id="dr-safe-pocket" class="text-input mono" type="number" min="0" value="${item.safe_pocket_qty ?? 0}" placeholder="0" /></label>`
+          }
+          <label class="field-label">
+            <span class="row-between"><span>개인 목표</span>${savedTarget != null ? `<button type="button" class="btn btn-ghost btn-sm" id="btn-dr-clear-target" style="padding:1px 6px; font-size:10.5px">해제</button>` : ""}</span>
+            <input id="dr-target" class="text-input mono" type="number" min="0" value="${origTargetStr}" placeholder="자동" />
+          </label>
         </div>
         <div style="display:flex; flex-direction:column; gap:6px; margin-bottom:10px">
-          <label style="display:flex; align-items:center; gap:6px; cursor:pointer"><input id="dr-lock" type="checkbox" ${item.locked ? "checked" : ""} /> 개인 보호 (처분 금지)</label>
+          <label style="display:flex; align-items:center; gap:6px; cursor:pointer"><input id="dr-lock" type="checkbox" ${item.locked ? "checked" : ""} /> 개인 보호 (처분 제외)</label>
           <label style="display:flex; align-items:center; gap:6px; cursor:pointer"><input id="dr-recipe" type="checkbox" ${item.recipe_known ? "checked" : ""} /> 제작법 등록 완료</label>
         </div>
         <button type="button" class="btn btn-primary" id="btn-dr-save" style="width:100%">저장</button>
@@ -409,22 +429,55 @@ async function openItemDrawer(itemId) {
         await loadCurrentViewData();
         renderView();
         await openItemDrawer(item.id);
-      } catch (err) {
-        toast(err.message, "err");
-      }
+      } catch (err) { toast(err.message, "err"); }
+    });
+    bindItemLocationsDrawerEvents({ item, state, api, toast, closeDrawer, switchView, openItemDrawer });
+    document.getElementById("btn-dr-clear-target")?.addEventListener("click", () => {
+      const inp = document.getElementById("dr-target");
+      if (inp) inp.value = "";
+      explicitClearTarget = true;
     });
     document.getElementById("btn-dr-save").addEventListener("click", async () => {
       try {
-        const parseOpt = (id) => {
-          const v = document.getElementById(id).value.trim();
-          return v === "" ? null : Number(v);
+        const rawVal = (id) => (document.getElementById(id)?.value || "").trim();
+        const curStashRaw = rawVal("dr-stash");
+        const curBagRaw = rawVal("dr-bag");
+        const curSafeRaw = rawVal("dr-safe-pocket");
+        const curTargetRaw = rawVal("dr-target");
+        const curLocked = Boolean(document.getElementById("dr-lock")?.checked);
+        const curRecipe = Boolean(document.getElementById("dr-recipe")?.checked);
+        const payload = {
+          expected_profile_id: drawerProfileId,
+          expected_game_id: state.health?.game?.game_id || undefined,
         };
-        await api.updateStock(item.id, { stash: parseOpt("dr-stash"), bag: parseOpt("dr-bag") });
-        await api.updatePref(item.id, {
-          target: parseOpt("dr-target"),
-          locked: document.getElementById("dr-lock").checked,
-          recipe_known: document.getElementById("dr-recipe").checked,
-        });
+        let hasChange = false;
+        if (curStashRaw !== origStashStr) {
+          payload.stash = curStashRaw === "" ? null : Number(curStashRaw);
+          hasChange = true;
+        }
+        if (curBagRaw !== origBagStr) {
+          payload.bag = curBagRaw === "" ? null : Number(curBagRaw);
+          hasChange = true;
+        }
+        if (curSafeRaw !== origSafeStr) {
+          payload.safe_pocket = curSafeRaw === "" ? 0 : Number(curSafeRaw);
+          hasChange = true;
+        }
+        if (curTargetRaw !== origTargetStr && (curTargetRaw !== "" || explicitClearTarget || origTargetStr !== "")) {
+          payload.target = curTargetRaw === "" ? null : Number(curTargetRaw);
+          hasChange = true;
+        }
+        if (curLocked !== origLocked) {
+          payload.locked = curLocked;
+          hasChange = true;
+        }
+        if (curRecipe !== origRecipe) {
+          payload.recipe_known = curRecipe;
+          hasChange = true;
+        }
+        if (hasChange) {
+          await api.updateStock(item.id, payload);
+        }
         toast("아이템 정보를 저장했습니다.");
         await loadCoreState();
         await loadCurrentViewData();
@@ -432,6 +485,9 @@ async function openItemDrawer(itemId) {
         await openItemDrawer(item.id);
       } catch (err) {
         toast(err.message, "err");
+        await loadCoreState();
+        await loadCurrentViewData();
+        renderView();
       }
     });
     document.getElementById("btn-dr-forget")?.addEventListener("click", async () => {
@@ -439,9 +495,7 @@ async function openItemDrawer(itemId) {
         const res = await api.forgetTemplates({ item_id: item.id });
         toast(`학습된 아이콘 ${res.total_removed}건을 초기화했습니다. 인게임에서 마우스를 올리면 새로 학습됩니다.`);
         await openItemDrawer(item.id);
-      } catch (err) {
-        toast(err.message, "err");
-      }
+      } catch (err) { toast(err.message, "err"); }
     });
     document.getElementById("btn-dr-reassign")?.addEventListener("click", async () => {
       try {
@@ -450,9 +504,7 @@ async function openItemDrawer(itemId) {
         const res = await api.reassignTemplates({ from_item_id: item.id, to_item_id: toId });
         toast(`${res.to_name_ko}(${toId})로 아이콘 ${res.total_moved}건을 이동했습니다.`);
         await openItemDrawer(item.id);
-      } catch (err) {
-        toast(err.message, "err");
-      }
+      } catch (err) { toast(err.message, "err"); }
     });
   } catch (err) {
     document.getElementById("drawer-body").innerHTML = `<div class="empty-state">${esc(err.message)}</div>`;
@@ -464,28 +516,20 @@ function triggerGameHub(forceManual = true) {
     esc,
     toast,
     forceManual,
-    onApplied: async () => {
-      await refreshAll(true);
+    onApplied: () => {
+      state.itemOffset = 0;
+      state.selectedBriefingMap = "";
+      return refreshAll(true);
     },
   });
 }
 
 async function openSettingsDrawer() {
-  return renderSettingsDrawer({
-    state,
-    esc,
-    toast,
-    closeDrawer,
-    loadCoreState,
-    loadCurrentViewData,
-    renderView,
-    openGameHub: triggerGameHub,
-  });
+  return renderSettingsDrawer({ state, esc, toast, closeDrawer, loadCoreState, loadCurrentViewData, renderView, openGameHub: triggerGameHub });
 }
 
 function closeDrawer() {
-  state.drawerMode = null;
-  state.selectedItemId = null;
+  state.drawerMode = state.selectedItemId = state.drawerProfileId = null;
   document.getElementById("drawer-backdrop").classList.add("hidden");
   document.getElementById("item-drawer").classList.add("hidden");
 }
@@ -509,8 +553,34 @@ document.addEventListener("DOMContentLoaded", async () => {
   document.getElementById("profile-select").addEventListener("change", async (e) => {
     try {
       await api.switchProfile(Number(e.target.value));
-      state.selectedBriefingMap = "";
+      state.selectedBriefingMap = ""; state.userSelectedBriefingMap = "";
       toast("캐릭터 프로필을 전환했습니다.");
+      await refreshAll(true);
+    } catch (err) {
+      toast(err.message, "err");
+    }
+  });
+
+  document.getElementById("btn-delete-active-profile")?.addEventListener("click", async () => {
+    if ((state.profiles || []).length <= 1) {
+      toast("최소 1개의 캐릭터 프로필은 남겨야 합니다.", "err");
+      return;
+    }
+    const selId = Number(document.getElementById("profile-select")?.value || state.activeProfileId);
+    const targetProf = state.profiles.find((p) => p.profile_id === selId) || state.profiles.find((p) => p.is_active);
+    if (!targetProf) return;
+    if (
+      !window.confirm(
+        `'${targetProf.display_tag}' 프로필과 해당 캐릭터의 재고·퀘스트·숙련 기록을 삭제할까요?\n(남아 있는 다른 캐릭터 프로필 데이터는 100% 보존됩니다.)`
+      )
+    ) {
+      return;
+    }
+    try {
+      const res = await api.deleteProfile(targetProf.profile_id);
+      state.selectedBriefingMap = "";
+      state.userSelectedBriefingMap = "";
+      toast(`'${targetProf.profile_name}' 프로필을 삭제했습니다 (현재 활성: ${res.active?.profile_name || "자동 전환"}).`);
       await refreshAll(true);
     } catch (err) {
       toast(err.message, "err");
@@ -583,15 +653,31 @@ document.addEventListener("DOMContentLoaded", async () => {
 
   // Live cross-process SQLite sync every 3 seconds when tab is visible
   setInterval(async () => {
-    if (document.hidden || state.stashSyncBusy || state.calibratingPin || state.drawerMode) return;
-    const tag = (document.activeElement?.tagName || "").toLowerCase();
-    if (tag === "input" || tag === "textarea" || tag === "select") return;
+    if (document.hidden || state.stashSyncBusy || state.calibratingPin) return;
     try {
       const h = await api.health();
-      if (h.db_revision && h.db_revision !== state.lastDbRevision) {
-        state.lastDbRevision = h.db_revision;
+      const nextRev = h.db_revision ?? h.runtime?.db_revision ?? null;
+      const nextProf = h.active_profile_id ?? h.runtime?.active_profile_id ?? null;
+      if (state.drawerMode === "item" && nextProf != null && state.drawerProfileId != null && nextProf !== state.drawerProfileId) {
+        document.getElementById("dr-profile-warn")?.classList.remove("hidden");
+      }
+      if (state.drawerMode) return;
+      const tag = (document.activeElement?.tagName || "").toLowerCase();
+      if (tag === "input" || tag === "textarea") return;
+      if ((nextRev && nextRev !== state.lastDbRevision) || (nextProf != null && nextProf !== state.activeProfileId)) {
+        state.lastDbRevision = nextRev;
+        state.activeProfileId = nextProf;
         await loadCoreState();
         await loadCurrentViewData();
+        renderView();
+      } else if (
+        state.view === "stash" &&
+        h.mirror_seq != null &&
+        h.mirror_seq !== state.lastMirrorSeq &&
+        state.mirrorBoard?.enabled !== false
+      ) {
+        state.lastMirrorSeq = h.mirror_seq;
+        state.mirrorBoard = await api.mirrorBoard().catch(() => state.mirrorBoard);
         renderView();
       }
     } catch {

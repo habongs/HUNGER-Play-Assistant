@@ -1,0 +1,582 @@
+{
+  "starter_truth": {
+    "hunger": {
+      "n": 24,
+      "positive_price": 24,
+      "stack_gt1": 21,
+      "tier": 24,
+      "input_keys": [
+        "base_price",
+        "category",
+        "en",
+        "id",
+        "ko",
+        "max_stack",
+        "quests",
+        "rarity",
+        "tier"
+      ]
+    },
+    "tarkov": {
+      "n": 3,
+      "positive_price": 3,
+      "stack_gt1": 0,
+      "tier": 3,
+      "input_keys": [
+        "base_price",
+        "category",
+        "en",
+        "id",
+        "ko",
+        "max_stack",
+        "quests",
+        "rarity",
+        "tier"
+      ]
+    },
+    "tactical_fps": {
+      "n": 2,
+      "positive_price": 2,
+      "stack_gt1": 2,
+      "tier": 2,
+      "input_keys": [
+        "base_price",
+        "category",
+        "en",
+        "id",
+        "ko",
+        "max_stack",
+        "quests",
+        "rarity",
+        "tier"
+      ]
+    }
+  },
+  "ddl": {
+    "py": {
+      "table": 41,
+      "index": 22,
+      "view": 5,
+      "trigger": 0,
+      "DDL_SHA256": "157ea870264f9ca8fbfd8f10d4d9ecdc7a0e90b8e45252e6bf780eefc29376b0",
+      "foreign_keys": 0,
+      "enforced": 0,
+      "journal_mode": "wal",
+      "integrity": "ok",
+      "versions": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7
+      ]
+    },
+    "native": {
+      "table": 24,
+      "index": 0,
+      "view": 0,
+      "trigger": 0,
+      "DDL_SHA256": "79976d213e3b043612112cfba4a7fc512740f63fa6e7278e21aed33f8f16c952",
+      "foreign_keys": 0,
+      "enforced": 0,
+      "journal_mode": "wal",
+      "integrity": "ok",
+      "versions": []
+    },
+    "python_only": [
+      "HA_AiActionLog",
+      "HA_Build",
+      "HA_BuildStep",
+      "HA_CustomItem",
+      "HA_QuestChangeLog",
+      "HA_SchemaMigration",
+      "HA_Skill",
+      "HA_SkillPrerequisite",
+      "HA_UserBuild",
+      "HA_V_ActiveObjectiveNeeds",
+      "HA_V_BuildNextSteps",
+      "HA_V_ItemBestDropSource",
+      "HA_V_ProfileStockSummary",
+      "HA_V_QuestChainProgress",
+      "HA_recipe_jobs",
+      "IDX_HA_AiActionLog_ProfileUndone",
+      "IDX_HA_BuildStep_Order",
+      "IDX_HA_CanonDict_TypeEn",
+      "IDX_HA_CanonDict_TypeHash",
+      "IDX_HA_CosmeticReq_Item",
+      "IDX_HA_CosmeticSchema_CharStatus",
+      "IDX_HA_CraftingRecipe_ProfTier",
+      "IDX_HA_CraftingReq_Item",
+      "IDX_HA_InvChange_ProfileUndone",
+      "IDX_HA_ItemDropSource_Item",
+      "IDX_HA_ItemDropSource_SlugMap",
+      "IDX_HA_ItemSpawnPoint_ItemMap",
+      "IDX_HA_ItemSpawnPoint_MapSlug",
+      "IDX_HA_MapBookmark_ProfileMap",
+      "IDX_HA_QuestChain_GiverOrder",
+      "IDX_HA_QuestObj_ItemQuest",
+      "IDX_HA_QuestObj_QuestItem",
+      "IDX_HA_QuestPrereq_Prereq",
+      "IDX_HA_Raids_Profile",
+      "IDX_HA_Stash_ProfileItemLoc",
+      "IDX_HA_UserObj_ProfileStatus",
+      "IDX_HA_UserQuest_ProfileStatus",
+      "history",
+      "loc_keys",
+      "loot_sources",
+      "preferences",
+      "quest_state",
+      "stock",
+      "translation_history"
+    ],
+    "native_only": [],
+    "tables_with_changed_DDL": {
+      "HA_CanonicalDictionary": {
+        "python_only_columns": [],
+        "native_only_columns": [],
+        "columns_with_different_types_or_constraints": [],
+        "check_python": 1,
+        "check_native": 0
+      },
+      "HA_CosmeticRequirement": {
+        "python_only_columns": [],
+        "native_only_columns": [],
+        "columns_with_different_types_or_constraints": [
+          "required_qty"
+        ],
+        "check_python": 2,
+        "check_native": 0
+      },
+      "HA_CosmeticSchema": {
+        "python_only_columns": [],
+        "native_only_columns": [],
+        "columns_with_different_types_or_constraints": [
+          "character_key",
+          "name_ko",
+          "slot_type",
+          "status",
+          "updated_at"
+        ],
+        "check_python": 3,
+        "check_native": 0
+      },
+      "HA_CraftingRecipe": {
+        "python_only_columns": [],
+        "native_only_columns": [],
+        "columns_with_different_types_or_constraints": [
+          "name_ko",
+          "profession"
+        ],
+        "check_python": 3,
+        "check_native": 0
+      },
+      "HA_CraftingRequirement": {
+        "python_only_columns": [],
+        "native_only_columns": [],
+        "columns_with_different_types_or_constraints": [],
+        "check_python": 1,
+        "check_native": 0
+      },
+      "HA_InventoryChange": {
+        "python_only_columns": [],
+        "native_only_columns": [],
+        "columns_with_different_types_or_constraints": [
+          "automatic",
+          "source"
+        ],
+        "check_python": 4,
+        "check_native": 0
+      },
+      "HA_ItemDropSource": {
+        "python_only_columns": [],
+        "native_only_columns": [],
+        "columns_with_different_types_or_constraints": [
+          "req_level",
+          "source_id",
+          "source_kind",
+          "source_name_ko",
+          "source_slug",
+          "updated_at"
+        ],
+        "check_python": 4,
+        "check_native": 0
+      },
+      "HA_ItemSpawnPoint": {
+        "python_only_columns": [],
+        "native_only_columns": [],
+        "columns_with_different_types_or_constraints": [
+          "item_id",
+          "source_kind",
+          "source_name_ko",
+          "source_slug"
+        ],
+        "check_python": 5,
+        "check_native": 0
+      },
+      "HA_MapBookmark": {
+        "python_only_columns": [],
+        "native_only_columns": [],
+        "columns_with_different_types_or_constraints": [
+          "category",
+          "color_hex",
+          "created_at",
+          "label",
+          "source"
+        ],
+        "check_python": 1,
+        "check_native": 0
+      },
+      "HA_ProfilePreference": {
+        "python_only_columns": [],
+        "native_only_columns": [],
+        "columns_with_different_types_or_constraints": [
+          "manual_rule",
+          "updated_at"
+        ],
+        "check_python": 3,
+        "check_native": 0
+      },
+      "HA_QuestChain": {
+        "python_only_columns": [],
+        "native_only_columns": [],
+        "columns_with_different_types_or_constraints": [
+          "chain_group",
+          "chain_key",
+          "chain_order",
+          "map_id",
+          "title_en",
+          "updated_at",
+          "verification_status"
+        ],
+        "check_python": 1,
+        "check_native": 0
+      },
+      "HA_QuestObjective": {
+        "python_only_columns": [],
+        "native_only_columns": [],
+        "columns_with_different_types_or_constraints": [
+          "condition_type",
+          "updated_at"
+        ],
+        "check_python": 5,
+        "check_native": 0
+      },
+      "HA_QuestPrerequisite": {
+        "python_only_columns": [],
+        "native_only_columns": [],
+        "columns_with_different_types_or_constraints": [
+          "relation_type"
+        ],
+        "check_python": 1,
+        "check_native": 0
+      },
+      "HA_StashInventory": {
+        "python_only_columns": [],
+        "native_only_columns": [],
+        "columns_with_different_types_or_constraints": [
+          "owned_qty",
+          "updated_at"
+        ],
+        "check_python": 3,
+        "check_native": 0
+      },
+      "HA_UserObjectiveProgress": {
+        "python_only_columns": [],
+        "native_only_columns": [],
+        "columns_with_different_types_or_constraints": [
+          "last_source",
+          "submitted_qty",
+          "updated_at"
+        ],
+        "check_python": 6,
+        "check_native": 0
+      },
+      "HA_UserProfile": {
+        "python_only_columns": [],
+        "native_only_columns": [],
+        "columns_with_different_types_or_constraints": [
+          "active_build_id",
+          "preferred_lang",
+          "primary_prof_level",
+          "secondary_prof_level",
+          "updated_at"
+        ],
+        "check_python": 6,
+        "check_native": 0
+      },
+      "HA_UserQuestProgress": {
+        "python_only_columns": [],
+        "native_only_columns": [],
+        "columns_with_different_types_or_constraints": [
+          "last_source",
+          "updated_at"
+        ],
+        "check_python": 3,
+        "check_native": 0
+      },
+      "HA_UserSkill": {
+        "python_only_columns": [],
+        "native_only_columns": [],
+        "columns_with_different_types_or_constraints": [
+          "updated_at"
+        ],
+        "check_python": 1,
+        "check_native": 0
+      },
+      "HA_professions": {
+        "python_only_columns": [],
+        "native_only_columns": [],
+        "columns_with_different_types_or_constraints": [
+          "level"
+        ],
+        "check_python": 1,
+        "check_native": 0
+      },
+      "HA_quotes": {
+        "python_only_columns": [],
+        "native_only_columns": [],
+        "columns_with_different_types_or_constraints": [
+          "seen"
+        ],
+        "check_python": 1,
+        "check_native": 0
+      },
+      "HA_raids": {
+        "python_only_columns": [],
+        "native_only_columns": [],
+        "columns_with_different_types_or_constraints": [
+          "area",
+          "outcome",
+          "revenue",
+          "seen"
+        ],
+        "check_python": 3,
+        "check_native": 0
+      },
+      "aliases": {
+        "python_only_columns": [],
+        "native_only_columns": [],
+        "columns_with_different_types_or_constraints": [
+          "id",
+          "name",
+          "normalized"
+        ],
+        "check_python": 0,
+        "check_native": 0
+      },
+      "items": {
+        "python_only_columns": [],
+        "native_only_columns": [],
+        "columns_with_different_types_or_constraints": [
+          "active",
+          "base_ko",
+          "category",
+          "en",
+          "ko",
+          "price",
+          "quests",
+          "rarity",
+          "stack",
+          "tier"
+        ],
+        "check_python": 0,
+        "check_native": 0
+      },
+      "settings": {
+        "python_only_columns": [],
+        "native_only_columns": [],
+        "columns_with_different_types_or_constraints": [
+          "v"
+        ],
+        "check_python": 0,
+        "check_native": 0
+      }
+    }
+  },
+  "legacy": [
+    "settings",
+    "items",
+    "aliases"
+  ],
+  "unknown_foreign_profile_negative_quantity": true,
+  "reopen": {
+    "sql_native": {
+      "before": {
+        "table": 24,
+        "index": 0,
+        "view": 0,
+        "trigger": 0,
+        "DDL_SHA256": "79976d213e3b043612112cfba4a7fc512740f63fa6e7278e21aed33f8f16c952",
+        "foreign_keys": 0,
+        "enforced": 0,
+        "journal_mode": "wal",
+        "integrity": "ok",
+        "versions": []
+      },
+      "before_counts": {
+        "HA_ItemDropSource": 0,
+        "HA_ItemSpawnPoint": 0,
+        "HA_CanonicalDictionary": 0,
+        "HA_QuestPrerequisite": 0,
+        "HA_QuestChain": 0,
+        "HA_UserProfile": 1,
+        "HA_raids": 0
+      },
+      "error": "ON CONFLICT clause does not match any PRIMARY KEY or UNIQUE constraint",
+      "chain": [
+        [
+          "sql_parity.py",
+          68
+        ],
+        [
+          "store.py",
+          102
+        ],
+        [
+          "item_locations.py",
+          230
+        ]
+      ],
+      "after": {
+        "table": 39,
+        "index": 11,
+        "view": 4,
+        "trigger": 0,
+        "DDL_SHA256": "06178ae3c19a0fccdc47ef1edefcef81703849737d48bd88eb90ba0b594a7c88",
+        "foreign_keys": 0,
+        "enforced": 0,
+        "journal_mode": "wal",
+        "integrity": "ok",
+        "versions": [
+          1,
+          2,
+          3,
+          4,
+          5,
+          6,
+          7
+        ]
+      },
+      "backup": true
+    },
+    "rust_native": {
+      "before": {
+        "table": 24,
+        "index": 0,
+        "view": 0,
+        "trigger": 0,
+        "DDL_SHA256": "79976d213e3b043612112cfba4a7fc512740f63fa6e7278e21aed33f8f16c952",
+        "foreign_keys": 0,
+        "enforced": 0,
+        "journal_mode": "wal",
+        "integrity": "ok",
+        "versions": []
+      },
+      "before_counts": {
+        "HA_ItemDropSource": 0,
+        "HA_ItemSpawnPoint": 0,
+        "HA_CanonicalDictionary": 0,
+        "HA_QuestPrerequisite": 0,
+        "HA_QuestChain": 0,
+        "HA_UserProfile": 1,
+        "HA_raids": 0
+      },
+      "error": "ON CONFLICT clause does not match any PRIMARY KEY or UNIQUE constraint",
+      "chain": [
+        [
+          "sql_parity.py",
+          68
+        ],
+        [
+          "store.py",
+          102
+        ],
+        [
+          "item_locations.py",
+          230
+        ]
+      ],
+      "after": {
+        "table": 39,
+        "index": 11,
+        "view": 4,
+        "trigger": 0,
+        "DDL_SHA256": "06178ae3c19a0fccdc47ef1edefcef81703849737d48bd88eb90ba0b594a7c88",
+        "foreign_keys": 0,
+        "enforced": 0,
+        "journal_mode": "wal",
+        "integrity": "ok",
+        "versions": [
+          1,
+          2,
+          3,
+          4,
+          5,
+          6,
+          7
+        ]
+      },
+      "backup": true
+    },
+    "rust_353": {
+      "before": {
+        "table": 41,
+        "index": 20,
+        "view": 5,
+        "trigger": 0,
+        "DDL_SHA256": "1c0872c3eed5f4c0af9638c2e878fce99b0b0d09594453c6cc8b70cb0a6ad21f",
+        "foreign_keys": 0,
+        "enforced": 0,
+        "journal_mode": "wal",
+        "integrity": "ok",
+        "versions": [
+          1,
+          2,
+          3,
+          4,
+          5,
+          6,
+          7
+        ]
+      },
+      "before_counts": {
+        "HA_ItemDropSource": 5649,
+        "HA_ItemSpawnPoint": 7536,
+        "HA_CanonicalDictionary": 0,
+        "HA_QuestPrerequisite": 47,
+        "HA_QuestChain": 48,
+        "HA_UserProfile": 1,
+        "HA_raids": 1
+      },
+      "ok": true,
+      "shape": {
+        "table": 41,
+        "index": 22,
+        "view": 5,
+        "trigger": 0,
+        "DDL_SHA256": "df3bb8e1c34ee1fc73332d47c9364b44b7656703c7d9305260ca6ad54b7fb3a6",
+        "foreign_keys": 0,
+        "enforced": 0,
+        "journal_mode": "wal",
+        "integrity": "ok",
+        "versions": [
+          1,
+          2,
+          3,
+          4,
+          5,
+          6,
+          7
+        ]
+      },
+      "starter_prices": 24,
+      "counts": {
+        "HA_ItemDropSource": 5649,
+        "HA_QuestChain": 48,
+        "HA_UserProfile": 1
+      }
+    }
+  }
+}

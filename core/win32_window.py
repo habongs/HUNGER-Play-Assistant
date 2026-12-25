@@ -81,6 +81,42 @@ def matches_game_window(class_name: str, title: str, spec: GameSpec | None = Non
     return True
 
 
+_SHARED_WT: object | None = None
+
+
+def _get_shared_windows_target():
+    global _SHARED_WT
+    if _SHARED_WT is None:
+        from hover_target import WindowsTarget
+
+        _SHARED_WT = WindowsTarget(None)
+    return _SHARED_WT
+
+
+def is_os_cursor_visible(within_bounds: tuple[int, int, int, int] | None = None) -> bool:
+    """Fast (~1 µs, zero capture) check for whether the OS mouse cursor is currently shown.
+
+    In 1st-person games like HUNGER:
+      - ``False`` (cursor hidden): player is in 1st-person 3D field/combat freelook.
+      - ``True``  (cursor shown):  player has opened Map, Inventory, Stash, Shop, Journal, or Esc menu.
+    """
+    if sys.platform != "win32":
+        return False
+    import ctypes as c
+    from hover_target import CursorInfo
+
+    wt = _get_shared_windows_target()
+    info = CursorInfo(size=c.sizeof(CursorInfo))
+    if not wt.u.GetCursorInfo(c.byref(info)) or (int(info.flags) & 1) == 0:
+        return False
+    if within_bounds is not None:
+        bx, by, bw, bh = within_bounds
+        px, py = int(info.pos.x), int(info.pos.y)
+        if not (bx <= px < bx + bw and by <= py < by + bh):
+            return False
+    return True
+
+
 def get_active_window_bounds(
     target=None,
     *,
@@ -95,13 +131,12 @@ def get_active_window_bounds(
         return None
     import ctypes as c
     from ctypes import wintypes as w
-    from hover_target import WindowsTarget
 
     active_spec = spec or get_active_game_spec()
     min_w = max(480, int(active_spec.window.min_client_width))
     min_h = max(270, int(active_spec.window.min_client_height))
 
-    wt = WindowsTarget(target)
+    wt = _get_shared_windows_target()
     u = wt.u
     hwnd = u.GetForegroundWindow()
     if not hwnd or not u.IsWindowVisible(hwnd) or u.IsIconic(hwnd):
@@ -122,11 +157,17 @@ def get_active_window_bounds(
             return None
 
     origin, rect = w.POINT(), w.RECT()
-    if not u.GetClientRect(hwnd, c.byref(rect)) or not u.ClientToScreen(hwnd, c.byref(origin)):
-        return None
-    if rect.right < min_w or rect.bottom < min_h:
-        return None
-    return int(hwnd), (int(origin.x), int(origin.y), int(rect.right), int(rect.bottom))
+    if u.GetClientRect(hwnd, c.byref(rect)) and u.ClientToScreen(hwnd, c.byref(origin)):
+        if rect.right >= min_w and rect.bottom >= min_h:
+            return int(hwnd), (int(origin.x), int(origin.y), int(rect.right), int(rect.bottom))
+    # Fallback for borderless / DX12 fullscreen WS_POPUP windows during mode transitions
+    wrect = w.RECT()
+    style = int(u.GetWindowLongW(hwnd, -16)) & 0xFFFFFFFF
+    if (style & 0x80000000) and not (style & 0x00C00000) and u.GetWindowRect(hwnd, c.byref(wrect)):
+        ww, wh = int(wrect.right - wrect.left), int(wrect.bottom - wrect.top)
+        if ww >= min_w and wh >= min_h:
+            return int(hwnd), (int(wrect.left), int(wrect.top), ww, wh)
+    return None
 
 
 def find_visible_game_window(
@@ -157,11 +198,16 @@ def find_visible_game_window(
         if not hwnd or not u.IsWindowVisible(hwnd) or u.IsIconic(hwnd):
             return None
         origin, rect = w.POINT(), w.RECT()
-        if not u.GetClientRect(hwnd, c.byref(rect)) or not u.ClientToScreen(hwnd, c.byref(origin)):
-            return None
-        if rect.right < min_w or rect.bottom < min_h:
-            return None
-        return (int(origin.x), int(origin.y), int(rect.right), int(rect.bottom))
+        if u.GetClientRect(hwnd, c.byref(rect)) and u.ClientToScreen(hwnd, c.byref(origin)):
+            if rect.right >= min_w and rect.bottom >= min_h:
+                return (int(origin.x), int(origin.y), int(rect.right), int(rect.bottom))
+        wrect = w.RECT()
+        style = int(u.GetWindowLongW(hwnd, -16)) & 0xFFFFFFFF
+        if (style & 0x80000000) and not (style & 0x00C00000) and u.GetWindowRect(hwnd, c.byref(wrect)):
+            ww, wh = int(wrect.right - wrect.left), int(wrect.bottom - wrect.top)
+            if ww >= min_w and wh >= min_h:
+                return (int(wrect.left), int(wrect.top), ww, wh)
+        return None
 
     def _overlaps(a: tuple[int, int, int, int], b: tuple[int, int, int, int] | None) -> bool:
         if b is None:

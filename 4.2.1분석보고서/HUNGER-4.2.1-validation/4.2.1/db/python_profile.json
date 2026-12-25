@@ -1,0 +1,363 @@
+{
+  "old": {
+    "version": "3.5.3",
+    "schema_constant": 5,
+    "upgrade.sqlite3": {
+      "table": 40,
+      "index": 20,
+      "view": 5,
+      "trigger": 0,
+      "DDL_SHA256": "e392be1ca918997eeb80c624676523a81a50ba0376826aed79d77a6554941048",
+      "foreign_keys": 0,
+      "enforced": 0,
+      "journal_mode": "wal",
+      "integrity": "ok",
+      "versions": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7
+      ],
+      "migrated_now": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7
+      ],
+      "starter_items": 24,
+      "sample_stock": [
+        4,
+        1,
+        2
+      ],
+      "sample_raid_values": [
+        [
+          1000,
+          null
+        ]
+      ],
+      "character_key": "gabriel",
+      "counts": {
+        "HA_Skill": 91,
+        "HA_QuestChain": 48,
+        "HA_CosmeticSchema": 195,
+        "HA_ItemDropSource": 5649,
+        "HA_ItemSpawnPoint": 7536,
+        "HA_Build": 3,
+        "items": 24
+      },
+      "matched_drop_ids": [
+        482,
+        23
+      ],
+      "dict_entities": {}
+    }
+  },
+  "new": {
+    "version": "4.2.1",
+    "schema_constant": 5,
+    "master": {
+      "table": 44,
+      "index": 28,
+      "view": 8,
+      "trigger": 0,
+      "DDL_SHA256": "dbf5327e2e993b5b7290ced048efc7b32d35460de231fba7d915596236643181",
+      "foreign_keys": 11,
+      "enforced": 1,
+      "journal_mode": "wal",
+      "integrity": "ok",
+      "versions": []
+    },
+    "new.sqlite3": {
+      "table": 41,
+      "index": 22,
+      "view": 5,
+      "trigger": 0,
+      "DDL_SHA256": "157ea870264f9ca8fbfd8f10d4d9ecdc7a0e90b8e45252e6bf780eefc29376b0",
+      "foreign_keys": 0,
+      "enforced": 0,
+      "journal_mode": "wal",
+      "integrity": "ok",
+      "versions": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7
+      ],
+      "migrated_now": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7
+      ],
+      "starter_items": 24,
+      "sample_stock": [
+        null,
+        null,
+        null
+      ],
+      "sample_raid_values": [],
+      "character_key": "gabriel",
+      "counts": {
+        "HA_Skill": 91,
+        "HA_QuestChain": 48,
+        "HA_CosmeticSchema": 195,
+        "HA_ItemDropSource": 5649,
+        "HA_ItemSpawnPoint": 7536,
+        "HA_Build": 3,
+        "items": 24
+      },
+      "matched_drop_ids": [
+        482,
+        23
+      ],
+      "dict_entities": {
+        "branch": 5,
+        "container": 101,
+        "cosmetic": 195,
+        "item": 24,
+        "place": 166,
+        "profession": 9,
+        "quest": 99,
+        "skill": 91
+      }
+    },
+    "only_in_master": [
+      "HA_AppSetting",
+      "HA_ArmorSpec",
+      "HA_ContainerDrop",
+      "HA_EquipmentChecklist",
+      "HA_Item",
+      "HA_ItemLocalization",
+      "HA_MapPin",
+      "HA_ProfessionRecipe",
+      "HA_Quest",
+      "HA_QuestRequirement",
+      "HA_SyncLog",
+      "HA_V_EquipmentChecklistSummary",
+      "HA_V_LootDecision",
+      "HA_V_QuestDeficit",
+      "HA_WeaponSpec",
+      "HA_map_pins",
+      "IDX_HA_ItemLoc_Chosung",
+      "IDX_HA_ItemLoc_Norm",
+      "IDX_HA_Item_Category",
+      "IDX_HA_Item_NameEn",
+      "IDX_HA_MapPin_Map",
+      "IDX_HA_QuestReq_Item"
+    ],
+    "only_in_runtime": [
+      "aliases",
+      "history",
+      "items",
+      "loc_keys",
+      "loot_sources",
+      "preferences",
+      "quest_state",
+      "settings",
+      "stock",
+      "translation_history"
+    ],
+    "upgrade.sqlite3": {
+      "table": 41,
+      "index": 22,
+      "view": 5,
+      "trigger": 0,
+      "DDL_SHA256": "157ea870264f9ca8fbfd8f10d4d9ecdc7a0e90b8e45252e6bf780eefc29376b0",
+      "foreign_keys": 0,
+      "enforced": 0,
+      "journal_mode": "wal",
+      "integrity": "ok",
+      "versions": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7
+      ],
+      "migrated_now": [],
+      "sample_stock": [
+        4,
+        1,
+        2
+      ],
+      "sample_raid_values": [
+        [
+          1000,
+          null
+        ]
+      ],
+      "character_key": "gabriel",
+      "counts": {
+        "HA_Skill": 91,
+        "HA_QuestChain": 48,
+        "HA_CosmeticSchema": 195,
+        "HA_ItemDropSource": 5649,
+        "HA_ItemSpawnPoint": 7536,
+        "HA_Build": 3,
+        "items": 24
+      },
+      "matched_drop_ids": [
+        482,
+        23
+      ],
+      "dict_entities": {
+        "branch": 5,
+        "container": 101,
+        "cosmetic": 195,
+        "item": 24,
+        "place": 166,
+        "profession": 9,
+        "quest": 99,
+        "skill": 91
+      }
+    },
+    "tarkov.sqlite3": {
+      "table": 41,
+      "index": 22,
+      "view": 5,
+      "trigger": 0,
+      "DDL_SHA256": "157ea870264f9ca8fbfd8f10d4d9ecdc7a0e90b8e45252e6bf780eefc29376b0",
+      "foreign_keys": 0,
+      "enforced": 0,
+      "journal_mode": "wal",
+      "integrity": "ok",
+      "versions": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7
+      ],
+      "migrated_now": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7
+      ],
+      "starter_items": 3,
+      "sample_stock": [
+        null,
+        null,
+        null
+      ],
+      "sample_raid_values": [],
+      "character_key": "gabriel",
+      "counts": {
+        "HA_Skill": 91,
+        "HA_QuestChain": 48,
+        "HA_CosmeticSchema": 195,
+        "HA_ItemDropSource": 5649,
+        "HA_ItemSpawnPoint": 7536,
+        "HA_Build": 3,
+        "items": 3
+      },
+      "matched_drop_ids": [
+        482,
+        0
+      ],
+      "dict_entities": {
+        "branch": 5,
+        "container": 101,
+        "cosmetic": 195,
+        "item": 3,
+        "place": 166,
+        "profession": 9,
+        "quest": 99,
+        "skill": 91
+      }
+    },
+    "tactical.sqlite3": {
+      "table": 41,
+      "index": 22,
+      "view": 5,
+      "trigger": 0,
+      "DDL_SHA256": "157ea870264f9ca8fbfd8f10d4d9ecdc7a0e90b8e45252e6bf780eefc29376b0",
+      "foreign_keys": 0,
+      "enforced": 0,
+      "journal_mode": "wal",
+      "integrity": "ok",
+      "versions": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7
+      ],
+      "migrated_now": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7
+      ],
+      "starter_items": 2,
+      "sample_stock": [
+        null,
+        null,
+        null
+      ],
+      "sample_raid_values": [],
+      "character_key": "gabriel",
+      "counts": {
+        "HA_Skill": 91,
+        "HA_QuestChain": 48,
+        "HA_CosmeticSchema": 195,
+        "HA_ItemDropSource": 5649,
+        "HA_ItemSpawnPoint": 7536,
+        "HA_Build": 3,
+        "items": 2
+      },
+      "matched_drop_ids": [
+        482,
+        0
+      ],
+      "dict_entities": {
+        "branch": 5,
+        "container": 101,
+        "cosmetic": 195,
+        "item": 2,
+        "place": 166,
+        "profession": 9,
+        "quest": 99,
+        "skill": 91
+      }
+    }
+  },
+  "unchanged_files": {
+    "store.py": false,
+    "migrations.py": true,
+    "core/profile_backup.py": true,
+    "core/triage.py": true,
+    "auto_stock_sync.py": true,
+    "core/raid_analytics.py": true,
+    "core/item_locations.py": true,
+    "Database/00_HungerAssistant_Schema_Master.sql": false,
+    "core/ai_commander.py": true,
+    "recommendation.py": true,
+    "core/api_platform_mixin.py": true
+  }
+}

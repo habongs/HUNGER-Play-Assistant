@@ -303,6 +303,229 @@ def restore_bag_grid(bgr: np.ndarray, gray_u8: np.ndarray, geom: GridGeometry,
     )
 
 
+def _has_safe_padlock_badge(gray_u8: np.ndarray, h: int, w: int, x: int, y: int, sw: int) -> bool:
+    """Verify the bright diamond padlock emblem centered on a safe-pocket slot's bottom border."""
+    pad_y0 = max(0, y + sw - max(8, int(round(sw * 0.16))))
+    pad_y1 = min(h, y + sw + max(5, int(round(sw * 0.11))))
+    pad_x0 = max(0, x + int(round(sw * 0.37)))
+    pad_x1 = min(w, x + sw - int(round(sw * 0.37)))
+    if pad_y1 - pad_y0 < 5 or pad_x1 - pad_x0 < 5:
+        return False
+    badge = gray_u8[pad_y0:pad_y1, pad_x0:pad_x1]
+    flat = badge.ravel()
+    hi_idx = max(0, flat.size - max(2, flat.size // 10))
+    pad_p90 = float(np.partition(flat, hi_idx)[hi_idx])
+    if pad_p90 < 115.0:
+        return False
+    # Compare against dark outer margin right below the left/right bottom flanks so bright background never spoofs a padlock.
+    out_y = min(h - 1, y + sw + max(2, int(round(sw * 0.04))))
+    m = max(2, sw // 16)
+    flank_end = max(m + 3, int(round(sw * 0.32)))
+    left_out = gray_u8[out_y, max(0, x + m):min(w, x + flank_end)]
+    right_out = gray_u8[out_y, max(0, x + sw - flank_end):min(w, x + sw - m)]
+    if left_out.size == 0 or right_out.size == 0:
+        return False
+    outer_med = 0.5 * (float(np.median(left_out)) + float(np.median(right_out)))
+    return (pad_p90 - outer_med) >= 42.0
+
+
+def _safe_padlock_cell_ok(
+    bgr: np.ndarray,
+    gray_u8: np.ndarray,
+    maps: tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray],
+    h: int,
+    w: int,
+    x: int,
+    y: int,
+    sw: int,
+) -> tuple[bool, float]:
+    """Check a 1:1 square safe-pocket ('금고') slot whose bottom border center holds a padlock emblem.
+
+    Explicitly requires the 1:1 right vertical border at `x + sw - 1` so 2:1 wide '보관 무기' weapon slots
+    (`164x80`) are 100% rejected.
+    """
+    if x < 2 or y < 2 or x + sw >= w - 1 or y + sw >= h - 1:
+        return False, 0.0
+    if not _has_safe_padlock_badge(gray_u8, h, w, x, y, sw):
+        return False, 0.0
+    if _is_highlighted_slot(bgr, x, y, sw, sw):
+        return True, 0.95
+    m = max(2, sw // 16)
+    span = sw - 2 * m
+    if span < 6:
+        return False, 0.0
+    min_hits = int(span * 0.58)
+    h_edge, _, h_sum, v_sum = maps
+    xm = x + m
+    ym = y + m
+    t_hits = max(int(h_sum[y, xm]), int(h_sum[y - 1, xm]))
+    if t_hits < min_hits:
+        return False, 0.0
+    l_hits = max(int(v_sum[ym, x]), int(v_sum[ym, x - 1]))
+    if l_hits < min_hits:
+        return False, 0.0
+    r_hits = max(int(v_sum[ym, x + sw - 1]), int(v_sum[ym, x + sw - 2]))
+    if r_hits < min_hits:
+        return False, 0.0
+    flank_end = max(m + 4, int(round(sw * 0.34)))
+    lx0, lx1 = x + m, x + flank_end
+    rx0, rx1 = x + sw - flank_end, x + sw - m
+    flank_span = max(1, (lx1 - lx0) + (rx1 - rx0))
+    by1 = y + sw - 1
+    by2 = y + sw - 2
+    b_flank_1 = int(h_edge[by1, lx0:lx1].sum()) + int(h_edge[by1, rx0:rx1].sum())
+    b_flank_2 = int(h_edge[by2, lx0:lx1].sum()) + int(h_edge[by2, rx0:rx1].sum())
+    b_flank = max(b_flank_1, b_flank_2)
+    if b_flank < int(flank_span * 0.55):
+        return False, 0.0
+    b_equiv = (b_flank / float(flank_span)) * span
+    exact_align_bonus = 0.002 * (int(h_sum[y, xm]) + b_flank_1) / float(span)
+    return True, float(t_hits + b_equiv + l_hits + r_hits) / (4.0 * span) + exact_align_bonus
+
+
+def _safe_cell_visible_near(
+    bgr: np.ndarray,
+    gray_u8: np.ndarray,
+    maps: tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray],
+    h: int,
+    w: int,
+    sx: int,
+    sy: int,
+    sw: int,
+    *,
+    allow_plain_square: bool = False,
+) -> tuple[bool, int, int, float]:
+    ok, sc = _safe_padlock_cell_ok(bgr, gray_u8, maps, h, w, sx, sy, sw)
+    if ok:
+        return True, sx, sy, sc
+    for dx, dy in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+        ok2, sc2 = _safe_padlock_cell_ok(bgr, gray_u8, maps, h, w, sx + dx, sy + dy, sw)
+        if ok2:
+            return True, sx + dx, sy + dy, sc2
+    if allow_plain_square:
+        return _cell_visible_near(bgr, maps, h, w, sx, sy, sw)
+    return False, sx, sy, 0.0
+
+
+def restore_safe_pocket_grid(
+    bgr: np.ndarray,
+    gray_u8: np.ndarray,
+    geom: GridGeometry,
+    maps: tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray],
+    bx0: int,
+    by0: int,
+    bag_grid: DetectedGrid | None,
+    *,
+    tooltip: DetectedTooltip | None = None,
+    read_qty: bool = True,
+) -> DetectedGrid | None:
+    """Restore the death-protected '금고' (`safe_pocket`) grid located below `bag` and `보관 무기`."""
+    h, w = gray_u8.shape
+    pitch, sw = geom.pitch, geom.slot_size
+    if bx0 < 2 or bx0 + sw >= w - 1:
+        return None
+    bag_bot = (bag_grid.origin[1] + bag_grid.rows * bag_grid.pitch_y) if bag_grid is not None else (by0 + pitch)
+    y_min = max(2, bag_bot + int(round(1.85 * pitch)))
+    y_max = min(h - sw - 2, bag_bot + int(round(4.65 * pitch)))
+    if y_min >= y_max:
+        return None
+
+    max_safe_cols = 6
+    best_y = -1
+    best_score = 0.0
+    for y in range(y_min, y_max + 1, 2):
+        row_sc = 0.0
+        for c in range(min(3, max_safe_cols)):
+            sx = bx0 + c * pitch
+            if sx + sw >= w - 1:
+                break
+            ok, sc = _safe_padlock_cell_ok(bgr, gray_u8, maps, h, w, sx, y, sw)
+            if ok:
+                row_sc += sc
+        if row_sc > best_score:
+            best_score = row_sc
+            best_y = y
+
+    if best_y < 0 or best_score <= 0.0:
+        return None
+
+    ry_best = best_y
+    rscore_best = best_score
+    for y in range(max(y_min, best_y - 2), min(y_max, best_y + 2) + 1):
+        row_sc = 0.0
+        for c in range(min(3, max_safe_cols)):
+            sx = bx0 + c * pitch
+            if sx + sw >= w - 1:
+                break
+            ok, sc = _safe_padlock_cell_ok(bgr, gray_u8, maps, h, w, sx, y, sw)
+            if ok:
+                row_sc += sc
+        if row_sc > rscore_best:
+            rscore_best = row_sc
+            ry_best = y
+
+    final_cells: list[DetectedCell] = []
+    max_col_used = 0
+    for r in range(2):
+        sy = ry_best + r * pitch
+        if sy + sw >= h - 1:
+            break
+        row_items: list[tuple[str, DetectedCell]] = []
+        padlock_hits = 0
+        for c in range(max_safe_cols):
+            sx = bx0 + c * pitch
+            if sx + sw >= w - 1:
+                break
+            vis, fx, fy, sc = _safe_cell_visible_near(
+                bgr, gray_u8, maps, h, w, sx, sy, sw, allow_plain_square=(padlock_hits > 0)
+            )
+            if vis:
+                if _has_safe_padlock_badge(gray_u8, h, w, fx, fy, sw):
+                    padlock_hits += 1
+                cell = make_visible_cell(bgr, fx, fy, sw, sw, r, c, sc, read_qty=read_qty)
+                row_items.append(("vis", cell))
+            else:
+                overlaps_tip = (
+                    tooltip is not None
+                    and rect_overlap_fraction((sx, sy, sw, sw), tooltip.panel_rect) >= 0.08
+                )
+                if overlaps_tip:
+                    cell = DetectedCell(sx, sy, sw, sw, r, c, False, True, False, 0.0, 0.0, occluded=True)
+                    row_items.append(("occ_tip", cell))
+                else:
+                    cell = DetectedCell(sx, sy, sw, sw, r, c, False, True, False, 0.0, 0.0, occluded=False)
+                    row_items.append(("none", cell))
+        if padlock_hits == 0:
+            break
+        last_vis = -1
+        for idx, (tag, _) in enumerate(row_items):
+            if tag == "vis":
+                last_vis = idx
+        if last_vis < 0:
+            break
+        max_col_used = max(max_col_used, last_vis + 1)
+        for idx in range(last_vis + 1):
+            tag, cell = row_items[idx]
+            if tag == "vis":
+                final_cells.append(cell)
+            else:
+                final_cells.append(replace(cell, empty=False, blocked=True, occluded=True))
+
+    if sum(not c.blocked for c in final_cells) < 1:
+        return None
+    return DetectedGrid(
+        cells=tuple(final_cells),
+        origin=(bx0, ry_best),
+        rows=max(c.row for c in final_cells) + 1,
+        cols=max_col_used,
+        cell_w=sw,
+        cell_h=sw,
+        pitch=pitch,
+        region="safe_pocket",
+        pitch_y=pitch,
+    )
+
+
 def _restore_split_player_row(bgr: np.ndarray, maps: tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray],
                               geom: GridGeometry, x0: int, y_min: int, y_max: int,
                               cols_range: range, region: str, *,
@@ -468,7 +691,8 @@ def analyze_layout(bgr: np.ndarray, *, geom: GridGeometry | None = None,
                    gray_u8: np.ndarray | None = None,
                    tooltip: DetectedTooltip | None = None,
                    detect_tip: bool = True,
-                   read_qty: bool = True) -> tuple[str, GridGeometry, list[DetectedGrid], BagLandmark | None, DetectedTooltip | None]:
+                   read_qty: bool = True,
+                   cursor_pt: tuple[int, int] | None = None) -> tuple[str, GridGeometry, list[DetectedGrid], BagLandmark | None, DetectedTooltip | None]:
     """Landmark-first full screen layout analysis and region classification.
 
     1. Estimate resolution-adaptive slot pitch & size.
@@ -489,7 +713,7 @@ def analyze_layout(bgr: np.ndarray, *, geom: GridGeometry | None = None,
     lm = find_bag_landmark(bgr, geom, gray_u8=gray_u8)
 
     if tooltip is None and detect_tip:
-        hl = find_highlighted_slot(bgr, geom)
+        hl = find_highlighted_slot(bgr, geom, point=cursor_pt)
         if hl is not None:
             tooltip = detect_tooltip(bgr, geom=geom, slot=hl, gray=gray_u8.astype(np.float32))
 
@@ -508,6 +732,12 @@ def analyze_layout(bgr: np.ndarray, *, geom: GridGeometry | None = None,
             bx0, by0 = bag_grid.origin
         else:
             bx0, by0 = lm.x, lm.y + int(round(29.0 * geom.scale))
+
+        safe_grid = restore_safe_pocket_grid(
+            bgr, gray_u8, geom, maps, bx0, by0, bag_grid, tooltip=tooltip, read_qty=read_qty
+        )
+        if safe_grid is not None:
+            classified.append(safe_grid)
 
         if lm.side == "left":
             # Standalone inventory: bag is top-left (12 cols), equipment & tool belt on right.

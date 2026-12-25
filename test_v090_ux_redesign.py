@@ -143,7 +143,12 @@ class TestV090UnifiedRuntimeAndAPIs(unittest.TestCase):
         self.assertEqual(sarlat["active_quest_count"], 1)
         self.assertEqual(len(sarlat["keys"]), 1)
         self.assertEqual(sarlat["keys"][0]["item_id"], "ID_Key_Undercroft")
-        self.assertTrue(sarlat["keys"][0]["ready"])
+        self.assertTrue(sarlat["keys"][0]["in_stash"])
+        self.assertFalse(sarlat["keys"][0]["ready"])
+        self.store.put("ID_Key_Undercroft", "bag", 1)
+        brief_carried = build_raid_briefing(self.store)
+        sarlat_carried = next(m for m in brief_carried["maps"] if m["map_id"] == "sarlat_farm")
+        self.assertTrue(sarlat_carried["keys"][0]["ready"])
 
         # Start loopback API server on ephemeral port and verify all v0.9.0 endpoints
         srv = create_local_api_server(Store(self.db_path, check_same_thread=False), port=0, integrated=True)

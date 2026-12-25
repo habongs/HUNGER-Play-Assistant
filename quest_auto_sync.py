@@ -60,6 +60,94 @@ class AutoQuestSyncResult:
     skipped_reason: str = ""
 
 
+_TLS_GDI_DIB = threading.local()
+_LIVE_DXGI_OPT_IN = os.environ.get("PLAYASSISTANT_ENABLE_DXGI", "0").strip().lower() in (
+    "1",
+    "true",
+    "yes",
+    "on",
+)
+
+
+class _PersistentThreadDIB:
+    """Thread-local reusable CreateDIBSection + MemoryDC (eliminates 8.3MB GDI alloc/free per capture)."""
+
+    def __init__(self) -> None:
+        self.mem_dc: int = 0
+        self.hbmp: int = 0
+        self.old_obj: int = 0
+        self.bits = ctypes.c_void_p()
+        self.size: tuple[int, int] = (0, 0)
+
+    def ensure(self, gdi32: Any, hdc_screen: int, w: int, h: int) -> bool:
+        if self.size == (w, h) and self.mem_dc and self.hbmp and self.bits.value:
+            return True
+        self.close(gdi32)
+
+        class _BMIH(ctypes.Structure):
+            _fields_ = [
+                ("biSize", wintypes.DWORD),
+                ("biWidth", wintypes.LONG),
+                ("biHeight", wintypes.LONG),
+                ("biPlanes", wintypes.WORD),
+                ("biBitCount", wintypes.WORD),
+                ("biCompression", wintypes.DWORD),
+                ("biSizeImage", wintypes.DWORD),
+                ("biXPelsPerMeter", wintypes.LONG),
+                ("biYPelsPerMeter", wintypes.LONG),
+                ("biClrUsed", wintypes.DWORD),
+                ("biClrImportant", wintypes.DWORD),
+            ]
+
+        gdi32.CreateDIBSection.argtypes = [
+            wintypes.HDC,
+            ctypes.POINTER(_BMIH),
+            wintypes.UINT,
+            ctypes.POINTER(ctypes.c_void_p),
+            wintypes.HANDLE,
+            wintypes.DWORD,
+        ]
+        gdi32.CreateDIBSection.restype = wintypes.HBITMAP
+        mem_dc = gdi32.CreateCompatibleDC(hdc_screen)
+        if not mem_dc:
+            return False
+        bmi = _BMIH(ctypes.sizeof(_BMIH), w, -h, 1, 32, 0, w * h * 4, 0, 0, 0, 0)
+        bits = ctypes.c_void_p()
+        hbmp = gdi32.CreateDIBSection(hdc_screen, ctypes.byref(bmi), 0, ctypes.byref(bits), None, 0)
+        if not hbmp or not bits.value:
+            gdi32.DeleteDC(mem_dc)
+            return False
+        old_obj = gdi32.SelectObject(mem_dc, hbmp)
+        self.mem_dc = int(mem_dc)
+        self.hbmp = int(hbmp)
+        self.old_obj = int(old_obj or 0)
+        self.bits = bits
+        self.size = (w, h)
+        return True
+
+    def close(self, gdi32: Any) -> None:
+        if self.mem_dc and self.old_obj:
+            try:
+                gdi32.SelectObject(self.mem_dc, self.old_obj)
+            except Exception:
+                pass
+        if self.hbmp:
+            try:
+                gdi32.DeleteObject(self.hbmp)
+            except Exception:
+                pass
+        if self.mem_dc:
+            try:
+                gdi32.DeleteDC(self.mem_dc)
+            except Exception:
+                pass
+        self.mem_dc = 0
+        self.hbmp = 0
+        self.old_obj = 0
+        self.bits = ctypes.c_void_p()
+        self.size = (0, 0)
+
+
 def capture_window_region_bgr_fast(
     region: tuple[int, int, int, int],
     *,
@@ -67,11 +155,10 @@ def capture_window_region_bgr_fast(
     cancel: threading.Event | None = None,
     require_foreground: bool = True,
 ):
-    """Fast ~10ms Win32 BitBlt client capture into an in-memory BGR ndarray (zero disk writes).
+    """Fast persistent-DIB Win32 BitBlt(SRCCOPY) capture into an in-memory BGR ndarray (zero disk writes).
 
-    When `require_foreground=True` (default), verifies foreground window identity before AND after
-    BitBlt and returns None if focus changed. When `False` (explicit dual-monitor manual button click),
-    still requires the target window to be visible and non-minimized.
+    Uses pure SRCCOPY (never CAPTUREBLT and never opens IDXGIOutputDuplication unless explicitly opted-in via
+    PLAYASSISTANT_ENABLE_DXGI=1), avoiding Windows 11 DWM dual-pass protected-surface recomposition stalls.
     """
     if not HAS_CV2 or os.name != "nt":
         return None
@@ -102,16 +189,35 @@ def capture_window_region_bgr_fast(
             if not user32.IsWindowVisible(expected_hwnd) or user32.IsIconic(expected_hwnd):
                 return None
 
+    if _LIVE_DXGI_OPT_IN:
+        try:
+            from core.dxgi_capture import SHARED_DXGI_CAPTURER
+
+            dxgi_bgr = SHARED_DXGI_CAPTURER.capture(
+                (x, y, w, h),
+                expected_hwnd=(expected_hwnd if require_foreground else None),
+            )
+            if dxgi_bgr is not None:
+                if expected_hwnd and not require_foreground:
+                    if not user32.IsWindowVisible(expected_hwnd) or user32.IsIconic(expected_hwnd):
+                        return None
+                return dxgi_bgr
+        except Exception:
+            pass
+
     hdc_screen = user32.GetDC(0)
     if not hdc_screen:
         return None
-    hdc_mem = gdi32.CreateCompatibleDC(hdc_screen)
-    hbmp = gdi32.CreateCompatibleBitmap(hdc_screen, w, h)
-    old_obj = gdi32.SelectObject(hdc_mem, hbmp)
     SRCCOPY = 0x00CC0020
+    dib = getattr(_TLS_GDI_DIB, "holder", None)
+    if dib is None:
+        dib = _PersistentThreadDIB()
+        _TLS_GDI_DIB.holder = dib
     try:
+        if not dib.ensure(gdi32, hdc_screen, w, h):
+            return None
         # Pure SRCCOPY (without CAPTUREBLT) excludes layered overlay windows and avoids DWM stalls.
-        if not gdi32.BitBlt(hdc_mem, 0, 0, w, h, hdc_screen, x, y, SRCCOPY):
+        if not gdi32.BitBlt(dib.mem_dc, 0, 0, w, h, hdc_screen, x, y, SRCCOPY):
             return None
         # Post-capture guard
         if expected_hwnd:
@@ -120,37 +226,10 @@ def capture_window_region_bgr_fast(
             if not require_foreground and (not user32.IsWindowVisible(expected_hwnd) or user32.IsIconic(expected_hwnd)):
                 return None
 
-        class _BITMAPINFOHEADER(ctypes.Structure):
-            _fields_ = [
-                ("biSize", wintypes.DWORD),
-                ("biWidth", wintypes.LONG),
-                ("biHeight", wintypes.LONG),
-                ("biPlanes", wintypes.WORD),
-                ("biBitCount", wintypes.WORD),
-                ("biCompression", wintypes.DWORD),
-                ("biSizeImage", wintypes.DWORD),
-                ("biXPelsPerMeter", wintypes.LONG),
-                ("biYPelsPerMeter", wintypes.LONG),
-                ("biClrUsed", wintypes.DWORD),
-                ("biClrImportant", wintypes.DWORD),
-            ]
-
-        bmi = _BITMAPINFOHEADER()
-        bmi.biSize = ctypes.sizeof(_BITMAPINFOHEADER)
-        bmi.biWidth = w
-        bmi.biHeight = -h
-        bmi.biPlanes = 1
-        bmi.biBitCount = 32
-        bmi.biCompression = 0
-        buf = ctypes.create_string_buffer(w * h * 4)
-        if gdi32.GetDIBits(hdc_mem, hbmp, 0, h, buf, ctypes.byref(bmi), 0) != h:
-            return None
-        bgra = np.frombuffer(buf.raw, dtype=np.uint8).reshape((h, w, 4))
+        buf_type = ctypes.c_uint8 * (w * h * 4)
+        bgra = np.frombuffer(buf_type.from_address(dib.bits.value), dtype=np.uint8).reshape((h, w, 4))
         return bgra[:, :, :3].copy()
     finally:
-        gdi32.SelectObject(hdc_mem, old_obj)
-        gdi32.DeleteObject(hbmp)
-        gdi32.DeleteDC(hdc_mem)
         user32.ReleaseDC(0, hdc_screen)
 
 
@@ -158,9 +237,60 @@ def frame_fingerprint(bgr) -> str:
     """Compact quantized 32x18 thumbnail SHA-1 for skipping identical frames (zero OCR cost)."""
     if not HAS_CV2 or bgr is None or bgr.size == 0:
         return ""
-    small = cv2.resize(bgr, (32, 18), interpolation=cv2.INTER_AREA)
+    src = frame_thumbnail_u8(bgr, size=(64, 36)) if (bgr.shape[0] > 64 or bgr.shape[1] > 96) else bgr
+    small = cv2.resize(src, (32, 18), interpolation=cv2.INTER_AREA)
     quant = (small >> 4).tobytes()
     return hashlib.sha1(quant).hexdigest()
+
+
+def frame_thumbnail_u8(bgr, size: tuple[int, int] = (48, 27)):
+    """Compact perceptual thumbnail unaffected by UE5 film grain while sensitive to single-digit stack updates."""
+    if not HAS_CV2 or bgr is None or getattr(bgr, "size", 0) == 0:
+        return None
+    base = cv2.resize(bgr, size, interpolation=cv2.INTER_AREA)
+    if getattr(bgr, "ndim", 0) != 3 or bgr.shape[2] < 3:
+        return base
+    tw, th = int(size[0]), int(size[1])
+    h, w = int(bgr.shape[0]), int(bgr.shape[1])
+    if h < th * 4 or w < tw * 4:
+        return base
+    bh, bw = h // th, w // tw
+    g = bgr[: th * bh, : tw * bw, 1]
+    if int(g.max()) < 166:
+        return base
+    base_g = base[:, :, 1].astype(np.int16)
+    thresh_u8 = np.clip(np.maximum(165, base_g + 80), 0, 255).astype(np.uint8)[:, None, :, None]
+    g4 = g.reshape(th, bh, tw, bw)
+    excess = cv2.subtract(g4, np.broadcast_to(thresh_u8, g4.shape))
+    if not np.any(excess):
+        return base
+    wx = np.where((np.arange(bw) & 2) == 0, 1, -1).astype(np.int16)[None, None, None, :]
+    wy = np.where((np.arange(bh) & 2) == 0, 2, -1).astype(np.int16)[None, :, None, None]
+    sig = (excess.astype(np.int16) * (wx + wy)).sum(axis=(1, 3), dtype=np.int32) // 6
+    out = base.copy()
+    out[:, :, 2] = np.clip(out[:, :, 2].astype(np.int32) + sig, 0, 255).astype(np.uint8)
+    return out
+
+
+def is_thumbnail_visually_same(
+    thumb_a,
+    thumb_b,
+    *,
+    max_mean_diff: float = 2.2,
+    max_p98_diff: float = 14.0,
+    max_peak_diff: float = 24.0,
+) -> bool:
+    """True when two frame thumbnails differ only by UE5 film grain / subtle dust (zero slot/camera change)."""
+    if not HAS_CV2 or thumb_a is None or thumb_b is None:
+        return False
+    if getattr(thumb_a, "shape", None) != getattr(thumb_b, "shape", None):
+        return False
+    diff = np.abs(thumb_a.astype(np.int16) - thumb_b.astype(np.int16))
+    if float(diff.max()) > max_peak_diff:
+        return False
+    if float(diff.mean()) > max_mean_diff:
+        return False
+    return float(np.percentile(diff, 98)) <= max_p98_diff
 
 
 def read_quests_from_bgr(bgr, *, cancel: threading.Event | None = None) -> tuple[str, list[Any]]:
@@ -219,6 +349,25 @@ def commit_quest_observations(
         ch for ch in proposal.changes
         if ch.action in ("update", "clear_conflict")
     ]
+    conflict_changes = [
+        ch for ch in proposal.changes
+        if ch.action == "flag_conflict"
+    ]
+    new_conflicts: list = []
+    if conflict_changes:
+        pid_c = store.active_profile_id
+        existing_conflicts = {
+            str(r["objective_id"]): (bool(r["conflict_flag"]), str(r["conflict_detail"] or ""))
+            for r in store.db.execute(
+                "SELECT objective_id, conflict_flag, conflict_detail FROM HA_UserObjectiveProgress WHERE profile_id=?",
+                (pid_c,),
+            ).fetchall()
+        }
+        for ch in conflict_changes:
+            prev_cf = existing_conflicts.get(str(ch.objective_id))
+            if not prev_cf or not prev_cf[0] or prev_cf[1] != str(ch.conflict_detail or ""):
+                new_conflicts.append(ch)
+
     # Check if confirmed downstream quests have uncompleted strict prerequisites to advance
     confirmed_qids = {
         m.matched_quest_id
@@ -244,8 +393,20 @@ def commit_quest_observations(
                 for aq in ancestors
             )
 
-    if not safe_updates and not has_pending_prereqs:
+    if not safe_updates and not new_conflicts and not has_pending_prereqs:
         screen_ko = "일지" if stype == "journal" else "우측 추적기"
+        if conflict_changes:
+            return AutoQuestSyncResult(
+                ok=True,
+                screen_type=stype,
+                observed_count=len(obs),
+                confirmed_count=confirmed_cnt,
+                applied_count=0,
+                batch_id=None,
+                message=f"{screen_ko} 관측 {len(obs)}건 · 수량 불일치 {len(conflict_changes)}건 재확인 대기 중",
+                elapsed_ms=elapsed_ms,
+                skipped_reason="conflict_pending",
+            )
         msg = (
             f"{screen_ko} 관측 {len(obs)}건 · 확정 {confirmed_cnt}건 (이미 최신 상태 또는 변경 없음)."
             if confirmed_cnt > 0
@@ -264,12 +425,13 @@ def commit_quest_observations(
         )
 
     batch_id, applied = apply_quest_sync(
-        store, proposal, apply_conflicts=False, auto_complete_prereqs=True
+        store, proposal, apply_conflicts=True, auto_complete_prereqs=True
     )
     screen_ko = "일지" if stype == "journal" else "우측 추적기"
+    conflict_note = f" · 수량 충돌 검토 {len(conflict_changes)}건" if conflict_changes else ""
     _LOG.info(
-        "Quest auto-sync applied: screen=%s observed=%d confirmed=%d applied=%d batch=%s (%.1fms)",
-        stype, len(obs), confirmed_cnt, applied, batch_id, elapsed_ms,
+        "Quest auto-sync applied: screen=%s observed=%d confirmed=%d applied=%d conflicts=%d batch=%s (%.1fms)",
+        stype, len(obs), confirmed_cnt, applied, len(conflict_changes), batch_id, elapsed_ms,
     )
     return AutoQuestSyncResult(
         ok=True,
@@ -278,7 +440,7 @@ def commit_quest_observations(
         confirmed_count=confirmed_cnt,
         applied_count=applied,
         batch_id=batch_id,
-        message=f"[{screen_ko} 자동 동기화] 관측 {len(obs)}건 · 확정 {confirmed_cnt}건 · {applied}건 반영",
+        message=f"[{screen_ko} 자동 동기화] 관측 {len(obs)}건 · 확정 {confirmed_cnt}건 · {applied}건 반영{conflict_note}",
         elapsed_ms=elapsed_ms,
     )
 

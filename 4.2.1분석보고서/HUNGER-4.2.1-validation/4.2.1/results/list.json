@@ -1,0 +1,56 @@
+[
+  {
+    "round": 1,
+    "backend": "P",
+    "ms": [
+      10.05,
+      10.28
+    ],
+    "output": "3.5.3 3.13.17\n생성 문자열에 활성·비활성 이름 포함 False False\nID_Med_BasicAmpoule 창고 None 분류 Medical 표시 보급품 허용 False 분류별 개수 {'turn_in_ready': 0, 'keep_store': 1, 'safe_sell': 0, 'verify_needed': 0} 예상 판매액 0\nID_Med_BasicAmpoule 창고 0 분류 Medical 표시 보급품 허용 False 분류별 개수 {'turn_in_ready': 0, 'keep_store': 1, 'safe_sell': 0, 'verify_needed': 0} 예상 판매액 0\n실제 품목 수 900 한 페이지 반환 수 180 total 900 마지막 무기 분류 검색 1 직접 검색 1 1페이지 7회 ms [10.2, 10.05, 9.92, 9.92, 9.95, 10.25, 19.59] 중앙값 10.05\n실제 품목 수 5001 한 페이지 반환 수 180 total 5001 마지막 무기 분류 검색 1 직접 검색 1 1페이지 7회 ms [10.28, 10.29, 10.21, 10.27, 10.32, 10.28, 10.44] 중앙값 10.28\n"
+  },
+  {
+    "round": 1,
+    "backend": "R",
+    "ms": [
+      9.725,
+      57.257
+    ],
+    "output": "\nrunning 1 test\nitems 900 page 180 total 900 cat 1 last 1\nlist median 9.725ms [8.987, 9.408, 9.646, 9.725, 9.943, 10.331, 11.151]\neval median 0.817ms [0.784, 0.786, 0.799, 0.817, 0.826, 0.848, 1.123]\nitems 5001 page 180 total 5001 cat 1 last 1\nlist median 57.257ms [56.257, 57.053, 57.23, 57.257, 58.023, 59.241, 59.56]\neval median 5.431ms [4.935, 5.085, 5.369, 5.431, 5.469, 5.831, 5.881]\ntest perf ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.90s\n\n"
+  },
+  {
+    "round": 2,
+    "backend": "R",
+    "ms": [
+      10.956,
+      58.354
+    ],
+    "output": "\nrunning 1 test\nitems 900 page 180 total 900 cat 1 last 1\nlist median 10.956ms [10.544, 10.78, 10.804, 10.956, 11.135, 11.374, 11.989]\neval median 0.842ms [0.794, 0.819, 0.837, 0.842, 0.845, 0.934, 1.344]\nitems 5001 page 180 total 5001 cat 1 last 1\nlist median 58.354ms [56.04, 56.933, 57.556, 58.354, 58.518, 59.095, 60.753]\neval median 4.932ms [4.322, 4.728, 4.883, 4.932, 4.949, 4.955, 5.38]\ntest perf ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.91s\n\n"
+  },
+  {
+    "round": 2,
+    "backend": "P",
+    "ms": [
+      9.82,
+      10.24
+    ],
+    "output": "3.5.3 3.13.17\n생성 문자열에 활성·비활성 이름 포함 False False\nID_Med_BasicAmpoule 창고 None 분류 Medical 표시 보급품 허용 False 분류별 개수 {'turn_in_ready': 0, 'keep_store': 1, 'safe_sell': 0, 'verify_needed': 0} 예상 판매액 0\nID_Med_BasicAmpoule 창고 0 분류 Medical 표시 보급품 허용 False 분류별 개수 {'turn_in_ready': 0, 'keep_store': 1, 'safe_sell': 0, 'verify_needed': 0} 예상 판매액 0\n실제 품목 수 900 한 페이지 반환 수 180 total 900 마지막 무기 분류 검색 1 직접 검색 1 1페이지 7회 ms [10.56, 10.04, 9.82, 9.79, 9.69, 9.79, 9.95] 중앙값 9.82\n실제 품목 수 5001 한 페이지 반환 수 180 total 5001 마지막 무기 분류 검색 1 직접 검색 1 1페이지 7회 ms [10.39, 10.18, 10.49, 10.17, 10.24, 10.24, 10.2] 중앙값 10.24\n"
+  },
+  {
+    "round": 3,
+    "backend": "P",
+    "ms": [
+      9.87,
+      10.35
+    ],
+    "output": "3.5.3 3.13.17\n생성 문자열에 활성·비활성 이름 포함 False False\nID_Med_BasicAmpoule 창고 None 분류 Medical 표시 보급품 허용 False 분류별 개수 {'turn_in_ready': 0, 'keep_store': 1, 'safe_sell': 0, 'verify_needed': 0} 예상 판매액 0\nID_Med_BasicAmpoule 창고 0 분류 Medical 표시 보급품 허용 False 분류별 개수 {'turn_in_ready': 0, 'keep_store': 1, 'safe_sell': 0, 'verify_needed': 0} 예상 판매액 0\n실제 품목 수 900 한 페이지 반환 수 180 total 900 마지막 무기 분류 검색 1 직접 검색 1 1페이지 7회 ms [10.2, 9.87, 9.89, 9.84, 9.91, 9.87, 9.78] 중앙값 9.87\n실제 품목 수 5001 한 페이지 반환 수 180 total 5001 마지막 무기 분류 검색 1 직접 검색 1 1페이지 7회 ms [10.28, 10.61, 10.39, 10.3, 10.46, 10.32, 10.35] 중앙값 10.35\n"
+  },
+  {
+    "round": 3,
+    "backend": "R",
+    "ms": [
+      9.536,
+      57.006
+    ],
+    "output": "\nrunning 1 test\nitems 900 page 180 total 900 cat 1 last 1\nlist median 9.536ms [8.964, 9.295, 9.352, 9.536, 9.704, 10.259, 10.3]\neval median 0.805ms [0.782, 0.785, 0.805, 0.805, 0.83, 0.834, 1.11]\nitems 5001 page 180 total 5001 cat 1 last 1\nlist median 57.006ms [56.319, 57.002, 57.004, 57.006, 57.394, 57.54, 58.381]\neval median 4.598ms [4.173, 4.511, 4.581, 4.598, 4.89, 4.96, 5.381]\ntest perf ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.89s\n\n"
+  }
+]

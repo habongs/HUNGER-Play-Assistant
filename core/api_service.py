@@ -37,6 +37,7 @@ from core.ai_commander import (
 from core.api_platform_mixin import PlatformAndSafetyAPIMixin
 from core.app_log import get_logger
 from core.currency import format_currency, value_per_slot
+from core.item_locations import get_item_drop_locations
 from core.mastery_roadmap import build_full_mastery_roadmap, mastery_roadmap_to_dict
 from core.profession_cosmetics import (
     delete_cosmetic_schema,
@@ -49,6 +50,11 @@ from core.profession_cosmetics import (
 
 _LOG = get_logger("api_service")
 from core.game_spec import GameSpec, get_active_game_spec
+from core.inventory_mirror import (
+    SHARED_INVENTORY_MIRROR,
+    is_mirror_board_enabled,
+    set_mirror_board_enabled,
+)
 from core.safety_gate import is_overlay_permitted
 from core.sample_collector import (
     FolderWatchSampleCollector,
@@ -73,25 +79,70 @@ from hotkey_hud import (
 )
 from core.map_bookmarks import (
     BOOKMARK_CATEGORIES,
+    COMPASS_HUD_ENABLED_SETTING,
+    COMPASS_SHOW_QUESTS_SETTING,
+    DEFAULT_COMPASS_HUD_ENABLED,
+    DEFAULT_COMPASS_SHOW_QUESTS,
+    DEFAULT_MAP_AUTO_OPEN,
+    DEFAULT_MAP_BOOKMARK_DELETE_KEY,
     DEFAULT_MAP_BOOKMARK_KEY,
+    DEFAULT_MAP_TEMP_BOOKMARK_KEY,
+    MAP_AUTO_OPEN_SETTING,
+    MAP_BOOKMARK_DELETE_KEY_PRESETS,
+    MAP_BOOKMARK_DELETE_KEY_SETTING,
     MAP_BOOKMARK_KEY_PRESETS,
     MAP_BOOKMARK_KEY_SETTING,
+    MAP_TEMP_BOOKMARK_KEY_PRESETS,
+    MAP_TEMP_BOOKMARK_KEY_SETTING,
+    SHARED_SESSION_NAV,
+    SessionMapNavigationState,
     delete_permanent_bookmark,
     list_permanent_bookmarks,
+    normalize_map_bookmark_delete_key,
     normalize_map_bookmark_key,
+    normalize_map_temp_bookmark_key,
     save_permanent_bookmark,
 )
-from core.overlay_engine import ENGINE_NAME as OVERLAY_ENGINE_NAME
+from core.overlay_engine import (
+    ENGINE_NAME as OVERLAY_ENGINE_NAME,
+    OVERLAY_CAPTURE_VISIBLE_SETTING,
+    set_overlay_capture_visible,
+)
+from core.shop_passive_reader import SHARED_SHOP_TRACKER
 from core.vision_ops import BACKEND_NAME as VISION_BACKEND_NAME, HAS_NATIVE_VISION
+from growth_scan_overlay import (
+    DEFAULT_MASTERY_OVERLAY_ALPHA_PCT,
+    MASTERY_OVERLAY_ALPHA_KEY,
+    clamp_mastery_alpha_pct,
+)
+from hover_border import (
+    DEFAULT_HOVER_SKIN,
+    HOVER_SKIN_KEY,
+    HOVER_SKIN_OPTIONS,
+    normalize_hover_skin,
+)
 from quest_auto_sync import AutoQuestSyncController
 from quest_chain_seed import infer_passed_prerequisites_db, load_quest_chain_meta_db
-from quest_map_guide import EXPEDITION_MAPS, resolve_map_quest_pins
+from quest_map_guide import (
+    EXPEDITION_MAPS,
+    QUEST_MAP_PINS,
+    lookup_quest_summary,
+    lookup_quest_tip,
+    resolve_map_quest_pins,
+)
 from radial_menu import DEFAULT_RADIAL_KEY, RADIAL_KEY_PRESETS, RADIAL_KEY_SETTING, normalize_radial_key
 from raid_briefing import build_raid_briefing
-from recommendation import DEFAULT_PRICE, evaluate_item
+from recommendation import DEFAULT_PRICE, evaluate_disposal_plan, evaluate_item
 from stash_planner import get_stash_config, plan_stash_cleanup, save_stash_config
 
-APP_VERSION = "3.3.0"
+try:
+    APP_VERSION = (Path(__file__).resolve().parent.parent / "VERSION").read_text(encoding="utf-8").strip() or "4.3.0"
+except OSError:
+    APP_VERSION = "4.3.0"
+
+
+class ProfileConflictError(RuntimeError):
+    """Raised when an item stock/pref write targets a profile other than the currently active profile."""
 _MAP_IMAGE_FILES = {
     "jacques_bridge": "Jacques Bridge.png",
     "sarlat_farm": "Sarlat Farm.png",
@@ -138,9 +189,11 @@ class AssistantAPIService(PlatformAndSafetyAPIMixin):
         spec: GameSpec | None = None,
         samples_dir: str | Path | None = None,
         launcher_config_path: str | Path | None = None,
+        session_nav: SessionMapNavigationState | None = None,
     ):
         self.store = store
         self.spec = spec or get_active_game_spec()
+        self.session_nav = session_nav if session_nav is not None else SHARED_SESSION_NAV
         self.growth = GrowthGuide(store)
         self.economy = Economy(store)
         self.samples_dir = Path(samples_dir) if samples_dir is not None else default_samples_dir(self.spec)
@@ -154,11 +207,13 @@ class AssistantAPIService(PlatformAndSafetyAPIMixin):
         self._inventory_capture_provider = None
         self._shutdown_callback: Callable[[str], None] | None = None
         self._lock = threading.RLock()
+        self._closing = False
 
     def set_shutdown_callback(self, cb: Callable[[str], None] | None) -> None:
         self._shutdown_callback = cb
 
     def close(self) -> None:
+        self._closing = True
         self.hotkey_collector.stop()
         self.folder_watcher.stop()
 
@@ -172,14 +227,23 @@ class AssistantAPIService(PlatformAndSafetyAPIMixin):
 
     def _serialize_item_row(self, row, *, high_price: int) -> dict[str, Any]:
         item_id = str(row["id"])
-        dec = evaluate_item(self.store, item_id, high_price)
+        dec, plan = evaluate_disposal_plan(self.store, item_id, high_price=high_price)
         pref = self.store.pref(item_id)
         price = row["price"]
         eff_price = dec.effective_unit_price if dec.effective_unit_price is not None else price
         stack = int(row["stack"] or 1)
         vps = value_per_slot(eff_price, max_stack=stack, slot_size=1)
+        target_val = int(pref["target"]) if (pref is not None and pref["target"] is not None) else None
+        stash_safe = int(plan.stash_qty or 0)
+        bag_risk = int(plan.bag_qty or 0)
+        sellable_stash = (
+            max(0, stash_safe + int(plan.safe_pocket_qty or 0) - int(plan.reserved_qty or 0))
+            if dec.allow_sell_or_discard and plan.stash_qty is not None
+            else 0
+        )
         return {
             "id": item_id,
+            "profile_id": self.store.active_profile_id,
             "en": row["en"],
             "ko": row["ko"],
             "category": row["category"] or "",
@@ -204,9 +268,11 @@ class AssistantAPIService(PlatformAndSafetyAPIMixin):
             "quests": json.loads(row["quests"] or "[]"),
             "stash_qty": dec.stash_qty,
             "bag_qty": dec.bag_qty,
+            "safe_pocket_qty": plan.safe_pocket_qty,
             "shared_qty": dec.shared_qty,
             "shared_usable": dec.shared_usable,
-            "target": int(pref["target"]) if (pref is not None and pref["target"] is not None) else None,
+            "target": target_val,
+            "personal_target": target_val,
             "locked": bool(pref["locked"]) if pref is not None else False,
             "recipe_known": bool(pref["recipe_known"]) if pref is not None else False,
             "decision": {
@@ -243,6 +309,22 @@ class AssistantAPIService(PlatformAndSafetyAPIMixin):
                 "projected_deficit": dec.additional_needed,
                 "has_active_quest": dec.has_active_quest,
                 "quest_uncertain": dec.quest_uncertain,
+                "allow_sell_or_discard": dec.allow_sell_or_discard,
+                "safe_pocket_qty": plan.safe_pocket_qty,
+                "reserved_qty": plan.reserved_qty,
+                "protected_in_bag": plan.protected_in_bag,
+                "sellable_in_bag": plan.sellable_in_bag,
+                "sellable_in_stash": sellable_stash,
+                "at_risk_if_died": bag_risk,
+                "total_if_extracted": (
+                    None
+                    if (plan.stash_qty is None or plan.bag_qty is None)
+                    else (stash_safe + int(plan.safe_pocket_qty or 0) + bag_risk)
+                ),
+                "shortage_if_extracted": plan.shortage_if_extracted,
+                "shortage_if_died": plan.shortage_if_died,
+                "disposal_verdict": plan.bucket,
+                "disposal_reason": plan.reason,
             },
         }
 
@@ -251,9 +333,13 @@ class AssistantAPIService(PlatformAndSafetyAPIMixin):
             self._sync_external()
             active_prof = self.store.profiles.active()
             total_items = int(self.store.db.execute("SELECT COUNT(*) FROM items WHERE active=1").fetchone()[0])
+            rev = self.store.db_revision_token()
             return {
                 "status": "ok",
                 "version": APP_VERSION,
+                "db_revision": rev,
+                "active_profile_id": active_prof.profile_id,
+                "profile_epoch": int(getattr(self.store, "profile_epoch", 0)),
                 "game": {
                     "game_id": self.spec.game_id,
                     "display_name": self.spec.display_name,
@@ -285,8 +371,10 @@ class AssistantAPIService(PlatformAndSafetyAPIMixin):
                     "active_profile_tag": active_prof.display_tag,
                     "profile_epoch": int(getattr(self.store, "profile_epoch", 0)),
                     "total_active_items": total_items,
-                    "db_revision": self.store.db_revision_token(),
+                    "db_revision": rev,
+                    "mirror_seq": SHARED_INVENTORY_MIRROR.seq,
                 },
+                "mirror_seq": SHARED_INVENTORY_MIRROR.seq,
             }
 
     def summary(self, *, high_price: int | None = None) -> dict[str, Any]:
@@ -410,30 +498,94 @@ class AssistantAPIService(PlatformAndSafetyAPIMixin):
         q: str = "",
         category: str = "",
         tier: str = "",
+        macro: str = "",
         only_needed: bool = False,
         high_price: int | None = None,
-        limit: int = 200,
+        limit: int = 500,
+        offset: int = 0,
     ) -> dict[str, Any]:
         hp = int(high_price) if high_price is not None else self.spec.recommendation.default_high_price
-        safe_limit = max(1, min(1000, int(limit)))
+        safe_limit = max(1, min(2000, int(limit)))
+        safe_offset = max(0, int(offset))
         cat_f = (category or "").strip()
         tier_f = (tier or "").strip().upper()
+        macro_f = (macro or "").strip().upper()
+        needs_eval_filter = bool(only_needed or macro_f in ("NEEDED", "FUTURE", "VALUABLE"))
         with self._lock:
             self._sync_external()
-            rows = self.store.search(q, limit=1000)
-            items = []
+            from store import norm as _norm_q
+
+            qn = _norm_q(q)
+            where_parts = ["i.active=1"]
+            params: list[Any] = []
+            if qn:
+                where_parts.append(
+                    "(EXISTS (SELECT 1 FROM aliases a WHERE a.id=i.id AND instr(a.normalized, ?)>0) OR instr(lower(i.id), ?)>0)"
+                )
+                params.extend([qn, qn])
+            if cat_f:
+                where_parts.append("COALESCE(i.category, '')=?")
+                params.append(cat_f)
+            if tier_f:
+                where_parts.append("UPPER(COALESCE(i.tier, ''))=?")
+                params.append(tier_f)
+            if macro_f == "EQUIP":
+                eq_cats = sorted(EQUIPMENT_CATEGORIES)
+                placeholders = ",".join("?" for _ in eq_cats)
+                where_parts.append(f"COALESCE(i.category, '') IN ({placeholders})")
+                params.extend(eq_cats)
+            where_sql = " AND ".join(where_parts)
+            order_sql = (
+                "ORDER BY CASE WHEN EXISTS (SELECT 1 FROM aliases a2 WHERE a2.id=i.id AND a2.normalized=?) THEN 0 ELSE 1 END, i.ko"
+                if qn
+                else "ORDER BY i.ko"
+            )
+
+            if not needs_eval_filter:
+                total_cnt = int(
+                    self.store.db.execute(f"SELECT COUNT(*) FROM items i WHERE {where_sql}", params).fetchone()[0]
+                )
+                page_params = ([qn] if qn else []) + [safe_limit, safe_offset]
+                sql_page = f"SELECT i.* FROM items i WHERE {where_sql} {order_sql} LIMIT ? OFFSET ?"
+                rows_page = self.store.db.execute(
+                    sql_page,
+                    params + page_params if not qn else (params + [qn, safe_limit, safe_offset]),
+                ).fetchall()
+                page_items = [self._serialize_item_row(row, high_price=hp) for row in rows_page]
+                return {
+                    "total": total_cnt,
+                    "shown": len(page_items),
+                    "offset": safe_offset,
+                    "limit": safe_limit,
+                    "items": page_items,
+                }
+
+            rows = self.store.db.execute(
+                f"SELECT i.* FROM items i WHERE {where_sql} {order_sql}",
+                params + ([qn] if qn else []),
+            ).fetchall()
+            matched = []
             for row in rows:
-                if cat_f and (row["category"] or "") != cat_f:
-                    continue
-                if tier_f and (row["tier"] or "").upper() != tier_f:
-                    continue
                 entry = self._serialize_item_row(row, high_price=hp)
-                if only_needed and entry["decision"]["kind"] not in ("essential", "quest"):
-                    continue
-                items.append(entry)
-                if len(items) >= safe_limit:
-                    break
-            return {"total": len(items), "items": items}
+                dec = entry["decision"]
+                if only_needed or macro_f == "NEEDED":
+                    if dec["kind"] not in ("essential", "quest"):
+                        continue
+                elif macro_f == "FUTURE":
+                    if not (dec["future_quests"] and not dec["has_active_quest"]):
+                        continue
+                elif macro_f == "VALUABLE":
+                    if dec["kind"] != "valuable":
+                        continue
+                matched.append(entry)
+            page_items = matched[safe_offset : safe_offset + safe_limit]
+            return {
+                "total": len(matched),
+                "shown": len(page_items),
+                "offset": safe_offset,
+                "limit": safe_limit,
+                "items": page_items,
+            }
 
     def get_item(self, item_id: str, *, high_price: int | None = None) -> dict[str, Any]:
         hp = int(high_price) if high_price is not None else self.spec.recommendation.default_high_price
@@ -453,7 +605,23 @@ class AssistantAPIService(PlatformAndSafetyAPIMixin):
                 for r in self.economy.prices(item_id)
             ]
             item_dict["quotes"] = quotes
+            item_dict["drop_locations"] = get_item_drop_locations(self.store, item_id)
             return {"item": item_dict}
+
+    def _assert_expected_profile(self, expected_profile_id: Any) -> None:
+        if expected_profile_id is None or expected_profile_id == "":
+            return
+        if isinstance(expected_profile_id, bool):
+            raise ValueError("expected_profile_id는 정수여야 합니다.")
+        try:
+            exp_id = int(expected_profile_id)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("expected_profile_id는 정수여야 합니다.") from exc
+        cur_id = int(self.store.active_profile_id)
+        if exp_id != cur_id:
+            raise ProfileConflictError(
+                f"활성 캐릭터 프로필이 변경되었습니다 (편집 시작 #{exp_id} ≠ 현재 #{cur_id}). 다른 캐릭터 데이터 덮어쓰기를 방지하기 위해 저장을 차단했습니다."
+            )
 
     def update_item_stock(
         self,
@@ -461,15 +629,46 @@ class AssistantAPIService(PlatformAndSafetyAPIMixin):
         *,
         stash: Any = _UNSET,
         bag: Any = _UNSET,
+        safe_pocket: Any = _UNSET,
+        target: Any = _UNSET,
+        locked: Any = _UNSET,
+        recipe_known: Any = _UNSET,
+        expected_profile_id: Any = None,
     ) -> dict[str, Any]:
         with self._lock:
+            self._sync_external()
+            self._assert_expected_profile(expected_profile_id)
             row = self.store.db.execute("SELECT id FROM items WHERE id=? AND active=1", (item_id,)).fetchone()
             if row is None:
                 raise KeyError(f"아이템을 찾을 수 없습니다: {item_id}")
-            if stash is not _UNSET:
-                self.store.put(item_id, "stash", _clean_optional_int(stash, "stash"))
-            if bag is not _UNSET:
-                self.store.put(item_id, "bag", _clean_optional_int(bag, "bag"))
+            clean_stash = _clean_optional_int(stash, "stash") if stash is not _UNSET else _UNSET
+            clean_bag = _clean_optional_int(bag, "bag") if bag is not _UNSET else _UNSET
+            clean_safe = _clean_optional_int(safe_pocket, "safe_pocket") if safe_pocket is not _UNSET else _UNSET
+            has_pref_change = any(v is not _UNSET for v in (target, locked, recipe_known))
+            new_target: int | None = None
+            new_locked = False
+            new_known = False
+            if has_pref_change:
+                existing = self.store.pref(item_id)
+                cur_target = (
+                    int(existing["target"]) if (existing is not None and existing["target"] is not None) else None
+                )
+                cur_locked = bool(existing["locked"]) if existing is not None else False
+                cur_known = bool(existing["recipe_known"]) if existing is not None else False
+                new_target = cur_target if target is _UNSET else _clean_optional_int(target, "target")
+                new_locked = cur_locked if locked is _UNSET else bool(locked)
+                new_known = cur_known if recipe_known is _UNSET else bool(recipe_known)
+
+            with self.store.db:
+                if clean_stash is not _UNSET:
+                    self.store.put(item_id, "stash", clean_stash, _commit=False)
+                if clean_bag is not _UNSET:
+                    self.store.put(item_id, "bag", clean_bag, _commit=False)
+                if clean_safe is not _UNSET:
+                    self.store.put(item_id, "safe_pocket", clean_safe, _commit=False)
+                if has_pref_change:
+                    self.store.save_pref(item_id, new_target, new_locked, new_known, _commit=False)
+            self.store.invalidate_caches()
             return self.get_item(item_id)
 
     def update_item_pref(
@@ -479,8 +678,11 @@ class AssistantAPIService(PlatformAndSafetyAPIMixin):
         target: Any = _UNSET,
         locked: Any = _UNSET,
         recipe_known: Any = _UNSET,
+        expected_profile_id: Any = None,
     ) -> dict[str, Any]:
         with self._lock:
+            self._sync_external()
+            self._assert_expected_profile(expected_profile_id)
             row = self.store.db.execute("SELECT id FROM items WHERE id=? AND active=1", (item_id,)).fetchone()
             if row is None:
                 raise KeyError(f"아이템을 찾을 수 없습니다: {item_id}")
@@ -522,6 +724,9 @@ class AssistantAPIService(PlatformAndSafetyAPIMixin):
                     else:
                         reqs.append({"item_id": req_item_id, "required_qty": req_info})
                 cinfo = chain_meta.get(q["key"])
+                t_patch = cinfo["title_ko_patch"] if cinfo else ""
+                t_comp = cinfo["title_ko_companion"] if cinfo else ""
+                t_en = cinfo["title_en"] if cinfo else ""
                 quests.append(
                     {
                         "key": q["key"],
@@ -533,12 +738,14 @@ class AssistantAPIService(PlatformAndSafetyAPIMixin):
                         "chain_group_label": cinfo["chain_group_label"] if cinfo else "",
                         "chain_order": cinfo["chain_order"] if cinfo else None,
                         "chain_total": cinfo["chain_total"] if cinfo else None,
-                        "title_ko_patch": cinfo["title_ko_patch"] if cinfo else "",
-                        "title_ko_companion": cinfo["title_ko_companion"] if cinfo else "",
+                        "title_ko_patch": t_patch,
+                        "title_ko_companion": t_comp,
                         "map_id": cinfo["map_id"] if cinfo else "",
                         "manual_confirmed": bool(q.get("manual_confirmed", False)),
                         "repeat_count": int(q.get("repeat_count", 0)),
                         "conflict_note": q.get("conflict_note", ""),
+                        "summary_ko": lookup_quest_summary(q["key"], title_ko=t_patch or t_comp, title_en=t_en),
+                        "tip_ko": lookup_quest_tip(q["key"], title_ko=t_patch or t_comp, title_en=t_en),
                         "requirements": reqs,
                     }
                 )
@@ -558,8 +765,67 @@ class AssistantAPIService(PlatformAndSafetyAPIMixin):
         if not quest_key or not state:
             raise ValueError("quest_key와 state가 모두 필요합니다.")
         with self._lock:
+            self._sync_external()
             batch_id = self.store.planner.set_state(quest_key, state, manual_confirmed=True, source="local_api")
             return {"ok": True, "quest_key": quest_key, "state": state, "batch_id": batch_id}
+
+    def reset_repeatable_quests(self, body: dict[str, Any] | None = None) -> dict[str, Any]:
+        payload = body if isinstance(body, dict) else {}
+        raw_cads = payload.get("cadences")
+        if isinstance(raw_cads, list):
+            cadences = tuple(str(c).strip() for c in raw_cads if str(c).strip())
+        elif isinstance(payload.get("cadence"), str) and str(payload["cadence"]).strip():
+            c_str = str(payload["cadence"]).strip().lower()
+            if c_str in ("daily", "일간"):
+                cadences = ("일간",)
+            elif c_str in ("weekly", "주간"):
+                cadences = ("주간",)
+            elif c_str in ("monthly", "월간"):
+                cadences = ("월간",)
+            elif c_str in ("all", "repeatable", "전체"):
+                cadences = ("일간", "주간", "월간")
+            else:
+                cadences = (str(payload["cadence"]).strip(),)
+        else:
+            cadences = ("일간",)
+
+        raw_keys = payload.get("quest_keys")
+        quest_keys = [str(k).strip() for k in raw_keys if str(k).strip()] if isinstance(raw_keys, list) else None
+        include_completed = bool(payload.get("include_completed", False))
+        with self._lock:
+            self._sync_external()
+            self._assert_expected_profile(payload.get("expected_profile_id"))
+            res = self.store.planner.reset_repeatable_quests(
+                cadences=cadences,
+                include_completed=include_completed,
+                quest_keys=quest_keys,
+                source="local_api_reset",
+            )
+            lbl = "/".join(cadences) if not quest_keys else "선택"
+            cnt = int(res.get("reset_count", 0))
+            res["message"] = (
+                f"{lbl} 퀘스트 {cnt}건을 리셋했습니다 (다음 F5 스캔 시 새 퀘스트 자동 반영 · 1클릭 되돌리기 가능)."
+                if cnt > 0
+                else f"현재 초기화할 진행 중 {lbl} 퀘스트가 없습니다."
+            )
+            return res
+
+    def undo_quest_changes(self, body: dict[str, Any] | None = None) -> dict[str, Any]:
+        payload = body if isinstance(body, dict) else {}
+        batch_id = str(payload.get("batch_id") or "").strip() or None
+        with self._lock:
+            self._sync_external()
+            self._assert_expected_profile(payload.get("expected_profile_id"))
+            restored = self.store.planner.undo_change_batch(batch_id)
+            return {
+                "ok": True,
+                "restored_count": restored,
+                "message": (
+                    f"직전 퀘스트 변경({restored}개 항목)을 원래 상태로 되돌렸습니다."
+                    if restored > 0
+                    else "되돌릴 퀘스트 변경 이력이 없습니다."
+                ),
+            }
 
     def list_equipment(
         self,
@@ -895,6 +1161,9 @@ class AssistantAPIService(PlatformAndSafetyAPIMixin):
             def _cand(c) -> dict[str, Any]:
                 return {
                     **asdict(c),
+                    "dispose_qty": c.remove_qty,
+                    "keep_qty": c.keep_after_qty,
+                    "slots_freed": c.freed_slots,
                     "est_value_formatted": format_currency(c.est_value, self.spec.currency),
                     "value_per_slot_formatted": format_currency(c.value_per_slot, self.spec.currency),
                 }
@@ -979,6 +1248,9 @@ class AssistantAPIService(PlatformAndSafetyAPIMixin):
             }
 
     def _serialize_stock_preview(self, prev) -> dict[str, Any]:
+        safe_cands = getattr(prev, "safe_pocket_candidates", ()) or ()
+        all_cands = (*prev.candidates, *safe_cands)
+        all_held = (*prev.held_items, *(getattr(prev, "safe_pocket_held_items", ()) or ()))
         return {
             "profile_id": prev.profile_id,
             "profile_tag": prev.profile_tag,
@@ -988,9 +1260,14 @@ class AssistantAPIService(PlatformAndSafetyAPIMixin):
             "occupied_slots": prev.occupied_slots,
             "occluded_slots": prev.occluded_slots,
             "unidentified_slots": prev.unidentified_slots,
-            "held_items": [{"item_id": iid, "reason": rsn} for iid, rsn in prev.held_items],
-            "candidates": [asdict(c) for c in prev.candidates],
-            "can_commit": bool(prev.draft is not None and prev.candidates),
+            "safe_pocket_visible_slots": getattr(prev, "safe_pocket_visible_slots", 0),
+            "safe_pocket_occupied_slots": getattr(prev, "safe_pocket_occupied_slots", 0),
+            "safe_pocket_occluded_slots": getattr(prev, "safe_pocket_occluded_slots", 0),
+            "safe_pocket_unidentified_slots": getattr(prev, "safe_pocket_unidentified_slots", 0),
+            "held_items": [{"item_id": iid, "reason": rsn} for iid, rsn in all_held],
+            "candidates": [asdict(c) for c in all_cands],
+            "safe_pocket_candidates": [asdict(c) for c in safe_cands],
+            "can_commit": bool((prev.draft is not None and prev.candidates) or safe_cands),
             "note": prev.note,
         }
 
@@ -1008,6 +1285,11 @@ class AssistantAPIService(PlatformAndSafetyAPIMixin):
         """Accept a live desktop F4-scanned ScreenAnalysis into the companion preview accumulator."""
         with self._lock:
             self._sync_external()
+            SHARED_INVENTORY_MIRROR.record_analysis(
+                analysis,
+                profile_id=self.store.active_profile_id,
+                source="f4_scan",
+            )
             stype = str(getattr(analysis, "screen_type", "") or "")
             eff_place = place or ("bag" if stype == "standalone_inventory" else "stash")
             if (
@@ -1026,6 +1308,7 @@ class AssistantAPIService(PlatformAndSafetyAPIMixin):
                 place=self._stock_sync_acc.place,
                 pages_merged=self._stock_sync_acc.pages,
                 source="screen",
+                safe_pocket_rows=self._stock_sync_acc.safe_pocket_rows,
             )
             self._last_stock_preview = prev
             return {"ok": True, "message": merge_msg, "preview": self._serialize_stock_preview(prev)}
@@ -1056,6 +1339,12 @@ class AssistantAPIService(PlatformAndSafetyAPIMixin):
                 _LOG.info("API preview_stock_sync_live skipped: %s", cap_msg)
                 return {"ok": False, "message": cap_msg, "preview": None}
 
+            SHARED_INVENTORY_MIRROR.record_analysis(
+                analysis,
+                profile_id=self.store.active_profile_id,
+                source="web_scan",
+            )
+
             ok, merge_msg = self._stock_sync_acc.add_analysis(analysis)
             if not ok:
                 return {"ok": False, "message": merge_msg, "preview": None}
@@ -1066,6 +1355,7 @@ class AssistantAPIService(PlatformAndSafetyAPIMixin):
                 place=self._stock_sync_acc.place,
                 pages_merged=self._stock_sync_acc.pages,
                 source="screen",
+                safe_pocket_rows=self._stock_sync_acc.safe_pocket_rows,
             )
             self._last_stock_preview = prev
             return {
@@ -1076,7 +1366,8 @@ class AssistantAPIService(PlatformAndSafetyAPIMixin):
 
     def commit_stock_sync_preview(self) -> dict[str, Any]:
         with self._lock:
-            if self._last_stock_preview is None or not self._last_stock_preview.candidates:
+            safe_cands = getattr(self._last_stock_preview, "safe_pocket_candidates", ()) if self._last_stock_preview else ()
+            if self._last_stock_preview is None or (not self._last_stock_preview.candidates and not safe_cands):
                 raise ValueError("반영할 고신뢰 동기화 미리보기가 없습니다. 먼저 화면을 스캔하세요.")
             changed = commit_stock_sync(self.store, self._last_stock_preview)
             place = self._last_stock_preview.place
@@ -1093,7 +1384,7 @@ class AssistantAPIService(PlatformAndSafetyAPIMixin):
     def undo_stock_sync(self) -> dict[str, Any]:
         with self._lock:
             place, restored = undo_last_stock_sync(self.store)
-            place_ko = "창고" if place == "stash" else "가방"
+            place_ko = "창고" if place == "stash" else ("금고" if place == "safe_pocket" else "가방")
             return {
                 "ok": True,
                 "place": place,
@@ -1101,6 +1392,51 @@ class AssistantAPIService(PlatformAndSafetyAPIMixin):
                 "message": f"최근 {place_ko} 재고 동기화를 되돌렸습니다 ({restored}종 복구).",
                 "stash_cleanup": self.get_stash_cleanup(),
             }
+
+    # ==================== v3.3.0 Secondary-Monitor 2D Inventory Grid Mirror Board ====================
+
+    def get_mirror_board(self, *, high_price: int | None = None) -> dict[str, Any]:
+        with self._lock:
+            self._sync_external()
+            raw_hp = self.store.get("hover.high_price", str(self.spec.recommendation.default_high_price))
+            hp = (
+                int(high_price)
+                if high_price is not None
+                else (int(raw_hp) if str(raw_hp).isdecimal() and int(raw_hp) >= 1 else self.spec.recommendation.default_high_price)
+            )
+            return SHARED_INVENTORY_MIRROR.build_board_payload(self.store, high_price=hp)
+
+    def configure_mirror_board(self, body: dict[str, Any] | None = None) -> dict[str, Any]:
+        payload = body if isinstance(body, dict) else {}
+        with self._lock:
+            self._sync_external()
+            if "enabled" in payload:
+                set_mirror_board_enabled(self.store, bool(payload.get("enabled")))
+            if bool(payload.get("clear", False)):
+                SHARED_INVENTORY_MIRROR.clear()
+            scan_msg = ""
+            if bool(payload.get("scan_now", False)) and is_mirror_board_enabled(self.store):
+                if self._inventory_capture_provider is not None:
+                    analysis, cap_msg = self._inventory_capture_provider()
+                else:
+                    analysis, cap_msg = capture_and_analyze_live_inventory(
+                        self.store,
+                        high_price=self.spec.recommendation.default_high_price,
+                        allow_visible_non_foreground=True,
+                    )
+                if analysis is None:
+                    scan_msg = str(cap_msg or "인벤토리 화면을 감지하지 못했습니다.")
+                else:
+                    SHARED_INVENTORY_MIRROR.record_analysis(
+                        analysis,
+                        profile_id=self.store.active_profile_id,
+                        source="web_scan",
+                    )
+                    scan_msg = "현재 게임 인벤토리 격자를 보조 모니터 미러 보드로 불러왔습니다."
+            board = self.get_mirror_board()
+            if scan_msg:
+                board["message"] = scan_msg
+            return board
 
     # ==================== v0.9.0 Raid Briefing, Map Pin Calibration & Overlay Settings ====================
 
@@ -1128,12 +1464,53 @@ class AssistantAPIService(PlatformAndSafetyAPIMixin):
         with self._lock:
             self._sync_external()
             pins, other_counts = resolve_map_quest_pins(self.store, mid, include_reference_when_empty=True)
-            bookmarks = list_permanent_bookmarks(self.store, mid)
+            bookmarks = list_permanent_bookmarks(self.store, mid, session_nav=self.session_nav)
+            temp_bookmarks = self.session_nav.list_temp_bookmarks(mid)
+            ppos = self.session_nav.get_player_position(mid)
             info = EXPEDITION_MAPS[mid]
             try:
                 has_img = self.get_map_image_path(mid).is_file()
             except KeyError:
                 has_img = False
+            def _pin_dict(p: Any) -> dict[str, Any]:
+                is_user_ping = p.status == "user_bookmark"
+                raw_cad = str(getattr(p, "cadence", "") or "")
+                is_story = (not is_user_ping) and (
+                    bool(p.chain_label and "#" in p.chain_label)
+                    or p.quest_id.startswith("[메인]")
+                ) and raw_cad not in ("일간", "일일", "주간", "월간", "반복")
+                is_rep = (not is_user_ping) and (not is_story)
+                cad_display = (
+                    "내 핑"
+                    if is_user_ping
+                    else ("스토리" if is_story else ("일일" if raw_cad == "일간" else (raw_cad if raw_cad not in ("", "탐험") else "반복")))
+                )
+                pin_kind = "ping" if is_user_ping else ("repeatable" if is_rep else "story")
+                color_hex = "#FF4757" if is_user_ping else ("#53B4FF" if is_rep else "#53F291")
+                return {
+                    "pin_id": p.pin_id,
+                    "quest_id": p.quest_id,
+                    "title_ko": p.title_ko,
+                    "title_en": p.title_en,
+                    "giver": p.giver,
+                    "status": p.status,
+                    "is_active": p.is_active,
+                    "cadence": cad_display,
+                    "pin_kind": pin_kind,
+                    "is_repeatable": is_rep,
+                    "color_hex": color_hex,
+                    "nx": p.nx,
+                    "ny": p.ny,
+                    "landmark_ko": p.landmark_ko,
+                    "landmark_en": p.landmark_en,
+                    "precision": p.precision,
+                    "chain_label": p.chain_label,
+                    "summary_ko": p.summary_ko,
+                    "tip_ko": p.tip_ko,
+                    "stock_lines": list(p.stock_lines),
+                    "source_note": p.source_note,
+                }
+
             return {
                 "map_id": mid,
                 "name_ko": info.name_ko,
@@ -1143,26 +1520,9 @@ class AssistantAPIService(PlatformAndSafetyAPIMixin):
                 "other_maps_active": other_counts,
                 "bookmark_categories": list(BOOKMARK_CATEGORIES.values()),
                 "bookmarks": [b.to_dict() for b in bookmarks],
-                "pins": [
-                    {
-                        "quest_id": p.quest_id,
-                        "title_ko": p.title_ko,
-                        "title_en": p.title_en,
-                        "giver": p.giver,
-                        "status": p.status,
-                        "is_active": p.is_active,
-                        "nx": p.nx,
-                        "ny": p.ny,
-                        "landmark_ko": p.landmark_ko,
-                        "landmark_en": p.landmark_en,
-                        "precision": p.precision,
-                        "chain_label": p.chain_label,
-                        "summary_ko": p.summary_ko,
-                        "stock_lines": list(p.stock_lines),
-                        "source_note": p.source_note,
-                    }
-                    for p in pins
-                ],
+                "temp_bookmarks": [t.to_dict() for t in temp_bookmarks],
+                "player_position": ppos.to_dict() if ppos is not None else None,
+                "pins": [_pin_dict(p) for p in pins],
             }
 
     def save_map_pin_override(self, body: dict[str, Any]) -> dict[str, Any]:
@@ -1180,7 +1540,22 @@ class AssistantAPIService(PlatformAndSafetyAPIMixin):
         if not (0.01 <= nx <= 0.99 and 0.01 <= ny <= 0.99):
             raise ValueError("좌표는 지도 영역(0.01 ~ 0.99) 안쪽이어야 합니다.")
         label = str(body.get("label") or "").strip()[:80]
+        raw_pin_id = str(body.get("pin_id") or "").strip()
         map_key = EXPEDITION_MAPS[mid].name_en
+
+        # Resolve per-pin override key so multi-point quests (e.g. 4 watchtowers) calibrate individually!
+        map_pins = [p for p in QUEST_MAP_PINS if p.map_id == mid and p.quest_id == qid]
+        target_key = qid
+        if raw_pin_id and any(p.pin_id == raw_pin_id for p in QUEST_MAP_PINS if p.map_id == mid):
+            target_key = raw_pin_id
+        elif len(map_pins) > 1:
+            matched_pin = next(
+                (p for p in map_pins if label and (p.title_ko == label or p.landmark_ko == label)),
+                map_pins[0],
+            )
+            target_key = matched_pin.pin_id
+        elif len(map_pins) == 1:
+            target_key = map_pins[0].pin_id
 
         with self._lock:
             self._sync_external()
@@ -1190,14 +1565,22 @@ class AssistantAPIService(PlatformAndSafetyAPIMixin):
                     """SELECT bookmark_id FROM HA_MapBookmark
                        WHERE profile_id=? AND LOWER(map_key)=LOWER(?) AND related_quest_id=?
                        LIMIT 1""",
-                    (pid, map_key, qid),
+                    (pid, map_key, target_key),
                 ).fetchone()
+                if existing is None and target_key != qid and len(map_pins) <= 1:
+                    existing = self.store.db.execute(
+                        """SELECT bookmark_id FROM HA_MapBookmark
+                           WHERE profile_id=? AND LOWER(map_key)=LOWER(?) AND related_quest_id=?
+                           LIMIT 1""",
+                        (pid, map_key, qid),
+                    ).fetchone()
                 if existing is not None:
                     self.store.db.execute(
                         """UPDATE HA_MapBookmark
-                           SET pos_x=?, pos_y=?, label=CASE WHEN ?!='' THEN ? ELSE label END, source='user_calibrated'
+                           SET pos_x=?, pos_y=?, related_quest_id=?,
+                               label=CASE WHEN ?!='' THEN ? ELSE label END, source='user_calibrated'
                            WHERE bookmark_id=?""",
-                        (nx, ny, label, label, int(existing["bookmark_id"])),
+                        (nx, ny, target_key, label, label, int(existing["bookmark_id"])),
                     )
                 else:
                     self.store.db.execute(
@@ -1205,12 +1588,13 @@ class AssistantAPIService(PlatformAndSafetyAPIMixin):
                             profile_id, map_key, floor_level, category, label, color_hex,
                             pos_x, pos_y, related_quest_id, memo, source
                         ) VALUES(?, ?, 0, 'quest', ?, '#53F291', ?, ?, ?, '웹 지도에서 직접 보정한 퀘스트 위치', 'user_calibrated')""",
-                        (pid, map_key, label or qid.split(" · ")[-1], nx, ny, qid),
+                        (pid, map_key, label or qid.split(" · ")[-1], nx, ny, target_key),
                     )
             self.store.invalidate_caches()
-            _LOG.info("Map pin calibrated: map=%s qid=%s -> (%.3f, %.3f)", mid, qid, nx, ny)
+            _LOG.info("Map pin calibrated: map=%s key=%s -> (%.3f, %.3f)", mid, target_key, nx, ny)
             return {
                 "ok": True,
+                "pin_id": target_key,
                 "message": f"핀 위치가 보정되었습니다 ({nx:.3f}, {ny:.3f}) · 다음 ] 지도 표시부터 즉시 적용됩니다.",
                 "map": self.get_map_pins(mid),
             }
@@ -1220,22 +1604,54 @@ class AssistantAPIService(PlatformAndSafetyAPIMixin):
         if mid not in EXPEDITION_MAPS:
             raise ValueError(f"올바른 원정 지도 ID가 아닙니다: {mid}")
         qid = str(body.get("quest_id") or "").strip()
-        if not qid:
-            raise ValueError("quest_id가 필요합니다.")
+        raw_pin_id = str(body.get("pin_id") or "").strip()
+        if not qid and not raw_pin_id:
+            raise ValueError("quest_id 또는 pin_id가 필요합니다.")
         map_key = EXPEDITION_MAPS[mid].name_en
         with self._lock:
             self._sync_external()
             pid = self.store.active_profile_id
             with self.store.db:
-                cur = self.store.db.execute(
-                    """DELETE FROM HA_MapBookmark
-                       WHERE profile_id=? AND LOWER(map_key)=LOWER(?) AND related_quest_id=?""",
-                    (pid, map_key, qid),
-                )
+                if raw_pin_id:
+                    cur = self.store.db.execute(
+                        """DELETE FROM HA_MapBookmark
+                           WHERE profile_id=? AND LOWER(map_key)=LOWER(?) AND related_quest_id=?""",
+                        (pid, map_key, raw_pin_id),
+                    )
+                    deleted_cnt = int(cur.rowcount or 0)
+                    # Also clean up legacy v3.3 quest-level override rows (related_quest_id == qid without '#idx')
+                    if deleted_cnt == 0 and qid:
+                        matched_pin = next((p for p in QUEST_MAP_PINS if p.pin_id == raw_pin_id), None)
+                        if matched_pin is not None:
+                            cur_leg = self.store.db.execute(
+                                """DELETE FROM HA_MapBookmark
+                                   WHERE profile_id=? AND LOWER(map_key)=LOWER(?)
+                                     AND related_quest_id=? AND source='user_calibrated'
+                                     AND (label=? OR label=? OR label='')""",
+                                (pid, map_key, qid, matched_pin.title_ko, matched_pin.landmark_ko),
+                            )
+                            deleted_cnt += int(cur_leg.rowcount or 0)
+                        if deleted_cnt == 0:
+                            cur_leg2 = self.store.db.execute(
+                                """DELETE FROM HA_MapBookmark
+                                   WHERE profile_id=? AND LOWER(map_key)=LOWER(?)
+                                     AND related_quest_id=? AND source='user_calibrated'""",
+                                (pid, map_key, qid),
+                            )
+                            deleted_cnt += int(cur_leg2.rowcount or 0)
+                else:
+                    prefix = f"{mid}:{qid}#%"
+                    cur = self.store.db.execute(
+                        """DELETE FROM HA_MapBookmark
+                           WHERE profile_id=? AND LOWER(map_key)=LOWER(?)
+                             AND (related_quest_id=? OR related_quest_id LIKE ?)""",
+                        (pid, map_key, qid, prefix),
+                    )
+                    deleted_cnt = int(cur.rowcount or 0)
             self.store.invalidate_caches()
             return {
                 "ok": True,
-                "deleted": int(cur.rowcount or 0),
+                "deleted": deleted_cnt,
                 "message": "기본 검증 좌표로 되돌렸습니다.",
                 "map": self.get_map_pins(mid),
             }
@@ -1246,7 +1662,7 @@ class AssistantAPIService(PlatformAndSafetyAPIMixin):
             raise KeyError(f"알 수 없는 원정 지도입니다: {map_id}")
         with self._lock:
             self._sync_external()
-            bms = list_permanent_bookmarks(self.store, mid)
+            bms = list_permanent_bookmarks(self.store, mid, session_nav=self.session_nav)
             return {
                 "map_id": mid,
                 "categories": list(BOOKMARK_CATEGORIES.values()),
@@ -1274,6 +1690,7 @@ class AssistantAPIService(PlatformAndSafetyAPIMixin):
                 memo=str(body.get("memo") or ""),
                 shared=bool(body.get("shared", True)),
                 bookmark_id=bid,
+                session_nav=self.session_nav,
             )
             action = "수정" if bid is not None else "추가"
             _LOG.info("Permanent map bookmark %s: id=%d map=%s label=%s (%.3f, %.3f)", action, bm.bookmark_id, mid, bm.label, bm.nx, bm.ny)
@@ -1310,6 +1727,55 @@ class AssistantAPIService(PlatformAndSafetyAPIMixin):
                 payload["map"] = self.get_map_pins(resolved_mid)
             return payload
 
+    def save_map_temp_bookmark(self, body: dict[str, Any]) -> dict[str, Any]:
+        if not isinstance(body, dict):
+            raise ValueError("JSON 객체 본문이 필요합니다.")
+        mid = str(body.get("map_id") or "").strip().lower()
+        if mid not in EXPEDITION_MAPS:
+            raise ValueError(f"올바른 원정 지도 ID가 아닙니다: {mid}")
+        with self._lock:
+            tbm = self.session_nav.add_temp_bookmark(
+                map_id=mid,
+                nx=body.get("nx"),
+                ny=body.get("ny"),
+                label=str(body.get("label") or ""),
+                memo=str(body.get("memo") or ""),
+                activate_map=bool(body.get("activate_map", False)),
+            )
+            return {
+                "ok": True,
+                "temp_bookmark": tbm.to_dict(),
+                "message": f"이번 세션 임시 북마크 '{tbm.label}'을(를) 추가했습니다 ({tbm.bearing_ko} {tbm.bearing_deg}°) · 인게임 지도 & 방향 HUD에 즉시 반영됩니다.",
+                "map": self.get_map_pins(mid),
+            }
+
+    def delete_map_temp_bookmark(self, temp_id: int) -> dict[str, Any]:
+        with self._lock:
+            removed = self.session_nav.delete_temp_bookmark(int(temp_id))
+            if removed is None:
+                raise KeyError(f"삭제할 임시 북마크를 찾지 못했습니다: {temp_id}")
+            payload: dict[str, Any] = {
+                "ok": True,
+                "deleted_id": int(temp_id),
+                "message": f"임시 북마크 '{removed.label}'을(를) 삭제했습니다.",
+            }
+            if removed.map_id in EXPEDITION_MAPS:
+                payload["map"] = self.get_map_pins(removed.map_id)
+            return payload
+
+    def clear_map_temp_bookmarks(self, map_id: str) -> dict[str, Any]:
+        mid = (map_id or "").strip().lower()
+        if mid not in EXPEDITION_MAPS:
+            raise ValueError(f"올바른 원정 지도 ID가 아닙니다: {mid}")
+        with self._lock:
+            cleared = self.session_nav.clear_temp_bookmarks(mid)
+            return {
+                "ok": True,
+                "cleared": cleared,
+                "message": f"임시 북마크 {cleared}개를 모두 지웠습니다.",
+                "map": self.get_map_pins(mid),
+            }
+
     def get_overlay_settings(self) -> dict[str, Any]:
         with self._lock:
             self._sync_external()
@@ -1320,12 +1786,48 @@ class AssistantAPIService(PlatformAndSafetyAPIMixin):
             future_alpha_pct = max(10, min(100, future_alpha_pct))
             raw_compact = self.store.get("overlay.hover_compact.v1", "1")
             hover_compact = str(raw_compact).strip().lower() not in ("0", "false", "no", "off")
+            raw_skin = self.store.get(HOVER_SKIN_KEY, "")
+            hover_skin = normalize_hover_skin(
+                raw_skin if raw_skin else (DEFAULT_HOVER_SKIN if hover_compact else "full"),
+                hover_compact=hover_compact,
+            )
+            mastery_alpha_pct = clamp_mastery_alpha_pct(
+                self.store.get(MASTERY_OVERLAY_ALPHA_KEY, str(DEFAULT_MASTERY_OVERLAY_ALPHA_PCT))
+            )
+            capture_visible = str(
+                self.store.get(OVERLAY_CAPTURE_VISIBLE_SETTING, "0")
+            ).strip().lower() in ("1", "true", "yes", "on")
             raw_prot_prof = self.store.get("overlay.protect_prof_mats.v1", "0")
             protect_prof_mats = str(raw_prot_prof).strip().lower() in ("1", "true", "yes", "on")
             onboarding_dismissed = str(self.store.get("onboarding.dismissed.v1", "0")).strip().lower() in ("1", "true", "yes", "on")
             radial_key = normalize_radial_key(self.store.get(RADIAL_KEY_SETTING, DEFAULT_RADIAL_KEY))
             map_bookmark_key = normalize_map_bookmark_key(
                 self.store.get(MAP_BOOKMARK_KEY_SETTING, DEFAULT_MAP_BOOKMARK_KEY)
+            )
+            map_temp_bookmark_key = normalize_map_temp_bookmark_key(
+                self.store.get(MAP_TEMP_BOOKMARK_KEY_SETTING, DEFAULT_MAP_TEMP_BOOKMARK_KEY)
+            )
+            map_bookmark_delete_key = normalize_map_bookmark_delete_key(
+                self.store.get(MAP_BOOKMARK_DELETE_KEY_SETTING, DEFAULT_MAP_BOOKMARK_DELETE_KEY)
+            )
+            map_auto_open = str(
+                self.store.get(MAP_AUTO_OPEN_SETTING, "1" if DEFAULT_MAP_AUTO_OPEN else "0")
+            ).strip().lower() not in ("0", "false", "no", "off")
+            compass_hud_enabled = str(
+                self.store.get(COMPASS_HUD_ENABLED_SETTING, "1" if DEFAULT_COMPASS_HUD_ENABLED else "0")
+            ).strip().lower() not in ("0", "false", "no", "off")
+            compass_show_quests = str(
+                self.store.get(COMPASS_SHOW_QUESTS_SETTING, "1" if DEFAULT_COMPASS_SHOW_QUESTS else "0")
+            ).strip().lower() not in ("0", "false", "no", "off")
+            from compass_overlay import (
+                COMPASS_RENDER_MODE_SETTING,
+                DEFAULT_COMPASS_RENDER_MODE,
+                VALID_COMPASS_RENDER_MODES,
+                normalize_compass_render_mode,
+            )
+
+            compass_mode = normalize_compass_render_mode(
+                self.store.get(COMPASS_RENDER_MODE_SETTING, DEFAULT_COMPASS_RENDER_MODE)
             )
             hotkey_hud_enabled = str(self.store.get(HOTKEY_HUD_ENABLED_KEY, "1")).strip().lower() not in (
                 "0", "false", "no", "off"
@@ -1344,6 +1846,12 @@ class AssistantAPIService(PlatformAndSafetyAPIMixin):
                 "high_price": high_price,
                 "future_alpha_pct": future_alpha_pct,
                 "hover_compact": hover_compact,
+                "hover_skin": hover_skin,
+                "hover_skin_options": [
+                    {"key": k, "label": v} for k, v in HOVER_SKIN_OPTIONS.items()
+                ],
+                "mastery_alpha_pct": mastery_alpha_pct,
+                "capture_visible": capture_visible,
                 "protect_prof_mats": protect_prof_mats,
                 "onboarding_dismissed": onboarding_dismissed,
                 "radial_key": radial_key,
@@ -1356,6 +1864,21 @@ class AssistantAPIService(PlatformAndSafetyAPIMixin):
                     {"key": k, "label": v["label"], "short": v["short"]}
                     for k, v in MAP_BOOKMARK_KEY_PRESETS.items()
                 ],
+                "map_temp_bookmark_key": map_temp_bookmark_key,
+                "map_temp_bookmark_key_options": [
+                    {"key": k, "label": v["label"], "short": v["short"]}
+                    for k, v in MAP_TEMP_BOOKMARK_KEY_PRESETS.items()
+                ],
+                "map_bookmark_delete_key": map_bookmark_delete_key,
+                "map_bookmark_delete_key_options": [
+                    {"key": k, "label": v["label"], "short": v["short"]}
+                    for k, v in MAP_BOOKMARK_DELETE_KEY_PRESETS.items()
+                ],
+                "map_auto_open": map_auto_open,
+                "compass_hud_enabled": compass_hud_enabled,
+                "compass_show_quests": compass_show_quests,
+                "compass_mode": compass_mode,
+                "compass_mode_options": list(VALID_COMPASS_RENDER_MODES),
                 "hotkey_hud_enabled": hotkey_hud_enabled,
                 "hotkey_hud_alpha_pct": hotkey_hud_alpha_pct,
                 "hotkey_hud_auto_collapse_sec": hotkey_hud_auto_collapse_sec,
@@ -1380,8 +1903,31 @@ class AssistantAPIService(PlatformAndSafetyAPIMixin):
                     if isinstance(pct, bool) or not isinstance(pct, int) or not 10 <= pct <= 100:
                         raise ValueError("future_alpha_pct는 10~100 사이의 정수(%)여야 합니다.")
                     self.store.set("overlay.future_alpha.v1", str(pct))
+                if "hover_skin" in body:
+                    hs = str(body["hover_skin"]).strip().lower()
+                    if hs not in HOVER_SKIN_OPTIONS:
+                        raise ValueError(f"지원하지 않는 호버 스킨 모드입니다: {hs}")
+                    self.store.set(HOVER_SKIN_KEY, hs)
+                    if "hover_compact" not in body:
+                        self.store.set("overlay.hover_compact.v1", "0" if hs == "full" else "1")
                 if "hover_compact" in body:
-                    self.store.set("overlay.hover_compact.v1", "1" if bool(body["hover_compact"]) else "0")
+                    hc_bool = bool(body["hover_compact"])
+                    self.store.set("overlay.hover_compact.v1", "1" if hc_bool else "0")
+                    if "hover_skin" not in body:
+                        prev_hs = str(self.store.get(HOVER_SKIN_KEY, "")).strip().lower()
+                        if not hc_bool:
+                            self.store.set(HOVER_SKIN_KEY, "full")
+                        elif prev_hs == "full":
+                            self.store.set(HOVER_SKIN_KEY, DEFAULT_HOVER_SKIN)
+                if "mastery_alpha_pct" in body:
+                    mpct = body["mastery_alpha_pct"]
+                    if isinstance(mpct, bool) or not isinstance(mpct, int) or not 35 <= mpct <= 95:
+                        raise ValueError("mastery_alpha_pct는 35~95 사이의 정수(%)여야 합니다.")
+                    self.store.set(MASTERY_OVERLAY_ALPHA_KEY, str(mpct))
+                if "capture_visible" in body:
+                    cvis = bool(body["capture_visible"])
+                    self.store.set(OVERLAY_CAPTURE_VISIBLE_SETTING, "1" if cvis else "0")
+                    set_overlay_capture_visible(cvis)
                 if "protect_prof_mats" in body:
                     self.store.set("overlay.protect_prof_mats.v1", "1" if bool(body["protect_prof_mats"]) else "0")
                 if "onboarding_dismissed" in body:
@@ -1396,6 +1942,32 @@ class AssistantAPIService(PlatformAndSafetyAPIMixin):
                     if bmk not in MAP_BOOKMARK_KEY_PRESETS:
                         raise ValueError(f"지원하지 않는 지도 북마크 단축키입니다: {bmk}")
                     self.store.set(MAP_BOOKMARK_KEY_SETTING, bmk)
+                if "map_temp_bookmark_key" in body:
+                    tbmk = str(body["map_temp_bookmark_key"]).strip().lower()
+                    if tbmk not in MAP_TEMP_BOOKMARK_KEY_PRESETS:
+                        raise ValueError(f"지원하지 않는 임시 북마크 단축키입니다: {tbmk}")
+                    self.store.set(MAP_TEMP_BOOKMARK_KEY_SETTING, tbmk)
+                if "map_bookmark_delete_key" in body:
+                    dbmk = str(body["map_bookmark_delete_key"]).strip().lower()
+                    if dbmk not in MAP_BOOKMARK_DELETE_KEY_PRESETS:
+                        raise ValueError(f"지원하지 않는 북마크 삭제 단축키입니다: {dbmk}")
+                    self.store.set(MAP_BOOKMARK_DELETE_KEY_SETTING, dbmk)
+                if "map_auto_open" in body:
+                    self.store.set(MAP_AUTO_OPEN_SETTING, "1" if bool(body["map_auto_open"]) else "0")
+                if "compass_hud_enabled" in body:
+                    self.store.set(COMPASS_HUD_ENABLED_SETTING, "1" if bool(body["compass_hud_enabled"]) else "0")
+                if "compass_show_quests" in body:
+                    self.store.set(COMPASS_SHOW_QUESTS_SETTING, "1" if bool(body["compass_show_quests"]) else "0")
+                if "compass_mode" in body:
+                    from compass_overlay import (
+                        COMPASS_RENDER_MODE_SETTING,
+                        VALID_COMPASS_RENDER_MODES,
+                    )
+
+                    cm = str(body["compass_mode"] or "").strip().lower()
+                    if cm not in VALID_COMPASS_RENDER_MODES:
+                        raise ValueError(f"지원하지 않는 나침반 HUD 렌더링 모드입니다: {cm}")
+                    self.store.set(COMPASS_RENDER_MODE_SETTING, cm)
                 if "hotkey_hud_enabled" in body:
                     self.store.set(HOTKEY_HUD_ENABLED_KEY, "1" if bool(body["hotkey_hud_enabled"]) else "0")
                 if "hotkey_hud_alpha_pct" in body:
@@ -1420,6 +1992,13 @@ class AssistantAPIService(PlatformAndSafetyAPIMixin):
                     self.store.set("vision.engine.v1", eng)
             self.store.invalidate_caches()
             return {"ok": True, "settings": self.get_overlay_settings()}
+
+    def get_shop_passive_status(self) -> dict[str, Any]:
+        """Return live passively observed merchant multipliers & restock countdowns."""
+        with self._lock:
+            self._sync_external()
+            SHARED_SHOP_TRACKER.drain_to_store(self.store)
+            return SHARED_SHOP_TRACKER.to_api_dict()
 
     # ==================== v2.3.0 3-Tier Hybrid AI Command Assistant ====================
 
@@ -1448,9 +2027,10 @@ class AssistantAPIService(PlatformAndSafetyAPIMixin):
 
     def build_ai_bridge_prompt(self, body: dict[str, Any]) -> dict[str, Any]:
         prompt = str(body.get("prompt") or "").strip()
+        inc_all = bool(body.get("include_all_profiles", False))
         with self._lock:
             self._sync_external()
-            return build_external_ai_prompt(self.store, prompt)
+            return build_external_ai_prompt(self.store, prompt, include_all_profiles=inc_all)
 
     def parse_ai_bridge_json(self, body: dict[str, Any]) -> dict[str, Any]:
         raw_text = str(body.get("raw_text") or "")

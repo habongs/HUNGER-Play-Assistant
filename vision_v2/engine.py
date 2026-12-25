@@ -22,6 +22,7 @@ from vision_v2.geometry import (
     DetectedGrid,
     GridGeometry,
     _cell_occupancy,
+    _edge_response_score,
     _is_highlighted_slot,
     estimate_grid_geometry,
     read_slot_quantity,
@@ -85,10 +86,16 @@ class _LayoutCache:
 
 
 def _slot_thumbnail(bgr: np.ndarray, x: int, y: int, w: int, h: int) -> np.ndarray:
-    """Compact 16x16 strided slice covering both art interior and bottom-right quantity region."""
+    """Compact 16x16 strided art slice + dense bottom-right quantity badge (detects 1->2 digit changes)."""
     step_y = max(1, h // 16)
     step_x = max(1, w // 16)
-    return bgr[y + 4:y + h - 2:step_y, x + 4:x + w - 2:step_x].copy()
+    art = bgr[y + 4 : y + h - 2 : step_y, x + 4 : x + w - 2 : step_x].ravel()
+    qy0 = y + max(2, int(h * 0.70))
+    qy1 = y + max(4, int(h * 0.97))
+    qx0 = x + max(2, int(w * 0.62))
+    qx1 = x + max(4, int(w * 0.97))
+    qty_patch = bgr[qy0:qy1, qx0:qx1, 1].ravel()
+    return np.concatenate((art, qty_patch))
 
 
 def _thumbs_unchanged(a: np.ndarray, b: np.ndarray) -> bool:
@@ -117,26 +124,11 @@ class VisionV2Engine:
 
     def _layout_still_valid(self, bgr: np.ndarray, gray_u8: np.ndarray, cache: _LayoutCache) -> bool:
         """Verify in < 3 ms that the cached screen layout & tooltip occlusion state still hold."""
-        if bgr.shape[:2] != cache.shape or cache.library_version != self.library.version:
-            return False
-        # 1. Verify '아이템' landmark still sits at the cached coordinates.
-        lm = cache.landmark
-        if lm is not None:
-            tmpl = _bag_icon_template(cache.geom.scale)
-            th, tw = tmpl.shape[:2]
-            x0, y0 = lm.x - tw // 2, lm.y - th // 2
-            h, w = gray_u8.shape
-            if x0 < 0 or y0 < 0 or x0 + tw > w or y0 + th > h:
-                return False
-            patch = gray_u8[y0:y0 + th, x0:x0 + tw].astype(np.float32)
-            res = cv2.matchTemplate(patch, tmpl, cv2.TM_CCOEFF_NORMED)
-            if float(res[0, 0]) < 0.80:
-                return False
-        else:
+        if bgr.shape[:2] != cache.shape or not cache.grids:
             return False
 
-        # 2. Track hover tooltip movement in-place without throwing away the grid layout cache!
-        # Fast-path: check cached grid cells first (< 1 ms) instead of scanning full 1920x1080.
+        # 1. Locate current highlighted slot & tooltip rectangle first (< 1 ms on cached grid cells)
+        #    so a left-panel item tooltip covering the '아이템' landmark never wipes _LayoutCache!
         hl = None
         for g in cache.grids:
             for c in g.cells:
@@ -150,6 +142,71 @@ class VisionV2Engine:
         else:
             tip = detect_tooltip(bgr, geom=cache.geom, slot=hl)
             cur_rect = tip.panel_rect if tip is not None else None
+
+        # 2. Verify '아이템' landmark still sits at the cached coordinates (or verify grid borders when landmark is None/occluded).
+        lm = cache.landmark
+        need_border_verify = lm is None
+        if lm is not None:
+            tmpl = _bag_icon_template(cache.geom.scale)
+            th, tw = tmpl.shape[:2]
+            x0, y0 = lm.x - tw // 2, lm.y - th // 2
+            h, w = gray_u8.shape
+            if x0 < 0 or y0 < 0 or x0 + tw > w or y0 + th > h:
+                return False
+            patch = gray_u8[y0:y0 + th, x0:x0 + tw].astype(np.float32)
+            res = cv2.matchTemplate(patch, tmpl, cv2.TM_CCOEFF_NORMED)
+            if float(res[0, 0]) < 0.80:
+                if hl is None:
+                    return False
+                need_border_verify = True
+
+        # 2b. Even when the right-hand '아이템' landmark stays stationary, a scrollable left panel
+        # ('stash' / 'weapon_locker' / 'shop') may have scrolled by a fractional row (shifting its Y-phase!).
+        for g in cache.grids:
+            if g.region not in ("stash", "weapon_locker", "shop"):
+                continue
+            middle_cands = [
+                c for c in g.cells
+                if (0 < c.row < max(1, g.rows - 1) or g.rows <= 2)
+                and (g.region, c.x, c.y) not in cache.structural_blocked
+                and (cur_rect is None or rect_overlap_fraction((c.x, c.y, c.w, c.h), cur_rect) == 0.0)
+            ]
+            if len(middle_cands) >= 3:
+                step_m = max(1, len(middle_cands) // 6)
+                sampled_m = middle_cands[::step_m][:6]
+                ok_m = sum(1 for c in sampled_m if _edge_response_score(gray_u8, c.x, c.y, c.w, c.h)[0])
+                if ok_m < max(2, int(len(sampled_m) * 0.5)):
+                    return False
+
+        if need_border_verify:
+            total_checked = 0
+            total_ok = 0
+            for g in cache.grids:
+                if g.region == "safe_pocket":
+                    continue
+                cands = [
+                    c for c in g.cells
+                    if (g.region, c.x, c.y) not in cache.structural_blocked
+                    and (cur_rect is None or rect_overlap_fraction((c.x, c.y, c.w, c.h), cur_rect) == 0.0)
+                ]
+                if not cands:
+                    continue
+                step = max(1, len(cands) // 8)
+                sampled = cands[::step][:8]
+                ok_g = sum(1 for c in sampled if _edge_response_score(gray_u8, c.x, c.y, c.w, c.h)[0])
+                if len(sampled) >= 3 and ok_g < max(2, int(len(sampled) * 0.5)):
+                    return False
+                total_checked += len(sampled)
+                total_ok += ok_g
+            if total_checked < 4 or total_ok < max(3, int(total_checked * 0.55)):
+                return False
+
+        # 3. If IconLibrary learned a new template on hover, keep grid geometry intact and only refresh slot matches!
+        if cache.library_version != self.library.version:
+            cache.library_version = self.library.version
+            cache.slot_thumbs.clear()
+
+        # 4. Track hover tooltip movement in-place without throwing away the grid layout cache!
         if cur_rect != cache.tooltip_rect:
             cache.tooltip_rect = cur_rect
             updated_grids: list[DetectedGrid] = []
@@ -189,7 +246,9 @@ class VisionV2Engine:
             return None
 
     def analyze_screen(self, bgr: np.ndarray, *, evaluate_hints: bool = True,
-                       use_cache: bool = True, read_qty: bool = True) -> ScreenAnalysis:
+                       use_cache: bool = True, read_qty: bool = True,
+                       read_bag_qty: bool = False,
+                       cursor_pt: tuple[int, int] | None = None) -> ScreenAnalysis:
         """Analyze one frame: estimate geometry, classify regions, identify all visible items.
 
         When `use_cache=True` and the screen layout has not changed, re-analyzes ONLY
@@ -206,6 +265,8 @@ class VisionV2Engine:
             total_slots = 0
             occluded_slots = 0
 
+            pending_slots: list[tuple[tuple[str, int, int], str, DetectedCell, np.ndarray, bool]] = []
+            ordered_entries: list[Any] = []
             for g in cache.grids:
                 new_cells: list[DetectedCell] = []
                 for c in g.cells:
@@ -222,10 +283,10 @@ class VisionV2Engine:
                         new_cells.append(cached_cell)
                         cached_res = cache.slot_results.get(key)
                         if cached_res is not None:
-                            identified.append(cached_res)
+                            ordered_entries.append(cached_res)
                         continue
 
-                    # Slot changed! Re-analyze ONLY this slot.
+                    # Slot changed! Queue for coalesced batch identification.
                     reanalyzed += 1
                     cache.slot_thumbs[key] = thumb
                     empty, std = _cell_occupancy(bgr, c.x, c.y, c.w, c.h)
@@ -237,21 +298,40 @@ class VisionV2Engine:
                         cache.slot_results[key] = None
                         new_cells.append(new_cell)
                     else:
-                        if read_qty:
+                        if read_qty or (read_bag_qty and g.region in ("bag", "safe_pocket")):
                             qty, marker, number = read_slot_quantity(bgr, c.x, c.y, c.w, c.h)
                         else:
                             qty, marker, number = None, "", None
                         new_cell = replace(c, empty=False, blocked=False, highlighted=lit,
                                            interior_std=std, occluded=False, qty=qty, marker=marker, number=number)
                         patch = bgr[c.y:c.y + c.h, c.x:c.x + c.w]
-                        match = self.library.identify(patch, is_hover=lit)
-                        hint = self._evaluate_hint(match.item_id, evaluate_hints)
-                        item_slot = IdentifiedSlot(cell=new_cell, region=g.region, match=match, hint=hint)
                         cache.slot_cells[key] = new_cell
-                        cache.slot_results[key] = item_slot
                         new_cells.append(new_cell)
-                        identified.append(item_slot)
+                        slot_idx = len(pending_slots)
+                        pending_slots.append((key, g.region, new_cell, patch, lit))
+                        ordered_entries.append(slot_idx)
                 updated_grids.append(replace(g, cells=tuple(new_cells)))
+
+            if pending_slots:
+                batch_fn = getattr(self.library, "identify_batch", None)
+                if callable(batch_fn):
+                    matches = batch_fn(
+                        [p[3] for p in pending_slots],
+                        is_hover_flags=[p[4] for p in pending_slots],
+                        grid_aligned=True,
+                    )
+                else:
+                    matches = [self.library.identify(p[3], is_hover=p[4]) for p in pending_slots]
+                resolved_pending: list[IdentifiedSlot] = []
+                for (key, region_name, new_cell, _patch, _lit), match in zip(pending_slots, matches):
+                    hint = self._evaluate_hint(match.item_id, evaluate_hints)
+                    item_slot = IdentifiedSlot(cell=new_cell, region=region_name, match=match, hint=hint)
+                    cache.slot_results[key] = item_slot
+                    resolved_pending.append(item_slot)
+                for entry in ordered_entries:
+                    identified.append(resolved_pending[entry] if isinstance(entry, int) else entry)
+            else:
+                identified = list(ordered_entries)
 
             cache.grids = tuple(updated_grids)
             elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
@@ -272,7 +352,24 @@ class VisionV2Engine:
             )
 
         # Full initial layout & slot analysis.
-        screen_type, geom, grids, landmark, tooltip = analyze_layout(bgr, gray_u8=gray_u8, detect_tip=True, read_qty=read_qty)
+        screen_type, geom, grids, landmark, tooltip = analyze_layout(
+            bgr, gray_u8=gray_u8, detect_tip=True, read_qty=read_qty, cursor_pt=cursor_pt
+        )
+        if not read_qty and read_bag_qty:
+            upgraded_grids: list[DetectedGrid] = []
+            for g in grids:
+                if g.region in ("bag", "safe_pocket"):
+                    bag_cells: list[DetectedCell] = []
+                    for cell in g.cells:
+                        if not cell.blocked and not cell.occluded and not cell.empty:
+                            q_val, q_mark, q_num = read_slot_quantity(bgr, cell.x, cell.y, cell.w, cell.h)
+                            bag_cells.append(replace(cell, qty=q_val, marker=q_mark, number=q_num))
+                        else:
+                            bag_cells.append(cell)
+                    upgraded_grids.append(replace(g, cells=tuple(bag_cells)))
+                else:
+                    upgraded_grids.append(g)
+            grids = upgraded_grids
         identified = []
         slot_thumbs: dict[tuple[str, int, int], np.ndarray] = {}
         slot_cells: dict[tuple[str, int, int], DetectedCell] = {}
@@ -281,6 +378,7 @@ class VisionV2Engine:
         occluded_slots = 0
         reanalyzed = 0
 
+        cold_pending: list[tuple[tuple[str, int, int], str, DetectedCell, np.ndarray, bool]] = []
         for g in grids:
             for cell in g.cells:
                 total_slots += 1
@@ -297,9 +395,21 @@ class VisionV2Engine:
                     continue
                 reanalyzed += 1
                 patch = bgr[cell.y:cell.y + cell.h, cell.x:cell.x + cell.w]
-                match = self.library.identify(patch, is_hover=cell.highlighted)
+                cold_pending.append((key, g.region, cell, patch, bool(cell.highlighted)))
+
+        if cold_pending:
+            batch_fn = getattr(self.library, "identify_batch", None)
+            if callable(batch_fn):
+                cold_matches = batch_fn(
+                    [p[3] for p in cold_pending],
+                    is_hover_flags=[p[4] for p in cold_pending],
+                    grid_aligned=True,
+                )
+            else:
+                cold_matches = [self.library.identify(p[3], is_hover=p[4]) for p in cold_pending]
+            for (key, region_name, cell, _patch, _lit), match in zip(cold_pending, cold_matches):
                 hint = self._evaluate_hint(match.item_id, evaluate_hints)
-                item_slot = IdentifiedSlot(cell=cell, region=g.region, match=match, hint=hint)
+                item_slot = IdentifiedSlot(cell=cell, region=region_name, match=match, hint=hint)
                 slot_results[key] = item_slot
                 identified.append(item_slot)
 

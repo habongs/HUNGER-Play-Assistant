@@ -3,6 +3,7 @@
 from collections import Counter
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
+import json
 import uuid
 
 from recognition import parse_lines
@@ -159,18 +160,103 @@ def apply(store, draft, *, automatic=False):
     return changed
 
 
+def _logical_batch_prefix(batch_name: str) -> str:
+    return batch_name.split("::", 1)[0] if "::" in batch_name else batch_name
+
+
+def _safe_pocket_log_key(profile_id: int) -> str:
+    return f"stash.safe_pocket_log.p{int(profile_id)}.v1"
+
+
+def current_unundone_max_rowid(store, profile_id=None) -> int:
+    pid = store.active_profile_id if profile_id is None else int(profile_id)
+    row = store.db.execute(
+        "SELECT COALESCE(MAX(rowid), 0) FROM HA_InventoryChange WHERE profile_id=? AND undone=0",
+        (pid,),
+    ).fetchone()
+    return int(row[0] or 0) if row is not None else 0
+
+
+def load_safe_pocket_log(store, profile_id=None) -> list[dict]:
+    pid = store.active_profile_id if profile_id is None else int(profile_id)
+    if not hasattr(store, "get"):
+        return []
+    raw = store.get(_safe_pocket_log_key(pid), "[]")
+    try:
+        parsed = json.loads(raw or "[]")
+        if isinstance(parsed, list):
+            return [dict(x) for x in parsed if isinstance(x, dict)]
+    except Exception:
+        pass
+    return []
+
+
+def append_safe_pocket_log(
+    store,
+    *,
+    batch: str,
+    place: str,
+    before_map: dict,
+    after_map: dict,
+    changed: int,
+    inv_max_rowid: int,
+    raid_id: int | None = None,
+    profile_id=None,
+) -> None:
+    if not hasattr(store, "set"):
+        return
+    pid = store.active_profile_id if profile_id is None else int(profile_id)
+    entries = load_safe_pocket_log(store, pid)
+    entries.append(
+        {
+            "batch": str(batch),
+            "place": str(place),
+            "before": {str(k): int(v) for k, v in (before_map or {}).items()},
+            "after": {str(k): int(v) for k, v in (after_map or {}).items()},
+            "changed": int(changed),
+            "inv_max_rowid": int(inv_max_rowid),
+            "raid_id": int(raid_id) if raid_id is not None else None,
+            "undone": False,
+        }
+    )
+    if len(entries) > 32:
+        entries = entries[-32:]
+    store.set(_safe_pocket_log_key(pid), json.dumps(entries, ensure_ascii=False, separators=(",", ":")))
+
+
+def latest_active_safe_pocket_entry(store, profile_id=None):
+    entries = load_safe_pocket_log(store, profile_id)
+    for idx in range(len(entries) - 1, -1, -1):
+        if not entries[idx].get("undone"):
+            return idx, entries[idx], entries
+    return None
+
+
+def save_safe_pocket_log(store, entries: list[dict], profile_id=None) -> None:
+    if not hasattr(store, "set"):
+        return
+    pid = store.active_profile_id if profile_id is None else int(profile_id)
+    store.set(_safe_pocket_log_key(pid), json.dumps(entries, ensure_ascii=False, separators=(",", ":")))
+
+
 def last_batch(store, profile_id=None):
     pid = store.active_profile_id if profile_id is None else int(profile_id)
+    head = store.db.execute(
+        """SELECT batch FROM HA_InventoryChange
+           WHERE profile_id=? AND undone=0
+           ORDER BY rowid DESC LIMIT 1""",
+        (pid,),
+    ).fetchone()
+    if head is None:
+        return []
+    raw_batch = str(head[0])
+    base = _logical_batch_prefix(raw_batch)
     return list(
         store.db.execute(
-            """SELECT * FROM HA_InventoryChange
-               WHERE profile_id=? AND batch=(
-                   SELECT batch FROM HA_InventoryChange
-                   WHERE profile_id=? AND undone=0
-                   ORDER BY rowid DESC LIMIT 1
-               )
-               ORDER BY item_id""",
-            (pid, pid),
+            """SELECT rowid AS _rowid, * FROM HA_InventoryChange
+               WHERE profile_id=? AND undone=0 AND (batch=? OR batch LIKE ?)
+               ORDER BY rowid ASC, item_id ASC""",
+            (pid, base, f"{base}::%"),
         )
     )
 
@@ -180,10 +266,12 @@ def undo(store, batch):
     db = store.db
     pid = store.active_profile_id
     is_legacy = store.profiles.active().is_legacy
+    target_base = _logical_batch_prefix(str(batch))
+    fallback_stamp = datetime.now(timezone.utc).isoformat(sep=" ", timespec="microseconds")
     with db:
         db.execute("BEGIN IMMEDIATE")
         rows = last_batch(store, pid)
-        if not rows or rows[0]["batch"] != batch or int(rows[0]["profile_id"]) != pid:
+        if not rows or _logical_batch_prefix(str(rows[0]["batch"])) != target_base or int(rows[0]["profile_id"]) != pid:
             raise ValueError("최근 동기화 기록이 변경되었습니다.")
         for r in rows:
             key = r["item_id"], r["place"]
@@ -193,12 +281,13 @@ def undo(store, batch):
             )
             if cursor.rowcount != 1:
                 raise ValueError("동기화 후 재고가 수정되어 되돌리기를 취소했습니다.")
+            restore_seen = r["before_seen"] or fallback_stamp
             if r["before_qty"] is not None:
                 db.execute(
                     """INSERT INTO HA_StashInventory(
                         profile_id, item_id, location, owned_qty, shared_usable, source, updated_at
                     ) VALUES(?, ?, ?, ?, 0, 'undo', ?)""",
-                    (pid, key[0], key[1], r["before_qty"], r["before_seen"]),
+                    (pid, key[0], key[1], r["before_qty"], restore_seen),
                 )
             if is_legacy:
                 db.execute(
@@ -208,11 +297,11 @@ def undo(store, batch):
                 if r["before_qty"] is not None:
                     db.execute(
                         "INSERT OR REPLACE INTO stock(id,place,qty,seen) VALUES(?,?,?,?)",
-                        (*key, r["before_qty"], r["before_seen"]),
+                        (*key, r["before_qty"], restore_seen),
                     )
         db.execute(
-            "UPDATE HA_InventoryChange SET undone=1 WHERE batch=? AND profile_id=?",
-            (batch, pid),
+            "UPDATE HA_InventoryChange SET undone=1 WHERE profile_id=? AND (batch=? OR batch LIKE ?)",
+            (pid, target_base, f"{target_base}::%"),
         )
     store.invalidate_caches()
     return len(rows)

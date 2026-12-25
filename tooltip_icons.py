@@ -10,6 +10,69 @@ from slot_scan import decode_icons, difference, ICONS, MATCH
 
 TOOLTIPS = "slot.tooltips.v1"
 LIMIT = 1500
+MAX_PER_ITEM = 4
+NEAR_DUPLICATE_DIFF = 12
+
+
+def compact_tooltip_icons(
+    mapping: dict[bytes, str],
+    *,
+    limit: int = LIMIT,
+    max_per_item: int = MAX_PER_ITEM,
+    preserve: set[bytes] | None = None,
+) -> dict[bytes, str]:
+    """Deduplicate per-item hover brightness variants and enforce `limit` via FIFO eviction (never raises)."""
+    keep_set = preserve or set()
+    kept_by_item: dict[str, list[bytes]] = defaultdict(list)
+    selected: set[bytes] = set()
+
+    # Walk newest-first so recent observations win; preserved keys are always retained within limit.
+    items_rev = list(mapping.items())
+    items_rev.reverse()
+    for icon, item_id in items_rev:
+        if not isinstance(icon, bytes) or len(icon) != 75:
+            continue
+        if not item_id:
+            # Retain explicit conflict tombstones ("") unless total capacity requires pruning below.
+            selected.add(icon)
+            continue
+        bucket = kept_by_item[item_id]
+        if icon in keep_set:
+            bucket.append(icon)
+            selected.add(icon)
+            continue
+        if len(bucket) >= max_per_item:
+            continue
+        if any(difference(icon, prev_icon) <= NEAR_DUPLICATE_DIFF for prev_icon in bucket):
+            continue
+        bucket.append(icon)
+        selected.add(icon)
+
+    compacted = {
+        icon: item_id
+        for icon, item_id in mapping.items()
+        if icon in selected
+    }
+    if len(compacted) > limit:
+        # 1) Prune oldest conflict tombstones ("") first.
+        for icon in list(compacted.keys()):
+            if len(compacted) <= limit:
+                break
+            if compacted[icon] == "" and icon not in keep_set:
+                del compacted[icon]
+    if len(compacted) > limit:
+        # 2) FIFO-evict oldest non-preserved entries.
+        for icon in list(compacted.keys()):
+            if len(compacted) <= limit:
+                break
+            if icon not in keep_set:
+                del compacted[icon]
+    if len(compacted) > limit:
+        # 3) Hard cap even if a single batch exceeded limit.
+        excess = len(compacted) - limit
+        for icon in list(compacted.keys())[:excess]:
+            del compacted[icon]
+    return compacted
 
 
 def learn(store, observations):
@@ -100,8 +163,72 @@ def _unique_jamo_preview_match(store, readings) -> str | None:
     return None
 
 
-_TRAILING_OCR_NOISE = re.compile(r"\s+[Il|!\]\[]$")
+_LEADING_OCR_NOISE = re.compile(r"^[!¡|¦•·\-+*\[【\]】\s]+")
+_TRAILING_OCR_NOISE = re.compile(r"(?:\s+[1Il|!\]】\[【]|(?<=[가-힣])[1Il|!\]】\[【])$")
+_POSSESSIVE_PARTICLE_RE = re.compile(r"([가-힣])의\s*([가-힣])")
 _ZERO_SPLIT_RE = re.compile(r"[0oO]([가-힣])")
+
+# Curated real-gameplay WinRT OCR preview aliases (verified from live HUNGER desktop.log).
+# Always resolved through parse_lines(store, [canonical_ko]) with spelling=True (preview-only; never teaches icons).
+# Note: '셀락' and '밀람' are intentionally excluded here so 1-Jamo retry tests in test_hover.py remain unchanged.
+_OCR_PREVIEW_ALIASES: dict[str, str] = {
+    "화려한은피": "화려한 은패",
+    "마대잡당": "마대 잡낭",
+    "비를거리는자의손": "비틀거리는 자의 손",
+    "슨집게": "녹슨 집게",
+    "숫양의뿔": "숫양 뿔",
+    "축축한형겊": "축축한 헝겊",
+    "사승쁠": "사슴뿔",
+    "브라운베디": "브라운 베티",
+    "연골일람": "연골 밀랍",
+    "가축방어판": "가죽 방어판",
+    "척탄병의전투배당": "척탄병의 전투 배낭",
+    "전학말뚝": "천막 말뚝",
+    "역한사과": "익힌 사과",
+    "마저렁구": "마저럼",
+    "조잡한단약": "조잡한 탄약",
+    "로스머n리": "로즈메리",
+    "정교한사스": "정교한 사슬",
+    "의사제작법-조잡한혈액주다": "의사 제작법 - 조잡한 혈액 주머니",
+}
+
+_DECODE_CACHE: dict[str, tuple[str, dict[bytes, str]]] = {}
+
+
+def _cached_decode_icons(store, key: str) -> dict[bytes, str]:
+    raw = store.get(key, "{}") or "{}"
+    hit = _DECODE_CACHE.get(key)
+    if hit is not None and hit[0] == raw:
+        return hit[1]
+    decoded = decode_icons(raw)
+    _DECODE_CACHE[key] = (raw, decoded)
+    return decoded
+
+
+def resolve_icon_first_hover(store, icon, item_id: str) -> tuple[str | None, str]:
+    """Validate an already-matched Icon-First item ID without rewriting `slot.tooltips.v1` on MainThread."""
+    if not isinstance(item_id, str) or not item_id:
+        return None, "name"
+    if icon is not None and (not isinstance(icon, (bytes, bytearray)) or len(icon) != 75):
+        return None, "title"
+    row = store.db.execute("SELECT 1 FROM items WHERE id=? AND active=1", (item_id,)).fetchone()
+    if row is None:
+        return None, "name"
+    if icon is not None:
+        manual = _cached_decode_icons(store, ICONS)
+        confirmed = {v for k, v in manual.items() if same_art(bytes(icon), k)}
+        if confirmed and confirmed != {item_id}:
+            return None, "conflict"
+    return item_id, ""
+
+
+def _strip_edge_ocr_noise(raw: str) -> str:
+    s = (raw or "").strip()
+    if not s:
+        return ""
+    s = _LEADING_OCR_NOISE.sub("", s).strip()
+    s = _TRAILING_OCR_NOISE.sub("", s).strip()
+    return s
 
 
 def _zero_split_preview_match(store, readings) -> str | None:
@@ -166,31 +293,51 @@ def resolve_hover(
                 matched_id = visual_item_id
             else:
                 return None, "ambiguous"
+        cleaned_readings = list(readings)
         if not spelling:
             for r in readings:
-                # 1. Strip isolated trailing OCR border artifacts (e.g. '해진자루 I' -> '해진자루').
-                cleaned_edge = _TRAILING_OCR_NOISE.sub("", r.text.strip())
-                if cleaned_edge and cleaned_edge != r.text.strip():
-                    c_edge, = parse_lines(store, [cleaned_edge])
-                    if c_edge.exact and len(c_edge.candidates) == 1:
+                raw_s = r.text.strip()
+                # 1. Strip leading '!' / '|' and trailing '1' / 'I' / '|' / ']' OCR border artifacts
+                #    (e.g. '! 시큼한 마늘', '타작 바구니 1', '납골당 열쇠 1', '화려한 은피1', '해진자루 I').
+                cleaned_edge = _strip_edge_ocr_noise(raw_s)
+                candidates_to_try: list[str] = []
+                if cleaned_edge and cleaned_edge != raw_s:
+                    candidates_to_try.append(cleaned_edge)
+                base_for_variants = cleaned_edge or raw_s
+                # 2. Curated real-gameplay OCR alias lookup (e.g. '화려한 은피' -> '화려한 은패', '마대 잡당' -> '마대 잡낭').
+                alias_ko = _OCR_PREVIEW_ALIASES.get(_key(base_for_variants))
+                if alias_ko:
+                    candidates_to_try.append(alias_ko)
+                # 3. Korean possessive particle '의' normalization (e.g. '숫양의 뿔' -> '숫양 뿔').
+                if "의" in base_for_variants:
+                    no_pos = _POSSESSIVE_PARTICLE_RE.sub(r"\1 \2", base_for_variants)
+                    if no_pos != base_for_variants:
+                        candidates_to_try.append(no_pos)
+                # 4. Korean patch spells Ampoule with 풀; OCR/spelling often reads 플.
+                if "앰플" in base_for_variants:
+                    candidates_to_try.append(base_for_variants.replace("앰플", "앰풀"))
+
+                for cand_txt in candidates_to_try:
+                    c_parsed = parse_lines(store, [cand_txt])
+                    if not c_parsed:
+                        continue
+                    c_rd = c_parsed[0]
+                    if c_rd not in cleaned_readings:
+                        cleaned_readings.append(c_rd)
+                    if c_rd.exact and len(c_rd.candidates) == 1:
                         spelling = True
-                        reading = c_edge
+                        reading = c_rd
                         break
-                # 2. Korean patch spells Ampoule with 풀; OCR/spelling often reads 플.
-                if "앰플" in r.text:
-                    canonical, = parse_lines(store, [r.text.replace("앰플", "앰풀")])
-                    if canonical.exact and len(canonical.candidates) == 1:
-                        spelling = True
-                        reading = canonical
-                        break
+                if spelling:
+                    break
         if not spelling:
-            # 3. Hangul 'ㅇ'-initial syllable OCR split ('조잡한 0법풀' -> '조잡한 앰풀').
-            z_id = _zero_split_preview_match(store, readings)
+            # 5. Hangul 'ㅇ'-initial syllable OCR split ('조잡한 0법풀' / '! 조잡한 0법풀' -> '조잡한 앰풀').
+            z_id = _zero_split_preview_match(store, cleaned_readings)
             if z_id:
                 spelling = True
                 matched_id = z_id
         if not spelling and allow_fuzzy:
-            fuzzy_id = _unique_jamo_preview_match(store, readings)
+            fuzzy_id = _unique_jamo_preview_match(store, cleaned_readings)
             if fuzzy_id:
                 spelling = True
                 matched_id = fuzzy_id
@@ -199,12 +346,12 @@ def resolve_hover(
     item_id = matched_id if matched_id is not None else reading.candidates[0]
     if icon is None:
         return item_id, "spelling" if spelling else "dim"
-    manual = decode_icons(store.get(ICONS, "{}"))
+    manual = _cached_decode_icons(store, ICONS)
     confirmed = {v for k, v in manual.items() if same_art(icon, k)}
     if confirmed and confirmed != {item_id}:
         return None, "conflict"
     if spelling:
-        prior = decode_icons(store.get(TOOLTIPS, "{}"))
+        prior = _cached_decode_icons(store, TOOLTIPS)
         if prior.get(icon, item_id) != item_id:
             return None, "conflict"
         return item_id, "spelling"
@@ -223,25 +370,41 @@ def _remember(store, observations):
 
 
 def _save(store, observations):
-    previous = decode_icons(store.get(TOOLTIPS, "{}"))
+    previous = _cached_decode_icons(store, TOOLTIPS)
     updated = previous.copy()
     accepted = {}
     for icon, reading in observations:
         if not reading.exact or len(reading.candidates) != 1:
             continue
         item_id = reading.candidates[0]
-        if icon in updated and updated[icon] != item_id:
-            # Keep an explicit conflict marker until these observations are cleared.
-            updated[icon] = ""
-            accepted.pop(icon, None)
+        if icon in updated:
+            if updated[icon] != item_id:
+                # Keep an explicit conflict marker until these observations are cleared.
+                updated[icon] = ""
+                accepted.pop(icon, None)
+                continue
+            accepted[icon] = item_id
+            continue
+        if any(
+            prev_id == item_id and difference(icon, prev_icon) <= NEAR_DUPLICATE_DIFF
+            for prev_icon, prev_id in updated.items()
+        ):
+            accepted[icon] = item_id
             continue
         updated[icon] = item_id
         accepted[icon] = item_id
-    if len(updated) > LIMIT:
-        raise ValueError("툴팁 기록 한도에 도달했습니다. 툴팁 기억을 지운 후 다시 시도하세요.")
+    if updated != previous or len(updated) > LIMIT:
+        updated = compact_tooltip_icons(
+            updated,
+            limit=LIMIT,
+            max_per_item=MAX_PER_ITEM,
+            preserve=set(accepted),
+        )
     if updated != previous:
+        raw_saved = json.dumps({k.hex(): v for k, v in updated.items()})
         with store.db:
-            store.set(TOOLTIPS, json.dumps({k.hex(): v for k, v in updated.items()}))
+            store.set(TOOLTIPS, raw_saved)
+        _DECODE_CACHE[TOOLTIPS] = (raw_saved, updated)
     return accepted
 
 

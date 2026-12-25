@@ -77,19 +77,24 @@ BUILD_PROFILES: dict[str, BuildProfile] = {
 
 HIDDEN_IMPORTS: tuple[str, ...] = (
     "app",
+    "compass_overlay",
     "local_api",
     "companion_runtime",
     "core.ai_commander",
     "core.api_platform_mixin",
     "core.asset_vault",
     "core.capture_backends",
+    "core.dcomp_hud",
     "core.desktop_launcher",
+    "core.dxgi_capture",
     "core.frame_broker",
     "core.game_data_loader",
     "core.game_pack",
     "core.hud_context",
     "core.icon_asset",
     "core.icon_override",
+    "core.inventory_mirror",
+    "core.item_locations",
     "core.launch_hub_tk",
     "core.map_bookmarks",
     "core.mastery_roadmap",
@@ -98,11 +103,14 @@ HIDDEN_IMPORTS: tuple[str, ...] = (
     "core.metaforge_collector",
     "core.metaforge_db_sync",
     "core.native_ocr",
+    "core.native_sidecar",
     "core.onboarding",
     "core.overlay_engine",
     "core.profession_cosmetics",
+    "core.profile_backup",
     "core.raid_analytics",
     "core.safety_gate",
+    "core.shop_passive_reader",
     "core.system_tray",
     "core.tcl_env",
     "core.translation_rollback",
@@ -113,6 +121,8 @@ HIDDEN_IMPORTS: tuple[str, ...] = (
     "games.hunger",
     "games.hunger.cosmetic_craft_ocr",
     "games.hunger.growth_ocr",
+    "tools.sync_companion_cosmetics",
+    "tools.sync_companion_item_locations",
     "vision_v2",
 )
 
@@ -134,6 +144,14 @@ def build_command(
         (ROOT / "games", "games"),
         (ROOT / "Database", "Database"),
     ]
+    try:
+        from build_tools.build_native_sidecar import build_sidecar_binary
+
+        sidecar_exe = build_sidecar_binary(prefer_rust=True, force_rebuild=False)
+        if sidecar_exe.is_file():
+            datas.append((sidecar_exe, "."))
+    except Exception:
+        pass
     real_py = resolve_real_python_executable(windowless=False)
     cmd = [
         str(real_py),

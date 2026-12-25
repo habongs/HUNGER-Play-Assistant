@@ -22,8 +22,10 @@ from __future__ import annotations
 
 import ctypes
 from ctypes import wintypes
+import queue
 import sys
 import threading
+import time
 import tkinter as tk
 from typing import Callable
 
@@ -46,6 +48,19 @@ _DIM_FG = "#687E88"
 _OK_GREEN = "#53F291"
 _WARN_AMBER = "#FBBF24"
 _CIRCLED = ("①", "②", "③", "④", "⑤", "⑥", "⑦", "⑧", "⑨")
+
+MASTERY_OVERLAY_ALPHA_KEY = "overlay.mastery_alpha.v1"
+DEFAULT_MASTERY_OVERLAY_ALPHA_PCT = 74
+_MASK_COLORREF = 0x00FF00FF  # #FF00FF in Win32 COLORREF (0x00BBGGRR)
+_LWA_COLORKEY_AND_ALPHA = 0x01 | 0x02
+
+
+def clamp_mastery_alpha_pct(raw: object) -> int:
+    try:
+        v = int(float(str(raw).strip()))
+    except (ValueError, TypeError):
+        return DEFAULT_MASTERY_OVERLAY_ALPHA_PCT
+    return max(35, min(95, v))
 
 
 def _circle_num(n: int | None) -> str:
@@ -139,12 +154,29 @@ class GrowthScanOverlayWindow:
         self._bounds: tuple[int, int, int, int] = (0, 0, 1920, 1080)
         self._hover_branch: str | None = None
         self._branch_hit_rects: list[tuple[str, int, int, int, int]] = []
+        self._alpha_pct: int = DEFAULT_MASTERY_OVERLAY_ALPHA_PCT
         if sys.platform == "win32":
             self.api = _window_api()
             self.win.attributes("-transparentcolor", _MASK)
             self.win.update_idletasks()
         else:
             self.api = None
+
+    @property
+    def alpha_pct(self) -> int:
+        return self._alpha_pct
+
+    def set_alpha_pct(self, alpha_pct: object) -> int:
+        self._alpha_pct = clamp_mastery_alpha_pct(alpha_pct)
+        if self._visible and sys.platform == "win32" and self.api is not None:
+            try:
+                hwnd = self.api.GetAncestor(self.win.winfo_id(), 2)
+                if hwnd and hasattr(self.api, "SetLayeredWindowAttributes"):
+                    alpha_u8 = max(89, min(245, int(round(self._alpha_pct * 2.55))))
+                    self.api.SetLayeredWindowAttributes(hwnd, _MASK_COLORREF, alpha_u8, _LWA_COLORKEY_AND_ALPHA)
+            except Exception:
+                pass
+        return self._alpha_pct
 
     @property
     def visible(self) -> bool:
@@ -180,6 +212,9 @@ class GrowthScanOverlayWindow:
             self.hide()
             raise RuntimeError("클릭 통과 스타일을 적용할 수 없어 성장 가이드 오버레이를 숨겼습니다.")
         exclude_from_capture(user, hwnd)
+        if hasattr(user, "SetLayeredWindowAttributes"):
+            alpha_u8 = max(89, min(245, int(round(self._alpha_pct * 2.55))))
+            user.SetLayeredWindowAttributes(hwnd, _MASK_COLORREF, alpha_u8, _LWA_COLORKEY_AND_ALPHA)
         user.SetWindowPos(hwnd, -1, bx, by, bw, bh, 0x10 | 0x40)
         self._visible = True
 
@@ -212,6 +247,7 @@ class GrowthScanOverlayWindow:
 
         accent = res.plan.color_hex or "#14B8A6"
         if res.screen_kind == "mastery_overview":
+            self._draw_overview_top_directive_banner(res, bw, bh, accent)
             self._draw_skull_badges(res, bw, bh, accent)
             self._draw_overview_roadmap_card(res, bw, bh, accent)
         elif res.screen_kind == "mastery_branch":
@@ -220,6 +256,54 @@ class GrowthScanOverlayWindow:
             self._draw_branch_card(res, bw, bh, accent)
         else:
             self._draw_scan_summary_card(res, bw, bh, accent)
+
+    def _format_category_rank_strip(self, res: GrowthScanResult) -> str:
+        ranked = [b for b in res.plan.branches if not b.excluded_combat and b.rank is not None]
+        ranked.sort(key=lambda b: int(b.rank or 99))
+        parts: list[str] = []
+        for bp in ranked[:3]:
+            sym = _circle_num(bp.rank)
+            if bp.top_skill is not None:
+                parts.append(f"{sym}{bp.name_ko}({bp.top_skill.name_ko})")
+            else:
+                parts.append(f"{sym}{bp.name_ko}(완료)")
+        return " → ".join(parts)
+
+    def _draw_overview_top_directive_banner(self, res: GrowthScanResult, bw: int, bh: int, accent: str) -> None:
+        """Prominent top-center directive banner on Skull Overview showing exact #1 category & skill to pick."""
+        plan = res.plan
+        top_bp = next((b for b in plan.branches if not b.excluded_combat and b.rank == 1), None)
+        if top_bp is None:
+            return
+        strip_s = self._format_category_rank_strip(res)
+        if top_bp.top_skill is not None:
+            ts = top_bp.top_skill
+            act_s = f"보유 {plan.remaining_points}pt 지금 투자!" if plan.remaining_points > 0 else "다음 포인트 1순위"
+            msg = f"▶ 지금 찍을 1순위: [{top_bp.name_ko}] {ts.name_ko} {ts.current_rank}→{ts.target_rank} ({act_s})"
+            if strip_s:
+                msg = f"{msg}  |  {strip_s}"
+            banner_col = _OK_GREEN if plan.remaining_points > 0 else accent
+        else:
+            msg = f"✔ [{plan.build_name}] 비전투 숙련 목표 달성 완료" + (f"  |  {strip_s}" if strip_s else "")
+            banner_col = accent
+
+        c = self.canvas
+        fill_col = "#0D241C" if plan.remaining_points > 0 else "#0D2027"
+        txt = _short(msg, 94)
+        tid = c.create_text(
+            bw // 2, 86, text=txt, anchor="center",
+            fill=_TEXT_FG,
+            font=("맑은 고딕", -13, "bold"),
+        )
+        tb = c.bbox(tid) or (bw // 2 - 260, 72, bw // 2 + 260, 100)
+        pad_x = 18
+        rx0 = max(16, tb[0] - pad_x)
+        rx1 = min(bw - 16, tb[2] + pad_x)
+        ry0, ry1 = 70, 102
+        rect = c.create_rectangle(rx0, ry0, rx1, ry1, fill=fill_col, outline=banner_col, width=2)
+        stripe = c.create_rectangle(rx0, ry0, rx0 + 5, ry1, fill=banner_col, outline="")
+        c.tag_raise(stripe, rect)
+        c.tag_raise(tid, rect)
 
     def _draw_skull_badges(self, res: GrowthScanResult, bw: int, bh: int, accent: str) -> None:
         c = self.canvas
@@ -298,6 +382,12 @@ class GrowthScanOverlayWindow:
         y += 26
         items_to_draw.append(("sub", f"{plan.profile_tag} · {plan.point_status_label}", _OK_GREEN if plan.remaining_points > 0 else _WARN_AMBER))
         y += 19
+        if getattr(plan, "budget_summary_note", ""):
+            items_to_draw.append(("muted", _short(plan.budget_summary_note, 52), "#7DD3FC"))
+            y += 18
+        if getattr(plan, "spend_plan_note", ""):
+            items_to_draw.append(("sub", _short(plan.spend_plan_note, 52), _OK_GREEN if plan.remaining_points > 0 else _WARN_AMBER))
+            y += 19
         items_to_draw.append(("muted", _short(plan.profession_synergy_note, 48), _MUTED_FG))
         y += 18
         if plan.off_build_note:
@@ -352,8 +442,8 @@ class GrowthScanOverlayWindow:
 
         card_h = min(max_y - card_y, (y - card_y) + 28)
         # Card background + left accent bar
-        c.create_rectangle(card_x, card_y, card_x + card_w, card_y + card_h, fill=_CARD_BG, outline=accent, width=1)
-        c.create_rectangle(card_x, card_y, card_x + 4, card_y + card_h, fill=accent, outline="")
+        c.create_rectangle(card_x, card_y, card_x + card_w, card_y + card_h, fill=_CARD_BG, outline=accent, width=1, tags="branch_card")
+        c.create_rectangle(card_x, card_y, card_x + card_w if False else card_x + 4, card_y + card_h, fill=accent, outline="", tags="branch_card")
 
         cy = card_y + 14
         for entry in items_to_draw:
@@ -403,21 +493,38 @@ class GrowthScanOverlayWindow:
         )
 
     def _draw_branch_switch_banner(self, res: GrowthScanResult, bw: int, bh: int, accent: str) -> None:
-        """Top-center directive banner: active stage progress OR prominent category-switch alert."""
+        """Top-center directive banner: concrete next skill to click + category rank strip OR switch alert."""
         rm = self._roadmap
         br = res.detected_branch or ""
-        if rm is None or br not in rm.branch_guides:
-            return
-        bg = rm.branch_guides[br]
-        is_switch = bool(bg.switch_banner)
-        msg = bg.switch_banner if is_switch else bg.progress_banner
+        bp = next((b for b in res.plan.branches if b.branch == br), None)
+        top_bp = next((b for b in res.plan.branches if not b.excluded_combat and b.rank == 1), None)
+        strip_s = self._format_category_rank_strip(res)
+
+        is_switch = False
+        msg = ""
+        if rm is not None and br in rm.branch_guides:
+            bg = rm.branch_guides[br]
+            is_switch = bool(bg.switch_banner)
+            msg = bg.switch_banner if is_switch else bg.progress_banner
+        # When active_stage is an unnamed tier_filler or plan top_skill gives a concrete clickable skill, name it clearly!
+        if bp is not None and bp.top_skill is not None and not is_switch:
+            ts = bp.top_skill
+            pts_s = f"보유 {res.plan.remaining_points}pt" if res.plan.remaining_points > 0 else "다음 포인트"
+            msg = f"▶ 지금 찍을 숙련: [{bp.name_ko}] {ts.name_ko} {ts.current_rank}→{ts.target_rank} ({pts_s})"
+            if strip_s:
+                msg = f"{msg}  |  {strip_s}"
+        elif is_switch and top_bp is not None and top_bp.top_skill is not None and top_bp.branch != br:
+            ts1 = top_bp.top_skill
+            msg = f"⏭ 우선 1순위 카테고리는 [{top_bp.name_ko}] → '{ts1.name_ko} {ts1.current_rank}→{ts1.target_rank}' 먼저 투자!"
+            if strip_s:
+                msg = f"{msg}  |  {strip_s}"
         if not msg:
             return
         c = self.canvas
         is_sync_warn = msg.startswith("⚠")
-        banner_col = "#38BDF8" if is_sync_warn else (_WARN_AMBER if is_switch else accent)
+        banner_col = "#38BDF8" if is_sync_warn else (_WARN_AMBER if is_switch else (_OK_GREEN if res.plan.remaining_points > 0 else accent))
         fill_col = "#0C1E28" if is_sync_warn else ("#24190C" if is_switch else "#0D2027")
-        txt = _short(msg, 82)
+        txt = _short(msg, 94)
         tid = c.create_text(
             bw // 2, 86, text=txt, anchor="center",
             fill="#E0F2FE" if is_sync_warn else ("#FEF3C7" if is_switch else _TEXT_FG),
@@ -525,66 +632,100 @@ class GrowthScanOverlayWindow:
         bp = next((b for b in plan.branches if b.branch == br), None)
         rm = self._roadmap
         bg = rm.branch_guides.get(br or "") if rm is not None else None
-        # Place card in the open bottom-right area (below '[강화]') so the left Tier I/II/III tree is 100% unobstructed!
-        card_w = max(410, min(540, int(bw * 0.31)))
-        card_x = max(20, bw - card_w - max(24, int(bw * 0.025)))
+
+        # Anchor card in the FAR-LEFT safe margin (x = 14 .. min_tile_x - 20) and above '[뒤로]' (y <= 0.85*H)
+        # so the ENTIRE right-side panel (skill description, '숙련 포인트' counter, '[초기화]', and '[강화]' button)
+        # is 100.0% UNCOVERED and unobstructed!
+        card_x = max(12, int(bw * 0.010))
+        if res.node_boxes:
+            min_node_x = min(int(nb[0]) for nb in res.node_boxes.values())
+            avail_w = min_node_x - card_x - 22
+        else:
+            avail_w = int(bw * 0.19)
+        card_w = max(238, min(340, avail_w if avail_w >= 238 else int(bw * 0.18)))
+        wrap_chars = max(26, int(card_w // 8.2))
+
         skills = bp.skills if bp else ()
-        extra_h = (22 if (bg and bg.next_branch_ko) else 0) + (20 if (rm and rm.surplus_recommendations) else 0)
-        card_h = min(int(bh * 0.44), 134 + extra_h + len(skills) * 36)
-        card_y = max(112, bh - card_h - max(32, int(bh * 0.035)))
-
-        c.create_rectangle(card_x, card_y, card_x + card_w, card_y + card_h, fill=_CARD_BG, outline=accent, width=1)
-        c.create_rectangle(card_x, card_y, card_x + 4, card_y + card_h, fill=accent, outline="")
-
-        title = f"{_circle_num(bp.rank) if bp else ''} {bp.name_ko if bp else br} 하위 스킬 투자 순서"
-        c.create_text(card_x + 14, card_y + 12, text=title, anchor="nw", fill=accent, font=("맑은 고딕", -14, "bold"))
-        c.create_text(
-            card_x + 14, card_y + 36,
-            text=f"{plan.build_name} · {plan.point_status_label}",
-            anchor="nw", fill=_OK_GREEN if plan.remaining_points > 0 else _WARN_AMBER, font=("맑은 고딕", -11, "bold"),
+        # Compute per-branch immediate spend & remaining points after upgrading in THIS branch
+        br_rem = int(plan.remaining_points)
+        br_spend = 0
+        for sk_b in skills:
+            if br_rem <= 0:
+                break
+            if sk_b.prereq_met and not sk_b.completed:
+                take = min(br_rem, max(0, int(sk_b.target_rank) - int(sk_b.current_rank)))
+                br_spend += take
+                br_rem -= take
+        br_budget_line = (
+            f"보유 {plan.remaining_points}pt → 이 계열 +{br_spend}pt 강화 시 잔여 {br_rem}pt"
+            if plan.remaining_points > 0
+            else (getattr(plan, "budget_summary_note", "") or plan.point_status_label)
         )
-        cy = card_y + 58
+
+        extra_h = 20 + (20 if (bg and bg.next_branch_ko) else 0) + (18 if (rm and rm.surplus_recommendations) else 0)
+        max_card_h = max(220, int(bh * 0.855) - max(108, int(bh * 0.125)))
+        card_h = min(max_card_h, 128 + extra_h + len(skills) * 34)
+        card_y = max(108, int(bh * 0.125))
+
+        c.create_rectangle(card_x, card_y, card_x + card_w, card_y + card_h, fill=_CARD_BG, outline=accent, width=1, tags="branch_card")
+        c.create_rectangle(card_x, card_y, card_x + card_w if False else card_x + 4, card_y + card_h, fill=accent, outline="", tags="branch_card")
+
+        title = f"{_circle_num(bp.rank) if bp else ''} {bp.name_ko if bp else br} 투자 순서"
+        c.create_text(card_x + 12, card_y + 10, text=_short(title, wrap_chars), anchor="nw", fill=accent, font=("맑은 고딕", -13, "bold"))
+        c.create_text(
+            card_x + 12, card_y + 31,
+            text=_short(br_budget_line, wrap_chars + 4),
+            anchor="nw", fill=_OK_GREEN if plan.remaining_points > 0 else "#7DD3FC", font=("맑은 고딕", -11, "bold"),
+        )
+        cy = card_y + 51
+        if getattr(plan, "budget_summary_note", "") and plan.remaining_points > 0:
+            c.create_text(
+                card_x + 12, cy,
+                text=_short(plan.budget_summary_note, wrap_chars + 6),
+                anchor="nw", fill="#7DD3FC", font=("맑은 고딕", -10),
+            )
+            cy += 17
         if res.updates_applied:
             c.create_text(
-                card_x + 14, cy,
-                text=_short(" · ".join(res.updates_applied), 54),
+                card_x + 12, cy,
+                text=_short(" · ".join(res.updates_applied), wrap_chars + 6),
                 anchor="nw", fill=_OK_GREEN, font=("맑은 고딕", -10),
             )
-            cy += 18
+            cy += 17
         if bg and bg.next_branch_ko:
-            nxt_line = f"다음 카테고리 전환: 이 계열 완료 후 → [{bg.next_branch_ko}] 계열로 이동"
-            c.create_text(card_x + 14, cy, text=_short(nxt_line, 56), anchor="nw", fill=_WARN_AMBER, font=("맑은 고딕", -10, "bold"))
-            cy += 19
-        if rm and rm.surplus_recommendations:
-            sub_line = f"Lv.100(91pt) 잔여 {rm.surplus_points_at_100}pt 서브: " + " · ".join(
-                f"{r.branch_ko}:{r.name_ko}" for r in rm.surplus_recommendations[:2]
-            )
-            c.create_text(card_x + 14, cy, text=_short(sub_line, 58), anchor="nw", fill="#7DD3FC", font=("맑은 고딕", -10))
+            nxt_line = f"완료 후 → [{bg.next_branch_ko}] 계열 전환"
+            c.create_text(card_x + 12, cy, text=_short(nxt_line, wrap_chars + 4), anchor="nw", fill=_WARN_AMBER, font=("맑은 고딕", -10, "bold"))
             cy += 18
+        if rm and rm.surplus_recommendations:
+            sub_line = f"Lv.100 잔여 {rm.surplus_points_at_100}pt: " + " · ".join(
+                f"{r.name_ko}" for r in rm.surplus_recommendations[:2]
+            )
+            c.create_text(card_x + 12, cy, text=_short(sub_line, wrap_chars + 6), anchor="nw", fill="#93C5FD", font=("맑은 고딕", -10))
+            cy += 17
 
         inc_skills = [s for s in skills if not s.completed]
         next_name_by_id = {
             inc_skills[i].skill_id: inc_skills[i + 1].name_ko for i in range(len(inc_skills) - 1)
         }
         for sk in skills:
-            if cy > card_y + card_h - 42:
+            if cy > card_y + card_h - 40:
                 break
             prefix = f"{_circle_num(sk.sub_rank)}" if not sk.completed else "✔"
             fg = _DIM_FG if sk.completed else _TEXT_FG
-            nxt_arrow = f"  → {next_name_by_id[sk.skill_id]}" if sk.skill_id in next_name_by_id else ""
+            nxt_arrow = f" → {next_name_by_id[sk.skill_id]}" if sk.skill_id in next_name_by_id else ""
             c.create_text(
-                card_x + 14, cy,
-                text=_short(f"{prefix} {sk.name_ko} ({sk.current_rank}→{sk.target_rank}){nxt_arrow}", 44),
-                anchor="nw", fill=fg, font=("맑은 고딕", -12, "bold" if (not sk.completed and sk.sub_rank == 1) else "normal"),
+                card_x + 12, cy,
+                text=_short(f"{prefix} {sk.name_ko} ({sk.current_rank}→{sk.target_rank}){nxt_arrow}", wrap_chars),
+                anchor="nw", fill=fg, font=("맑은 고딕", -11, "bold" if (not sk.completed and sk.sub_rank == 1) else "normal"),
             )
             st_col = _OK_GREEN if sk.status_label == "즉시 투자" else (_WARN_AMBER if sk.status_label == "다음 포인트" else _DIM_FG)
-            c.create_text(card_x + card_w - 14, cy, text=sk.status_label, anchor="ne", fill=st_col, font=("맑은 고딕", -10, "bold"))
-            sub_txt = sk.unmet_reasons[0] if sk.unmet_reasons else _short(sk.reason, 56)
-            c.create_text(card_x + 24, cy + 17, text=sub_txt, anchor="nw", fill=_MUTED_FG, font=("맑은 고딕", -10))
-            cy += 36
+            c.create_text(card_x + card_w - 10, cy, text=sk.status_label, anchor="ne", fill=st_col, font=("맑은 고딕", -10, "bold"))
+            sub_txt = _short(sk.unmet_reasons[0] if sk.unmet_reasons else sk.reason, wrap_chars + 6)
+            c.create_text(card_x + 20, cy + 16, text=sub_txt, anchor="nw", fill=_MUTED_FG, font=("맑은 고딕", -10))
+            cy += 33
 
-        c.create_line(card_x + 10, card_y + card_h - 24, card_x + card_w - 10, card_y + card_h - 24, fill=_CARD_BORDER)
-        c.create_text(card_x + 14, card_y + card_h - 12, text="[ 또는 Esc 닫기 · 프레임 강조 + 화살표로 다음 스킬 안내", anchor="w", fill=_DIM_FG, font=("맑은 고딕", -10))
+        c.create_line(card_x + 10, card_y + card_h - 22, card_x + card_w - 10, card_y + card_h - 22, fill=_CARD_BORDER)
+        c.create_text(card_x + 12, card_y + card_h - 11, text=f"[ / Esc 닫기 · 투명도 {self._alpha_pct}% (우측 강화 비가림)", anchor="w", fill=_DIM_FG, font=("맑은 고딕", -10))
 
     def _draw_scan_summary_card(self, res: GrowthScanResult, bw: int, bh: int, accent: str) -> None:
         c = self.canvas
@@ -606,8 +747,8 @@ class GrowthScanOverlayWindow:
         non_combat = [b for b in plan.branches if not b.excluded_combat]
         card_h = min(bh - card_y - 60, 140 + len(lines) * 20 + len(non_combat) * 22 + (22 if res.updates_applied else 0))
 
-        c.create_rectangle(card_x, card_y, card_x + card_w, card_y + card_h, fill=_CARD_BG, outline=accent, width=1)
-        c.create_rectangle(card_x, card_y, card_x + 4, card_y + card_h, fill=accent, outline="")
+        c.create_rectangle(card_x, card_y, card_x + card_w, card_y + card_h, fill=_CARD_BG, outline=accent, width=1, tags="branch_card")
+        c.create_rectangle(card_x, card_y, card_x + card_w if False else card_x + 4, card_y + card_h, fill=accent, outline="", tags="branch_card")
         c.create_text(card_x + 14, card_y + 12, text=title, anchor="nw", fill=accent, font=("맑은 고딕", -14, "bold"))
         cy = card_y + 38
 
@@ -674,11 +815,30 @@ class GrowthScanOverlayController:
         self._bounds: tuple[int, int, int, int] | None = None
         self._poll_job: str | None = None
         self._rescan_job: str | None = None
+        self._result_poll_job: str | None = None
+        self._result_queue: queue.SimpleQueue = queue.SimpleQueue()
         self._busy = False
+        self._busy_started_mono: float = 0.0
         self._generation = 0
         self._lbtn_was_down = False
         self._last_screen_kind: str = ""
+        self._last_detected_branch: str | None = None
+        self._last_remaining_points: int | None = None
+        self._allow_rank_downgrade_until: float = 0.0
         self._from_button: bool = False
+        self.reload_settings()
+        if sys.platform == "win32":
+            try:
+                from win_ocr import prewarm_ocr_async
+
+                prewarm_ocr_async()
+            except Exception:
+                pass
+
+    def reload_settings(self) -> None:
+        getter = getattr(self.store, "get", None)
+        raw_alpha = getter(MASTERY_OVERLAY_ALPHA_KEY, str(DEFAULT_MASTERY_OVERLAY_ALPHA_PCT)) if callable(getter) else DEFAULT_MASTERY_OVERLAY_ALPHA_PCT
+        self.overlay.set_alpha_pct(raw_alpha)
 
     @property
     def visible(self) -> bool:
@@ -757,7 +917,10 @@ class GrowthScanOverlayController:
             self.hide("성장 가이드 오버레이를 숨겼습니다.")
             return False
         if self._busy:
-            return True
+            if (time.monotonic() - self._busy_started_mono) < 10.0:
+                return True
+            _LOG.warning("Growth '[' scan busy lock exceeded 10s; resetting stale busy state.")
+            self._busy = False
         if not HAS_OPENCV:
             self.on_status("비전 엔진(numpy/Pillow)이 없어 캐릭터 성장 스캔 오버레이를 실행할 수 없습니다.")
             return False
@@ -785,48 +948,126 @@ class GrowthScanOverlayController:
         self._cancel_pending_rescan()
         self._from_button = from_button
         self._busy = True
+        self._busy_started_mono = time.monotonic()
         self._generation += 1
         gen = self._generation
+        prev_kind = self._last_screen_kind
+        prev_branch = self._last_detected_branch
         if not auto_trigger:
             self.on_status("화면 스캔 중… (능력 / 숙련 / 경험치 / 직업 / 외형 / 샤토 제작)")
 
         def _worker():
             try:
+                t0 = time.perf_counter()
                 bgr = capture_window_region_bgr_fast(bounds, expected_hwnd=hwnd, require_foreground=not from_button)
                 if bgr is None:
-                    self.root.after(
-                        0,
-                        lambda: self._finish_error(gen, "게임 화면 캡처를 중단했습니다 (창 비활성).", auto_trigger=auto_trigger),
-                    )
+                    self._result_queue.put(("err", gen, "게임 화면 캡처를 중단했습니다 (창 비활성).", auto_trigger))
                     return
-                # Run ALL WinRT OCR off the Tk main thread (1x boxes + 3x dim branch header + right-panel points)!
+                # Run ALL WinRT OCR off the Tk main thread via warm in-memory OCR daemon!
+                from games.hunger.cosmetic_craft_ocr import detect_cosmetic_or_crafting_screen
                 from games.hunger.growth_ocr import (
                     _detect_mastery_branch_header,
                     _ocr_bgr_boxes,
                     _read_mastery_points_from_right_panel,
+                    boxes_already_resolve_mastery_branch,
+                    scan_xp_timeline_bgr,
                 )
 
-                boxes = _ocr_bgr_boxes(bgr, scale=1, language="ko")
-                body_joined = " ".join(b["text"] for b in boxes)
-                branch_hits = sum(1 for kw in ("기교", "신체", "생존", "근접 전투", "총기술") if kw in body_joined)
+                fh, fw = bgr.shape[:2]
                 hdr_hint = None
                 pts_hint = None
-                if branch_hits >= 3 or any(kw in body_joined for kw in ("숙련", "포인트", "강화", "초기화", "단계")):
-                    pts_hint = _read_mastery_points_from_right_panel(bgr)
-                    if branch_hits < 3:
-                        hdr_hint = _detect_mastery_branch_header(bgr)
-                self.root.after(
-                    0,
-                    lambda: self._finish_ok(
-                        gen, hwnd, bounds, bgr, boxes, pts_hint,
-                        hdr_hint=hdr_hint, auto_trigger=auto_trigger, reason=reason,
-                    ),
+                xp_hint = None
+                boxes: list[dict] = []
+                used_fast_branch_crop = False
+
+                # Ultra-fast ~55ms sub-tree click rescan: when clicking a tile or '[강화]' inside an already-open
+                # Mastery sub-branch, tile ranks are 100% pure-NumPy (<5ms) so we only need right-panel OCR!
+                if (
+                    reason == "branch_interact"
+                    and prev_kind == "mastery_branch"
+                    and prev_branch in ("cunning", "physiology", "survival")
+                    and fw >= 800
+                    and fh >= 500
+                ):
+                    rx0, ry0 = int(fw * 0.61), int(fh * 0.13)
+                    ry1 = int(fh * 0.78)
+                    rcrop = bgr[ry0:ry1, rx0:fw]
+                    rboxes = _ocr_bgr_boxes(rcrop, scale=1, language="ko")
+                    rjoined = " ".join(b["text"] for b in rboxes)
+                    if any(kw in rjoined for kw in ("숙련", "포인트", "강화", "초기화", "단계", "랭크", "%")):
+                        boxes = [
+                            {
+                                "text": b["text"],
+                                "x": int(b["x"]) + rx0,
+                                "y": int(b["y"]) + ry0,
+                                "w": int(b["w"]),
+                                "h": int(b["h"]),
+                            }
+                            for b in rboxes
+                        ]
+                        hdr_hint = (prev_branch, (int(fw * 0.038), int(fh * 0.105), int(fw * 0.065), int(fh * 0.036)))
+                        pts_hint = _read_mastery_points_from_right_panel(bgr, pre_boxes=boxes)
+                        used_fast_branch_crop = True
+
+                if not used_fast_branch_crop:
+                    boxes = _ocr_bgr_boxes(bgr, scale=1, language="ko")
+                    cc_kind = detect_cosmetic_or_crafting_screen(boxes, bgr.shape)
+                    if cc_kind not in ("cosmetic", "chateau_crafting"):
+                        body_joined = " ".join(b["text"] for b in boxes)
+                        branch_hits = sum(1 for kw in ("기교", "신체", "생존", "근접 전투", "총기술") if kw in body_joined)
+                        if branch_hits >= 3 or any(kw in body_joined for kw in ("숙련", "포인트", "강화", "초기화", "단계")):
+                            pts_hint = _read_mastery_points_from_right_panel(bgr, pre_boxes=boxes)
+                            if branch_hits < 3 and not boxes_already_resolve_mastery_branch(boxes, bgr.shape):
+                                hdr_hint = _detect_mastery_branch_header(bgr)
+                        else:
+                            xp_hint = scan_xp_timeline_bgr(bgr, boxes)
+                elapsed_ms = (time.perf_counter() - t0) * 1000.0
+                self._result_queue.put(
+                    ("ok", gen, hwnd, bounds, bgr, boxes, pts_hint, hdr_hint, xp_hint, auto_trigger, reason, elapsed_ms)
                 )
             except Exception as exc:
                 _LOG.warning("Growth '[' scan failed (reason=%s): %s", reason, exc)
-                self.root.after(0, lambda: self._finish_error(gen, f"성장 스캔 실패 · {exc}", auto_trigger=auto_trigger))
+                self._result_queue.put(("err", gen, f"성장 스캔 실패 · {exc}", auto_trigger))
 
         threading.Thread(target=_worker, name="GrowthScanWorker", daemon=True).start()
+        self._schedule_result_poll()
+
+    def _schedule_result_poll(self) -> None:
+        if self._result_poll_job is not None:
+            return
+        try:
+            self._result_poll_job = self.root.after(20, self._poll_scan_queue)
+        except tk.TclError:
+            self._result_poll_job = None
+
+    def _poll_scan_queue(self) -> None:
+        self._result_poll_job = None
+        while True:
+            try:
+                item = self._result_queue.get_nowait()
+            except queue.Empty:
+                break
+            kind = item[0]
+            if kind == "ok":
+                _, gen, hwnd, bounds, bgr, boxes, pts_hint, hdr_hint, xp_hint, auto_trigger, reason, elapsed_ms = item
+                self._finish_ok(
+                    gen,
+                    hwnd,
+                    bounds,
+                    bgr,
+                    boxes,
+                    pts_hint,
+                    hdr_hint=hdr_hint,
+                    xp_hint=xp_hint,
+                    auto_trigger=auto_trigger,
+                    reason=reason,
+                    elapsed_ms=elapsed_ms,
+                )
+            else:
+                _, gen, msg, auto_trigger = item
+                self._finish_error(gen, msg, auto_trigger=auto_trigger)
+        if self._busy:
+            self._schedule_result_poll()
 
     def _finish_error(self, gen: int, msg: str, *, auto_trigger: bool = False) -> None:
         if gen == self._generation:
@@ -846,8 +1087,10 @@ class GrowthScanOverlayController:
         pts_hint: int | None,
         *,
         hdr_hint: tuple[str | None, tuple[int, int, int, int] | None] | None = None,
+        xp_hint: tuple[bool, int | None, int | None, int | None] | None = None,
         auto_trigger: bool = False,
         reason: str = "",
+        elapsed_ms: float = 0.0,
     ) -> None:
         if gen != self._generation:
             return
@@ -891,6 +1134,7 @@ class GrowthScanOverlayController:
                 self._hwnd = hwnd
                 self._bounds = bounds
                 self._last_screen_kind = res.screen_kind
+                self._last_detected_branch = None
                 self._lbtn_was_down = _is_lbutton_down()
                 roadmap = build_full_mastery_roadmap(self.store)
                 self.overlay.show(res, bounds, roadmap=roadmap)
@@ -899,6 +1143,8 @@ class GrowthScanOverlayController:
                 self._schedule_poll()
                 return
 
+            use_monotonic = bool(auto_trigger and time.monotonic() >= self._allow_rank_downgrade_until)
+            fallback_pts = self._last_remaining_points if auto_trigger else None
             res = scan_growth_screen_bgr(
                 bgr,
                 self.store,
@@ -906,9 +1152,14 @@ class GrowthScanOverlayController:
                 ocr_boxes_override=boxes,
                 header_hint=hdr_hint,
                 points_hint=pts_hint,
+                xp_hint=xp_hint,
+                monotonic_ranks=use_monotonic,
+                fallback_points=fallback_pts,
             )
+            if res.remaining_points is not None:
+                self._last_remaining_points = int(res.remaining_points)
             _LOG.info(
-                "Growth '[' scan done: kind=%s branch=%s pts=%s nodes=%d ranks=%s auto=%s reason=%s",
+                "Growth '[' scan done: kind=%s branch=%s pts=%s nodes=%d ranks=%s auto=%s reason=%s elapsed=%.1fms",
                 res.screen_kind,
                 res.detected_branch,
                 res.remaining_points,
@@ -916,6 +1167,7 @@ class GrowthScanOverlayController:
                 {k: v for k, v in res.scanned_skill_ranks.items() if v > 0},
                 auto_trigger,
                 reason,
+                elapsed_ms,
             )
             # If an automatic click/Esc rescan landed outside any growth screen (e.g. player exited menu), hide cleanly!
             if auto_trigger and res.screen_kind == "unknown":
@@ -926,6 +1178,7 @@ class GrowthScanOverlayController:
             self._hwnd = hwnd
             self._bounds = bounds
             self._last_screen_kind = res.screen_kind
+            self._last_detected_branch = res.detected_branch
             self._lbtn_was_down = _is_lbutton_down()
             roadmap = build_full_mastery_roadmap(self.store, remaining_points_override=res.remaining_points)
             self.overlay.show(res, bounds, roadmap=roadmap)
@@ -973,6 +1226,13 @@ class GrowthScanOverlayController:
                 )
                 if hit is not None:
                     act, delay_ms = hit
+                    # Allow rank downgrade after clicking right-panel '[초기화]' or center Reset modal confirm button
+                    lx, ly = local_xy
+                    if bw > 0 and bh > 0 and (
+                        (int(bw * 0.62) <= lx <= int(bw * 0.96) and int(bh * 0.54) <= ly <= int(bh * 0.84))
+                        or (int(bw * 0.34) <= lx <= int(bw * 0.66) and int(bh * 0.44) <= ly <= int(bh * 0.72))
+                    ):
+                        self._allow_rank_downgrade_until = time.monotonic() + 8.0
                     self._schedule_auto_rescan(delay_ms=delay_ms, reason=act)
             self._lbtn_was_down = lbtn
 
@@ -982,8 +1242,15 @@ class GrowthScanOverlayController:
         self._generation += 1
         self._busy = False
         self._last_screen_kind = ""
+        self._last_detected_branch = None
         self._lbtn_was_down = False
         self._cancel_pending_rescan()
+        if self._result_poll_job is not None:
+            try:
+                self.root.after_cancel(self._result_poll_job)
+            except tk.TclError:
+                pass
+            self._result_poll_job = None
         if self._poll_job is not None:
             try:
                 self.root.after_cancel(self._poll_job)

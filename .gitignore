@@ -96,6 +96,7 @@ logs/
 *.pak
 *.ucas
 *.utoc
+*한글패치*/
 items_db.json
 Assets/
 # Editors / OS
@@ -113,3 +114,14 @@ Thumbs.db
 *.gif
 captures/
 diagnostic/
+/OFF.json
+/ON.json
+/off*.json
+/on*.json
+native_engine/target/
+/HUNGER-review.html
+/HUNGER-*.html
+/HUNGER-reproduction*
+/HUNGER-*-reproduction*
+!4.2.1분석보고서/
+!4.2.1분석보고서/**

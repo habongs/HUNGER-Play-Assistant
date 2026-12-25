@@ -1,14 +1,9 @@
 """Character-specific & build-specific non-combat growth guide + Mastery screen detector (v0.7.0).
 
 Strictly non-combat utility/farming/carry/crafting guidance and verified menu rules:
-- Multiple editable builds per profile (name, color, step order, target rank), one active.
-- Build colors are used ONLY inside growth/mastery UI/overlays (never confused with quest borders).
-- Mastery menu distinguishes Overview (계열 개요) -> Branch Nodes -> Detail Tooltip.
-  On Mastery Overview (e.g. 0 remaining points), NEVER guesses node coordinates or invested ranks;
-  displays '다음 포인트 획득 시 추천' and the management window's next-recommendation list.
-- Abilities (능력) are automatic Lv 3/6/9 unlocks (not allocatable points).
-- XP (경험치) shows next milestone unlock conditions.
-- Professions (직업) shows target profession synergy, next rank unlock (75/150/225/300), and materials.
+- Editable builds per profile (name, color, step order, target rank), colors isolated to growth menus.
+- Mastery Overview -> Branch Nodes -> Detail Tooltip (never guesses node ranks on 0pt overview).
+- Abilities (Lv 3/6/9 auto unlocks), XP milestones, and Professions (75/150/225/300) guidance.
 """
 
 from __future__ import annotations
@@ -169,6 +164,12 @@ class MasteryPriorityPlan:
     branches: tuple[BranchPriorityPlan, ...]
     next_overall: SkillPriorityItem | None
     point_status_label: str
+    earned_points_by_level: int = 0
+    invested_points_total: int = 0
+    unaccounted_points: int = 0
+    post_allocation_remaining: int = 0
+    spend_plan_note: str = ""
+    budget_summary_note: str = ""
 
 
 @dataclass(frozen=True)
@@ -205,10 +206,10 @@ class GrowthGuide:
         self._ensure_latest_skill_catalog()
 
     def _ensure_latest_skill_catalog(self) -> None:
-        """Idempotently refresh HA_Skill catalog rows (e.g. new Tier 1-3 tiles) without touching HA_UserSkill."""
+        """Idempotently refresh HA_Skill catalog rows (e.g. Tier I-VIII tiles) without touching HA_UserSkill."""
         try:
             row = self.db.execute(
-                "SELECT 1 FROM HA_Skill WHERE skill_id='mastery_phys_rest' LIMIT 1"
+                "SELECT 1 FROM HA_Skill WHERE skill_id='mastery_cunning_arms_dealer' LIMIT 1"
             ).fetchone()
             if row is None:
                 from migrations import seed_growth_catalog
@@ -587,29 +588,15 @@ class GrowthGuide:
 
             raw_evals.append(
                 BuildStepEval(
-                    build_id=bid,
-                    build_name=binfo["name"],
-                    color_hex=binfo["color_hex"],
-                    step_order=int(st["step_order"]),
-                    skill_id=sid,
-                    branch=st["branch"],
-                    branch_label=BRANCH_LABELS.get(st["branch"], st["branch"]),
-                    tier=int(st["tier"]),
-                    name_ko=st["name_ko"],
-                    name_en=st["name_en"],
-                    current_rank=cur,
-                    target_rank=target,
-                    max_rank=int(st["max_rank"]),
-                    completed=completed,
-                    prereq_met=prereq_met,
-                    unmet_reasons=tuple(unmet),
-                    reason=st["reason"],
-                    verification_status=st["verification_status"],
-                    source_url=st["source_url"],
-                    verified_date=st["verified_date"],
-                    game_build=st["game_build"],
-                    priority_rank=prio_rank,
-                    action_label=action_label,
+                    build_id=bid, build_name=binfo["name"], color_hex=binfo["color_hex"],
+                    step_order=int(st["step_order"]), skill_id=sid, branch=st["branch"],
+                    branch_label=BRANCH_LABELS.get(st["branch"], st["branch"]), tier=int(st["tier"]),
+                    name_ko=st["name_ko"], name_en=st["name_en"], current_rank=cur, target_rank=target,
+                    max_rank=int(st["max_rank"]), completed=completed, prereq_met=prereq_met,
+                    unmet_reasons=tuple(unmet), reason=st["reason"],
+                    verification_status=st["verification_status"], source_url=st["source_url"],
+                    verified_date=st["verified_date"], game_build=st["game_build"],
+                    priority_rank=prio_rank, action_label=action_label,
                 )
             )
         return raw_evals
@@ -815,38 +802,26 @@ class GrowthGuide:
         eq_keys = {k for k, _ in equipped}
 
         unlocks = [
-            {
-                "level": ulvl,
-                "slot": slot_name,
-                "desc": desc,
-                "unlocked": lvl >= ulvl,
-                "remaining_levels": max(0, ulvl - lvl),
-            }
+            {"level": ulvl, "slot": slot_name, "desc": desc, "unlocked": lvl >= ulvl, "remaining_levels": max(0, ulvl - lvl)}
             for ulvl, slot_name, desc in char_meta["unlocks"]
         ]
         rec_pairs = [
             {
-                "gather_key": g_key,
-                "gather_ko": _PROF_KO_BY_KEY.get(g_key, g_key),
-                "craft_key": c_key,
-                "craft_ko": _PROF_KO_BY_KEY.get(c_key, c_key),
-                "reason": why,
-                "matches_current": (g_key in eq_keys and c_key in eq_keys),
+                "gather_key": g_key, "gather_ko": _PROF_KO_BY_KEY.get(g_key, g_key),
+                "craft_key": c_key, "craft_ko": _PROF_KO_BY_KEY.get(c_key, c_key),
+                "reason": why, "matches_current": (g_key in eq_keys and c_key in eq_keys),
             }
             for g_key, c_key, why in char_meta.get("recommended_prof_pairs", ())
         ]
-        eq_tips = []
-        for pk, plvl in equipped:
-            rmeta = PROFESSION_ROLE_GUIDES.get(pk)
-            if rmeta:
-                eq_tips.append({
-                    "key": pk,
-                    "name_ko": rmeta["name_ko"],
-                    "kind": rmeta["kind"],
-                    "level": plvl,
-                    "focus": rmeta["focus"],
-                    "priority_tip": rmeta["priority_tip"],
-                })
+        eq_tips = [
+            {
+                "key": pk, "name_ko": rmeta["name_ko"], "kind": rmeta["kind"],
+                "level": plvl, "focus": rmeta["focus"], "priority_tip": rmeta["priority_tip"],
+            }
+            for pk, plvl in equipped
+            for rmeta in (PROFESSION_ROLE_GUIDES.get(pk),)
+            if rmeta
+        ]
         rec_bid = char_meta.get("recommended_build_id", "preset_farming_efficiency")
         rec_bname = {
             "preset_farming_efficiency": "파밍 효율형",
@@ -1086,6 +1061,51 @@ class GrowthGuide:
         non_combat_branches = ("cunning", "physiology", "survival")
         skills_by_branch: dict[str, list[SkillPriorityItem]] = {b: [] for b in non_combat_branches}
 
+        # Propagate active-build priority to:
+        #   1) Uncompleted direct/transitive prerequisites of pending active-build steps (e.g. '후각' for '블러드하운드')
+        #   2) Branches that still need cumulative branch points (`min_branch_points`) to unlock a pending build step
+        build_prereq_targets: dict[str, tuple[int, int]] = {}   # req_sid -> (req_rank, earliest_step_order)
+        branch_gate_needed: dict[str, tuple[int, int]] = {}     # branch -> (missing_pts, earliest_step_order)
+        for sid_b, st_b in build_steps_by_sid.items():
+            sk_b = sk_by_id.get(sid_b)
+            if not sk_b or sk_b["branch"] not in skills_by_branch:
+                continue
+            max_rb = int(sk_b["max_rank"])
+            tgt_rb = min(max_rb, int(st_b["target_rank"]))
+            cur_rb = int(ranks.get(sid_b, 0))
+            if cur_rb >= tgt_rb or cur_rb >= max_rb:
+                continue
+            ord_b = int(st_b["step_order"])
+            br_b = sk_b["branch"]
+            min_bp_b = int(sk_b["min_branch_points"])
+            cur_bp_b = branch_pts.get(br_b, 0)
+            if cur_bp_b < min_bp_b:
+                gap_b = min_bp_b - cur_bp_b
+                prev_gate = branch_gate_needed.get(br_b)
+                if prev_gate is None or ord_b < prev_gate[1]:
+                    branch_gate_needed[br_b] = (gap_b, ord_b)
+            queue_pre = list(prereqs_by_skill.get(sid_b, ()))
+            visited_pre: set[str] = set()
+            while queue_pre:
+                req_sid, req_rk = queue_pre.pop(0)
+                if req_sid in visited_pre:
+                    continue
+                visited_pre.add(req_sid)
+                req_sk_row = sk_by_id.get(req_sid)
+                if not req_sk_row:
+                    continue
+                eff_req_rk = min(int(req_sk_row["max_rank"]), max(1, int(req_rk)))
+                if int(ranks.get(req_sid, 0)) < eff_req_rk:
+                    prev_pr = build_prereq_targets.get(req_sid)
+                    if prev_pr is None or ord_b < prev_pr[1] or eff_req_rk > prev_pr[0]:
+                        build_prereq_targets[req_sid] = (
+                            max(eff_req_rk, prev_pr[0] if prev_pr else 0),
+                            min(ord_b, prev_pr[1] if prev_pr else ord_b),
+                        )
+                    queue_pre.extend(prereqs_by_skill.get(req_sid, ()))
+
+        build_path_sids: set[str] = set()
+
         for sk in all_mastery:
             br = sk["branch"]
             if br not in skills_by_branch:
@@ -1093,9 +1113,16 @@ class GrowthGuide:
             sid = sk["skill_id"]
             st = build_steps_by_sid.get(sid)
             in_build = st is not None
-            step_order = int(st["step_order"]) if st else None
+            prereq_goal = build_prereq_targets.get(sid)
+            is_build_prereq = (not in_build) and (prereq_goal is not None)
+            step_order = int(st["step_order"]) if st else (prereq_goal[1] if prereq_goal else None)
             max_r = int(sk["max_rank"])
-            target_r = min(max_r, int(st["target_rank"])) if st else max_r
+            if st is not None:
+                target_r = min(max_r, max(int(st["target_rank"]), prereq_goal[0] if prereq_goal else 0))
+            elif prereq_goal is not None:
+                target_r = min(max_r, int(prereq_goal[0]))
+            else:
+                target_r = max_r
             cur_r = int(ranks.get(sid, 0))
             completed = cur_r >= target_r or cur_r >= max_r
 
@@ -1121,15 +1148,27 @@ class GrowthGuide:
                     unmet.append(f"{BRANCH_LABELS.get(br, br)} Capstone 이미 보유")
 
             prereq_met = len(unmet) == 0
+            is_gate_filler = (not in_build) and (not is_build_prereq) and prereq_met and (br in branch_gate_needed)
+            if in_build or is_build_prereq or is_gate_filler:
+                build_path_sids.add(sid)
+
             if completed:
                 score = 0.0
                 status_label = "완료"
             else:
-                base = (1000.0 - (step_order or 1) * 45.0) if in_build else (240.0 - int(sk["tier"]) * 22.0)
+                if in_build:
+                    base = 1000.0 - (step_order or 1) * 45.0
+                elif is_build_prereq:
+                    base = 910.0 - (step_order or 1) * 30.0
+                elif is_gate_filler:
+                    gate_ord = branch_gate_needed[br][1]
+                    base = 640.0 - gate_ord * 18.0 - int(sk["tier"]) * 12.0
+                else:
+                    base = 240.0 - int(sk["tier"]) * 22.0
                 if prereq_met:
                     base += 160.0
-                    if cur_r > 0 and in_build:
-                        base += 35.0  # Finish partially invested in-build skills; never chase off-build sunk cost
+                    if cur_r > 0 and (in_build or is_build_prereq):
+                        base += 35.0  # Finish partially invested build/prereq skills; never chase off-build sunk cost
                 if sk["verification_status"] == "verified":
                     base += 15.0
                 base += _UTILITY_TIEBREAK.get(sid, 0.0)
@@ -1144,26 +1183,19 @@ class GrowthGuide:
                     status_label = "다음 포인트"
 
             reason = (st["reason"] if st and st.get("reason") else sk["effect_summary"]) or ""
+            if is_build_prereq and reason:
+                reason = f"[필수 선행] {reason}"
+            elif is_gate_filler and reason:
+                gap_need = branch_gate_needed[br][0]
+                reason = f"[상위 티어 해금 +{gap_need}pt 누적] {reason}"
             skills_by_branch[br].append(
                 SkillPriorityItem(
-                    skill_id=sid,
-                    branch=br,
-                    name_ko=sk["name_ko"].split("(", 1)[0].strip(),
-                    name_en=sk["name_en"],
-                    tier=int(sk["tier"]),
-                    sub_rank=None,
-                    build_step_order=step_order,
-                    in_build=in_build,
-                    current_rank=cur_r,
-                    target_rank=target_r,
-                    max_rank=max_r,
-                    completed=completed,
-                    prereq_met=prereq_met,
-                    unmet_reasons=tuple(unmet),
-                    priority_score=score,
-                    status_label=status_label,
-                    reason=reason,
-                    verification_status=sk["verification_status"],
+                    skill_id=sid, branch=br, name_ko=sk["name_ko"].split("(", 1)[0].strip(),
+                    name_en=sk["name_en"], tier=int(sk["tier"]), sub_rank=None,
+                    build_step_order=step_order, in_build=in_build, current_rank=cur_r,
+                    target_rank=target_r, max_rank=max_r, completed=completed,
+                    prereq_met=prereq_met, unmet_reasons=tuple(unmet), priority_score=score,
+                    status_label=status_label, reason=reason, verification_status=sk["verification_status"],
                 )
             )
 
@@ -1181,7 +1213,7 @@ class GrowthGuide:
                 key=lambda s: (
                     1 if s.completed else 0,
                     0 if s.prereq_met else 1,
-                    0 if s.in_build else 1,
+                    0 if (s.in_build or s.skill_id in build_path_sids) else 1,
                     -s.priority_score,
                     s.tier,
                     s.skill_id,
@@ -1194,24 +1226,12 @@ class GrowthGuide:
                     ranked_items.append(it)
                 else:
                     updated = SkillPriorityItem(
-                        skill_id=it.skill_id,
-                        branch=it.branch,
-                        name_ko=it.name_ko,
-                        name_en=it.name_en,
-                        tier=it.tier,
-                        sub_rank=sub_idx,
-                        build_step_order=it.build_step_order,
-                        in_build=it.in_build,
-                        current_rank=it.current_rank,
-                        target_rank=it.target_rank,
-                        max_rank=it.max_rank,
-                        completed=False,
-                        prereq_met=it.prereq_met,
-                        unmet_reasons=it.unmet_reasons,
-                        priority_score=it.priority_score,
-                        status_label=it.status_label,
-                        reason=it.reason,
-                        verification_status=it.verification_status,
+                        skill_id=it.skill_id, branch=it.branch, name_ko=it.name_ko, name_en=it.name_en,
+                        tier=it.tier, sub_rank=sub_idx, build_step_order=it.build_step_order,
+                        in_build=it.in_build, current_rank=it.current_rank, target_rank=it.target_rank,
+                        max_rank=it.max_rank, completed=False, prereq_met=it.prereq_met,
+                        unmet_reasons=it.unmet_reasons, priority_score=it.priority_score,
+                        status_label=it.status_label, reason=it.reason, verification_status=it.verification_status,
                     )
                     ranked_items.append(updated)
                     all_candidates.append(updated)
@@ -1222,32 +1242,25 @@ class GrowthGuide:
                 max(0, s.target_rank - s.current_rank)
                 for s in ranked_items
                 if s.in_build and not s.completed
-            )
+            ) + (branch_gate_needed[br][0] if br in branch_gate_needed else 0)
+            top_on_path = bool(top_skill and (top_skill.in_build or top_skill.skill_id in build_path_sids))
             sort_key = (
                 1 if top_skill is None else 0,
-                0 if (top_skill and top_skill.in_build and top_skill.prereq_met) else 1,
+                0 if (top_on_path and top_skill and top_skill.prereq_met) else 1,
                 0 if (top_skill and top_skill.prereq_met) else 1,
                 -(top_skill.priority_score if top_skill else 0.0),
                 -rem_build_pts,
                 br,
             )
-            provisional_branches.append(
-                (
-                    sort_key,
-                    BranchPriorityPlan(
-                        branch=br,
-                        name_ko=meta["name_ko"],
-                        name_en=meta["name_en"],
-                        rank=None,
-                        excluded_combat=False,
-                        invested_points=branch_pts.get(br, 0),
-                        remaining_build_points=rem_build_pts,
-                        top_skill=top_skill,
-                        skills=tuple(ranked_items),
-                        badge_text="",
-                    ),
-                )
-            )
+            provisional_branches.append((
+                sort_key,
+                BranchPriorityPlan(
+                    branch=br, name_ko=meta["name_ko"], name_en=meta["name_en"], rank=None,
+                    excluded_combat=False, invested_points=branch_pts.get(br, 0),
+                    remaining_build_points=rem_build_pts, top_skill=top_skill,
+                    skills=tuple(ranked_items), badge_text="",
+                ),
+            ))
 
         provisional_branches.sort(key=lambda pair: pair[0])
         final_branches: list[BranchPriorityPlan] = []
@@ -1258,45 +1271,28 @@ class GrowthGuide:
             else:
                 ts = bp.top_skill
                 badge = f"{sym} {idx}순위 · {ts.name_ko} {ts.current_rank}→{ts.target_rank}"
-            final_branches.append(
-                BranchPriorityPlan(
-                    branch=bp.branch,
-                    name_ko=bp.name_ko,
-                    name_en=bp.name_en,
-                    rank=idx,
-                    excluded_combat=False,
-                    invested_points=bp.invested_points,
-                    remaining_build_points=bp.remaining_build_points,
-                    top_skill=bp.top_skill,
-                    skills=bp.skills,
-                    badge_text=badge,
-                )
-            )
+            final_branches.append(BranchPriorityPlan(
+                branch=bp.branch, name_ko=bp.name_ko, name_en=bp.name_en, rank=idx,
+                excluded_combat=False, invested_points=bp.invested_points,
+                remaining_build_points=bp.remaining_build_points, top_skill=bp.top_skill,
+                skills=bp.skills, badge_text=badge,
+            ))
 
         # Append combat branches explicitly marked excluded (AGENTS.md Rule #2)
         for meta in MASTERY_BRANCHES:
             br = meta["branch"]
             if br in skills_by_branch:
                 continue
-            final_branches.append(
-                BranchPriorityPlan(
-                    branch=br,
-                    name_ko=meta["name_ko"],
-                    name_en=meta["name_en"],
-                    rank=None,
-                    excluded_combat=True,
-                    invested_points=branch_pts.get(br, 0),
-                    remaining_build_points=0,
-                    top_skill=None,
-                    skills=(),
-                    badge_text="전투 제외",
-                )
-            )
+            final_branches.append(BranchPriorityPlan(
+                branch=br, name_ko=meta["name_ko"], name_en=meta["name_en"], rank=None,
+                excluded_combat=True, invested_points=branch_pts.get(br, 0),
+                remaining_build_points=0, top_skill=None, skills=(), badge_text="전투 제외",
+            ))
 
         all_candidates.sort(
             key=lambda s: (
                 0 if s.prereq_met else 1,
-                0 if s.in_build else 1,
+                0 if (s.in_build or s.skill_id in build_path_sids) else 1,
                 -s.priority_score,
                 s.tier,
                 s.skill_id,
@@ -1308,141 +1304,175 @@ class GrowthGuide:
             if off_build_pts > 0
             else ""
         )
+
+        # Exact Mastery Point Budget & Post-Allocation Remainder Calculation (Lv.10~100 = max 91pt)
+        earned_by_lvl = max(0, min(100, int(prof.character_level or 1)) - 9)
+        invested_total = sum(int(rk) for rk in ranks.values() if int(rk) > 0)
+        unaccounted_pts = max(0, earned_by_lvl - invested_total - rem_pts)
+        budget_parts = [f"Lv.{prof.character_level} 누적 {earned_by_lvl}pt", f"확인 투자 {invested_total}pt", f"보유 잔여 {rem_pts}pt"]
+        if unaccounted_pts > 0:
+            budget_parts.append(f"미스캔/전투 {unaccounted_pts}pt")
+        budget_summary_note = " · ".join(budget_parts)
+
+        sim_rem = rem_pts
+        alloc_steps: list[str] = []
+        extra_steps_cnt = 0
+        extra_steps_pts = 0
+        if sim_rem > 0:
+            sim_ranks = {sid: int(rk) for sid, rk in ranks.items()}
+            sim_bp = dict(branch_pts)
+            sim_cap_branches = set(capstone_branches)
+            sim_tot_caps = int(total_capstones)
+            non_combat_skills = [
+                sk for sk in sk_by_id.values()
+                if int(sk.get("allocatable", 0)) and sk["branch"] in skills_by_branch
+            ]
+            while sim_rem > 0:
+                best_choice = None
+                best_key = None
+                for sk in non_combat_skills:
+                    sid = sk["skill_id"]
+                    br = sk["branch"]
+                    st = build_steps_by_sid.get(sid)
+                    in_b = st is not None
+                    step_ord = int(st["step_order"]) if st else None
+                    max_r = int(sk["max_rank"])
+                    tgt_r = min(max_r, int(st["target_rank"])) if st else max_r
+                    cur_r = int(sim_ranks.get(sid, 0))
+                    if cur_r >= tgt_r or cur_r >= max_r:
+                        continue
+                    if sk["character_restriction"] and prof.character_key.lower() != sk["character_restriction"].lower():
+                        continue
+                    if prof.character_level < int(sk["min_level"]):
+                        continue
+                    if sim_bp.get(br, 0) < int(sk["min_branch_points"]):
+                        continue
+                    if any(int(sim_ranks.get(rsid, 0)) < rrk for rsid, rrk in prereqs_by_skill.get(sid, ())):
+                        continue
+                    if sk["is_capstone"] and cur_r == 0:
+                        if sim_tot_caps >= 2 or br in sim_cap_branches:
+                            continue
+                    base = (1000.0 - (step_ord or 1) * 45.0) if in_b else (240.0 - int(sk["tier"]) * 22.0)
+                    base += 160.0
+                    if cur_r > 0 and in_b:
+                        base += 35.0
+                    if sk["verification_status"] == "verified":
+                        base += 15.0
+                    base += _UTILITY_TIEBREAK.get(sid, 0.0)
+                    if br in prof_bonus_branches and not in_b:
+                        base += 12.0
+                    dyn_score = round(base, 2)
+                    cand_key = (0 if in_b else 1, -dyn_score, int(sk["tier"]), sid)
+                    if best_key is None or cand_key < best_key:
+                        best_key = cand_key
+                        best_choice = (sk, cur_r, tgt_r)
+                if best_choice is None:
+                    break
+                sk_c, cur_c, tgt_c = best_choice
+                sid_c = sk_c["skill_id"]
+                br_c = sk_c["branch"]
+                spend = min(sim_rem, max(1, tgt_c - cur_c))
+                sim_rem -= spend
+                sim_ranks[sid_c] = cur_c + spend
+                sim_bp[br_c] = sim_bp.get(br_c, 0) + spend
+                if sk_c["is_capstone"] and cur_c == 0 and spend > 0 and br_c not in sim_cap_branches:
+                    sim_cap_branches.add(br_c)
+                    sim_tot_caps += 1
+                ko_short = sk_c["name_ko"].split("(", 1)[0].strip()
+                if len(alloc_steps) < 3:
+                    alloc_steps.append(f"{ko_short} +{spend}pt({cur_c}→{cur_c + spend})")
+                else:
+                    extra_steps_cnt += 1
+                    extra_steps_pts += spend
+        post_alloc_rem = max(0, sim_rem)
+        if rem_pts > 0 and alloc_steps:
+            tail_more = f" 외 {extra_steps_cnt}단계(+{extra_steps_pts}pt)" if extra_steps_cnt > 0 else ""
+            spend_plan_note = f"배분 계산({rem_pts}pt): {' · '.join(alloc_steps)}{tail_more} → 투자 후 잔여 {post_alloc_rem}pt"
+        elif rem_pts > 0:
+            spend_plan_note = f"보유 {rem_pts}pt 중 즉시 투자 가능 스킬 없음 → 잔여 {post_alloc_rem}pt 유지"
+        elif unaccounted_pts > 0 and invested_total > 0:
+            spend_plan_note = f"레벨 대비 미확인 {unaccounted_pts}pt (우측 잔여 포인트 또는 타 계열 [ 스캔으로 동기화)"
+        else:
+            spend_plan_note = ""
+
         pt_label = (
             "다음 포인트 획득 시 추천 (현재 0pt)"
             if rem_pts <= 0
-            else f"잔여 숙련 포인트 {rem_pts}pt · 즉시 투자 가능"
+            else f"잔여 숙련 포인트 {rem_pts}pt · 즉시 투자 가능 (배분 후 잔여 {post_alloc_rem}pt)"
         )
 
         return MasteryPriorityPlan(
-            profile_id=prof.profile_id,
-            profile_tag=prof.display_tag,
-            character_level=prof.character_level,
-            build_id=build_id,
-            build_name=build_name,
-            color_hex=color_hex,
-            remaining_points=rem_pts,
-            professions=tuple(prof_rows),
-            profession_synergy_note=profession_synergy_note,
-            off_build_points=off_build_pts,
-            off_build_note=off_build_note,
-            branches=tuple(final_branches),
-            next_overall=next_overall,
-            point_status_label=pt_label,
+            profile_id=prof.profile_id, profile_tag=prof.display_tag, character_level=prof.character_level,
+            build_id=build_id, build_name=build_name, color_hex=color_hex, remaining_points=rem_pts,
+            professions=tuple(prof_rows), profession_synergy_note=profession_synergy_note,
+            off_build_points=off_build_pts, off_build_note=off_build_note, branches=tuple(final_branches),
+            next_overall=next_overall, point_status_label=pt_label, earned_points_by_level=earned_by_lvl,
+            invested_points_total=invested_total, unaccounted_points=unaccounted_pts,
+            post_allocation_remaining=post_alloc_rem, spend_plan_note=spend_plan_note,
+            budget_summary_note=budget_summary_note,
         )
 
 
 _UTILITY_TIEBREAK: dict[str, float] = {
-    "mastery_cunning_discerning": 10.0,
-    "mastery_phys_iron_spine": 9.0,
-    "mastery_cunning_alternate_escape": 8.0,
-    "mastery_phys_endurance": 6.0,
-    "mastery_cunning_softly_softly": 5.0,
-    "mastery_phys_catching_breath": 4.0,
-    "mastery_surv_careful_application": 3.8,
-    "mastery_phys_steel_spine": 3.5,
-    "mastery_surv_clever_hands": 3.3,
-    "mastery_surv_detect_trap": 3.0,
-    "mastery_surv_break_mechanism": 2.4,
-    "mastery_cunning_hidden_sherpa": 2.0,
+    "mastery_cunning_discerning": 10.0, "mastery_phys_iron_spine": 9.0, "mastery_cunning_alternate_escape": 8.0,
+    "mastery_phys_endurance": 6.0, "mastery_cunning_softly_softly": 5.0, "mastery_cunning_lockpick": 4.8,
+    "mastery_cunning_skilled_gatherer": 4.6, "mastery_cunning_sense_of_smell": 4.5, "mastery_phys_oxygenation": 4.3,
+    "mastery_phys_catching_breath": 4.0, "mastery_surv_careful_application": 3.8, "mastery_cunning_master_gatherer": 3.7,
+    "mastery_phys_steel_spine": 3.5, "mastery_surv_anastasis": 3.4, "mastery_surv_clever_hands": 3.3,
+    "mastery_cunning_goldfingers": 3.2, "mastery_cunning_fox_foot": 3.1, "mastery_surv_detect_trap": 3.0,
+    "mastery_phys_pumping_blood": 2.9, "mastery_phys_steady_landing": 2.7, "mastery_surv_break_mechanism": 2.4,
+    "mastery_cunning_hidden_sherpa": 2.2, "mastery_cunning_arms_dealer": 2.1, "mastery_surv_second_chance": 2.0,
+    "mastery_phys_tank": 1.9,
 }
 
 # Exact official Korean patch labels for all 9 professions (3 Gathering + 6 Crafting).
 _PROF_KO_BY_KEY: dict[str, str] = {
-    "scavenger": "수집가",
-    "naturalist": "박물학자",
-    "conservator": "보존가",
-    "outfitter": "복식 제작자",
-    "physician": "의사",
-    "cook": "요리사",
-    "artificer": "장인",
-    "metallurgist": "야금술사",
-    "gunsmith": "총기 장인",
+    "scavenger": "수집가", "naturalist": "박물학자", "conservator": "보존가",
+    "outfitter": "복식 제작자", "physician": "의사", "cook": "요리사",
+    "artificer": "장인", "metallurgist": "야금술사", "gunsmith": "총기 장인",
 }
-
 
 
 def mastery_plan_to_dict(plan: MasteryPriorityPlan) -> dict:
     """Serialize MasteryPriorityPlan into JSON-ready dict shared by API & Web UI."""
     def _sk(s: SkillPriorityItem) -> dict:
         return {
-            "skill_id": s.skill_id,
-            "branch": s.branch,
-            "name_ko": s.name_ko,
-            "name_en": s.name_en,
-            "tier": s.tier,
-            "sub_rank": s.sub_rank,
-            "build_step_order": s.build_step_order,
-            "in_build": s.in_build,
-            "current_rank": s.current_rank,
-            "target_rank": s.target_rank,
-            "max_rank": s.max_rank,
-            "completed": s.completed,
-            "prereq_met": s.prereq_met,
-            "unmet_reasons": list(s.unmet_reasons),
-            "priority_score": s.priority_score,
-            "status_label": s.status_label,
-            "reason": s.reason,
-            "verification_status": s.verification_status,
+            "skill_id": s.skill_id, "branch": s.branch, "name_ko": s.name_ko, "name_en": s.name_en,
+            "tier": s.tier, "sub_rank": s.sub_rank, "build_step_order": s.build_step_order,
+            "in_build": s.in_build, "current_rank": s.current_rank, "target_rank": s.target_rank,
+            "max_rank": s.max_rank, "completed": s.completed, "prereq_met": s.prereq_met,
+            "unmet_reasons": list(s.unmet_reasons), "priority_score": s.priority_score,
+            "status_label": s.status_label, "reason": s.reason, "verification_status": s.verification_status,
         }
 
     return {
-        "profile_id": plan.profile_id,
-        "profile_tag": plan.profile_tag,
-        "character_level": plan.character_level,
-        "build_id": plan.build_id,
-        "build_name": plan.build_name,
-        "color_hex": plan.color_hex,
-        "remaining_points": plan.remaining_points,
-        "point_status_label": plan.point_status_label,
-        "professions": [
-            {"key": k, "name_ko": _PROF_KO_BY_KEY.get(k, k), "level": lvl}
-            for k, lvl in plan.professions
-        ],
+        "profile_id": plan.profile_id, "profile_tag": plan.profile_tag, "character_level": plan.character_level,
+        "build_id": plan.build_id, "build_name": plan.build_name, "color_hex": plan.color_hex,
+        "remaining_points": plan.remaining_points, "point_status_label": plan.point_status_label,
+        "earned_points_by_level": plan.earned_points_by_level, "invested_points_total": plan.invested_points_total,
+        "unaccounted_points": plan.unaccounted_points, "post_allocation_remaining": plan.post_allocation_remaining,
+        "spend_plan_note": plan.spend_plan_note, "budget_summary_note": plan.budget_summary_note,
+        "professions": [{"key": k, "name_ko": _PROF_KO_BY_KEY.get(k, k), "level": lvl} for k, lvl in plan.professions],
         "profession_synergy_note": plan.profession_synergy_note,
-        "off_build_points": plan.off_build_points,
-        "off_build_note": plan.off_build_note,
+        "off_build_points": plan.off_build_points, "off_build_note": plan.off_build_note,
         "next_overall": _sk(plan.next_overall) if plan.next_overall else None,
         "branches": [
             {
-                "branch": b.branch,
-                "name_ko": b.name_ko,
-                "name_en": b.name_en,
-                "rank": b.rank,
-                "excluded_combat": b.excluded_combat,
-                "invested_points": b.invested_points,
-                "remaining_build_points": b.remaining_build_points,
-                "badge_text": b.badge_text,
-                "top_skill": _sk(b.top_skill) if b.top_skill else None,
-                "skills": [_sk(s) for s in b.skills],
+                "branch": b.branch, "name_ko": b.name_ko, "name_en": b.name_en, "rank": b.rank,
+                "excluded_combat": b.excluded_combat, "invested_points": b.invested_points,
+                "remaining_build_points": b.remaining_build_points, "badge_text": b.badge_text,
+                "top_skill": _sk(b.top_skill) if b.top_skill else None, "skills": [_sk(s) for s in b.skills],
             }
             for b in plan.branches
         ],
     }
 
 
-
 # Re-export HUNGER 4-tab character growth & Mastery OCR scanner (extracted in v2.2.0)
 from games.hunger.growth_ocr import (  # noqa: E402, F401
-    _LEVEL_PATTERNS,
-    _LIVING_SCAN_ALIASES,
-    _MASTERY_CONTEXT_TOKENS,
-    _PRESTIGE_RE,
-    _PROF_SCAN_ALIASES,
-    _PROF_SCAN_ORDER,
-    _RANK_RATIO_RE,
-    _SKILL_SCAN_ALIASES,
-    _XP_PCT_RE,
-    _XP_RATIO_RE,
-    _compact_norm,
-    _extract_nearby_int,
-    _ocr_bgr_boxes,
-    _ocr_crop_simple,
-    _read_mastery_points_from_right_panel,
-    analyze_mastery_screen,
-    analyze_mastery_screen_bgr,
-    capture_active_window_mastery_node,
-    match_mastery_node_bgr,
-    match_mastery_node_path,
-    scan_growth_screen_bgr,
+    _LEVEL_PATTERNS, _LIVING_SCAN_ALIASES, _MASTERY_CONTEXT_TOKENS, _PRESTIGE_RE, _PROF_SCAN_ALIASES,
+    _PROF_SCAN_ORDER, _RANK_RATIO_RE, _SKILL_SCAN_ALIASES, _XP_PCT_RE, _XP_RATIO_RE, _compact_norm,
+    _extract_nearby_int, _ocr_bgr_boxes, _ocr_crop_simple, _read_mastery_points_from_right_panel,
+    analyze_mastery_screen, analyze_mastery_screen_bgr, capture_active_window_mastery_node,
+    match_mastery_node_bgr, match_mastery_node_path, scan_growth_screen_bgr,
 )

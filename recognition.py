@@ -4,6 +4,7 @@ from dataclasses import dataclass
 import json
 import re
 
+from core.canonical_dictionary import split_bilingual_smart
 from locres import norm
 
 
@@ -81,6 +82,36 @@ class _Catalog:
         for item_id, name in rows:
             if item_id and item_id.strip() == item_id and name:
                 self.names[_key(name)].add(item_id)
+        has_dict = store.db.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='HA_CanonicalDictionary'"
+        ).fetchone()
+        if has_dict:
+            active_ids = {
+                str(r[0])
+                for r in store.db.execute("SELECT id FROM items WHERE active=1").fetchall()
+                if r[0] and str(r[0]).strip() == str(r[0])
+            }
+            for cid, d_en, d_ko, d_bi, d_als in store.db.execute(
+                """SELECT canonical_id, name_en, name_ko_current, bilingual_display, aliases_json
+                   FROM HA_CanonicalDictionary WHERE entity_type='item'"""
+            ):
+                if cid not in active_ids:
+                    continue
+                for trusted_name in (d_en, d_ko, d_bi):
+                    tk = _key(trusted_name)
+                    if tk:
+                        self.names[tk].add(cid)
+                        if d_en not in unresolved:
+                            self.trusted.add((tk, cid))
+                try:
+                    als = json.loads(d_als or "[]")
+                except Exception:
+                    als = []
+                if isinstance(als, list):
+                    for al in als:
+                        ak = _key(al)
+                        if ak:
+                            self.names[ak].add(cid)
 
     def suggestions(self, key):
         ids = set()
@@ -98,26 +129,50 @@ class _Catalog:
             return key[1:-1]
         return key
 
+    def _resolve_bilingual_fallback(self, raw_name: str, cur_key: str) -> str:
+        if cur_key in self.names or not raw_name:
+            return cur_key
+        ko_part, en_part, is_closed = split_bilingual_smart(raw_name)
+        # 1. Closed parenthesized (English) is the immutable canonical source string:
+        #    even if a custom Korean patch changed the Korean prefix or OCR garbled Korean,
+        #    exact canonical English inside (...) resolves unambiguously!
+        if is_closed and en_part:
+            en_k = self.lookup(en_part)
+            if en_k in self.names:
+                return en_k
+        # 2. Unclosed wrapped '(English...' or OCR typo inside brackets: clean Korean prefix rescues it.
+        if ko_part and ko_part != raw_name:
+            ko_k = self.lookup(ko_part)
+            if ko_k in self.names:
+                return ko_k
+        return cur_key
+
     def read(self, text):
         line = text.strip().translate(_WIDTH)
         key = self.lookup(line)
+        raw_item_part = line
         qty, warning = None, ""
         # Prefer an entire catalog name, including trailing numbers, over any split.
         # Never take a quantity from another line (e.g. the tooltip price).
         if key not in self.names:
             if match := _PREFIX.fullmatch(line):
-                key = self.lookup(match[3])
+                raw_item_part = match[3]
+                key = self.lookup(raw_item_part)
                 qty = _quantity(match[1] or match[2])
             elif match := _LABEL.fullmatch(line) or _UNITS.fullmatch(line):
-                key = self.lookup(match[1])
+                raw_item_part = match[1]
+                key = self.lookup(raw_item_part)
                 qty = _quantity(match[2])
             elif match := _BARE.fullmatch(line):
-                key = self.lookup(match[1])
-                if key in self.names:
+                cand_k = self._resolve_bilingual_fallback(match[1], self.lookup(match[1]))
+                if cand_k in self.names:
+                    raw_item_part = match[1]
+                    key = cand_k
                     qty = _quantity(match[2])
                 warning = "단위 없는 숫자 · 수량 확인"
             if match and qty is None:
                 warning = "수량 형식 확인"
+            key = self._resolve_bilingual_fallback(raw_item_part, key)
         ids = tuple(sorted(self.names.get(key, ())))
         if len(ids) > 1:
             non_tutorial = tuple(i for i in ids if not i.startswith("Tutorial_"))

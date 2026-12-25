@@ -1,4 +1,9 @@
 /* ==================== TAB 3: 퀘스트 & 지도 (Story Chain Timeline + Interactive Zoom/Pan + Permanent Bookmarks) ==================== */
+import {
+  bindMapLootLayerEvents,
+  renderMapItemSpawnsOverlay,
+  renderMapLootSearchBar,
+} from "../item_locations_ui.js";
 
 export function renderQuestsAndMapView(root, ctx) {
   const {
@@ -16,6 +21,8 @@ export function renderQuestsAndMapView(root, ctx) {
   const md = state.mapData;
   const pins = md?.pins || [];
   const bookmarks = md?.bookmarks || [];
+  const tempBookmarks = md?.temp_bookmarks || [];
+  const playerPos = md?.player_position || null;
   const bmCats = md?.bookmark_categories || [
     { key: "extract", label: "탈출구", color: "#53F291", symbol: "▲" },
     { key: "container", label: "파밍 · 상자", color: "#FBBF24", symbol: "◆" },
@@ -68,23 +75,42 @@ export function renderQuestsAndMapView(root, ctx) {
     },
   ];
   const mv = state.mapView;
-  const selBm = state.selectedBookmarkId
+  const selTemp = state.selectedTempBookmarkId
+    ? tempBookmarks.find((t) => t.temp_id === state.selectedTempBookmarkId) || null
+    : null;
+  const selBm = !selTemp && state.selectedBookmarkId
     ? bookmarks.find((b) => b.bookmark_id === state.selectedBookmarkId) || null
     : null;
-  const selPin = !selBm ? pins[state.selectedPinIdx] || pins[0] || null : null;
+  const selPin = !selTemp && !selBm ? pins[state.selectedPinIdx] || pins[0] || null : null;
   const hasAnyChain = state.quests.some((q) => Boolean(q.chain_group));
   const effFilter = !hasAnyChain && state.questFilter === "CHAIN" ? "ALL" : state.questFilter;
 
   const chainGroups = new Map();
+  const activeRepeatables = [];
   const otherQuests = [];
+  let activeDailyCount = 0;
+  let activeWeeklyCount = 0;
   for (const q of state.quests) {
-    if (effFilter === "ACTIVE" && !["in_progress", "pinned"].includes(q.state)) continue;
+    const isActQ = ["in_progress", "pinned"].includes(q.state);
+    const isDaily = q.cadence === "일간" || String(q.key || "").startsWith("[일간]");
+    const isWeeklyOrMonthly =
+      q.cadence === "주간" ||
+      q.cadence === "월간" ||
+      String(q.key || "").startsWith("[주간]") ||
+      String(q.key || "").startsWith("[월간]");
+    if (isActQ && isDaily) activeDailyCount += 1;
+    if (isActQ && isWeeklyOrMonthly) activeWeeklyCount += 1;
+
+    if (effFilter === "ACTIVE" && !isActQ) continue;
     if (q.chain_group) {
       if (!chainGroups.has(q.chain_group)) {
         chainGroups.set(q.chain_group, { label: q.chain_group_label || q.giver, rows: [] });
       }
       chainGroups.get(q.chain_group).rows.push(q);
-    } else if (effFilter !== "CHAIN") {
+    } else if (effFilter === "CHAIN") {
+      // Even in Story Chain view, ALWAYS surface active daily/weekly/exploration quests at top so expired dailies never hide!
+      if (isActQ) activeRepeatables.push(q);
+    } else {
       otherQuests.push(q);
     }
   }
@@ -92,6 +118,17 @@ export function renderQuestsAndMapView(root, ctx) {
   const renderQuestRow = (q) => {
     const isAct = q.state === "in_progress" || q.state === "pinned";
     const isDone = q.state === "completed";
+    const isRep =
+      q.cadence === "일간" ||
+      q.cadence === "주간" ||
+      q.cadence === "월간" ||
+      String(q.key || "").startsWith("[일간]") ||
+      String(q.key || "").startsWith("[주간]") ||
+      String(q.key || "").startsWith("[월간]");
+    const cadLabel = q.cadence && q.cadence !== "메인" && q.cadence !== "미분류" ? q.cadence : "";
+    const cadBadge = cadLabel
+      ? `<span class="badge ${isRep ? "badge-valuable" : "badge-neutral"}">${esc(cadLabel)}</span>`
+      : "";
     const opts = QUEST_STATUS_OPTIONS.map(
       ([v, l]) => `<option value="${v}" ${q.state === v ? "selected" : ""}>${l}</option>`
     ).join("");
@@ -102,9 +139,11 @@ export function renderQuestsAndMapView(root, ctx) {
     return `
       <div class="chain-step-row ${isAct ? "is-active" : isDone ? "is-done" : ""}">
         <div style="min-width:0; flex:1">
-          <div class="chip-row" style="gap:6px; align-items:center">
+          <div class="chip-row" style="gap:6px; align-items:center; flex-wrap:wrap">
             ${stepTag}
+            ${cadBadge}
             <strong style="font-size:13px">${esc(titleDisp)}${esc(compDisp)}</strong>
+            ${q.giver ? `<span class="muted" style="font-size:11.5px">· ${esc(q.giver)}</span>` : ""}
             ${infTag}
           </div>
           ${
@@ -114,37 +153,118 @@ export function renderQuestsAndMapView(root, ctx) {
                   .join(" · ")}</div>`
               : ""
           }
+          ${
+            isAct && q.summary_ko
+              ? `<div class="muted" style="font-size:11.5px; margin-top:3px; color:var(--text-1)">${esc(q.summary_ko)}</div>`
+              : ""
+          }
+          ${
+            q.tip_ko && !isDone
+              ? `<div style="font-size:11.5px; line-height:1.4; margin-top:4px; color:#FDE68A; background:rgba(251,191,36,0.08); border-left:2px solid #FBBF24; padding:4px 7px; border-radius:4px">💡 ${esc(q.tip_ko)}</div>`
+              : ""
+          }
         </div>
-        <select class="select-input" style="width:112px; padding:3px 6px; font-size:12px" data-quest-state="${esc(q.key)}">
-          ${opts}
-        </select>
+        <div class="chip-row" style="gap:5px; align-items:center; flex-shrink:0">
+          ${
+            isAct
+              ? `<button type="button" class="btn btn-ghost btn-sm" data-reset-quest="${esc(q.key)}" title="이 퀘스트 진행 해제·초기화 (다음 F5 스캔 시 자동 재인식 가능)" style="padding:3px 7px; font-size:11.5px; color:#FB7185">✕ 해제</button>`
+              : ""
+          }
+          <select class="select-input" style="width:112px; padding:3px 6px; font-size:12px" data-quest-state="${esc(q.key)}">
+            ${opts}
+          </select>
+        </div>
       </div>
     `;
   };
 
   let leftHtml = "";
+  if (activeRepeatables.length) {
+    leftHtml += `
+      <div class="chain-group-box" style="border-color:rgba(56,189,248,0.35)">
+        <div class="row-between" style="gap:6px; flex-wrap:wrap">
+          <strong>진행 중인 일간 · 주간 · 탐험 의뢰 (${activeRepeatables.length})</strong>
+          <div class="chip-row" style="gap:6px">
+            ${
+              activeDailyCount > 0
+                ? `<button type="button" class="btn btn-ghost btn-sm" data-reset-cadence="daily" style="color:#FB7185; border-color:rgba(251,113,133,0.45)">🔄 일퀘 전체 리셋 (${activeDailyCount})</button>`
+                : ""
+            }
+            ${
+              activeWeeklyCount > 0
+                ? `<button type="button" class="btn btn-ghost btn-sm" data-reset-cadence="weekly" style="color:#FBBF24; border-color:rgba(251,191,36,0.4)">주간/월간 리셋 (${activeWeeklyCount})</button>`
+                : ""
+            }
+          </div>
+        </div>
+        ${activeRepeatables.map(renderQuestRow).join("")}
+      </div>
+    `;
+  }
   for (const [, grp] of chainGroups) {
     grp.rows.sort((a, b) => (a.chain_order || 999) - (b.chain_order || 999));
     const visible = state.showPassedChain
       ? grp.rows
-      : grp.rows.filter((r) => r.state !== "completed");
+      : grp.rows.filter((r) => r.state !== "completed" && r.state !== "excluded");
     const hiddenCount = grp.rows.length - visible.length;
     if (!visible.length && !state.showPassedChain) continue;
+    const isActionableState = (s) =>
+      ["in_progress", "pinned", "satisfied", "ready_to_turn_in"].includes(s);
+    const activeInGroup = visible.filter((r) => isActionableState(r.state));
+    const primaryRows = state.showPassedChain
+      ? visible
+      : activeInGroup.length > 0
+        ? activeInGroup
+        : visible.slice(0, 1);
+    const primaryKeys = new Set(primaryRows.map((r) => r.key));
+    const deferredRows = state.showPassedChain
+      ? []
+      : visible.filter((r) => !primaryKeys.has(r.key));
     leftHtml += `
       <div class="chain-group-box">
         <div class="row-between">
           <strong>${esc(grp.label)}</strong>
-          ${hiddenCount > 0 ? `<span class="muted" style="font-size:11.5px">완료/선행 ${hiddenCount}개 숨김</span>` : ""}
+          <span class="muted" style="font-size:11.5px">${
+            hiddenCount > 0 ? `완료/선행 ${hiddenCount}개 숨김` : `총 ${grp.rows.length}단계`
+          }</span>
         </div>
-        ${visible.map(renderQuestRow).join("")}
+        ${primaryRows.map(renderQuestRow).join("")}
+        ${
+          deferredRows.length > 0
+            ? `<details style="margin-top:6px">
+                 <summary class="muted" style="cursor:pointer; user-select:none; font-size:11.8px; padding:3px 2px">
+                   후속 스토리 체인 ${deferredRows.length}단계 펼쳐 보기
+                 </summary>
+                 <div style="margin-top:6px; display:flex; flex-direction:column; gap:6px">
+                   ${deferredRows.map(renderQuestRow).join("")}
+                 </div>
+               </details>`
+            : ""
+        }
       </div>
     `;
   }
   if (otherQuests.length) {
+    const actOthers = otherQuests.filter((q) => ["in_progress", "pinned"].includes(q.state));
+    const headOthers = actOthers.length ? actOthers : otherQuests.slice(0, 4);
+    const headOtherKeys = new Set(headOthers.map((q) => q.key));
+    const restOthers = otherQuests.filter((q) => !headOtherKeys.has(q.key)).slice(0, 40);
     leftHtml += `
       <div class="chain-group-box">
         <strong>반복 · 기타 퀘스트 (${otherQuests.length})</strong>
-        ${otherQuests.slice(0, 40).map(renderQuestRow).join("")}
+        ${headOthers.map(renderQuestRow).join("")}
+        ${
+          restOthers.length > 0
+            ? `<details style="margin-top:6px">
+                 <summary class="muted" style="cursor:pointer; user-select:none; font-size:11.8px; padding:3px 2px">
+                   미수락 반복 · 탐험 의뢰 ${restOthers.length}건 펼쳐 보기
+                 </summary>
+                 <div style="margin-top:6px; display:flex; flex-direction:column; gap:6px">
+                   ${restOthers.map(renderQuestRow).join("")}
+                 </div>
+               </details>`
+            : ""
+        }
       </div>
     `;
   }
@@ -162,15 +282,27 @@ export function renderQuestsAndMapView(root, ctx) {
   const invScale = 1 / Math.max(1, Math.sqrt(mv.zoom));
   const pinDots = pins
     .map((p, idx) => {
-      const cls = p.precision === "user_bookmark" ? "pin-user" : p.is_active ? "pin-active" : "pin-ref";
+      const isPing = p.pin_kind === "ping" || p.status === "user_bookmark";
+      const isRep =
+        !isPing &&
+        (Boolean(p.is_repeatable) ||
+          p.pin_kind === "repeatable" ||
+          ["일일", "일간", "주간", "월간", "반복"].includes(p.cadence || ""));
+      const kindCls = isPing ? "pin-ping" : isRep ? "pin-repeatable" : "pin-story";
+      const calCls = !isPing && p.precision === "user_bookmark" ? "pin-user" : "";
+      const cadTag = isPing
+        ? "[내 핑] "
+        : isRep
+          ? `[${p.cadence && p.cadence !== "탐험" ? p.cadence : "반복"}] `
+          : "[스토리] ";
       const isSel = !selBm && idx === state.selectedPinIdx;
       return `
         <button
           type="button"
-          class="map-pin-dot ${cls} ${isSel ? "selected" : ""}"
-          style="left:${(p.nx * 100).toFixed(2)}%; top:${(p.ny * 100).toFixed(2)}%; transform:translate(-50%,-50%) scale(${invScale.toFixed(3)})"
+          class="map-pin-dot ${kindCls} ${calCls} ${isSel ? "selected" : ""}"
+          style="left:${(p.nx * 100).toFixed(2)}%; top:${(p.ny * 100).toFixed(2)}%; ${!p.is_active ? "opacity:0.84;" : ""} transform:translate(-50%,-50%) scale(${invScale.toFixed(3)})"
           data-pin-idx="${idx}"
-          title="${esc(p.title_ko)} — ${esc(p.landmark_ko)}"
+          title="${esc(cadTag + p.title_ko)} — ${esc(p.landmark_ko)}"
         >${idx + 1}</button>
       `;
     })
@@ -231,6 +363,33 @@ export function renderQuestsAndMapView(root, ctx) {
     `
     : "";
 
+  const tempBookmarkDots = tempBookmarks
+    .map((tbm) => {
+      const isSel = selTemp && selTemp.temp_id === tbm.temp_id;
+      return `
+        <button
+          type="button"
+          class="map-bookmark-dot map-temp-bookmark-dot ${isSel ? "selected" : ""}"
+          style="left:${(tbm.nx * 100).toFixed(2)}%; top:${(tbm.ny * 100).toFixed(2)}%; --bm-color:${esc(tbm.color_hex || "#FF4757")}; transform:translate(-50%,-50%) scale(${invScale.toFixed(3)})"
+          data-temp-bm-id="${tbm.temp_id}"
+          title="[내 핑 · 임시] ${esc(tbm.label)} (${esc(tbm.bearing_ko)} ${tbm.bearing_deg}°)"
+        >${esc(tbm.symbol || "◈")}</button>
+      `;
+    })
+    .join("");
+
+  const playerDot = playerPos
+    ? `
+      <div
+        class="map-player-dot"
+        style="left:${(playerPos.nx * 100).toFixed(2)}%; top:${(playerPos.ny * 100).toFixed(2)}%; transform:translate(-50%,-50%) scale(${invScale.toFixed(3)})"
+        title="최근 감지된 내 위치 (${playerPos.nx.toFixed(3)}, ${playerPos.ny.toFixed(3)})"
+      >▲</div>
+    `
+    : "";
+
+  const lootOverlay = renderMapItemSpawnsOverlay(state, esc, invScale);
+  const lootSearchBar = renderMapLootSearchBar(state, esc);
   const calBanner = state.calibratingPin
     ? `
       <div class="panel" style="margin-bottom:10px; padding:10px 12px; border-color:var(--amber); background:rgba(245,158,11,0.12)">
@@ -272,7 +431,32 @@ export function renderQuestsAndMapView(root, ctx) {
     `
     : "";
 
-  const detailCard = selBm
+  const tempModeBanner = state.tempBookmarkMode
+    ? `
+      <div class="panel" style="margin-bottom:10px; padding:10px 12px; border-color:#FB7185; background:rgba(251,113,133,0.11)">
+        <div class="row-between" style="margin-bottom:6px">
+          <span style="color:#FB7185; font-weight:700">◈ 이번 세션 임시 북마크 추가 — 지도를 클릭해 찍으세요 (SQLite 미저장 · 상단 방향 HUD 즉시 표시)</span>
+          <button type="button" class="btn btn-ghost btn-sm" id="btn-cancel-temp-bm">취소</button>
+        </div>
+        <input id="temp-bm-label" class="text-input" placeholder="임시 북마크 이름 (비워두면 임시 #1 자동 지정)" value="${esc(state.tempBmLabel || "")}" style="font-size:12px; width:100%" />
+      </div>
+    `
+    : "";
+
+  const detailCard = selTemp
+    ? `
+      <div class="panel" style="margin-top:12px; border-color:#FB7185">
+        <div class="row-between" style="margin-bottom:6px">
+          <div>
+            <strong style="color:#FB7185">${esc(selTemp.symbol || "◈")} [임시] ${esc(selTemp.label)}</strong>
+            <div class="muted" style="font-size:12px">이번 세션 한정 임시 북마크 · 방위 ${esc(selTemp.bearing_ko)} (${selTemp.bearing_deg}°) · 인게임 방향 HUD 연동</div>
+          </div>
+          <button type="button" class="btn btn-ghost btn-sm" id="btn-delete-temp-bm" style="color:var(--red)">삭제</button>
+        </div>
+        <div class="muted mono" style="font-size:11px">좌표 (${selTemp.nx.toFixed(3)}, ${selTemp.ny.toFixed(3)}) · 인게임 지도에서는 휠클릭/Alt+T 또는 Del/Alt+X로 즉시 삭제</div>
+      </div>
+    `
+    : selBm
     ? `
       <div class="panel" style="margin-top:12px; border-color:${esc(selBm.color_hex)}">
         <div class="row-between" style="margin-bottom:6px">
@@ -291,10 +475,10 @@ export function renderQuestsAndMapView(root, ctx) {
     `
     : selPin
       ? `
-      <div class="panel" style="margin-top:12px">
+      <div class="panel" style="margin-top:12px; border-color:${selPin.color_hex || (selPin.is_repeatable ? "#53B4FF" : "#53F291")}66">
         <div class="row-between" style="margin-bottom:6px">
           <div>
-            <strong>#${state.selectedPinIdx + 1} ${esc(selPin.title_ko)}</strong>
+            <strong><span style="color:${selPin.color_hex || (selPin.is_repeatable ? "#53B4FF" : "#53F291")}">[${esc(selPin.is_repeatable ? (selPin.cadence && selPin.cadence !== "탐험" ? selPin.cadence : "반복") : "스토리")}]</span> #${state.selectedPinIdx + 1} ${esc(selPin.title_ko)}</strong>
             <div class="muted" style="font-size:12px">${esc(selPin.giver)}${selPin.chain_label ? ` · ${esc(selPin.chain_label)}` : ""} · ${esc(selPin.landmark_ko)}</div>
           </div>
           <div class="chip-row" style="gap:6px">
@@ -307,6 +491,11 @@ export function renderQuestsAndMapView(root, ctx) {
           </div>
         </div>
         <div style="font-size:12.5px; color:var(--text-1); white-space:pre-line">${esc(selPin.summary_ko)}</div>
+        ${
+          selPin.tip_ko
+            ? `<div style="font-size:12px; line-height:1.45; margin-top:7px; color:#FDE68A; background:rgba(251,191,36,0.09); border-left:3px solid #FBBF24; padding:6px 9px; border-radius:4px">💡 <strong>실전 팁:</strong> ${esc(selPin.tip_ko)}</div>`
+            : ""
+        }
         ${
           selPin.stock_lines?.length
             ? `<div class="chip-row" style="margin-top:8px; gap:6px; flex-wrap:wrap">${selPin.stock_lines
@@ -337,14 +526,48 @@ export function renderQuestsAndMapView(root, ctx) {
     `
     : `<div class="muted" style="margin-top:10px; font-size:11.5px">아직 영구 북마크가 없습니다. [+ 영구 북마크] 버튼이나 인게임 지도에서 <kbd>Alt+B</kbd>(설정에서 휠클릭·B·; 등 변경 가능)로 바로 찍을 수 있습니다.</div>`;
 
-  const wrapModeCls = state.calibratingPin ? "calibrating" : state.bookmarkMode ? "bookmarking" : "";
+  const tempListBar = tempBookmarks.length
+    ? `
+      <div style="margin-top:10px">
+        <div class="row-between" style="margin-bottom:6px">
+          <span class="muted" style="font-size:11.5px">이번 세션 임시 북마크 (${tempBookmarks.length}개 · 인게임 방향 HUD 표시 중)</span>
+          <button type="button" class="btn btn-ghost btn-sm" id="btn-clear-temp-bms" style="color:#FB7185">임시 전체 지우기</button>
+        </div>
+        <div class="chip-row" style="gap:6px; flex-wrap:wrap">
+          ${tempBookmarks
+            .map(
+              (t) => `
+              <button type="button" class="chip ${selTemp && selTemp.temp_id === t.temp_id ? "active" : ""}" data-temp-bm-id="${t.temp_id}" style="border-color:#FB718566">
+                <span style="color:#FB7185">${esc(t.symbol || "◈")}</span> [임시] ${esc(t.label)}
+              </button>`
+            )
+            .join("")}
+        </div>
+      </div>
+    `
+    : "";
+
+  const wrapModeCls = state.calibratingPin ? "calibrating" : (state.bookmarkMode || state.tempBookmarkMode) ? "bookmarking" : "";
 
   root.innerHTML = `
     <div class="toolbar" style="margin-bottom:12px; gap:8px; flex-wrap:wrap">
-      <div class="chip-row" style="gap:6px">
+      <div class="chip-row" style="gap:6px; flex-wrap:wrap">
         <button type="button" class="chip ${state.questFilter === "CHAIN" ? "active" : ""}" data-qfilt="CHAIN">스토리 체인</button>
         <button type="button" class="chip ${state.questFilter === "ACTIVE" ? "active" : ""}" data-qfilt="ACTIVE">진행 중만</button>
         <button type="button" class="chip ${state.questFilter === "ALL" ? "active" : ""}" data-qfilt="ALL">전체 (일간/주간 포함)</button>
+        <button
+          type="button"
+          class="btn btn-ghost btn-sm"
+          data-reset-cadence="daily"
+          style="border-color:${activeDailyCount > 0 ? "rgba(251,113,133,0.6)" : "var(--border)"}; color:${activeDailyCount > 0 ? "#FB7185" : "var(--text-1)"}"
+          title="지나간 미완료·완료 일일 퀘스트를 한 번에 초기화합니다 (1클릭 되돌리기 가능)"
+        >🔄 일퀘 리셋${activeDailyCount > 0 ? ` (${activeDailyCount})` : ""}</button>
+        ${
+          activeWeeklyCount > 0
+            ? `<button type="button" class="btn btn-ghost btn-sm" data-reset-cadence="weekly" style="border-color:rgba(251,191,36,0.5); color:#FBBF24" title="진행 중인 주간·월간 반복 퀘스트 초기화">🔄 주간 리셋 (${activeWeeklyCount})</button>`
+            : ""
+        }
+        <button type="button" class="btn btn-ghost btn-sm" id="btn-undo-quest-batch" title="직전 퀘스트 리셋·동기화·상태 변경 되돌리기">↩ 되돌리기</button>
       </div>
       <label class="muted" style="display:flex; align-items:center; gap:6px; cursor:pointer; margin-left:auto">
         <input id="chk-show-passed" type="checkbox" ${state.showPassedChain ? "checked" : ""} /> 완료·선행 퀘스트 펼치기
@@ -367,6 +590,7 @@ export function renderQuestsAndMapView(root, ctx) {
                       .join("")}
                   </div>
                   <div class="chip-row" style="gap:6px; align-items:center">
+                    <button type="button" class="btn btn-ghost btn-sm" id="btn-add-temp-bm" style="border-color:#FF475788; color:#FF4757">+ 내 핑 (임시)</button>
                     <button type="button" class="btn btn-primary btn-sm" id="btn-add-bm">+ 영구 북마크</button>
                     <button type="button" class="btn btn-ghost btn-sm" id="btn-zoom-out" title="축소">−</button>
                     <span class="mono muted" id="map-zoom-pct" style="font-size:11.5px; min-width:38px; text-align:center">${Math.round(mv.zoom * 100)}%</span>
@@ -374,12 +598,15 @@ export function renderQuestsAndMapView(root, ctx) {
                     <button type="button" class="btn btn-ghost btn-sm" id="btn-zoom-reset" title="원본 배율">100%</button>
                   </div>
                 </div>
-                <div class="muted" style="font-size:11px; margin-bottom:6px">
-                  🟢 진행 퀘스트 · 🔵 참고 · 🟡 보정 핀 · ★▲◆ 영구 북마크 · 휠 확대/드래그 이동 · 인게임 ] 지도 확대·이동 자동 연동
+                <div class="muted" style="font-size:11px; margin-bottom:8px">
+                  <span style="color:#53F291">● 스토리 퀘스트(초록)</span> · <span style="color:#53B4FF">● 일일·주간·반복 퀘스트(파랑)</span> · <span style="color:#FF4757">● 내 핑(빨강 · 임시 ◈ 휠클릭/Alt+T · 영구 ★ Alt+B)</span> · <span style="color:#FF4D6D">▲ 내 위치</span> · 호버 삭제(Del/Alt+X) · 자동/수동(Alt+])
                 </div>
                 ${mfLayerBar}
+                ${lootSearchBar}
+                ${lootOverlay.barHtml}
                 ${calBanner}
                 ${bmModeBanner}
+                ${tempModeBanner}
                 <div class="map-canvas-wrap ${wrapModeCls}" id="map-canvas-wrap">
                   <div class="map-zoom-stage" id="map-zoom-stage" style="transform:translate(${mv.tx}px, ${mv.ty}px) scale(${mv.zoom})">
                     ${
@@ -388,11 +615,15 @@ export function renderQuestsAndMapView(root, ctx) {
                         : `<div class="empty-state" style="padding:80px 20px">Import/지도 폴더에 지도 PNG를 두면 여기에 표시됩니다.</div>`
                     }
                     ${mfPinDots}
+                    ${lootOverlay.dotsHtml}
                     ${pinDots}
                     ${bookmarkDots}
+                    ${tempBookmarkDots}
+                    ${playerDot}
                   </div>
                 </div>
                 ${detailCard}
+                ${tempListBar}
                 ${bmListBar}
               </div>
             </div>
@@ -424,20 +655,73 @@ export function renderQuestsAndMapView(root, ctx) {
       }
     });
   });
+  root.querySelectorAll("[data-reset-quest]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const qk = btn.dataset.resetQuest;
+      if (!qk) return;
+      try {
+        const res = await api.resetQuests({
+          quest_keys: [qk],
+          expected_profile_id: state.activeProfileId,
+        });
+        toast(res.message || "퀘스트를 초기화했습니다.");
+        await loadCoreState();
+        await loadCurrentViewData();
+        renderView();
+      } catch (err) {
+        toast(err.message, "err");
+      }
+    });
+  });
+  root.querySelectorAll("[data-reset-cadence]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const cad = btn.dataset.resetCadence || "daily";
+      try {
+        const res = await api.resetQuests({
+          cadence: cad,
+          include_completed: true,
+          expected_profile_id: state.activeProfileId,
+        });
+        toast(res.message);
+        await loadCoreState();
+        await loadCurrentViewData();
+        renderView();
+      } catch (err) {
+        toast(err.message, "err");
+      }
+    });
+  });
+  root.querySelector("#btn-undo-quest-batch")?.addEventListener("click", async () => {
+    try {
+      const res = await api.undoQuests({ expected_profile_id: state.activeProfileId });
+      toast(res.message);
+      await loadCoreState();
+      await loadCurrentViewData();
+      renderView();
+    } catch (err) {
+      toast(err.message, "err");
+    }
+  });
   root.querySelectorAll("[data-map-tab]").forEach((btn) => {
     btn.addEventListener("click", async () => {
       state.selectedMapId = btn.dataset.mapTab;
       state.selectedPinIdx = 0;
       state.selectedBookmarkId = null;
+      state.selectedTempBookmarkId = null;
       state.calibratingPin = null;
       state.bookmarkMode = null;
+      state.tempBookmarkMode = false;
       state.mapView = { zoom: 1.0, tx: 0, ty: 0 };
-      const [mRes, mfMapRes] = await Promise.all([
+      const [mNext, mfMapRes, spNext, locHints] = await Promise.all([
         api.mapPins(state.selectedMapId),
         api.metaforgeMapIntel(state.selectedMapId, ["hg-navigation", "hg-quest", "hg-gathering"]).catch(() => null),
+        state.mapLootItemId ? api.mapItemSpawns(state.selectedMapId, state.mapLootItemId).catch(() => null) : Promise.resolve(null),
+        api.searchLocationItems({ q: state.mapLootQuery || "", map_id: state.selectedMapId, limit: 12 }).catch(() => null),
       ]);
-      state.mapData = mRes;
+      state.mapData = mNext;
       state.metaforgeMapIntel = mfMapRes;
+      if (state.mapLootItemId) state.mapItemSpawns = spNext;
+      if (locHints?.items) state.mapLootSearchResults = locHints.items;
       renderView();
     });
   });
@@ -448,11 +732,13 @@ export function renderQuestsAndMapView(root, ctx) {
       renderView();
     });
   });
+  bindMapLootLayerEvents(root, ctx);
   root.querySelectorAll("[data-pin-idx]").forEach((btn) => {
     btn.addEventListener("click", (e) => {
       e.stopPropagation();
-      if (state.calibratingPin || state.bookmarkMode) return;
+      if (state.calibratingPin || state.bookmarkMode || state.tempBookmarkMode) return;
       state.selectedBookmarkId = null;
+      state.selectedTempBookmarkId = null;
       state.selectedPinIdx = Number(btn.dataset.pinIdx);
       renderView();
     });
@@ -460,8 +746,18 @@ export function renderQuestsAndMapView(root, ctx) {
   root.querySelectorAll("[data-bm-id]").forEach((btn) => {
     btn.addEventListener("click", (e) => {
       e.stopPropagation();
-      if (state.calibratingPin || state.bookmarkMode) return;
+      if (state.calibratingPin || state.bookmarkMode || state.tempBookmarkMode) return;
+      state.selectedTempBookmarkId = null;
       state.selectedBookmarkId = Number(btn.dataset.bmId);
+      renderView();
+    });
+  });
+  root.querySelectorAll("[data-temp-bm-id]").forEach((btn) => {
+    btn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      if (state.calibratingPin || state.bookmarkMode || state.tempBookmarkMode) return;
+      state.selectedBookmarkId = null;
+      state.selectedTempBookmarkId = Number(btn.dataset.tempBmId);
       renderView();
     });
   });
@@ -473,6 +769,7 @@ export function renderQuestsAndMapView(root, ctx) {
     state.calibratingPin = {
       map_id: state.selectedMapId,
       quest_id: selPin.quest_id,
+      pin_id: selPin.pin_id || "",
       title_ko: selPin.title_ko,
     };
     renderView();
@@ -484,7 +781,11 @@ export function renderQuestsAndMapView(root, ctx) {
   root.querySelector("#btn-reset-cal")?.addEventListener("click", async () => {
     if (!selPin) return;
     try {
-      const res = await api.resetMapPinOverride({ map_id: state.selectedMapId, quest_id: selPin.quest_id });
+      const res = await api.resetMapPinOverride({
+        map_id: state.selectedMapId,
+        quest_id: selPin.quest_id,
+        pin_id: selPin.pin_id || "",
+      });
       state.mapData = res.map;
       toast(res.message);
       renderView();
@@ -511,12 +812,49 @@ export function renderQuestsAndMapView(root, ctx) {
 
   root.querySelector("#btn-add-bm")?.addEventListener("click", () => {
     state.calibratingPin = null;
+    state.tempBookmarkMode = false;
     if (state.bookmarkMode && !state.bookmarkMode.relocateId) {
       state.bookmarkMode = null;
     } else {
       state.bookmarkMode = { map_id: state.selectedMapId, relocateId: null };
     }
     renderView();
+  });
+  root.querySelector("#btn-add-temp-bm")?.addEventListener("click", () => {
+    state.calibratingPin = null;
+    state.bookmarkMode = null;
+    state.tempBookmarkMode = !state.tempBookmarkMode;
+    renderView();
+  });
+  root.querySelector("#btn-cancel-temp-bm")?.addEventListener("click", () => {
+    state.tempBookmarkMode = false;
+    renderView();
+  });
+  root.querySelector("#temp-bm-label")?.addEventListener("input", (e) => {
+    state.tempBmLabel = e.target.value;
+  });
+  root.querySelector("#btn-delete-temp-bm")?.addEventListener("click", async () => {
+    if (!selTemp) return;
+    try {
+      const res = await api.deleteTempMapBookmark(selTemp.temp_id);
+      state.selectedTempBookmarkId = null;
+      state.mapData = res.map || (await api.mapPins(state.selectedMapId));
+      toast(res.message);
+      renderView();
+    } catch (err) {
+      toast(err.message, "err");
+    }
+  });
+  root.querySelector("#btn-clear-temp-bms")?.addEventListener("click", async () => {
+    try {
+      const res = await api.clearTempMapBookmarks(state.selectedMapId);
+      state.selectedTempBookmarkId = null;
+      state.mapData = res.map || (await api.mapPins(state.selectedMapId));
+      toast(res.message);
+      renderView();
+    } catch (err) {
+      toast(err.message, "err");
+    }
   });
   root.querySelector("#btn-cancel-bm")?.addEventListener("click", () => {
     state.bookmarkMode = null;
@@ -565,7 +903,7 @@ export function renderQuestsAndMapView(root, ctx) {
     const zLbl = root.querySelector("#map-zoom-pct");
     if (zLbl) zLbl.textContent = `${Math.round(mv.zoom * 100)}%`;
     const isc = (1 / Math.max(1, Math.sqrt(mv.zoom))).toFixed(3);
-    stageEl.querySelectorAll(".map-pin-dot, .map-bookmark-dot, .map-mf-dot").forEach((el) => {
+    stageEl.querySelectorAll(".map-pin-dot, .map-bookmark-dot, .map-player-dot, .map-mf-dot").forEach((el) => {
       el.style.transform = `translate(-50%,-50%) scale(${isc})`;
     });
   };
@@ -649,10 +987,32 @@ export function renderQuestsAndMapView(root, ctx) {
       draggedDist = 0;
       return;
     }
-    if (!state.calibratingPin && !state.bookmarkMode) return;
+    if (!state.calibratingPin && !state.bookmarkMode && !state.tempBookmarkMode) return;
     const rect = (stageEl || wrapEl).getBoundingClientRect();
     const nx = Math.max(0.01, Math.min(0.99, (e.clientX - rect.left) / rect.width));
     const ny = Math.max(0.01, Math.min(0.99, (e.clientY - rect.top) / rect.height));
+
+    if (state.tempBookmarkMode) {
+      const lbl = (root.querySelector("#temp-bm-label")?.value || state.tempBmLabel || "").trim();
+      state.tempBookmarkMode = false;
+      state.tempBmLabel = "";
+      try {
+        const res = await api.saveTempMapBookmark({
+          map_id: state.selectedMapId,
+          nx: Number(nx.toFixed(4)),
+          ny: Number(ny.toFixed(4)),
+          label: lbl,
+        });
+        state.mapData = res.map;
+        state.selectedBookmarkId = null;
+        state.selectedTempBookmarkId = res.temp_bookmark?.temp_id || null;
+        toast(res.message);
+        renderView();
+      } catch (err) {
+        toast(err.message, "err");
+      }
+      return;
+    }
 
     if (state.calibratingPin) {
       const target = state.calibratingPin;
@@ -661,6 +1021,7 @@ export function renderQuestsAndMapView(root, ctx) {
         const res = await api.saveMapPinOverride({
           map_id: target.map_id,
           quest_id: target.quest_id,
+          pin_id: target.pin_id || "",
           nx: Number(nx.toFixed(4)),
           ny: Number(ny.toFixed(4)),
           label: target.title_ko,

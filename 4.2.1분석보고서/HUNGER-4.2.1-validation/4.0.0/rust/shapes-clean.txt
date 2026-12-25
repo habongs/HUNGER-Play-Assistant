@@ -1,0 +1,16 @@
+running 1 test
+template counts (64, 0)
+base hit 64 wrong 0 uncertain 0 none 0 ms 9.383
+corner hit 64 wrong 0 uncertain 0 none 0 ms 10.785
+shift1 hit 64 wrong 0 uncertain 0 none 0 ms 10.018
+shift2 hit 64 wrong 0 uncertain 0 none 0 ms 11.639
+shift3 hit 15 wrong 0 uncertain 49 none 0 ms 9.921
+shift4 hit 2 wrong 0 uncertain 57 none 5 ms 12.893
+dark hit 56 wrong 0 uncertain 0 none 8 ms 10.562
+light hit 64 wrong 0 uncertain 0 none 0 ms 12.937
+novel hit 0 wrong 0 uncertain 2 none 62 ms 10.987
+tint hit 0 wrong 64 uncertain 0 none 0 ms 11.218
+test compare ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.32s
+

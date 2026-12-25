@@ -95,6 +95,26 @@
       "에임·반동·적 위치·사운드 시각화 등 전투 관련 기능은 0%입니다."
     ]
   },
+  "rules": {
+    "has_characters": false,
+    "default_character_key": "",
+    "has_safe_pocket": false,
+    "death_safe_pocket_behavior": "none",
+    "map_scale_meters": 500.0
+  },
+  "capabilities": {
+    "in_game_overlay": false,
+    "quest_ocr": false,
+    "maps": false,
+    "map_pins": false,
+    "compass_hud": false,
+    "growth": false,
+    "growth_planner": false,
+    "cosmetics": false,
+    "professions": false,
+    "safe_pocket": false,
+    "characters": false
+  },
   "metadata": {
     "engine": "IW Engine / Generic FPS",
     "steam_app_id": "",

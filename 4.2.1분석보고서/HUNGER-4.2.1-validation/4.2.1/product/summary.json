@@ -1,0 +1,119 @@
+{
+  "same_client_methods": false,
+  "client_files": 13,
+  "changed_web_files": [
+    "web_ui/api.js",
+    "web_ui/app.js",
+    "web_ui/index.html",
+    "web_ui/settings_drawer.js",
+    "web_ui/styles.css",
+    "web_ui/views/growth_view.js",
+    "web_ui/views/quests_map_view.js"
+  ],
+  "all": {
+    "total": 96,
+    "rust_status": {
+      "matched_unverified": 90,
+      "fixed_core_payload": 6
+    },
+    "old_python": 94,
+    "new_python": 94,
+    "missing_rust": [],
+    "fixed_rust": [
+      "shopStatus",
+      "samples",
+      "setSampleHotkey",
+      "setSampleWatch",
+      "importSampleFolder",
+      "deleteSample"
+    ]
+  },
+  "used": {
+    "total": 80,
+    "rust_status": {
+      "matched_unverified": 78,
+      "fixed_core_payload": 2
+    },
+    "old_python": 78,
+    "new_python": 78,
+    "missing_rust": [],
+    "fixed_rust": [
+      "samples",
+      "setSampleHotkey"
+    ]
+  },
+  "unused": [
+    "equipment",
+    "masteryPlan",
+    "shopStatus",
+    "deleteRaid",
+    "professions",
+    "professionMaterials",
+    "saveCraftingRecipe",
+    "cosmetics",
+    "deleteCosmetic",
+    "setSampleWatch",
+    "importSampleFolder",
+    "deleteSample",
+    "mapBookmarks",
+    "depositTriage",
+    "metaforgeQuests",
+    "itemLocations"
+  ],
+  "scope": "Static JS request names vs Python and Rust method/path declarations. Fixed core means feature-specific response data empty/constant. Matched routes are not necessarily functional. Call sites are literal api.method(...) occurrences in other JS files.",
+  "game_pack": {
+    "template_game": {
+      "metadata": {
+        "engine": "Generic",
+        "steam_app_id": "",
+        "game_build": "Template v1",
+        "non_combat_policy": true,
+        "supports_maps": false,
+        "supports_growth": false,
+        "supports_weapon_locker": false
+      },
+      "capabilities": null,
+      "overlay": "allowed_opt_in",
+      "price": 1000
+    },
+    "hunger": {
+      "metadata": {
+        "engine": "Unreal Engine 5",
+        "steam_app_id": "1752080",
+        "game_build": "Early Access 1.0 Hotfix 2 (Steam Build 27261870)",
+        "non_combat_policy": true
+      },
+      "capabilities": null,
+      "overlay": "allowed_opt_in",
+      "price": 1000
+    },
+    "tactical_fps": {
+      "metadata": {
+        "engine": "IW Engine / Generic FPS",
+        "steam_app_id": "",
+        "game_build": "Second-Screen Safe Meta Tracker Pack v1",
+        "non_combat_policy": true,
+        "supports_maps": false,
+        "supports_growth": false,
+        "supports_weapon_locker": false
+      },
+      "capabilities": null,
+      "overlay": "second_screen_only",
+      "price": 5000
+    },
+    "tarkov": {
+      "metadata": {
+        "engine": "Unity",
+        "steam_app_id": "",
+        "game_build": "Reference Pack v1 (FIR / Hideout / Flea Slot Value)",
+        "non_combat_policy": true,
+        "supports_maps": false,
+        "supports_growth": false,
+        "supports_weapon_locker": false
+      },
+      "capabilities": null,
+      "overlay": "allowed_opt_in",
+      "price": 25000
+    }
+  }
+}

@@ -195,6 +195,28 @@ class TestV280MasteryClickAndEscAutoRescan(unittest.TestCase):
                 blank = np.full((1080, 1920, 3), 18, dtype=np.uint8)
                 ctrl._finish_ok(ctrl._generation, 1234, (0, 0, 1920, 1080), blank, [], None, auto_trigger=True, reason="esc_back_to_overview")
                 self.assertFalse(ctrl.visible)
+
+                # Full _start_scan background worker thread E2E test (catches any missing import or worker exception!)
+                import time
+                from unittest.mock import patch
+
+                fake_frame = np.full((240, 360, 3), 20, dtype=np.uint8)
+                with patch("growth_scan_overlay.capture_window_region_bgr_fast", return_value=fake_frame), patch(
+                    "games.hunger.growth_ocr._ocr_bgr_boxes",
+                    return_value=[
+                        {"text": "기교", "x": 40, "y": 40, "w": 50, "h": 24},
+                        {"text": "신체", "x": 120, "y": 40, "w": 50, "h": 24},
+                        {"text": "생존", "x": 200, "y": 40, "w": 50, "h": 24},
+                    ],
+                ), patch("games.hunger.growth_ocr._read_mastery_points_from_right_panel", return_value=2):
+                    ctrl._start_scan(1234, (0, 0, 360, 240), from_button=True, auto_trigger=False, reason="unit_worker_e2e")
+                    deadline = time.monotonic() + 3.0
+                    while ctrl._busy and time.monotonic() < deadline:
+                        root.update()
+                        time.sleep(0.02)
+                    root.update()
+                    self.assertFalse(ctrl._busy)
+                    self.assertEqual(ctrl._last_screen_kind, "mastery_overview")
                 ctrl.destroy()
             finally:
                 root.destroy()

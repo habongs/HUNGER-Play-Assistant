@@ -23,6 +23,7 @@ from __future__ import annotations
 import ctypes
 from ctypes import wintypes
 from dataclasses import dataclass
+from functools import lru_cache
 import queue
 import sys
 import threading
@@ -32,9 +33,15 @@ from typing import Any, Callable
 
 from core.app_log import get_logger
 from core.frame_broker import SharedFrameBroker
+from core.inventory_mirror import SHARED_INVENTORY_MIRROR
 from core.overlay_engine import ArgbOverlaySurface, ArgbPainter, HAS_PIL, enforce_clickthrough_hwnd
 from hover_border import _MASK, _window_api, exclude_from_capture
-from quest_auto_sync import capture_window_region_bgr_fast, frame_fingerprint
+from quest_auto_sync import (
+    capture_window_region_bgr_fast,
+    frame_fingerprint,
+    frame_thumbnail_u8,
+    is_thumbnail_visually_same,
+)
 from recommendation import COSMETIC_COLOR, DEFAULT_PRICE, FUTURE_COLOR, PROFESSION_COLOR, evaluate_item
 from vision_v2 import HAS_OPENCV
 
@@ -149,23 +156,64 @@ def build_slot_marks(
     return tuple(marks)
 
 
+@lru_cache(maxsize=64)
+def _render_cached_slot_tag_pill_rgba(tag: str, color_hex: str, alpha: int) -> Any:
+    """Pre-render anti-aliased RGBA corner badge (`Q!`, `Q?`, `미`, `₩`, `보`, `스`, `직`) once per color/alpha."""
+    pw = 23 if len(tag) >= 2 else 19
+    ph = 17
+    p = ArgbPainter(pw, ph)
+    bg_a = max(48, min(238, int(round(230 * (alpha / 255.0)))))
+    p.rounded_panel(
+        0,
+        0,
+        pw - 1,
+        ph - 1,
+        radius=3,
+        fill="#0F1B20",
+        fill_alpha=bg_a,
+        outline=color_hex,
+        outline_alpha=alpha,
+        width=1,
+    )
+    p.text(pw // 2, ph // 2, tag, color=color_hex, alpha=alpha, size=11, bold=True, anchor="mm", return_bbox=False)
+    return p.image
+
+
 class FullSlotOverlayWindow:
-    """Two-layer click-through transparent Tk/Win32 overlay (WDA_EXCLUDEFROMCAPTURE):
-      - Primary layer (`win`, 100% alpha): urgent Q! / Q? / ₩ / 보 marks
-      - Future layer (`future_win`, 50% alpha = 128/255): calm future-quest ('미') yellow borders
+    """Click-through transparent slot-priority border overlay (`WDA_EXCLUDEFROMCAPTURE`):
+      - Primary Win32 backend (`_use_argb=True`): Single 32-bit Per-Pixel Premultiplied ARGB
+        `ArgbOverlaySurface` (`UpdateLayeredWindow`, ZERO `LWA_COLORKEY` so Windows 11 DX12
+        Independent Flip / MPO is never broken during chest looting or stash/shop browsing).
+      - Fallback backend (`_use_argb=False`): Two-layer Tk Canvas when Pillow is unavailable.
     """
 
     def __init__(self, root: tk.Misc, *, future_alpha: int = FUTURE_LAYER_ALPHA):
         self.future_alpha = max(32, min(255, int(future_alpha)))
-        self.win, self.canvas = self._make_layer(root)
-        self.future_win, self.future_canvas = self._make_layer(root)
+        self._use_argb = bool(sys.platform == "win32" and HAS_PIL)
+        self._surface: ArgbOverlaySurface | None = (
+            ArgbOverlaySurface("full_slot_argb", exclude_capture=True, lazy_hwnd=True)
+            if self._use_argb
+            else None
+        )
+        self.win: tk.Toplevel | None = None
+        self.canvas: tk.Canvas | None = None
+        self.future_win: tk.Toplevel | None = None
+        self.future_canvas: tk.Canvas | None = None
         self._visible = False
         self._last_signature: tuple | None = None
-        if sys.platform == "win32":
-            self.api = _window_api()
-            for w in (self.win, self.future_win):
-                w.attributes("-transparentcolor", _MASK)
-                w.update_idletasks()
+        self._layer_alpha: dict[int, int] = {}
+        self._layer_rect: dict[int, tuple[int, int, int, int]] = {}
+        self._layer_shown: set[int] = set()
+        if not self._use_argb:
+            self.win, self.canvas = self._make_layer(root)
+            self.future_win, self.future_canvas = self._make_layer(root)
+            if sys.platform == "win32":
+                self.api = _window_api()
+                for w in (self.win, self.future_win):
+                    w.attributes("-transparentcolor", _MASK)
+                    w.update_idletasks()
+            else:
+                self.api = None
         else:
             self.api = None
 
@@ -193,6 +241,7 @@ class FullSlotOverlayWindow:
         alpha: int = 255,
     ) -> bool:
         if not marks:
+            self._layer_shown.discard(id(win))
             try:
                 win.withdraw()
             except tk.TclError:
@@ -210,6 +259,7 @@ class FullSlotOverlayWindow:
         ow = min(left + width, max_x) - ox
         oh = min(top + height, max_y) - oy
         if ow < 10 or oh < 10:
+            self._layer_shown.discard(id(win))
             try:
                 win.withdraw()
             except tk.TclError:
@@ -237,29 +287,38 @@ class FullSlotOverlayWindow:
                 )
 
         user = self.api
-        hwnd = user.GetAncestor(win.winfo_id(), 2)
+        hwnd = int(user.GetAncestor(win.winfo_id(), 2) or 0)
         if not hwnd:
             raise ctypes.WinError(ctypes.get_last_error())
         # WS_EX_NOACTIVATE | WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_TRANSPARENT
         required = 0x08000000 | 0x80000 | 0x80 | 0x20
-        user.SetWindowLongW(hwnd, -20, user.GetWindowLongW(hwnd, -20) | required)
-        if user.GetWindowLongW(hwnd, -20) & required != required:
-            self.hide()
-            raise RuntimeError("클릭 통과 스타일을 적용할 수 없어 전체 슬롯 오버레이를 숨겼습니다.")
-        # Combined color-key transparency + per-layer alpha (50% = 128 for future quests).
-        if alpha < 255:
+        cur_style = int(user.GetWindowLongW(hwnd, -20))
+        if (cur_style & required) != required:
+            user.SetWindowLongW(hwnd, -20, cur_style | required)
+            if (int(user.GetWindowLongW(hwnd, -20)) & required) != required:
+                self.hide()
+                raise RuntimeError("클릭 통과 스타일을 적용할 수 없어 전체 슬롯 오버레이를 숨겼습니다.")
+        # Apply color-key + per-layer alpha only when changed to avoid DWM layered-bitmap resets.
+        eff_alpha = int(alpha) if alpha < 255 else 255
+        if self._layer_alpha.get(hwnd) != eff_alpha:
             try:
-                user.SetLayeredWindowAttributes(hwnd, 0x00FF00FF, int(alpha), 0x03)
-            except Exception:
-                pass
-        else:
-            try:
-                user.SetLayeredWindowAttributes(hwnd, 0x00FF00FF, 255, 0x01)
+                if eff_alpha < 255:
+                    user.SetLayeredWindowAttributes(hwnd, 0x00FF00FF, eff_alpha, 0x03)
+                else:
+                    user.SetLayeredWindowAttributes(hwnd, 0x00FF00FF, 255, 0x01)
+                self._layer_alpha[hwnd] = eff_alpha
             except Exception:
                 pass
         exclude_from_capture(user, hwnd)
-        if not user.SetWindowPos(hwnd, -1, ox, oy, ow, oh, 0x10 | 0x40):
-            raise ctypes.WinError(ctypes.get_last_error())
+        win_key = id(win)
+        was_shown = win_key in self._layer_shown
+        rect_now = (ox, oy, ow, oh)
+        if (not was_shown) or (self._layer_rect.get(win_key) != rect_now):
+            flags = 0x10 | (0x40 if not was_shown else 0)
+            if not user.SetWindowPos(hwnd, -1, ox, oy, ow, oh, flags):
+                raise ctypes.WinError(ctypes.get_last_error())
+            self._layer_rect[win_key] = rect_now
+            self._layer_shown.add(win_key)
         return True
 
     def show(self, marks: tuple[SlotOverlayMark, ...], bounds: tuple[int, int, int, int]) -> None:
@@ -277,6 +336,51 @@ class FullSlotOverlayWindow:
         if self._visible and sig == self._last_signature:
             return
 
+        if self._use_argb and self._surface is not None:
+            min_x = min(m.x for m in marks)
+            min_y = min(m.y for m in marks)
+            max_x = max(m.x + m.w for m in marks)
+            max_y = max(m.y + m.h for m in marks)
+            ox = max(left, min_x)
+            oy = max(top, min_y)
+            ow = min(left + width, max_x) - ox
+            oh = min(top + height, max_y) - oy
+            if ow < 10 or oh < 10:
+                self.hide()
+                return
+            painter = ArgbPainter(ow, oh)
+            sec_alpha = max(32, min(248, int(self.future_alpha)))
+            for m in marks:
+                rx = m.x - ox
+                ry = m.y - oy
+                if rx + m.w <= 2 or ry + m.h <= 2 or rx >= ow - 2 or ry >= oh - 2:
+                    continue
+                is_sec = m.tag in _SECONDARY_OVERLAY_TAGS
+                m_alpha = sec_alpha if is_sec else 248
+                painter.rect(
+                    rx + 2,
+                    ry + 2,
+                    rx + m.w - 3,
+                    ry + m.h - 3,
+                    fill=None,
+                    outline=m.color,
+                    outline_alpha=m_alpha,
+                    width=2,
+                )
+                if m.tag:
+                    badge_im = _render_cached_slot_tag_pill_rgba(m.tag, m.color, m_alpha)
+                    bx = max(0, min(ow - badge_im.width, rx + 3))
+                    by = max(0, min(oh - badge_im.height, ry + 3))
+                    painter.image.alpha_composite(badge_im, (bx, by))
+            if self._surface.present(painter.image, x=ox, y=oy, global_alpha=255):
+                self._visible = True
+                self._last_signature = sig
+            else:
+                self.hide()
+            return
+
+        assert self.win is not None and self.canvas is not None
+        assert self.future_win is not None and self.future_canvas is not None
         future_marks = [m for m in marks if m.tag in _SECONDARY_OVERLAY_TAGS]
         primary_marks = [m for m in marks if m.tag not in _SECONDARY_OVERLAY_TAGS]
 
@@ -290,19 +394,28 @@ class FullSlotOverlayWindow:
     def hide(self) -> None:
         self._visible = False
         self._last_signature = None
+        if self._surface is not None:
+            self._surface.hide()
+        self._layer_shown.clear()
+        self._layer_rect.clear()
         for w in (self.win, self.future_win):
-            try:
-                w.withdraw()
-            except tk.TclError:
-                pass
+            if w is not None:
+                try:
+                    w.withdraw()
+                except tk.TclError:
+                    pass
 
     def destroy(self) -> None:
         self._visible = False
+        if self._surface is not None:
+            self._surface.destroy()
+            self._surface = None
         for w in (self.win, self.future_win):
-            try:
-                w.destroy()
-            except tk.TclError:
-                pass
+            if w is not None:
+                try:
+                    w.destroy()
+                except tk.TclError:
+                    pass
 
 
 class OverlayToastWindow:
@@ -491,11 +604,13 @@ class FullSlotOverlaySession:
         self._next_check = 0.0
         self._suppressed_until = 0.0
         self._last_fp = ""
+        self._last_thumb = None
         self._last_epoch = -1
         self._last_cache_ver = -1
         self._last_db_changes = -1
-        self._last_lib_changes = -1
+        self._last_lib_ver = -1
         self._unchanged_streak = 0
+        self._empty_marks_streak = 0
         self._pending: tuple[int, int, tuple[int, int, int, int], queue.SimpleQueue] | None = None
         self.last_analysis: ScreenAnalysis | None = None
         self.last_marks: tuple[SlotOverlayMark, ...] = ()
@@ -511,6 +626,7 @@ class FullSlotOverlaySession:
         self.generation += 1
         self._pending = None
         self._last_fp = ""
+        self._last_thumb = None
         self.overlay.hide()
 
     def suppress_for(self, duration_sec: float = 0.65, *, now: float | None = None) -> None:
@@ -523,7 +639,13 @@ class FullSlotOverlaySession:
         self._suppressed_until = max(self._suppressed_until, until)
         self._next_check = max(self._next_check, until)
 
-    def _submit(self, hwnd: int, bounds: tuple[int, int, int, int]) -> None:
+    def _submit(
+        self,
+        hwnd: int,
+        bounds: tuple[int, int, int, int],
+        *,
+        cursor_pt: tuple[int, int] | None = None,
+    ) -> None:
         if self.engine is None:
             return
         self.generation += 1
@@ -532,17 +654,37 @@ class FullSlotOverlaySession:
         q: queue.SimpleQueue = queue.SimpleQueue()
         self._pending = (gen, epoch, bounds, q)
         prev_fp = self._last_fp
+        prev_thumb = self._last_thumb
+        cur_lib_ver = getattr(self.store, "icon_template_version", self.store.db.total_changes)
         force_reval = (
             epoch != self._last_epoch
             or getattr(self.store, "_cache_version", 0) != self._last_cache_ver
-            or self.store.db.total_changes != self._last_db_changes
+            or cur_lib_ver != self._last_lib_ver
         )
 
-        # Reload learned templates ONLY when SQLite actually changed (avoids 700KB JSON decode every tick!).
-        cur_changes = self.store.db.total_changes
-        if cur_changes != self._last_lib_changes:
+        # Reload learned templates ONLY when icon/template settings actually changed
+        # (prevents 115ms reload & 800ms layout-cache invalidation on capacity/quest/stash writes!).
+        if cur_lib_ver != self._last_lib_ver:
             self.engine.library.reload()
-            self._last_lib_changes = cur_changes
+            self._last_lib_ver = cur_lib_ver
+        eng_ver = getattr(self.engine.library, "version", cur_lib_ver)
+        takes_cursor = bool(
+            VisionV2Engine is not None and isinstance(self.engine, VisionV2Engine)
+        )
+
+        def _run_analyze(img: Any) -> ScreenAnalysis:
+            if takes_cursor:
+                return self.engine.analyze_screen(
+                    img,
+                    evaluate_hints=False,
+                    use_cache=True,
+                    read_qty=False,
+                    read_bag_qty=True,
+                    cursor_pt=cursor_pt,
+                )
+            return self.engine.analyze_screen(
+                img, evaluate_hints=False, use_cache=True, read_qty=False, read_bag_qty=True
+            )
 
         def run() -> None:
             try:
@@ -555,29 +697,41 @@ class FullSlotOverlaySession:
                         q.put(("inactive", None, ""))
                         return
                     bgr = snap.bgr
-                    fp = frame_fingerprint(bgr)
+                    thumb = frame_thumbnail_u8(bgr, size=(64, 36))
+                    if not force_reval and is_thumbnail_visually_same(
+                        thumb, prev_thumb, max_mean_diff=2.2, max_p98_diff=14.0
+                    ):
+                        q.put(("unchanged", thumb, prev_fp))
+                        return
+                    fp = frame_fingerprint(thumb if thumb is not None else bgr)
                     if fp and fp == prev_fp and not force_reval:
-                        q.put(("unchanged", None, fp))
+                        q.put(("unchanged", thumb, fp))
                         return
                     analysis, _hit = self.frame_broker.get_or_analyze_layout(
                         snap,
-                        lambda img: self.engine.analyze_screen(img, evaluate_hints=False, use_cache=True, read_qty=False),
-                        engine_version=cur_changes,
+                        _run_analyze,
+                        engine_version=eng_ver,
                     )
-                    q.put(("ok", analysis, fp))
+                    q.put(("ok", (analysis, thumb), fp))
                     return
 
                 bgr = self.capture_fn(bounds, expected_hwnd=hwnd)
                 if bgr is None:
                     q.put(("inactive", None, ""))
                     return
-                fp = frame_fingerprint(bgr)
-                if fp and fp == prev_fp and not force_reval:
-                    q.put(("unchanged", None, fp))
+                thumb = frame_thumbnail_u8(bgr, size=(64, 36))
+                if not force_reval and is_thumbnail_visually_same(
+                    thumb, prev_thumb, max_mean_diff=2.2, max_p98_diff=14.0
+                ):
+                    q.put(("unchanged", thumb, prev_fp))
                     return
-                # Skip 114-slot digit OCR (read_qty=False): borders only need item_id (~5x faster, <65ms!).
-                analysis = self.engine.analyze_screen(bgr, evaluate_hints=False, use_cache=True, read_qty=False)
-                q.put(("ok", analysis, fp))
+                fp = frame_fingerprint(thumb if thumb is not None else bgr)
+                if fp and fp == prev_fp and not force_reval:
+                    q.put(("unchanged", thumb, fp))
+                    return
+                # Skip 114-slot stash digit OCR (read_qty=False), while reading pure-NumPy bag stack qty (<0.8ms).
+                analysis = _run_analyze(bgr)
+                q.put(("ok", (analysis, thumb), fp))
             except Exception as exc:
                 q.put(("error", exc, ""))
 
@@ -602,6 +756,8 @@ class FullSlotOverlaySession:
             self.overlay.hide()
             return
         if kind == "unchanged":
+            if payload is not None:
+                self._last_thumb = payload
             self.stats["captures"] += 1
             self.stats["skipped_unchanged"] += 1
             self._unchanged_streak = min(10, self._unchanged_streak + 1)
@@ -613,7 +769,11 @@ class FullSlotOverlaySession:
             self.status(f"전체 슬롯 분석 오류: {payload}")
             return
 
-        analysis: ScreenAnalysis = payload
+        if isinstance(payload, tuple) and len(payload) == 2:
+            analysis, new_thumb = payload
+            self._last_thumb = new_thumb
+        else:
+            analysis = payload
         self.stats["captures"] += 1
         self.stats["analyses"] += 1
         self._unchanged_streak = 0
@@ -629,11 +789,21 @@ class FullSlotOverlaySession:
                     b_used = sum(1 for c in bag_g.cells if not c.empty and not c.blocked and not c.occluded)
                     from stash_planner import record_observed_capacities
 
-                    record_observed_capacities(self.store, bag_capacity=len(bag_g.cells), bag_used=b_used)
+                    record_observed_capacities(
+                        self.store, bag_capacity=len(bag_g.cells), bag_used=b_used, persist_used=False
+                    )
         except Exception:
             pass
         self._last_cache_ver = getattr(self.store, "_cache_version", 0)
         self._last_db_changes = self.store.db.total_changes
+        try:
+            SHARED_INVENTORY_MIRROR.record_analysis(
+                analysis,
+                profile_id=int(getattr(self.store, "active_profile_id", 1)),
+                source="live_overlay",
+            )
+        except Exception:
+            pass
 
         marks = build_slot_marks(
             self.store,
@@ -642,8 +812,9 @@ class FullSlotOverlaySession:
             high_price=self.high_price,
             show_neutral=self.show_neutral,
         )
-        self.last_marks = marks
         if marks:
+            self._empty_marks_streak = 0
+            self.last_marks = marks
             self.overlay.show(marks, bounds)
             self.stats["marks_shown"] = len(marks)
             q_cnt = sum(1 for m in marks if m.tag in ("Q!", "Q?"))
@@ -660,8 +831,15 @@ class FullSlotOverlaySession:
                 analysis.screen_type, len(marks), q_cnt, f_cnt, v_cnt, s_cnt, p_cnt, analysis.elapsed_ms,
             )
         else:
-            self.overlay.hide()
-            self.stats["marks_shown"] = 0
+            self._empty_marks_streak += 1
+            has_open_tooltip = getattr(analysis, "tooltip", None) is not None
+            if self.overlay.visible and has_open_tooltip and self._empty_marks_streak <= 1:
+                # Hold existing slot borders through 1 transient tooltip-occlusion frame to prevent blink
+                pass
+            else:
+                self.last_marks = ()
+                self.overlay.hide()
+                self.stats["marks_shown"] = 0
         if self.on_analysis is not None:
             self.on_analysis(analysis, bounds)
 
@@ -687,4 +865,10 @@ class FullSlotOverlaySession:
                 return
             delay = self.idle_interval_sec if self._unchanged_streak >= 2 else self.interval_sec
             self._next_check = now + delay
-            self._submit(sample.hwnd, sample.bounds)
+            pt = getattr(sample, "point", None)
+            local_pt = (
+                (int(pt[0] - sample.bounds[0]), int(pt[1] - sample.bounds[1]))
+                if (pt is not None and len(pt) == 2 and len(sample.bounds) == 4)
+                else None
+            )
+            self._submit(sample.hwnd, sample.bounds, cursor_pt=local_pt)

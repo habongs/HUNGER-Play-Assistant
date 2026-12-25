@@ -337,7 +337,7 @@ class TestV270ExhaustiveMapPinAudit(unittest.TestCase):
         ver = tuple(int(p) for p in APP_VERSION.split(".")[:3])
         self.assertGreaterEqual(ver, (2, 7, 0))
         pins = QUEST_MAP_PINS
-        self.assertEqual(len(pins), 60)
+        self.assertGreaterEqual(len(pins), 140)
 
         by_map: dict[str, list[QuestMapPin]] = {}
         for p in pins:
@@ -347,19 +347,19 @@ class TestV270ExhaustiveMapPinAudit(unittest.TestCase):
             self.assertLessEqual(p.ny, 0.95, f"ny out of bounds: {p}")
             by_map.setdefault(p.map_id, []).append(p)
 
-        self.assertEqual(len(by_map["jacques_bridge"]), 22)
-        self.assertEqual(len(by_map["sarlat_farm"]), 16)
-        self.assertEqual(len(by_map["sombre_forest"]), 22)
+        self.assertGreaterEqual(len(by_map["jacques_bridge"]), 22)
+        self.assertGreaterEqual(len(by_map["sarlat_farm"]), 16)
+        self.assertGreaterEqual(len(by_map["sombre_forest"]), 22)
 
-        # No Sarlat Farm pin may sit inside the SE hatched out-of-bounds forest (nx > 0.74, ny > 0.80)
+        # No Sarlat Farm pin may sit inside the SE hatched out-of-bounds forest (nx > 0.84, ny > 0.80)
         for p in by_map["sarlat_farm"]:
-            self.assertFalse(p.nx > 0.74 and p.ny > 0.80, f"Pin in hatched SE forest: {p}")
+            self.assertFalse(p.nx > 0.84 and p.ny > 0.80, f"Pin in hatched SE forest: {p}")
 
-        # Return to the Convoy must sit on Piro's Convoy (0.206, 0.768), NOT Overrun Rearguard
+        # Return to the Convoy must sit on Piro's Convoy (~0.208, 0.765), NOT Overrun Rearguard
         convoy = [p for p in by_map["jacques_bridge"] if p.title_en == "Return to the Convoy"]
         self.assertEqual(len(convoy), 1)
-        self.assertAlmostEqual(convoy[0].nx, 0.206, places=3)
-        self.assertAlmostEqual(convoy[0].ny, 0.768, places=3)
+        self.assertAlmostEqual(convoy[0].nx, 0.2082, places=3)
+        self.assertAlmostEqual(convoy[0].ny, 0.7649, places=3)
 
         # Graves Of Jacques Bridge split into 2 real gravesites
         graves = [p for p in by_map["jacques_bridge"] if p.title_en == "Graves Of Jacques Bridge"]

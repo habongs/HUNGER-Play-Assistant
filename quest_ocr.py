@@ -27,6 +27,10 @@ import tempfile
 import threading
 import uuid
 
+from core.canonical_dictionary import (
+    rejoin_wrapped_bilingual_lines,
+    split_bilingual_smart,
+)
 from locres import norm
 from planner import UNSET
 from quest_chain_seed import (
@@ -35,7 +39,7 @@ from quest_chain_seed import (
     load_quest_chain_meta_db,
     load_quest_prereq_graph_db,
 )
-from quest_names import QuestNames
+from quest_names import PATCH_KO_TITLE_ALIASES, QuestNames
 from recommendation import ACTIVE_QUEST_STATUSES, parse_quest_tag
 
 from core import vision_ops as cv2
@@ -76,7 +80,7 @@ _NARRATIVE_RE = re.compile(r"(부탁했다|권했다|찾아야\s*한다|모으�
 _OBJECTIVE_VERB_RE = re.compile(r"(찾으세요|구하세요|수집|제출|전달|처치|가져|획득|방문|확인|탐색|사용|대화|찾으세|차으세|짯은세)")
 _REWARD_HEADER_RE = re.compile(r"(보상|경험치|평판|전리품|난이도)")
 _GARBLED_QTY_RE = re.compile(
-    r"(?:[,『』\[\]\|/\\`~]|[^\s\d가-힣])\s*\d*\s*(?:개|비|피|패|唱|를)|(?:[^\d\s]개|비|피|패)를\s*(?:찾|구|차)"
+    r"(?:[,『』\[\]\|/\\`~]|[^\s\d가-힣])\s*\d*\s*(?:개|가|비|피|패|唱|를)|(?:[^\d\s](?:개|가)|비|피|패)를\s*(?:찾|구|차)"
 )
 
 
@@ -116,22 +120,26 @@ def canonical_giver(text: str) -> str:
         return ""
     if compact in _NPC_CANON:
         return _NPC_CANON[compact]
-    # Subsequence / fuzzy match for spaced uppercase OCR (e.g. 'M R S W T', 'L I S', 'P I R 0')
-    cleaned = compact.replace("0", "o").replace("1", "i").replace("|", "i")
+    # Subsequence / fuzzy match for spaced uppercase OCR (e.g. 'M R S W T', 'L I S', 'P I R 0', 'LOIIIS', 'RE YNA IILD')
+    cleaned = compact.replace("0", "o").replace("1", "i").replace("|", "i").replace("이", "oi")
     if cleaned in _NPC_CANON:
         return _NPC_CANON[cleaned]
+    cleaned_u = cleaned.replace("ii", "u").replace("ll", "u")
+    if cleaned_u in _NPC_CANON:
+        return _NPC_CANON[cleaned_u]
     best_canon = ""
     best_score = 0.0
-    for alias, canon in _NPC_CANON.items():
-        score = SequenceMatcher(None, cleaned, alias).ratio()
-        # Bonus if all observed characters appear in order inside alias (handles dropped OCR letters)
-        if len(cleaned) >= 3:
-            it = iter(alias)
-            if all(ch in it for ch in cleaned):
-                score = max(score, 0.55 + 0.35 * (len(cleaned) / max(1, len(alias))))
-        if score > best_score:
-            best_score = score
-            best_canon = canon
+    for cand_str in (cleaned, cleaned_u):
+        for alias, canon in _NPC_CANON.items():
+            score = SequenceMatcher(None, cand_str, alias).ratio()
+            # Bonus if all observed characters appear in order inside alias (handles dropped OCR letters)
+            if len(cand_str) >= 3:
+                it = iter(alias)
+                if all(ch in it for ch in cand_str):
+                    score = max(score, 0.55 + 0.35 * (len(cand_str) / max(1, len(alias))))
+            if score > best_score:
+                best_score = score
+                best_canon = canon
     return best_canon if best_score >= 0.62 else ""
 
 
@@ -250,7 +258,7 @@ def parse_objective_line(line: str, *, strikethrough: bool = False) -> ObservedO
     # Extract probable item name fragment by removing giver prefix and trailing verb
     hint = re.sub(r"^[가-힣A-Za-z\s]{1,14}(?:를|을)\s*위해\s*", "", text)
     hint = re.sub(r"^[가-힣A-Za-z\s\.]{1,16}에게\s*줄\s*", "", hint)
-    hint = re.sub(r"\s*(\d+\s*/\s*\d+|\d+\s*개|[^\s]{1,3}개)(?:를|을)?\s*(?:찾으세요|구하세요|수집.*|제출.*)?\.?$", "", hint)
+    hint = re.sub(r"\s*(\d+\s*/\s*\d+|\d+\s*개|[^\s]{1,3}개|[^\s\d가-힣]\s*가)(?:를|을)?\s*(?:찾으세요|구하세요|수집.*|제출.*)?\.?$", "", hint)
     hint = re.sub(r"(?:를|을)\s*(?:찾으세요|구하세요|수집하세요|제출하세요)\.?$", "", hint)
     hint = hint.strip(" .·•")
 
@@ -318,31 +326,7 @@ class _QuestOcrBatch:
 
     def __enter__(self):
         self._prev = getattr(_OCR_TLS, "batch", None)
-        if self._prev is None and sys.platform == "win32":
-            flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-            try:
-                self.proc = subprocess.Popen(
-                    [
-                        "powershell",
-                        "-NoLogo",
-                        "-NoProfile",
-                        "-NonInteractive",
-                        "-WindowStyle",
-                        "Hidden",
-                        "-Command",
-                        _BATCH_OCR_PS,
-                    ],
-                    stdin=subprocess.PIPE,
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.DEVNULL,
-                    text=True,
-                    encoding="utf-8",
-                    errors="replace",
-                    creationflags=flags,
-                )
-                _OCR_TLS.batch = self
-            except OSError:
-                self.proc = None
+        # SHARED_WARM_OCR handles all win32 crops in memory without spawning a separate PowerShell process per F5!
         return self
 
     def read_path(self, path: Path) -> list[str] | None:
@@ -401,20 +385,29 @@ class _QuestOcrBatch:
 
 
 def _ocr_bgr_crop(bgr_crop, *, scale: int = 3, invert_light_text: bool = False, cancel=None) -> list[str]:
-    """Run Windows OCR on an in-memory BGR crop via a temporary PNG (never saved to repo).
-
-    Reuses the active `_QuestOcrBatch` PowerShell worker when inside a Journal/Tracker scan
-    to eliminate ~1.3s/crop cold-start overhead (15-18s -> ~1.5-2.2s).
-    """
-    from win_ocr import recognize
+    """Run Windows OCR on an in-memory BGR crop via warm in-memory WinRT OCR (zero temp PNG disk I/O)."""
+    from win_ocr import recognize, recognize_bgr_warm
 
     if bgr_crop is None or bgr_crop.size == 0:
         return []
     img = bgr_crop
     if scale > 1:
         img = cv2.resize(img, None, fx=scale, fy=scale, interpolation=cv2.INTER_CUBIC)
+    if invert_light_text:
+        gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY) if img.ndim == 3 else img
+        p10 = float(np.percentile(gray, 10))
+        p99 = max(p10 + 40.0, float(np.percentile(gray, 99.5)))
+        inv = np.clip(255.0 - (gray.astype(np.float32) - p10) * (235.0 / (p99 - p10)), 0, 255).astype(np.uint8)
+        img = np.repeat(inv[:, :, None], 3, axis=2) if bgr_crop.ndim == 3 else inv
     border_val = tuple(int(v) for v in np.median(img[0], axis=0)) if img.ndim == 3 else int(np.median(img[0]))
     img = cv2.copyMakeBorder(img, 10, 10, 14, 14, cv2.BORDER_CONSTANT, value=border_val)
+    if sys.platform == "win32":
+        try:
+            return list(recognize_bgr_warm(img, language="ko", want_boxes=False, cancel=cancel))
+        except CancelledError:
+            raise
+        except Exception:
+            pass
     with tempfile.NamedTemporaryFile(suffix=".png", delete=False) as tf:
         tmp_path = Path(tf.name)
     try:
@@ -629,34 +622,40 @@ def _extract_parchment_objectives(bgr, parch_rect: tuple[int, int, int, int], ca
 
 
 def _extract_journal_right_giver(bgr, parch_rect: tuple[int, int, int, int], cancel=None) -> str:
-    """Read ONLY the giver ('의뢰인') from the right detail panel, strictly excluding rewards ('보상')."""
+    """Read ONLY the giver ('의뢰인') from the right detail panel, strictly excluding timers & rewards."""
     h, w = bgr.shape[:2]
     rx0 = min(w - 1, parch_rect[0] + parch_rect[2] + int(w * 0.01))
     rx1 = int(w * 0.98)
     ry0 = int(h * 0.10)
-    ry1 = int(h * 0.42)  # Upper detail block ('상세 정보' -> '난이도', '의뢰인'), above '보상'
+    ry1 = int(h * 0.44)  # Upper detail block ('상세 정보' -> '남은 시간'/'시간제한 유형'/'난이도'/'의뢰인'), above '보상'
     if rx1 <= rx0 + 40 or ry1 <= ry0 + 40:
         return ""
     crop = bgr[ry0:ry1, rx0:rx1]
     lines = _ocr_bgr_crop(crop, scale=2, invert_light_text=True, cancel=cancel)
-    # Exclude everything from '보상' onward and find the giver token (either after '의뢰인' or matching known NPC)
+    if not lines:
+        lines = _ocr_bgr_crop(crop, scale=2, invert_light_text=False, cancel=cancel)
+    _non_giver_tokens = {"보통", "쉬움", "어려움", "• 보통", "일일", "주간", "월간", "상세 정보", "남은 시간", "시간제한 유형"}
+    _timer_re = re.compile(r"\b\d{1,2}\s*[hHmMsS]\b")
     clean_lines: list[str] = []
     for ln in lines:
         if "보상" in ln or "경험치" in ln or "평판" in ln:
             break
         clean_lines.append(ln.strip())
+    # 1. Prefer any line after/around '의뢰인' that resolves to a known NPC giver (handles 2-column OCR order)
+    for ln in clean_lines:
+        cand = ln.split("의뢰인", 1)[-1].strip(" :·•") if "의뢰인" in ln else ln.strip(" •·:")
+        if cand and not _timer_re.search(cand) and canonical_giver(cand):
+            return cand
+    # 2. Fallback: non-header, non-timer token after '의뢰인'
     for idx, ln in enumerate(clean_lines):
         if "의뢰인" in ln:
             tail = ln.split("의뢰인", 1)[-1].strip(" :·•")
-            if tail:
+            if tail and not _timer_re.search(tail) and tail not in _non_giver_tokens:
                 return tail
             for nxt in clean_lines[idx + 1:]:
-                if nxt and not _REWARD_HEADER_RE.search(nxt) and nxt not in ("보통", "쉬움", "어려움", "• 보통"):
-                    return nxt.strip(" •·:")
-    # Fallback: check if any non-header line resolves to a known NPC
-    for ln in clean_lines:
-        if canonical_giver(ln):
-            return ln.strip(" •·:")
+                nt = nxt.strip(" •·:")
+                if nt and not _REWARD_HEADER_RE.search(nt) and not _timer_re.search(nt) and nt not in _non_giver_tokens:
+                    return nt
     return ""
 
 
@@ -715,28 +714,53 @@ def read_journal_bgr(bgr, cancel=None) -> tuple[str, list[ObservedQuest]]:
         observed: list[ObservedQuest] = []
         selected_bound = False
 
+        def _parse_card_lines(clines: list[str]) -> tuple[str, str]:
+            clines = rejoin_wrapped_bilingual_lines(clines)
+            gr = ""
+            tr = ""
+            if len(clines) >= 2:
+                gr = clines[0].strip()
+                tr = " ".join(clines[1:]).strip()
+            elif len(clines) == 1:
+                tr = clines[0].strip()
+            if tr and not canonical_giver(gr):
+                m_mix = re.match(r"^([A-Za-z0-9\s\.\-']{3,}?)\s+([가-힣].*)$", tr)
+                if m_mix and canonical_giver(m_mix.group(1)):
+                    gr = m_mix.group(1).strip()
+                    tr = m_mix.group(2).strip()
+            if tr:
+                tr = re.sub(r"\s+[0Oo◎●○]$", "", tr).strip()
+            return gr, tr
+
         for x, y, cw, ch, is_selected in cards:
             if cancel is not None and cancel.is_set():
                 raise CancelledError("취소됨")
             card_bgr = bgr[y:y + ch, x:x + cw]
-            card_lines = _ocr_bgr_crop(card_bgr, scale=3, cancel=cancel)
-            g_raw = ""
-            t_raw = ""
-            if len(card_lines) >= 2:
-                g_raw = card_lines[0].strip()
-                t_raw = " ".join(card_lines[1:]).strip()
-            elif len(card_lines) == 1:
-                t_raw = card_lines[0].strip()
-            # General split when OCR merges the Latin/ASCII NPC header onto the same line as a Korean title
-            # (e.g. 'M R S W T 롱보이' or 'RE YNA IILD 무장' while card_lines[0] was a small marker digit).
-            if t_raw and not canonical_giver(g_raw):
-                m_mix = re.match(r"^([A-Za-z0-9\s\.\-']{3,}?)\s+([가-힣].*)$", t_raw)
-                if m_mix and canonical_giver(m_mix.group(1)):
-                    g_raw = m_mix.group(1).strip()
-                    t_raw = m_mix.group(2).strip()
-            # Strip isolated trailing single-digit/marker icon noise (e.g. '피부 아래 0' -> '피부 아래')
-            if t_raw:
-                t_raw = re.sub(r"\s+[0Oo◎●○]$", "", t_raw).strip()
+            # Trim right-side hourglass / difficulty / red-dot icons (~76% left text zone) + contrast-invert dim dark cards!
+            text_w = cw if cw < 120 else max(80, int(round(cw * 0.76)))
+            card_text_bgr = card_bgr[:, :text_w]
+            inv_lines = _ocr_bgr_crop(card_text_bgr, scale=3, invert_light_text=True, cancel=cancel)
+            g_raw, t_raw = _parse_card_lines(inv_lines)
+            need_raw_fallback = (
+                not t_raw
+                or not canonical_giver(g_raw)
+                or bool(re.search(r"[\\/|口]", t_raw))
+            )
+            if need_raw_fallback:
+                raw_lines = _ocr_bgr_crop(card_text_bgr, scale=3, invert_light_text=False, cancel=cancel)
+                if not raw_lines and text_w < cw:
+                    raw_lines = _ocr_bgr_crop(card_bgr, scale=3, invert_light_text=False, cancel=cancel)
+                g_alt, t_alt = _parse_card_lines(raw_lines)
+                if not canonical_giver(g_raw) and canonical_giver(g_alt):
+                    g_raw = g_alt
+                elif not g_raw and g_alt:
+                    g_raw = g_alt
+                ko_cnt_inv = len(re.findall(r"[가-힣]", t_raw))
+                ko_cnt_alt = len(re.findall(r"[가-힣]", t_alt))
+                noise_inv = len(re.findall(r"[\\/|口0-9]", t_raw))
+                noise_alt = len(re.findall(r"[\\/|口0-9]", t_alt))
+                if (not t_raw and t_alt) or (ko_cnt_alt > ko_cnt_inv and noise_alt <= noise_inv):
+                    t_raw = t_alt
             if not t_raw and not g_raw:
                 continue
 
@@ -1073,10 +1097,42 @@ def match_quest_observation(store, obs: ObservedQuest, names: QuestNames | None 
     journal = qnames.journal
 
     obs_title = (obs.title_raw or "").strip()
-    obs_title_compact = norm(obs_title).replace(" ", "")
+    obs_ko_part, obs_en_part, obs_en_closed = split_bilingual_smart(obs_title)
+    obs_title_variants: list[tuple[str, str]] = []
+    for cand_t in (
+        (obs_en_part if (obs_en_closed and obs_en_part) else ""),
+        obs_ko_part,
+        obs_title,
+    ):
+        ct = (cand_t or "").strip()
+        cc = norm(ct).replace(" ", "")
+        if ct and cc and all(cc != prev_c for _pt, prev_c in obs_title_variants):
+            obs_title_variants.append((ct, cc))
+    obs_title_compact = norm(obs_ko_part or obs_title).replace(" ", "")
     obs_giver_canon = canonical_giver(obs.giver_raw)
     obs_obj_hints = [o.item_hint for o in obs.objectives if o.item_hint]
     obs_obj_raws = [o.raw_text for o in obs.objectives if o.raw_text]
+
+    dict_quest_titles: dict[str, list[str]] = {}
+    dict_item_titles: dict[str, list[str]] = {}
+    has_canon_dict = store.db.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='HA_CanonicalDictionary'"
+    ).fetchone()
+    if has_canon_dict:
+        for etype, cid, den, dko, dbi, dals in store.db.execute(
+            """SELECT entity_type, canonical_id, name_en, name_ko_current, bilingual_display, aliases_json
+               FROM HA_CanonicalDictionary WHERE entity_type IN ('quest', 'item')"""
+        ):
+            target_dict = dict_quest_titles if etype == "quest" else dict_item_titles
+            bucket = target_dict.setdefault(str(cid), [])
+            try:
+                parsed_als = json.loads(dals or "[]")
+            except Exception:
+                parsed_als = []
+            for tok in (den, dko, dbi, *(parsed_als if isinstance(parsed_als, list) else ())):
+                ts = str(tok or "").strip()
+                if ts and ts not in bucket:
+                    bucket.append(ts)
 
     # Also check if any objective line mentions an NPC giver (e.g. '엘로이즈를 위해...', '미스터 스위트에게...')
     if not obs_giver_canon:
@@ -1092,7 +1148,7 @@ def match_quest_observation(store, obs: ObservedQuest, names: QuestNames | None 
     scored: list[QuestCandidate] = []
     for qkey, q in journal.items():
         # Collect all known titles & aliases for this quest (patch ko, patch en, Companion ko, aliases, catalog title)
-        titles = [qkey.split("] ", 1)[-1].rsplit(" · ", 1)[-1]]
+        titles = [qkey.split("] ", 1)[-1].rsplit(" · ", 1)[-1], *PATCH_KO_TITLE_ALIASES.get(qkey, ())]
         disp = titles[0]
         if qkey in qnames.links:
             t = qnames.titles[qnames.links[qkey]]
@@ -1103,36 +1159,47 @@ def match_quest_observation(store, obs: ObservedQuest, names: QuestNames | None 
             for extra in (cinfo.get("title_ko_patch"), cinfo.get("title_ko_companion"), cinfo.get("title_en")):
                 if extra and extra not in titles:
                     titles.append(extra)
-        # Compute best title similarity (exact or Jamo)
+        for d_extra in dict_quest_titles.get(qkey, ()):
+            if d_extra not in titles:
+                titles.append(d_extra)
+        # Compute best title similarity across full, stripped Korean, and parenthesized canonical English!
         best_title_sim = 0.0
         exact_title = False
         for tlabel in titles:
             tc = norm(tlabel).replace(" ", "")
-            if tc and tc == obs_title_compact:
-                best_title_sim = 1.0
-                exact_title = True
+            if not tc:
+                continue
+            for v_raw, v_cmp in (obs_title_variants or [(obs_title, obs_title_compact)]):
+                if tc == v_cmp:
+                    best_title_sim = 1.0
+                    exact_title = True
+                    break
+                sim = jamo_similarity(v_raw, tlabel)
+                if sim > best_title_sim:
+                    best_title_sim = sim
+            if exact_title:
                 break
-            sim = jamo_similarity(obs_title, tlabel)
-            if sim > best_title_sim:
-                best_title_sim = sim
 
         # Giver cross-check
         q_giver_raw = q.get("giver") or ""
         q_giver_canon = canonical_giver(q_giver_raw)
         giver_matched = bool(obs_giver_canon and q_giver_canon and obs_giver_canon == q_giver_canon)
 
-        # Objective item cross-check against catalog requirements
+        # Objective item cross-check against catalog requirements (+ Canonical Dictionary aliases & bilingual splits)
         obj_hits = 0
         matched_items: list[str] = []
-        for req in q["requirements"].values():
-            req_names = [req["ko"], req["en"]]
+        for req_id, req in q["requirements"].items():
+            req_names = [req["ko"], req["en"], *dict_item_titles.get(req_id, ())]
             for hint, raw in zip(obs_obj_hints, obs_obj_raws):
+                h_ko, h_en, h_closed = split_bilingual_smart(hint)
+                hint_parts = [p for p in ((h_en if h_closed else None), h_ko, hint) if p]
+                raw_cmp = norm(raw).replace(" ", "")
                 hit = False
                 for rname in req_names:
                     rc = norm(rname).replace(" ", "")
                     if not rc or len(rc) < 2:
                         continue
-                    if rc in norm(raw).replace(" ", "") or jamo_similarity(hint, rname) >= 0.72:
+                    if rc in raw_cmp or any(jamo_similarity(hp, rname) >= 0.72 for hp in hint_parts):
                         hit = True
                         break
                 if hit:
@@ -1234,6 +1301,7 @@ def _match_unlinked_patch_quest(
     """Match non-item exploration/story quests from paired Korean patch titles (strict exact or giver-corroborated)."""
     if not obs_title_compact or len(obs_title_compact) < 2 or not qnames.titles:
         return None
+    obs_ko_part, obs_en_part, obs_en_closed = split_bilingual_smart(obs_title)
     linked_tokens = set(qnames.links.values())
     # Index non-item story chain entries by normalized English/Korean title so we preserve canonical quest_id
     chain_by_norm: dict[str, dict] = {}
@@ -1244,34 +1312,57 @@ def _match_unlinked_patch_quest(
             nc = norm(lbl).replace(" ", "")
             if nc:
                 chain_by_norm[nc] = cinfo
+    pin_by_norm: dict[str, tuple[str, str]] = {}
+    try:
+        from quest_map_guide import QUEST_MAP_PINS
+
+        for pin in QUEST_MAP_PINS:
+            if pin.quest_id.startswith("[메인] "):
+                continue
+            for lbl in (pin.title_ko, pin.title_en, *pin.aliases):
+                nc = norm(lbl.split("(", 1)[0]).replace(" ", "")
+                if nc:
+                    pin_by_norm.setdefault(nc, (pin.quest_id, pin.giver))
+    except Exception:
+        pass
     cands: list[QuestCandidate] = []
     for token, t in qnames.titles.items():
         if token in linked_tokens:
             continue
         labels = [t.get("ko", ""), t.get("en", ""), *t.get("aliases", ())]
-        cinfo = (
-            chain_by_norm.get(norm(t.get("en", "")).replace(" ", ""))
-            or chain_by_norm.get(norm(t.get("ko", "")).replace(" ", ""))
-        )
+        en_norm = norm(t.get("en", "")).replace(" ", "")
+        ko_norm = norm(t.get("ko", "")).replace(" ", "")
+        cinfo = chain_by_norm.get(en_norm) or chain_by_norm.get(ko_norm)
+        pinfo = pin_by_norm.get(en_norm) or pin_by_norm.get(ko_norm)
         if cinfo and cinfo.get("title_ko_companion"):
             labels.append(cinfo["title_ko_companion"])
         best_sim = 0.0
         exact = False
         for lbl in labels:
             lc = norm(lbl).replace(" ", "")
-            if lc and lc == obs_title_compact:
-                best_sim = 1.0
-                exact = True
+            if not lc:
+                continue
+            for v_raw, v_cmp in (
+                [(obs_en_part, norm(obs_en_part).replace(" ", ""))] if (obs_en_closed and obs_en_part) else []
+            ) + [(obs_ko_part or obs_title, obs_title_compact)]:
+                if lc == v_cmp:
+                    best_sim = 1.0
+                    exact = True
+                    break
+                sim = jamo_similarity(v_raw, lbl)
+                if sim > best_sim:
+                    best_sim = sim
+            if exact:
                 break
-            sim = jamo_similarity(obs_title, lbl)
-            if sim > best_sim:
-                best_sim = sim
         if best_sim >= 0.80:
             ko_name = (t.get("ko") or "").strip()
             g_ko = _GIVER_KO.get(obs_giver_canon, "")
             if cinfo is not None:
                 qid = cinfo["quest_id"]
                 g_ko = g_ko or cinfo.get("giver", "")
+            elif pinfo is not None and not g_ko:
+                qid = pinfo[0]
+                g_ko = pinfo[1]
             else:
                 qid = f"[탐험] {g_ko} · {ko_name}" if g_ko else f"[탐험] {ko_name}"
             ev = "패치 퀘스트 제목 정확 일치" if exact else f"패치 퀘스트 제목 유사 {best_sim:.0%}"
@@ -1365,10 +1456,11 @@ def plan_quest_sync(
             continue
         merged_by_qid.setdefault(m.matched_quest_id, []).append(m)
 
+    chain_meta = load_quest_chain_meta_db(store.db)
     for qid, group in merged_by_qid.items():
         q = journal.get(qid)
         if q is None:
-            if qid.startswith("[탐험] "):
+            if qid.startswith(("[탐험] ", "[일간] ", "[주간] ", "[월간] ")):
                 q = {"state": "reference_candidate", "manual_confirmed": False, "requirements": {}}
             else:
                 continue
@@ -1381,12 +1473,29 @@ def plan_quest_sync(
         ev = " / ".join(dict.fromkeys(f"{m.observed.source}:{m.evidence}" for m in group))
 
         proposed_q_status = "completed" if all_completed_tab else ("pinned" if any_pinned else "in_progress")
-        quest_protected = (cur_state == "completed") or (
-            manual_confirmed and cur_state in ("excluded", "ready_to_turn_in", "satisfied", "in_progress", "pinned")
-            if all_completed_tab
-            else (manual_confirmed and cur_state in ("excluded", "ready_to_turn_in", "satisfied"))
+        # One-time story quests ([메인] & HA_QuestChain) stay permanently protected once completed.
+        # Repeatable quests ([일간]/[주간]/[월간]/non-chain time-limited [탐험] like '투기장 챔피언')
+        # that appear again on the active Journal tab have rotated back for a new cycle and must re-activate!
+        is_one_time_story = qid.startswith("[메인]") or (qid in chain_meta)
+        repeatable_journal_reopen = (
+            (not is_one_time_story)
+            and (not all_completed_tab)
+            and any(m.observed.source == "journal_ocr" for m in group)
+            and cur_state == "completed"
         )
-        if cur_state == "completed":
+        quest_protected = (
+            False
+            if repeatable_journal_reopen
+            else (
+                (cur_state == "completed")
+                or (
+                    manual_confirmed and cur_state in ("excluded", "ready_to_turn_in", "satisfied", "in_progress", "pinned")
+                    if all_completed_tab
+                    else (manual_confirmed and cur_state in ("excluded", "ready_to_turn_in", "satisfied"))
+                )
+            )
+        )
+        if cur_state == "completed" and not repeatable_journal_reopen:
             changes.append(
                 SyncChange(
                     entity_type="quest",
@@ -1635,15 +1744,30 @@ def apply_quest_sync(
                 )
 
         # Track quests protected in DB so child objective writes are also blocked defensively
+        chain_meta = load_quest_chain_meta_db(db)
+        reopenable_repeatables: set[str] = {
+            ch.quest_id
+            for ch in proposal.changes
+            if ch.entity_type == "quest"
+            and ch.action == "update"
+            and ch.proposed_status in ("in_progress", "pinned")
+            and proposal.source == "journal_ocr"
+            and not (ch.quest_id.startswith("[메인]") or ch.quest_id in chain_meta)
+        }
         protected_quests: set[str] = set()
+        prev_completed_repeatables: set[str] = set()
         for r in db.execute(
             "SELECT quest_id, status, manual_confirmed FROM HA_UserQuestProgress WHERE profile_id=?",
             (pid,),
         ).fetchall():
-            if r["status"] == "completed" or (
-                r["manual_confirmed"] and r["status"] in ("excluded", "ready_to_turn_in", "satisfied")
-            ):
-                protected_quests.add(r["quest_id"])
+            rqid = r["quest_id"]
+            if r["status"] == "completed":
+                if rqid in reopenable_repeatables:
+                    prev_completed_repeatables.add(rqid)
+                else:
+                    protected_quests.add(rqid)
+            elif r["manual_confirmed"] and r["status"] in ("excluded", "ready_to_turn_in", "satisfied"):
+                protected_quests.add(rqid)
 
         # 2. Apply all approved changes inside this single transaction
         for idx, ch in enumerate(proposal.changes):
@@ -1661,6 +1785,7 @@ def apply_quest_sync(
                         source=proposal.source,
                         evidence=f"사용자 선택 확정: {ch.evidence}",
                         batch_id=batch_id,
+                        allow_unknown_quest=chosen_qid.startswith(("[탐험] ", "[일간] ", "[주간] ", "[월간] ")),
                         in_tx=True,
                     )
                     applied += 1
@@ -1675,10 +1800,35 @@ def apply_quest_sync(
                     source=proposal.source,
                     evidence=ch.evidence,
                     batch_id=batch_id,
-                    allow_unknown_quest=ch.quest_id.startswith("[탐험] "),
+                    allow_unknown_quest=ch.quest_id.startswith(("[탐험] ", "[일간] ", "[주간] ", "[월간] ")),
                     in_tx=True,
                 )
                 applied += 1
+                # Fresh rotation of a previously completed repeatable quest -> clear prior cycle's objective counters
+                if ch.quest_id in prev_completed_repeatables:
+                    old_objs = db.execute(
+                        """SELECT uop.objective_id, qo.item_id
+                           FROM HA_UserObjectiveProgress uop
+                           LEFT JOIN HA_QuestObjective qo ON qo.objective_id = uop.objective_id
+                           WHERE uop.profile_id=? AND uop.quest_id=?""",
+                        (pid, ch.quest_id),
+                    ).fetchall()
+                    for o_row in old_objs:
+                        store.planner.set_objective_progress(
+                            ch.quest_id,
+                            o_row["objective_id"],
+                            item_id=o_row["item_id"],
+                            submitted_qty=0,
+                            game_progress_qty=None,
+                            status=ch.proposed_status,
+                            manual_confirmed=False,
+                            conflict_flag=False,
+                            conflict_detail="",
+                            source=proposal.source,
+                            evidence=f"반복 퀘스트 재등장 초기화: {ch.evidence}",
+                            batch_id=batch_id,
+                            in_tx=True,
+                        )
             elif ch.entity_type == "objective":
                 if ch.quest_id in protected_quests:
                     continue
@@ -1687,7 +1837,7 @@ def apply_quest_sync(
                     "SELECT status, manual_confirmed FROM HA_UserObjectiveProgress WHERE profile_id=? AND objective_id=?",
                     (pid, ch.objective_id),
                 ).fetchone()
-                if cur_obj and (cur_obj["status"] == "completed" or cur_obj["manual_confirmed"]):
+                if cur_obj and ch.quest_id not in prev_completed_repeatables and (cur_obj["status"] == "completed" or cur_obj["manual_confirmed"]):
                     continue
                 if ch.action in ("update", "clear_conflict"):
                     store.planner.set_objective_progress(

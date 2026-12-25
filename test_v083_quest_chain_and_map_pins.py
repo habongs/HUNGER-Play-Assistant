@@ -134,8 +134,8 @@ class TestV083QuestChainAndMapPins(unittest.TestCase):
         self.assertEqual(len(pins), 1)
         self.assertEqual(pins[0].quest_id, "[메인] 피로 · 표본 채취")
         self.assertIn("분위기를 살피다", pins[0].title_ko)
-        self.assertAlmostEqual(pins[0].nx, 0.264, places=3)
-        self.assertAlmostEqual(pins[0].ny, 0.858, places=3)
+        self.assertAlmostEqual(pins[0].nx, 0.2541, places=3)
+        self.assertAlmostEqual(pins[0].ny, 0.9139, places=3)
         self.assertIn("피로 메인 #4/9", pins[0].chain_label)
         self.assertGreaterEqual(others.get("jacques_bridge", 0), 2)
 
@@ -196,9 +196,9 @@ class TestV083QuestChainAndMapPins(unittest.TestCase):
             for p in QUEST_MAP_PINS
             if p.quest_id == "[메인] 피로 · 표본 채취"
         }
-        self.assertEqual(springs["sarlat_farm"], (0.264, 0.858))
-        self.assertEqual(springs["jacques_bridge"], (0.415, 0.878))
-        self.assertEqual(springs["sombre_forest"], (0.848, 0.445))
+        self.assertEqual(springs["sarlat_farm"], (0.2541, 0.9139))
+        self.assertEqual(springs["jacques_bridge"], (0.3436, 0.8787))
+        self.assertEqual(springs["sombre_forest"], (0.7882, 0.4487))
 
         # Square map at (448, 27, 1024, 1024) with a stray 18px bright HUD icon sticking out on left & top
         screen = np.full((1080, 1920, 3), 18, dtype=np.uint8)

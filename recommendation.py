@@ -466,11 +466,15 @@ class ProfileRecommendationCache:
             self.unresolved_en = set()
 
         # 6. Batch-load trader buy quotes (HA_quotes) & active character's professions/recipes (v1.0.0)
+        #    Prefer fresh observations (last 7 days) over stale historical outliers before sorting by price.
         self.best_quotes = {}
         try:
             if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='HA_quotes'").fetchone():
                 for r in db.execute(
-                    "SELECT item_id, trader, price FROM HA_quotes ORDER BY price DESC, seen DESC, trader"
+                    """SELECT item_id, trader, price
+                       FROM HA_quotes
+                       ORDER BY (CASE WHEN seen >= datetime('now', '-7 days') THEN 1 ELSE 0 END) DESC,
+                                price DESC, seen DESC, trader"""
                 ).fetchall():
                     iid = str(r["item_id"])
                     if iid not in self.best_quotes:
@@ -525,10 +529,21 @@ class ProfileRecommendationCache:
             self.profession_index = {}
         try:
             self.cosmetic_index = build_cosmetic_item_index(
-                db, prof.character_key, self.items, self.prefs
+                db,
+                prof.character_key,
+                self.items,
+                self.prefs,
+                character_level=int(getattr(prof, "character_level", 1) or 1),
             )
         except Exception:
             self.cosmetic_index = {}
+
+        try:
+            self.safe_pocket = (
+                dict(self.store.safe_pocket_map(pid)) if hasattr(self.store, "safe_pocket_map") else {}
+            )
+        except Exception:
+            self.safe_pocket = {}
 
         raw_prot = str(self.store.get("overlay.protect_prof_mats.v1", "0") or "0").strip().lower()
         self.protect_prof_mats = raw_prot in ("1", "true", "yes", "on")
@@ -733,7 +748,14 @@ def _short_name(text: str, limit: int = 16) -> str:
     return clean if len(clean) <= limit else clean[: limit - 1] + "…"
 
 
-def evaluate_item(store, item_id: str, high_price: int = DEFAULT_PRICE) -> ItemDecision:
+def evaluate_item(
+    store,
+    item_id: str,
+    high_price: int = DEFAULT_PRICE,
+    *,
+    bag_override: int | None = None,
+    safe_pocket_override: int | None = None,
+) -> ItemDecision:
     """Single source of truth for item recommendation across all windows and overlays."""
     if type(high_price) is not int or high_price < 1:
         raise ValueError("고가 기준은 1동 이상의 정수로 입력하세요.")
@@ -747,7 +769,13 @@ def evaluate_item(store, item_id: str, high_price: int = DEFAULT_PRICE) -> ItemD
     # Stock counts (None = unknown; NEVER coerce None -> 0!)
     loc_map = cache.stock.get(item_id, {})
     stash_qty: int | None = loc_map.get("stash")
-    bag_qty: int | None = loc_map.get("bag")
+    bag_qty: int | None = int(bag_override) if bag_override is not None else loc_map.get("bag")
+    raw_safe_qty = (
+        int(safe_pocket_override)
+        if safe_pocket_override is not None
+        else getattr(cache, "safe_pocket", {}).get(item_id)
+    )
+    safe_qty = max(0, int(raw_safe_qty or 0))
     shared_entry = cache.shared_stash.get(item_id)
     shared_qty: int | None = shared_entry[0] if shared_entry is not None else None
     shared_usable: bool = shared_entry[1] if shared_entry is not None else False
@@ -755,7 +783,7 @@ def evaluate_item(store, item_id: str, high_price: int = DEFAULT_PRICE) -> ItemD
 
     extracted_qty: int | None = None if stash_qty is None else (stash_qty + usable_shared)
     total_known_qty: int | None = (
-        None if (stash_qty is None or bag_qty is None) else (extracted_qty + bag_qty)
+        None if (stash_qty is None or bag_qty is None) else (extracted_qty + bag_qty + safe_qty)
     )
     stock_uncertain = stash_qty is None or bag_qty is None
 
@@ -910,6 +938,17 @@ def evaluate_item(store, item_id: str, high_price: int = DEFAULT_PRICE) -> ItemD
     if personal_target is not None and personal_target > 0 and total_known_qty is not None:
         personal_deficit = max(0, personal_target - total_known_qty)
 
+    needs_stash_for_disposal = bool(
+        has_active_quest
+        or quest_uncertain
+        or has_unparsed
+        or is_unlinked_quest_cat
+        or future_objs
+        or cos_needed
+        or (personal_target is not None and personal_target > 0)
+    )
+    disposal_stock_uncertain = bool(bag_qty is None or (needs_stash_for_disposal and stash_qty is None))
+
     # --- Unified Priority Decision ---
     # 1. Active quest confirmed deficit > 0 -> Green Q! (even if locked or personal_target == 0 or high price!)
     if has_active_quest and not quest_uncertain and not stock_uncertain and additional_needed is not None and additional_needed > 0:
@@ -983,7 +1022,7 @@ def evaluate_item(store, item_id: str, high_price: int = DEFAULT_PRICE) -> ItemD
     elif effective_unit_price is not None and effective_unit_price >= high_price:
         kind = "valuable"
         badge = "고가 · 획득 추천"
-        advice_label = _non_quest_advice(item, recipe_known, cache.unresolved_en, stock_uncertain)[0]
+        advice_label = _non_quest_advice(item, recipe_known, cache.unresolved_en, disposal_stock_uncertain)[0]
         if best_trader_price is not None:
             advice_detail = (
                 f"[{cache.profile_tag}] 최고 매입 {best_trader} {best_trader_price:,}동 "
@@ -1015,7 +1054,7 @@ def evaluate_item(store, item_id: str, high_price: int = DEFAULT_PRICE) -> ItemD
                 badge = "직업(다음 등급)"
         else:
             badge = "일반"
-        advice_label, base_detail = _non_quest_advice(item, recipe_known, cache.unresolved_en, stock_uncertain)
+        advice_label, base_detail = _non_quest_advice(item, recipe_known, cache.unresolved_en, disposal_stock_uncertain)
         advice_detail = f"[{cache.profile_tag}] {base_detail}"
 
     # Do-not-dispose & safe-sell flags
@@ -1032,7 +1071,7 @@ def evaluate_item(store, item_id: str, high_price: int = DEFAULT_PRICE) -> ItemD
     )
     allow_sell_or_discard = bool(
         not do_not_dispose
-        and not stock_uncertain
+        and not disposal_stock_uncertain
         and effective_unit_price is not None
         and item["en"] not in cache.unresolved_en
         and advice_label == "판매 비교 후보"
@@ -1252,7 +1291,7 @@ def _non_quest_advice(item: dict, recipe_known: bool, unresolved_en: set[str], s
         return "보관 권장", "LOOT-01/03/11: 열쇠·지도·퀘스트품"
     if cat == "Recipes" and not recipe_known:
         return "보관 권장", "LOOT-10: 등록 여부 확인"
-    if cat in ("Food", "Drink", "Medicine", "ArmorPatches", "Ammunition"):
+    if cat in ("Food", "Drink", "Medicine", "Medical", "ArmorPatches", "Ammunition"):
         return "보급품", "LOOT-02: 출격 보급 필요량 확인"
     if any(x in item["en"].lower() for x in (" bar", "bolt of ", "cloth", "scrap metal")):
         return "직업 확인", "PROF-01/03: 채집·제작 재료 가능성 확인"
@@ -1261,6 +1300,223 @@ def _non_quest_advice(item: dict, recipe_known: bool, unresolved_en: set[str], s
     if item["price"] is None or stock_uncertain:
         return "확인 필요", "가격 또는 보유량 미확인"
     return "판매 비교 후보", "LOOT-06: 기준 단가×수량; 크기·실매입가 미반영, 자동 폐기 없음"
+
+
+@dataclass(frozen=True)
+class DisposalPlan:
+    """Single source-of-truth extraction & disposal breakdown shared across Triage, F4, Hover, and Web."""
+
+    item_id: str
+    bucket: str                    # 'turn_in_ready' | 'keep_store' | 'safe_sell' | 'verify_needed'
+    stash_qty: int | None
+    bag_qty: int | None
+    safe_pocket_qty: int
+    reserved_qty: int
+    protected_in_bag: int
+    sellable_in_bag: int
+    shortage_stash_only: int | None
+    shortage_if_extracted: int | None
+    shortage_if_died: int | None
+    unit_price: int | None
+    sellable_value: int
+    best_trader: str
+    reason: str
+
+
+def evaluate_disposal_plan(
+    store,
+    item_id: str,
+    *,
+    bag_override: int | None = None,
+    safe_pocket_override: int | None = None,
+    high_price: int = DEFAULT_PRICE,
+    partial_observation: bool = False,
+) -> tuple[ItemDecision, DisposalPlan]:
+    """Compute unified item disposal permission & extraction-risk quantities in one place."""
+    dec = evaluate_item(
+        store,
+        item_id,
+        high_price,
+        bag_override=bag_override,
+        safe_pocket_override=safe_pocket_override,
+    )
+    stash_q = dec.stash_qty
+    bag_q = int(bag_override) if bag_override is not None else dec.bag_qty
+    raw_sp = (
+        int(safe_pocket_override)
+        if safe_pocket_override is not None
+        else (store.count(item_id, "safe_pocket") if hasattr(store, "count") else None)
+    )
+    safe_q = max(0, int(raw_sp or 0))
+    usable_shared = dec.shared_qty if (dec.shared_usable and dec.shared_qty is not None) else 0
+    banked = None if stash_q is None else (stash_q + usable_shared)
+    death_safe = None if banked is None else (banked + safe_q)
+    total_if_extracted = None if (death_safe is None or bag_q is None) else (death_safe + bag_q)
+
+    active_req = (dec.required_total or 0) if (dec.has_active_quest and not dec.quest_uncertain) else 0
+    future_req = (dec.future_known_qty_sum or 0) if dec.future_quests else 0
+    cos_req = (dec.cosmetic_required_qty or 0) if dec.cosmetic_needed else 0
+    personal_req = dec.personal_target if (dec.personal_target is not None and dec.personal_target > 0) else 0
+    reserved = max(personal_req, active_req + future_req, cos_req)
+
+    short_stash = None if banked is None else max(0, reserved - banked)
+    short_extract = None if total_if_extracted is None else max(0, reserved - total_if_extracted)
+    short_died = None if death_safe is None else max(0, reserved - death_safe)
+
+    eff_price = dec.effective_unit_price if dec.effective_unit_price is not None else dec.price
+    best_trader = str(dec.best_trader or "")
+    protect_prof = str(store.get("overlay.protect_prof_mats.v1", "0")).strip().lower() in ("1", "true", "yes", "on")
+    bag_units = max(0, int(bag_q or 0))
+
+    cache: ProfileRecommendationCache = store._rec_cache
+    cache.ensure_loaded()
+    raw_item = cache.items.get(item_id)
+    intrinsic_label = (
+        _non_quest_advice(raw_item, dec.recipe_known, cache.unresolved_en, stock_uncertain=False)[0]
+        if raw_item is not None
+        else dec.advice_label
+    )
+    unresolved_translation = bool(raw_item is not None and raw_item["en"] in cache.unresolved_en)
+
+    # 1. Uncertain / incomplete quest or price/bag evidence -> NEVER sell, route to verify_needed
+    if (
+        partial_observation
+        or dec.quest_uncertain
+        or dec.kind == "quest"
+        or bag_q is None
+        or eff_price is None
+        or unresolved_translation
+    ):
+        why = dec.advice_detail
+        if partial_observation:
+            why = "가방/금고 일부 가림 · 수량 재확인 전 판매 보류"
+        elif dec.quest_uncertain or dec.kind == "quest":
+            why = dec.advice_detail or "퀘스트 수량·충돌 확인 필요 (판매 보류)"
+        elif unresolved_translation:
+            why = "번역 매핑 미확정 품목 — 확인 전 판매 보류"
+        elif eff_price is None or bag_q is None:
+            why = "가격 또는 가방 보유량 미확인 — 확인 전 판매 보류"
+        return dec, DisposalPlan(
+            item_id=item_id,
+            bucket="verify_needed",
+            stash_qty=stash_q,
+            bag_qty=bag_q,
+            safe_pocket_qty=safe_q,
+            reserved_qty=reserved,
+            protected_in_bag=bag_units,
+            sellable_in_bag=0,
+            shortage_stash_only=short_stash,
+            shortage_if_extracted=short_extract,
+            shortage_if_died=short_died,
+            unit_price=eff_price,
+            sellable_value=0,
+            best_trader=best_trader,
+            reason=why,
+        )
+
+    # 2. Active quest requirement satisfied upon extraction -> turn_in_ready
+    if (
+        dec.has_active_quest
+        and dec.required_total is not None
+        and total_if_extracted is not None
+        and total_if_extracted >= dec.required_total
+    ):
+        surplus_q = max(0, total_if_extracted - max(reserved, dec.required_total))
+        extra_note = f" · 제출 후 잉여 {surplus_q}개" if surplus_q > 0 else ""
+        q_label = ", ".join(dec.quest_names) or dec.quest_reason
+        return dec, DisposalPlan(
+            item_id=item_id,
+            bucket="turn_in_ready",
+            stash_qty=stash_q,
+            bag_qty=bag_q,
+            safe_pocket_qty=safe_q,
+            reserved_qty=max(reserved, dec.required_total),
+            protected_in_bag=bag_units,
+            sellable_in_bag=0,
+            shortage_stash_only=short_stash,
+            shortage_if_extracted=short_extract,
+            shortage_if_died=short_died,
+            unit_price=eff_price,
+            sellable_value=0,
+            best_trader=best_trader,
+            reason=f"탈출 성공 시 제출 가능 ({q_label}{extra_note})",
+        )
+
+    # 3. Protected / reserved / non-disposable items -> keep_store
+    is_disposable_candidate = bool(
+        not dec.do_not_dispose
+        and dec.allow_sell_or_discard
+        and intrinsic_label == "판매 비교 후보"
+    )
+    if (
+        not is_disposable_candidate
+        or dec.locked
+        or personal_req > 0
+        or dec.has_active_quest
+        or bool(dec.future_quests)
+        or dec.cosmetic_needed
+        or (protect_prof and dec.profession_material)
+    ):
+        need_from_bag = min(bag_units, max(0, reserved - (death_safe or 0))) if reserved > 0 else bag_units
+        surplus_after = max(0, bag_units - need_from_bag) if (reserved > 0 and not dec.locked) else 0
+        if dec.has_active_quest and short_extract is not None and short_extract > 0:
+            why = f"{short_extract}개 더 확보하면 이번 의뢰 충족 ({', '.join(dec.quest_names) or dec.quest_reason})"
+        elif dec.locked:
+            why = "사용자 잠금 보호 품목 (처분 제외)"
+        elif personal_req > 0:
+            if surplus_after > 0:
+                why = f"개인 목표 {personal_req}개 보존 우선 (가방 {need_from_bag}개 보관 후 잉여 {surplus_after}개 직접 처분 가능)"
+            else:
+                why = f"개인 목표 {personal_req}개 보존 대상 (가방 {bag_units}개 전량 보관)"
+        elif dec.future_quests:
+            fq_names = ", ".join(fq.quest_label for fq in dec.future_quests[:2])
+            why = f"미래 메인 퀘스트 대비 보관 ({fq_names})"
+        elif dec.cosmetic_needed:
+            why = dec.cosmetic_note or "미제작 외형(스킨) 필요 재료 보관"
+        elif protect_prof and dec.profession_material:
+            why = dec.profession_note or "선택 직업 제작 재료 보관"
+        elif dec.category == "Recipes" and not dec.recipe_known:
+            why = "미등록 제작법 — 샤토 등록 우선 확인"
+        else:
+            why = f"{dec.advice_label} · 자동 판매 제외 ({dec.category or '보관 권장'})"
+        return dec, DisposalPlan(
+            item_id=item_id,
+            bucket="keep_store",
+            stash_qty=stash_q,
+            bag_qty=bag_q,
+            safe_pocket_qty=safe_q,
+            reserved_qty=reserved,
+            protected_in_bag=bag_units,
+            sellable_in_bag=0,
+            shortage_stash_only=short_stash,
+            shortage_if_extracted=short_extract,
+            shortage_if_died=short_died,
+            unit_price=eff_price,
+            sellable_value=0,
+            best_trader=best_trader,
+            reason=why,
+        )
+
+    # 4. Confirmed surplus safe to sell (guaranteed dec.allow_sell_or_discard == True)
+    sell_val = int(eff_price) * bag_units
+    trader_hint = f" · 최고 매입: {best_trader} ({eff_price:,}동/개)" if best_trader else f" · 기준가 {eff_price:,}동/개"
+    return dec, DisposalPlan(
+        item_id=item_id,
+        bucket="safe_sell",
+        stash_qty=stash_q,
+        bag_qty=bag_q,
+        safe_pocket_qty=safe_q,
+        reserved_qty=0,
+        protected_in_bag=0,
+        sellable_in_bag=bag_units,
+        shortage_stash_only=0,
+        shortage_if_extracted=0,
+        shortage_if_died=0,
+        unit_price=int(eff_price),
+        sellable_value=sell_val,
+        best_trader=best_trader,
+        reason=f"퀘스트·목표 예약 없음 · {bag_units}개 판매 가능{trader_hint}",
+    )
 
 
 def evaluate_all_needed(store, high_price: int = DEFAULT_PRICE) -> list[ItemDecision]:

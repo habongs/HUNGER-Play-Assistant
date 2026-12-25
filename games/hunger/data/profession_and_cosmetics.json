@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "verified_date": "2026-12-17",
+  "verified_date": "2026-12-19",
   "game_build": "EA 1.0-51930",
   "sources": [
     "In-game Château Crafting/Refining & Appearance screenshots (2026-12-17)",
@@ -8,11 +8,46 @@
     "Public HUNGER Early Access profession tier structure (Lv.1/75/150/225/300)"
   ],
   "rank_tiers": [
-    {"tier": 1, "key": "apprentice", "name_ko": "견습생", "name_en": "Apprentice", "min_level": 1, "max_level": 74},
-    {"tier": 2, "key": "journeyman", "name_ko": "숙련공", "name_en": "Journeyman", "min_level": 75, "max_level": 149},
-    {"tier": 3, "key": "expert", "name_ko": "전문가", "name_en": "Expert", "min_level": 150, "max_level": 224},
-    {"tier": 4, "key": "artisan", "name_ko": "장인", "name_en": "Artisan", "min_level": 225, "max_level": 299},
-    {"tier": 5, "key": "mastercrafter", "name_ko": "대가", "name_en": "Mastercrafter", "min_level": 300, "max_level": 375}
+    {
+      "tier": 1,
+      "key": "apprentice",
+      "name_ko": "견습생",
+      "name_en": "Apprentice",
+      "min_level": 1,
+      "max_level": 74
+    },
+    {
+      "tier": 2,
+      "key": "journeyman",
+      "name_ko": "숙련공",
+      "name_en": "Journeyman",
+      "min_level": 75,
+      "max_level": 149
+    },
+    {
+      "tier": 3,
+      "key": "expert",
+      "name_ko": "전문가",
+      "name_en": "Expert",
+      "min_level": 150,
+      "max_level": 224
+    },
+    {
+      "tier": 4,
+      "key": "artisan",
+      "name_ko": "장인",
+      "name_en": "Artisan",
+      "min_level": 225,
+      "max_level": 299
+    },
+    {
+      "tier": 5,
+      "key": "mastercrafter",
+      "name_ko": "대가",
+      "name_en": "Mastercrafter",
+      "min_level": 300,
+      "max_level": 375
+    }
   ],
   "professions": {
     "scavenger": {
@@ -20,27 +55,58 @@
       "short_ko": "수색꾼",
       "name_en": "Scavenger",
       "role": "gathering",
-      "partners": ["outfitter", "metallurgist"],
+      "partners": [
+        "outfitter",
+        "metallurgist"
+      ],
       "summary": "광석→주괴 및 원섬유→원단(2:1) 정제. 장비 장인·야금술사 핵심 공급원.",
       "tiers": {
         "1": {
-          "materials": ["ID_Common_LeadOre", "ID_Common_Burlap", "ID_Common_LeadBar", "ID_Common_BoltOfBurlapCloth", "ID_Common_BogIron"],
+          "materials": [
+            "ID_Common_LeadOre",
+            "ID_Common_Burlap",
+            "ID_Common_LeadBar",
+            "ID_Common_BoltOfBurlapCloth",
+            "ID_Common_BogIron"
+          ],
           "note": "견습생(Lv.1): 납광석→납괴, 삼베→삼베 원단 한 필 정제"
         },
         "2": {
-          "materials": ["ID_Uncommon_CopperOre", "ID_Uncommon_Linen", "ID_Uncommon_CopperBar", "ID_Uncommon_BoltOfLinenCloth", "ID_Uncommon_Charcoal"],
+          "materials": [
+            "ID_Uncommon_CopperOre",
+            "ID_Uncommon_Linen",
+            "ID_Uncommon_CopperBar",
+            "ID_Uncommon_BoltOfLinenCloth",
+            "ID_Uncommon_Charcoal"
+          ],
           "note": "숙련공(Lv.75): 구리 광석→구리 주괴, 리넨→리넨 원단 한 필 정제"
         },
         "3": {
-          "materials": ["ID_Rare_IronOre", "ID_Rare_Cotton", "ID_Rare_IronBar", "ID_Rare_BoltOfCottonCloth", "ID_Rare_ColdIron"],
+          "materials": [
+            "ID_Rare_IronOre",
+            "ID_Rare_Cotton",
+            "ID_Rare_IronBar",
+            "ID_Rare_BoltOfCottonCloth",
+            "ID_Rare_ColdIron"
+          ],
           "note": "전문가(Lv.150): 철광석→철괴, 면→면 원단 한 필 정제"
         },
         "4": {
-          "materials": ["ID_Epic_OreSilver", "ID_Epic_Wool", "ID_Epic_SilverBar", "ID_Epic_BoltOfFineWool"],
+          "materials": [
+            "ID_Epic_OreSilver",
+            "ID_Epic_Wool",
+            "ID_Epic_SilverBar",
+            "ID_Epic_BoltOfFineWool"
+          ],
           "note": "장인(Lv.225): 은광석→은괴, 양모→고급 양모 원단 한 필 정제"
         },
         "5": {
-          "materials": ["ID_Legendary_OreGold", "ID_Legendary_Silk", "ID_Legendary_GoldBar", "ID_Legendary_BoltOfSilkCloth"],
+          "materials": [
+            "ID_Legendary_OreGold",
+            "ID_Legendary_Silk",
+            "ID_Legendary_GoldBar",
+            "ID_Legendary_BoltOfSilkCloth"
+          ],
           "note": "대가(Lv.300): 금광석→금괴, 비단→비단 원단 한 필 정제"
         }
       }
@@ -50,44 +116,69 @@
       "short_ko": "장비 장인",
       "name_en": "Outfitter",
       "role": "crafting",
-      "partners": ["scavenger"],
+      "partners": [
+        "scavenger"
+      ],
       "summary": "배낭·허리 가방·무기 가방·방어판·의복 제작. 원단·가죽·재봉 부자재 사용.",
       "tiers": {
         "1": {
           "materials": [
-            "ID_Common_BoltOfBurlapCloth", "ID_Common_Burlap", "ID_Common_BoiledLeather",
-            "ID_Common_CanvasPatch", "ID_Common_Nettlecloth", "ID_Common_TwineBall",
-            "ID_Common_ImpeccableTwine", "ID_Common_SeamstressNeedle", "ID_Common_LatchHook"
+            "ID_Common_BoltOfBurlapCloth",
+            "ID_Common_Burlap",
+            "ID_Common_BoiledLeather",
+            "ID_Common_CanvasPatch",
+            "ID_Common_Nettlecloth",
+            "ID_Common_TwineBall",
+            "ID_Common_ImpeccableTwine",
+            "ID_Common_SeamstressNeedle",
+            "ID_Common_LatchHook"
           ],
           "note": "견습생(Lv.1): 삼베 원단 한 필(눅눅한 주머니 ×3 등), 삶은 가죽, 재봉 바늘"
         },
         "2": {
           "materials": [
-            "ID_Uncommon_BoltOfLinenCloth", "ID_Uncommon_Linen", "ID_Uncommon_TannedHide",
-            "ID_Uncommon_BeltStrap", "ID_Uncommon_CoatToggle", "ID_Uncommon_IntactLeatherGasket",
-            "ID_Uncommon_ReinforcedGarter", "ID_Uncommon_IndigoFlakes", "ID_Uncommon_MadderRoot"
+            "ID_Uncommon_BoltOfLinenCloth",
+            "ID_Uncommon_Linen",
+            "ID_Uncommon_TannedHide",
+            "ID_Uncommon_BeltStrap",
+            "ID_Uncommon_CoatToggle",
+            "ID_Uncommon_IntactLeatherGasket",
+            "ID_Uncommon_ReinforcedGarter",
+            "ID_Uncommon_IndigoFlakes",
+            "ID_Uncommon_MadderRoot"
           ],
           "note": "숙련공(Lv.75): 리넨 원단 한 필, 무두질한 가죽, 허리띠 끈·염료"
         },
         "3": {
           "materials": [
-            "ID_Rare_BoltOfCottonCloth", "ID_Rare_Cotton", "ID_Rare_LeatherTrimmings",
-            "ID_Rare_SinewString", "ID_Rare_ShinyBuckle", "ID_Rare_NacreButton",
-            "ID_Rare_TornDamask", "ID_Rare_Cochineal"
+            "ID_Rare_BoltOfCottonCloth",
+            "ID_Rare_Cotton",
+            "ID_Rare_LeatherTrimmings",
+            "ID_Rare_SinewString",
+            "ID_Rare_ShinyBuckle",
+            "ID_Rare_NacreButton",
+            "ID_Rare_TornDamask",
+            "ID_Rare_Cochineal"
           ],
           "note": "전문가(Lv.150): 면 원단 한 필, 가죽 자투리, 힘줄 끈·자개 단추"
         },
         "4": {
           "materials": [
-            "ID_Epic_BoltOfFineWool", "ID_Epic_Wool", "ID_Epic_HollandThread",
-            "ID_Epic_Baleen", "ID_Epic_CashmereShawl", "ID_Epic_TailHair"
+            "ID_Epic_BoltOfFineWool",
+            "ID_Epic_Wool",
+            "ID_Epic_HollandThread",
+            "ID_Epic_Baleen",
+            "ID_Epic_CashmereShawl",
+            "ID_Epic_TailHair"
           ],
           "note": "장인(Lv.225): 고급 양모 원단 한 필, 네덜란드 실, 고래 수염"
         },
         "5": {
           "materials": [
-            "ID_Legendary_BoltOfSilkCloth", "ID_Legendary_Silk",
-            "ID_Legendary_Shagreen", "ID_Legendary_Vicuna"
+            "ID_Legendary_BoltOfSilkCloth",
+            "ID_Legendary_Silk",
+            "ID_Legendary_Shagreen",
+            "ID_Legendary_Vicuna"
           ],
           "note": "대가(Lv.300): 비단 원단 한 필, 상어 가죽, 비쿠냐"
         }
@@ -98,44 +189,67 @@
       "short_ko": "야금술사",
       "name_en": "Metallurgist",
       "role": "crafting",
-      "partners": ["scavenger"],
+      "partners": [
+        "scavenger"
+      ],
       "summary": "근접 무기·금속 방어구·방어판 제작. 주괴·광물·연마 부자재 사용.",
       "tiers": {
         "1": {
           "materials": [
-            "ID_Common_LeadBar", "ID_Common_LeadOre", "ID_Common_BogIron",
-            "ID_Common_Brassplate", "ID_Common_IronNails", "ID_Common_Whetstone",
-            "ID_Common_CopperFilament", "ID_Common_CopperTwine"
+            "ID_Common_LeadBar",
+            "ID_Common_LeadOre",
+            "ID_Common_BogIron",
+            "ID_Common_Brassplate",
+            "ID_Common_IronNails",
+            "ID_Common_Whetstone",
+            "ID_Common_CopperFilament",
+            "ID_Common_CopperTwine"
           ],
           "note": "견습생(Lv.1): 납괴, 늪철, 황동판, 숫돌"
         },
         "2": {
           "materials": [
-            "ID_Uncommon_CopperBar", "ID_Uncommon_CopperOre", "ID_Uncommon_Charcoal",
-            "ID_Uncommon_Ferrite", "ID_Uncommon_LimeSlag", "ID_Uncommon_LodestoneSlag",
-            "ID_Uncommon_IronFile", "ID_Uncommon_Rottenstone"
+            "ID_Uncommon_CopperBar",
+            "ID_Uncommon_CopperOre",
+            "ID_Uncommon_Charcoal",
+            "ID_Uncommon_Ferrite",
+            "ID_Uncommon_LimeSlag",
+            "ID_Uncommon_LodestoneSlag",
+            "ID_Uncommon_IronFile",
+            "ID_Uncommon_Rottenstone"
           ],
           "note": "숙련공(Lv.75): 구리 주괴, 목탄, 페라이트, 쇠줄"
         },
         "3": {
           "materials": [
-            "ID_Rare_IronBar", "ID_Rare_IronOre", "ID_Rare_ColdIron",
-            "ID_Rare_Steelband", "ID_Rare_IronHoldfast", "ID_Rare_DelicateChain",
-            "ID_Rare_BlacksmithsTongs", "ID_Rare_PumiceStone"
+            "ID_Rare_IronBar",
+            "ID_Rare_IronOre",
+            "ID_Rare_ColdIron",
+            "ID_Rare_Steelband",
+            "ID_Rare_IronHoldfast",
+            "ID_Rare_DelicateChain",
+            "ID_Rare_BlacksmithsTongs",
+            "ID_Rare_PumiceStone"
           ],
           "note": "전문가(Lv.150): 철괴, 냉철, 강철 띠, 대장장이의 집게"
         },
         "4": {
           "materials": [
-            "ID_Epic_SilverBar", "ID_Epic_OreSilver", "ID_Common_LockspringSteel",
-            "ID_Epic_Pinchbeck", "ID_Epic_FineFile", "ID_Rare_Smokesilver"
+            "ID_Epic_SilverBar",
+            "ID_Epic_OreSilver",
+            "ID_Common_LockspringSteel",
+            "ID_Epic_Pinchbeck",
+            "ID_Epic_FineFile",
+            "ID_Rare_Smokesilver"
           ],
           "note": "장인(Lv.225): 은괴, 격발 스프링강, 핀치벡 합금, 고운 줄"
         },
         "5": {
           "materials": [
-            "ID_Legendary_GoldBar", "ID_Legendary_OreGold",
-            "ID_Legendary_DamascusSteel", "ID_Legendary_GoldLeaf"
+            "ID_Legendary_GoldBar",
+            "ID_Legendary_OreGold",
+            "ID_Legendary_DamascusSteel",
+            "ID_Legendary_GoldLeaf"
           ],
           "note": "대가(Lv.300): 금괴, 다마스쿠스 강철, 금박"
         }
@@ -146,47 +260,70 @@
       "short_ko": "박물학자",
       "name_en": "Naturalist",
       "role": "gathering",
-      "partners": ["physician", "cook"],
+      "partners": [
+        "physician",
+        "cook"
+      ],
       "summary": "약초·향신료 채집 및 정제(기름/가루/연고/유액). 의사·요리사 핵심 공급원.",
       "tiers": {
         "1": {
           "materials": [
-            "ID_Herb_01_Lavender", "ID_Herb_01_LavenderOil",
-            "ID_Spice_01_GarlicBulb", "ID_Spice_01_SourGarlic",
-            "ID_Spice_01_GingerRoot", "ID_Spice_01_PreservedGinger",
-            "ID_Herb_Chervil", "ID_Herb_Thyme", "ID_Common_PineOil"
+            "ID_Herb_01_Lavender",
+            "ID_Herb_01_LavenderOil",
+            "ID_Spice_01_GarlicBulb",
+            "ID_Spice_01_SourGarlic",
+            "ID_Spice_01_GingerRoot",
+            "ID_Spice_01_PreservedGinger",
+            "ID_Herb_Chervil",
+            "ID_Herb_Thyme",
+            "ID_Common_PineOil"
           ],
           "note": "견습생(Lv.1): 라벤더→기름, 마늘·생강 정제"
         },
         "2": {
           "materials": [
-            "ID_Herb_02_Rosemary", "ID_Herb_02_DriedRosemary",
-            "ID_Spice_02_CloveBud", "ID_Spice_02_OilOfClove",
-            "ID_Herb_Basil", "ID_Herb_Tarragon", "ID_Uncommon_Beeswax"
+            "ID_Herb_02_Rosemary",
+            "ID_Herb_02_DriedRosemary",
+            "ID_Spice_02_CloveBud",
+            "ID_Spice_02_OilOfClove",
+            "ID_Herb_Basil",
+            "ID_Herb_Tarragon",
+            "ID_Uncommon_Beeswax"
           ],
           "note": "숙련공(Lv.75): 로즈메리→말린 로즈메리, 정향 꽃봉오리→정향 기름"
         },
         "3": {
           "materials": [
-            "ID_Herb_03_PinkYarrow", "ID_Herb_03_PinkYarrowDust",
-            "ID_Spice_03_CinnamonBark", "ID_Spice_03_FineCinnamon",
-            "ID_Herb_Chives", "ID_Herb_Marjoram", "ID_Herb_Nymphaea", "ID_Herb_PallusWart"
+            "ID_Herb_03_PinkYarrow",
+            "ID_Herb_03_PinkYarrowDust",
+            "ID_Spice_03_CinnamonBark",
+            "ID_Spice_03_FineCinnamon",
+            "ID_Herb_Chives",
+            "ID_Herb_Marjoram",
+            "ID_Herb_Nymphaea",
+            "ID_Herb_PallusWart"
           ],
           "note": "전문가(Lv.150): 서양톱풀→가루, 계피 껍질→고급 계피"
         },
         "4": {
           "materials": [
-            "ID_Herb_04_Fungi", "ID_Herb_04_FungalUnguent",
-            "ID_Spice_04_SaffronFlower", "ID_Spice_04_SaffronThreads",
-            "ID_Herb_BarrowVein", "ID_Epic_PureHoney"
+            "ID_Herb_04_Fungi",
+            "ID_Herb_04_FungalUnguent",
+            "ID_Spice_04_SaffronFlower",
+            "ID_Spice_04_SaffronThreads",
+            "ID_Herb_BarrowVein",
+            "ID_Epic_PureHoney"
           ],
           "note": "장인(Lv.225): 약용 버섯→버섯 연고, 사프란 꽃→사프란 암술"
         },
         "5": {
           "materials": [
-            "ID_Herb_05_Poppy", "ID_Herb_05_MilkofPoppy",
-            "ID_Spice_05_Peppercorn", "ID_Spice_05_MalabarPepper",
-            "ID_Legendary_RoyalJelly", "ID_Legendary_Isinglass"
+            "ID_Herb_05_Poppy",
+            "ID_Herb_05_MilkofPoppy",
+            "ID_Spice_05_Peppercorn",
+            "ID_Spice_05_MalabarPepper",
+            "ID_Legendary_RoyalJelly",
+            "ID_Legendary_Isinglass"
           ],
           "note": "대가(Lv.300): 양귀비→양귀비 유액, 생 후추알→말라바르 후추"
         }
@@ -197,44 +334,73 @@
       "short_ko": "의사",
       "name_en": "Physician",
       "role": "crafting",
-      "partners": ["naturalist"],
+      "partners": [
+        "naturalist"
+      ],
       "summary": "붕대·앰풀·치료제·해독제 제작. 정제 약초·유리병·연고 재료 사용.",
       "tiers": {
         "1": {
           "materials": [
-            "ID_Herb_01_LavenderOil", "ID_Herb_01_Lavender", "ID_Common_DampRag",
-            "ID_Common_TallowBalm", "ID_Common_PineOil", "ID_Common_AshSolution",
-            "ID_Common_BoneChar", "ID_Common_CorkStopper", "ID_Common_CrudePreservingJar", "ID_Common_MilkyGlass"
+            "ID_Herb_01_LavenderOil",
+            "ID_Herb_01_Lavender",
+            "ID_Common_DampRag",
+            "ID_Common_TallowBalm",
+            "ID_Common_PineOil",
+            "ID_Common_AshSolution",
+            "ID_Common_BoneChar",
+            "ID_Common_CorkStopper",
+            "ID_Common_CrudePreservingJar",
+            "ID_Common_MilkyGlass"
           ],
           "note": "견습생(Lv.1): 라벤더 기름, 축축한 헝겊, 우지 연고, 코르크 마개"
         },
         "2": {
           "materials": [
-            "ID_Herb_02_DriedRosemary", "ID_Herb_02_Rosemary", "ID_Uncommon_DistilledWater",
-            "ID_Uncommon_Feverfew", "ID_Uncommon_Beeswax", "ID_Uncommon_Bezoar",
-            "ID_Uncommon_GristleWax", "ID_Uncommon_LyeCrumble", "ID_Uncommon_WalnutHusk"
+            "ID_Herb_02_DriedRosemary",
+            "ID_Herb_02_Rosemary",
+            "ID_Uncommon_DistilledWater",
+            "ID_Uncommon_Feverfew",
+            "ID_Uncommon_Beeswax",
+            "ID_Uncommon_Bezoar",
+            "ID_Uncommon_GristleWax",
+            "ID_Uncommon_LyeCrumble",
+            "ID_Uncommon_WalnutHusk"
           ],
           "note": "숙련공(Lv.75): 말린 로즈메리, 증류수, 피버퓨, 위석"
         },
         "3": {
           "materials": [
-            "ID_Herb_03_PinkYarrowDust", "ID_Herb_03_PinkYarrow", "ID_Rare_WillowBark",
-            "ID_Rare_OxliverOil", "ID_Rare_Opium", "ID_Rare_Hartshorn",
-            "ID_Rare_Ambergris", "ID_Herb_Nymphaea", "ID_Herb_PallusWart"
+            "ID_Herb_03_PinkYarrowDust",
+            "ID_Herb_03_PinkYarrow",
+            "ID_Rare_WillowBark",
+            "ID_Rare_OxliverOil",
+            "ID_Rare_Opium",
+            "ID_Rare_Hartshorn",
+            "ID_Rare_Ambergris",
+            "ID_Herb_Nymphaea",
+            "ID_Herb_PallusWart"
           ],
           "note": "전문가(Lv.150): 서양톱풀 가루, 버드나무 껍질, 아편, 사슴뿔"
         },
         "4": {
           "materials": [
-            "ID_Herb_04_FungalUnguent", "ID_Herb_04_Fungi", "ID_Epic_GlassVial",
-            "ID_Epic_Poison", "ID_Epic_OakGall", "ID_Epic_PureHoney", "ID_Herb_BarrowVein"
+            "ID_Herb_04_FungalUnguent",
+            "ID_Herb_04_Fungi",
+            "ID_Epic_GlassVial",
+            "ID_Epic_Poison",
+            "ID_Epic_OakGall",
+            "ID_Epic_PureHoney",
+            "ID_Herb_BarrowVein"
           ],
           "note": "장인(Lv.225): 버섯 연고, 유리병, 비소, 참나무 혹"
         },
         "5": {
           "materials": [
-            "ID_Herb_05_MilkofPoppy", "ID_Herb_05_Poppy", "ID_Legendary_LiquidMercury",
-            "ID_Legendary_RoyalJelly", "ID_Legendary_BloodOfThePenitent"
+            "ID_Herb_05_MilkofPoppy",
+            "ID_Herb_05_Poppy",
+            "ID_Legendary_LiquidMercury",
+            "ID_Legendary_RoyalJelly",
+            "ID_Legendary_BloodOfThePenitent"
           ],
           "note": "대가(Lv.300): 양귀비 유액, 증류 수은, 로열젤리"
         }
@@ -245,46 +411,74 @@
       "short_ko": "요리사",
       "name_en": "Cook",
       "role": "crafting",
-      "partners": ["naturalist"],
+      "partners": [
+        "naturalist"
+      ],
       "summary": "식량·음료·지속 버프 요리 제작. 정제 향신료·식재료·허브 사용.",
       "tiers": {
         "1": {
           "materials": [
-            "ID_Spice_01_SourGarlic", "ID_Spice_01_GarlicBulb",
-            "ID_Spice_01_PreservedGinger", "ID_Spice_01_GingerRoot",
-            "ID_Common_Flour", "ID_Common_Lard", "ID_Common_SeaSalt",
-            "ID_Common_Rye", "ID_Common_Apple", "ID_Common_BerryPaste",
-            "ID_Common_LemonPeel", "ID_Common_WetCabbage", "ID_Common_SproutingTuber",
-            "ID_Herb_Chervil", "ID_Herb_Thyme"
+            "ID_Spice_01_SourGarlic",
+            "ID_Spice_01_GarlicBulb",
+            "ID_Spice_01_PreservedGinger",
+            "ID_Spice_01_GingerRoot",
+            "ID_Common_Flour",
+            "ID_Common_Lard",
+            "ID_Common_SeaSalt",
+            "ID_Common_Rye",
+            "ID_Common_Apple",
+            "ID_Common_BerryPaste",
+            "ID_Common_LemonPeel",
+            "ID_Common_WetCabbage",
+            "ID_Common_SproutingTuber",
+            "ID_Herb_Chervil",
+            "ID_Herb_Thyme"
           ],
           "note": "견습생(Lv.1): 시큼한 마늘, 절인 생강, 밀가루, 돼지기름, 천일염"
         },
         "2": {
           "materials": [
-            "ID_Spice_02_OilOfClove", "ID_Spice_02_CloveBud", "ID_Common_FreshEgg",
-            "ID_Uncommon_BrinedFlesh", "ID_Uncommon_CrispCarrot", "ID_Uncommon_GrapeMust",
-            "ID_Uncommon_DistilledWater", "ID_Herb_Basil", "ID_Herb_Tarragon"
+            "ID_Spice_02_OilOfClove",
+            "ID_Spice_02_CloveBud",
+            "ID_Common_FreshEgg",
+            "ID_Uncommon_BrinedFlesh",
+            "ID_Uncommon_CrispCarrot",
+            "ID_Uncommon_GrapeMust",
+            "ID_Uncommon_DistilledWater",
+            "ID_Herb_Basil",
+            "ID_Herb_Tarragon"
           ],
           "note": "숙련공(Lv.75): 정향 기름, 신선한 달걀, 염장 살점, 포도 머스트"
         },
         "3": {
           "materials": [
-            "ID_Spice_03_FineCinnamon", "ID_Spice_03_CinnamonBark", "ID_Rare_BrownOnion",
-            "ID_Rare_SunRipenedHaunch", "ID_Rare_Windfall", "ID_Herb_Chives", "ID_Herb_Marjoram"
+            "ID_Spice_03_FineCinnamon",
+            "ID_Spice_03_CinnamonBark",
+            "ID_Rare_BrownOnion",
+            "ID_Rare_SunRipenedHaunch",
+            "ID_Rare_Windfall",
+            "ID_Herb_Chives",
+            "ID_Herb_Marjoram"
           ],
           "note": "전문가(Lv.150): 고급 계피, 갈색 양파, 햇볕에 익은 뒷다릿살"
         },
         "4": {
           "materials": [
-            "ID_Spice_04_SaffronThreads", "ID_Spice_04_SaffronFlower",
-            "ID_Epic_PureHoney", "ID_Epic_DriedGrapes", "ID_Epic_RoueDeCantal"
+            "ID_Spice_04_SaffronThreads",
+            "ID_Spice_04_SaffronFlower",
+            "ID_Epic_PureHoney",
+            "ID_Epic_DriedGrapes",
+            "ID_Epic_RoueDeCantal"
           ],
           "note": "장인(Lv.225): 사프란 암술, 순수한 꿀, 통 캉탈 치즈"
         },
         "5": {
           "materials": [
-            "ID_Spice_05_MalabarPepper", "ID_Spice_05_Peppercorn",
-            "ID_Legendary_FoieGras", "ID_Legendary_RoyalJelly", "ID_Legendary_Isinglass"
+            "ID_Spice_05_MalabarPepper",
+            "ID_Spice_05_Peppercorn",
+            "ID_Legendary_FoieGras",
+            "ID_Legendary_RoyalJelly",
+            "ID_Legendary_Isinglass"
           ],
           "note": "대가(Lv.300): 말라바르 후추, 푸아그라, 로열젤리"
         }
@@ -295,50 +489,82 @@
       "short_ko": "보존가",
       "name_en": "Conservator",
       "role": "gathering",
-      "partners": ["gunsmith", "artificer"],
+      "partners": [
+        "gunsmith",
+        "artificer"
+      ],
       "summary": "화약·기계 부품·목재·광학 소재 복원 및 정제. 총기 장인·장인 핵심 공급원.",
       "tiers": {
         "1": {
           "materials": [
-            "ID_Common_OldGunpowder", "ID_Common_FreshGunpowder",
-            "ID_Common_DamagedScrew", "ID_Common_SharpScrews",
-            "ID_Common_Saltpetre", "ID_Common_ChippedFlint", "ID_Common_IronNails",
-            "ID_Common_SpindlePulley", "ID_Common_Woodchips", "ID_Common_ThickBranch",
-            "ID_Common_CoalTar", "ID_Common_Brassplate"
+            "ID_Common_OldGunpowder",
+            "ID_Common_FreshGunpowder",
+            "ID_Common_DamagedScrew",
+            "ID_Common_SharpScrews",
+            "ID_Common_Saltpetre",
+            "ID_Common_ChippedFlint",
+            "ID_Common_IronNails",
+            "ID_Common_SpindlePulley",
+            "ID_Common_Woodchips",
+            "ID_Common_ThickBranch",
+            "ID_Common_CoalTar",
+            "ID_Common_Brassplate"
           ],
           "note": "견습생(Lv.1): 오래된 화약→새 화약, 손상된 나사→날카로운 나사, 초석"
         },
         "2": {
           "materials": [
-            "ID_Uncommon_Charcoal", "ID_Uncommon_RustySear", "ID_Uncommon_ForgedTriggerArm",
-            "ID_Mech_02_LeverArm", "ID_Uncommon_LinseedOil", "ID_Uncommon_PineRosin",
-            "ID_Uncommon_Pitch", "ID_Uncommon_Ferrite"
+            "ID_Uncommon_Charcoal",
+            "ID_Uncommon_RustySear",
+            "ID_Uncommon_ForgedTriggerArm",
+            "ID_Mech_02_LeverArm",
+            "ID_Uncommon_LinseedOil",
+            "ID_Uncommon_PineRosin",
+            "ID_Uncommon_Pitch",
+            "ID_Uncommon_Ferrite"
           ],
           "note": "숙련공(Lv.75): 지레 팔, 녹슨 시어, 담금질한 방아쇠 지레, 송진"
         },
         "3": {
           "materials": [
-            "ID_Mech_03_BlackenedStriker", "ID_Rare_BlackenedStriker",
-            "ID_Rare_PolishedFiringPin", "ID_Rare_PolishedHandle",
-            "ID_Rare_Hornbeam", "ID_Rare_BurrWalnut", "ID_Rare_Blacksand",
-            "ID_Rare_Shellac", "ID_Rare_Steelband", "ID_Rare_IronHoldfast", "ID_Rare_WhaleOil"
+            "ID_Mech_03_BlackenedStriker",
+            "ID_Rare_BlackenedStriker",
+            "ID_Rare_PolishedFiringPin",
+            "ID_Rare_PolishedHandle",
+            "ID_Rare_Hornbeam",
+            "ID_Rare_BurrWalnut",
+            "ID_Rare_Blacksand",
+            "ID_Rare_Shellac",
+            "ID_Rare_Steelband",
+            "ID_Rare_IronHoldfast",
+            "ID_Rare_WhaleOil"
           ],
           "note": "전문가(Lv.150): 그을린 타격쇠, 연마한 공이, 호두나무 혹, 셸락"
         },
         "4": {
           "materials": [
-            "ID_Common_LockspringSteel", "ID_Epic_OiledSpring", "ID_Epic_ChromaticLens",
-            "ID_Epic_ConvexGlass", "ID_Epic_Gunblue", "ID_Epic_Hartwood",
-            "ID_Epic_Ebony", "ID_Epic_MammothGrain", "ID_Epic_PowderCake",
-            "ID_Epic_Pinchbeck", "ID_Rare_PolishedRod"
+            "ID_Common_LockspringSteel",
+            "ID_Epic_OiledSpring",
+            "ID_Epic_ChromaticLens",
+            "ID_Epic_ConvexGlass",
+            "ID_Epic_Gunblue",
+            "ID_Epic_Hartwood",
+            "ID_Epic_Ebony",
+            "ID_Epic_MammothGrain",
+            "ID_Epic_PowderCake",
+            "ID_Epic_Pinchbeck",
+            "ID_Rare_PolishedRod"
           ],
           "note": "장인(Lv.225): 격발 스프링강, 기름칠한 스프링, 색수차 렌즈, 매머드 화약"
         },
         "5": {
           "materials": [
-            "ID_Legendary_SmoothBoreBarrel", "ID_Legendary_Bloodwood",
-            "ID_Legendary_DamascusSteel", "ID_Legendary_TarnishedQuicksilver",
-            "ID_Legendary_LiquidMercury", "ID_Legendary_GoldLeaf"
+            "ID_Legendary_SmoothBoreBarrel",
+            "ID_Legendary_Bloodwood",
+            "ID_Legendary_DamascusSteel",
+            "ID_Legendary_TarnishedQuicksilver",
+            "ID_Legendary_LiquidMercury",
+            "ID_Legendary_GoldLeaf"
           ],
           "note": "대가(Lv.300): 활강 총열, 혈목, 다마스쿠스 강철, 증류 수은"
         }
@@ -349,44 +575,70 @@
       "short_ko": "총기 장인",
       "name_en": "Gunsmith",
       "role": "crafting",
-      "partners": ["conservator"],
+      "partners": [
+        "conservator"
+      ],
       "summary": "화기·탄약·총기 부품 제작. 화약·기계 장치·목재·주괴 사용.",
       "tiers": {
         "1": {
           "materials": [
-            "ID_Common_LeadBar", "ID_Common_FreshGunpowder", "ID_Common_OldGunpowder",
-            "ID_Common_Saltpetre", "ID_Common_ChippedFlint", "ID_Common_SharpScrews",
-            "ID_Common_Brassplate", "ID_Common_ThickBranch"
+            "ID_Common_LeadBar",
+            "ID_Common_FreshGunpowder",
+            "ID_Common_OldGunpowder",
+            "ID_Common_Saltpetre",
+            "ID_Common_ChippedFlint",
+            "ID_Common_SharpScrews",
+            "ID_Common_Brassplate",
+            "ID_Common_ThickBranch"
           ],
           "note": "견습생(Lv.1): 납괴, 새 화약, 초석, 깨진 부싯돌"
         },
         "2": {
           "materials": [
-            "ID_Uncommon_CopperBar", "ID_Uncommon_ForgedTriggerArm", "ID_Uncommon_RustySear",
-            "ID_Mech_02_LeverArm", "ID_Uncommon_Charcoal", "ID_Uncommon_LinseedOil", "ID_Uncommon_PineRosin"
+            "ID_Uncommon_CopperBar",
+            "ID_Uncommon_ForgedTriggerArm",
+            "ID_Uncommon_RustySear",
+            "ID_Mech_02_LeverArm",
+            "ID_Uncommon_Charcoal",
+            "ID_Uncommon_LinseedOil",
+            "ID_Uncommon_PineRosin"
           ],
           "note": "숙련공(Lv.75): 구리 주괴, 지레 팔, 담금질한 방아쇠 지레, 아마인유"
         },
         "3": {
           "materials": [
-            "ID_Rare_IronBar", "ID_Mech_03_BlackenedStriker", "ID_Rare_BlackenedStriker",
-            "ID_Rare_PolishedFiringPin", "ID_Rare_PolishedHandle",
-            "ID_Rare_Hornbeam", "ID_Rare_BurrWalnut", "ID_Rare_Blacksand", "ID_Rare_Shellac"
+            "ID_Rare_IronBar",
+            "ID_Mech_03_BlackenedStriker",
+            "ID_Rare_BlackenedStriker",
+            "ID_Rare_PolishedFiringPin",
+            "ID_Rare_PolishedHandle",
+            "ID_Rare_Hornbeam",
+            "ID_Rare_BurrWalnut",
+            "ID_Rare_Blacksand",
+            "ID_Rare_Shellac"
           ],
           "note": "전문가(Lv.150): 철괴, 그을린 타격쇠, 연마한 공이, 호두나무 혹"
         },
         "4": {
           "materials": [
-            "ID_Epic_SilverBar", "ID_Common_LockspringSteel", "ID_Epic_OiledSpring",
-            "ID_Epic_Gunblue", "ID_Epic_Hartwood", "ID_Epic_Ebony",
-            "ID_Epic_MammothGrain", "ID_Epic_PowderCake", "ID_Rare_PolishedRod"
+            "ID_Epic_SilverBar",
+            "ID_Common_LockspringSteel",
+            "ID_Epic_OiledSpring",
+            "ID_Epic_Gunblue",
+            "ID_Epic_Hartwood",
+            "ID_Epic_Ebony",
+            "ID_Epic_MammothGrain",
+            "ID_Epic_PowderCake",
+            "ID_Rare_PolishedRod"
           ],
           "note": "장인(Lv.225): 은괴, 격발 스프링강, 총기 흑착제, 매머드 화약"
         },
         "5": {
           "materials": [
-            "ID_Legendary_GoldBar", "ID_Legendary_SmoothBoreBarrel",
-            "ID_Legendary_DamascusSteel", "ID_Legendary_Bloodwood"
+            "ID_Legendary_GoldBar",
+            "ID_Legendary_SmoothBoreBarrel",
+            "ID_Legendary_DamascusSteel",
+            "ID_Legendary_Bloodwood"
           ],
           "note": "대가(Lv.300): 금괴, 활강 총열, 다마스쿠스 강철, 혈목"
         }
@@ -397,43 +649,71 @@
       "short_ko": "장인",
       "name_en": "Artificer",
       "role": "crafting",
-      "partners": ["conservator"],
+      "partners": [
+        "conservator"
+      ],
       "summary": "수리 집게·랜턴·장신구·정밀 도구 제작. 렌즈·유리·스프링·보석 사용.",
       "tiers": {
         "1": {
           "materials": [
-            "ID_Common_LeadBar", "ID_Common_SpindlePulley", "ID_Common_SharpScrews",
-            "ID_Common_CopperFilament", "ID_Common_CopperTwine", "ID_Common_MilkyGlass",
-            "ID_Common_CorkStopper", "ID_Common_PineOil", "ID_Common_CoarseSand"
+            "ID_Common_LeadBar",
+            "ID_Common_SpindlePulley",
+            "ID_Common_SharpScrews",
+            "ID_Common_CopperFilament",
+            "ID_Common_CopperTwine",
+            "ID_Common_MilkyGlass",
+            "ID_Common_CorkStopper",
+            "ID_Common_PineOil",
+            "ID_Common_CoarseSand"
           ],
           "note": "견습생(Lv.1): 납괴, 축 도르래, 날카로운 나사, 우윳빛 유리"
         },
         "2": {
           "materials": [
-            "ID_Uncommon_CopperBar", "ID_Mech_02_LeverArm", "ID_Uncommon_Beeswax",
-            "ID_Uncommon_Amber", "ID_Uncommon_FineSand", "ID_Uncommon_Pitch", "ID_Uncommon_IntactLeatherGasket"
+            "ID_Uncommon_CopperBar",
+            "ID_Mech_02_LeverArm",
+            "ID_Uncommon_Beeswax",
+            "ID_Uncommon_Amber",
+            "ID_Uncommon_FineSand",
+            "ID_Uncommon_Pitch",
+            "ID_Uncommon_IntactLeatherGasket"
           ],
           "note": "숙련공(Lv.75): 구리 주괴, 지레 팔, 호박, 밀랍"
         },
         "3": {
           "materials": [
-            "ID_Rare_IronBar", "ID_Rare_WhaleOil", "ID_Rare_DelicateChain",
-            "ID_Rare_Mortar", "ID_Rare_Pestle", "ID_Rare_Shellac", "ID_Rare_Ambergris"
+            "ID_Rare_IronBar",
+            "ID_Rare_WhaleOil",
+            "ID_Rare_DelicateChain",
+            "ID_Rare_Mortar",
+            "ID_Rare_Pestle",
+            "ID_Rare_Shellac",
+            "ID_Rare_Ambergris"
           ],
           "note": "전문가(Lv.150): 철괴, 고래기름, 정교한 사슬, 절구·공이"
         },
         "4": {
           "materials": [
-            "ID_Epic_SilverBar", "ID_Epic_ChromaticLens", "ID_Epic_ConvexGlass",
-            "ID_Epic_OiledSpring", "ID_Epic_GlassVial", "ID_Epic_UncutGems",
-            "ID_Epic_UncutDiamonds", "ID_Epic_Serpentstone", "ID_Epic_Bloodstone"
+            "ID_Epic_SilverBar",
+            "ID_Epic_ChromaticLens",
+            "ID_Epic_ConvexGlass",
+            "ID_Epic_OiledSpring",
+            "ID_Epic_GlassVial",
+            "ID_Epic_UncutGems",
+            "ID_Epic_UncutDiamonds",
+            "ID_Epic_Serpentstone",
+            "ID_Epic_Bloodstone"
           ],
           "note": "장인(Lv.225): 은괴, 색수차 렌즈, 기름칠한 스프링, 보석 원석"
         },
         "5": {
           "materials": [
-            "ID_Legendary_GoldBar", "ID_Legendary_LiquidMercury", "ID_Legendary_TarnishedQuicksilver",
-            "ID_Legendary_FlawlessDiamond", "ID_Legendary_Topaz", "ID_Legendary_GoldLeaf"
+            "ID_Legendary_GoldBar",
+            "ID_Legendary_LiquidMercury",
+            "ID_Legendary_TarnishedQuicksilver",
+            "ID_Legendary_FlawlessDiamond",
+            "ID_Legendary_Topaz",
+            "ID_Legendary_GoldLeaf"
           ],
           "note": "대가(Lv.300): 금괴, 증류 수은, 흠 없는 다이아몬드, 황옥"
         }
@@ -451,7 +731,12 @@
       "name_en": "Lead Bar",
       "learned": 1,
       "source": "verified_screenshot_20261217",
-      "ingredients": [{"item_id": "ID_Common_LeadOre", "required_qty": 2}]
+      "ingredients": [
+        {
+          "item_id": "ID_Common_LeadOre",
+          "required_qty": 2
+        }
+      ]
     },
     {
       "recipe_key": "scavenger:bolt_burlap",
@@ -463,7 +748,12 @@
       "name_en": "Bolt Of Burlap Cloth",
       "learned": 1,
       "source": "verified_public_guide",
-      "ingredients": [{"item_id": "ID_Common_Burlap", "required_qty": 2}]
+      "ingredients": [
+        {
+          "item_id": "ID_Common_Burlap",
+          "required_qty": 2
+        }
+      ]
     },
     {
       "recipe_key": "scavenger:copper_bar",
@@ -475,7 +765,12 @@
       "name_en": "Copper Bar",
       "learned": 0,
       "source": "verified_public_guide",
-      "ingredients": [{"item_id": "ID_Uncommon_CopperOre", "required_qty": 2}]
+      "ingredients": [
+        {
+          "item_id": "ID_Uncommon_CopperOre",
+          "required_qty": 2
+        }
+      ]
     },
     {
       "recipe_key": "scavenger:bolt_linen",
@@ -487,7 +782,12 @@
       "name_en": "Bolt Of Linen Cloth",
       "learned": 0,
       "source": "verified_public_guide",
-      "ingredients": [{"item_id": "ID_Uncommon_Linen", "required_qty": 2}]
+      "ingredients": [
+        {
+          "item_id": "ID_Uncommon_Linen",
+          "required_qty": 2
+        }
+      ]
     },
     {
       "recipe_key": "scavenger:iron_bar",
@@ -499,7 +799,12 @@
       "name_en": "Iron Bar",
       "learned": 0,
       "source": "verified_public_guide",
-      "ingredients": [{"item_id": "ID_Rare_IronOre", "required_qty": 2}]
+      "ingredients": [
+        {
+          "item_id": "ID_Rare_IronOre",
+          "required_qty": 2
+        }
+      ]
     },
     {
       "recipe_key": "scavenger:bolt_cotton",
@@ -511,7 +816,12 @@
       "name_en": "Bolt of Cotton Cloth",
       "learned": 0,
       "source": "verified_public_guide",
-      "ingredients": [{"item_id": "ID_Rare_Cotton", "required_qty": 2}]
+      "ingredients": [
+        {
+          "item_id": "ID_Rare_Cotton",
+          "required_qty": 2
+        }
+      ]
     },
     {
       "recipe_key": "scavenger:silver_bar",
@@ -523,7 +833,12 @@
       "name_en": "Silver Bar",
       "learned": 0,
       "source": "verified_public_guide",
-      "ingredients": [{"item_id": "ID_Epic_OreSilver", "required_qty": 2}]
+      "ingredients": [
+        {
+          "item_id": "ID_Epic_OreSilver",
+          "required_qty": 2
+        }
+      ]
     },
     {
       "recipe_key": "scavenger:bolt_wool",
@@ -535,7 +850,12 @@
       "name_en": "Bolt of Fine Wool",
       "learned": 0,
       "source": "verified_public_guide",
-      "ingredients": [{"item_id": "ID_Epic_Wool", "required_qty": 2}]
+      "ingredients": [
+        {
+          "item_id": "ID_Epic_Wool",
+          "required_qty": 2
+        }
+      ]
     },
     {
       "recipe_key": "scavenger:gold_bar",
@@ -547,7 +867,12 @@
       "name_en": "Gold Bar",
       "learned": 0,
       "source": "verified_public_guide",
-      "ingredients": [{"item_id": "ID_Legendary_OreGold", "required_qty": 2}]
+      "ingredients": [
+        {
+          "item_id": "ID_Legendary_OreGold",
+          "required_qty": 2
+        }
+      ]
     },
     {
       "recipe_key": "scavenger:bolt_silk",
@@ -559,7 +884,12 @@
       "name_en": "Bolt of Silk Cloth",
       "learned": 0,
       "source": "verified_public_guide",
-      "ingredients": [{"item_id": "ID_Legendary_Silk", "required_qty": 2}]
+      "ingredients": [
+        {
+          "item_id": "ID_Legendary_Silk",
+          "required_qty": 2
+        }
+      ]
     },
     {
       "recipe_key": "outfitter:moist_pouch",
@@ -571,7 +901,12 @@
       "name_en": "Moist Pouch",
       "learned": 1,
       "source": "verified_screenshot_20261217",
-      "ingredients": [{"item_id": "ID_Common_BoltOfBurlapCloth", "required_qty": 3}]
+      "ingredients": [
+        {
+          "item_id": "ID_Common_BoltOfBurlapCloth",
+          "required_qty": 3
+        }
+      ]
     },
     {
       "recipe_key": "naturalist:lavender_oil",
@@ -583,7 +918,12 @@
       "name_en": "Lavender Oil",
       "learned": 1,
       "source": "catalog_tier_chain",
-      "ingredients": [{"item_id": "ID_Herb_01_Lavender", "required_qty": null}]
+      "ingredients": [
+        {
+          "item_id": "ID_Herb_01_Lavender",
+          "required_qty": null
+        }
+      ]
     },
     {
       "recipe_key": "naturalist:dried_rosemary",
@@ -595,7 +935,12 @@
       "name_en": "Dried Rosemary",
       "learned": 0,
       "source": "catalog_tier_chain",
-      "ingredients": [{"item_id": "ID_Herb_02_Rosemary", "required_qty": null}]
+      "ingredients": [
+        {
+          "item_id": "ID_Herb_02_Rosemary",
+          "required_qty": null
+        }
+      ]
     },
     {
       "recipe_key": "naturalist:yarrow_dust",
@@ -607,7 +952,12 @@
       "name_en": "Yarrow Dust",
       "learned": 0,
       "source": "catalog_tier_chain",
-      "ingredients": [{"item_id": "ID_Herb_03_PinkYarrow", "required_qty": null}]
+      "ingredients": [
+        {
+          "item_id": "ID_Herb_03_PinkYarrow",
+          "required_qty": null
+        }
+      ]
     },
     {
       "recipe_key": "naturalist:fungal_unguent",
@@ -619,7 +969,12 @@
       "name_en": "Fungal Unguent",
       "learned": 0,
       "source": "catalog_tier_chain",
-      "ingredients": [{"item_id": "ID_Herb_04_Fungi", "required_qty": null}]
+      "ingredients": [
+        {
+          "item_id": "ID_Herb_04_Fungi",
+          "required_qty": null
+        }
+      ]
     },
     {
       "recipe_key": "naturalist:milk_of_poppy",
@@ -631,7 +986,12 @@
       "name_en": "Milk of Poppy",
       "learned": 0,
       "source": "catalog_tier_chain",
-      "ingredients": [{"item_id": "ID_Herb_05_Poppy", "required_qty": null}]
+      "ingredients": [
+        {
+          "item_id": "ID_Herb_05_Poppy",
+          "required_qty": null
+        }
+      ]
     },
     {
       "recipe_key": "naturalist:oil_of_clove",
@@ -643,7 +1003,12 @@
       "name_en": "Oil of Clove",
       "learned": 0,
       "source": "catalog_tier_chain",
-      "ingredients": [{"item_id": "ID_Spice_02_CloveBud", "required_qty": null}]
+      "ingredients": [
+        {
+          "item_id": "ID_Spice_02_CloveBud",
+          "required_qty": null
+        }
+      ]
     },
     {
       "recipe_key": "naturalist:fine_cinnamon",
@@ -655,7 +1020,12 @@
       "name_en": "Fine Cinnamon",
       "learned": 0,
       "source": "catalog_tier_chain",
-      "ingredients": [{"item_id": "ID_Spice_03_CinnamonBark", "required_qty": null}]
+      "ingredients": [
+        {
+          "item_id": "ID_Spice_03_CinnamonBark",
+          "required_qty": null
+        }
+      ]
     },
     {
       "recipe_key": "naturalist:saffron_threads",
@@ -667,7 +1037,12 @@
       "name_en": "Saffron Threads",
       "learned": 0,
       "source": "catalog_tier_chain",
-      "ingredients": [{"item_id": "ID_Spice_04_SaffronFlower", "required_qty": null}]
+      "ingredients": [
+        {
+          "item_id": "ID_Spice_04_SaffronFlower",
+          "required_qty": null
+        }
+      ]
     },
     {
       "recipe_key": "naturalist:malabar_pepper",
@@ -679,7 +1054,12 @@
       "name_en": "Malabar Pepper",
       "learned": 0,
       "source": "catalog_tier_chain",
-      "ingredients": [{"item_id": "ID_Spice_05_Peppercorn", "required_qty": null}]
+      "ingredients": [
+        {
+          "item_id": "ID_Spice_05_Peppercorn",
+          "required_qty": null
+        }
+      ]
     },
     {
       "recipe_key": "conservator:fresh_gunpowder",
@@ -691,7 +1071,12 @@
       "name_en": "Fresh Gunpowder",
       "learned": 1,
       "source": "catalog_tier_chain",
-      "ingredients": [{"item_id": "ID_Common_OldGunpowder", "required_qty": null}]
+      "ingredients": [
+        {
+          "item_id": "ID_Common_OldGunpowder",
+          "required_qty": null
+        }
+      ]
     },
     {
       "recipe_key": "conservator:sharp_screws",
@@ -703,7 +1088,12 @@
       "name_en": "Sharp Screws",
       "learned": 1,
       "source": "catalog_tier_chain",
-      "ingredients": [{"item_id": "ID_Common_DamagedScrew", "required_qty": null}]
+      "ingredients": [
+        {
+          "item_id": "ID_Common_DamagedScrew",
+          "required_qty": null
+        }
+      ]
     }
   ],
   "seed_cosmetics": [
@@ -713,12 +1103,18 @@
       "slot_type": "outfit",
       "name_ko": "도망치는 애송이",
       "name_en": "Fleeing Fledgling",
-      "status": "discovered",
-      "unlock_level": null,
-      "source_note": "도안 발견 (2026-12-17 인게임 스크린샷 확인)",
+      "status": "locked_level",
+      "unlock_level": 10,
+      "source_note": "도안 발견 · 가브리엘 Lv.10 성장 외형 (인게임 스크린샷 검증 완료)",
       "ingredients": [
-        {"item_id": "ID_Common_FilthyBritches", "required_qty": 2},
-        {"item_id": "ID_Common_LatchHook", "required_qty": 2}
+        {
+          "item_id": "ID_Common_FilthyBritches",
+          "required_qty": 2
+        },
+        {
+          "item_id": "ID_Common_LatchHook",
+          "required_qty": 2
+        }
       ]
     },
     {
@@ -727,10 +1123,19 @@
       "slot_type": "outfit",
       "name_ko": "능숙한 견습생",
       "name_en": "Capable Apprentice",
-      "status": "discovered",
-      "unlock_level": null,
-      "source_note": "도안 발견 · 외형 화면에서 선택 후 [ 키로 재료 자동 스캔",
-      "ingredients": []
+      "status": "locked_level",
+      "unlock_level": 20,
+      "source_note": "도안 발견 · 가브리엘 Lv.20 성장 외형 (인게임 스크린샷 검증 완료 · 쐐기풀 천은 투입 전 총수량 미표기)",
+      "ingredients": [
+        {
+          "item_id": "ID_Common_BoiledLeather",
+          "required_qty": 1
+        },
+        {
+          "item_id": "ID_Common_Nettlecloth",
+          "required_qty": 2
+        }
+      ]
     },
     {
       "schema_id": "gabriel:outfit:bold_journeyman",
@@ -738,10 +1143,19 @@
       "slot_type": "outfit",
       "name_ko": "당찬 숙련공",
       "name_en": "Bold Journeyman",
-      "status": "discovered",
-      "unlock_level": null,
-      "source_note": "도안 발견 · 외형 화면에서 선택 후 [ 키로 재료 자동 스캔",
-      "ingredients": []
+      "status": "locked_level",
+      "unlock_level": 30,
+      "source_note": "도안 발견 · 가브리엘 Lv.30 성장 외형 (인게임 스크린샷 검증 완료 · 행군 장화는 투입 전 총수량 미표기)",
+      "ingredients": [
+        {
+          "item_id": "ID_Uncommon_LeatherBoots",
+          "required_qty": 1
+        },
+        {
+          "item_id": "ID_Uncommon_IndigoFlakes",
+          "required_qty": 7
+        }
+      ]
     },
     {
       "schema_id": "gabriel:outfit:clever_traveller",
@@ -751,8 +1165,21 @@
       "name_en": "Clever Traveller",
       "status": "locked_level",
       "unlock_level": 40,
-      "source_note": "성장 외형 · 가브리엘 Lv.40 레벨업 시 설계도 자동 해제 (해제 후 [ 키로 재료 스캔)",
-      "ingredients": []
+      "source_note": "성장 외형 · 가브리엘 Lv.40 레벨업 시 설계도 해제",
+      "ingredients": [
+        {
+          "item_id": "ID_Rare_LeatherTrimmings",
+          "required_qty": 7
+        },
+        {
+          "item_id": "ID_Uncommon_TannedHide",
+          "required_qty": 5
+        },
+        {
+          "item_id": "ID_Common_Brassplate",
+          "required_qty": 1
+        }
+      ]
     },
     {
       "schema_id": "gabriel:outfit:seasoned_survivor",
@@ -761,9 +1188,22 @@
       "name_ko": "노련한 생존자",
       "name_en": "Seasoned Survivor",
       "status": "locked_level",
-      "unlock_level": null,
-      "source_note": "성장 외형 · 레벨업 시 설계도 자동 해제",
-      "ingredients": []
+      "unlock_level": 50,
+      "source_note": "성장 외형 · 가브리엘 Lv.50 레벨업 시 설계도 해제",
+      "ingredients": [
+        {
+          "item_id": "ID_Rare_Steelband",
+          "required_qty": 2
+        },
+        {
+          "item_id": "ID_Uncommon_MadderRoot",
+          "required_qty": 5
+        },
+        {
+          "item_id": "ID_Common_CanvasPatch",
+          "required_qty": 5
+        }
+      ]
     },
     {
       "schema_id": "gabriel:outfit:cunning_expert",
@@ -772,9 +1212,26 @@
       "name_ko": "교활한 전문가",
       "name_en": "Cunning Expert",
       "status": "locked_level",
-      "unlock_level": null,
-      "source_note": "성장 외형 · 레벨업 시 설계도 자동 해제",
-      "ingredients": []
+      "unlock_level": 60,
+      "source_note": "성장 외형 · 가브리엘 Lv.60 레벨업 시 설계도 해제",
+      "ingredients": [
+        {
+          "item_id": "ID_Epic_CashmereShawl",
+          "required_qty": 1
+        },
+        {
+          "item_id": "ID_Rare_CottonBedSheets",
+          "required_qty": 1
+        },
+        {
+          "item_id": "ID_Uncommon_BeltStrap",
+          "required_qty": 1
+        },
+        {
+          "item_id": "ID_Uncommon_CoatToggle",
+          "required_qty": 2
+        }
+      ]
     },
     {
       "schema_id": "gabriel:outfit:supreme_master",
@@ -783,9 +1240,26 @@
       "name_ko": "최고의 대가",
       "name_en": "Supreme Master",
       "status": "locked_level",
-      "unlock_level": null,
-      "source_note": "성장 외형 · 레벨업 시 설계도 자동 해제",
-      "ingredients": []
+      "unlock_level": 70,
+      "source_note": "성장 외형 · 가브리엘 Lv.70 레벨업 시 설계도 해제",
+      "ingredients": [
+        {
+          "item_id": "ID_Epic_FancySilverPlaque",
+          "required_qty": 3
+        },
+        {
+          "item_id": "ID_Rare_ColdIron",
+          "required_qty": 5
+        },
+        {
+          "item_id": "ID_Rare_OxliverOil",
+          "required_qty": 3
+        },
+        {
+          "item_id": "ID_Common_RustedKeyring",
+          "required_qty": 5
+        }
+      ]
     },
     {
       "schema_id": "gabriel:outfit:revered_legend",
@@ -794,20 +1268,30 @@
       "name_ko": "존경받는 전설",
       "name_en": "Revered Legend",
       "status": "locked_level",
-      "unlock_level": null,
-      "source_note": "성장 외형 · 레벨업 시 설계도 자동 해제",
-      "ingredients": []
-    },
-    {
-      "schema_id": "gabriel:outfit:prestige_1_silver_oath",
-      "character_key": "gabriel",
-      "slot_type": "outfit",
-      "name_ko": "프레스티지 I: 은의 맹세",
-      "name_en": "Prestige I: Silver Oath",
-      "status": "locked_level",
-      "unlock_level": null,
-      "source_note": "프레스티지 성장 외형 · 프레스티지 달성 시 해제",
-      "ingredients": []
+      "unlock_level": 80,
+      "source_note": "성장 외형 · 가브리엘 Lv.80 레벨업 시 설계도 해제",
+      "ingredients": [
+        {
+          "item_id": "ID_Legendary_ImperialEagle",
+          "required_qty": 1
+        },
+        {
+          "item_id": "ID_Epic_TailHair",
+          "required_qty": 2
+        },
+        {
+          "item_id": "ID_Epic_WoolBlanket",
+          "required_qty": 1
+        },
+        {
+          "item_id": "ID_Uncommon_LeatherBoots",
+          "required_qty": 1
+        },
+        {
+          "item_id": "ID_Uncommon_ReinforcedGarter",
+          "required_qty": 2
+        }
+      ]
     },
     {
       "schema_id": "gabriel:outfit:walloon_gendarme",
@@ -818,7 +1302,4552 @@
       "status": "locked_drop",
       "unlock_level": null,
       "source_note": "발견 외형 · 원정 중 발견하거나 샤토에서 구매",
-      "ingredients": []
+      "ingredients": [
+        {
+          "item_id": "ID_Legendary_ImperialEagle",
+          "required_qty": 1
+        },
+        {
+          "item_id": "ID_Epic_CashmereShawl",
+          "required_qty": 2
+        },
+        {
+          "item_id": "ID_Rare_Blacksand",
+          "required_qty": 2
+        },
+        {
+          "item_id": "ID_Common_Sootblack",
+          "required_qty": 5
+        },
+        {
+          "item_id": "ID_Common_IronJug",
+          "required_qty": 20
+        }
+      ]
+    },
+    {
+      "schema_id": "gabriel:outfit:prestige_1_silver_oath",
+      "character_key": "gabriel",
+      "slot_type": "outfit",
+      "name_ko": "프레스티지 I: 은의 맹세",
+      "name_en": "Prestige I: Silver Oath",
+      "status": "locked_level",
+      "unlock_level": 100,
+      "source_note": "프레스티지 성장 외형 · 달성 시 해제",
+      "ingredients": [
+        {
+          "item_id": "ID_Legendary_ImperialEagle",
+          "required_qty": 1
+        },
+        {
+          "item_id": "ID_Epic_CashmereShawl",
+          "required_qty": 1
+        },
+        {
+          "item_id": "ID_Rare_ColdIron",
+          "required_qty": 5
+        },
+        {
+          "item_id": "ID_Rare_CalfskinBoots",
+          "required_qty": 1
+        },
+        {
+          "item_id": "ID_Uncommon_MadderRoot",
+          "required_qty": 5
+        }
+      ]
+    },
+    {
+      "schema_id": "gabriel:outfit:prestige_2_golden_herald",
+      "character_key": "gabriel",
+      "slot_type": "outfit",
+      "name_ko": "프레스티지 II: 금빛 전령관",
+      "name_en": "Prestige II: Golden Herald",
+      "status": "locked_level",
+      "unlock_level": 100,
+      "source_note": "프레스티지 성장 외형 · 달성 시 해제",
+      "ingredients": [
+        {
+          "item_id": "ID_Legendary_GoldLeaf",
+          "required_qty": 4
+        },
+        {
+          "item_id": "ID_Epic_WoolBlanket",
+          "required_qty": 1
+        },
+        {
+          "item_id": "ID_Rare_ShinyBuckle",
+          "required_qty": 1
+        },
+        {
+          "item_id": "ID_Rare_IronHoldfast",
+          "required_qty": 1
+        },
+        {
+          "item_id": "ID_Uncommon_IndigoFlakes",
+          "required_qty": 2
+        }
+      ]
+    },
+    {
+      "schema_id": "eva:outfit:fleeing_fledgling",
+      "character_key": "eva",
+      "slot_type": "outfit",
+      "name_ko": "도망치는 애송이",
+      "name_en": "Fleeing Fledgling",
+      "status": "locked_level",
+      "unlock_level": 10,
+      "source_note": "성장 외형 · 에바 Lv.10 레벨업 시 설계도 해제",
+      "ingredients": [
+        {
+          "item_id": "ID_Uncommon_MadderRoot",
+          "required_qty": 1
+        },
+        {
+          "item_id": "ID_Common_Nettlecloth",
+          "required_qty": 1
+        }
+      ]
+    },
+    {
+      "schema_id": "eva:outfit:capable_apprentice",
+      "character_key": "eva",
+      "slot_type": "outfit",
+      "name_ko": "능숙한 견습생",
+      "name_en": "Capable Apprentice",
+      "status": "locked_level",
+      "unlock_level": 20,
+      "source_note": "성장 외형 · 에바 Lv.20 레벨업 시 설계도 해제",
+      "ingredients": [
+        {
+          "item_id": "ID_Uncommon_LyeCrumble",
+          "required_qty": 1
+        },
+        {
+          "item_id": "ID_Uncommon_IndigoFlakes",
+          "required_qty": 1
+        }
+      ]
+    },
+    {
+      "schema_id": "eva:outfit:bold_journeyman",
+      "character_key": "eva",
+      "slot_type": "outfit",
+      "name_ko": "당찬 숙련공",
+      "name_en": "Bold Journeyman",
+      "status": "locked_level",
+      "unlock_level": 30,
+      "source_note": "성장 외형 · 에바 Lv.30 레벨업 시 설계도 해제",
+      "ingredients": [
+        {
+          "item_id": "ID_Rare_TornDamask",
+          "required_qty": 4
+        }
+      ]
+    },
+    {
+      "schema_id": "eva:outfit:clever_traveller",
+      "character_key": "eva",
+      "slot_type": "outfit",
+      "name_ko": "영리한 여행자",
+      "name_en": "Clever Traveller",
+      "status": "locked_level",
+      "unlock_level": 40,
+      "source_note": "성장 외형 · 에바 Lv.40 레벨업 시 설계도 해제",
+      "ingredients": [
+        {
+          "item_id": "ID_Rare_CalfskinBoots",
+          "required_qty": 1
+        },
+        {
+          "item_id": "ID_Rare_ShinyBuckle",
+          "required_qty": 4
+        },
+        {
+          "item_id": "ID_Uncommon_BeltStrap",
+          "required_qty": 2
+        }
+      ]
+    },
+    {
+      "schema_id": "eva:outfit:seasoned_survivor",
+      "character_key": "eva",
+      "slot_type": "outfit",
+      "name_ko": "노련한 생존자",
+      "name_en": "Seasoned Survivor",
+      "status": "locked_level",
+      "unlock_level": 50,
+      "source_note": "성장 외형 · 에바 Lv.50 레벨업 시 설계도 해제",
+      "ingredients": [
+        {
+          "item_id": "ID_Epic_CashmereShawl",
+          "required_qty": 1
+        }
+      ]
+    },
+    {
+      "schema_id": "eva:outfit:cunning_expert",
+      "character_key": "eva",
+      "slot_type": "outfit",
+      "name_ko": "교활한 전문가",
+      "name_en": "Cunning Expert",
+      "status": "locked_level",
+      "unlock_level": 60,
+      "source_note": "성장 외형 · 에바 Lv.60 레벨업 시 설계도 해제",
+      "ingredients": [
+        {
+          "item_id": "ID_Epic_WhitePearl",
+          "required_qty": 1
+        },
+        {
+          "item_id": "ID_Rare_LeatherTrimmings",
+          "required_qty": 4
+        },
+        {
+          "item_id": "ID_Uncommon_DankTobacco",
+          "required_qty": 1
+        },
+        {
+          "item_id": "ID_Common_MilkyGlass",
+          "required_qty": 10
+        }
+      ]
+    },
+    {
+      "schema_id": "eva:outfit:supreme_master",
+      "character_key": "eva",
+      "slot_type": "outfit",
+      "name_ko": "최고의 대가",
+      "name_en": "Supreme Master",
+      "status": "locked_level",
+      "unlock_level": 70,
+      "source_note": "성장 외형 · 에바 Lv.70 레벨업 시 설계도 해제",
+      "ingredients": [
+        {
+          "item_id": "ID_Epic_RomaniTreads",
+          "required_qty": 2
+        },
+        {
+          "item_id": "ID_Rare_GildedTassels",
+          "required_qty": 3
+        },
+        {
+          "item_id": "ID_Rare_SilverCandlestick",
+          "required_qty": 3
+        },
+        {
+          "item_id": "ID_Uncommon_TannedHide",
+          "required_qty": 10
+        }
+      ]
+    },
+    {
+      "schema_id": "eva:outfit:revered_legend",
+      "character_key": "eva",
+      "slot_type": "outfit",
+      "name_ko": "존경받는 전설",
+      "name_en": "Revered Legend",
+      "status": "locked_level",
+      "unlock_level": 80,
+      "source_note": "성장 외형 · 에바 Lv.80 레벨업 시 설계도 해제",
+      "ingredients": [
+        {
+          "item_id": "ID_Legendary_CastorCameo",
+          "required_qty": 1
+        },
+        {
+          "item_id": "ID_Epic_TailHair",
+          "required_qty": 1
+        },
+        {
+          "item_id": "ID_Uncommon_MadderRoot",
+          "required_qty": 5
+        },
+        {
+          "item_id": "ID_Uncommon_RedOchre",
+          "required_qty": 5
+        },
+        {
+          "item_id": "ID_Common_OldHorsehairBrush",
+          "required_qty": 1
+        }
+      ]
+    },
+    {
+      "schema_id": "eva:outfit:walloon_gendarme",
+      "character_key": "eva",
+      "slot_type": "outfit",
+      "name_ko": "발롱 헌병",
+      "name_en": "Walloon Gendarme",
+      "status": "locked_drop",
+      "unlock_level": null,
+      "source_note": "발견 외형 · 원정 중 발견하거나 샤토에서 구매",
+      "ingredients": [
+        {
+          "item_id": "ID_Legendary_ImperialEagle",
+          "required_qty": 1
+        },
+        {
+          "item_id": "ID_Epic_CashmereShawl",
+          "required_qty": 2
+        },
+        {
+          "item_id": "ID_Rare_Blacksand",
+          "required_qty": 2
+        },
+        {
+          "item_id": "ID_Common_Sootblack",
+          "required_qty": 5
+        },
+        {
+          "item_id": "ID_Common_IronJug",
+          "required_qty": 20
+        }
+      ]
+    },
+    {
+      "schema_id": "eva:outfit:prestige_1_mademoiselle_rouge",
+      "character_key": "eva",
+      "slot_type": "outfit",
+      "name_ko": "프레스티지 I: 마드무아젤 루주",
+      "name_en": "Prestige I: Mademoiselle Rouge",
+      "status": "locked_level",
+      "unlock_level": 100,
+      "source_note": "프레스티지 성장 외형 · 달성 시 해제",
+      "ingredients": [
+        {
+          "item_id": "ID_Legendary_SilkScarf",
+          "required_qty": 1
+        },
+        {
+          "item_id": "ID_Epic_WhitePearl",
+          "required_qty": 4
+        },
+        {
+          "item_id": "ID_Rare_Cochineal",
+          "required_qty": 1
+        },
+        {
+          "item_id": "ID_Uncommon_Charcoal",
+          "required_qty": 5
+        },
+        {
+          "item_id": "ID_Common_Sootblack",
+          "required_qty": 5
+        }
+      ]
+    },
+    {
+      "schema_id": "hugo:outfit:fleeing_fledgling",
+      "character_key": "hugo",
+      "slot_type": "outfit",
+      "name_ko": "도망치는 애송이",
+      "name_en": "Fleeing Fledgling",
+      "status": "locked_level",
+      "unlock_level": 10,
+      "source_note": "성장 외형 · 휴고 Lv.10 레벨업 시 설계도 해제",
+      "ingredients": [
+        {
+          "item_id": "ID_Common_BoiledLeather",
+          "required_qty": 2
+        }
+      ]
+    },
+    {
+      "schema_id": "hugo:outfit:capable_apprentice",
+      "character_key": "hugo",
+      "slot_type": "outfit",
+      "name_ko": "능숙한 견습생",
+      "name_en": "Capable Apprentice",
+      "status": "locked_level",
+      "unlock_level": 20,
+      "source_note": "성장 외형 · 휴고 Lv.20 레벨업 시 설계도 해제",
+      "ingredients": [
+        {
+          "item_id": "ID_Uncommon_TannedHide",
+          "required_qty": 2
+        },
+        {
+          "item_id": "ID_Common_DampRag",
+          "required_qty": 3
+        }
+      ]
+    },
+    {
+      "schema_id": "hugo:outfit:bold_journeyman",
+      "character_key": "hugo",
+      "slot_type": "outfit",
+      "name_ko": "당찬 숙련공",
+      "name_en": "Bold Journeyman",
+      "status": "locked_level",
+      "unlock_level": 30,
+      "source_note": "성장 외형 · 휴고 Lv.30 레벨업 시 설계도 해제",
+      "ingredients": [
+        {
+          "item_id": "ID_Uncommon_DankTobacco",
+          "required_qty": 10
+        },
+        {
+          "item_id": "ID_Common_FilthyBritches",
+          "required_qty": 2
+        }
+      ]
+    },
+    {
+      "schema_id": "hugo:outfit:clever_traveller",
+      "character_key": "hugo",
+      "slot_type": "outfit",
+      "name_ko": "영리한 여행자",
+      "name_en": "Clever Traveller",
+      "status": "locked_level",
+      "unlock_level": 40,
+      "source_note": "성장 외형 · 휴고 Lv.40 레벨업 시 설계도 해제",
+      "ingredients": [
+        {
+          "item_id": "ID_Rare_TornDamask",
+          "required_qty": 1
+        },
+        {
+          "item_id": "ID_Uncommon_TarnishedSpoon",
+          "required_qty": 1
+        },
+        {
+          "item_id": "ID_Uncommon_DistilledWater",
+          "required_qty": 1
+        }
+      ]
+    },
+    {
+      "schema_id": "hugo:outfit:seasoned_survivor",
+      "character_key": "hugo",
+      "slot_type": "outfit",
+      "name_ko": "노련한 생존자",
+      "name_en": "Seasoned Survivor",
+      "status": "locked_level",
+      "unlock_level": 50,
+      "source_note": "성장 외형 · 휴고 Lv.50 레벨업 시 설계도 해제",
+      "ingredients": [
+        {
+          "item_id": "ID_Rare_RefinedTobacco",
+          "required_qty": 4
+        },
+        {
+          "item_id": "ID_Rare_Cochineal",
+          "required_qty": 1
+        },
+        {
+          "item_id": "ID_Rare_Hartshorn",
+          "required_qty": 1
+        }
+      ]
+    },
+    {
+      "schema_id": "hugo:outfit:cunning_expert",
+      "character_key": "hugo",
+      "slot_type": "outfit",
+      "name_ko": "교활한 전문가",
+      "name_en": "Cunning Expert",
+      "status": "locked_level",
+      "unlock_level": 60,
+      "source_note": "성장 외형 · 휴고 Lv.60 레벨업 시 설계도 해제",
+      "ingredients": [
+        {
+          "item_id": "ID_Epic_OpiumPipe",
+          "required_qty": 1
+        },
+        {
+          "item_id": "ID_Rare_Opium",
+          "required_qty": 4
+        },
+        {
+          "item_id": "ID_Uncommon_TarnishedSpoon",
+          "required_qty": 1
+        },
+        {
+          "item_id": "ID_Uncommon_BeltStrap",
+          "required_qty": 1
+        },
+        {
+          "item_id": "ID_Common_SeamstressNeedle",
+          "required_qty": 1
+        }
+      ]
+    },
+    {
+      "schema_id": "hugo:outfit:supreme_master",
+      "character_key": "hugo",
+      "slot_type": "outfit",
+      "name_ko": "최고의 대가",
+      "name_en": "Supreme Master",
+      "status": "locked_level",
+      "unlock_level": 70,
+      "source_note": "성장 외형 · 휴고 Lv.70 레벨업 시 설계도 해제",
+      "ingredients": [
+        {
+          "item_id": "ID_Epic_Poison",
+          "required_qty": 2
+        },
+        {
+          "item_id": "ID_Rare_SilverDish",
+          "required_qty": 3
+        },
+        {
+          "item_id": "ID_Rare_ColdIron",
+          "required_qty": 5
+        },
+        {
+          "item_id": "ID_Uncommon_PowderTin",
+          "required_qty": 5
+        }
+      ]
+    },
+    {
+      "schema_id": "hugo:outfit:revered_legend",
+      "character_key": "hugo",
+      "slot_type": "outfit",
+      "name_ko": "존경받는 전설",
+      "name_en": "Revered Legend",
+      "status": "locked_level",
+      "unlock_level": 80,
+      "source_note": "성장 외형 · 휴고 Lv.80 레벨업 시 설계도 해제",
+      "ingredients": [
+        {
+          "item_id": "ID_Legendary_Shagreen",
+          "required_qty": 3
+        },
+        {
+          "item_id": "ID_Epic_Tortoiseshell",
+          "required_qty": 1
+        },
+        {
+          "item_id": "ID_Epic_Bloodstone",
+          "required_qty": 2
+        },
+        {
+          "item_id": "ID_Rare_WillowBark",
+          "required_qty": 3
+        },
+        {
+          "item_id": "ID_Rare_Cochineal",
+          "required_qty": 3
+        }
+      ]
+    },
+    {
+      "schema_id": "hugo:outfit:walloon_gendarme",
+      "character_key": "hugo",
+      "slot_type": "outfit",
+      "name_ko": "발롱 헌병",
+      "name_en": "Walloon Gendarme",
+      "status": "locked_drop",
+      "unlock_level": null,
+      "source_note": "발견 외형 · 원정 중 발견하거나 샤토에서 구매",
+      "ingredients": [
+        {
+          "item_id": "ID_Legendary_ImperialEagle",
+          "required_qty": 1
+        },
+        {
+          "item_id": "ID_Epic_CashmereShawl",
+          "required_qty": 2
+        },
+        {
+          "item_id": "ID_Rare_Blacksand",
+          "required_qty": 2
+        },
+        {
+          "item_id": "ID_Common_Sootblack",
+          "required_qty": 5
+        },
+        {
+          "item_id": "ID_Common_IronJug",
+          "required_qty": 20
+        }
+      ]
+    },
+    {
+      "schema_id": "hugo:outfit:prestige_1_mad_king",
+      "character_key": "hugo",
+      "slot_type": "outfit",
+      "name_ko": "프레스티지 I: 미친 왕",
+      "name_en": "Prestige I: Mad King",
+      "status": "locked_level",
+      "unlock_level": 100,
+      "source_note": "프레스티지 성장 외형 · 달성 시 해제",
+      "ingredients": [
+        {
+          "item_id": "ID_Legendary_SilkScarf",
+          "required_qty": 1
+        },
+        {
+          "item_id": "ID_Legendary_GoldLeaf",
+          "required_qty": 2
+        },
+        {
+          "item_id": "ID_Epic_UncutGems",
+          "required_qty": 2
+        },
+        {
+          "item_id": "ID_Rare_RefinedTobacco",
+          "required_qty": 5
+        },
+        {
+          "item_id": "ID_Uncommon_LeatherBoots",
+          "required_qty": 1
+        }
+      ]
+    },
+    {
+      "schema_id": "hugo:outfit:prestige_2_penitent",
+      "character_key": "hugo",
+      "slot_type": "outfit",
+      "name_ko": "프레스티지 II: 참회자",
+      "name_en": "Prestige II: Penitent",
+      "status": "locked_level",
+      "unlock_level": 100,
+      "source_note": "프레스티지 성장 외형 · 달성 시 해제",
+      "ingredients": [
+        {
+          "item_id": "ID_Legendary_FlawlessDiamond",
+          "required_qty": 1
+        },
+        {
+          "item_id": "ID_Epic_UncutGems",
+          "required_qty": 2
+        },
+        {
+          "item_id": "ID_Rare_LeatherTrimmings",
+          "required_qty": 2
+        },
+        {
+          "item_id": "ID_Uncommon_Charcoal",
+          "required_qty": 5
+        },
+        {
+          "item_id": "ID_Common_BoiledLeather",
+          "required_qty": 10
+        }
+      ]
+    },
+    {
+      "schema_id": "marie:outfit:fleeing_fledgling",
+      "character_key": "marie",
+      "slot_type": "outfit",
+      "name_ko": "도망치는 애송이",
+      "name_en": "Fleeing Fledgling",
+      "status": "locked_level",
+      "unlock_level": 10,
+      "source_note": "성장 외형 · 마리 Lv.10 레벨업 시 설계도 해제",
+      "ingredients": [
+        {
+          "item_id": "ID_Common_TwineBall",
+          "required_qty": 10
+        }
+      ]
+    },
+    {
+      "schema_id": "marie:outfit:capable_apprentice",
+      "character_key": "marie",
+      "slot_type": "outfit",
+      "name_ko": "능숙한 견습생",
+      "name_en": "Capable Apprentice",
+      "status": "locked_level",
+      "unlock_level": 20,
+      "source_note": "성장 외형 · 마리 Lv.20 레벨업 시 설계도 해제",
+      "ingredients": [
+        {
+          "item_id": "ID_Uncommon_WalnutHusk",
+          "required_qty": 1
+        },
+        {
+          "item_id": "ID_Common_Nettlecloth",
+          "required_qty": 1
+        }
+      ]
+    },
+    {
+      "schema_id": "marie:outfit:bold_journeyman",
+      "character_key": "marie",
+      "slot_type": "outfit",
+      "name_ko": "당찬 숙련공",
+      "name_en": "Bold Journeyman",
+      "status": "locked_level",
+      "unlock_level": 30,
+      "source_note": "성장 외형 · 마리 Lv.30 레벨업 시 설계도 해제",
+      "ingredients": [
+        {
+          "item_id": "ID_Uncommon_TannedHide",
+          "required_qty": 10
+        },
+        {
+          "item_id": "ID_Common_ImpeccableTwine",
+          "required_qty": 2
+        }
+      ]
+    },
+    {
+      "schema_id": "marie:outfit:clever_traveller",
+      "character_key": "marie",
+      "slot_type": "outfit",
+      "name_ko": "영리한 여행자",
+      "name_en": "Clever Traveller",
+      "status": "locked_level",
+      "unlock_level": 40,
+      "source_note": "성장 외형 · 마리 Lv.40 레벨업 시 설계도 해제",
+      "ingredients": [
+        {
+          "item_id": "ID_Rare_LeatherTrimmings",
+          "required_qty": 5
+        },
+        {
+          "item_id": "ID_Uncommon_IndigoFlakes",
+          "required_qty": 5
+        },
+        {
+          "item_id": "ID_Common_OrangeClay",
+          "required_qty": 2
+        }
+      ]
+    },
+    {
+      "schema_id": "marie:outfit:seasoned_survivor",
+      "character_key": "marie",
+      "slot_type": "outfit",
+      "name_ko": "노련한 생존자",
+      "name_en": "Seasoned Survivor",
+      "status": "locked_level",
+      "unlock_level": 50,
+      "source_note": "성장 외형 · 마리 Lv.50 레벨업 시 설계도 해제",
+      "ingredients": [
+        {
+          "item_id": "ID_Rare_SilverDish",
+          "required_qty": 1
+        },
+        {
+          "item_id": "ID_Uncommon_IronFile",
+          "required_qty": 1
+        },
+        {
+          "item_id": "ID_Uncommon_WalnutHusk",
+          "required_qty": 6
+        }
+      ]
+    },
+    {
+      "schema_id": "marie:outfit:cunning_expert",
+      "character_key": "marie",
+      "slot_type": "outfit",
+      "name_ko": "교활한 전문가",
+      "name_en": "Cunning Expert",
+      "status": "locked_level",
+      "unlock_level": 60,
+      "source_note": "성장 외형 · 마리 Lv.60 레벨업 시 설계도 해제",
+      "ingredients": [
+        {
+          "item_id": "ID_Epic_LadiesGirdle",
+          "required_qty": 1
+        },
+        {
+          "item_id": "ID_Rare_BoltOfCottonCloth",
+          "required_qty": 4
+        },
+        {
+          "item_id": "ID_Rare_CalfskinBoots",
+          "required_qty": 1
+        },
+        {
+          "item_id": "ID_Uncommon_ReinforcedGarter",
+          "required_qty": 2
+        }
+      ]
+    },
+    {
+      "schema_id": "marie:outfit:supreme_master",
+      "character_key": "marie",
+      "slot_type": "outfit",
+      "name_ko": "최고의 대가",
+      "name_en": "Supreme Master",
+      "status": "locked_level",
+      "unlock_level": 70,
+      "source_note": "성장 외형 · 마리 Lv.70 레벨업 시 설계도 해제",
+      "ingredients": [
+        {
+          "item_id": "ID_Epic_CashmereShawl",
+          "required_qty": 2
+        },
+        {
+          "item_id": "ID_Rare_DelicateChain",
+          "required_qty": 3
+        },
+        {
+          "item_id": "ID_Rare_TornDamask",
+          "required_qty": 3
+        },
+        {
+          "item_id": "ID_Uncommon_CoatToggle",
+          "required_qty": 4
+        }
+      ]
+    },
+    {
+      "schema_id": "marie:outfit:revered_legend",
+      "character_key": "marie",
+      "slot_type": "outfit",
+      "name_ko": "존경받는 전설",
+      "name_en": "Revered Legend",
+      "status": "locked_level",
+      "unlock_level": 80,
+      "source_note": "성장 외형 · 마리 Lv.80 레벨업 시 설계도 해제",
+      "ingredients": [
+        {
+          "item_id": "ID_Legendary_SilkScarf",
+          "required_qty": 1
+        },
+        {
+          "item_id": "ID_Epic_RosaryBeads",
+          "required_qty": 1
+        },
+        {
+          "item_id": "ID_Rare_NacreButton",
+          "required_qty": 5
+        },
+        {
+          "item_id": "ID_Rare_SinewString",
+          "required_qty": 5
+        },
+        {
+          "item_id": "ID_Rare_Steelband",
+          "required_qty": 3
+        }
+      ]
+    },
+    {
+      "schema_id": "marie:outfit:walloon_gendarme",
+      "character_key": "marie",
+      "slot_type": "outfit",
+      "name_ko": "발롱 헌병",
+      "name_en": "Walloon Gendarme",
+      "status": "locked_drop",
+      "unlock_level": null,
+      "source_note": "발견 외형 · 원정 중 발견하거나 샤토에서 구매",
+      "ingredients": [
+        {
+          "item_id": "ID_Legendary_ImperialEagle",
+          "required_qty": 1
+        },
+        {
+          "item_id": "ID_Epic_CashmereShawl",
+          "required_qty": 2
+        },
+        {
+          "item_id": "ID_Rare_Blacksand",
+          "required_qty": 2
+        },
+        {
+          "item_id": "ID_Common_Sootblack",
+          "required_qty": 5
+        },
+        {
+          "item_id": "ID_Common_IronJug",
+          "required_qty": 20
+        }
+      ]
+    },
+    {
+      "schema_id": "marie:outfit:prestige_1_crimson_inquisitor",
+      "character_key": "marie",
+      "slot_type": "outfit",
+      "name_ko": "프레스티지 I: 진홍의 심문관",
+      "name_en": "Prestige I: Crimson Inquisitor",
+      "status": "locked_level",
+      "unlock_level": 100,
+      "source_note": "프레스티지 성장 외형 · 달성 시 해제",
+      "ingredients": [
+        {
+          "item_id": "ID_Legendary_JacobinCipher",
+          "required_qty": 2
+        },
+        {
+          "item_id": "ID_Epic_LadiesGirdle",
+          "required_qty": 2
+        },
+        {
+          "item_id": "ID_Rare_CottonBedSheets",
+          "required_qty": 8
+        },
+        {
+          "item_id": "ID_Uncommon_LyeCrumble",
+          "required_qty": 1
+        },
+        {
+          "item_id": "ID_Uncommon_RedOchre",
+          "required_qty": 1
+        }
+      ]
+    },
+    {
+      "schema_id": "marie:outfit:prestige_2_iron_maiden",
+      "character_key": "marie",
+      "slot_type": "outfit",
+      "name_ko": "프레스티지 II: 무쇠 성처녀",
+      "name_en": "Prestige II: Iron Maiden",
+      "status": "locked_level",
+      "unlock_level": 100,
+      "source_note": "프레스티지 성장 외형 · 달성 시 해제",
+      "ingredients": [
+        {
+          "item_id": "ID_Legendary_Vicuna",
+          "required_qty": 2
+        },
+        {
+          "item_id": "ID_Epic_FancySilverPlaque",
+          "required_qty": 4
+        },
+        {
+          "item_id": "ID_Rare_OxliverOil",
+          "required_qty": 1
+        },
+        {
+          "item_id": "ID_Rare_TornDamask",
+          "required_qty": 2
+        }
+      ]
+    },
+    {
+      "schema_id": "marie:outfit:sister_of_seventh_depth",
+      "character_key": "marie",
+      "slot_type": "outfit",
+      "name_ko": "일곱 번째 심연의 수녀",
+      "name_en": "Sister of the Seventh Depth",
+      "status": "locked_drop",
+      "unlock_level": null,
+      "source_note": "발견 외형 · 원정 드랍 또는 샤토 구매",
+      "ingredients": [
+        {
+          "item_id": "ID_Epic_DirtyBrocadeDress",
+          "required_qty": 1
+        },
+        {
+          "item_id": "ID_Epic_HollandThread",
+          "required_qty": 4
+        },
+        {
+          "item_id": "ID_Uncommon_IndigoFlakes",
+          "required_qty": 1
+        },
+        {
+          "item_id": "ID_Common_FilthyBritches",
+          "required_qty": 2
+        }
+      ]
+    },
+    {
+      "schema_id": "otto:outfit:fleeing_fledgling",
+      "character_key": "otto",
+      "slot_type": "outfit",
+      "name_ko": "도망치는 애송이",
+      "name_en": "Fleeing Fledgling",
+      "status": "locked_level",
+      "unlock_level": 10,
+      "source_note": "성장 외형 · 오토 Lv.10 레벨업 시 설계도 해제",
+      "ingredients": [
+        {
+          "item_id": "ID_Common_Nettlecloth",
+          "required_qty": 10
+        }
+      ]
+    },
+    {
+      "schema_id": "otto:outfit:capable_apprentice",
+      "character_key": "otto",
+      "slot_type": "outfit",
+      "name_ko": "능숙한 견습생",
+      "name_en": "Capable Apprentice",
+      "status": "locked_level",
+      "unlock_level": 20,
+      "source_note": "성장 외형 · 오토 Lv.20 레벨업 시 설계도 해제",
+      "ingredients": [
+        {
+          "item_id": "ID_Uncommon_BeltStrap",
+          "required_qty": 2
+        },
+        {
+          "item_id": "ID_Common_DampRag",
+          "required_qty": 4
+        }
+      ]
+    },
+    {
+      "schema_id": "otto:outfit:bold_journeyman",
+      "character_key": "otto",
+      "slot_type": "outfit",
+      "name_ko": "당찬 숙련공",
+      "name_en": "Bold Journeyman",
+      "status": "locked_level",
+      "unlock_level": 30,
+      "source_note": "성장 외형 · 오토 Lv.30 레벨업 시 설계도 해제",
+      "ingredients": [
+        {
+          "item_id": "ID_Uncommon_LinseedOil",
+          "required_qty": 4
+        },
+        {
+          "item_id": "ID_Common_BoiledLeather",
+          "required_qty": 10
+        }
+      ]
+    },
+    {
+      "schema_id": "otto:outfit:clever_traveller",
+      "character_key": "otto",
+      "slot_type": "outfit",
+      "name_ko": "영리한 여행자",
+      "name_en": "Clever Traveller",
+      "status": "locked_level",
+      "unlock_level": 40,
+      "source_note": "성장 외형 · 오토 Lv.40 레벨업 시 설계도 해제",
+      "ingredients": [
+        {
+          "item_id": "ID_Rare_Shellac",
+          "required_qty": 1
+        },
+        {
+          "item_id": "ID_Uncommon_Beeswax",
+          "required_qty": 5
+        },
+        {
+          "item_id": "ID_Common_Brassplate",
+          "required_qty": 10
+        }
+      ]
+    },
+    {
+      "schema_id": "otto:outfit:seasoned_survivor",
+      "character_key": "otto",
+      "slot_type": "outfit",
+      "name_ko": "노련한 생존자",
+      "name_en": "Seasoned Survivor",
+      "status": "locked_level",
+      "unlock_level": 50,
+      "source_note": "성장 외형 · 오토 Lv.50 레벨업 시 설계도 해제",
+      "ingredients": [
+        {
+          "item_id": "ID_Rare_ColdIron",
+          "required_qty": 3
+        },
+        {
+          "item_id": "ID_Uncommon_TannedHide",
+          "required_qty": 5
+        },
+        {
+          "item_id": "ID_Common_Chalkstone",
+          "required_qty": 5
+        }
+      ]
+    },
+    {
+      "schema_id": "otto:outfit:cunning_expert",
+      "character_key": "otto",
+      "slot_type": "outfit",
+      "name_ko": "교활한 전문가",
+      "name_en": "Cunning Expert",
+      "status": "locked_level",
+      "unlock_level": 60,
+      "source_note": "성장 외형 · 오토 Lv.60 레벨업 시 설계도 해제",
+      "ingredients": [
+        {
+          "item_id": "ID_Epic_AmberPearl",
+          "required_qty": 1
+        },
+        {
+          "item_id": "ID_Rare_CalfskinBoots",
+          "required_qty": 1
+        },
+        {
+          "item_id": "ID_Rare_SilverDish",
+          "required_qty": 1
+        },
+        {
+          "item_id": "ID_Common_OldRidingGlove",
+          "required_qty": 2
+        }
+      ]
+    },
+    {
+      "schema_id": "otto:outfit:supreme_master",
+      "character_key": "otto",
+      "slot_type": "outfit",
+      "name_ko": "최고의 대가",
+      "name_en": "Supreme Master",
+      "status": "locked_level",
+      "unlock_level": 70,
+      "source_note": "성장 외형 · 오토 Lv.70 레벨업 시 설계도 해제",
+      "ingredients": [
+        {
+          "item_id": "ID_Epic_CashmereShawl",
+          "required_qty": 3
+        },
+        {
+          "item_id": "ID_Rare_SilverCandlestickLarge",
+          "required_qty": 2
+        },
+        {
+          "item_id": "ID_Rare_IronHoldfast",
+          "required_qty": 1
+        },
+        {
+          "item_id": "ID_Rare_Steelband",
+          "required_qty": 1
+        }
+      ]
+    },
+    {
+      "schema_id": "otto:outfit:revered_legend",
+      "character_key": "otto",
+      "slot_type": "outfit",
+      "name_ko": "존경받는 전설",
+      "name_en": "Revered Legend",
+      "status": "locked_level",
+      "unlock_level": 80,
+      "source_note": "성장 외형 · 오토 Lv.80 레벨업 시 설계도 해제",
+      "ingredients": [
+        {
+          "item_id": "ID_Legendary_Vicuna",
+          "required_qty": 1
+        },
+        {
+          "item_id": "ID_Epic_IvoryTusk",
+          "required_qty": 2
+        },
+        {
+          "item_id": "ID_Rare_Hartshorn",
+          "required_qty": 5
+        },
+        {
+          "item_id": "ID_Rare_GildedTassels",
+          "required_qty": 1
+        },
+        {
+          "item_id": "ID_Rare_SinewString",
+          "required_qty": 2
+        }
+      ]
+    },
+    {
+      "schema_id": "otto:outfit:walloon_gendarme",
+      "character_key": "otto",
+      "slot_type": "outfit",
+      "name_ko": "발롱 헌병",
+      "name_en": "Walloon Gendarme",
+      "status": "locked_drop",
+      "unlock_level": null,
+      "source_note": "발견 외형 · 원정 중 발견하거나 샤토에서 구매",
+      "ingredients": [
+        {
+          "item_id": "ID_Legendary_ImperialEagle",
+          "required_qty": 1
+        },
+        {
+          "item_id": "ID_Epic_CashmereShawl",
+          "required_qty": 2
+        },
+        {
+          "item_id": "ID_Rare_Blacksand",
+          "required_qty": 2
+        },
+        {
+          "item_id": "ID_Common_Sootblack",
+          "required_qty": 5
+        },
+        {
+          "item_id": "ID_Common_IronJug",
+          "required_qty": 20
+        }
+      ]
+    },
+    {
+      "schema_id": "otto:outfit:prestige_1_siegebreaker",
+      "character_key": "otto",
+      "slot_type": "outfit",
+      "name_ko": "프레스티지 I: 공성 파괴자",
+      "name_en": "Prestige I: Siegebreaker",
+      "status": "locked_level",
+      "unlock_level": 100,
+      "source_note": "프레스티지 성장 외형 · 달성 시 해제",
+      "ingredients": [
+        {
+          "item_id": "ID_Legendary_DamascusSteel",
+          "required_qty": 1
+        },
+        {
+          "item_id": "ID_Epic_Pinchbeck",
+          "required_qty": 2
+        },
+        {
+          "item_id": "ID_Rare_BlacksmithsTongs",
+          "required_qty": 2
+        },
+        {
+          "item_id": "ID_Rare_Blacksand",
+          "required_qty": 5
+        },
+        {
+          "item_id": "ID_Uncommon_BeltStrap",
+          "required_qty": 2
+        }
+      ]
+    },
+    {
+      "schema_id": "otto:outfit:prestige_2_black_rider",
+      "character_key": "otto",
+      "slot_type": "outfit",
+      "name_ko": "프레스티지 II: 흑기병",
+      "name_en": "Prestige II: Black Rider",
+      "status": "locked_level",
+      "unlock_level": 100,
+      "source_note": "프레스티지 성장 외형 · 달성 시 해제",
+      "ingredients": [
+        {
+          "item_id": "ID_Legendary_ImperialEagle",
+          "required_qty": 1
+        },
+        {
+          "item_id": "ID_Epic_CashmereShawl",
+          "required_qty": 2
+        },
+        {
+          "item_id": "ID_Rare_Blacksand",
+          "required_qty": 2
+        },
+        {
+          "item_id": "ID_Common_Sootblack",
+          "required_qty": 5
+        },
+        {
+          "item_id": "ID_Common_IronJug",
+          "required_qty": 20
+        }
+      ]
+    },
+    {
+      "schema_id": "serine:outfit:fleeing_fledgling",
+      "character_key": "serine",
+      "slot_type": "outfit",
+      "name_ko": "도망치는 애송이",
+      "name_en": "Fleeing Fledgling",
+      "status": "locked_level",
+      "unlock_level": 10,
+      "source_note": "성장 외형 · 세린 Lv.10 레벨업 시 설계도 해제",
+      "ingredients": [
+        {
+          "item_id": "ID_Common_BoneChar",
+          "required_qty": 10
+        }
+      ]
+    },
+    {
+      "schema_id": "serine:outfit:capable_apprentice",
+      "character_key": "serine",
+      "slot_type": "outfit",
+      "name_ko": "능숙한 견습생",
+      "name_en": "Capable Apprentice",
+      "status": "locked_level",
+      "unlock_level": 20,
+      "source_note": "성장 외형 · 세린 Lv.20 레벨업 시 설계도 해제",
+      "ingredients": [
+        {
+          "item_id": "ID_Uncommon_WalnutHusk",
+          "required_qty": 1
+        },
+        {
+          "item_id": "ID_Common_TallowBalm",
+          "required_qty": 1
+        }
+      ]
+    },
+    {
+      "schema_id": "serine:outfit:bold_journeyman",
+      "character_key": "serine",
+      "slot_type": "outfit",
+      "name_ko": "당찬 숙련공",
+      "name_en": "Bold Journeyman",
+      "status": "locked_level",
+      "unlock_level": 30,
+      "source_note": "성장 외형 · 세린 Lv.30 레벨업 시 설계도 해제",
+      "ingredients": [
+        {
+          "item_id": "ID_Uncommon_RedOchre",
+          "required_qty": 4
+        },
+        {
+          "item_id": "ID_Uncommon_Charcoal",
+          "required_qty": 1
+        }
+      ]
+    },
+    {
+      "schema_id": "serine:outfit:clever_traveller",
+      "character_key": "serine",
+      "slot_type": "outfit",
+      "name_ko": "영리한 여행자",
+      "name_en": "Clever Traveller",
+      "status": "locked_level",
+      "unlock_level": 40,
+      "source_note": "성장 외형 · 세린 Lv.40 레벨업 시 설계도 해제",
+      "ingredients": [
+        {
+          "item_id": "ID_Rare_Shellac",
+          "required_qty": 2
+        },
+        {
+          "item_id": "ID_Rare_NacreButton",
+          "required_qty": 2
+        },
+        {
+          "item_id": "ID_Uncommon_Amber",
+          "required_qty": 2
+        }
+      ]
+    },
+    {
+      "schema_id": "serine:outfit:seasoned_survivor",
+      "character_key": "serine",
+      "slot_type": "outfit",
+      "name_ko": "노련한 생존자",
+      "name_en": "Seasoned Survivor",
+      "status": "locked_level",
+      "unlock_level": 50,
+      "source_note": "성장 외형 · 세린 Lv.50 레벨업 시 설계도 해제",
+      "ingredients": [
+        {
+          "item_id": "ID_Rare_TornDamask",
+          "required_qty": 2
+        },
+        {
+          "item_id": "ID_Uncommon_GrapeMust",
+          "required_qty": 5
+        },
+        {
+          "item_id": "ID_Common_Brassplate",
+          "required_qty": 1
+        }
+      ]
+    },
+    {
+      "schema_id": "serine:outfit:cunning_expert",
+      "character_key": "serine",
+      "slot_type": "outfit",
+      "name_ko": "교활한 전문가",
+      "name_en": "Cunning Expert",
+      "status": "locked_level",
+      "unlock_level": 60,
+      "source_note": "성장 외형 · 세린 Lv.60 레벨업 시 설계도 해제",
+      "ingredients": [
+        {
+          "item_id": "ID_Epic_IvoryTusk",
+          "required_qty": 1
+        },
+        {
+          "item_id": "ID_Epic_Serpentstone",
+          "required_qty": 1
+        }
+      ]
+    },
+    {
+      "schema_id": "serine:outfit:supreme_master",
+      "character_key": "serine",
+      "slot_type": "outfit",
+      "name_ko": "최고의 대가",
+      "name_en": "Supreme Master",
+      "status": "locked_level",
+      "unlock_level": 70,
+      "source_note": "성장 외형 · 세린 Lv.70 레벨업 시 설계도 해제",
+      "ingredients": [
+        {
+          "item_id": "ID_Epic_FrayingTaffetaWaistcoat",
+          "required_qty": 1
+        },
+        {
+          "item_id": "ID_Rare_ShinyBuckle",
+          "required_qty": 3
+        },
+        {
+          "item_id": "ID_Rare_SinewString",
+          "required_qty": 8
+        },
+        {
+          "item_id": "ID_Uncommon_RamsHorn",
+          "required_qty": 1
+        }
+      ]
+    },
+    {
+      "schema_id": "serine:outfit:revered_legend",
+      "character_key": "serine",
+      "slot_type": "outfit",
+      "name_ko": "존경받는 전설",
+      "name_en": "Revered Legend",
+      "status": "locked_level",
+      "unlock_level": 80,
+      "source_note": "성장 외형 · 세린 Lv.80 레벨업 시 설계도 해제",
+      "ingredients": [
+        {
+          "item_id": "ID_Legendary_BloodOfThePenitent",
+          "required_qty": 1
+        },
+        {
+          "item_id": "ID_Epic_IntactFemur",
+          "required_qty": 1
+        },
+        {
+          "item_id": "ID_Epic_FineFile",
+          "required_qty": 1
+        },
+        {
+          "item_id": "ID_Rare_DelicateChain",
+          "required_qty": 2
+        },
+        {
+          "item_id": "ID_Rare_ColdIron",
+          "required_qty": 2
+        }
+      ]
+    },
+    {
+      "schema_id": "serine:outfit:walloon_gendarme",
+      "character_key": "serine",
+      "slot_type": "outfit",
+      "name_ko": "발롱 헌병",
+      "name_en": "Walloon Gendarme",
+      "status": "locked_drop",
+      "unlock_level": null,
+      "source_note": "발견 외형 · 원정 중 발견하거나 샤토에서 구매",
+      "ingredients": [
+        {
+          "item_id": "ID_Legendary_ImperialEagle",
+          "required_qty": 1
+        },
+        {
+          "item_id": "ID_Epic_CashmereShawl",
+          "required_qty": 2
+        },
+        {
+          "item_id": "ID_Rare_Blacksand",
+          "required_qty": 2
+        },
+        {
+          "item_id": "ID_Common_Sootblack",
+          "required_qty": 5
+        },
+        {
+          "item_id": "ID_Common_IronJug",
+          "required_qty": 20
+        }
+      ]
+    },
+    {
+      "schema_id": "serine:outfit:prestige_1_maroon_bonemother",
+      "character_key": "serine",
+      "slot_type": "outfit",
+      "name_ko": "프레스티지 I: 마룬 뼈어머니",
+      "name_en": "Prestige I: Maroon Bonemother",
+      "status": "locked_level",
+      "unlock_level": 100,
+      "source_note": "프레스티지 성장 외형 · 달성 시 해제",
+      "ingredients": [
+        {
+          "item_id": "ID_Legendary_Vicuna",
+          "required_qty": 2
+        },
+        {
+          "item_id": "ID_Epic_IvoryTusk",
+          "required_qty": 1
+        },
+        {
+          "item_id": "ID_Rare_Hartshorn",
+          "required_qty": 5
+        },
+        {
+          "item_id": "ID_Rare_SinewString",
+          "required_qty": 2
+        },
+        {
+          "item_id": "ID_Uncommon_DankTobacco",
+          "required_qty": 10
+        }
+      ]
+    },
+    {
+      "schema_id": "serine:outfit:prestige_2_mambo_grace",
+      "character_key": "serine",
+      "slot_type": "outfit",
+      "name_ko": "프레스티지 II: 맘보의 은총",
+      "name_en": "Prestige II: Mambo's Grace",
+      "status": "locked_level",
+      "unlock_level": 100,
+      "source_note": "프레스티지 성장 외형 · 달성 시 해제",
+      "ingredients": [
+        {
+          "item_id": "ID_Legendary_Bloodwood",
+          "required_qty": 2
+        },
+        {
+          "item_id": "ID_Epic_WoolBlanket",
+          "required_qty": 2
+        },
+        {
+          "item_id": "ID_Rare_SinewString",
+          "required_qty": 2
+        },
+        {
+          "item_id": "ID_Uncommon_Amber",
+          "required_qty": 5
+        },
+        {
+          "item_id": "ID_Common_Chalkstone",
+          "required_qty": 11
+        }
+      ]
+    },
+    {
+      "schema_id": "all:weapon:prussian_eagle_brown_betty",
+      "character_key": "all",
+      "slot_type": "weapon",
+      "name_ko": "프로이센 독수리 - 브라운 베티",
+      "name_en": "Prussian Eagle - Brown Betty",
+      "status": "discovered",
+      "unlock_level": null,
+      "source_note": "공용 무기 외형(소총 · 브라운 베티) · 인게임 스크린샷 검증 완료",
+      "ingredients": [
+        {
+          "item_id": "ID_Common_WoodenFork",
+          "required_qty": 3
+        },
+        {
+          "item_id": "ID_Common_CoarseSand",
+          "required_qty": 1
+        }
+      ]
+    },
+    {
+      "schema_id": "all:weapon:baton_mace",
+      "character_key": "all",
+      "slot_type": "weapon",
+      "name_ko": "지휘봉 - 메이스",
+      "name_en": "Baton - Mace",
+      "status": "discovered",
+      "unlock_level": null,
+      "source_note": "공용 무기 외형(한손 근접 · 메이스) · 인게임 스크린샷 검증 완료",
+      "ingredients": [
+        {
+          "item_id": "ID_Common_Brassplate",
+          "required_qty": 4
+        }
+      ]
+    },
+    {
+      "schema_id": "all:weapon:highlander_longsword",
+      "character_key": "all",
+      "slot_type": "weapon",
+      "name_ko": "하이랜더 - 롱소드",
+      "name_en": "Highlander - Longsword",
+      "status": "discovered",
+      "unlock_level": null,
+      "source_note": "공용 무기 외형(양손 근접 · 롱소드) · 인게임 스크린샷 검증 완료 (튼튼한 도끼 손잡이는 투입 전 총수량 미표기)",
+      "ingredients": [
+        {
+          "item_id": "ID_Uncommon_LinseedOil",
+          "required_qty": 3
+        },
+        {
+          "item_id": "ID_Uncommon_SturdyAxeHandle",
+          "required_qty": 1
+        },
+        {
+          "item_id": "ID_Common_IronJug",
+          "required_qty": 5
+        }
+      ]
+    },
+    {
+      "schema_id": "all:weapon:schlag_shortsword",
+      "character_key": "all",
+      "slot_type": "weapon",
+      "name_ko": "슐라크 - 숏소드",
+      "name_en": "Schlag - Short Sword",
+      "status": "discovered",
+      "unlock_level": null,
+      "source_note": "공용 무기 외형(한손 근접 · 숏소드) · 인게임 스크린샷 검증 완료",
+      "ingredients": [
+        {
+          "item_id": "ID_Uncommon_TannedHide",
+          "required_qty": 1
+        },
+        {
+          "item_id": "ID_Uncommon_Pitch",
+          "required_qty": 2
+        },
+        {
+          "item_id": "ID_Common_BogIron",
+          "required_qty": 5
+        }
+      ]
+    },
+    {
+      "schema_id": "all:weapon:katzbalger_short_sword",
+      "character_key": "all",
+      "slot_type": "weapon",
+      "name_ko": "카츠발거 - 숏소드",
+      "name_en": "Katzbalger - Short Sword",
+      "status": "locked_drop",
+      "unlock_level": null,
+      "source_note": "HUNGER Companion 도감 동기화 (숏소드 외형 도안)",
+      "ingredients": [
+        {
+          "item_id": "ID_Common_Sootblack",
+          "required_qty": 1
+        },
+        {
+          "item_id": "ID_Rare_IronHoldfast",
+          "required_qty": 1
+        },
+        {
+          "item_id": "ID_Common_Brassplate",
+          "required_qty": 2
+        }
+      ]
+    },
+    {
+      "schema_id": "all:bag:howler_s_song_burlap_haversack",
+      "character_key": "all",
+      "slot_type": "bag",
+      "name_ko": "울부짖는 자의 노래 - 마대 잡낭",
+      "name_en": "Howler's Song - Burlap Haversack",
+      "status": "locked_drop",
+      "unlock_level": null,
+      "source_note": "HUNGER Companion 도감 동기화 (마대 잡낭 외형 도안)",
+      "ingredients": [
+        {
+          "item_id": "ID_Uncommon_PreciousBox",
+          "required_qty": 2
+        },
+        {
+          "item_id": "ID_Common_ImpeccableTwine",
+          "required_qty": 6
+        }
+      ]
+    },
+    {
+      "schema_id": "all:bag:flight_of_the_cherub_burlap_haversack",
+      "character_key": "all",
+      "slot_type": "bag",
+      "name_ko": "아기 천사의 비행 - 마대 잡낭",
+      "name_en": "Flight of the Cherub - Burlap Haversack",
+      "status": "locked_drop",
+      "unlock_level": null,
+      "source_note": "HUNGER Companion 도감 동기화 (마대 잡낭 외형 도안)",
+      "ingredients": [
+        {
+          "item_id": "ID_Rare_Hornbeam",
+          "required_qty": 1
+        },
+        {
+          "item_id": "ID_Uncommon_LyeCrumble",
+          "required_qty": 2
+        },
+        {
+          "item_id": "ID_Common_ImpeccableTwine",
+          "required_qty": 6
+        }
+      ]
+    },
+    {
+      "schema_id": "all:bag:feast_of_saint_george_burlap_haversack",
+      "character_key": "all",
+      "slot_type": "bag",
+      "name_ko": "성 조지 축일 - 마대 잡낭",
+      "name_en": "Feast of Saint George - Burlap Haversack",
+      "status": "locked_drop",
+      "unlock_level": null,
+      "source_note": "HUNGER Companion 도감 동기화 (마대 잡낭 외형 도안)",
+      "ingredients": [
+        {
+          "item_id": "ID_Epic_HollandThread",
+          "required_qty": 2
+        },
+        {
+          "item_id": "ID_Rare_Hornbeam",
+          "required_qty": 4
+        },
+        {
+          "item_id": "ID_Uncommon_MadderRoot",
+          "required_qty": 1
+        }
+      ]
+    },
+    {
+      "schema_id": "all:bag:the_last_ballad_burlap_haversack",
+      "character_key": "all",
+      "slot_type": "bag",
+      "name_ko": "마지막 발라드 - 마대 잡낭",
+      "name_en": "The Last Ballad - Burlap Haversack",
+      "status": "locked_drop",
+      "unlock_level": null,
+      "source_note": "HUNGER Companion 도감 동기화 (마대 잡낭 외형 도안)",
+      "ingredients": [
+        {
+          "item_id": "ID_Epic_HollandThread",
+          "required_qty": 2
+        },
+        {
+          "item_id": "ID_Rare_Hornbeam",
+          "required_qty": 4
+        },
+        {
+          "item_id": "ID_Uncommon_LyeCrumble",
+          "required_qty": 1
+        }
+      ]
+    },
+    {
+      "schema_id": "all:bag:dance_of_the_dead_burlap_haversack",
+      "character_key": "all",
+      "slot_type": "bag",
+      "name_ko": "망자의 춤 - 마대 잡낭",
+      "name_en": "Dance of the Dead - Burlap Haversack",
+      "status": "locked_drop",
+      "unlock_level": null,
+      "source_note": "HUNGER Companion 도감 동기화 (마대 잡낭 외형 도안)",
+      "ingredients": [
+        {
+          "item_id": "ID_Epic_HollandThread",
+          "required_qty": 2
+        },
+        {
+          "item_id": "ID_Epic_Hartwood",
+          "required_qty": 1
+        },
+        {
+          "item_id": "ID_Common_Chalkstone",
+          "required_qty": 3
+        }
+      ]
+    },
+    {
+      "schema_id": "all:bag:minstrel_s_coinpurse_attaches_fold",
+      "character_key": "all",
+      "slot_type": "bag",
+      "name_ko": "음유시인의 동전 주머니 - 수행원의 접이식 가방",
+      "name_en": "Minstrel's Coinpurse - Attachés Fold",
+      "status": "locked_drop",
+      "unlock_level": null,
+      "source_note": "HUNGER Companion 도감 동기화 (아타셰 서류첩 외형 도안)",
+      "ingredients": [
+        {
+          "item_id": "ID_Rare_SinewString",
+          "required_qty": 1
+        },
+        {
+          "item_id": "ID_Uncommon_GrapeMust",
+          "required_qty": 4
+        },
+        {
+          "item_id": "ID_Common_BoiledLeather",
+          "required_qty": 2
+        }
+      ]
+    },
+    {
+      "schema_id": "all:bag:iron_redeemer_bag_of_maratha",
+      "character_key": "all",
+      "slot_type": "bag",
+      "name_ko": "철방자 - 마라타의 가방",
+      "name_en": "Iron Redeemer - Bag of Maratha",
+      "status": "locked_drop",
+      "unlock_level": null,
+      "source_note": "HUNGER Companion 도감 동기화 (마라타 자루 외형 도안)",
+      "ingredients": [
+        {
+          "item_id": "ID_Epic_FancySilverPlaque",
+          "required_qty": 1
+        },
+        {
+          "item_id": "ID_Rare_ColdIron",
+          "required_qty": 9
+        },
+        {
+          "item_id": "ID_Rare_Steelband",
+          "required_qty": 4
+        },
+        {
+          "item_id": "ID_Uncommon_BeltStrap",
+          "required_qty": 2
+        }
+      ]
+    },
+    {
+      "schema_id": "all:bag:backbag_epic02_02a",
+      "character_key": "all",
+      "slot_type": "bag",
+      "name_ko": "바토리의 천사 - 마라타의 가방",
+      "name_en": "Bathory's Angel - Bag of Maratha",
+      "status": "locked_drop",
+      "unlock_level": null,
+      "source_note": "HUNGER Companion 도감 동기화 (마라타 자루 외형 도안)",
+      "ingredients": [
+        {
+          "item_id": "ID_Epic_IvoryTusk",
+          "required_qty": 2
+        },
+        {
+          "item_id": "ID_Rare_Cochineal",
+          "required_qty": 4
+        },
+        {
+          "item_id": "ID_Uncommon_LimeSlag",
+          "required_qty": 8
+        },
+        {
+          "item_id": "ID_Common_AshSolution",
+          "required_qty": 3
+        }
+      ]
+    },
+    {
+      "schema_id": "all:bag:precious_redeemer_bag_of_maratha",
+      "character_key": "all",
+      "slot_type": "bag",
+      "name_ko": "귀중 한 구속자 - 마라타 의 가방",
+      "name_en": "Precious Redeemer - Bag of Maratha",
+      "status": "locked_drop",
+      "unlock_level": null,
+      "source_note": "HUNGER Companion 도감 동기화 (마라타 자루 외형 도안)",
+      "ingredients": [
+        {
+          "item_id": "ID_Legendary_GoldLeaf",
+          "required_qty": 2
+        },
+        {
+          "item_id": "ID_Epic_Pinchbeck",
+          "required_qty": 3
+        },
+        {
+          "item_id": "ID_Rare_IronHoldfast",
+          "required_qty": 2
+        },
+        {
+          "item_id": "ID_Uncommon_BeltStrap",
+          "required_qty": 2
+        }
+      ]
+    },
+    {
+      "schema_id": "all:bag:hipbag_epic02_02a",
+      "character_key": "all",
+      "slot_type": "bag",
+      "name_ko": "블라비킨의 향로 - 나비 보관통",
+      "name_en": "Blavikin's Censer - Butterfly Cannister",
+      "status": "locked_drop",
+      "unlock_level": null,
+      "source_note": "HUNGER Companion 도감 동기화 (나비 통 외형 도안)",
+      "ingredients": [
+        {
+          "item_id": "ID_Legendary_Topaz",
+          "required_qty": 1
+        },
+        {
+          "item_id": "ID_Epic_AmberPearl",
+          "required_qty": 2
+        },
+        {
+          "item_id": "ID_Rare_SilverCandlestickLarge",
+          "required_qty": 3
+        }
+      ]
+    },
+    {
+      "schema_id": "all:bag:hipbag_epic02_03a",
+      "character_key": "all",
+      "slot_type": "bag",
+      "name_ko": "'데 몰레'의 불타는 연 - 나비 통'",
+      "name_en": "De Molay's Flaying Smoke - Butterfly Cannister",
+      "status": "locked_drop",
+      "unlock_level": null,
+      "source_note": "HUNGER Companion 도감 동기화 (나비 통 외형 도안)",
+      "ingredients": [
+        {
+          "item_id": "ID_Legendary_BloodOfThePenitent",
+          "required_qty": 1
+        },
+        {
+          "item_id": "ID_Epic_Bloodstone",
+          "required_qty": 2
+        },
+        {
+          "item_id": "ID_Rare_Cochineal",
+          "required_qty": 3
+        }
+      ]
+    },
+    {
+      "schema_id": "all:bag:hipbag_epic01_02a",
+      "character_key": "all",
+      "slot_type": "bag",
+      "name_ko": "철제 장미 - 고참 근위대의 상자",
+      "name_en": "Iron Rosette - Case of the Old Guard",
+      "status": "locked_drop",
+      "unlock_level": null,
+      "source_note": "HUNGER Companion 도감 동기화 (올드 가드의 케이스 외형 도안)",
+      "ingredients": [
+        {
+          "item_id": "ID_Rare_Shellac",
+          "required_qty": 4
+        },
+        {
+          "item_id": "ID_Common_BoiledLeather",
+          "required_qty": 8
+        }
+      ]
+    },
+    {
+      "schema_id": "all:bag:backbag_legendary01_02a",
+      "character_key": "all",
+      "slot_type": "bag",
+      "name_ko": "회개 하는 여우 의 짐 - 콜드 스트림 팩",
+      "name_en": "Burden of the Penitent Fox - Coldstream Pack",
+      "status": "locked_drop",
+      "unlock_level": null,
+      "source_note": "HUNGER Companion 도감 동기화 (콜드스트림 배낭 외형 도안)",
+      "ingredients": [
+        {
+          "item_id": "ID_Legendary_Bloodwood",
+          "required_qty": 1
+        },
+        {
+          "item_id": "ID_Key_Gold",
+          "required_qty": 1
+        },
+        {
+          "item_id": "ID_Epic_IntactFemur",
+          "required_qty": 1
+        },
+        {
+          "item_id": "ID_Key_Silver",
+          "required_qty": 1
+        },
+        {
+          "item_id": "ID_Key_Bronze",
+          "required_qty": 1
+        }
+      ]
+    },
+    {
+      "schema_id": "all:bag:blucher_s_banner_damp_knapsack",
+      "character_key": "all",
+      "slot_type": "bag",
+      "name_ko": "블뤼허의 깃발 - 축축한 배낭",
+      "name_en": "Blucher's Banner - Damp Knapsack",
+      "status": "locked_drop",
+      "unlock_level": null,
+      "source_note": "HUNGER Companion 도감 동기화 (축축한 배낭 외형 도안)",
+      "ingredients": [
+        {
+          "item_id": "ID_Uncommon_MadderRoot",
+          "required_qty": 1
+        },
+        {
+          "item_id": "ID_Common_Apple",
+          "required_qty": 3
+        }
+      ]
+    },
+    {
+      "schema_id": "all:bag:william_s_banner_damp_knapsack",
+      "character_key": "all",
+      "slot_type": "bag",
+      "name_ko": "윌리엄의 깃발 - 축축한 배낭",
+      "name_en": "William's Banner - Damp Knapsack",
+      "status": "locked_drop",
+      "unlock_level": null,
+      "source_note": "HUNGER Companion 도감 동기화 (축축한 배낭 외형 도안)",
+      "ingredients": [
+        {
+          "item_id": "ID_Uncommon_Amber",
+          "required_qty": 2
+        },
+        {
+          "item_id": "ID_Common_Chalkstone",
+          "required_qty": 1
+        }
+      ]
+    },
+    {
+      "schema_id": "all:bag:tricolour_damp_knapsack",
+      "character_key": "all",
+      "slot_type": "bag",
+      "name_ko": "삼색기 - 축축한 배낭",
+      "name_en": "Tricolour - Damp Knapsack",
+      "status": "locked_drop",
+      "unlock_level": null,
+      "source_note": "HUNGER Companion 도감 동기화 (축축한 배낭 외형 도안)",
+      "ingredients": [
+        {
+          "item_id": "ID_Food_Uncommon04",
+          "required_qty": 3
+        }
+      ]
+    },
+    {
+      "schema_id": "all:bag:george_s_cross_damp_knapsack",
+      "character_key": "all",
+      "slot_type": "bag",
+      "name_ko": "조지의 십자가 - 축축한 배낭",
+      "name_en": "George's Cross - Damp Knapsack",
+      "status": "locked_drop",
+      "unlock_level": null,
+      "source_note": "HUNGER Companion 도감 동기화 (축축한 배낭 외형 도안)",
+      "ingredients": [
+        {
+          "item_id": "ID_Uncommon_LimeSlag",
+          "required_qty": 1
+        },
+        {
+          "item_id": "ID_Common_PineOil",
+          "required_qty": 1
+        }
+      ]
+    },
+    {
+      "schema_id": "all:bag:austrian_banner_damp_knapsack",
+      "character_key": "all",
+      "slot_type": "bag",
+      "name_ko": "오스트리아 깃발 - 축축한 배낭",
+      "name_en": "Austrian Banner - Damp Knapsack",
+      "status": "locked_drop",
+      "unlock_level": null,
+      "source_note": "HUNGER Companion 도감 동기화 (축축한 배낭 외형 도안)",
+      "ingredients": [
+        {
+          "item_id": "ID_Uncommon_LyeCrumble",
+          "required_qty": 1
+        },
+        {
+          "item_id": "ID_Common_Sootblack",
+          "required_qty": 3
+        }
+      ]
+    },
+    {
+      "schema_id": "all:bag:union_jack_damp_knapsack",
+      "character_key": "all",
+      "slot_type": "bag",
+      "name_ko": "유니언 잭 - 축축한 배낭",
+      "name_en": "Union Jack - Damp Knapsack",
+      "status": "locked_drop",
+      "unlock_level": null,
+      "source_note": "HUNGER Companion 도감 동기화 (축축한 배낭 외형 도안)",
+      "ingredients": [
+        {
+          "item_id": "ID_Uncommon_CoatToggle",
+          "required_qty": 3
+        },
+        {
+          "item_id": "ID_Common_JuteHat",
+          "required_qty": 3
+        }
+      ]
+    },
+    {
+      "schema_id": "all:bag:jozef_s_banner_damp_knapsack",
+      "character_key": "all",
+      "slot_type": "bag",
+      "name_ko": "유제프의 깃발 - 축축한 배낭",
+      "name_en": "Jozef's Banner - Damp Knapsack",
+      "status": "locked_drop",
+      "unlock_level": null,
+      "source_note": "HUNGER Companion 도감 동기화 (축축한 배낭 외형 도안)",
+      "ingredients": [
+        {
+          "item_id": "ID_Uncommon_Beeswax",
+          "required_qty": 3
+        },
+        {
+          "item_id": "ID_Common_OldHorsehairBrush",
+          "required_qty": 1
+        }
+      ]
+    },
+    {
+      "schema_id": "all:bag:jefferson_s_banner_damp_knapsack",
+      "character_key": "all",
+      "slot_type": "bag",
+      "name_ko": "제퍼슨의 깃발 - 축축한 배낭",
+      "name_en": "Jefferson's Banner - Damp Knapsack",
+      "status": "locked_drop",
+      "unlock_level": null,
+      "source_note": "HUNGER Companion 도감 동기화 (축축한 배낭 외형 도안)",
+      "ingredients": [
+        {
+          "item_id": "ID_Uncommon_DankTobacco",
+          "required_qty": 4
+        },
+        {
+          "item_id": "ID_Common_OldRidingGlove",
+          "required_qty": 2
+        }
+      ]
+    },
+    {
+      "schema_id": "all:bag:tsar_s_banner_damp_knapsack",
+      "character_key": "all",
+      "slot_type": "bag",
+      "name_ko": "차르의 깃발 - 축축한 배낭",
+      "name_en": "Tsar's Banner - Damp Knapsack",
+      "status": "locked_drop",
+      "unlock_level": null,
+      "source_note": "HUNGER Companion 도감 동기화 (축축한 배낭 외형 도안)",
+      "ingredients": [
+        {
+          "item_id": "ID_Uncommon_Charcoal",
+          "required_qty": 5
+        },
+        {
+          "item_id": "ID_Common_LemonPeel",
+          "required_qty": 1
+        }
+      ]
+    },
+    {
+      "schema_id": "all:bag:ferdinand_s_banner_damp_knapsack",
+      "character_key": "all",
+      "slot_type": "bag",
+      "name_ko": "페르디난드의 깃발 - 축축한 배낭",
+      "name_en": "Ferdinand's Banner - Damp Knapsack",
+      "status": "locked_drop",
+      "unlock_level": null,
+      "source_note": "HUNGER Companion 도감 동기화 (축축한 배낭 외형 도안)",
+      "ingredients": [
+        {
+          "item_id": "ID_Uncommon_RedOchre",
+          "required_qty": 1
+        },
+        {
+          "item_id": "ID_Common_AshSolution",
+          "required_qty": 1
+        }
+      ]
+    },
+    {
+      "schema_id": "all:bag:bishop_s_rebuke_foraging_basket",
+      "character_key": "all",
+      "slot_type": "bag",
+      "name_ko": "주교의 질책 - 채집 바구니",
+      "name_en": "Bishop’s Rebuke - Foraging Basket",
+      "status": "locked_drop",
+      "unlock_level": null,
+      "source_note": "HUNGER Companion 도감 동기화 (채집 바구니 외형 도안)",
+      "ingredients": [
+        {
+          "item_id": "ID_Rare_Shellac",
+          "required_qty": 4
+        },
+        {
+          "item_id": "ID_Uncommon_LyeCrumble",
+          "required_qty": 3
+        },
+        {
+          "item_id": "ID_Common_RottenEgg",
+          "required_qty": 8
+        }
+      ]
+    },
+    {
+      "schema_id": "all:bag:sterling_rebuke_foraging_basket",
+      "character_key": "all",
+      "slot_type": "bag",
+      "name_ko": "순은의 질책 - 채집 바구니",
+      "name_en": "Sterling Rebuke - Foraging Basket",
+      "status": "locked_drop",
+      "unlock_level": null,
+      "source_note": "HUNGER Companion 도감 동기화 (채집 바구니 외형 도안)",
+      "ingredients": [
+        {
+          "item_id": "ID_Epic_SilverBar",
+          "required_qty": 2
+        },
+        {
+          "item_id": "ID_Rare_Smokesilver",
+          "required_qty": 3
+        }
+      ]
+    },
+    {
+      "schema_id": "all:bag:midas_rebuke_foraging_basket",
+      "character_key": "all",
+      "slot_type": "bag",
+      "name_ko": "미다스의 질책 - 채집 바구니",
+      "name_en": "Midas Rebuke - Foraging Basket",
+      "status": "locked_drop",
+      "unlock_level": null,
+      "source_note": "HUNGER Companion 도감 동기화 (채집 바구니 외형 도안)",
+      "ingredients": [
+        {
+          "item_id": "ID_Legendary_GoldLeaf",
+          "required_qty": 2
+        },
+        {
+          "item_id": "ID_Uncommon_BeltStrap",
+          "required_qty": 2
+        }
+      ]
+    },
+    {
+      "schema_id": "all:bag:hipbag_rare01_02a",
+      "character_key": "all",
+      "slot_type": "bag",
+      "name_ko": "은빛 지갑 - 돈벌레의 지갑",
+      "name_en": "Argent Purse - Grubber's Purse",
+      "status": "locked_drop",
+      "unlock_level": null,
+      "source_note": "HUNGER Companion 도감 동기화 (노랑이의 지갑 외형 도안)",
+      "ingredients": [
+        {
+          "item_id": "ID_Rare_ShinyBuckle",
+          "required_qty": 4
+        },
+        {
+          "item_id": "ID_Rare_DelicateChain",
+          "required_qty": 1
+        },
+        {
+          "item_id": "ID_Rare_SilverCandlestick",
+          "required_qty": 5
+        }
+      ]
+    },
+    {
+      "schema_id": "all:bag:road_cask_leather_barrel_bag",
+      "character_key": "all",
+      "slot_type": "bag",
+      "name_ko": "길 위의 술통 - 가죽 원통 가방",
+      "name_en": "Road Cask - Leather Barrel Bag",
+      "status": "locked_drop",
+      "unlock_level": null,
+      "source_note": "HUNGER Companion 도감 동기화 (가죽 배럴 백 외형 도안)",
+      "ingredients": [
+        {
+          "item_id": "ID_Uncommon_GristleWax",
+          "required_qty": 3
+        },
+        {
+          "item_id": "ID_Common_CabinetHandle",
+          "required_qty": 1
+        }
+      ]
+    },
+    {
+      "schema_id": "all:bag:marcher_s_roll_leather_barrel_bag",
+      "character_key": "all",
+      "slot_type": "bag",
+      "name_ko": "행군자의 두루마리 - 가죽 원통 가방",
+      "name_en": "Marcher's Roll - Leather Barrel Bag",
+      "status": "locked_drop",
+      "unlock_level": null,
+      "source_note": "HUNGER Companion 도감 동기화 (가죽 배럴 백 외형 도안)",
+      "ingredients": [
+        {
+          "item_id": "ID_Rare_OxliverOil",
+          "required_qty": 1
+        },
+        {
+          "item_id": "ID_Uncommon_IndigoFlakes",
+          "required_qty": 2
+        },
+        {
+          "item_id": "ID_Uncommon_ReinforcedGarter",
+          "required_qty": 1
+        }
+      ]
+    },
+    {
+      "schema_id": "all:bag:backbag_uncommon03_05a",
+      "character_key": "all",
+      "slot_type": "bag",
+      "name_ko": "뼈 자루 - 가죽 원통 가방",
+      "name_en": "Sack of Bones - Leather Barrel Bag",
+      "status": "locked_drop",
+      "unlock_level": null,
+      "source_note": "HUNGER Companion 도감 동기화 (가죽 배럴 백 외형 도안)",
+      "ingredients": [
+        {
+          "item_id": "ID_Epic_FineFile",
+          "required_qty": 1
+        },
+        {
+          "item_id": "ID_Rare_PolishedRod",
+          "required_qty": 2
+        },
+        {
+          "item_id": "ID_Rare_LeatherTrimmings",
+          "required_qty": 7
+        },
+        {
+          "item_id": "ID_Uncommon_TannedHide",
+          "required_qty": 8
+        },
+        {
+          "item_id": "ID_Common_BoneChar",
+          "required_qty": 3
+        }
+      ]
+    },
+    {
+      "schema_id": "all:bag:voltigeur_s_barrel_leather_barrel_bag",
+      "character_key": "all",
+      "slot_type": "bag",
+      "name_ko": "볼티죄르의 통 - 가죽 원통 가방",
+      "name_en": "Voltigeur's Barrel - Leather Barrel Bag",
+      "status": "locked_drop",
+      "unlock_level": null,
+      "source_note": "HUNGER Companion 도감 동기화 (가죽 배럴 백 외형 도안)",
+      "ingredients": [
+        {
+          "item_id": "ID_Epic_AmberPearl",
+          "required_qty": 2
+        },
+        {
+          "item_id": "ID_Rare_Steelband",
+          "required_qty": 2
+        },
+        {
+          "item_id": "ID_Uncommon_LeatherBoots",
+          "required_qty": 1
+        }
+      ]
+    },
+    {
+      "schema_id": "all:bag:aesir_s_tube_leather_barrel_bag",
+      "character_key": "all",
+      "slot_type": "bag",
+      "name_ko": "에시르의 통 - 가죽 원통 가방",
+      "name_en": "Aesir's Tube - Leather Barrel Bag",
+      "status": "locked_drop",
+      "unlock_level": null,
+      "source_note": "HUNGER Companion 도감 동기화 (가죽 배럴 백 외형 도안)",
+      "ingredients": [
+        {
+          "item_id": "ID_Common_FreshEgg",
+          "required_qty": 10
+        },
+        {
+          "item_id": "ID_Uncommon_IndigoFlakes",
+          "required_qty": 4
+        },
+        {
+          "item_id": "ID_Uncommon_MadderRoot",
+          "required_qty": 8
+        },
+        {
+          "item_id": "ID_Uncommon_WalnutHusk",
+          "required_qty": 6
+        },
+        {
+          "item_id": "ID_Uncommon_LimeSlag",
+          "required_qty": 7
+        },
+        {
+          "item_id": "ID_Spice_02_OilOfClove",
+          "required_qty": 5
+        },
+        {
+          "item_id": "ID_Uncommon_DistilledWater",
+          "required_qty": 20
+        },
+        {
+          "item_id": "ID_Common_CanvasPatch",
+          "required_qty": 4
+        }
+      ]
+    },
+    {
+      "schema_id": "all:bag:travelling_family_ludwig_s_drumcase",
+      "character_key": "all",
+      "slot_type": "bag",
+      "name_ko": "유랑하는 가족 - 루트비히의 북 가방",
+      "name_en": "Travelling Family - Ludwig's Drumcase",
+      "status": "locked_drop",
+      "unlock_level": null,
+      "source_note": "HUNGER Companion 도감 동기화 (루트비히의 북 케이스 외형 도안)",
+      "ingredients": [
+        {
+          "item_id": "ID_Trophy_Dreg",
+          "required_qty": 4
+        },
+        {
+          "item_id": "ID_Common_OldHorseshoe",
+          "required_qty": 4
+        },
+        {
+          "item_id": "ID_Common_CabinetHandle",
+          "required_qty": 2
+        }
+      ]
+    },
+    {
+      "schema_id": "all:bag:wandering_prayer_ludwig_s_drumcase",
+      "character_key": "all",
+      "slot_type": "bag",
+      "name_ko": "떠도는 기도 - 루트비히의 북 가방",
+      "name_en": "Wandering Prayer - Ludwig's Drumcase",
+      "status": "locked_drop",
+      "unlock_level": null,
+      "source_note": "HUNGER Companion 도감 동기화 (루트비히의 북 케이스 외형 도안)",
+      "ingredients": [
+        {
+          "item_id": "ID_Rare_Smokesilver",
+          "required_qty": 6
+        },
+        {
+          "item_id": "ID_Trophy_Dreg",
+          "required_qty": 2
+        },
+        {
+          "item_id": "ID_Trophy_Waif",
+          "required_qty": 2
+        },
+        {
+          "item_id": "ID_Uncommon_LyeCrumble",
+          "required_qty": 5
+        }
+      ]
+    },
+    {
+      "schema_id": "all:bag:pilgrim_s_vigil_ludwig_s_drumcase",
+      "character_key": "all",
+      "slot_type": "bag",
+      "name_ko": "순례자의 철야 - 루트비히의 북 가방",
+      "name_en": "Pilgrim’s Vigil - Ludwig's Drumcase",
+      "status": "locked_drop",
+      "unlock_level": null,
+      "source_note": "HUNGER Companion 도감 동기화 (루트비히의 북 케이스 외형 도안)",
+      "ingredients": [
+        {
+          "item_id": "ID_Epic_Baleen",
+          "required_qty": 2
+        },
+        {
+          "item_id": "ID_Rare_OrnateCushion",
+          "required_qty": 1
+        },
+        {
+          "item_id": "ID_Rare_Shellac",
+          "required_qty": 2
+        },
+        {
+          "item_id": "ID_Uncommon_Charcoal",
+          "required_qty": 6
+        }
+      ]
+    },
+    {
+      "schema_id": "all:bag:backbag_rare01_05a",
+      "character_key": "all",
+      "slot_type": "bag",
+      "name_ko": "붉은 악마 - 루트비히의 북 가방",
+      "name_en": "Red Devil - Ludwig's Drumcase",
+      "status": "locked_drop",
+      "unlock_level": null,
+      "source_note": "HUNGER Companion 도감 동기화 (루트비히의 북 케이스 외형 도안)",
+      "ingredients": [
+        {
+          "item_id": "ID_Legendary_Bloodwood",
+          "required_qty": 1
+        },
+        {
+          "item_id": "ID_Epic_Pinchbeck",
+          "required_qty": 6
+        },
+        {
+          "item_id": "ID_Epic_Bloodstone",
+          "required_qty": 2
+        },
+        {
+          "item_id": "ID_Rare_OxliverOil",
+          "required_qty": 3
+        },
+        {
+          "item_id": "ID_Trophy_Dreg",
+          "required_qty": 1
+        }
+      ]
+    },
+    {
+      "schema_id": "all:bag:penitent_coinbox_miser_s_purse",
+      "character_key": "all",
+      "slot_type": "bag",
+      "name_ko": "참회자의 동전함 - 구두쇠의 지갑",
+      "name_en": "Penitent Coinbox - Miser's Purse",
+      "status": "locked_drop",
+      "unlock_level": null,
+      "source_note": "HUNGER Companion 도감 동기화 (구두쇠의 지갑 외형 도안)",
+      "ingredients": [
+        {
+          "item_id": "ID_Epic_RosaryBeads",
+          "required_qty": 1
+        },
+        {
+          "item_id": "ID_Rare_RefinedTobacco",
+          "required_qty": 2
+        },
+        {
+          "item_id": "ID_Uncommon_Beeswax",
+          "required_qty": 1
+        },
+        {
+          "item_id": "ID_Uncommon_ToyDoll",
+          "required_qty": 1
+        }
+      ]
+    },
+    {
+      "schema_id": "all:bag:hipbag_common01_03a",
+      "character_key": "all",
+      "slot_type": "bag",
+      "name_ko": "죽음의 시간 - 눅눅한 주머니",
+      "name_en": "Death’s Hour - Moist Pouch",
+      "status": "locked_drop",
+      "unlock_level": null,
+      "source_note": "HUNGER Companion 도감 동기화 (축축한 주머니 외형 도안)",
+      "ingredients": [
+        {
+          "item_id": "ID_Epic_Poison",
+          "required_qty": 1
+        },
+        {
+          "item_id": "ID_Rare_Steelband",
+          "required_qty": 3
+        },
+        {
+          "item_id": "ID_Trophy_Dreg",
+          "required_qty": 1
+        }
+      ]
+    },
+    {
+      "schema_id": "all:bag:royal_garden_muriel_s_box",
+      "character_key": "all",
+      "slot_type": "bag",
+      "name_ko": "왕실 정원 - 뮤리엘의 상자",
+      "name_en": "Royal Garden - Muriel's Box",
+      "status": "locked_drop",
+      "unlock_level": null,
+      "source_note": "HUNGER Companion 도감 동기화 (뮤리엘의 상자 외형 도안)",
+      "ingredients": [
+        {
+          "item_id": "ID_Uncommon_TannedHide",
+          "required_qty": 4
+        },
+        {
+          "item_id": "ID_Uncommon_BeltStrap",
+          "required_qty": 2
+        },
+        {
+          "item_id": "ID_Common_BoiledLeather",
+          "required_qty": 3
+        }
+      ]
+    },
+    {
+      "schema_id": "all:bag:backbag_uncommon02_03a",
+      "character_key": "all",
+      "slot_type": "bag",
+      "name_ko": "파터 노스터 - 뮤리엘의 상자",
+      "name_en": "Pater Noster - Muriel's Box",
+      "status": "locked_drop",
+      "unlock_level": null,
+      "source_note": "HUNGER Companion 도감 동기화 (뮤리엘의 상자 외형 도안)",
+      "ingredients": [
+        {
+          "item_id": "ID_Lore_Rare_Note_PaterNoster",
+          "required_qty": 1
+        }
+      ]
+    },
+    {
+      "schema_id": "all:bag:backbag_uncommon02_06a",
+      "character_key": "all",
+      "slot_type": "bag",
+      "name_ko": "천상의 짐 - 뮤리엘의 상자",
+      "name_en": "Celestial Burden - Muriel's Box",
+      "status": "locked_drop",
+      "unlock_level": null,
+      "source_note": "HUNGER Companion 도감 동기화 (뮤리엘의 상자 외형 도안)",
+      "ingredients": [
+        {
+          "item_id": "ID_Epic_FancySilverPlaque",
+          "required_qty": 1
+        },
+        {
+          "item_id": "ID_Rare_ShinyBuckle",
+          "required_qty": 4
+        },
+        {
+          "item_id": "ID_Rare_LeatherTrimmings",
+          "required_qty": 2
+        },
+        {
+          "item_id": "ID_Common_IronNails",
+          "required_qty": 5
+        }
+      ]
+    },
+    {
+      "schema_id": "all:bag:eternum_muriel_s_box",
+      "character_key": "all",
+      "slot_type": "bag",
+      "name_ko": "에테른 - 뮤리엘의 상자",
+      "name_en": "Eternum - Muriel's Box",
+      "status": "locked_drop",
+      "unlock_level": null,
+      "source_note": "HUNGER Companion 도감 동기화 (뮤리엘의 상자 외형 도안)",
+      "ingredients": [
+        {
+          "item_id": "ID_Epic_Hartwood",
+          "required_qty": 2
+        },
+        {
+          "item_id": "ID_Spice_03_CinnamonBark",
+          "required_qty": 1
+        },
+        {
+          "item_id": "ID_Uncommon_BeltStrap",
+          "required_qty": 1
+        },
+        {
+          "item_id": "ID_Common_BoneChar",
+          "required_qty": 3
+        }
+      ]
+    },
+    {
+      "schema_id": "all:bag:backbag_uncommon02_02a",
+      "character_key": "all",
+      "slot_type": "bag",
+      "name_ko": "세례자 요한의 머리 - 뮤리엘의 상자",
+      "name_en": "Head of the Baptist - Muriel's Box",
+      "status": "locked_drop",
+      "unlock_level": null,
+      "source_note": "HUNGER Companion 도감 동기화 (뮤리엘의 상자 외형 도안)",
+      "ingredients": [
+        {
+          "item_id": "ID_Legendary_GoldBar",
+          "required_qty": 2
+        },
+        {
+          "item_id": "ID_Epic_RosaryBeads",
+          "required_qty": 1
+        },
+        {
+          "item_id": "ID_Uncommon_DistilledWater",
+          "required_qty": 1
+        }
+      ]
+    },
+    {
+      "schema_id": "all:bag:bosun_s_clasp_old_satchel",
+      "character_key": "all",
+      "slot_type": "bag",
+      "name_ko": "갑판장의 걸쇠 - 낡은 어깨 가방",
+      "name_en": "Bosun's Clasp - Old Satchel",
+      "status": "locked_drop",
+      "unlock_level": null,
+      "source_note": "HUNGER Companion 도감 동기화 (낡은 가방 외형 도안)",
+      "ingredients": [
+        {
+          "item_id": "ID_Uncommon_LeatherBoots",
+          "required_qty": 1
+        },
+        {
+          "item_id": "ID_Common_PineOil",
+          "required_qty": 3
+        },
+        {
+          "item_id": "ID_Common_LatchHook",
+          "required_qty": 1
+        }
+      ]
+    },
+    {
+      "schema_id": "all:bag:angler_s_sack_ragged_sack",
+      "character_key": "all",
+      "slot_type": "bag",
+      "name_ko": "낚시꾼의 자루 - 해진 자루",
+      "name_en": "Angler's Sack - Ragged Sack",
+      "status": "locked_drop",
+      "unlock_level": null,
+      "source_note": "HUNGER Companion 도감 동기화 (너덜너덜한 자루 외형 도안)",
+      "ingredients": [
+        {
+          "item_id": "ID_Common_TallowBalm",
+          "required_qty": 5
+        },
+        {
+          "item_id": "ID_Common_BoiledLeather",
+          "required_qty": 3
+        }
+      ]
+    },
+    {
+      "schema_id": "all:bag:backbag_legendary03_02a",
+      "character_key": "all",
+      "slot_type": "bag",
+      "name_ko": "사르마티아 전쟁 날개 - 네 바람의 칼집",
+      "name_en": "Sarmatian War Wings - Sheath of the Four Winds",
+      "status": "locked_drop",
+      "unlock_level": null,
+      "source_note": "HUNGER Companion 도감 동기화 (사방풍의 칼집 외형 도안)",
+      "ingredients": [
+        {
+          "item_id": "ID_Epic_Tortoiseshell",
+          "required_qty": 1
+        },
+        {
+          "item_id": "ID_Rare_PolishedRod",
+          "required_qty": 2
+        },
+        {
+          "item_id": "ID_Rare_SinewString",
+          "required_qty": 3
+        },
+        {
+          "item_id": "ID_Uncommon_WalnutHusk",
+          "required_qty": 6
+        }
+      ]
+    },
+    {
+      "schema_id": "all:bag:hipbag_uncommon02_03a",
+      "character_key": "all",
+      "slot_type": "bag",
+      "name_ko": "음유시인의 노래 주머니 - 타작 바구니",
+      "name_en": "Minstrel’s Songbag - Threshing Basket",
+      "status": "locked_drop",
+      "unlock_level": null,
+      "source_note": "HUNGER Companion 도감 동기화 (타작 바구니 외형 도안)",
+      "ingredients": [
+        {
+          "item_id": "ID_Common_BoiledLeather",
+          "required_qty": 2
+        },
+        {
+          "item_id": "ID_Common_ImpeccableTwine",
+          "required_qty": 4
+        }
+      ]
+    },
+    {
+      "schema_id": "all:bag:hipbag_uncommon02_02a",
+      "character_key": "all",
+      "slot_type": "bag",
+      "name_ko": "화약통 - 탈곡 바구니",
+      "name_en": "Powder Keg - Threshing Basket",
+      "status": "locked_drop",
+      "unlock_level": null,
+      "source_note": "HUNGER Companion 도감 동기화 (타작 바구니 외형 도안)",
+      "ingredients": [
+        {
+          "item_id": "ID_Rare_Shellac",
+          "required_qty": 1
+        },
+        {
+          "item_id": "ID_Uncommon_LyeCrumble",
+          "required_qty": 1
+        },
+        {
+          "item_id": "ID_Uncommon_IndigoFlakes",
+          "required_qty": 1
+        }
+      ]
+    },
+    {
+      "schema_id": "all:bag:backbag_legendary02_02a",
+      "character_key": "all",
+      "slot_type": "bag",
+      "name_ko": "후사르의 날개 - 광신자의 탑",
+      "name_en": "Hussar's Wings - Zealot's Tower",
+      "status": "locked_drop",
+      "unlock_level": null,
+      "source_note": "HUNGER Companion 도감 동기화 (광신자의 탑 외형 도안)",
+      "ingredients": [
+        {
+          "item_id": "ID_Epic_Serpentstone",
+          "required_qty": 3
+        },
+        {
+          "item_id": "ID_Epic_HollandThread",
+          "required_qty": 2
+        },
+        {
+          "item_id": "ID_Rare_NacreButton",
+          "required_qty": 8
+        },
+        {
+          "item_id": "ID_Rare_LeatherTrimmings",
+          "required_qty": 2
+        }
+      ]
+    },
+    {
+      "schema_id": "all:bag:backbag_legendary02_03a",
+      "character_key": "all",
+      "slot_type": "bag",
+      "name_ko": "죽음의 성소 - 광신자의 탑",
+      "name_en": "Death's Shrine - Zealot's Tower",
+      "status": "locked_drop",
+      "unlock_level": null,
+      "source_note": "HUNGER Companion 도감 동기화 (광신자의 탑 외형 도안)",
+      "ingredients": [
+        {
+          "item_id": "ID_Legendary_Bloodwood",
+          "required_qty": 1
+        },
+        {
+          "item_id": "ID_Herb_BarrowVein",
+          "required_qty": 3
+        },
+        {
+          "item_id": "ID_Rare_SilverCandlestick",
+          "required_qty": 7
+        },
+        {
+          "item_id": "ID_Uncommon_BeltStrap",
+          "required_qty": 2
+        }
+      ]
+    },
+    {
+      "schema_id": "all:bag:green_ghost_zealot_s_tower",
+      "character_key": "all",
+      "slot_type": "bag",
+      "name_ko": "녹색 귀신 - 광신자의 탑",
+      "name_en": "Green Ghost - Zealot's Tower",
+      "status": "locked_drop",
+      "unlock_level": null,
+      "source_note": "HUNGER Companion 도감 동기화 (광신자의 탑 외형 도안)",
+      "ingredients": [
+        {
+          "item_id": "ID_Legendary_FlawlessDiamond",
+          "required_qty": 1
+        },
+        {
+          "item_id": "ID_Lore_Epic_Note10",
+          "required_qty": 1
+        },
+        {
+          "item_id": "ID_Rare_Hornbeam",
+          "required_qty": 3
+        },
+        {
+          "item_id": "ID_Uncommon_Beeswax",
+          "required_qty": 9
+        }
+      ]
+    },
+    {
+      "schema_id": "all:bag:backbag_legendary02_04a",
+      "character_key": "all",
+      "slot_type": "bag",
+      "name_ko": "죽음의 성소 - 납골당의 후광",
+      "name_en": "Ossuary Halo - Zealot's Tower",
+      "status": "locked_drop",
+      "unlock_level": null,
+      "source_note": "HUNGER Companion 도감 동기화 (광신자의 탑 외형 도안)",
+      "ingredients": [
+        {
+          "item_id": "ID_Trophy_Brute_Elite",
+          "required_qty": 2
+        },
+        {
+          "item_id": "ID_Trophy_Brute",
+          "required_qty": 4
+        },
+        {
+          "item_id": "ID_Epic_IntactFemur",
+          "required_qty": 1
+        },
+        {
+          "item_id": "ID_Trophy_Dreg",
+          "required_qty": 1
+        },
+        {
+          "item_id": "ID_Uncommon_BeltStrap",
+          "required_qty": 3
+        }
+      ]
+    },
+    {
+      "schema_id": "eva:outfit:prestige_2_iron_vestal",
+      "character_key": "eva",
+      "slot_type": "outfit",
+      "name_ko": "프레스티지 II: 강철의 베스타 무녀",
+      "name_en": "Prestige II: Iron Vestal",
+      "status": "locked_level",
+      "unlock_level": 100,
+      "source_note": "HUNGER Companion 도감 동기화 (프레스티지 II 해금)",
+      "ingredients": [
+        {
+          "item_id": "ID_Legendary_BloodOfThePenitent",
+          "required_qty": 1
+        },
+        {
+          "item_id": "ID_Epic_LadiesGirdle",
+          "required_qty": 1
+        },
+        {
+          "item_id": "ID_Rare_NacreButton",
+          "required_qty": 10
+        },
+        {
+          "item_id": "ID_Uncommon_IndigoFlakes",
+          "required_qty": 1
+        },
+        {
+          "item_id": "ID_Rare_SinewString",
+          "required_qty": 2
+        }
+      ]
+    },
+    {
+      "schema_id": "all:weapon:stolen_sun_auster",
+      "character_key": "all",
+      "slot_type": "weapon",
+      "name_ko": "훔친 태양 - 오스터",
+      "name_en": "Stolen Sun - Auster",
+      "status": "locked_drop",
+      "unlock_level": null,
+      "source_note": "HUNGER Companion 도감 동기화 (아우스터 외형 도안)",
+      "ingredients": [
+        {
+          "item_id": "ID_Rare_RefinedTobacco",
+          "required_qty": 4
+        },
+        {
+          "item_id": "ID_Rec_Weap_Dagger",
+          "required_qty": 1
+        }
+      ]
+    },
+    {
+      "schema_id": "all:weapon:milk_and_venom_auster",
+      "character_key": "all",
+      "slot_type": "weapon",
+      "name_ko": "우유와 독물 - 아우스터",
+      "name_en": "Milk and Venom - Auster",
+      "status": "locked_drop",
+      "unlock_level": null,
+      "source_note": "HUNGER Companion 도감 동기화 (아우스터 외형 도안)",
+      "ingredients": [
+        {
+          "item_id": "ID_Epic_Serpentstone",
+          "required_qty": 2
+        },
+        {
+          "item_id": "ID_Rare_Cochineal",
+          "required_qty": 2
+        },
+        {
+          "item_id": "ID_Uncommon_Charcoal",
+          "required_qty": 1
+        },
+        {
+          "item_id": "ID_Common_Chalkstone",
+          "required_qty": 3
+        }
+      ]
+    },
+    {
+      "schema_id": "all:weapon:doorsplitter_axe",
+      "character_key": "all",
+      "slot_type": "weapon",
+      "name_ko": "문짝 가르개 - 도끼",
+      "name_en": "Doorsplitter - Axe",
+      "status": "locked_drop",
+      "unlock_level": null,
+      "source_note": "HUNGER Companion 도감 동기화 (도끼 외형 도안)",
+      "ingredients": [
+        {
+          "item_id": "ID_Uncommon_SturdyAxeHandle",
+          "required_qty": 1
+        },
+        {
+          "item_id": "ID_Rare_SilverCandlestick",
+          "required_qty": 4
+        },
+        {
+          "item_id": "ID_Common_Whetstone",
+          "required_qty": 3
+        }
+      ]
+    },
+    {
+      "schema_id": "all:weapon:padre_s_reply_axe",
+      "character_key": "all",
+      "slot_type": "weapon",
+      "name_ko": "신부의 응답 - 도끼",
+      "name_en": "Padre's Reply - Axe",
+      "status": "locked_drop",
+      "unlock_level": null,
+      "source_note": "HUNGER Companion 도감 동기화 (도끼 외형 도안)",
+      "ingredients": [
+        {
+          "item_id": "ID_Rare_PolishedRod",
+          "required_qty": 1
+        },
+        {
+          "item_id": "ID_Rare_ColdIron",
+          "required_qty": 2
+        },
+        {
+          "item_id": "ID_Uncommon_DistilledWater",
+          "required_qty": 4
+        }
+      ]
+    },
+    {
+      "schema_id": "all:weapon:recluse_axe",
+      "character_key": "all",
+      "slot_type": "weapon",
+      "name_ko": "은자 - 도끼",
+      "name_en": "Recluse - Axe",
+      "status": "locked_drop",
+      "unlock_level": null,
+      "source_note": "HUNGER Companion 도감 동기화 (도끼 외형 도안)",
+      "ingredients": [
+        {
+          "item_id": "ID_Rare_ColdIron",
+          "required_qty": 1
+        },
+        {
+          "item_id": "ID_Rare_Blacksand",
+          "required_qty": 1
+        },
+        {
+          "item_id": "ID_Rare_LeatherTrimmings",
+          "required_qty": 1
+        }
+      ]
+    },
+    {
+      "schema_id": "all:weapon:cleave_axe",
+      "character_key": "all",
+      "slot_type": "weapon",
+      "name_ko": "쪼개기 - 도끼",
+      "name_en": "Cleave - Axe",
+      "status": "locked_drop",
+      "unlock_level": null,
+      "source_note": "HUNGER Companion 도감 동기화 (도끼 외형 도안)",
+      "ingredients": [
+        {
+          "item_id": "ID_Rare_ColdIron",
+          "required_qty": 14
+        },
+        {
+          "item_id": "ID_Rare_BlacksmithsTongs",
+          "required_qty": 1
+        },
+        {
+          "item_id": "ID_Uncommon_SturdyAxeHandle",
+          "required_qty": 1
+        }
+      ]
+    },
+    {
+      "schema_id": "all:weapon:axe_05a",
+      "character_key": "all",
+      "slot_type": "weapon",
+      "name_ko": "헌병 순찰 도끼 - 도끼",
+      "name_en": "Gendarme Patrol Axe - Axe",
+      "status": "locked_drop",
+      "unlock_level": null,
+      "source_note": "HUNGER Companion 도감 동기화 (도끼 외형 도안)",
+      "ingredients": [
+        {
+          "item_id": "ID_Rare_PolishedRod",
+          "required_qty": 1
+        },
+        {
+          "item_id": "ID_Rare_ColdIron",
+          "required_qty": 2
+        },
+        {
+          "item_id": "ID_Uncommon_DistilledWater",
+          "required_qty": 4
+        }
+      ]
+    },
+    {
+      "schema_id": "all:weapon:hohenzollern_reborn_brown_betty",
+      "character_key": "all",
+      "slot_type": "weapon",
+      "name_ko": "부활한 호엔촐레른 - 브라운 베티",
+      "name_en": "Hohenzollern Reborn - Brown Betty",
+      "status": "locked_drop",
+      "unlock_level": null,
+      "source_note": "HUNGER Companion 도감 동기화 (브라운 베티 외형 도안)",
+      "ingredients": [
+        {
+          "item_id": "ID_Rare_PumiceStone",
+          "required_qty": 1
+        }
+      ]
+    },
+    {
+      "schema_id": "all:weapon:lion_of_rotterdam_brown_betty",
+      "character_key": "all",
+      "slot_type": "weapon",
+      "name_ko": "로테르담의 사자 - 브라운 베티",
+      "name_en": "Lion of Rotterdam - Brown Betty",
+      "status": "locked_drop",
+      "unlock_level": null,
+      "source_note": "HUNGER Companion 도감 동기화 (브라운 베티 외형 도안)",
+      "ingredients": [
+        {
+          "item_id": "ID_Herb_Basil",
+          "required_qty": 5
+        },
+        {
+          "item_id": "ID_Herb_Tarragon",
+          "required_qty": 5
+        },
+        {
+          "item_id": "ID_Herb_Chervil",
+          "required_qty": 5
+        }
+      ]
+    },
+    {
+      "schema_id": "all:weapon:house_of_medici_brown_betty",
+      "character_key": "all",
+      "slot_type": "weapon",
+      "name_ko": "메디치 가문 - 브라운 베티",
+      "name_en": "House of Medici - Brown Betty",
+      "status": "locked_drop",
+      "unlock_level": null,
+      "source_note": "HUNGER Companion 도감 동기화 (브라운 베티 외형 도안)",
+      "ingredients": [
+        {
+          "item_id": "ID_Common_OrangeClay",
+          "required_qty": 8
+        }
+      ]
+    },
+    {
+      "schema_id": "all:weapon:argent_and_vert_brown_betty",
+      "character_key": "all",
+      "slot_type": "weapon",
+      "name_ko": "은색과 녹색 - 브라운 베티",
+      "name_en": "Argent and Vert - Brown Betty",
+      "status": "locked_drop",
+      "unlock_level": null,
+      "source_note": "HUNGER Companion 도감 동기화 (브라운 베티 외형 도안)",
+      "ingredients": [
+        {
+          "item_id": "ID_Common_AshSolution",
+          "required_qty": 10
+        }
+      ]
+    },
+    {
+      "schema_id": "all:weapon:treaty_workhorse_brown_betty",
+      "character_key": "all",
+      "slot_type": "weapon",
+      "name_ko": "조약의 일꾼 - 브라운 베티",
+      "name_en": "Treaty Workhorse - Brown Betty",
+      "status": "locked_drop",
+      "unlock_level": null,
+      "source_note": "HUNGER Companion 도감 동기화 (브라운 베티 외형 도안)",
+      "ingredients": [
+        {
+          "item_id": "ID_Uncommon_IndigoFlakes",
+          "required_qty": 1
+        },
+        {
+          "item_id": "ID_Uncommon_GrapeMust",
+          "required_qty": 1
+        }
+      ]
+    },
+    {
+      "schema_id": "all:weapon:veenstra_s_swine_brown_betty",
+      "character_key": "all",
+      "slot_type": "weapon",
+      "name_ko": "페인스트라의 돼지 - 브라운 베티",
+      "name_en": "Veenstra's Swine - Brown Betty",
+      "status": "locked_drop",
+      "unlock_level": null,
+      "source_note": "HUNGER Companion 도감 동기화 (브라운 베티 외형 도안)",
+      "ingredients": [
+        {
+          "item_id": "ID_Common_FreshEgg",
+          "required_qty": 20
+        },
+        {
+          "item_id": "ID_Uncommon_IndigoFlakes",
+          "required_qty": 2
+        },
+        {
+          "item_id": "ID_Uncommon_LyeCrumble",
+          "required_qty": 2
+        }
+      ]
+    },
+    {
+      "schema_id": "all:weapon:frederick_s_revenge_brown_betty",
+      "character_key": "all",
+      "slot_type": "weapon",
+      "name_ko": "프리드리히의 복수 - 브라운 베티",
+      "name_en": "Frederick's Revenge - Brown Betty",
+      "status": "locked_drop",
+      "unlock_level": null,
+      "source_note": "HUNGER Companion 도감 동기화 (브라운 베티 외형 도안)",
+      "ingredients": [
+        {
+          "item_id": "ID_Uncommon_LyeCrumble",
+          "required_qty": 1
+        },
+        {
+          "item_id": "ID_Common_Sootblack",
+          "required_qty": 3
+        }
+      ]
+    },
+    {
+      "schema_id": "all:weapon:sable_and_gules_brown_betty",
+      "character_key": "all",
+      "slot_type": "weapon",
+      "name_ko": "흑색과 적색 - 브라운 베티",
+      "name_en": "Sable and Gules - Brown Betty",
+      "status": "locked_drop",
+      "unlock_level": null,
+      "source_note": "HUNGER Companion 도감 동기화 (브라운 베티 외형 도안)",
+      "ingredients": [
+        {
+          "item_id": "ID_Uncommon_Pitch",
+          "required_qty": 1
+        },
+        {
+          "item_id": "ID_Uncommon_MadderRoot",
+          "required_qty": 1
+        }
+      ]
+    },
+    {
+      "schema_id": "all:weapon:brownbetty_12a",
+      "character_key": "all",
+      "slot_type": "weapon",
+      "name_ko": "Cheeky Cherubs - 브라운 베티",
+      "name_en": "Cheeky Cherubs - Brown Betty",
+      "status": "locked_drop",
+      "unlock_level": null,
+      "source_note": "HUNGER Companion 도감 동기화 (브라운 베티 외형 도안)",
+      "ingredients": [
+        {
+          "item_id": "ID_Uncommon_ToyDoll",
+          "required_qty": 1
+        },
+        {
+          "item_id": "ID_Common_TallowBalm",
+          "required_qty": 1
+        }
+      ]
+    },
+    {
+      "schema_id": "all:weapon:fruit_of_the_tree_brown_betty",
+      "character_key": "all",
+      "slot_type": "weapon",
+      "name_ko": "나무 의 열매 - 브라운 베티",
+      "name_en": "Fruit of the Tree - Brown Betty",
+      "status": "locked_drop",
+      "unlock_level": null,
+      "source_note": "HUNGER Companion 도감 동기화 (브라운 베티 외형 도안)",
+      "ingredients": [
+        {
+          "item_id": "ID_Trophy_Dreg",
+          "required_qty": 5
+        },
+        {
+          "item_id": "ID_Trophy_Waif",
+          "required_qty": 5
+        }
+      ]
+    },
+    {
+      "schema_id": "all:weapon:honoured_agreement_brown_betty",
+      "character_key": "all",
+      "slot_type": "weapon",
+      "name_ko": "지켜진 약속 - 브라운 베티",
+      "name_en": "Honoured Agreement - Brown Betty",
+      "status": "locked_drop",
+      "unlock_level": null,
+      "source_note": "HUNGER Companion 도감 동기화 (브라운 베티 외형 도안)",
+      "ingredients": [
+        {
+          "item_id": "ID_Rare_OxliverOil",
+          "required_qty": 2
+        },
+        {
+          "item_id": "ID_Uncommon_IronFile",
+          "required_qty": 2
+        }
+      ]
+    },
+    {
+      "schema_id": "all:weapon:fire_of_saint_george_brown_betty",
+      "character_key": "all",
+      "slot_type": "weapon",
+      "name_ko": "세인트 조지의 불 - 브라운 베티",
+      "name_en": "Fire of Saint George - Brown Betty",
+      "status": "locked_drop",
+      "unlock_level": null,
+      "source_note": "HUNGER Companion 도감 동기화 (브라운 베티 외형 도안)",
+      "ingredients": [
+        {
+          "item_id": "ID_Epic_Serpentstone",
+          "required_qty": 1
+        },
+        {
+          "item_id": "ID_Uncommon_MadderRoot",
+          "required_qty": 3
+        },
+        {
+          "item_id": "ID_Common_Chalkstone",
+          "required_qty": 2
+        }
+      ]
+    },
+    {
+      "schema_id": "all:weapon:eastern_promise_brown_betty",
+      "character_key": "all",
+      "slot_type": "weapon",
+      "name_ko": "동방의 약속 - 브라운 베티",
+      "name_en": "Eastern Promise - Brown Betty",
+      "status": "locked_drop",
+      "unlock_level": null,
+      "source_note": "HUNGER Companion 도감 동기화 (브라운 베티 외형 도안)",
+      "ingredients": [
+        {
+          "item_id": "ID_Epic_Pinchbeck",
+          "required_qty": 1
+        },
+        {
+          "item_id": "ID_Epic_Gunblue",
+          "required_qty": 1
+        },
+        {
+          "item_id": "ID_Uncommon_LinseedOil",
+          "required_qty": 1
+        }
+      ]
+    },
+    {
+      "schema_id": "all:weapon:brute_femur_club",
+      "character_key": "all",
+      "slot_type": "weapon",
+      "name_ko": "야수의 대퇴골 - 곤봉",
+      "name_en": "Brute Femur - Club",
+      "status": "locked_drop",
+      "unlock_level": null,
+      "source_note": "HUNGER Companion 도감 동기화 (곤봉 외형 도안)",
+      "ingredients": [
+        {
+          "item_id": "ID_Epic_IntactFemur",
+          "required_qty": 1
+        },
+        {
+          "item_id": "ID_Common_CrustyFeces",
+          "required_qty": 10
+        },
+        {
+          "item_id": "ID_Common_StalePiss",
+          "required_qty": 10
+        }
+      ]
+    },
+    {
+      "schema_id": "all:weapon:crus_sacrilege_club",
+      "character_key": "all",
+      "slot_type": "weapon",
+      "name_ko": "신성모독의 정강이 - 곤봉",
+      "name_en": "Crus Sacrilege - Club",
+      "status": "locked_drop",
+      "unlock_level": null,
+      "source_note": "HUNGER Companion 도감 동기화 (곤봉 외형 도안)",
+      "ingredients": [
+        {
+          "item_id": "ID_Epic_IntactFemur",
+          "required_qty": 1
+        },
+        {
+          "item_id": "ID_Epic_RosaryBeads",
+          "required_qty": 3
+        },
+        {
+          "item_id": "ID_Uncommon_IronFile",
+          "required_qty": 1
+        }
+      ]
+    },
+    {
+      "schema_id": "all:weapon:femoral_sanctus_club",
+      "character_key": "all",
+      "slot_type": "weapon",
+      "name_ko": "성스러운 대퇴골 - 곤봉",
+      "name_en": "Femoral Sanctus - Club",
+      "status": "locked_drop",
+      "unlock_level": null,
+      "source_note": "HUNGER Companion 도감 동기화 (곤봉 외형 도안)",
+      "ingredients": [
+        {
+          "item_id": "ID_Legendary_Shagreen",
+          "required_qty": 2
+        },
+        {
+          "item_id": "ID_Epic_FineFile",
+          "required_qty": 1
+        },
+        {
+          "item_id": "ID_Epic_IntactFemur",
+          "required_qty": 1
+        },
+        {
+          "item_id": "ID_Uncommon_LyeCrumble",
+          "required_qty": 5
+        }
+      ]
+    },
+    {
+      "schema_id": "all:weapon:sindle_dagger",
+      "character_key": "all",
+      "slot_type": "weapon",
+      "name_ko": "신들 - 단검",
+      "name_en": "Sindle - Dagger",
+      "status": "locked_drop",
+      "unlock_level": null,
+      "source_note": "HUNGER Companion 도감 동기화 (단검 외형 도안)",
+      "ingredients": [
+        {
+          "item_id": "ID_Common_ChippedFlint",
+          "required_qty": 2
+        },
+        {
+          "item_id": "ID_Common_BoiledLeather",
+          "required_qty": 1
+        }
+      ]
+    },
+    {
+      "schema_id": "all:weapon:tenebris_dagger",
+      "character_key": "all",
+      "slot_type": "weapon",
+      "name_ko": "테네브리스 - 단검",
+      "name_en": "Tenebris - Dagger",
+      "status": "locked_drop",
+      "unlock_level": null,
+      "source_note": "HUNGER Companion 도감 동기화 (단검 외형 도안)",
+      "ingredients": [
+        {
+          "item_id": "ID_Uncommon_Pewterhead",
+          "required_qty": 3
+        },
+        {
+          "item_id": "ID_Common_Lard",
+          "required_qty": 1
+        }
+      ]
+    },
+    {
+      "schema_id": "all:weapon:stag_dagger",
+      "character_key": "all",
+      "slot_type": "weapon",
+      "name_ko": "수사슴 - 단검",
+      "name_en": "Stag - Dagger",
+      "status": "locked_drop",
+      "unlock_level": null,
+      "source_note": "HUNGER Companion 도감 동기화 (단검 외형 도안)",
+      "ingredients": [
+        {
+          "item_id": "ID_Rare_Hornbeam",
+          "required_qty": 2
+        },
+        {
+          "item_id": "ID_Uncommon_IronFile",
+          "required_qty": 1
+        }
+      ]
+    },
+    {
+      "schema_id": "all:weapon:dagger_01a",
+      "character_key": "all",
+      "slot_type": "weapon",
+      "name_ko": "해로 - 단검",
+      "name_en": "Harrow - Dagger",
+      "status": "locked_drop",
+      "unlock_level": null,
+      "source_note": "HUNGER Companion 도감 동기화 (단검 외형 도안)",
+      "ingredients": [
+        {
+          "item_id": "ID_Epic_IntactFemur",
+          "required_qty": 1
+        },
+        {
+          "item_id": "ID_Uncommon_IronFile",
+          "required_qty": 1
+        }
+      ]
+    },
+    {
+      "schema_id": "all:weapon:golgotha_dagger",
+      "character_key": "all",
+      "slot_type": "weapon",
+      "name_ko": "골고타 - 단검",
+      "name_en": "Golgotha - Dagger",
+      "status": "locked_drop",
+      "unlock_level": null,
+      "source_note": "HUNGER Companion 도감 동기화 (단검 외형 도안)",
+      "ingredients": [
+        {
+          "item_id": "ID_Epic_RosaryBeads",
+          "required_qty": 1
+        },
+        {
+          "item_id": "ID_Epic_IvoryTusk",
+          "required_qty": 1
+        },
+        {
+          "item_id": "ID_Rare_Steelband",
+          "required_qty": 2
+        }
+      ]
+    },
+    {
+      "schema_id": "all:weapon:trident_dagger",
+      "character_key": "all",
+      "slot_type": "weapon",
+      "name_ko": "삼지창 - 단검",
+      "name_en": "Trident - Dagger",
+      "status": "locked_drop",
+      "unlock_level": null,
+      "source_note": "HUNGER Companion 도감 동기화 (단검 외형 도안)",
+      "ingredients": [
+        {
+          "item_id": "ID_Epic_Ebony",
+          "required_qty": 2
+        },
+        {
+          "item_id": "ID_Rare_ColdIron",
+          "required_qty": 3
+        }
+      ]
+    },
+    {
+      "schema_id": "all:weapon:emperor_s_talon_dagger",
+      "character_key": "all",
+      "slot_type": "weapon",
+      "name_ko": "황제의 발톱 - 단검",
+      "name_en": "Emperor's Talon - Dagger",
+      "status": "locked_drop",
+      "unlock_level": null,
+      "source_note": "HUNGER Companion 도감 동기화 (단검 외형 도안)",
+      "ingredients": [
+        {
+          "item_id": "ID_Legendary_ImperialEagle",
+          "required_qty": 1
+        },
+        {
+          "item_id": "ID_Rare_ColdIron",
+          "required_qty": 3
+        }
+      ]
+    },
+    {
+      "schema_id": "all:weapon:dagger_07a",
+      "character_key": "all",
+      "slot_type": "weapon",
+      "name_ko": "아즈라엘의 자물쇠따개 - 단검",
+      "name_en": "Azrael's Lockpick - Dagger",
+      "status": "locked_drop",
+      "unlock_level": null,
+      "source_note": "HUNGER Companion 도감 동기화 (단검 외형 도안)",
+      "ingredients": [
+        {
+          "item_id": "ID_Legendary_BloodOfThePenitent",
+          "required_qty": 1
+        },
+        {
+          "item_id": "ID_Epic_Poison",
+          "required_qty": 1
+        },
+        {
+          "item_id": "ID_Rare_BlacksmithsTongs",
+          "required_qty": 1
+        },
+        {
+          "item_id": "ID_Uncommon_TentPeg",
+          "required_qty": 3
+        }
+      ]
+    },
+    {
+      "schema_id": "all:weapon:dagger_04a",
+      "character_key": "all",
+      "slot_type": "weapon",
+      "name_ko": "미세리코르드 - 단검",
+      "name_en": "Misericorde - Dagger",
+      "status": "locked_drop",
+      "unlock_level": null,
+      "source_note": "HUNGER Companion 도감 동기화 (단검 외형 도안)",
+      "ingredients": [
+        {
+          "item_id": "ID_Legendary_DamascusSteel",
+          "required_qty": 1
+        },
+        {
+          "item_id": "ID_Epic_FineFile",
+          "required_qty": 1
+        },
+        {
+          "item_id": "ID_Rare_Steelband",
+          "required_qty": 4
+        }
+      ]
+    },
+    {
+      "schema_id": "all:weapon:hermit_halberd",
+      "character_key": "all",
+      "slot_type": "weapon",
+      "name_ko": "은둔자 - 할버드",
+      "name_en": "Hermit - Halberd",
+      "status": "locked_drop",
+      "unlock_level": null,
+      "source_note": "HUNGER Companion 도감 동기화 (할버드 외형 도안)",
+      "ingredients": [
+        {
+          "item_id": "ID_Rare_SinewString",
+          "required_qty": 3
+        },
+        {
+          "item_id": "ID_Common_CrustyFeces",
+          "required_qty": 13
+        },
+        {
+          "item_id": "ID_Common_StalePiss",
+          "required_qty": 9
+        },
+        {
+          "item_id": "ID_Common_ThickBranch",
+          "required_qty": 4
+        }
+      ]
+    },
+    {
+      "schema_id": "all:weapon:noble_halberd",
+      "character_key": "all",
+      "slot_type": "weapon",
+      "name_ko": "귀족 - 할버드",
+      "name_en": "Noble - Halberd",
+      "status": "locked_drop",
+      "unlock_level": null,
+      "source_note": "HUNGER Companion 도감 동기화 (할버드 외형 도안)",
+      "ingredients": [
+        {
+          "item_id": "ID_Epic_ChinaBowl",
+          "required_qty": 1
+        },
+        {
+          "item_id": "ID_Epic_DirtyBrocadeDress",
+          "required_qty": 1
+        },
+        {
+          "item_id": "ID_Rare_OrnateCushion",
+          "required_qty": 1
+        },
+        {
+          "item_id": "ID_Rare_GildedTassels",
+          "required_qty": 2
+        },
+        {
+          "item_id": "ID_Rare_NacreButton",
+          "required_qty": 6
+        }
+      ]
+    },
+    {
+      "schema_id": "all:weapon:longboy_01b",
+      "character_key": "all",
+      "slot_type": "weapon",
+      "name_ko": "프로비던스 - 롱보이",
+      "name_en": "Providence - Longboy",
+      "status": "locked_drop",
+      "unlock_level": null,
+      "source_note": "HUNGER Companion 도감 동기화 (롱보이 외형 도안)",
+      "ingredients": [
+        {
+          "item_id": "ID_Uncommon_MadderRoot",
+          "required_qty": 3
+        },
+        {
+          "item_id": "ID_Common_OrangeClay",
+          "required_qty": 2
+        }
+      ]
+    },
+    {
+      "schema_id": "all:weapon:longboy_01d",
+      "character_key": "all",
+      "slot_type": "weapon",
+      "name_ko": "벨베우 - 롱보이",
+      "name_en": "Bellevue - Longboy",
+      "status": "locked_drop",
+      "unlock_level": null,
+      "source_note": "HUNGER Companion 도감 동기화 (롱보이 외형 도안)",
+      "ingredients": [
+        {
+          "item_id": "ID_Spice_04_SaffronFlower",
+          "required_qty": 18
+        },
+        {
+          "item_id": "ID_Herb_03_PinkYarrow",
+          "required_qty": 12
+        },
+        {
+          "item_id": "ID_Herb_01_Lavender",
+          "required_qty": 8
+        }
+      ]
+    },
+    {
+      "schema_id": "all:weapon:bacchus_wand_longboy",
+      "character_key": "all",
+      "slot_type": "weapon",
+      "name_ko": "바쿠스의 지팡이 - 롱보이",
+      "name_en": "Bacchus' Wand - Longboy",
+      "status": "locked_drop",
+      "unlock_level": null,
+      "source_note": "HUNGER Companion 도감 동기화 (롱보이 외형 도안)",
+      "ingredients": [
+        {
+          "item_id": "ID_Legendary_RoyalJelly",
+          "required_qty": 1
+        },
+        {
+          "item_id": "ID_Rare_PolishedRod",
+          "required_qty": 1
+        },
+        {
+          "item_id": "ID_Epic_WhitePearl",
+          "required_qty": 1
+        },
+        {
+          "item_id": "ID_Epic_IvoryTusk",
+          "required_qty": 1
+        },
+        {
+          "item_id": "ID_HipBag_Common01",
+          "required_qty": 1
+        }
+      ]
+    },
+    {
+      "schema_id": "all:weapon:ascensio_longsword",
+      "character_key": "all",
+      "slot_type": "weapon",
+      "name_ko": "아스켄시오 - 롱소드",
+      "name_en": "Ascensio - Longsword",
+      "status": "locked_drop",
+      "unlock_level": null,
+      "source_note": "HUNGER Companion 도감 동기화 (롱소드 외형 도안)",
+      "ingredients": [
+        {
+          "item_id": "ID_Rare_ColdIron",
+          "required_qty": 10
+        },
+        {
+          "item_id": "ID_Rare_Smokesilver",
+          "required_qty": 1
+        },
+        {
+          "item_id": "ID_Uncommon_IronFile",
+          "required_qty": 1
+        }
+      ]
+    },
+    {
+      "schema_id": "all:weapon:longsword_01a",
+      "character_key": "all",
+      "slot_type": "weapon",
+      "name_ko": "황제의 입맞춤 - 롱소드",
+      "name_en": "Emperor's Kiss - Longsword",
+      "status": "locked_drop",
+      "unlock_level": null,
+      "source_note": "HUNGER Companion 도감 동기화 (롱소드 외형 도안)",
+      "ingredients": [
+        {
+          "item_id": "ID_Epic_Pinchbeck",
+          "required_qty": 1
+        },
+        {
+          "item_id": "ID_Rare_SilverCandlestick",
+          "required_qty": 1
+        },
+        {
+          "item_id": "ID_Rare_BlacksmithsTongs",
+          "required_qty": 5
+        },
+        {
+          "item_id": "ID_Rare_Blacksand",
+          "required_qty": 1
+        }
+      ]
+    },
+    {
+      "schema_id": "all:weapon:old_iron_longsword",
+      "character_key": "all",
+      "slot_type": "weapon",
+      "name_ko": "낡은 쇠 - 롱소드",
+      "name_en": "Old Iron - Longsword",
+      "status": "locked_drop",
+      "unlock_level": null,
+      "source_note": "HUNGER Companion 도감 동기화 (롱소드 외형 도안)",
+      "ingredients": [
+        {
+          "item_id": "ID_Rare_Hornbeam",
+          "required_qty": 1
+        },
+        {
+          "item_id": "ID_Rare_IronHoldfast",
+          "required_qty": 1
+        },
+        {
+          "item_id": "ID_Uncommon_Pewterhead",
+          "required_qty": 20
+        },
+        {
+          "item_id": "ID_Common_BogIron",
+          "required_qty": 10
+        }
+      ]
+    },
+    {
+      "schema_id": "all:weapon:longsword_02a",
+      "character_key": "all",
+      "slot_type": "weapon",
+      "name_ko": "면죄 - 롱소드",
+      "name_en": "Absolution - Longsword",
+      "status": "locked_drop",
+      "unlock_level": null,
+      "source_note": "HUNGER Companion 도감 동기화 (롱소드 외형 도안)",
+      "ingredients": [
+        {
+          "item_id": "ID_Legendary_BloodOfThePenitent",
+          "required_qty": 1
+        },
+        {
+          "item_id": "ID_Legendary_DamascusSteel",
+          "required_qty": 1
+        },
+        {
+          "item_id": "ID_Legendary_Bloodwood",
+          "required_qty": 1
+        },
+        {
+          "item_id": "ID_Rare_ColdIron",
+          "required_qty": 10
+        }
+      ]
+    },
+    {
+      "schema_id": "all:weapon:bavarian_standard_louisville",
+      "character_key": "all",
+      "slot_type": "weapon",
+      "name_ko": "바이에른 군기 - 루이빌",
+      "name_en": "Bavarian Standard - Louisville",
+      "status": "locked_drop",
+      "unlock_level": null,
+      "source_note": "HUNGER Companion 도감 동기화 (루이빌 외형 도안)",
+      "ingredients": [
+        {
+          "item_id": "ID_Uncommon_RedOchre",
+          "required_qty": 1
+        },
+        {
+          "item_id": "ID_Rare_CottonBedSheets",
+          "required_qty": 1
+        },
+        {
+          "item_id": "ID_Uncommon_IndigoFlakes",
+          "required_qty": 1
+        }
+      ]
+    },
+    {
+      "schema_id": "all:weapon:blenheim_standard_louisville",
+      "character_key": "all",
+      "slot_type": "weapon",
+      "name_ko": "블렌하임 군기 - 루이빌",
+      "name_en": "Blenheim Standard - Louisville",
+      "status": "locked_drop",
+      "unlock_level": null,
+      "source_note": "HUNGER Companion 도감 동기화 (루이빌 외형 도안)",
+      "ingredients": [
+        {
+          "item_id": "ID_Uncommon_RedOchre",
+          "required_qty": 1
+        },
+        {
+          "item_id": "ID_Common_BerryPaste",
+          "required_qty": 8
+        }
+      ]
+    },
+    {
+      "schema_id": "all:weapon:wrapped_prussian_standard_louisville",
+      "character_key": "all",
+      "slot_type": "weapon",
+      "name_ko": "감긴 프로이센 군기 - 루이빌",
+      "name_en": "Wrapped Prussian Standard - Louisville",
+      "status": "locked_drop",
+      "unlock_level": null,
+      "source_note": "HUNGER Companion 도감 동기화 (루이빌 외형 도안)",
+      "ingredients": [
+        {
+          "item_id": "ID_Rare_RefinedTobacco",
+          "required_qty": 3
+        }
+      ]
+    },
+    {
+      "schema_id": "all:weapon:wrapped_st_george_s_standard_louisville",
+      "character_key": "all",
+      "slot_type": "weapon",
+      "name_ko": "감긴 성 조지 군기 - 루이빌",
+      "name_en": "Wrapped St George's Standard - Louisville",
+      "status": "locked_drop",
+      "unlock_level": null,
+      "source_note": "HUNGER Companion 도감 동기화 (루이빌 외형 도안)",
+      "ingredients": [
+        {
+          "item_id": "ID_Uncommon_FineSand",
+          "required_qty": 10
+        },
+        {
+          "item_id": "ID_Uncommon_TarnishedSpoon",
+          "required_qty": 1
+        }
+      ]
+    },
+    {
+      "schema_id": "all:weapon:wrapped_union_jack_louisville",
+      "character_key": "all",
+      "slot_type": "weapon",
+      "name_ko": "감긴 유니언 잭 - 루이빌",
+      "name_en": "Wrapped Union Jack - Louisville",
+      "status": "locked_drop",
+      "unlock_level": null,
+      "source_note": "HUNGER Companion 도감 동기화 (루이빌 외형 도안)",
+      "ingredients": [
+        {
+          "item_id": "ID_Rare_CottonBedSheets",
+          "required_qty": 1
+        },
+        {
+          "item_id": "ID_Common_FilthyBritches",
+          "required_qty": 5
+        }
+      ]
+    },
+    {
+      "schema_id": "all:weapon:prussian_standard_louisville",
+      "character_key": "all",
+      "slot_type": "weapon",
+      "name_ko": "프로이센 군기 - 루이빌",
+      "name_en": "Prussian Standard - Louisville",
+      "status": "locked_drop",
+      "unlock_level": null,
+      "source_note": "HUNGER Companion 도감 동기화 (루이빌 외형 도안)",
+      "ingredients": [
+        {
+          "item_id": "ID_Rare_MarchingDrum",
+          "required_qty": 1
+        },
+        {
+          "item_id": "ID_Uncommon_LeatherBoots",
+          "required_qty": 1
+        }
+      ]
+    },
+    {
+      "schema_id": "all:weapon:peninsular_campaign_banner_louisville",
+      "character_key": "all",
+      "slot_type": "weapon",
+      "name_ko": "반도 전역 깃발 - 루이빌",
+      "name_en": "Peninsular Campaign Banner - Louisville",
+      "status": "locked_drop",
+      "unlock_level": null,
+      "source_note": "HUNGER Companion 도감 동기화 (루이빌 외형 도안)",
+      "ingredients": [
+        {
+          "item_id": "ID_Rare_OrnateCushion",
+          "required_qty": 1
+        }
+      ]
+    },
+    {
+      "schema_id": "all:weapon:wrapped_tricolour_louisville",
+      "character_key": "all",
+      "slot_type": "weapon",
+      "name_ko": "감긴 삼색기 - 루이빌",
+      "name_en": "Wrapped Tricolour - Louisville",
+      "status": "locked_drop",
+      "unlock_level": null,
+      "source_note": "HUNGER Companion 도감 동기화 (루이빌 외형 도안)",
+      "ingredients": [
+        {
+          "item_id": "ID_Uncommon_RedOchre",
+          "required_qty": 1
+        },
+        {
+          "item_id": "ID_Uncommon_IndigoFlakes",
+          "required_qty": 1
+        }
+      ]
+    },
+    {
+      "schema_id": "all:weapon:italian_standard_louisville",
+      "character_key": "all",
+      "slot_type": "weapon",
+      "name_ko": "이탈리아 군기 - 루이빌",
+      "name_en": "Italian Standard - Louisville",
+      "status": "locked_drop",
+      "unlock_level": null,
+      "source_note": "HUNGER Companion 도감 동기화 (루이빌 외형 도안)",
+      "ingredients": [
+        {
+          "item_id": "ID_Uncommon_MadderRoot",
+          "required_qty": 2
+        },
+        {
+          "item_id": "ID_Common_TwineBall",
+          "required_qty": 5
+        },
+        {
+          "item_id": "ID_Uncommon_IndigoFlakes",
+          "required_qty": 1
+        }
+      ]
+    },
+    {
+      "schema_id": "all:weapon:venatore_mace",
+      "character_key": "all",
+      "slot_type": "weapon",
+      "name_ko": "베나토레 - 메이스",
+      "name_en": "Venatore - Mace",
+      "status": "locked_drop",
+      "unlock_level": null,
+      "source_note": "HUNGER Companion 도감 동기화 (메이스 외형 도안)",
+      "ingredients": [
+        {
+          "item_id": "ID_Epic_FineFile",
+          "required_qty": 1
+        },
+        {
+          "item_id": "ID_Rare_ColdIron",
+          "required_qty": 3
+        }
+      ]
+    },
+    {
+      "schema_id": "all:weapon:mace_04a",
+      "character_key": "all",
+      "slot_type": "weapon",
+      "name_ko": "침묵의 성가대 - 메이스",
+      "name_en": "The Silent Choir - Mace",
+      "status": "locked_drop",
+      "unlock_level": null,
+      "source_note": "HUNGER Companion 도감 동기화 (메이스 외형 도안)",
+      "ingredients": [
+        {
+          "item_id": "ID_Legendary_BloodOfThePenitent",
+          "required_qty": 1
+        },
+        {
+          "item_id": "ID_Epic_IvoryTusk",
+          "required_qty": 4
+        },
+        {
+          "item_id": "ID_Rare_Smokesilver",
+          "required_qty": 4
+        }
+      ]
+    },
+    {
+      "schema_id": "all:weapon:austerlitz_mace",
+      "character_key": "all",
+      "slot_type": "weapon",
+      "name_ko": "아우스터리츠 - 메이스",
+      "name_en": "Austerlitz - Mace",
+      "status": "locked_drop",
+      "unlock_level": null,
+      "source_note": "HUNGER Companion 도감 동기화 (메이스 외형 도안)",
+      "ingredients": [
+        {
+          "item_id": "ID_Legendary_ImperialEagle",
+          "required_qty": 1
+        },
+        {
+          "item_id": "ID_Legendary_GoldLeaf",
+          "required_qty": 1
+        },
+        {
+          "item_id": "ID_Epic_FancySilverPlaque",
+          "required_qty": 2
+        }
+      ]
+    },
+    {
+      "schema_id": "all:weapon:loup_rapier",
+      "character_key": "all",
+      "slot_type": "weapon",
+      "name_ko": "루 - 레이피어",
+      "name_en": "Loup - Rapier",
+      "status": "locked_drop",
+      "unlock_level": null,
+      "source_note": "HUNGER Companion 도감 동기화 (레이피어 외형 도안)",
+      "ingredients": [
+        {
+          "item_id": "ID_Epic_FancySilverPlaque",
+          "required_qty": 1
+        },
+        {
+          "item_id": "ID_Rare_Blacksand",
+          "required_qty": 1
+        }
+      ]
+    },
+    {
+      "schema_id": "all:weapon:basilisk_rapier",
+      "character_key": "all",
+      "slot_type": "weapon",
+      "name_ko": "바실리스크 - 레이피어",
+      "name_en": "Basilisk - Rapier",
+      "status": "locked_drop",
+      "unlock_level": null,
+      "source_note": "HUNGER Companion 도감 동기화 (레이피어 외형 도안)",
+      "ingredients": [
+        {
+          "item_id": "ID_Legendary_DamascusSteel",
+          "required_qty": 1
+        },
+        {
+          "item_id": "ID_Epic_Serpentstone",
+          "required_qty": 1
+        }
+      ]
+    },
+    {
+      "schema_id": "all:weapon:shashka_sabre",
+      "character_key": "all",
+      "slot_type": "weapon",
+      "name_ko": "샤슈카 - 사브르",
+      "name_en": "Shashka - Sabre",
+      "status": "locked_drop",
+      "unlock_level": null,
+      "source_note": "HUNGER Companion 도감 동기화 (사브르 외형 도안)",
+      "ingredients": [
+        {
+          "item_id": "ID_Rare_PolishedHandle",
+          "required_qty": 1
+        },
+        {
+          "item_id": "ID_Uncommon_RedOchre",
+          "required_qty": 3
+        }
+      ]
+    },
+    {
+      "schema_id": "all:weapon:tarsus_sabre",
+      "character_key": "all",
+      "slot_type": "weapon",
+      "name_ko": "타르수스 - 사브르",
+      "name_en": "Tarsus - Sabre",
+      "status": "locked_drop",
+      "unlock_level": null,
+      "source_note": "HUNGER Companion 도감 동기화 (사브르 외형 도안)",
+      "ingredients": [
+        {
+          "item_id": "ID_Epic_Ebony",
+          "required_qty": 1
+        },
+        {
+          "item_id": "ID_Rare_OxliverOil",
+          "required_qty": 1
+        },
+        {
+          "item_id": "ID_Rare_Smokesilver",
+          "required_qty": 3
+        }
+      ]
+    },
+    {
+      "schema_id": "all:weapon:snub_uncommon_greendragon",
+      "character_key": "all",
+      "slot_type": "weapon",
+      "name_ko": "그린 드래곤 - 스너브",
+      "name_en": "Green Dragon - Snub",
+      "status": "locked_drop",
+      "unlock_level": null,
+      "source_note": "HUNGER Companion 도감 동기화 (스넙 외형 도안)",
+      "ingredients": [
+        {
+          "item_id": "ID_Herb_Tarragon",
+          "required_qty": 2
+        },
+        {
+          "item_id": "ID_Common_AshSolution",
+          "required_qty": 4
+        }
+      ]
+    },
+    {
+      "schema_id": "all:weapon:snub_rare_thethorn",
+      "character_key": "all",
+      "slot_type": "weapon",
+      "name_ko": "The Thorn - 스너브",
+      "name_en": "The Thorn - Snub",
+      "status": "locked_drop",
+      "unlock_level": null,
+      "source_note": "HUNGER Companion 도감 동기화 (스넙 외형 도안)",
+      "ingredients": [
+        {
+          "item_id": "ID_Uncommon_MadderRoot",
+          "required_qty": 1
+        },
+        {
+          "item_id": "ID_Common_Chalkstone",
+          "required_qty": 1
+        }
+      ]
+    },
+    {
+      "schema_id": "all:weapon:snub_epic_reddragon",
+      "character_key": "all",
+      "slot_type": "weapon",
+      "name_ko": "레드 드래곤 - 스너브",
+      "name_en": "Red Dragon - Snub",
+      "status": "locked_drop",
+      "unlock_level": null,
+      "source_note": "HUNGER Companion 도감 동기화 (스넙 외형 도안)",
+      "ingredients": [
+        {
+          "item_id": "ID_Epic_Bloodstone",
+          "required_qty": 1
+        },
+        {
+          "item_id": "ID_Uncommon_LyeCrumble",
+          "required_qty": 4
+        }
+      ]
+    },
+    {
+      "schema_id": "all:weapon:danse_macabre_snub",
+      "character_key": "all",
+      "slot_type": "weapon",
+      "name_ko": "죽음의 무도 - 스너브",
+      "name_en": "Danse Macabre - Snub",
+      "status": "locked_drop",
+      "unlock_level": null,
+      "source_note": "HUNGER Companion 도감 동기화 (스넙 외형 도안)",
+      "ingredients": [
+        {
+          "item_id": "ID_Rare_OxliverOil",
+          "required_qty": 2
+        },
+        {
+          "item_id": "ID_Uncommon_Pitch",
+          "required_qty": 5
+        },
+        {
+          "item_id": "ID_Common_FreshGunpowder",
+          "required_qty": 10
+        },
+        {
+          "item_id": "ID_Common_Chalkstone",
+          "required_qty": 5
+        }
+      ]
+    },
+    {
+      "schema_id": "all:weapon:snub_legendary_deathsfinalflight",
+      "character_key": "all",
+      "slot_type": "weapon",
+      "name_ko": "죽음의 마지막 비행 - 스너브",
+      "name_en": "Death's Final Flight - Snub",
+      "status": "locked_drop",
+      "unlock_level": null,
+      "source_note": "HUNGER Companion 도감 동기화 (스넙 외형 도안)",
+      "ingredients": [
+        {
+          "item_id": "ID_Epic_Ebony",
+          "required_qty": 2
+        },
+        {
+          "item_id": "ID_Uncommon_MadderRoot",
+          "required_qty": 2
+        },
+        {
+          "item_id": "ID_Uncommon_LyeCrumble",
+          "required_qty": 4
+        }
+      ]
+    },
+    {
+      "schema_id": "all:weapon:partisan_spear",
+      "character_key": "all",
+      "slot_type": "weapon",
+      "name_ko": "파르티잔 - 창",
+      "name_en": "Partisan - Spear",
+      "status": "locked_drop",
+      "unlock_level": null,
+      "source_note": "HUNGER Companion 도감 동기화 (창 외형 도안)",
+      "ingredients": [
+        {
+          "item_id": "ID_Rare_Hartshorn",
+          "required_qty": 2
+        },
+        {
+          "item_id": "ID_Rare_LeatherTrimmings",
+          "required_qty": 2
+        },
+        {
+          "item_id": "ID_Rare_ColdIron",
+          "required_qty": 2
+        },
+        {
+          "item_id": "ID_Rare_Blacksand",
+          "required_qty": 2
+        }
+      ]
+    },
+    {
+      "schema_id": "all:weapon:peasant_s_burden_spear",
+      "character_key": "all",
+      "slot_type": "weapon",
+      "name_ko": "농민의 짐 - 창",
+      "name_en": "Peasant's Burden - Spear",
+      "status": "locked_drop",
+      "unlock_level": null,
+      "source_note": "HUNGER Companion 도감 동기화 (창 외형 도안)",
+      "ingredients": [
+        {
+          "item_id": "ID_Uncommon_TentPeg",
+          "required_qty": 4
+        },
+        {
+          "item_id": "ID_Common_ThickBranch",
+          "required_qty": 1
+        },
+        {
+          "item_id": "ID_Common_ImpeccableTwine",
+          "required_qty": 1
+        }
+      ]
+    },
+    {
+      "schema_id": "all:weapon:hybernia_spear",
+      "character_key": "all",
+      "slot_type": "weapon",
+      "name_ko": "히베르니아 - 창",
+      "name_en": "Hybernia - Spear",
+      "status": "locked_drop",
+      "unlock_level": null,
+      "source_note": "HUNGER Companion 도감 동기화 (창 외형 도안)",
+      "ingredients": [
+        {
+          "item_id": "ID_Rare_ColdIron",
+          "required_qty": 15
+        },
+        {
+          "item_id": "ID_Uncommon_DistilledWater",
+          "required_qty": 20
+        }
+      ]
+    },
+    {
+      "schema_id": "all:weapon:spear_03a",
+      "character_key": "all",
+      "slot_type": "weapon",
+      "name_ko": "권면 - 창",
+      "name_en": "Exhortation - Spear",
+      "status": "locked_drop",
+      "unlock_level": null,
+      "source_note": "HUNGER Companion 도감 동기화 (창 외형 도안)",
+      "ingredients": [
+        {
+          "item_id": "ID_Legendary_BloodOfThePenitent",
+          "required_qty": 2
+        },
+        {
+          "item_id": "ID_Epic_RosaryBeads",
+          "required_qty": 1
+        },
+        {
+          "item_id": "ID_Epic_IntactFemur",
+          "required_qty": 1
+        },
+        {
+          "item_id": "ID_Uncommon_LyeCrumble",
+          "required_qty": 5
+        }
+      ]
+    },
+    {
+      "schema_id": "all:weapon:solstice_vepr",
+      "character_key": "all",
+      "slot_type": "weapon",
+      "name_ko": "솔스티스 - 베프르",
+      "name_en": "Solstice - Vepr",
+      "status": "locked_drop",
+      "unlock_level": null,
+      "source_note": "HUNGER Companion 도감 동기화 (베프르 외형 도안)",
+      "ingredients": [
+        {
+          "item_id": "ID_Epic_Pinchbeck",
+          "required_qty": 1
+        },
+        {
+          "item_id": "ID_Epic_IvoryTusk",
+          "required_qty": 1
+        },
+        {
+          "item_id": "ID_Rare_Hornbeam",
+          "required_qty": 3
+        },
+        {
+          "item_id": "ID_Uncommon_LinseedOil",
+          "required_qty": 4
+        }
+      ]
+    },
+    {
+      "schema_id": "all:weapon:frey_war_axe",
+      "character_key": "all",
+      "slot_type": "weapon",
+      "name_ko": "프레이 - 전투 도끼",
+      "name_en": "Frey - War Axe",
+      "status": "locked_drop",
+      "unlock_level": null,
+      "source_note": "HUNGER Companion 도감 동기화 (전투 도끼 외형 도안)",
+      "ingredients": [
+        {
+          "item_id": "ID_Rare_ColdIron",
+          "required_qty": 3
+        },
+        {
+          "item_id": "ID_Uncommon_Lambgut",
+          "required_qty": 4
+        },
+        {
+          "item_id": "ID_Common_BoneChar",
+          "required_qty": 7
+        }
+      ]
+    },
+    {
+      "schema_id": "all:weapon:sacrament_war_axe",
+      "character_key": "all",
+      "slot_type": "weapon",
+      "name_ko": "성사 - 전투 도끼",
+      "name_en": "Sacrament - War Axe",
+      "status": "locked_drop",
+      "unlock_level": null,
+      "source_note": "HUNGER Companion 도감 동기화 (전투 도끼 외형 도안)",
+      "ingredients": [
+        {
+          "item_id": "ID_Legendary_GoldLeaf",
+          "required_qty": 1
+        },
+        {
+          "item_id": "ID_Legendary_Bloodwood",
+          "required_qty": 1
+        },
+        {
+          "item_id": "ID_Epic_RosaryBeads",
+          "required_qty": 1
+        },
+        {
+          "item_id": "ID_Epic_FrayingTaffetaWaistcoat",
+          "required_qty": 1
+        },
+        {
+          "item_id": "ID_Common_RustedKeyring",
+          "required_qty": 1
+        }
+      ]
+    },
+    {
+      "schema_id": "all:weapon:friedrich_zweihander",
+      "character_key": "all",
+      "slot_type": "weapon",
+      "name_ko": "프리드리히 - 츠바이핸더",
+      "name_en": "Friedrich - Zweihander",
+      "status": "locked_drop",
+      "unlock_level": null,
+      "source_note": "HUNGER Companion 도감 동기화 (츠바이핸더 외형 도안)",
+      "ingredients": [
+        {
+          "item_id": "ID_Uncommon_Lambgut",
+          "required_qty": 5
+        },
+        {
+          "item_id": "ID_Uncommon_SturdyAxeHandle",
+          "required_qty": 1
+        },
+        {
+          "item_id": "ID_Uncommon_WalnutHusk",
+          "required_qty": 3
+        },
+        {
+          "item_id": "ID_Uncommon_PewterBowl",
+          "required_qty": 2
+        }
+      ]
+    },
+    {
+      "schema_id": "all:weapon:corollium_zweihander",
+      "character_key": "all",
+      "slot_type": "weapon",
+      "name_ko": "코롤리움 - 츠바이핸더",
+      "name_en": "Corollium - Zweihander",
+      "status": "locked_drop",
+      "unlock_level": null,
+      "source_note": "HUNGER Companion 도감 동기화 (츠바이핸더 외형 도안)",
+      "ingredients": [
+        {
+          "item_id": "ID_Rare_Mortar",
+          "required_qty": 1
+        },
+        {
+          "item_id": "ID_Rare_Pestle",
+          "required_qty": 1
+        },
+        {
+          "item_id": "ID_Uncommon_MadderRoot",
+          "required_qty": 8
+        },
+        {
+          "item_id": "ID_Uncommon_GrapeMust",
+          "required_qty": 4
+        }
+      ]
     }
   ]
 }

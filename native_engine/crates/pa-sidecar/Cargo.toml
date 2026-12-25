@@ -1,0 +1,16 @@
+[package]
+name = "pa-sidecar"
+version.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = "pa_overlay_sidecar"
+path = "src/main.rs"
+
+[dependencies]
+pa-protocol = { path = "../pa-protocol" }
+pa-capture = { path = "../pa-capture" }
+pa-compositor = { path = "../pa-compositor" }
+serde.workspace = true
+serde_json.workspace = true
+windows-sys.workspace = true

@@ -1,0 +1,100 @@
+starter items 24
+briefing 현재 활성화된 원정 퀘스트가 없습니다. 인게임 일지/추적기에서 F5를 눌러 진행 중인 퀘스트를 동기화하거나 의뢰 탭에서 직접 선택해 주세요.
+health 3.5.3 revision p1:dv1:cv1:qa0:ql0:il0:st0 p1:dv1:cv1:qa0:ql0:il0:st0
+initial API engine opencv_v2
+B 2 active 1
+initial items [('ID_Common_LatchHook', '걸쇠 갈고리'), ('ID_Uncommon_CopperOre', '구리 광석'), ('ID_Uncommon_CopperBar', '구리 주괴'), ('ID_Key_Gold', '금 열쇠'), ('ID_Legendary_GoldBar', '금괴'), ('ID_Med_BasicAmpoule', '기본 앰풀'), ('ID_Common_LeadOre', '납광석'), ('ID_Common_LeadBar', '납괴'), ('ID_Uncommon_Linen', '리넨'), ('ID_Uncommon_BoltOfLinenCloth', '리넨 원단 한 필'), ('ID_Rare_Cotton', '면'), ('ID_Rare_BoltOfCottonCloth', '면 원단 한 필'), ('ID_Food_Flour', '밀가루'), ('ID_Common_BoiledLeather', '삶은 가죽'), ('ID_Common_Burlap', '삼베'), ('ID_Common_BoltOfBurlapCloth', '삼베 원단 한 필'), ('ID_Food_FreshEgg', '신선한 달걀'), ('ID_Key_Silver', '은 열쇠'), ('ID_Epic_SilverBar', '은괴'), ('ID_Med_Ampoule_Common', '조잡한 앰풀'), ('ID_ArmorPatch_Common', '천 방어판'), ('ID_Rare_IronOre', '철광석'), ('ID_Rare_IronBar', '철괴'), ('ID_Key_Bronze', '청동 열쇠')]
+briefing controls, width, height, text by size [9, 1118, 1118, 686, 882, {'11.5px': 4, '14.5px': 1, '12px': 12, '14px': 4, '10.5px': 8, '11px': 1, '22px': 1, '12.5px': 1, '15px': 6}]
+first render [(200, '/'), (200, '/styles.css'), (200, '/app.js'), (200, '/icons.js'), (200, '/hub.js'), (200, '/ai_command_modal.js'), (200, '/api.js'), (200, '/views/briefing_view.js'), (200, '/item_locations_ui.js'), (200, '/views/growth_view.js'), (200, '/settings_drawer.js'), (200, '/views/quests_map_view.js'), (200, '/views/stash_view.js'), (200, '/api/health'), (200, '/api/summary'), (200, '/api/profiles'), (200, '/api/categories'), (200, '/api/briefing'), (200, '/api/settings/overlay'), (200, '/api/briefing'), (200, '/api/stash/cleanup'), (200, '/api/hub')]
+text 3-STEP QUICK START 처음 오셨나요? 30초 세팅 가이드
+가이드 닫기
+1. 프로필 & 직업
+상단에서 캐릭터를 선택하거나, 게임 내 능력/직업 화면에서 [ 키를 눌러 자동 스캔하세요.
+2. 아이템 DB (내장 24종 사용 중 · 전체 추가 가능)
+기본 핵심 시드만 등록된 상태입니다. 전체 품목 파일(.json/.zip)이나 한글패치(.locres)를 추가하거나 미등록 품목을 직접 등록할 수 있습니다.
+자동 감지 · 1클릭 세팅
+파일 선택 (.json/.zip/.locres)
+3. 핵심 단축키 & 라디얼 휠
+\ (또는 마우스 측면) 라디얼 휠 · F5 퀘스트 · F6 오버레이 · [ 성장 · ] 지도
+PRE-RAID TACTICAL BRIEFING
+원정지 선택 대기 (진행 의뢰 0건)
+현재 활성화된 원정 퀘스트가 없습니다. 인게임 일지/추적기에서 F5를 눌러 진행 중인 퀘스트를 동기화하거나 의뢰 탭에서 직접 선택해 주세요.
+지도 & 의뢰 열기
+자크 다리
+Jacques Bridge
+진행 퀘스트 0건
+사를라 농장
+Sarlat Farm
+진행 퀘스트 0건
+어두운 숲
+Sombre Forest
+진행 퀘스트 0건
+자크 다리 · 이번 판 목표 (0건)
+인게임 지도에서 ] 로 바로 표시
+이 원정 맵에 활성화된 퀘스트가 없습니다.
+인게임 일지나 추적기에서 F5를 눌러 동기화하세요.
+챙겨야 할 열쇠
+이 맵의 현재 진행 퀘스트에 필요한 전용 열쇠가 없습니다.
+우선 파밍 품목
+이 맵에서 추가로 수집할 퀘스트 부족 품목이 없습니다.
+창고 여유 칸 현황
+1 / 114칸 사용 · 여유 113칸
+창고 정리 열기
+quests controls, width, height, text by size [47, 1118, 1118, 686, 1327, {'12px': 45, '14px': 3, '13px': 2, '11.5px': 5, '11px': 3, '12.5px': 1, '10.5px': 1}]
+growth controls, width, height, text by size [59, 1118, 1118, 686, 3057, {'15px': 9, '12px': 180, '11.5px': 203, '10.5px': 93, '12.5px': 169, '13.3333px': 3, '14px': 81, '13px': 29, '11px': 47}]
+stash controls, width, height, text by size [110, 1118, 1118, 686, 1919, {'15px': 2, '11.5px': 60, '12px': 19, '14px': 48, '13px': 96, '12.5px': 48, '11px': 21}]
+HTTP failures []
+stash text 보조 모니터 실시간 인벤토리 격자 미러 보드
+미러 보드 ON · 인게임 오버레이 OFF 상태에서도 F4/웹 스캔 공존 작동
+게임에서 창고·무기함·가방·상자를 열거나(F6 ON 시 자동) F4 / [지금 미러 스캔]을 누르면 2D 격자가 그대로 미러링됩니다.
+지금 미러 스캔
+미러 보드 끄기
+귀환 정산 (현재 캐릭터 · 가방 1종 / 1개)
+사망 시 일반 가방 1개 손실 · 금고 0개 보존 | 목표·의뢰 보존 후 판매 가능 잉여 예상 수익: 0동
+탈출 · 보관품 창고 반출
+탈출 · 전체 반출
+사망 · 금고만 보존
+탈출 시 제출 가능 0
+목표·의뢰 보존 1
+판매 가능 잉여 0 (0동)
+판단 보류 (확인 필요) 0
+정산 분류 근거 펼쳐 보기 (1건)
+전체 분류
+Materials (16)
+Keys (3)
+Consum
+categories API {'categories': [{'name': 'Materials', 'count': 16}, {'name': 'Keys', 'count': 3}, {'name': 'Consumables', 'count': 2}, {'name': 'Medical', 'count': 2}, {'name': 'Armor', 'count': 1}]}
+step rect {'x': 827.59375, 'y': 524.625, 'width': 28, 'height': 28}
+category sample [(200, '/api/economy/raids?limit=20'), (200, '/api/stash/sync-preview'), (200, '/api/mirror/board'), (200, '/api/items?category=Materials&limit=180&offset=0'), (200, '/api/stash/cleanup'), (200, '/api/triage'), (200, '/api/economy/raids?limit=20'), (200, '/api/stash/sync-preview'), (200, '/api/mirror/board')] displayed rows 16
+category controls, width, height, text by size [79, 1118, 1118, 686, 1445, {'15px': 2, '11.5px': 43, '12px': 19, '14px': 32, '13px': 64, '12.5px': 32, '11px': 16}]
+stash1024 controls, width, height, text by size [110, 776, 776, 686, 2367, {'15px': 2, '11.5px': 60, '12px': 19, '14px': 48, '13px': 96, '12.5px': 48, '11px': 21}]
+stash800 controls, width, height, text by size [110, 800, 800, 826, 2136, {'15px': 2, '11.5px': 60, '12px': 19, '14px': 48, '13px': 96, '12.5px': 48, '11px': 21}]
+prior A 1 p1:dv1:cv2:qa0:ql0:il0:st3
+B 2 p2:dv1:cv4:qa0:ql0:il0:st15
+after B 2 trace [(200, '/api/health'), (200, '/api/health'), (200, '/api/summary'), (200, '/api/profiles'), (200, '/api/briefing'), (200, '/api/settings/overlay'), (200, '/api/categories'), (200, '/api/items?limit=180&offset=0'), (200, '/api/stash/cleanup'), (200, '/api/triage'), (200, '/api/economy/raids?limit=20'), (200, '/api/stash/sync-preview'), (200, '/api/mirror/board'), (200, '/api/health'), (200, '/api/health')]
+after refresh 2
+edit B 9 6
+before save A 2 1
+after save A 2 1
+after save B 9 6
+trace end [(200, '/api/items/ID_Food_FreshEgg'), (200, '/api/vision/templates?item_id=ID_Food_FreshEgg'), (409, '/api/items/ID_Food_FreshEgg/stock'), (200, '/api/health'), (200, '/api/summary'), (200, '/api/profiles'), (200, '/api/categories'), (200, '/api/settings/overlay'), (200, '/api/briefing'), (200, '/api/items?limit=180&offset=0'), (200, '/api/stash/cleanup'), (200, '/api/triage'), (200, '/api/economy/raids?limit=20'), (200, '/api/mirror/board'), (200, '/api/stash/sync-preview')]
+triage controls, width, height, text by size [114, 1118, 1118, 686, 1979, {'15px': 2, '11.5px': 62, '12px': 19, '14px': 50, '13px': 100, '12.5px': 50, '11px': 22}]
+Test protected:  {'turn_in_ready': 0, 'keep_store': 1, 'safe_sell': 0, 'verify_needed': 0} record buttons 0
+personal goal saved 3 in form '3'
+target controls, width, height, text by size [114, 1118, 1118, 686, 1979, {'15px': 2, '11.5px': 62, '12px': 19, '14px': 50, '13px': 100, '12.5px': 50, '11px': 22}]
+personal goal after stock edit 3
+concurrent same profile. before external 3,0 then external 8,2. after stash edit bag,pocket 8 2
+invalid goal -1 and stash 2 to 12: saved stash 2 responses [(200, '/api/items/Test'), (200, '/api/vision/templates?item_id=Test'), (200, '/api/items/Test/stock'), (200, '/api/items/Test'), (200, '/api/vision/templates?item_id=Test'), (400, '/api/items/Test/stock')]
+raid result after same estimate twice {'total_runs': 0, 'escaped': 0, 'died': 0, 'survival_pct': None, 'paired_runs': 0, 'total_revenue': None, 'total_revenue_formatted': '—', 'total_cost': None, 'total_cost_formatted': '—', 'total_net': None, 'total_net_formatted': '—', 'avg_net': None, 'avg_net_formatted': '—', 'best_area': ''}
+before stale settle B displayed 2 B Test bag 3
+before stale settle A server 1 A Test stash,bag,pocket 2 7 1
+visible selection at click 2
+settle {"outcome":"사망","area":"미확인","record_analytics":true,"expected_profile_id":2,"expected_triage_signature":"e4d57b2e1dcd67728660"} 409
+after stale settle A server 1 A Test stash,bag,pocket 2 7 1
+A ledger {'total_runs': 0, 'escaped': 0, 'died': 0, 'survival_pct': None, 'paired_runs': 0, 'total_revenue': None, 'total_revenue_formatted': '—', 'total_cost': None, 'total_cost_formatted': '—', 'total_net': None, 'total_net_formatted': '—', 'avg_net': None, 'avg_net_formatted': '—', 'best_area': ''}
+after stale settle B Test bag 3
+450 page 1 rows 180 ['1–180 / 450개']
+450 page 2 rows 180 ['181–360 / 450개']
+450 page 3 rows 90 ['361–450 / 450개']
+weapon macro: final item in list 1 backend weapons 1
+direct search: final item in list 1

@@ -1,0 +1,14 @@
+running 1 test
+items 900 page 180 total 900 cat 1 last 1
+page output equal first, slice 180..360 equal, count equal
+rows=900 original_ms=9.493 trial_ms=2.951
+rows=900 original_ms=11.778 trial_ms=5.972
+rows=900 original_ms=12.057 trial_ms=3.397
+items 5001 page 180 total 5001 cat 1 last 1
+page output equal first, slice 180..360 equal, count equal
+rows=5001 original_ms=54.285 trial_ms=6.898
+rows=5001 original_ms=52.860 trial_ms=6.526
+rows=5001 original_ms=53.669 trial_ms=6.886
+test perf ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.10s

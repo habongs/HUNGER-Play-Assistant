@@ -786,3 +786,105 @@ CREATE TABLE IF NOT EXISTS HA_AiActionLog (
 
 CREATE INDEX IF NOT EXISTS IDX_HA_AiActionLog_ProfileUndone
     ON HA_AiActionLog(profile_id, undone, log_id DESC);
+
+-- 8. Local Assistant v3.5.0 — Item Drop Sources, Container Probabilities, & Map Spawn Coordinates (core/item_locations.py)
+CREATE TABLE IF NOT EXISTS HA_ItemDropSource (
+    source_id       INTEGER PRIMARY KEY AUTOINCREMENT,
+    item_id         TEXT NOT NULL,
+    source_kind     TEXT NOT NULL
+                    CHECK(source_kind IN ('container', 'gathering', 'loose', 'creature', 'vendor', 'quest')),
+    source_slug     TEXT NOT NULL,
+    source_name_ko  TEXT NOT NULL,
+    source_name_en  TEXT NOT NULL DEFAULT '',
+    map_id          TEXT NOT NULL DEFAULT '',
+    drop_chance_pct REAL CHECK(drop_chance_pct IS NULL OR (drop_chance_pct >= 0.0 AND drop_chance_pct <= 100.0)),
+    odds_label      TEXT NOT NULL DEFAULT '',
+    rolls_label     TEXT NOT NULL DEFAULT '',
+    spot_count      INTEGER NOT NULL DEFAULT 0 CHECK(spot_count >= 0),
+    req_profession  TEXT NOT NULL DEFAULT '',
+    req_level       INTEGER NOT NULL DEFAULT 0 CHECK(req_level >= 0),
+    note_ko         TEXT NOT NULL DEFAULT '',
+    updated_at      TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE(item_id, source_kind, source_slug, map_id)
+);
+
+CREATE TABLE IF NOT EXISTS HA_ItemSpawnPoint (
+    point_id         TEXT PRIMARY KEY,
+    source_kind      TEXT NOT NULL
+                     CHECK(source_kind IN ('container', 'gathering', 'loose')),
+    source_slug      TEXT NOT NULL,
+    source_name_ko   TEXT NOT NULL,
+    item_id          TEXT NOT NULL DEFAULT '',
+    map_id           TEXT NOT NULL,
+    nx               REAL NOT NULL CHECK(nx >= 0.0 AND nx <= 1.0),
+    ny               REAL NOT NULL CHECK(ny >= 0.0 AND ny <= 1.0),
+    spawn_chance_pct REAL CHECK(spawn_chance_pct IS NULL OR (spawn_chance_pct >= 0.0 AND spawn_chance_pct <= 100.0)),
+    per_open_pct     REAL CHECK(per_open_pct IS NULL OR (per_open_pct >= 0.0 AND per_open_pct <= 100.0)),
+    note_ko          TEXT NOT NULL DEFAULT ''
+);
+
+CREATE INDEX IF NOT EXISTS IDX_HA_ItemDropSource_Item
+    ON HA_ItemDropSource(item_id, drop_chance_pct DESC);
+CREATE INDEX IF NOT EXISTS IDX_HA_ItemDropSource_SlugMap
+    ON HA_ItemDropSource(source_kind, source_slug, map_id);
+CREATE INDEX IF NOT EXISTS IDX_HA_ItemSpawnPoint_MapSlug
+    ON HA_ItemSpawnPoint(map_id, source_kind, source_slug);
+CREATE INDEX IF NOT EXISTS IDX_HA_ItemSpawnPoint_ItemMap
+    ON HA_ItemSpawnPoint(item_id, map_id);
+
+CREATE VIEW IF NOT EXISTS HA_V_ItemBestDropSource AS
+SELECT
+    ds.item_id,
+    ds.source_kind,
+    ds.source_slug,
+    ds.source_name_ko,
+    ds.map_id,
+    ds.drop_chance_pct,
+    ds.odds_label,
+    ds.rolls_label,
+    ds.spot_count,
+    ds.req_profession,
+    ds.req_level
+FROM HA_ItemDropSource ds
+WHERE ds.source_id = (
+    SELECT d2.source_id
+    FROM HA_ItemDropSource d2
+    WHERE d2.item_id = ds.item_id
+    ORDER BY
+        CASE d2.source_kind
+            WHEN 'gathering' THEN 0
+            WHEN 'loose' THEN 1
+            WHEN 'container' THEN 2
+            WHEN 'creature' THEN 3
+            WHEN 'vendor' THEN 4
+            ELSE 5
+        END ASC,
+        COALESCE(d2.drop_chance_pct, 0.0) DESC,
+        d2.spot_count DESC,
+        d2.source_id ASC
+    LIMIT 1
+);
+
+-- 9. Local Assistant v4.0.1 — Unified Canonical Data Dictionary (core/canonical_dictionary.py)
+CREATE TABLE IF NOT EXISTS HA_CanonicalDictionary (
+    dict_id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    entity_type       TEXT NOT NULL
+                      CHECK(entity_type IN ('item', 'quest', 'skill', 'branch', 'place', 'profession', 'cosmetic', 'container')),
+    canonical_id      TEXT NOT NULL,
+    name_en           TEXT NOT NULL,
+    ue_source_hash    INTEGER NOT NULL,
+    locres_ns         TEXT NOT NULL DEFAULT '',
+    locres_key        TEXT NOT NULL DEFAULT '',
+    name_ko_current   TEXT NOT NULL DEFAULT '',
+    bilingual_display TEXT NOT NULL DEFAULT '',
+    aliases_json      TEXT NOT NULL DEFAULT '[]',
+    patch_hash        TEXT NOT NULL DEFAULT '',
+    updated_at        TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE(entity_type, canonical_id)
+);
+
+CREATE INDEX IF NOT EXISTS IDX_HA_CanonDict_TypeHash
+    ON HA_CanonicalDictionary(entity_type, ue_source_hash);
+CREATE INDEX IF NOT EXISTS IDX_HA_CanonDict_TypeEn
+    ON HA_CanonicalDictionary(entity_type, name_en COLLATE NOCASE);
+

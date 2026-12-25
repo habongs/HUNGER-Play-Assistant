@@ -42,7 +42,14 @@ from core.sample_collector import (
     resolve_sample_image_path,
 )
 from core.translation_rollback import list_translation_batches, rollback_translation_batch
-from core.triage import build_post_raid_triage, deposit_bag_to_stash
+from core.triage import build_post_raid_triage, deposit_bag_to_stash, settle_raid_outcome
+from core.profile_backup import export_personal_backup, import_personal_backup
+from core.item_locations import (
+    get_item_drop_locations,
+    get_map_item_spawns,
+    search_items_with_locations,
+    upsert_item_location_dataset,
+)
 
 
 class PlatformAndSafetyAPIMixin:
@@ -112,6 +119,81 @@ class PlatformAndSafetyAPIMixin:
             }
 
     # ------------------------------------------------------------------
+    # v3.3.0: Cross-PC Personal Data 1-Click JSON Backup & Restore
+    # ------------------------------------------------------------------
+    def export_personal_data_backup(self) -> dict[str, Any]:
+        with self._lock:
+            self._sync_external()
+            ver = getattr(self, "app_version", None) or "3.3.0"
+            return export_personal_backup(
+                self.store,
+                app_version=str(ver),
+                game_id=self.spec.game_id,
+            )
+
+    def import_personal_data_backup(self, body: dict[str, Any] | None = None) -> dict[str, Any]:
+        payload = body if isinstance(body, dict) else {}
+        mode = str(payload.get("mode") or "merge").strip().lower()
+        backup_obj = payload.get("backup") if isinstance(payload.get("backup"), dict) else payload
+        with self._lock:
+            self._sync_external()
+            return import_personal_backup(self.store, backup_obj, mode=mode)
+
+    # ------------------------------------------------------------------
+    # v3.5.0: Item Drop Locations, Container Probabilities & Map Spawns
+    # ------------------------------------------------------------------
+    def get_item_locations(self, item_id: str, *, map_id: str = "") -> dict[str, Any]:
+        with self._lock:
+            self._sync_external()
+            row = self.store.db.execute("SELECT id FROM items WHERE id=? AND active=1", (item_id,)).fetchone()
+            if row is None:
+                raise KeyError(f"아이템을 찾을 수 없습니다: {item_id}")
+            return get_item_drop_locations(self.store, item_id, map_id=map_id)
+
+    def search_location_items(self, *, q: str = "", map_id: str = "", limit: int = 30) -> dict[str, Any]:
+        with self._lock:
+            self._sync_external()
+            rows = search_items_with_locations(self.store, q, map_id=map_id, limit=limit)
+            return {"total": len(rows), "items": rows}
+
+    def get_map_item_spawns_api(self, map_id: str, item_id: str) -> dict[str, Any]:
+        if not item_id:
+            raise ValueError("item_id가 필요합니다.")
+        with self._lock:
+            self._sync_external()
+            return get_map_item_spawns(self.store, map_id, item_id)
+
+    def import_item_location_html(self, body: dict[str, Any] | None = None) -> dict[str, Any]:
+        payload = body if isinstance(body, dict) else {}
+        html_text = str(payload.get("html_text") or "")
+        filename = str(payload.get("filename") or "uploaded.html")
+        if not html_text.strip():
+            raise ValueError("가져올 HTML 내용이 비어 있습니다.")
+        from tools.sync_companion_cosmetics import CatalogItemResolver
+        from tools.sync_companion_item_locations import parse_companion_location_html
+
+        with self._lock:
+            self._sync_external()
+            resolver = CatalogItemResolver(self.store.db)
+            kind, sources, points = parse_companion_location_html(
+                html_text, resolver, filename_hint=filename
+            )
+            if not sources and not points:
+                raise ValueError(
+                    "저장된 HTML에서 HUNGER Companion 아이템/컨테이너/채집 위치 데이터를 찾지 못했습니다. "
+                    "(/ko/items/*, /ko/containers/*, /ko/gathering 페이지에서 Ctrl+S로 저장해 주세요.)"
+                )
+            ws, wp = upsert_item_location_dataset(self.store.db, sources, points)
+            self.store.invalidate_caches()
+            return {
+                "ok": True,
+                "kind": kind,
+                "imported_sources": ws,
+                "imported_points": wp,
+                "message": f"{filename} ({kind}) 반영 완료 — 드롭/획득처 {ws}건 · 지도 스폰 좌표 {wp}곳 업데이트됨",
+            }
+
+    # ------------------------------------------------------------------
     # Sample Collector (Mode A: F3 Hotkey / Mode B: Steam F12 Folder)
     # ------------------------------------------------------------------
     def get_samples_overview(self, *, limit: int = 80) -> dict[str, Any]:
@@ -177,8 +259,18 @@ class PlatformAndSafetyAPIMixin:
         raw_ids = payload.get("item_ids")
         item_ids = [str(i) for i in raw_ids] if isinstance(raw_ids, list) else None
         only_keep = bool(payload.get("only_keep_buckets", False))
+        exp_sig = str(payload.get("expected_triage_signature") or "").strip()
         with self._lock:
             self._sync_external()
+            self._assert_expected_profile(payload.get("expected_profile_id"))
+            if exp_sig:
+                cur_tr = build_post_raid_triage(self.store, spec=self.spec)
+                if cur_tr.get("triage_signature") != exp_sig:
+                    from core.api_service import ProfileConflictError
+
+                    raise ProfileConflictError(
+                        "정산 화면 이후 가방·금고 수량이 변경되었습니다. 최신 정산 내역을 확인한 뒤 다시 실행하세요."
+                    )
             res = deposit_bag_to_stash(
                 self.store,
                 item_ids=item_ids,
@@ -187,6 +279,28 @@ class PlatformAndSafetyAPIMixin:
             )
             res["triage"] = build_post_raid_triage(self.store, spec=self.spec)
             return res
+
+    def settle_raid(self, body: dict[str, Any] | None = None) -> dict[str, Any]:
+        payload = body if isinstance(body, dict) else {}
+        outcome = str(payload.get("outcome") or "탈출").strip()
+        area = str(payload.get("area") or "").strip()
+        keep_only = bool(payload.get("deposit_keep_only", False))
+        rec_stat = bool(payload.get("record_analytics", bool(area)))
+        exp_sig = str(payload.get("expected_triage_signature") or "").strip()
+        settlement_id = str(payload.get("settlement_id") or "").strip()
+        with self._lock:
+            self._sync_external()
+            self._assert_expected_profile(payload.get("expected_profile_id"))
+            return settle_raid_outcome(
+                self.store,
+                outcome=outcome,
+                area=area,
+                deposit_keep_only=keep_only,
+                record_analytics=rec_stat,
+                expected_triage_signature=exp_sig or None,
+                settlement_id=settlement_id or None,
+                spec=self.spec,
+            )
 
     def get_preflight(self) -> dict[str, Any]:
         with self._lock:
@@ -271,9 +385,11 @@ class PlatformAndSafetyAPIMixin:
             return build_raid_analytics(self.store, spec=self.spec, limit=limit)
 
     def save_raid_record(self, body: dict[str, Any] | None = None) -> dict[str, Any]:
+        payload = body if isinstance(body, dict) else {}
         with self._lock:
             self._sync_external()
-            return record_raid_entry(self.store, body or {}, spec=self.spec)
+            self._assert_expected_profile(payload.get("expected_profile_id"))
+            return record_raid_entry(self.store, payload, spec=self.spec)
 
     def delete_raid_record(self, raid_id: int) -> dict[str, Any]:
         with self._lock:
@@ -324,7 +440,7 @@ class PlatformAndSafetyAPIMixin:
             )
 
     # ------------------------------------------------------------------
-    # v3.2.0: MetaForge Polite Collector & High-Reliability Consensus API
+    # v3.2.0~v3.3.0: MetaForge Polite Collector & High-Reliability Consensus API
     # ------------------------------------------------------------------
     def _metaforge_db_path(self) -> Path:
         custom = getattr(self, "_metaforge_db_override", None)
@@ -490,3 +606,48 @@ class PlatformAndSafetyAPIMixin:
             return out
         finally:
             mf_store.close()
+
+    # ------------------------------------------------------------------
+    # v3.5.1: HUD Performance Isolation & DirectComposition Telemetry
+    # ------------------------------------------------------------------
+    def get_hud_diagnostics(self, *, reset_stats: bool = False) -> dict[str, Any]:
+        from compass_overlay import (
+            COMPASS_RENDER_MODE_SETTING,
+            DEFAULT_COMPASS_RENDER_MODE,
+            VALID_COMPASS_RENDER_MODES,
+            get_live_compass_hud_diagnostics,
+            normalize_compass_render_mode,
+        )
+
+        with self._lock:
+            self._sync_external()
+            saved_mode = normalize_compass_render_mode(
+                self.store.get(COMPASS_RENDER_MODE_SETTING, DEFAULT_COMPASS_RENDER_MODE)
+            )
+            diag = get_live_compass_hud_diagnostics(reset_stats=reset_stats)
+            diag["saved_mode"] = saved_mode
+            diag["available_modes"] = list(VALID_COMPASS_RENDER_MODES)
+            return diag
+
+    def configure_hud_diagnostics(self, body: dict[str, Any] | None = None) -> dict[str, Any]:
+        from compass_overlay import (
+            COMPASS_RENDER_MODE_SETTING,
+            VALID_COMPASS_RENDER_MODES,
+            get_live_compass_hud_diagnostics,
+        )
+
+        payload = body if isinstance(body, dict) else {}
+        reset_stats = bool(payload.get("reset_stats", False))
+        with self._lock:
+            self._sync_external()
+            if "mode" in payload and payload["mode"] is not None:
+                mode = str(payload["mode"]).strip().lower()
+                if mode not in VALID_COMPASS_RENDER_MODES:
+                    raise ValueError(f"지원하지 않는 나침반 HUD 진단 모드입니다: {mode}")
+                with self.store.db:
+                    self.store.set(COMPASS_RENDER_MODE_SETTING, mode)
+                self.store.invalidate_caches()
+            diag = get_live_compass_hud_diagnostics(reset_stats=reset_stats)
+            diag["saved_mode"] = self.store.get(COMPASS_RENDER_MODE_SETTING, "dcomp")
+            diag["available_modes"] = list(VALID_COMPASS_RENDER_MODES)
+            return diag

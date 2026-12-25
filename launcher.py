@@ -248,7 +248,7 @@ def resolve_launch_options(
     args.port = int(args.port if args.port is not None else cfg.port)
     args.minimized_tray = bool(args.minimized_tray or cfg.start_minimized_to_tray)
 
-    if explicit_game and args.game in list_registered_games():
+    if explicit_game and not args.smoke_test and args.game in list_registered_games():
         try:
             save_launcher_config(active_game_id=args.game, config_path=config_path)
         except Exception:
@@ -280,6 +280,13 @@ def main(argv: list[str] | None = None) -> int:
     running_before = probe_running_instance(args.port)
     if should_replace_running_instance(running_before, current_version=APP_VERSION, target_game_id=args.game):
         request_graceful_shutdown(args.port, reason=f"upgrade_to_{APP_VERSION}", wait_sec=4.5)
+    elif running_before is not None and not args.web_only and not args.legacy:
+        if not args.no_browser:
+            from companion_runtime import open_browser
+
+            suffix = "/?hub=1" if args.hub else ""
+            open_browser(f"http://127.0.0.1:{args.port}{suffix}")
+        return 0
 
     # Pre-launch Native Game Selection & Anti-Cheat Consent Gate (runs BEFORE loading any game DB!)
     if not args.web_only and not args.legacy:
@@ -343,4 +350,18 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    try:
+        raise SystemExit(main())
+    except SystemExit:
+        raise
+    except Exception:
+        import traceback
+
+        try:
+            err_dir = Path(os.getenv("LOCALAPPDATA", str(Path.home()))) / "HungerLocalAssistant" / "logs"
+            err_dir.mkdir(parents=True, exist_ok=True)
+            with (err_dir / "launcher_crash.log").open("a", encoding="utf-8") as fh:
+                fh.write(traceback.format_exc() + "\n")
+        except Exception:
+            pass
+        raise

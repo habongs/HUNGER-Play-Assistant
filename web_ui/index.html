@@ -22,7 +22,18 @@
         </div>
 
         <div class="profile-switcher">
-          <label for="profile-select" class="field-label">활성 캐릭터 프로필</label>
+          <div class="row-between" style="margin-bottom:4px">
+            <label for="profile-select" class="field-label" style="margin:0">활성 캐릭터 프로필</label>
+            <button
+              type="button"
+              class="btn btn-ghost btn-sm hidden"
+              id="btn-delete-active-profile"
+              style="padding:1px 7px; font-size:11px; color:var(--red)"
+              title="현재 선택된 캐릭터 프로필 삭제 (최소 1개 프로필 유지)"
+            >
+              삭제
+            </button>
+          </div>
           <select id="profile-select" class="select-input"></select>
         </div>
 

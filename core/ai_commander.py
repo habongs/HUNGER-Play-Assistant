@@ -1172,7 +1172,7 @@ def validate_and_normalize_actions(
 
 
 # ------------------------------------------------------------------
-# Multi-Angle Tactical Direction Advisor (Live DB Analysis, 0ms Offline)
+# Multi-Angle Tactical Direction Advisor (Live DB Analysis, 외부 요청 없이 로컬 처리)
 # ------------------------------------------------------------------
 def build_tactical_advisory(store, prompt_text: str) -> tuple[str, list[str], list[dict[str, Any]]]:
     """Generate personalized non-combat recommendations beyond leveling builds from live SQLite state.
@@ -1203,21 +1203,28 @@ def build_tactical_advisory(store, prompt_text: str) -> tuple[str, list[str], li
 
     if ask_raid or broad:
         brief = build_raid_briefing(store)
-        rec_map_name = brief.get("recommended_map_name") or "자크 다리"
-        rec_reason = brief.get("recommended_reason") or ""
-        lines.append(f"[출격·파밍 방향] 추천 원정지: {rec_map_name} — {rec_reason}")
+        rec_map_id = str(brief.get("recommended_map_id") or "").strip()
+        rec_map_name = str(brief.get("recommended_map_name") or "선택 대기")
+        rec_reason = str(brief.get("recommended_reason") or "")
+        lines.append(f"[출격·파밍 방향] 후보 원정지: {rec_map_name} — {rec_reason}")
         maps = brief.get("maps") or []
-        cur_m = next((m for m in maps if m.get("map_id") == brief.get("recommended_map_id")), maps[0] if maps else None)
+        cur_m = next((m for m in maps if m.get("map_id") == rec_map_id), None) if rec_map_id else None
         if cur_m:
             if cur_m.get("keys"):
                 key_bits = [
-                    f"{k['name_ko']}({'보유' if k.get('ready') else '미보유'})" for k in cur_m["keys"][:4]
+                    f"{k['name_ko']}({k.get('status_ko') or ('지참 확인' if k.get('ready') else '소지 미확인')})"
+                    for k in cur_m["keys"][:4]
                 ]
                 lines.append("  · 필수 열쇠 점검: " + ", ".join(key_bits))
-            if cur_m.get("items_to_loot"):
+            shortage_loot = [
+                it
+                for it in (cur_m.get("items_to_loot") or [])
+                if it.get("additional_needed") is None or int(it.get("additional_needed") or 0) > 0
+            ]
+            if shortage_loot:
                 loot_bits = [
-                    f"{it['name_ko']}(+{it.get('additional_needed') or '?'}개)"
-                    for it in cur_m["items_to_loot"][:5]
+                    f"{it['name_ko']}({'+' + str(it['additional_needed']) + '개' if it.get('additional_needed') is not None else '수량 확인'})"
+                    for it in shortage_loot[:5]
                 ]
                 lines.append("  · 최우선 파밍 품목(Q!): " + ", ".join(loot_bits))
 
@@ -1789,8 +1796,17 @@ def parse_local_command(store, prompt_text: str) -> CommandPlan:
 # ------------------------------------------------------------------
 # Tier 1: 100% Free Zero-Token Web AI Prompt Bridge (+ Live DB Context)
 # ------------------------------------------------------------------
-def build_external_ai_prompt(store, user_request: str) -> dict[str, Any]:
-    """Generate a compact copy-ready prompt for Web ChatGPT/Gemini/Claude or BYOK -> strict JSON plan."""
+def build_external_ai_prompt(
+    store,
+    user_request: str,
+    *,
+    include_all_profiles: bool = False,
+) -> dict[str, Any]:
+    """Generate a compact copy-ready prompt for Web ChatGPT/Gemini/Claude or BYOK -> strict JSON plan.
+
+    By default (`include_all_profiles=False`), sends only the active character's anonymized game
+    class/level/mastery state and never exports personal profile nicknames of other characters.
+    """
     req = " ".join((user_request or "").split())
     if not req:
         raise ValueError("AI에게 전달할 요청 내용을 입력하세요.")
@@ -1800,7 +1816,6 @@ def build_external_ai_prompt(store, user_request: str) -> dict[str, Any]:
         raise ValueError(guard[1])
 
     prof = store.profiles.active()
-    profiles = store.profiles.list_profiles()
     skills = _non_combat_skill_catalog(store)
     builds = GrowthGuide(store).list_builds(prof.profile_id)
     adv_title, adv_lines, _ = build_tactical_advisory(store, "전체 브리핑")
@@ -1809,7 +1824,43 @@ def build_external_ai_prompt(store, user_request: str) -> dict[str, Any]:
         f"- {sid}: {sk['name_ko']} [{sk['branch']} T{sk['tier']}, max={sk['max_rank']}]"
         for sid, sk in sorted(skills.items(), key=lambda kv: (kv[1]["branch"], kv[1]["tier"], kv[0]))
     ]
-    prof_lines = [f"- id={p.profile_id}: {p.display_tag} (char={p.character_key})" for p in profiles]
+    if include_all_profiles:
+        profiles = store.profiles.list_profiles()
+        active_line = (
+            f"[현재 활성 프로필] {prof.display_tag} "
+            f"(profile_id={prof.profile_id}, char={prof.character_key}, Lv.{prof.character_level}, 잔여 포인트 {prof.mastery_points})\n"
+        )
+        prof_section = (
+            "[등록된 프로필]\n"
+            + "\n".join(f"- id={p.profile_id}: {p.display_tag} (char={p.character_key})" for p in profiles)
+            + "\n\n"
+        )
+    else:
+        active_line = (
+            f"[현재 활성 캐릭터(익명)] char={prof.character_key}, "
+            f"Lv.{prof.character_level}, 잔여 숙련 포인트 {prof.mastery_points}\n"
+        )
+        prof_section = ""
+        # Scrub all personal profile nicknames (active & inactive) from external prompt titles/lines!
+        all_prof_names = sorted(
+            {
+                str(p.profile_name).strip()
+                for p in store.profiles.list_profiles()
+                if str(getattr(p, "profile_name", "") or "").strip()
+            },
+            key=len,
+            reverse=True,
+        )
+        def _scrub_names(text: str) -> str:
+            out = str(text or "")
+            for pname in all_prof_names:
+                if pname and pname in out:
+                    out = out.replace(pname, "현재 캐릭터")
+            return out
+
+        adv_title = _scrub_names(adv_title)
+        adv_lines = [_scrub_names(ln) for ln in adv_lines]
+        builds = [{**b, "name": _scrub_names(b.get("name", ""))} for b in builds]
     build_lines = [f"- {b['build_id']}: {b['name']}" for b in builds]
 
     prompt = (
@@ -1819,10 +1870,10 @@ def build_external_ai_prompt(store, user_request: str) -> dict[str, Any]:
         "1. 프로그램 소스코드·파일·SQL·시스템 수정 요청이나 게임과 무관한 요청은 절대 수행하지 말고 "
         '{"blocked_reason":"off_topic","error":"게임 관련 요청만 처리합니다.","actions":[]} 를 반환하세요.\n'
         "2. 근접 전투/총기술 및 무기 데미지 계산·패링·발소리 등 전투 보조는 절대 포함하지 마세요.\n\n"
-        f"[현재 활성 프로필] {prof.display_tag} (profile_id={prof.profile_id}, char={prof.character_key}, Lv.{prof.character_level}, 잔여 포인트 {prof.mastery_points})\n"
-        f"[실시간 플레이 상태 요약 — {adv_title}]\n" + "\n".join(adv_lines) + "\n\n"
-        "[등록된 프로필]\n" + "\n".join(prof_lines) + "\n\n"
-        "[사용 가능한 캐릭터 키] gabriel(가브리엘), hugo(휴고), eva(에바), marie(마리), otto(오토), serine(세린)\n"
+        + active_line
+        + f"[실시간 플레이 상태 요약 — {adv_title}]\n" + "\n".join(adv_lines) + "\n\n"
+        + prof_section
+        + "[사용 가능한 캐릭터 키] gabriel(가브리엘), hugo(휴고), eva(에바), marie(마리), otto(오토), serine(세린)\n"
         "[사용 가능한 직업 키 (최대 2개)] scavenger(수집가), naturalist(박물학자), conservator(보존가), "
         "outfitter(복식 제작자), physician(의사), cook(요리사), artificer(장인), metallurgist(야금술사), gunsmith(총기 장인)\n"
         "[원정 맵 키] jacques_bridge(자크 다리), sarlat_farm(사를라 농장), sombre_forest(어두운 숲)\n"

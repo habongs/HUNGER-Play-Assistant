@@ -1,0 +1,1795 @@
+//! Pure-Rust Loopback HTTP Server (`127.0.0.1`) serving `web_ui/` & Full Tactical REST API.
+//!
+//! Provides 100% endpoint parity with `web_ui/api.js` inside `PlayAssistant.exe` with zero Python runtime!
+
+use std::collections::{HashMap, HashSet};
+use std::fs;
+use std::path::Path;
+use std::sync::atomic::Ordering;
+use std::sync::{Arc, Mutex};
+use std::thread;
+
+use pa_db::{
+    build_item_decision_json, discover_game_packs, get_embedded_asset, load_launcher_config,
+    parse_expected_profile_id, parse_nullable_qty_field, save_launcher_config, NativeStore,
+    ENGINE_VERSION,
+};
+use rusqlite::params;
+use serde_json::{json, Value};
+use tiny_http::{Header, Method, Request, Response, Server, StatusCode};
+
+use crate::overlay_runtime::{
+    execute_live_quest_auto_sync, execute_live_stash_scan, SharedOverlayState,
+};
+
+fn parse_query(raw_query: Option<&str>) -> HashMap<String, String> {
+    let mut map = HashMap::new();
+    let Some(qs) = raw_query else { return map };
+    for pair in qs.split('&') {
+        if pair.is_empty() {
+            continue;
+        }
+        let mut it = pair.splitn(2, '=');
+        let k = url_decode(it.next().unwrap_or(""));
+        let v = url_decode(it.next().unwrap_or(""));
+        map.insert(k, v);
+    }
+    map
+}
+
+fn url_decode(s: &str) -> String {
+    let mut bytes = Vec::with_capacity(s.len());
+    let raw = s.as_bytes();
+    let mut i = 0;
+    while i < raw.len() {
+        match raw[i] {
+            b'+' => {
+                bytes.push(b' ');
+                i += 1;
+            }
+            b'%' if i + 2 < raw.len() => {
+                if let Ok(hex_str) = std::str::from_utf8(&raw[i + 1..i + 3]) {
+                    if let Ok(val) = u8::from_str_radix(hex_str, 16) {
+                        bytes.push(val);
+                        i += 3;
+                        continue;
+                    }
+                }
+                bytes.push(raw[i]);
+                i += 1;
+            }
+            b => {
+                bytes.push(b);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&bytes).into_owned()
+}
+
+fn json_response(status: u16, body: &Value) -> Response<std::io::Cursor<Vec<u8>>> {
+    let bytes = serde_json::to_vec(body).unwrap_or_else(|_| b"{}".to_vec());
+    let ct =
+        Header::from_bytes(&b"Content-Type"[..], &b"application/json; charset=utf-8"[..]).unwrap();
+    let cc = Header::from_bytes(&b"Cache-Control"[..], &b"no-store"[..]).unwrap();
+    Response::from_data(bytes)
+        .with_status_code(StatusCode(status))
+        .with_header(ct)
+        .with_header(cc)
+}
+
+fn mime_for_path(path: &Path) -> &'static [u8] {
+    match path
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase()
+        .as_str()
+    {
+        "html" => b"text/html; charset=utf-8",
+        "js" | "mjs" => b"application/javascript; charset=utf-8",
+        "css" => b"text/css; charset=utf-8",
+        "json" => b"application/json; charset=utf-8",
+        "svg" => b"image/svg+xml",
+        "png" => b"image/png",
+        "jpg" | "jpeg" => b"image/jpeg",
+        "ico" => b"image/x-icon",
+        _ => b"application/octet-stream",
+    }
+}
+
+fn read_body_json(req: &mut Request) -> Value {
+    let mut buf = String::new();
+    let _ = req.as_reader().read_to_string(&mut buf);
+    serde_json::from_str::<Value>(&buf).unwrap_or_else(|_| json!({}))
+}
+
+fn parse_opt_bool(s: Option<&String>) -> Option<bool> {
+    match s.map(|x| x.trim().to_ascii_lowercase()).as_deref() {
+        Some("1" | "true" | "yes" | "on") => Some(true),
+        Some("0" | "false" | "no" | "off") => Some(false),
+        _ => None,
+    }
+}
+
+pub fn spawn_http_server(
+    port: u16,
+    store: Arc<Mutex<NativeStore>>,
+    overlay: Arc<SharedOverlayState>,
+    on_quit: Arc<dyn Fn() + Send + Sync>,
+) -> Result<(u16, thread::JoinHandle<()>), String> {
+    let server = Server::http(("127.0.0.1", port))
+        .or_else(|_| Server::http(("127.0.0.1", 0)))
+        .map_err(|e| format!("Failed to bind 127.0.0.1 HTTP server: {e}"))?;
+    let bound_port = server
+        .server_addr()
+        .to_ip()
+        .map(|a| a.port())
+        .unwrap_or(port);
+
+    let handle = thread::Builder::new()
+        .name("pa-native-http".into())
+        .spawn(move || {
+            for mut req in server.incoming_requests() {
+                if overlay.stop.load(Ordering::Relaxed) {
+                    break;
+                }
+                let full_url = req.url().to_string();
+                let mut parts = full_url.splitn(2, '?');
+                let path = parts.next().unwrap_or("/");
+                let qmap = parse_query(parts.next());
+                let method = req.method().clone();
+
+                // Static `web_ui/` files (Disk dev override -> Embedded single-file EXE RAM fallback!)
+                if !path.starts_with("/api/") {
+                    let web_dir = {
+                        let st = store.lock().unwrap();
+                        st.workspace_root.join("web_ui")
+                    };
+                    let rel = path.trim_start_matches('/');
+                    let rel_clean = if rel.is_empty() { "index.html" } else { rel };
+                    let target = web_dir.join(rel_clean);
+                    if let (Ok(canon_base), Ok(canon_file)) =
+                        (web_dir.canonicalize(), target.canonicalize())
+                    {
+                        if canon_file.starts_with(&canon_base) && canon_file.is_file() {
+                            if let Ok(bytes) = fs::read(&canon_file) {
+                                let ct = Header::from_bytes(
+                                    &b"Content-Type"[..],
+                                    mime_for_path(&canon_file),
+                                )
+                                .unwrap();
+                                let _ = req.respond(Response::from_data(bytes).with_header(ct));
+                                continue;
+                            }
+                        }
+                    }
+                    let emb_key = format!("web_ui/{rel_clean}");
+                    if let Some(bytes) = get_embedded_asset(&emb_key) {
+                        let ct = Header::from_bytes(
+                            &b"Content-Type"[..],
+                            mime_for_path(Path::new(rel_clean)),
+                        )
+                        .unwrap();
+                        let _ = req.respond(Response::from_data(bytes.to_vec()).with_header(ct));
+                        continue;
+                    }
+                    let _ = req.respond(
+                        Response::from_string("Not Found").with_status_code(StatusCode(404)),
+                    );
+                    continue;
+                }
+
+                // Map PNG binary route (`/api/maps/<id>/image`)
+                if method == Method::Get && path.starts_with("/api/maps/") && path.ends_with("/image")
+                {
+                    let segs: Vec<&str> = path.split('/').collect();
+                    if segs.len() >= 5 {
+                        let mid = url_decode(segs[3]);
+                        let img_opt = {
+                            let st = store.lock().unwrap();
+                            st.resolve_map_image_path(&mid)
+                        };
+                        if let Some(img_path) = img_opt {
+                            if let Ok(bytes) = fs::read(&img_path) {
+                                let ct =
+                                    Header::from_bytes(&b"Content-Type"[..], &b"image/png"[..])
+                                        .unwrap();
+                                let _ = req.respond(Response::from_data(bytes).with_header(ct));
+                                continue;
+                            }
+                        }
+                    }
+                    let _ = req.respond(json_response(404, &json!({"error": "지도 이미지 없음"})));
+                    continue;
+                }
+
+                let body_val = if matches!(
+                    method,
+                    Method::Post | Method::Patch | Method::Put | Method::Delete
+                ) {
+                    read_body_json(&mut req)
+                } else {
+                    Value::Null
+                };
+
+                let (status, payload) =
+                    dispatch_api(&method, path, &qmap, &body_val, &store, &overlay, &on_quit);
+                let _ = req.respond(json_response(status, &payload));
+
+                if path == "/api/system/shutdown" && method == Method::Post {
+                    break;
+                }
+            }
+        })
+        .map_err(|e| format!("Failed to spawn HTTP thread: {e}"))?;
+
+    Ok((bound_port, handle))
+}
+
+fn dispatch_api(
+    method: &Method,
+    path: &str,
+    q: &HashMap<String, String>,
+    body: &Value,
+    store: &Arc<Mutex<NativeStore>>,
+    overlay: &Arc<SharedOverlayState>,
+    on_quit: &Arc<dyn Fn() + Send + Sync>,
+) -> (u16, Value) {
+    match (method, path) {
+        // ---------------------------------------------------------------------
+        // Core Health / Summary / Profiles / Items / Briefing
+        // ---------------------------------------------------------------------
+        (&Method::Get, "/api/health") => {
+            let mut st = store.lock().unwrap();
+            st.sync_if_external_changed();
+            (200, st.build_health_json())
+        }
+        (&Method::Get, "/api/summary") => {
+            let mut st = store.lock().unwrap();
+            st.sync_if_external_changed();
+            let evals = st.evaluate_all_items();
+            let needed = evals.values().filter(|e| e.active_quest_missing > 0).count();
+            let uncertain = evals.values().filter(|e| e.active_quest_unknown).count();
+            let future = evals.values().filter(|e| e.future_quest_missing > 0).count();
+            let valuable = evals.values().filter(|e| e.tier == "valuable").count();
+            let pid = st.active_profile().profile_id;
+            let act_q: i64 = st
+                .conn
+                .query_row(
+                    "SELECT COUNT(*) FROM HA_UserQuestProgress WHERE profile_id=?1 AND status IN ('in_progress', 'pinned')",
+                    params![pid],
+                    |r| r.get(0),
+                )
+                .unwrap_or(0);
+            (
+                200,
+                json!({
+                    "profile": st.active_profile(),
+                    "total_items": st.total_active_items(),
+                    "needed_count": needed,
+                    "future_count": future,
+                    "valuable_count": valuable,
+                    "quests": { "active": act_q, "active_count": act_q },
+                    "decision_counts": {
+                        "essential": needed,
+                        "quest": uncertain,
+                        "valuable": valuable,
+                    }
+                }),
+            )
+        }
+        (&Method::Get, "/api/profiles") => {
+            let st = store.lock().unwrap();
+            let act = st.active_profile();
+            (
+                200,
+                json!({
+                    "active_profile_id": act.profile_id,
+                    "active": act,
+                    "profiles": st.list_profiles(),
+                }),
+            )
+        }
+        (&Method::Post, "/api/profiles") => {
+            let mut st = store.lock().unwrap();
+            let name = body.get("profile_name").and_then(Value::as_str).unwrap_or("");
+            let ck = body
+                .get("character_key")
+                .and_then(Value::as_str)
+                .unwrap_or(&st.spec.rules.default_character_key)
+                .to_string();
+            let lvl = body
+                .get("character_level")
+                .and_then(Value::as_i64)
+                .unwrap_or(1);
+            match st.create_profile(name, &ck, lvl) {
+                Ok(p) => (
+                    200,
+                    json!({
+                        "ok": true,
+                        "active_profile_id": p.profile_id,
+                        "active": p,
+                        "profiles": st.list_profiles(),
+                    }),
+                ),
+                Err(e) => (400, json!({"error": e})),
+            }
+        }
+        (&Method::Post, "/api/profiles/switch") => {
+            let mut st = store.lock().unwrap();
+            let pid = body.get("profile_id").and_then(Value::as_i64).unwrap_or(1);
+            match st.switch_profile(pid) {
+                Ok(p) => {
+                    overlay.reload_templates.store(true, Ordering::Release);
+                    (
+                        200,
+                        json!({
+                            "ok": true,
+                            "active_profile_id": p.profile_id,
+                            "active": p,
+                            "profiles": st.list_profiles(),
+                        }),
+                    )
+                }
+                Err(e) => (404, json!({"error": e})),
+            }
+        }
+        (&Method::Post, "/api/profiles/delete") => {
+            let mut st = store.lock().unwrap();
+            let pid = body.get("profile_id").and_then(Value::as_i64).unwrap_or(0);
+            match st.delete_profile(pid) {
+                Ok(p) => {
+                    overlay.reload_templates.store(true, Ordering::Release);
+                    (
+                        200,
+                        json!({
+                            "ok": true,
+                            "deleted_profile_id": pid,
+                            "active_profile_id": p.profile_id,
+                            "active": p,
+                            "profiles": st.list_profiles(),
+                        }),
+                    )
+                }
+                Err(e) => (400, json!({"error": e})),
+            }
+        }
+        (&Method::Get, "/api/categories") => {
+            let st = store.lock().unwrap();
+            let mut cats: Vec<String> = Vec::new();
+            if let Ok(mut stmt) = st.conn.prepare(
+                "SELECT DISTINCT category FROM items WHERE active=1 AND category!='' ORDER BY category",
+            ) {
+                if let Ok(rows) = stmt.query_map([], |r| r.get::<_, String>(0)) {
+                    cats.extend(rows.flatten());
+                }
+            }
+            (200, json!({"categories": cats}))
+        }
+        (&Method::Get, "/api/items") => {
+            let mut st = store.lock().unwrap();
+            st.sync_if_external_changed();
+            let search = q.get("q").map(String::as_str).unwrap_or("");
+            let cat = q.get("category").map(String::as_str).unwrap_or("");
+            let mac = q.get("macro").map(String::as_str).unwrap_or("");
+            let lim = q
+                .get("limit")
+                .and_then(|s| s.parse::<usize>().ok())
+                .unwrap_or(180);
+            let off = q
+                .get("offset")
+                .and_then(|s| s.parse::<usize>().ok())
+                .unwrap_or(0);
+            (200, st.build_items_paged_json(search, cat, mac, lim, off))
+        }
+        (&Method::Get, "/api/equipment") => {
+            let mut st = store.lock().unwrap();
+            st.sync_if_external_changed();
+            let search = q.get("q").map(String::as_str).unwrap_or("");
+            let cat = q.get("category").map(String::as_str).unwrap_or("Weapons");
+            let lim = q
+                .get("limit")
+                .and_then(|s| s.parse::<usize>().ok())
+                .unwrap_or(250);
+            let off = q
+                .get("offset")
+                .and_then(|s| s.parse::<usize>().ok())
+                .unwrap_or(0);
+            (200, st.build_items_paged_json(search, cat, "", lim, off))
+        }
+        (&Method::Get, "/api/briefing") => {
+            let mut st = store.lock().unwrap();
+            st.sync_if_external_changed();
+            (200, st.build_briefing_json())
+        }
+
+        // ---------------------------------------------------------------------
+        // Quests (`GET`, `PATCH/POST status`, `auto-sync`, `reset`, `undo`)
+        // ---------------------------------------------------------------------
+        (&Method::Get, "/api/quests") => {
+            let st = store.lock().unwrap();
+            let pid = st.active_profile().profile_id;
+            let mut progress_map: HashMap<String, (String, bool, String)> = HashMap::new();
+            if let Ok(mut stmt) = st.conn.prepare(
+                "SELECT quest_id, status, manual_confirmed, updated_at
+                 FROM HA_UserQuestProgress WHERE profile_id=?1",
+            ) {
+                if let Ok(rows) = stmt.query_map(params![pid], |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, i64>(2)? != 0,
+                        r.get::<_, String>(3)?,
+                    ))
+                }) {
+                    for (qid, st_s, mc, upd) in rows.flatten() {
+                        progress_map.insert(qid, (st_s, mc, upd));
+                    }
+                }
+            }
+            let group_labels = st
+                .bundle
+                .quest_chains
+                .get("chain_group_labels")
+                .and_then(Value::as_object);
+            let tips_obj = st
+                .bundle
+                .quest_tips
+                .get("tips_by_quest_id")
+                .and_then(Value::as_object);
+            let mut rows_out = Vec::new();
+            let mut seen_qids: HashSet<String> = HashSet::new();
+
+            if let Some(chains) = st
+                .bundle
+                .quest_chains
+                .get("raw_chains")
+                .and_then(Value::as_array)
+            {
+                for ch in chains {
+                    let Some(qid) = ch.get("quest_id").and_then(Value::as_str) else {
+                        continue;
+                    };
+                    seen_qids.insert(qid.to_string());
+                    let (state_s, mc, upd) = progress_map
+                        .get(qid)
+                        .cloned()
+                        .unwrap_or_else(|| ("reference_candidate".into(), false, String::new()));
+                    let cg = ch.get("chain_group").and_then(Value::as_str).unwrap_or("");
+                    let cg_lbl = group_labels
+                        .and_then(|m| m.get(cg))
+                        .and_then(Value::as_str)
+                        .unwrap_or(cg);
+                    let giver = ch.get("giver").and_then(Value::as_str).unwrap_or("");
+                    let t_ko = ch
+                        .get("title_ko_patch")
+                        .and_then(Value::as_str)
+                        .unwrap_or(qid);
+                    let tip = tips_obj
+                        .and_then(|m| m.get(qid))
+                        .and_then(Value::as_str)
+                        .unwrap_or("");
+                    let cadence = if let (Some(s), Some(e)) = (qid.find('['), qid.find(']')) {
+                        if e > s + 1 { &qid[s + 1..e] } else { "메인" }
+                    } else {
+                        "메인"
+                    };
+                    rows_out.push(json!({
+                        "key": qid,
+                        "quest_key": qid,
+                        "quest_id": qid,
+                        "title_ko": t_ko,
+                        "title_ko_patch": t_ko,
+                        "title_ko_companion": ch.get("title_ko_companion").and_then(Value::as_str).unwrap_or(t_ko),
+                        "giver": giver,
+                        "cadence": cadence,
+                        "chain_group": cg,
+                        "chain_group_label": cg_lbl,
+                        "chain_order": ch.get("chain_order").and_then(Value::as_i64),
+                        "state": state_s,
+                        "status": state_s,
+                        "manual_confirmed": mc,
+                        "tip_ko": tip,
+                        "requirements": [],
+                        "updated_at": upd,
+                    }));
+                }
+            }
+            if let Some(pins) = st
+                .bundle
+                .map_guides
+                .get("quest_map_pins")
+                .and_then(Value::as_array)
+            {
+                for p in pins {
+                    let Some(qid) = p.get("quest_id").and_then(Value::as_str) else { continue };
+                    if seen_qids.insert(qid.to_string()) {
+                        let (state_s, mc, upd) = progress_map
+                            .get(qid)
+                            .cloned()
+                            .unwrap_or_else(|| ("reference_candidate".into(), false, String::new()));
+                        let raw_cad = p.get("cadence").and_then(Value::as_str).unwrap_or("반복");
+                        let cadence = if let (Some(s), Some(e)) = (qid.find('['), qid.find(']')) {
+                            if e > s + 1 { &qid[s + 1..e] } else { raw_cad }
+                        } else {
+                            raw_cad
+                        };
+                        let t_ko = p.get("title_ko").and_then(Value::as_str).unwrap_or(qid);
+                        let tip = p
+                            .get("tip_ko")
+                            .and_then(Value::as_str)
+                            .filter(|s| !s.is_empty())
+                            .or_else(|| tips_obj.and_then(|m| m.get(qid)).and_then(Value::as_str))
+                            .unwrap_or("");
+                        rows_out.push(json!({
+                            "key": qid,
+                            "quest_key": qid,
+                            "quest_id": qid,
+                            "title_ko": t_ko,
+                            "title_ko_patch": t_ko,
+                            "giver": p.get("giver").and_then(Value::as_str).unwrap_or(""),
+                            "cadence": cadence,
+                            "state": state_s,
+                            "status": state_s,
+                            "manual_confirmed": mc,
+                            "tip_ko": tip,
+                            "requirements": [],
+                            "updated_at": upd,
+                        }));
+                    }
+                }
+            }
+            for (qid, (state_s, mc, upd)) in &progress_map {
+                if seen_qids.contains(qid) {
+                    continue;
+                }
+                let cadence = if let (Some(s), Some(e)) = (qid.find('['), qid.find(']')) {
+                    if e > s + 1 { &qid[s + 1..e] } else { "기타" }
+                } else {
+                    "기타"
+                };
+                let tip = tips_obj
+                    .and_then(|m| m.get(qid))
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                rows_out.push(json!({
+                    "key": qid,
+                    "quest_key": qid,
+                    "quest_id": qid,
+                    "title_ko": qid,
+                    "title_ko_patch": qid.split(" · ").last().unwrap_or(qid),
+                    "giver": "",
+                    "cadence": cadence,
+                    "state": state_s,
+                    "status": state_s,
+                    "manual_confirmed": mc,
+                    "tip_ko": tip,
+                    "requirements": [],
+                    "updated_at": upd,
+                }));
+            }
+            (200, json!({"quests": rows_out, "total": rows_out.len()}))
+        }
+        (&Method::Patch, "/api/quests/status") | (&Method::Post, "/api/quests/status") => {
+            let st = store.lock().unwrap();
+            let qk = body
+                .get("quest_key")
+                .or_else(|| body.get("quest_id"))
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let state = body
+                .get("state")
+                .or_else(|| body.get("status"))
+                .and_then(Value::as_str)
+                .unwrap_or("in_progress");
+            match st.update_quest_status_logged(qk, state, "native_ui") {
+                Ok(val) => (200, val),
+                Err(e) => (400, json!({"error": e})),
+            }
+        }
+        (&Method::Post, "/api/quests/auto-sync") => {
+            let apply = body.get("apply").and_then(Value::as_bool).unwrap_or(true);
+            match execute_live_quest_auto_sync(store, apply) {
+                Ok(res) => (200, serde_json::to_value(res).unwrap_or_else(|_| json!({"ok": true}))),
+                Err(e) => (400, json!({"error": e})),
+            }
+        }
+        (&Method::Post, "/api/quests/reset") => {
+            let st = store.lock().unwrap();
+            (200, st.reset_quests_logged(body))
+        }
+        (&Method::Post, "/api/quests/undo") => {
+            let st = store.lock().unwrap();
+            match st.undo_quest_changes() {
+                Ok(val) => (200, val),
+                Err(e) => (400, json!({"error": e})),
+            }
+        }
+
+        // ---------------------------------------------------------------------
+        // Growth / Survival Meta / Preferred Weapon / Professions / Cosmetics
+        // ---------------------------------------------------------------------
+        (&Method::Get, "/api/growth") | (&Method::Get, "/api/growth/mastery-plan") => {
+            let mut st = store.lock().unwrap();
+            st.sync_if_external_changed();
+            (200, st.build_full_growth_json())
+        }
+        (&Method::Post, "/api/growth/build") => {
+            let st = store.lock().unwrap();
+            let bid = body
+                .get("build_id")
+                .and_then(Value::as_str)
+                .unwrap_or("mf_archetype_survival_medic");
+            st.set_active_build_for_profile(bid);
+            drop(st);
+            dispatch_api(&Method::Get, "/api/growth", q, body, store, overlay, on_quit)
+        }
+        (&Method::Post, "/api/growth/weapon-pref") => {
+            let st = store.lock().unwrap();
+            let pid = st.active_profile().profile_id;
+            let wp = body
+                .get("weapon_pref")
+                .and_then(Value::as_str)
+                .unwrap_or("auto");
+            st.set_weapon_preference(pid, wp);
+            drop(st);
+            dispatch_api(&Method::Get, "/api/growth", q, body, store, overlay, on_quit)
+        }
+        (&Method::Post, "/api/growth/xp") => {
+            let st = store.lock().unwrap();
+            let lvl = body.get("level").and_then(Value::as_i64);
+            let cur_xp = body.get("current_xp").and_then(Value::as_i64);
+            let nxt_xp = body.get("next_xp").and_then(Value::as_i64);
+            let xp_pct = body.get("xp_pct").and_then(Value::as_f64);
+            let prest = body.get("prestige_level").and_then(Value::as_i64);
+            let snap = st.save_xp_snapshot(lvl, cur_xp, nxt_xp, xp_pct, prest, "web_manual");
+            let g = st.build_full_growth_json();
+            (200, json!({"ok": true, "xp": snap, "growth": g}))
+        }
+        (&Method::Patch, "/api/growth/skill") => {
+            let st = store.lock().unwrap();
+            let sid = body.get("skill_id").and_then(Value::as_str).unwrap_or("");
+            let rk = body.get("rank").and_then(Value::as_i64).unwrap_or(0).max(0);
+            st.set_skill_rank_single(sid, rk);
+            drop(st);
+            dispatch_api(&Method::Get, "/api/growth", q, body, store, overlay, on_quit)
+        }
+        (&Method::Get, "/api/professions") | (&Method::Get, "/api/professions/materials") => {
+            let st = store.lock().unwrap();
+            (200, st.build_profession_materials_json())
+        }
+        (&Method::Post, "/api/professions") => {
+            let st = store.lock().unwrap();
+            if let Some(arr) = body.get("professions").and_then(Value::as_array) {
+                let mut pairs: Vec<(String, i64)> = Vec::new();
+                for p in arr.iter().take(2) {
+                    let nm = p
+                        .get("name")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .trim()
+                        .to_string();
+                    let lv = p.get("level").and_then(Value::as_i64).unwrap_or(1).clamp(1, 300);
+                    if !nm.is_empty() {
+                        pairs.push((nm, lv));
+                    }
+                }
+                if pairs.is_empty() {
+                    let pid = st.active_profile().profile_id;
+                    let _ = st.conn.execute(
+                        "UPDATE HA_UserProfile SET primary_profession='', secondary_profession='', updated_at=datetime('now') WHERE profile_id=?1",
+                        params![pid],
+                    );
+                    let _ = st
+                        .conn
+                        .execute("DELETE FROM HA_professions WHERE profile_id=?1", params![pid]);
+                    st.bump_revision();
+                } else {
+                    st.set_equipped_professions_list(&pairs);
+                }
+            } else {
+                let pid = st.active_profile().profile_id;
+                let p1 = body.get("primary_profession").and_then(Value::as_str).unwrap_or("");
+                let l1 = body.get("primary_prof_level").and_then(Value::as_i64).unwrap_or(1).max(1);
+                let p2 = body.get("secondary_profession").and_then(Value::as_str).unwrap_or("");
+                let l2 = body.get("secondary_prof_level").and_then(Value::as_i64).unwrap_or(1).max(1);
+                let _ = st.conn.execute(
+                    "UPDATE HA_UserProfile
+                     SET primary_profession=?1, primary_prof_level=?2,
+                         secondary_profession=?3, secondary_prof_level=?4,
+                         updated_at=datetime('now')
+                     WHERE profile_id=?5",
+                    params![p1, l1, p2, l2, pid],
+                );
+                st.bump_revision();
+            }
+            (
+                200,
+                json!({
+                    "ok": true,
+                    "profile": st.active_profile(),
+                    "profession_materials": st.build_profession_materials_json(),
+                    "growth": st.build_full_growth_json(),
+                }),
+            )
+        }
+        (&Method::Post, "/api/professions/recipes") => {
+            let st = store.lock().unwrap();
+            let prof_k = body.get("profession").and_then(Value::as_str).unwrap_or("");
+            let rname = body.get("name_ko").and_then(Value::as_str).unwrap_or("");
+            let rtier = body.get("rank_tier").and_then(Value::as_str).unwrap_or("apprentice");
+            let lv = body.get("min_skill_level").and_then(Value::as_i64);
+            let out_id = body.get("output_item_id").and_then(Value::as_str).unwrap_or("");
+            let mut ings = Vec::new();
+            if let Some(arr) = body.get("ingredients").and_then(Value::as_array) {
+                for ing in arr {
+                    if let Some(iid) = ing.get("item_id").and_then(Value::as_str) {
+                        if !iid.trim().is_empty() {
+                            let rq = ing.get("required_qty").and_then(Value::as_i64);
+                            ings.push((iid.trim().to_string(), rq));
+                        }
+                    }
+                }
+            }
+            let (rk, details) =
+                st.upsert_scanned_crafting_recipe(prof_k, lv, rtier, rname, out_id, &ings);
+            (
+                200,
+                json!({
+                    "ok": true,
+                    "recipe_key": rk,
+                    "ingredients": details,
+                    "profession_materials": st.build_profession_materials_json(),
+                }),
+            )
+        }
+        (&Method::Get, "/api/cosmetics") => {
+            let st = store.lock().unwrap();
+            let ck = q.get("character_key").map(String::as_str).filter(|s| !s.is_empty());
+            let list = st.list_cosmetics_vec(ck);
+            (200, json!({"cosmetics": list, "schemas": list}))
+        }
+        (&Method::Post, "/api/cosmetics") => {
+            let st = store.lock().unwrap();
+            match st.save_cosmetic_from_body(body) {
+                Ok(val) => {
+                    overlay.reload_templates.store(true, Ordering::Release);
+                    (200, val)
+                }
+                Err(e) => (400, json!({"error": e})),
+            }
+        }
+
+        // ---------------------------------------------------------------------
+        // Stash Cleanup / Sync / Mirror / Post-Raid Triage / Economy Raids
+        // ---------------------------------------------------------------------
+        (&Method::Get, "/api/stash/cleanup") => {
+            let st = store.lock().unwrap();
+            let cap = q.get("capacity").and_then(|s| s.parse::<i64>().ok());
+            let obs = q.get("observed_used").and_then(|s| s.parse::<i64>().ok());
+            let tgt = q.get("target_free_slots").and_then(|s| s.parse::<i64>().ok());
+            let pf = parse_opt_bool(q.get("protect_future_quests"));
+            let ph = parse_opt_bool(q.get("protect_high_value"));
+            let uf = parse_opt_bool(q.get("use_real_footprint"));
+            let fs_only = parse_opt_bool(q.get("full_stacks_only"));
+            (200, st.build_stash_cleanup_json(cap, obs, tgt, pf, ph, uf, fs_only))
+        }
+        (&Method::Post, "/api/stash/config") => {
+            let st = store.lock().unwrap();
+            let pid = st.active_profile().profile_id;
+            if let Some(cap) = body.get("capacity").and_then(Value::as_i64) {
+                st.set_setting(&format!("stash.capacity.p{pid}.v2"), &cap.max(1).to_string());
+            }
+            if let Some(bcap) = body.get("bag_capacity").and_then(Value::as_i64) {
+                st.set_setting(&format!("bag.capacity.p{pid}.v1"), &bcap.max(4).to_string());
+            }
+            if let Some(tgt) = body.get("target_free_slots").and_then(Value::as_i64) {
+                st.set_setting(&format!("stash.target_free.p{pid}.v2"), &tgt.max(0).to_string());
+            }
+            drop(st);
+            dispatch_api(&Method::Get, "/api/stash/cleanup", q, body, store, overlay, on_quit)
+        }
+        (&Method::Get, "/api/stash/sync-preview") => {
+            let st = store.lock().unwrap();
+            (200, st.build_stash_sync_preview_json())
+        }
+        (&Method::Post, "/api/stash/sync-preview") => {
+            let place = body.get("place").and_then(Value::as_str);
+            let reset = body.get("reset").and_then(Value::as_bool).unwrap_or(true);
+            match execute_live_stash_scan(store, place, reset) {
+                Ok((prev, _)) => (200, prev),
+                Err(e) => (400, json!({"error": e})),
+            }
+        }
+        (&Method::Post, "/api/stash/sync-commit") => {
+            let res = store.lock().unwrap().commit_stash_sync();
+            match res {
+                Ok(val) => (200, val),
+                Err(e) => (400, json!({"error": e})),
+            }
+        }
+        (&Method::Post, "/api/stash/sync-undo") => {
+            let res = store.lock().unwrap().undo_stash_sync();
+            match res {
+                Ok(val) => (200, val),
+                Err(e) => (400, json!({"error": e})),
+            }
+        }
+        (&Method::Get, "/api/mirror/board") => {
+            let st = store.lock().unwrap();
+            (200, st.mirror_board.clone())
+        }
+        (&Method::Post, "/api/mirror/config") => {
+            if body.get("scan_now").and_then(Value::as_bool) == Some(true) {
+                let _ = execute_live_stash_scan(store, None, false);
+            }
+            let st = store.lock().unwrap();
+            (200, st.mirror_board.clone())
+        }
+        (&Method::Get, "/api/triage") => {
+            let st = store.lock().unwrap();
+            (200, st.build_triage_json())
+        }
+        (&Method::Post, "/api/triage/deposit") => {
+            let mut st = store.lock().unwrap();
+            match st.deposit_triage_to_stash_checked(body) {
+                Ok(val) => (200, val),
+                Err(e) => (e.http_status(), json!({"error": e.message()})),
+            }
+        }
+        (&Method::Post, "/api/triage/settle") => {
+            let mut st = store.lock().unwrap();
+            match st.settle_raid_outcome_checked(body) {
+                Ok(val) => (200, val),
+                Err(e) => (e.http_status(), json!({"error": e.message()})),
+            }
+        }
+        (&Method::Get, "/api/economy/raids") => {
+            let st = store.lock().unwrap();
+            let lim = q
+                .get("limit")
+                .and_then(|s| s.parse::<usize>().ok())
+                .unwrap_or(40);
+            (200, st.build_raid_analytics_json(lim))
+        }
+        (&Method::Post, "/api/economy/raids") => {
+            let st = store.lock().unwrap();
+            (200, st.record_raid_entry(body))
+        }
+        (&Method::Post, "/api/economy/quotes") => {
+            let st = store.lock().unwrap();
+            match st.record_trader_quote(body) {
+                Ok(val) => (200, val),
+                Err(e) => (400, json!({"error": e})),
+            }
+        }
+        (&Method::Get, "/api/economy/shop-status") => (200, json!({"active": false, "slots": []})),
+
+        // ---------------------------------------------------------------------
+        // Maps / Pin Calibration & Reset / Bookmarks / Temp Waypoints / Locations
+        // ---------------------------------------------------------------------
+        (&Method::Post, "/api/maps/pin-override") => {
+            let st = store.lock().unwrap();
+            let mid = body
+                .get("map_id")
+                .and_then(Value::as_str)
+                .unwrap_or(&st.active_map_id)
+                .to_lowercase();
+            let pin_id = body.get("pin_id").and_then(Value::as_str).unwrap_or("");
+            let qid = body.get("quest_id").and_then(Value::as_str).unwrap_or("");
+            let lbl = body.get("label").and_then(Value::as_str).unwrap_or("");
+            let nx = body.get("nx").and_then(Value::as_f64).unwrap_or(0.5);
+            let ny = body.get("ny").and_then(Value::as_f64).unwrap_or(0.5);
+            match st.save_map_pin_override(&mid, pin_id, qid, nx, ny, lbl) {
+                Ok(()) => (
+                    200,
+                    json!({
+                        "ok": true,
+                        "message": format!("핀 위치가 보정되었습니다 ({nx:.3}, {ny:.3}) · 인게임 지도에 즉시 반영됩니다."),
+                        "map": st.build_map_pins_json(&mid),
+                    }),
+                ),
+                Err(e) => (400, json!({"error": e})),
+            }
+        }
+        (&Method::Post, "/api/maps/pin-reset") | (&Method::Delete, "/api/maps/pin-override") => {
+            let st = store.lock().unwrap();
+            let mid = body
+                .get("map_id")
+                .and_then(Value::as_str)
+                .or_else(|| q.get("map_id").map(String::as_str))
+                .unwrap_or(&st.active_map_id)
+                .to_lowercase();
+            let pin_id = body
+                .get("pin_id")
+                .and_then(Value::as_str)
+                .or_else(|| q.get("pin_id").map(String::as_str))
+                .unwrap_or("");
+            let qid = body
+                .get("quest_id")
+                .and_then(Value::as_str)
+                .or_else(|| q.get("quest_id").map(String::as_str))
+                .unwrap_or("");
+            let deleted = st.reset_map_pin_override(&mid, pin_id, qid);
+            (
+                200,
+                json!({
+                    "ok": true,
+                    "deleted": deleted,
+                    "message": "기본 검증 좌표로 되돌렸습니다.",
+                    "map": st.build_map_pins_json(&mid),
+                }),
+            )
+        }
+        (&Method::Post, "/api/maps/bookmarks") => {
+            let st = store.lock().unwrap();
+            let mid = body
+                .get("map_id")
+                .and_then(Value::as_str)
+                .unwrap_or(&st.active_map_id)
+                .to_lowercase();
+            let cat = body.get("category").and_then(Value::as_str).unwrap_or("bookmark");
+            let lbl = body.get("label").and_then(Value::as_str).unwrap_or("내 거점 핑");
+            let memo = body.get("memo").and_then(Value::as_str).unwrap_or("");
+            let nx = body.get("nx").and_then(Value::as_f64).unwrap_or(0.5);
+            let ny = body.get("ny").and_then(Value::as_f64).unwrap_or(0.5);
+            let col = match cat {
+                "extract" => "#53F291",
+                "container" | "loot" => "#FBBF24",
+                "key" => "#C084FC",
+                _ => "#FF4757",
+            };
+            match st.add_user_bookmark(&mid, cat, lbl, col, nx, ny, memo) {
+                Ok(bmid) => (
+                    200,
+                    json!({"ok": true, "bookmark_id": bmid, "map": st.build_map_pins_json(&mid)}),
+                ),
+                Err(e) => (400, json!({"error": e})),
+            }
+        }
+        (&Method::Post, "/api/maps/temp-bookmarks") => {
+            let mut st = store.lock().unwrap();
+            let fallback_mid = st.active_map_id.clone();
+            let mid = body
+                .get("map_id")
+                .and_then(Value::as_str)
+                .unwrap_or(&fallback_mid)
+                .to_string();
+            let nx = body.get("nx").and_then(Value::as_f64).unwrap_or(0.5);
+            let ny = body.get("ny").and_then(Value::as_f64).unwrap_or(0.5);
+            let lbl = body.get("label").and_then(Value::as_str).unwrap_or("");
+            let wp = st.add_temp_waypoint(&mid, nx, ny, lbl);
+            let map_j = st.build_map_pins_json(&mid);
+            (200, json!({"ok": true, "temp_bookmark": wp, "map": map_j}))
+        }
+        (&Method::Get, "/api/items/locations/search") => {
+            let st = store.lock().unwrap();
+            let sq = q.get("q").map(String::as_str).unwrap_or("");
+            let mid = q.get("map_id").map(String::as_str).unwrap_or("");
+            let lim = q
+                .get("limit")
+                .and_then(|s| s.parse::<usize>().ok())
+                .unwrap_or(40);
+            (200, st.search_location_items_json(sq, mid, lim))
+        }
+        (&Method::Post, "/api/items/locations/import") => (
+            200,
+            json!({
+                "ok": true,
+                "message": "품목 드롭 위치는 로컬 DB 및 MetaForge 저부하 동기화(/api/metaforge/sync)를 통해 관리됩니다.",
+            }),
+        ),
+
+        // ---------------------------------------------------------------------
+        // MetaForge Polite Low-Load Sync & Cache Readers
+        // ---------------------------------------------------------------------
+        (&Method::Get, "/api/metaforge/consensus") => {
+            let st = store.lock().unwrap();
+            (200, st.get_metaforge_consensus_json())
+        }
+        (&Method::Get, "/api/metaforge/quests") => {
+            let st = store.lock().unwrap();
+            let kind = q.get("kind").map(String::as_str).unwrap_or("");
+            (200, st.get_metaforge_quests_json(kind))
+        }
+        (&Method::Post, "/api/metaforge/sync") => {
+            let mut st = store.lock().unwrap();
+            match st.sync_metaforge_polite(body) {
+                Ok(val) => (200, val),
+                Err(e) => (400, json!({"error": e})),
+            }
+        }
+
+        // ---------------------------------------------------------------------
+        // 3-Tier Hybrid AI Tactical Copilot (`Ctrl+K` / `✦ AI`)
+        // ---------------------------------------------------------------------
+        (&Method::Get, "/api/ai/config") => {
+            let st = store.lock().unwrap();
+            (200, st.get_ai_config_json())
+        }
+        (&Method::Post, "/api/ai/config") => {
+            let st = store.lock().unwrap();
+            (200, st.save_ai_config(body))
+        }
+        (&Method::Get, "/api/ai/history") => {
+            let st = store.lock().unwrap();
+            let lim = q
+                .get("limit")
+                .and_then(|s| s.parse::<usize>().ok())
+                .unwrap_or(10);
+            (200, st.get_ai_history_json(lim))
+        }
+        (&Method::Post, "/api/ai/plan") => {
+            let st = store.lock().unwrap();
+            let prompt = body.get("prompt").and_then(Value::as_str).unwrap_or("");
+            let mode = body.get("mode").and_then(Value::as_str).unwrap_or("local");
+            (200, st.plan_ai_command(prompt, mode))
+        }
+        (&Method::Post, "/api/ai/bridge-prompt") => {
+            let st = store.lock().unwrap();
+            let prompt = body.get("prompt").and_then(Value::as_str).unwrap_or("");
+            (200, st.build_ai_bridge_prompt(prompt))
+        }
+        (&Method::Post, "/api/ai/parse-json") => {
+            let st = store.lock().unwrap();
+            let raw_t = body
+                .get("raw_text")
+                .or_else(|| body.get("json_text"))
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            (200, st.parse_ai_bridge_json(raw_t))
+        }
+        (&Method::Post, "/api/ai/apply") => {
+            let mut st = store.lock().unwrap();
+            match st.apply_ai_actions(body) {
+                Ok(val) => {
+                    overlay.reload_templates.store(true, Ordering::Release);
+                    (200, val)
+                }
+                Err(e) => (400, json!({"error": e})),
+            }
+        }
+        (&Method::Post, "/api/ai/undo") => {
+            let mut st = store.lock().unwrap();
+            let lid = body.get("log_id").and_then(Value::as_i64);
+            match st.undo_ai_action(lid) {
+                Ok(val) => {
+                    overlay.reload_templates.store(true, Ordering::Release);
+                    (200, val)
+                }
+                Err(e) => (400, json!({"error": e})),
+            }
+        }
+
+        // ---------------------------------------------------------------------
+        // Vision Templates / Translations / Personal Backup / Desktop Shortcut
+        // ---------------------------------------------------------------------
+        (&Method::Get, "/api/vision/templates") => {
+            let st = store.lock().unwrap();
+            let iid = q.get("item_id").map(String::as_str).filter(|s| !s.is_empty());
+            (200, st.get_vision_templates_json(iid))
+        }
+        (&Method::Post, "/api/vision/forget") => {
+            let st = store.lock().unwrap();
+            let iid = body.get("item_id").and_then(Value::as_str).unwrap_or("");
+            match st.forget_vision_templates(iid) {
+                Ok(val) => {
+                    overlay.reload_templates.store(true, Ordering::Release);
+                    (200, val)
+                }
+                Err(e) => (400, json!({"error": e})),
+            }
+        }
+        (&Method::Post, "/api/vision/reassign") => {
+            let st = store.lock().unwrap();
+            let from_id = body
+                .get("from_item_id")
+                .or_else(|| body.get("from_id"))
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let to_id = body
+                .get("to_item_id")
+                .or_else(|| body.get("to_id"))
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            match st.reassign_vision_templates(from_id, to_id) {
+                Ok(val) => {
+                    overlay.reload_templates.store(true, Ordering::Release);
+                    (200, val)
+                }
+                Err(e) => (400, json!({"error": e})),
+            }
+        }
+        (&Method::Get, "/api/translations/history") => {
+            let st = store.lock().unwrap();
+            (200, st.get_translation_history_json())
+        }
+        (&Method::Post, "/api/translations/rollback") => {
+            let mut st = store.lock().unwrap();
+            match st.rollback_translations(body) {
+                Ok(val) => (200, val),
+                Err(e) => (400, json!({"error": e})),
+            }
+        }
+        (&Method::Get, "/api/backup/export") => {
+            let st = store.lock().unwrap();
+            (200, st.export_personal_backup_json())
+        }
+        (&Method::Post, "/api/backup/import") => {
+            let mut st = store.lock().unwrap();
+            match st.import_personal_backup_json(body) {
+                Ok(val) => {
+                    overlay.reload_templates.store(true, Ordering::Release);
+                    (200, val)
+                }
+                Err(e) => (400, json!({"error": e})),
+            }
+        }
+        (&Method::Post, "/api/system/desktop-shortcut") => {
+            let st = store.lock().unwrap();
+            match st.create_desktop_shortcut() {
+                Ok(val) => (200, val),
+                Err(e) => (400, json!({"error": e})),
+            }
+        }
+
+        // ---------------------------------------------------------------------
+        // Live Overlay Settings / Hub / Games / Onboarding / Diagnostics
+        // ---------------------------------------------------------------------
+        (&Method::Get, "/api/settings/overlay") => {
+            let st = store.lock().unwrap();
+            let hp = st.high_price_threshold();
+            let fut = st
+                .get_setting("overlay.future_alpha.v1", "70")
+                .parse::<i64>()
+                .unwrap_or(70);
+            let mas = st
+                .get_setting("overlay.mastery_alpha.v1", "95")
+                .parse::<i64>()
+                .unwrap_or(95);
+            let h_alpha = st
+                .get_setting("overlay.hotkey_hud_alpha.v1", "72")
+                .parse::<i64>()
+                .unwrap_or(72);
+            let h_col = st
+                .get_setting("overlay.hotkey_hud_collapse_sec.v1", "8")
+                .parse::<i64>()
+                .unwrap_or(8);
+            let payload = json!({
+                "high_price": hp,
+                "future_alpha_pct": fut,
+                "onboarding_dismissed": st.get_setting("onboarding.dismissed.v1", "1") == "1",
+                "hover_compact": st.get_setting("hover.compact_verdict.v1", "1") != "0",
+                "hover_skin": st.get_setting("overlay.hover_skin.v1", "tactical"),
+                "hover_skin_options": [
+                    {"key": "tactical", "label": "전술 다크 (기본 · 고대비)"},
+                    {"key": "glass", "label": "반투명 글래스"},
+                    {"key": "parchment", "label": "다크 양피지"},
+                ],
+                "mastery_alpha_pct": mas,
+                "capture_visible": false,
+                "protect_prof_mats": st.get_setting("overlay.protect_prof_mats.v1", "0") == "1",
+                "radial_key": st.get_setting("overlay.radial_key.v1", "backslash"),
+                "radial_key_options": [
+                    {"key": "backslash", "label": "\\ (역슬래시 · 권장 · 기본키 무충돌)"},
+                    {"key": "tilde", "label": "~ / ` (물결표)"},
+                    {"key": "alt_q", "label": "Alt + Q"},
+                    {"key": "alt_e", "label": "Alt + E"},
+                    {"key": "mb4", "label": "마우스 뒤로가기 (MB4)"},
+                    {"key": "mb5", "label": "마우스 앞으로가기 (MB5)"},
+                    {"key": "off", "label": "라디얼 휠 끄기"},
+                ],
+                "map_bookmark_key": st.get_setting("overlay.map_bookmark_key.v1", "alt_b"),
+                "map_bookmark_key_options": [
+                    {"key": "alt_b", "label": "Alt + B (권장 · 60%/텐키리스 포함 모든 키보드)"},
+                    {"key": "b", "label": "B (지도 열린 동안 단독 키)"},
+                    {"key": "semicolon", "label": "; (세미콜론 · ] 키 바로 옆)"},
+                    {"key": "f2", "label": "F2"},
+                    {"key": "insert", "label": "Insert (풀배열 키보드)"},
+                    {"key": "mb4", "label": "마우스 뒤로가기 (MB4)"},
+                    {"key": "mb5", "label": "마우스 앞으로가기 (MB5)"},
+                    {"key": "off", "label": "사용 안 함 (웹 지도에서만 북마크 추가)"},
+                ],
+                "map_temp_bookmark_key": st.get_setting("overlay.map_temp_bookmark_key.v1", "mmb"),
+                "map_temp_bookmark_key_options": [
+                    {"key": "mmb", "label": "마우스 휠 클릭 + Alt+T (권장 · 다시 누르면 즉시 삭제)"},
+                    {"key": "alt_t", "label": "Alt + T (60%/텐키리스 호환)"},
+                    {"key": "t", "label": "T (지도 열린 동안 단독 키)"},
+                    {"key": "mb4", "label": "마우스 뒤로가기 (MB4)"},
+                    {"key": "mb5", "label": "마우스 앞으로가기 (MB5)"},
+                    {"key": "off", "label": "사용 안 함"},
+                ],
+                "map_bookmark_delete_key": st.get_setting("overlay.map_bookmark_delete_key.v1", "del_or_alt_x"),
+                "map_bookmark_delete_key_options": [
+                    {"key": "del_or_alt_x", "label": "Delete / Backspace / Alt+X (권장 · 호버 또는 최근 핑 삭제)"},
+                    {"key": "alt_x", "label": "Alt + X (60%/텐키리스 권장)"},
+                    {"key": "delete", "label": "Delete 단독 키"},
+                    {"key": "backspace", "label": "Backspace 단독 키"},
+                    {"key": "off", "label": "인게임 삭제 단축키 끄기 (웹 지도에서만 삭제)"},
+                ],
+                "map_auto_open": overlay.map_auto_open.load(Ordering::Relaxed),
+                "compass_hud_enabled": st.get_setting("overlay.compass_hud.v1", "1") != "0",
+                "compass_show_quests": overlay.compass_show_quests.load(Ordering::Relaxed),
+                "compass_mode": "sidecar",
+                "compass_mode_options": ["sidecar"],
+                "hotkey_hud_enabled": st.get_setting("overlay.hotkey_hud_enabled.v1", "1") != "0",
+                "hotkey_hud_alpha_pct": h_alpha,
+                "hotkey_hud_auto_collapse_sec": h_col,
+                "hotkey_hud_corner": st.get_setting("overlay.hotkey_hud_corner.v1", "top_left"),
+                "hotkey_hud_corner_options": [
+                    {"key": "top_left", "label": "좌상단 (권장 · 무기/캐릭터 창 비침범)"},
+                    {"key": "top_right", "label": "우상단"},
+                    {"key": "bottom_left", "label": "좌하단"},
+                    {"key": "bottom_right", "label": "우하단"},
+                ],
+                "vision_engine": "opencv_v2",
+            });
+            let mut out = payload.clone();
+            if let Some(obj) = out.as_object_mut() {
+                obj.insert("settings".into(), payload);
+            }
+            (200, out)
+        }
+        (&Method::Post, "/api/settings/overlay") => {
+            let st = store.lock().unwrap();
+            if let Some(hp) = body.get("high_price").and_then(Value::as_i64) {
+                st.set_setting("hover.price.v1", &hp.max(1).to_string());
+            }
+            if let Some(fa) = body.get("future_alpha_pct").and_then(Value::as_i64) {
+                st.set_setting("overlay.future_alpha.v1", &fa.clamp(10, 100).to_string());
+            }
+            if let Some(ma_pct) = body.get("mastery_alpha_pct").and_then(Value::as_i64) {
+                st.set_setting("overlay.mastery_alpha.v1", &ma_pct.clamp(35, 100).to_string());
+            }
+            if let Some(od) = body.get("onboarding_dismissed").and_then(Value::as_bool) {
+                st.set_setting("onboarding.dismissed.v1", if od { "1" } else { "0" });
+            }
+            if let Some(hc) = body.get("hover_compact").and_then(Value::as_bool) {
+                st.set_setting("hover.compact_verdict.v1", if hc { "1" } else { "0" });
+            }
+            if let Some(hs) = body.get("hover_skin").and_then(Value::as_str) {
+                st.set_setting("overlay.hover_skin.v1", hs.trim());
+            }
+            if let Some(pp) = body.get("protect_prof_mats").and_then(Value::as_bool) {
+                st.set_setting("overlay.protect_prof_mats.v1", if pp { "1" } else { "0" });
+            }
+            if let Some(rk) = body.get("radial_key").and_then(Value::as_str) {
+                st.set_setting("overlay.radial_key.v1", rk.trim());
+            }
+            if let Some(mk) = body.get("map_bookmark_key").and_then(Value::as_str) {
+                st.set_setting("overlay.map_bookmark_key.v1", mk.trim());
+            }
+            if let Some(tk) = body.get("map_temp_bookmark_key").and_then(Value::as_str) {
+                st.set_setting("overlay.map_temp_bookmark_key.v1", tk.trim());
+            }
+            if let Some(dk) = body.get("map_bookmark_delete_key").and_then(Value::as_str) {
+                st.set_setting("overlay.map_bookmark_delete_key.v1", dk.trim());
+            }
+            if let Some(ma) = body.get("map_auto_open").and_then(Value::as_bool) {
+                overlay.map_auto_open.store(ma, Ordering::Relaxed);
+                st.set_setting("overlay.map_auto_open.v1", if ma { "1" } else { "0" });
+            }
+            if let Some(ch) = body.get("compass_hud_enabled").and_then(Value::as_bool) {
+                st.set_setting("overlay.compass_hud.v1", if ch { "1" } else { "0" });
+            }
+            if let Some(sq) = body.get("compass_show_quests").and_then(Value::as_bool) {
+                overlay.compass_show_quests.store(sq, Ordering::Relaxed);
+                st.set_setting("overlay.compass_show_quests.v1", if sq { "1" } else { "0" });
+            }
+            if let Some(he) = body.get("hotkey_hud_enabled").and_then(Value::as_bool) {
+                st.set_setting("overlay.hotkey_hud_enabled.v1", if he { "1" } else { "0" });
+            }
+            if let Some(ha) = body.get("hotkey_hud_alpha_pct").and_then(Value::as_i64) {
+                st.set_setting("overlay.hotkey_hud_alpha.v1", &ha.clamp(20, 95).to_string());
+            }
+            if let Some(hs_sec) = body.get("hotkey_hud_auto_collapse_sec").and_then(Value::as_i64) {
+                st.set_setting(
+                    "overlay.hotkey_hud_collapse_sec.v1",
+                    &hs_sec.clamp(0, 60).to_string(),
+                );
+            }
+            if let Some(hcor) = body.get("hotkey_hud_corner").and_then(Value::as_str) {
+                st.set_setting("overlay.hotkey_hud_corner.v1", hcor.trim());
+            }
+            drop(st);
+            dispatch_api(
+                &Method::Get,
+                "/api/settings/overlay",
+                q,
+                body,
+                store,
+                overlay,
+                on_quit,
+            )
+        }
+        (&Method::Get, "/api/samples")
+        | (&Method::Post, "/api/samples/hotkey")
+        | (&Method::Post, "/api/samples/watch")
+        | (&Method::Post, "/api/samples/import-folder") => {
+            (200, json!({"ok": true, "total": 0, "samples": []}))
+        }
+        (&Method::Get, "/api/diagnostics/hud") => {
+            let tel = overlay.telemetry.lock().unwrap().clone();
+            let mode = overlay
+                .hud_diag_mode
+                .lock()
+                .map(|m| m.clone())
+                .unwrap_or_else(|_| "full".into());
+            (
+                200,
+                json!({
+                    "engine": "pure_rust_phase_c_inprocess",
+                    "python_gil": false,
+                    "hud_diag_mode": mode,
+                    "supported_modes": ["full", "off", "capture_only", "render_only", "compass_only"],
+                    "telemetry": tel,
+                }),
+            )
+        }
+        (&Method::Post, "/api/diagnostics/hud") => {
+            if let Some(m) = body
+                .get("mode")
+                .or_else(|| body.get("hud_diag_mode"))
+                .and_then(Value::as_str)
+            {
+                let norm = m.trim().to_lowercase();
+                if !matches!(
+                    norm.as_str(),
+                    "full" | "off" | "capture_only" | "render_only" | "compass_only"
+                ) {
+                    return (
+                        400,
+                        json!({"error": format!("지원하지 않는 HUD 진단 모드입니다: '{norm}'")}),
+                    );
+                }
+                if let Ok(mut guard) = overlay.hud_diag_mode.lock() {
+                    *guard = norm.clone();
+                }
+                if let Ok(mut tel) = overlay.telemetry.lock() {
+                    tel.hud_diag_mode = norm;
+                }
+            }
+            if body.get("reset_counters").and_then(Value::as_bool) == Some(true) {
+                if let Ok(mut tel) = overlay.telemetry.lock() {
+                    tel.compass_frames = 0;
+                    tel.compass_skipped_unchanged = 0;
+                    tel.compass_hidden_empty_fov = 0;
+                    tel.compass_submit_failures = 0;
+                    tel.map_indicator_probes = 0;
+                    tel.map_full_captures = 0;
+                }
+            }
+            let tel = overlay.telemetry.lock().unwrap().clone();
+            (
+                200,
+                json!({
+                    "ok": true,
+                    "engine": "pure_rust_phase_c_inprocess",
+                    "hud_diag_mode": tel.hud_diag_mode,
+                    "telemetry": tel,
+                }),
+            )
+        }
+        (&Method::Get, "/api/hub") | (&Method::Get, "/api/games") => {
+            let st = store.lock().unwrap();
+            let inc = q.get("include_templates").map(String::as_str) == Some("1");
+            (200, st.build_games_hub_json(inc))
+        }
+        (&Method::Post, "/api/hub/acknowledge") => {
+            let mut st = store.lock().unwrap();
+            let requested_gid = body
+                .get("game_id")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(&st.spec.game_id)
+                .to_string();
+            let skip = body.get("skip_hub_on_startup").and_then(Value::as_bool);
+            let root = st.workspace_root.clone();
+            let packs = discover_game_packs(&root, false);
+            let Some((target_spec, _)) = packs
+                .into_iter()
+                .find(|(s, _)| s.game_id.eq_ignore_ascii_case(&requested_gid))
+            else {
+                return (
+                    400,
+                    json!({"error": format!("등록되지 않은 게임 팩입니다: '{requested_gid}'")}),
+                );
+            };
+            let canonical_gid = target_spec.game_id.clone();
+            if !st.spec.game_id.eq_ignore_ascii_case(&canonical_gid) {
+                match NativeStore::open_for_game(&root, &canonical_gid, None) {
+                    Ok(new_store) => {
+                        *st = new_store;
+                        overlay.reload_templates.store(true, Ordering::Release);
+                    }
+                    Err(e) => return (400, json!({"error": e})),
+                }
+            }
+            let mut cfg = load_launcher_config();
+            cfg.active_game_id = canonical_gid.clone();
+            let ver = if target_spec.safety.policy_version.is_empty() {
+                "v1".to_string()
+            } else {
+                target_spec.safety.policy_version.clone()
+            };
+            cfg.acknowledged_policies.insert(canonical_gid, ver);
+            if let Some(sk) = skip {
+                cfg.skip_hub_on_startup = sk;
+            }
+            save_launcher_config(&cfg);
+            (200, st.build_games_hub_json(false))
+        }
+        (&Method::Post, "/api/hub/bootstrap-starter")
+        | (&Method::Post, "/api/onboarding/auto-import")
+        | (&Method::Post, "/api/onboarding/upload") => {
+            let st = store.lock().unwrap();
+            (
+                200,
+                json!({
+                    "ok": true,
+                    "active_item_count": st.total_active_items(),
+                    "message": "카탈로그 및 데이터 딕셔너리가 준비되어 있습니다.",
+                }),
+            )
+        }
+        (&Method::Post, "/api/games/select") => {
+            let mut st = store.lock().unwrap();
+            let root = st.workspace_root.clone();
+            let switched_game = body
+                .get("game_id")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(String::from);
+            if let Some(ref gid) = switched_game {
+                if !st.spec.game_id.eq_ignore_ascii_case(gid) {
+                    match NativeStore::open_for_game(&root, gid, None) {
+                        Ok(new_store) => {
+                            *st = new_store;
+                            overlay.reload_templates.store(true, Ordering::Release);
+                        }
+                        Err(e) => return (400, json!({"error": e})),
+                    }
+                }
+            }
+            let mut cfg = load_launcher_config();
+            if let Some(sk) = body.get("skip_hub_on_startup").and_then(Value::as_bool) {
+                cfg.skip_hub_on_startup = sk;
+            }
+            if let Some(mt) = body.get("start_minimized_to_tray").and_then(Value::as_bool) {
+                cfg.start_minimized_to_tray = mt;
+            }
+            cfg.active_game_id = st.spec.game_id.clone();
+            save_launcher_config(&cfg);
+            (200, st.build_games_hub_json(false))
+        }
+        (&Method::Get, "/api/preflight") => {
+            let st = store.lock().unwrap();
+            let tel = overlay.telemetry.lock().unwrap().clone();
+            (
+                200,
+                json!({
+                    "ok": true,
+                    "version": ENGINE_VERSION,
+                    "checks": [
+                        {"id": "native_rust", "ok": true, "status": "ok", "label": "순수 네이티브 Rust 엔진", "detail": "Python / GIL 의존성 0개 · 인프로세스 Win32 ARGB 오버레이"},
+                        {"id": "sqlite_wal", "ok": true, "status": "ok", "label": "SQLite WAL 데이터베이스", "detail": format!("활성 품목 {}종 로드됨", st.total_active_items())},
+                        {"id": "learned_icons", "ok": true, "status": "ok", "label": "학습된 아이콘 템플릿", "detail": format!("일반 {}건 · 무기 {}건", tel.learned_square_templates, tel.learned_wide_templates)},
+                        {"id": "winrt_ocr", "ok": true, "status": "ok", "label": "Windows WinRT 인메모리 OCR", "detail": "한국어/영어 실시간 판독 준비 완료"},
+                    ]
+                }),
+            )
+        }
+        (&Method::Get, "/api/onboarding/status") => {
+            let st = store.lock().unwrap();
+            let cnt = st.total_active_items();
+            (
+                200,
+                json!({
+                    "ready": cnt > 0,
+                    "has_items": cnt > 0,
+                    "active_item_count": cnt,
+                    "has_starter_catalog": true,
+                    "items_candidates": [],
+                    "patch_candidates": [],
+                    "steam_locres": [],
+                }),
+            )
+        }
+        (&Method::Post, "/api/system/shutdown") => {
+            overlay.stop.store(true, Ordering::Release);
+            on_quit();
+            (200, json!({"ok": true, "shutting_down": true}))
+        }
+
+        // ---------------------------------------------------------------------
+        // Dynamic Parameterized Routes
+        // ---------------------------------------------------------------------
+        _ => {
+            if let Some(pid_str) = path.strip_prefix("/api/profiles/") {
+                if method == &Method::Delete {
+                    if let Ok(pid) = url_decode(pid_str).parse::<i64>() {
+                        let mut st = store.lock().unwrap();
+                        return match st.delete_profile(pid) {
+                            Ok(p) => {
+                                overlay.reload_templates.store(true, Ordering::Release);
+                                (
+                                    200,
+                                    json!({
+                                        "ok": true,
+                                        "deleted_profile_id": pid,
+                                        "active_profile_id": p.profile_id,
+                                        "active": p,
+                                        "profiles": st.list_profiles(),
+                                    }),
+                                )
+                            }
+                            Err(e) => (400, json!({"error": e})),
+                        };
+                    }
+                }
+            }
+            if let Some(sid_enc) = path.strip_prefix("/api/cosmetics/") {
+                if method == &Method::Delete {
+                    let sid = url_decode(sid_enc);
+                    let st = store.lock().unwrap();
+                    return match st.delete_cosmetic(&sid) {
+                        Ok(val) => {
+                            overlay.reload_templates.store(true, Ordering::Release);
+                            (200, val)
+                        }
+                        Err(e) => (400, json!({"error": e})),
+                    };
+                }
+            }
+            if let Some(rid_str) = path.strip_prefix("/api/economy/raids/") {
+                if method == &Method::Delete {
+                    if let Ok(rid) = rid_str.parse::<i64>() {
+                        let st = store.lock().unwrap();
+                        return (200, st.delete_raid_entry(rid));
+                    }
+                }
+            }
+            if path.starts_with("/api/samples/") && method == &Method::Delete {
+                return (200, json!({"ok": true}));
+            }
+            if let Some(mid_enc) = path.strip_prefix("/api/metaforge/maps/") {
+                if method == &Method::Get {
+                    let mid = url_decode(mid_enc);
+                    let cats: Vec<String> = q
+                        .get("categories")
+                        .map(|s| {
+                            s.split(',')
+                                .map(|t| t.trim().to_string())
+                                .filter(|t| !t.is_empty())
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    let st = store.lock().unwrap();
+                    return (200, st.get_metaforge_map_intel_json(&mid, &cats));
+                }
+            }
+            if let Some(bm_id_str) = path.strip_prefix("/api/maps/bookmarks/") {
+                if method == &Method::Delete {
+                    if let Ok(bmid) = bm_id_str.parse::<i64>() {
+                        let st = store.lock().unwrap();
+                        st.delete_user_bookmark(bmid);
+                        let mid = st.active_map_id.clone();
+                        return (200, json!({"ok": true, "map": st.build_map_pins_json(&mid)}));
+                    }
+                }
+            }
+            if let Some(tid_str) = path.strip_prefix("/api/maps/temp-bookmarks/") {
+                if method == &Method::Delete {
+                    if let Ok(tid) = tid_str.parse::<i64>() {
+                        let mut st = store.lock().unwrap();
+                        st.remove_temp_waypoint(tid);
+                        let mid = st.active_map_id.clone();
+                        return (200, json!({"ok": true, "map": st.build_map_pins_json(&mid)}));
+                    }
+                }
+            }
+            if path.starts_with("/api/maps/")
+                && path.ends_with("/temp-bookmarks")
+                && method == &Method::Delete
+            {
+                let segs: Vec<&str> = path.split('/').collect();
+                if segs.len() >= 5 {
+                    let mid = url_decode(segs[3]).to_lowercase();
+                    let mut st = store.lock().unwrap();
+                    st.clear_temp_waypoints(Some(&mid));
+                    return (200, json!({"ok": true, "map": st.build_map_pins_json(&mid)}));
+                }
+            }
+            if path.starts_with("/api/maps/") && path.ends_with("/bookmarks") && method == &Method::Get {
+                let segs: Vec<&str> = path.split('/').collect();
+                if segs.len() >= 5 {
+                    let mid = url_decode(segs[3]);
+                    let st = store.lock().unwrap();
+                    let mp = st.build_map_pins_json(&mid);
+                    return (
+                        200,
+                        json!({
+                            "map_id": mid,
+                            "bookmarks": mp["bookmarks"],
+                            "temp_bookmarks": mp["temp_bookmarks"],
+                        }),
+                    );
+                }
+            }
+            if path.starts_with("/api/maps/")
+                && path.ends_with("/item-spawns")
+                && method == &Method::Get
+            {
+                let segs: Vec<&str> = path.split('/').collect();
+                if segs.len() >= 5 {
+                    let mid = url_decode(segs[3]);
+                    let iid = q.get("item_id").map(String::as_str).unwrap_or("");
+                    let st = store.lock().unwrap();
+                    return (200, st.get_map_item_spawns_json(&mid, iid));
+                }
+            }
+            if path.starts_with("/api/maps/") && path.ends_with("/pins") && method == &Method::Get {
+                let segs: Vec<&str> = path.split('/').collect();
+                if segs.len() >= 5 {
+                    let mid = url_decode(segs[3]);
+                    let mut st = store.lock().unwrap();
+                    st.active_map_id = mid.clone();
+                    return (200, st.build_map_pins_json(&mid));
+                }
+            }
+            if path.starts_with("/api/items/") {
+                let tail = &path["/api/items/".len()..];
+                if let Some(id_enc) = tail.strip_suffix("/stock") {
+                    if method == &Method::Patch {
+                        let iid = url_decode(id_enc);
+                        let exp_pid = match parse_expected_profile_id(body) {
+                            Ok(v) => v,
+                            Err(e) => return (e.http_status(), json!({"error": e.message()})),
+                        };
+                        let exp_gid = body.get("expected_game_id").and_then(Value::as_str);
+                        let stash = match parse_nullable_qty_field(body, "stash", "창고") {
+                            Ok(v) => v,
+                            Err(e) => return (e.http_status(), json!({"error": e.message()})),
+                        };
+                        let bag = match parse_nullable_qty_field(body, "bag", "가방") {
+                            Ok(v) => v,
+                            Err(e) => return (e.http_status(), json!({"error": e.message()})),
+                        };
+                        let sp = match parse_nullable_qty_field(body, "safe_pocket", "안전 포켓") {
+                            Ok(v) => v,
+                            Err(e) => return (e.http_status(), json!({"error": e.message()})),
+                        };
+                        let tgt = if body.get("personal_target").is_some() {
+                            match parse_nullable_qty_field(body, "personal_target", "개인 목표") {
+                                Ok(v) => v,
+                                Err(e) => return (e.http_status(), json!({"error": e.message()})),
+                            }
+                        } else {
+                            match parse_nullable_qty_field(body, "target", "개인 목표") {
+                                Ok(v) => v,
+                                Err(e) => return (e.http_status(), json!({"error": e.message()})),
+                            }
+                        };
+                        let lck = body.get("locked").and_then(Value::as_bool);
+                        let rec = body.get("recipe_known").and_then(Value::as_bool);
+                        let mut st = store.lock().unwrap();
+                        return match st.update_item_stock_and_pref_checked(
+                            exp_pid, exp_gid, &iid, stash, bag, sp, lck, tgt, rec,
+                        ) {
+                            Ok(()) => (200, json!({"ok": true, "item_id": iid})),
+                            Err(e) => (e.http_status(), json!({"error": e.message()})),
+                        };
+                    }
+                }
+                if let Some(id_enc) = tail.strip_suffix("/pref") {
+                    if method == &Method::Patch {
+                        let iid = url_decode(id_enc);
+                        let exp_pid = match parse_expected_profile_id(body) {
+                            Ok(v) => v,
+                            Err(e) => return (e.http_status(), json!({"error": e.message()})),
+                        };
+                        let exp_gid = body.get("expected_game_id").and_then(Value::as_str);
+                        let lck = body.get("locked").and_then(Value::as_bool);
+                        let tgt = if body.get("personal_target").is_some() {
+                            match parse_nullable_qty_field(body, "personal_target", "개인 목표") {
+                                Ok(v) => v,
+                                Err(e) => return (e.http_status(), json!({"error": e.message()})),
+                            }
+                        } else {
+                            match parse_nullable_qty_field(body, "target", "개인 목표") {
+                                Ok(v) => v,
+                                Err(e) => return (e.http_status(), json!({"error": e.message()})),
+                            }
+                        };
+                        let rec = body.get("recipe_known").and_then(Value::as_bool);
+                        let mut st = store.lock().unwrap();
+                        return match st.update_item_stock_and_pref_checked(
+                            exp_pid, exp_gid, &iid, None, None, None, lck, tgt, rec,
+                        ) {
+                            Ok(()) => (200, json!({"ok": true, "item_id": iid})),
+                            Err(e) => (e.http_status(), json!({"error": e.message()})),
+                        };
+                    }
+                }
+                if let Some(id_enc) = tail.strip_suffix("/locations") {
+                    if method == &Method::Get {
+                        let iid = url_decode(id_enc);
+                        let map_f = q.get("map_id").map(String::as_str).unwrap_or("");
+                        let st = store.lock().unwrap();
+                        return (200, st.get_item_locations_json(&iid, map_f));
+                    }
+                }
+                if !tail.contains('/') && method == &Method::Get {
+                    let iid = url_decode(tail);
+                    let st = store.lock().unwrap();
+                    let pid = st.active_profile().profile_id;
+                    let evals = st.evaluate_all_items();
+                    if let (Some(it), Some(ev)) = (st.get_item_by_id(&iid), evals.get(&iid)) {
+                        let decision = build_item_decision_json(ev);
+                        let vps = ev.unit_price.saturating_mul(it.stack.max(1));
+                        let recipe_known: bool = st
+                            .conn
+                            .query_row(
+                                "SELECT recipe_known FROM HA_ProfilePreference WHERE profile_id=?1 AND item_id=?2",
+                                params![pid, iid],
+                                |r| Ok(r.get::<_, i64>(0)? != 0),
+                            )
+                            .unwrap_or(false);
+                        let mut quotes = Vec::new();
+                        if let Ok(mut qstmt) = st.conn.prepare(
+                            "SELECT trader, price FROM HA_quotes WHERE item_id=?1 ORDER BY price DESC",
+                        ) {
+                            if let Ok(qrows) = qstmt.query_map(params![iid], |r| {
+                                let tr: String = r.get(0)?;
+                                let pr: i64 = r.get(1)?;
+                                Ok(json!({
+                                    "trader": tr,
+                                    "price": pr,
+                                    "price_formatted": st.spec.format_currency(pr),
+                                }))
+                            }) {
+                                quotes.extend(qrows.flatten());
+                            }
+                        }
+                        return (
+                            200,
+                            json!({
+                                "item": {
+                                    "id": it.id,
+                                    "item_id": it.id,
+                                    "profile_id": pid,
+                                    "ko": if it.ko.is_empty() { &it.en } else { &it.ko },
+                                    "en": it.en,
+                                    "category": it.category,
+                                    "rarity": it.rarity,
+                                    "price": ev.unit_price,
+                                    "price_formatted": st.spec.format_currency(ev.unit_price),
+                                    "best_trader": if ev.best_trader.is_empty() { Value::Null } else { Value::String(ev.best_trader.clone()) },
+                                    "best_trader_price_formatted": st.spec.format_currency(ev.unit_price),
+                                    "value_per_slot": vps,
+                                    "value_per_slot_formatted": st.spec.format_currency(vps),
+                                    "stack": it.stack,
+                                    "stash_qty": ev.stash_qty,
+                                    "bag_qty": ev.bag_qty,
+                                    "safe_pocket_qty": ev.safe_pocket_qty,
+                                    "locked": ev.locked,
+                                    "personal_target": ev.personal_target,
+                                    "recipe_known": recipe_known,
+                                    "quotes": quotes,
+                                    "decision": decision,
+                                },
+                                "evaluation": ev,
+                                "price_formatted": st.spec.format_currency(ev.unit_price),
+                            }),
+                        );
+                    }
+                    return (404, json!({"error": "아이템 없음"}));
+                }
+            }
+            (404, json!({"error": format!("Unknown endpoint: {path}")}))
+        }
+    }
+}

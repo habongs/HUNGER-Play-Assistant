@@ -22,6 +22,7 @@ export const api = {
   profiles: () => request("GET", "/api/profiles"),
   createProfile: (payload) => request("POST", "/api/profiles", payload),
   switchProfile: (profile_id) => request("POST", "/api/profiles/switch", { profile_id }),
+  deleteProfile: (profile_id) => request("DELETE", `/api/profiles/${encodeURIComponent(profile_id)}`),
   categories: () => request("GET", "/api/categories"),
   items: (params = {}) => {
     const sp = new URLSearchParams();
@@ -44,6 +45,8 @@ export const api = {
   },
   updateQuestStatus: (quest_key, state) => request("PATCH", "/api/quests/status", { quest_key, state }),
   autoSyncQuests: () => request("POST", "/api/quests/auto-sync", {}),
+  resetQuests: (payload = {}) => request("POST", "/api/quests/reset", payload),
+  undoQuests: (payload = {}) => request("POST", "/api/quests/undo", payload),
   equipment: (params = {}) => {
     const sp = new URLSearchParams();
     for (const [k, v] of Object.entries(params)) {
@@ -55,9 +58,11 @@ export const api = {
   growth: () => request("GET", "/api/growth"),
   masteryPlan: () => request("GET", "/api/growth/mastery-plan"),
   setActiveBuild: (build_id) => request("POST", "/api/growth/build", { build_id }),
+  setWeaponPreference: (weapon_pref) => request("POST", "/api/growth/weapon-pref", { weapon_pref }),
   saveXp: (payload) => request("POST", "/api/growth/xp", payload),
   setSkillRank: (skill_id, rank) => request("PATCH", "/api/growth/skill", { skill_id, rank }),
   recordQuote: (payload) => request("POST", "/api/economy/quotes", payload),
+  shopStatus: () => request("GET", "/api/economy/shop-status"),
   raids: (limit = 40) => request("GET", `/api/economy/raids?limit=${encodeURIComponent(limit)}`),
   recordRaid: (payload) => request("POST", "/api/economy/raids", payload),
   deleteRaid: (raid_id) => request("DELETE", `/api/economy/raids/${encodeURIComponent(raid_id)}`),
@@ -82,6 +87,8 @@ export const api = {
   stashSyncPreview: (payload = {}) => request("POST", "/api/stash/sync-preview", payload),
   stashSyncCommit: () => request("POST", "/api/stash/sync-commit", {}),
   stashSyncUndo: () => request("POST", "/api/stash/sync-undo", {}),
+  mirrorBoard: () => request("GET", "/api/mirror/board"),
+  configureMirrorBoard: (payload) => request("POST", "/api/mirror/config", payload),
   samples: () => request("GET", "/api/samples"),
   setSampleHotkey: (payload) => request("POST", "/api/samples/hotkey", payload),
   setSampleWatch: (payload) => request("POST", "/api/samples/watch", payload),
@@ -94,10 +101,14 @@ export const api = {
   mapBookmarks: (map_id) => request("GET", `/api/maps/${encodeURIComponent(map_id)}/bookmarks`),
   saveMapBookmark: (payload) => request("POST", "/api/maps/bookmarks", payload),
   deleteMapBookmark: (bookmark_id) => request("DELETE", `/api/maps/bookmarks/${encodeURIComponent(bookmark_id)}`),
+  saveTempMapBookmark: (payload) => request("POST", "/api/maps/temp-bookmarks", payload),
+  deleteTempMapBookmark: (temp_id) => request("DELETE", `/api/maps/temp-bookmarks/${encodeURIComponent(temp_id)}`),
+  clearTempMapBookmarks: (map_id) => request("DELETE", `/api/maps/${encodeURIComponent(map_id)}/temp-bookmarks`),
   overlaySettings: () => request("GET", "/api/settings/overlay"),
   updateOverlaySettings: (payload) => request("POST", "/api/settings/overlay", payload),
   triage: () => request("GET", "/api/triage"),
   depositTriage: (payload = {}) => request("POST", "/api/triage/deposit", payload),
+  settleRaid: (payload = {}) => request("POST", "/api/triage/settle", payload),
   preflight: () => request("GET", "/api/preflight"),
   hub: () => request("GET", "/api/hub"),
   acknowledgeHub: (payload) => request("POST", "/api/hub/acknowledge", payload),
@@ -130,4 +141,19 @@ export const api = {
   aiHistory: (limit = 10) => request("GET", `/api/ai/history?limit=${encodeURIComponent(limit)}`),
   aiUndo: (payload = {}) => request("POST", "/api/ai/undo", payload),
   createDesktopShortcut: (payload = {}) => request("POST", "/api/system/desktop-shortcut", payload),
+  exportPersonalBackup: () => request("GET", "/api/backup/export"),
+  importPersonalBackup: (payload) => request("POST", "/api/backup/import", payload),
+  itemLocations: (id, map_id = "") =>
+    request("GET", `/api/items/${encodeURIComponent(id)}/locations${map_id ? `?map_id=${encodeURIComponent(map_id)}` : ""}`),
+  searchLocationItems: (params = {}) => {
+    const sp = new URLSearchParams();
+    for (const [k, v] of Object.entries(params)) {
+      if (v !== "" && v !== null && v !== undefined) sp.set(k, String(v));
+    }
+    const qs = sp.toString();
+    return request("GET", `/api/items/locations/search${qs ? `?${qs}` : ""}`);
+  },
+  mapItemSpawns: (map_id, item_id) =>
+    request("GET", `/api/maps/${encodeURIComponent(map_id)}/item-spawns?item_id=${encodeURIComponent(item_id)}`),
+  importLocationHtml: (payload) => request("POST", "/api/items/locations/import", payload),
 };

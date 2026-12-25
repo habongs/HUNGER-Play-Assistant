@@ -1,0 +1,56 @@
+web service with fresh 24 starter items + Test one generic item price 100
+hub {'active_acknowledged': True, 'active_game_id': 'hunger', 'active_item_count': 25, 'must_show_hub': False}
+reject only profile deletion 400
+fencing 1 request 200 [(1, 'mastery_arms_fencing', 1)]
+egg {'evaluation': {'action_label': '여유 시 미리 비축 권장', 'active_quest_missing': 0, 'active_quest_required': 0, 'active_quest_unknown': False, 'active_quests': [], 'badge_short': '미', 'bag_qty': None, 'best_trader': '', 'color_hex': '#FBBF24', 'cosmetic_need_qty': 0, 
+input (200, {'item_id': 'Test', 'ok': True}) (200, {'item_id': 'Test', 'ok': True})
+detail 200 {'evaluation': {'action_label': '가방 여유 시 획득 / 교체 가능', 'active_quest_missing': 0, 'active_quest_required': 0, 'active_quest_unknown': False, 'active_quests': [], 'badge_short': '', 'bag_qty': 3, 'best_trader': '', 'color_hex': '#C0C9D1', 'cosmetic_nee
+decision {'action_label': '가방 여유 시 획득 / 교체 가능', 'headline': '검증품 · 일반', 'locked': False, 'personal_target': 3, 'protected_qty': 3, 'safe_dispose_qty': 0, 'tier': 'neutral'}
+triage 200 {'est_sell_formatted': '300동', 'est_sell_total': 300, 'has_bag_items': True, 'keep_stash': [], 'safe_sell': [{'bag_qty': 3, 'best_trader': None, 'color_hex': '#C0C9D1', 'est_value': 300, 'est_value_formatted': '300동', 'headline': '검증품 · 일반', 'item_id': 'Test', 'ko': '검증품', 'name_ko': '검증품', 'reason': '가방 여유 시 획득 / 교체 가능', 'safe_pocket_qty': 0, 'stash_qty': 0, 'unit_price': 100}], 'total_bag_kinds': 1, 'turn_in': [], 'verify_needed': []}
+lock control (200, {'item_id': 'Test', 'ok': True})
+triage locked (200, {'est_sell_formatted': '0동', 'est_sell_total': 0, 'has_bag_items': True, 'keep_stash': [{'bag_qty': 3, 'best_trader': None, 'color_hex': '#53F291', 'est_value': 300, 'est_value_formatted': '300동', 'headline': '검증품 · 개인 잠금 보호', 'item_id': 'Test', 'ko': '검증품', 'name_ko': '검증품', 'reason': '보관/획득 우선', 'safe_pocket_qty': 0, 'st
+combined edit requested goal 8 + locked on (200, {'item_id': 'Test', 'ok': True}) [(3, 0, 0)]
+four off request 200 {'compass_hud_enabled': False, 'hotkey_hud_enabled': False, 'map_auto_open': False, 'compass_show_quests': False}
+health (200, {'active_profile_id': 1, 'db_revision': 'p1:dv2:ep0:m12', 'game': {'always_ocr_categories': ['Recipes', 'LoreItems'], 'anti_
+economy/raids (200, {'raids': [], 'summary': {'avg_net_formatted': '0동', 'avg_net_profit': 0, 'extracted_count': 0, 'survival_rate_pct': 0.0, 't
+backup/export (200, {'app_version': '4.2.1-native', 'cosmetics': [{'can_craft_now': False, 'character_key': 'all', 'ingredients': [{'bag_qty': 0
+items/locations/search?q=egg (200, {'items': [{'category': 'Consumables', 'en': 'Fresh Egg', 'item_id': 'ID_Food_FreshEgg', 'ko': '신선한 달걀', 'spot_count': 59}],
+cosmetics (200, {'cosmetics': [{'can_craft_now': False, 'character_key': 'all', 'ingredients': [{'bag_qty': 0, 'item_id': 'ID_Uncommon_Tanne
+briefing [5, 686, 686] PRE-RAID TACTICAL BRIEFING 원정지 선택 대기 (진행 의뢰 0건) 진행 중 의뢰 선택 대기 (퀘스트 & 지도 탭에서 의뢰 상태를 선택하세요) 지도 & 의뢰 열기 자크 다리 Jacques Bridge 진행 퀘스트 0건 사를라 농장 Sarlat Farm 진행 퀘스트 0건 어두운 숲 Sombre Forest 진행 퀘스트 0건
+quests [93, 686, 6465] 스토리 체인 진행 중만 전체 (일간/주간 포함) 🔄 일퀘 리셋 ↩ 되돌리기 완료·선행 퀘스트 펼치기 엘루아즈 메인 #1 탐험 따뜻한 환영 · 엘루아즈 💡 샤토 내 거점 상인(루이·피로·스위트 씨) 해금 선행 단계입니다. 완료 즉시 세 상인의 초반 체인 의뢰를 한꺼번에 수주해 첫 출격 동선을 묶으세요. 진행 중 추적기 고정 목표 충족 제출 
+growth [98, 686, 3537] 경험치 · 프레스티지 현황 다음 해금: Lv.3 (+2Lv) — 캐릭터 패시브 능력 자동 해금 Lv.1 · P0 현재 경험치 미동기화 (인게임 경험치 탭에서 [ 키 누르기) 레벨 프레스티지 저장 인게임 [ 키로 능력·숙련·경험치·직업 통합 동기화 가브리엘 · 능력 선행 & 추천 조합 균형형 생존자 · Lv3 질주 이동속도 +6%(Charg
+stash [111, 686, 1825] 보조 모니터 실시간 인벤토리 격자 미러 보드 미러 보드 ON · 인게임 오버레이 OFF 상태에서도 F4/웹 스캔 공존 작동 게임에서 창고·무기함·가방·상자를 열거나(F6 ON 시 자동) F4 / [지금 미러 스캔]을 누르면 2D 격자가 그대로 미러링됩니다. 지금 미러 스캔 미러 보드 끄기 전체 분류 Armor Consumables Gene
+page errors [] HTTP errors [(404, '/api/maps/sarlat_farm/image')]
+backup keys ['app_version', 'cosmetics', 'format', 'game_id', 'map_bookmarks', 'profiles', 'quest_progress', 'stash_inventory', 'user_skills', 'vision_templates'] contains pocket False
+export legacy format 400
+settle 사망 200 ([(1, 'bag', 2), (1, 'stash', 5)], [('{"Test":1}',)], 0) -> ([(1, 'bag', 0), (1, 'stash', 5)], [('{"Test":1}',)], 1)
+settle 사망 200 ([(1, 'bag', 0), (1, 'stash', 5)], [('{"Test":1}',)], 1) -> ([(1, 'bag', 0), (1, 'stash', 5)], [('{"Test":1}',)], 2)
+settle 미확인 200 ([(1, 'bag', 2), (1, 'stash', 5)], [('{"Test":1}',)], 2) -> ([(1, 'bag', 0), (1, 'stash', 7)], [('{"Test":1}',)], 3)
+settle 탈출 200 ([(1, 'bag', 2), (1, 'stash', 5)], [('{"Test":1}',)], 3) -> ([(1, 'bag', 0), (1, 'stash', 7)], [('{"Test":1}',)], 4)
+same game restore 200 ([(1, 'bag', 2), (1, 'stash', 5)], [('{}',)], 4)
+stash + invalid bag (400, '{"error":"수량은 0 이상이어야 합니다."}') [(1, 'bag', 2), (1, 'stash', 12)]
+negative goal (200, {'item_id': 'Test', 'ok': True}) [(-1,)]
+before stale (200, {'item_id': 'Test', 'ok': True}) [(1, 'bag', 2), (1, 'stash', 5)]
+created 200 current 200 2
+stale update targeting 1 while B active (200, {'item_id': 'Test', 'ok': True}) [(1, 'bag', 2), (1, 'stash', 5), (2, 'stash', 99)]
+stale raid target 1 current 2 200 [(1, 'bag', 2), (1, 'stash', 5), (2, 'bag', 0), (2, 'stash', 99)]
+switch back 200
+delete second profile 200 [(1, 'bag', 2), (1, 'stash', 5)]
+simulated bag write failure target 8/4 (200, {'item_id': 'Test', 'ok': True}) [(1, 'bag', 2), (1, 'stash', 8)]
+offset 0 total 450 len 180 head ['ID_Common_LatchHook', 'Test'] same as first True
+offset 180 total 450 len 180 head ['ID_Common_LatchHook', 'Test'] same as first True
+offset 360 total 450 len 180 head ['ID_Common_LatchHook', 'Test'] same as first True
+select tarkov via hub/acknowledge 200 actual: hunger items 450
+select tarkov via games/select 200 actual: tarkov items 3
+foreign backup merge 200 Test data in target export [{'item_id': 'Test', 'location': 'stash', 'owned_qty': 5, 'profile_id': 1}, {'item_id': 'Test', 'location': 'bag', 'owned_qty': 2, 'profile_id': 1}]
+foreign backup replace 200 Test data in target export [{'item_id': 'Test', 'location': 'stash', 'owned_qty': 5, 'profile_id': 1}, {'item_id': 'Test', 'location': 'bag', 'owned_qty': 2, 'profile_id': 1}]
+target pre-import file backup contents
+backup bytes 3018752 tables 28
+backup bytes 4096 tables 0
+test result 
+running 1 test
+test isolated_web ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 8.17s
+
+

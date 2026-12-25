@@ -13,6 +13,11 @@ import re
 from typing import Any
 
 from core import vision_ops as cv2
+from core.canonical_dictionary import (
+    load_entity_alias_index,
+    resolve_canonical_entity,
+    split_bilingual_smart,
+)
 from core.profession_cosmetics import (
     PROF_DISPLAY_KO,
     PROF_SHORT_KO,
@@ -62,48 +67,80 @@ def _compact_ko(text: str) -> str:
 
 
 def resolve_item_name_for_scan(store, raw_name: str) -> tuple[str, str] | None:
-    """Resolve an OCR-read Korean/English item name to ``(item_id, name_ko)`` cleanly.
+    """Resolve an OCR-read Korean/English/Bilingual item name to ``(item_id, name_ko)`` cleanly.
 
-    Never guesses weak matches (< 0.82 similarity) to prevent polluting cosmetic/recipe tables.
+    Never guesses weak matches (< 0.80 similarity) to prevent polluting cosmetic/recipe tables.
     """
     cleaned = _CLEAN_SUFFIX_RE.sub("", _CLEAN_PREFIX_RE.sub("", (raw_name or "").strip())).strip()
     if len(cleaned) < 2:
         return None
-    target_cmp = _compact_ko(cleaned)
-    if len(target_cmp) < 2:
-        return None
 
+    ko_part, en_part, is_closed = split_bilingual_smart(cleaned)
     cache = store._rec_cache
     cache.ensure_loaded()
-    # 1. Exact compacted match on ko / base_ko / en
-    exact_hits: list[tuple[str, str]] = []
-    for iid, item in cache.items.items():
-        if iid.startswith("Tutorial_"):
-            continue
-        for cand in (item.get("ko", ""), item.get("base_ko", ""), item.get("en", "")):
-            if cand and _compact_ko(cand) == target_cmp:
-                exact_hits.append((iid, item["ko"]))
-                break
-    if len(exact_hits) == 1:
-        return exact_hits[0]
-    if exact_hits:
-        # Prefer non-Recipe exact match if ambiguous
-        non_rec = [h for h in exact_hits if cache.items[h[0]].get("category") != "Recipes"]
-        if len(non_rec) == 1:
-            return non_rec[0]
-        return exact_hits[0]
 
-    # 2. Check aliases table (exact normalized)
-    row = store.db.execute(
-        """SELECT a.id, i.ko FROM aliases a JOIN items i ON i.id = a.id
-           WHERE i.active = 1 AND REPLACE(LOWER(a.name), ' ', '') = ?
-           LIMIT 2""",
-        (target_cmp,),
-    ).fetchall()
-    if len(row) == 1:
-        return str(row[0]["id"]), str(row[0]["ko"])
+    def _pick_unique(hits: list[tuple[str, str]]) -> tuple[str, str] | None:
+        if len(hits) == 1:
+            return hits[0]
+        if hits:
+            non_rec = [h for h in hits if cache.items[h[0]].get("category") != "Recipes"]
+            if len(non_rec) == 1:
+                return non_rec[0]
+            return hits[0]
+        return None
 
-    # 3. High-confidence fuzzy match (handles minor WinRT OCR typos like '걸쇠 갈고리' / '삼베 원단 한 필')
+    # 0. Canonical parenthesized `(English)` anchor: survives any Korean patch re-translation or Korean OCR typo!
+    if is_closed and en_part:
+        en_cmp = _compact_ko(en_part)
+        if len(en_cmp) >= 2:
+            en_hits = [
+                (iid, item["ko"])
+                for iid, item in cache.items.items()
+                if not iid.startswith("Tutorial_") and _compact_ko(item.get("en", "")) == en_cmp
+            ]
+            picked_en = _pick_unique(en_hits)
+            if picked_en is not None:
+                return picked_en
+
+    # 1. Exact compacted match on ko / base_ko / en (tries both full cleaned string and stripped ko_part)
+    candidate_queries: list[str] = []
+    for q_raw in (cleaned, ko_part):
+        qc = _compact_ko(q_raw)
+        if len(qc) >= 2 and qc not in candidate_queries:
+            candidate_queries.append(qc)
+    if not candidate_queries:
+        return None
+
+    for q_cmp in candidate_queries:
+        exact_hits: list[tuple[str, str]] = []
+        for iid, item in cache.items.items():
+            if iid.startswith("Tutorial_"):
+                continue
+            for cand in (item.get("ko", ""), item.get("base_ko", ""), item.get("en", "")):
+                if cand and _compact_ko(cand) == q_cmp:
+                    exact_hits.append((iid, item["ko"]))
+                    break
+        picked = _pick_unique(exact_hits)
+        if picked is not None:
+            return picked
+
+    # 2. Canonical Dictionary & aliases table (exact normalized)
+    dict_cid, _dsrc = resolve_canonical_entity(store.db, "item", cleaned)
+    if dict_cid and dict_cid in cache.items and not dict_cid.startswith("Tutorial_"):
+        return dict_cid, str(cache.items[dict_cid]["ko"])
+
+    for q_cmp in candidate_queries:
+        row = store.db.execute(
+            """SELECT a.id, i.ko FROM aliases a JOIN items i ON i.id = a.id
+               WHERE i.active = 1 AND REPLACE(LOWER(a.name), ' ', '') = ?
+               LIMIT 2""",
+            (q_cmp,),
+        ).fetchall()
+        if len(row) == 1:
+            return str(row[0]["id"]), str(row[0]["ko"])
+
+    # 3. High-confidence fuzzy match on Korean base text (handles minor WinRT OCR typos)
+    fuzzy_cmp = _compact_ko(ko_part) or candidate_queries[0]
     best_score = 0.0
     best_hit: tuple[str, str] | None = None
     second_score = 0.0
@@ -114,7 +151,7 @@ def resolve_item_name_for_scan(store, raw_name: str) -> tuple[str, str] | None:
         kc = _compact_ko(ko)
         if not kc:
             continue
-        score = SequenceMatcher(None, target_cmp, kc).ratio()
+        score = SequenceMatcher(None, fuzzy_cmp, kc).ratio()
         if score > best_score:
             second_score = best_score
             best_score = score
@@ -144,17 +181,26 @@ def detect_cosmetic_or_crafting_screen(ocr_boxes: list[dict], shape: tuple[int, 
         return "chateau_crafting"
 
     # 2. Appearance ('외형') screen
-    if any(tok in joined for tok in ("재료 추가", "외형 제작", "성장 외형", "발견 외형", "도안 발견")):
+    if any(tok in joined for tok in ("재료 추가", "외형 제작", "성장 외형", "발견 외형", "도안 발견", "도안 필요")):
         return "cosmetic"
     top_nav = " ".join(str(b.get("text") or "") for b in ocr_boxes if float(b.get("y", 0)) < h * 0.10)
+    body_only = " ".join(str(b.get("text") or "") for b in ocr_boxes if float(b.get("y", 0)) >= h * 0.10)
     left_hdr = " ".join(
         str(b.get("text") or "")
         for b in ocr_boxes
-        if float(b.get("x", 0)) < w * 0.30 and float(b.get("y", 0)) < h * 0.25
+        if float(b.get("x", 0)) < w * 0.36 and float(b.get("y", 0)) < h * 0.28
     )
-    if "외형" in top_nav and any(tok in left_hdr for tok in ("의상", "가방", "무기", "휘장")):
-        # Make sure it's not inventory/mastery/abilities
-        if not any(tok in joined for tok in ("소지품", "공구 벨트", "보관 무기", "숙련 포인트")):
+    has_hide_detail = any(
+        ("상세 정보" in str(b.get("text") or "") or "상세정보" in str(b.get("text") or ""))
+        for b in ocr_boxes
+        if float(b.get("x", 0)) > w * 0.62 and float(b.get("y", 0)) > h * 0.88
+    )
+    # Note: WinRT often reads dimmed/active top tab '외형' as '의형'; exclude only non-Appearance body UIs (never top-bar '소지품'!)
+    if ("외형" in top_nav or "의형" in top_nav) and (
+        has_hide_detail
+        or any(tok in left_hdr for tok in ("의상", "복장", "가방", "배낭", "무기", "소총", "권총", "근접", "휘장"))
+    ):
+        if not any(tok in body_only for tok in ("공구 벨트", "보관 무기", "숙련 포인트", "용량")):
             return "cosmetic"
     return None
 
@@ -211,8 +257,74 @@ def parse_cosmetic_ingredient_lines(lines: list[str], store) -> list[dict[str, A
             iid, ko = hit
             if iid not in seen_ids:
                 seen_ids.add(iid)
-                out.append({"item_id": iid, "name_ko": ko, "required_qty": qty if (qty and qty >= 1) else None})
+                if qty == 0:
+                    # '×0' on HUNGER Appearance parchment means already consumed/deposited!
+                    out.append({"item_id": iid, "name_ko": ko, "required_qty": 1, "submitted_qty": 1, "consumed_ui": True})
+                else:
+                    out.append({"item_id": iid, "name_ko": ko, "required_qty": qty if (qty and qty >= 1) else None})
     return out
+
+
+def _analyze_cosmetic_parchment_card(bgr) -> tuple[bool, int, Any]:
+    """Detect bottom-right white '재료 추가' parchment card, count dark '◇✓' consumed rows, and mask consumed rows for clean OCR."""
+    import numpy as np
+
+    h, w = bgr.shape[:2]
+    card = bgr[int(h * 0.63) : int(h * 0.90), int(w * 0.69) : int(w * 0.97)]
+    if card.size == 0:
+        return False, 0, card
+    gray = card.mean(axis=2)
+    parch_ratio = float((gray >= 165).mean())
+    if parch_ratio < 0.22:
+        return False, 0, card
+
+    pxs = np.where((gray >= 165).mean(axis=0) >= 0.35)[0]
+    pys = np.where((gray >= 165).mean(axis=1) >= 0.35)[0]
+    if len(pxs) < 60 or len(pys) < 60:
+        return True, 0, card
+
+    y0_p, y1_p = int(pys[0]), int(pys[-1]) + 1
+    x0_p, x1_p = int(pxs[0]), int(pxs[-1]) + 1
+    pbox = card[y0_p:y1_p, x0_p:x1_p].copy()
+    ph, pw = pbox.shape[:2]
+
+    ry0, ry1 = int(ph * 0.22), int(ph * 0.66)
+    rx0, rx1 = int(pw * 0.82), int(pw * 0.95)
+    istrip = pbox[ry0:ry1, rx0:rx1]
+    if istrip.size == 0:
+        return True, 0, pbox
+
+    b_c = istrip[:, :, 0].astype(np.int16)
+    g_c = istrip[:, :, 1].astype(np.int16)
+    r_c = istrip[:, :, 2].astype(np.int16)
+    # Dark neutral charcoal ink of '◇✓' (strictly excludes faint grey '+' and red ready-to-deposit '+')
+    dark_neutral = (r_c < 115) & (g_c < 115) & (b_c < 115) & (np.abs(r_c - g_c) <= 20)
+    row_cnt = dark_neutral.sum(axis=1)
+    ys_hit = np.where(row_cnt >= 2)[0]
+
+    clusters_y: list[int] = []
+    cur_group: list[int] = []
+    for yv in ys_hit:
+        yi = int(yv)
+        if not cur_group or yi - cur_group[-1] <= 12:
+            cur_group.append(yi)
+        else:
+            clusters_y.append(int(round(sum(cur_group) / len(cur_group))))
+            cur_group = [yi]
+    if cur_group:
+        clusters_y.append(int(round(sum(cur_group) / len(cur_group))))
+
+    # Paint consumed rows with clean parchment fill so struck-through '×0' text never confuses remaining-ingredient OCR
+    if clusters_y:
+        bg_med = np.median(pbox[max(0, int(ph * 0.20)) : min(ph, int(ph * 0.66)), int(pw * 0.55) : int(pw * 0.78)], axis=(0, 1)).astype(np.uint8)
+        half_band = max(14, int(ph * 0.068))
+        for cy_rel in clusters_y:
+            cy_abs = ry0 + cy_rel
+            by0 = max(int(ph * 0.19), cy_abs - half_band)
+            by1 = min(int(ph * 0.68), cy_abs + half_band)
+            pbox[by0:by1, int(pw * 0.04) : int(pw * 0.96)] = bg_med
+
+    return True, len(clusters_y), pbox
 
 
 def parse_crafting_material_lines(lines: list[str], store) -> list[dict[str, Any]]:
@@ -280,7 +392,7 @@ def _detect_character_from_text(text: str, fallback: str) -> str:
     return fallback
 
 
-def _detect_profession_from_text(text: str) -> str | None:
+def _detect_profession_from_text(text: str, store=None) -> str | None:
     low = (text or "").lower()
     compact = low.replace(" ", "")
     for pkey, aliases in _PROF_SCAN_ORDER:
@@ -288,6 +400,11 @@ def _detect_profession_from_text(text: str) -> str | None:
             al = a.lower()
             if al in low or al.replace(" ", "") in compact:
                 return pkey
+    if store is not None:
+        prof_idx = load_entity_alias_index(store.db, "profession")
+        for ck, cids in prof_idx.items():
+            if len(ck) >= 2 and len(cids) == 1 and ck in _compact_ko(text):
+                return next(iter(cids))
     return None
 
 
@@ -319,21 +436,27 @@ def scan_cosmetic_screen_bgr(
         if any(k in left_text.lower() for k in kws):
             slot_type = stype
             break
+    # Weapon, bag, and emblem cosmetics are shared account-wide across all characters
+    if slot_type in ("bag", "weapon", "emblem"):
+        char_key = "all"
 
     # Skin title sits at top-right (x: 64%..98%, y: 11%..22%)
     title_crop = bgr[int(h * 0.11) : int(h * 0.22), int(w * 0.64) : int(w * 0.98)]
     title_lines = _ocr_crop_simple(title_crop, scale=2, invert=False)
     title_joined = " ".join(title_lines)
 
+    has_parchment_card, consumed_checkmarks, cleaned_card_crop = _analyze_cosmetic_parchment_card(bgr)
+
     # Extract clean skin name (remove status suffixes like '도안 발견', '도안 필요', '보유 중')
-    status = "discovered"
-    if "성장 외형" in right_all_text:
+    combined_right = right_all_text + " " + title_joined
+    if "성장 외형" in combined_right:
         status = "locked_level"
-    elif "발견 외형" in right_all_text:
+    elif "발견 외형" in combined_right or "도안 필요" in combined_right or "도안필요" in combined_right:
         status = "locked_drop"
-    elif "재료 추가" in right_all_text or "외형 제작" in right_all_text or "도안 발견" in (right_all_text + " " + title_joined):
+    elif has_parchment_card or "재료 추가" in right_all_text or "외형 제작" in right_all_text or "도안 발견" in combined_right:
         status = "discovered"
-    elif any(tok in right_all_text for tok in ("장착", "적용됨", "착용 중")):
+    else:
+        # No white crafting card and no lock banner on Appearance screen -> already owned/crafted skin!
         status = "crafted"
 
     skin_name = ""
@@ -382,16 +505,75 @@ def scan_cosmetic_screen_bgr(
     elif status == "locked_drop":
         source_note = "발견 외형 · 원정 중 발견하거나 샤토에서 구매"
     elif status == "discovered":
-        # High-contrast white parchment card at bottom-right (x: 69%..97%, y: 63%..90%) at 3x scale
-        card_crop = bgr[int(h * 0.63) : int(h * 0.90), int(w * 0.69) : int(w * 0.97)]
-        card_lines = _ocr_crop_simple(card_crop, scale=3, invert=False)
+        # High-contrast white parchment card (with consumed '◇✓' rows masked out) at 3x scale
+        card_lines = _ocr_crop_simple(cleaned_card_crop, scale=3, invert=False)
         ingredients = parse_cosmetic_ingredient_lines(card_lines, store)
-        if not ingredients:
-            card_lines2 = _ocr_crop_simple(card_crop, scale=2, invert=False)
+        if not ingredients and consumed_checkmarks == 0:
+            card_lines2 = _ocr_crop_simple(cleaned_card_crop, scale=2, invert=False)
             ingredients = parse_cosmetic_ingredient_lines(card_lines2, store)
         source_note = "도안 발견 · [ 키 인게임 외형 스캔으로 재료 자동 등록"
     else:
         source_note = "제작/보유 완료 외형"
+
+    # Weapon skins in HUNGER display bare skin title on right ('슐라크') and weapon name on top-left ('숏소드')
+    # Match existing DB entry (e.g. '슐라크 - 숏소드') and reconcile consumed ('◇✓') vs remaining ingredients!
+    consumed_names: list[str] = []
+    if skin_name:
+        sk_ko_only, sk_en_only, sk_closed = split_bilingual_smart(skin_name)
+        norm_sk = _compact_ko(sk_ko_only or skin_name)
+        norm_sk_en = _compact_ko(sk_en_only) if (sk_closed and sk_en_only) else ""
+        existing_rows = store.db.execute(
+            "SELECT schema_id, name_ko, name_en, status FROM HA_CosmeticSchema WHERE character_key=? OR character_key='all'",
+            (char_key,),
+        ).fetchall()
+        matched_sid = ""
+        for er in existing_rows:
+            er_ko = str(er["name_ko"] or "")
+            er_en = str(er["name_en"] or "")
+            er_base = _compact_ko(er_ko.split(" - ", 1)[0])
+            er_en_base = _compact_ko(er_en.split(" - ", 1)[0])
+            if (
+                (norm_sk_en and (_compact_ko(er_en) == norm_sk_en or (er_en_base and er_en_base == norm_sk_en)))
+                or _compact_ko(er_ko) == norm_sk
+                or (er_base and er_base == norm_sk)
+            ):
+                matched_sid = str(er["schema_id"])
+                skin_name = er_ko
+                break
+        if not matched_sid and sk_ko_only:
+            skin_name = sk_ko_only
+        if matched_sid and status == "discovered":
+            prev_reqs = store.db.execute(
+                "SELECT item_id, required_qty, submitted_qty FROM HA_CosmeticRequirement WHERE schema_id=?",
+                (matched_sid,),
+            ).fetchall()
+            if prev_reqs:
+                prev_by_iid = {str(r["item_id"]): (r["required_qty"], int(r["submitted_qty"] or 0)) for r in prev_reqs}
+                active_by_iid = {str(i["item_id"]): i for i in ingredients if not i.get("consumed_ui")}
+                explicit_consumed = {str(i["item_id"]) for i in ingredients if i.get("consumed_ui")}
+                cache_items = store._rec_cache.items
+                merged_ings: list[dict[str, Any]] = []
+                for iid_p, (req_p, sub_p) in prev_by_iid.items():
+                    ko_p = cache_items.get(iid_p, {}).get("ko", iid_p)
+                    eff_req = req_p if (isinstance(req_p, int) and req_p >= 1) else 1
+                    if iid_p in explicit_consumed or (consumed_checkmarks > 0 and iid_p not in active_by_iid):
+                        merged_ings.append({"item_id": iid_p, "name_ko": ko_p, "required_qty": eff_req, "submitted_qty": eff_req})
+                        consumed_names.append(ko_p)
+                    elif iid_p in active_by_iid:
+                        act = active_by_iid[iid_p]
+                        q_act = act.get("required_qty")
+                        merged_ings.append({
+                            "item_id": iid_p,
+                            "name_ko": ko_p,
+                            "required_qty": q_act if (isinstance(q_act, int) and q_act >= 1) else req_p,
+                            "submitted_qty": 0,
+                        })
+                    else:
+                        merged_ings.append({"item_id": iid_p, "name_ko": ko_p, "required_qty": req_p, "submitted_qty": sub_p})
+                for iid_a, act in active_by_iid.items():
+                    if iid_a not in prev_by_iid:
+                        merged_ings.append(act)
+                ingredients = merged_ings
 
     updates: list[str] = []
     saved_id = ""
@@ -404,12 +586,16 @@ def scan_cosmetic_screen_bgr(
             status=status,
             unlock_level=unlock_level,
             source_note=source_note,
-            ingredients=ingredients if status == "discovered" and ingredients else None,
+            ingredients=ingredients if status == "discovered" and (ingredients or consumed_checkmarks > 0) else None,
         )
         saved_id = str(saved.get("schema_id") or "")
-        if ingredients:
-            ing_s = ", ".join(f"{i['name_ko']} ×{i['required_qty'] or '?'}" for i in ingredients)
-            updates.append(f"외형 '{skin_name}' 재료 {len(ingredients)}종 저장 ({ing_s})")
+        if status == "crafted":
+            updates.append(f"외형 '{skin_name}' 제작·보유 완료 처리 (재료 '스' 강조 해제)")
+        elif ingredients:
+            rem_ings = [i for i in ingredients if int(i.get("submitted_qty") or 0) < int(i.get("required_qty") or 1)]
+            ing_s = ", ".join(f"{i['name_ko']} ×{i['required_qty'] or '?'}" for i in rem_ings) or "모든 재료 투입 완료"
+            done_s = f" · 투입 완료 제외: {', '.join(consumed_names)}" if consumed_names else ""
+            updates.append(f"외형 '{skin_name}' 남은 재료 {len(rem_ings)}종 동기화 ({ing_s}){done_s}")
         elif unlock_level:
             updates.append(f"성장 외형 '{skin_name}' (Lv.{unlock_level} 해제 예정) 저장")
         else:
@@ -475,7 +661,7 @@ def scan_chateau_crafting_screen_bgr(
     tl_text = " ".join(tl_lines) + " " + " ".join(
         str(b.get("text") or "") for b in boxes if float(b.get("x", 0)) < w * 0.30 and float(b.get("y", 0)) < h * 0.16
     )
-    prof_key = _detect_profession_from_text(tl_text)
+    prof_key = _detect_profession_from_text(tl_text, store)
 
     # 2. Top-right skill level & rank tier (x: 62%..98%, y: 5.5%..15.5% — cleanly below EA build watermark!)
     import numpy as np

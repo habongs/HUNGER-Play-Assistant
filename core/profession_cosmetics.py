@@ -208,9 +208,14 @@ def ensure_profession_cosmetics_schema(db: sqlite3.Connection, *, seed: bool = T
     if len(existing) < 4:
         db.executescript(PROFESSION_COSMETICS_SCHEMA)
     if seed:
+        data = load_profession_cosmetics_data()
+        target_rc = len(data.get("seed_recipes", ()))
+        target_cc = len(data.get("seed_cosmetics", ()))
+        target_req_c = sum(len(c.get("ingredients", ())) for c in data.get("seed_cosmetics", ()))
         rc = int(db.execute("SELECT COUNT(*) FROM HA_CraftingRecipe").fetchone()[0])
         cc = int(db.execute("SELECT COUNT(*) FROM HA_CosmeticSchema").fetchone()[0])
-        if rc == 0 or cc == 0:
+        req_c = int(db.execute("SELECT COUNT(*) FROM HA_CosmeticRequirement").fetchone()[0])
+        if rc < target_rc or cc < target_cc or req_c < target_req_c:
             seed_default_professions_and_cosmetics(db)
 
 
@@ -466,9 +471,21 @@ def build_cosmetic_item_index(
     character_key: str,
     items_map: dict[str, dict[str, Any]],
     prefs_map: dict[str, dict[str, Any]] | None = None,
+    *,
+    character_level: int = 1,
 ) -> dict[str, dict[str, Any]]:
-    """Batch-build O(1) lookup of active uncrafted cosmetic skin requirements & blueprint drops."""
+    """Batch-build O(1) lookup of active uncrafted cosmetic skin requirements & blueprint drops.
+
+    Includes:
+      - ``discovered`` skins (blueprints found/tracked by the player or scanned via ``[``)
+      - ``locked_level`` progression outfits for the active character (automatically treated as
+        active unlocked ``외형(스킨)`` once ``unlock_level <= character_level``, and ``외형(예정 스킨)``
+        for future character levels)
+    Excludes ``locked_drop`` (undiscovered RNG weapon/bag blueprints) until discovered or tracked,
+    preventing 130+ unowned drop blueprints from flooding loot borders or blocking Stash Cleanup.
+    """
     ckey = (character_key or "all").strip().lower()
+    cur_lv = max(1, int(character_level or 1))
     prefs = prefs_map or {}
     out: dict[str, dict[str, Any]] = {}
 
@@ -483,7 +500,8 @@ def build_cosmetic_item_index(
                JOIN HA_CosmeticRequirement q ON q.schema_id = s.schema_id
                WHERE s.status IN ('discovered', 'locked_level')
                  AND (s.character_key = ? OR s.character_key = 'all')
-               ORDER BY CASE s.status WHEN 'discovered' THEN 0 ELSE 1 END, s.name_ko""",
+               ORDER BY CASE s.status WHEN 'discovered' THEN 0 ELSE 1 END,
+                        COALESCE(s.unlock_level, 999), s.name_ko""",
             (ckey,),
         ).fetchall()
         grouped: dict[str, list[dict[str, Any]]] = defaultdict(list)
@@ -496,43 +514,64 @@ def build_cosmetic_item_index(
             rem = max(0, int(req) - sub) if isinstance(req, int) else None
             if rem == 0:
                 continue
+            st_val = str(r["status"])
+            ulv_val = r["unlock_level"]
+            is_unlocked = st_val == "discovered" or (
+                st_val == "locked_level" and isinstance(ulv_val, int) and ulv_val <= cur_lv
+            )
             grouped[iid].append(
                 {
                     "schema_id": str(r["schema_id"]),
                     "name_ko": str(r["name_ko"]),
-                    "status": str(r["status"]),
-                    "unlock_level": r["unlock_level"],
+                    "status": st_val,
+                    "unlock_level": ulv_val,
+                    "unlocked": is_unlocked,
                     "required_qty": rem,
                 }
             )
         for iid, entries in grouped.items():
-            discovered = [e for e in entries if e["status"] == "discovered"]
-            active_list = discovered or entries
+            entries.sort(key=lambda e: (0 if e["unlocked"] else 1, e["unlock_level"] or 999, e["name_ko"]))
+            unlocked_list = [e for e in entries if e["unlocked"]]
+            active_list = unlocked_list or entries
             total_req = sum(e["required_qty"] for e in active_list if isinstance(e["required_qty"], int))
             parts = []
-            for e in active_list[:2]:
+            for e in entries[:2]:
                 q_tag = f" ×{e['required_qty']}" if e["required_qty"] else ""
-                lv_tag = f"(Lv.{e['unlock_level']})" if e["status"] == "locked_level" and e["unlock_level"] else ""
+                lv_tag = f"(Lv.{e['unlock_level']})" if (not e["unlocked"] and e["unlock_level"]) else ""
                 parts.append(f"{e['name_ko']}{lv_tag}{q_tag}")
-            if len(active_list) > 2:
-                parts.append(f"외 {len(active_list) - 2}종")
-            prefix = "외형(스킨)" if discovered else "외형(레벨업 예정)"
+            if len(entries) > 2:
+                parts.append(f"외 {len(entries) - 2}종")
+            prefix = "외형(스킨)" if unlocked_list else "외형(예정 스킨)"
             out[iid] = {
-                "needed": bool(discovered),
-                "future_level_skin": bool(not discovered),
+                "needed": True,
+                "future_level_skin": bool(not unlocked_list),
                 "required_qty": total_req if total_req > 0 else None,
-                "schemas": tuple(e["name_ko"] for e in active_list),
+                "schemas": tuple(e["name_ko"] for e in entries),
                 "is_drop_blueprint": False,
                 "note": f"{prefix}: {', '.join(parts)}",
             }
 
     # Also tag unlearned Cosmetic Schema Blueprint drop items in category='Recipes' (129 items!)
+    known_skin_names: set[str] = set()
+    if has_tbl:
+        for (kn_ko, kn_en) in db.execute(
+            "SELECT name_ko, name_en FROM HA_CosmeticSchema WHERE status IN ('discovered', 'crafted')"
+        ).fetchall():
+            if kn_ko:
+                known_skin_names.add(re.sub(r"\s+", "", str(kn_ko)).lower())
+            if kn_en:
+                known_skin_names.add(re.sub(r"\s+", "", str(kn_en)).lower())
+
     for iid, item in items_map.items():
         if iid in out or item.get("category") != "Recipes":
             continue
         if detect_recipe_item_profession(item.get("en", ""), item.get("ko", "")) is not None:
             continue
         if prefs.get(iid, {}).get("recipe_known"):
+            continue
+        ko_norm = re.sub(r"\s+", "", str(item.get("ko") or "")).lower()
+        en_norm = re.sub(r"\s+", "", str(item.get("en") or "")).lower()
+        if (ko_norm and ko_norm in known_skin_names) or (en_norm and en_norm in known_skin_names):
             continue
         out[iid] = {
             "needed": True,

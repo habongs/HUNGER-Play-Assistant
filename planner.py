@@ -23,6 +23,7 @@ CREATE TABLE IF NOT EXISTS quest_state(qkey TEXT PRIMARY KEY,state TEXT NOT NULL
 CREATE TABLE IF NOT EXISTS loot_sources(item_id TEXT NOT NULL,location TEXT NOT NULL,container TEXT NOT NULL,probability REAL,source TEXT NOT NULL,version TEXT NOT NULL,PRIMARY KEY(item_id,location,container,source));
 """
 TAG = re.compile(r"^\[(메인|일간|주간|월간)\]\s*(.+?)(?:\s+×\s*(\d+))?$")
+_QUEST_KEY_PREFIX_RE = re.compile(r"^\[(메인|탐험|일간|주간|월간)\]\s*(?:([^·]+?)\s*·\s*)?(.+)$")
 
 # Backward-compatible status aliases from v0.2–v0.6.1
 _LEGACY_STATE_MAP = {
@@ -148,13 +149,51 @@ class Planner:
                     "condition_type": "collect",
                 }
 
-        # Preserve any unmapped / custom quest rows that exist in HA_UserQuestProgress for this profile
+        # Preserve any unmapped / exploration / daily quest rows that exist in HA_UserQuestProgress for this profile
+        pin_cadence_map: dict[str, tuple[str, str]] = {}
+        pin_bare_map: dict[str, tuple[str, str]] = {}
+        try:
+            from locres import norm as _norm_q
+            from quest_chain_seed import CHAIN_BY_QID
+            from quest_map_guide import QUEST_MAP_PINS
+
+            chain_bare = {
+                _norm_q(c.get("title_ko_patch") or "").replace(" ", "")
+                for c in CHAIN_BY_QID.values()
+            } | {
+                _norm_q(c.get("title_ko_companion") or "").replace(" ", "")
+                for c in CHAIN_BY_QID.values()
+            }
+            for pin in QUEST_MAP_PINS:
+                if pin.quest_id not in CHAIN_BY_QID and pin.cadence in ("일간", "주간", "월간"):
+                    pin_cadence_map.setdefault(pin.quest_id, (pin.cadence, pin.giver))
+                    for lbl in (pin.title_ko, *pin.aliases):
+                        nb = _norm_q(lbl.split("(", 1)[0]).replace(" ", "")
+                        if nb and nb not in chain_bare:
+                            pin_bare_map.setdefault(nb, (pin.cadence, pin.giver))
+        except Exception:
+            pass
+
         for qid, pinfo in progress.items():
             if qid not in result:
+                m_pref = _QUEST_KEY_PREFIX_RE.match(str(qid).strip())
+                cad_parsed = m_pref.group(1) if m_pref else "미분류"
+                giver_parsed = (m_pref.group(2) or "").strip() if m_pref else ""
+                bare_title = (m_pref.group(3) or "").strip() if m_pref else ""
+                if cad_parsed == "탐험":
+                    meta_pin = pin_cadence_map.get(qid)
+                    if meta_pin is None and bare_title:
+                        from locres import norm as _norm_q2
+
+                        meta_pin = pin_bare_map.get(_norm_q2(bare_title).replace(" ", ""))
+                    if meta_pin is not None:
+                        cad_parsed = meta_pin[0]
+                        if not giver_parsed and meta_pin[1]:
+                            giver_parsed = meta_pin[1]
                 result[qid] = {
                     "key": qid,
-                    "cadence": "미분류",
-                    "giver": "",
+                    "cadence": cad_parsed,
+                    "giver": giver_parsed,
                     "state": pinfo["status"],
                     "manual_confirmed": bool(pinfo["manual_confirmed"]),
                     "repeat_count": int(pinfo["repeat_count"]),
@@ -561,6 +600,124 @@ class Planner:
             )
         self.s.invalidate_caches()
         return len(rows)
+
+    def reset_repeatable_quests(
+        self,
+        *,
+        cadences: tuple[str, ...] = ("일간",),
+        include_completed: bool = False,
+        quest_keys: list[str] | None = None,
+        source: str = "daily_reset",
+    ) -> dict:
+        """Reset expired/unfinished daily/weekly/monthly (or explicitly chosen) quests cleanly.
+
+        Clears `manual_confirmed` (`0`) and objective progress (`submitted_qty=0`) in a single
+        logged batch so future `F5` OCR scans can freely re-activate the quest when it rotates
+        back in-game, and 1-click Undo (`undo_change_batch`) can restore the pre-reset state.
+        """
+        pid = self._pid()
+        allowed_cadences = {"일간", "주간", "월간"}
+        clean_cadences = tuple(dict.fromkeys(c for c in cadences if c in allowed_cadences))
+        explicit_keys = [str(k).strip() for k in (quest_keys or []) if str(k).strip()]
+        if not explicit_keys and not clean_cadences:
+            raise ValueError("초기화할 반복 퀘스트 주기(일간/주간/월간) 또는 quest_keys가 필요합니다.")
+
+        journal_map = self.journal()
+        target_states = {"in_progress", "pinned", "completed"} if include_completed else {"in_progress", "pinned"}
+        candidates: list[tuple[str, dict]] = []
+        if explicit_keys:
+            for qk in explicit_keys:
+                qinfo = journal_map.get(qk)
+                if qinfo is None:
+                    raise ValueError(f"존재하지 않는 퀘스트입니다: {qk}")
+                candidates.append((qk, qinfo))
+        else:
+            for qk, qinfo in journal_map.items():
+                cad = str(qinfo.get("cadence") or "")
+                matches_cad = (cad in clean_cadences) or any(str(qk).startswith(f"[{c}]") for c in clean_cadences)
+                if not matches_cad:
+                    continue
+                has_dirty_obj = any(
+                    int(r.get("submitted_qty") or 0) > 0 or bool(r.get("conflict_flag"))
+                    for r in (qinfo.get("requirements") or {}).values()
+                )
+                if qinfo.get("state") in target_states or (include_completed and bool(qinfo.get("manual_confirmed"))) or has_dirty_obj:
+                    candidates.append((qk, qinfo))
+
+        if not candidates:
+            return {"ok": True, "reset_count": 0, "quest_keys": [], "batch_id": None}
+
+        batch = uuid.uuid4().hex
+        reset_keys: list[str] = []
+        with self.db:
+            for qk, qinfo in candidates:
+                cad = str(qinfo.get("cadence") or "")
+                reset_state = "reference_candidate" if cad == "메인" else "excluded"
+                self._write_quest_state_in_tx(
+                    qk,
+                    reset_state,
+                    manual_confirmed=False,
+                    source=source,
+                    evidence="만료·미완료 퀘스트 리셋 (다음 F5 스캔 시 자동 재인식 가능)",
+                    batch=batch,
+                )
+                obj_rows = self.db.execute(
+                    """SELECT objective_id, required_qty
+                       FROM HA_UserObjectiveProgress
+                       WHERE profile_id=? AND quest_id=?""",
+                    (pid, qk),
+                ).fetchall()
+                seen_oids: set[str] = set()
+                for orow in obj_rows:
+                    oid = str(orow["objective_id"])
+                    seen_oids.add(oid)
+                    self._write_objective_progress_in_tx(
+                        qk,
+                        oid,
+                        item_id=None,
+                        required_qty=orow["required_qty"],
+                        submitted_qty=0,
+                        game_progress_qty=None,
+                        status="excluded" if reset_state == "excluded" else "in_progress",
+                        condition_type="collect",
+                        consumable=True,
+                        manual_confirmed=False,
+                        conflict_flag=False,
+                        conflict_detail="",
+                        source=source,
+                        evidence="퀘스트 리셋에 따른 목표 진행도 초기화",
+                        batch=batch,
+                    )
+                for iid, req in (qinfo.get("requirements") or {}).items():
+                    oid = str(req.get("objective_id") or f"cat:{qk}:{iid}")
+                    if oid in seen_oids:
+                        continue
+                    if int(req.get("submitted_qty") or 0) > 0 or bool(req.get("conflict_flag")) or bool(req.get("manual_confirmed")):
+                        self._write_objective_progress_in_tx(
+                            qk,
+                            oid,
+                            item_id=iid,
+                            required_qty=req.get("qty"),
+                            submitted_qty=0,
+                            game_progress_qty=None,
+                            status="excluded" if reset_state == "excluded" else "in_progress",
+                            condition_type="collect",
+                            consumable=True,
+                            manual_confirmed=False,
+                            conflict_flag=False,
+                            conflict_detail="",
+                            source=source,
+                            evidence="퀘스트 리셋에 따른 목표 진행도 초기화",
+                            batch=batch,
+                        )
+                reset_keys.append(qk)
+        self.s.invalidate_caches()
+        return {
+            "ok": True,
+            "reset_count": len(reset_keys),
+            "quest_keys": reset_keys,
+            "batch_id": batch,
+        }
 
     def requirements(self, item_id):
         return [(q, r) for q in self.journal().values() if (r := q["requirements"].get(item_id)) is not None]

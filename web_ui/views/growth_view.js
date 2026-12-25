@@ -5,19 +5,190 @@ export function renderGrowthView(root, ctx) {
   const g = state.growth;
   if (!g) return;
 
-  const buildCards = (g.builds || [])
-    .map(
-      (b) => `
-      <button type="button" class="map-select-card ${b.is_active ? "active" : ""}" data-build-id="${esc(b.build_id)}">
-        <div class="row-between">
-          <strong style="color:${esc(b.color_hex)}">${esc(b.name)}</strong>
+  const ROLE_TAG_META = {
+    farming: { label: "파밍 · 탈출형", bg: "rgba(20,184,166,0.16)", fg: "#2DD4BF" },
+    combat: { label: "전투 집중형", bg: "rgba(244,63,94,0.16)", fg: "#FB7185" },
+    hybrid: { label: "생존 · 지속형", bg: "rgba(245,158,11,0.16)", fg: "#FBBF24" },
+    carry: { label: "보관 · 운반형", bg: "rgba(168,85,247,0.16)", fg: "#C084FC" },
+    gather: { label: "채집 · 제작형", bg: "rgba(249,115,22,0.16)", fg: "#FB923C" },
+  };
+  const TREE_KO_SHORT = {
+    cunning: "기교",
+    physiology: "신체",
+    survival: "생존",
+    arms: "근접",
+    martial: "총기",
+  };
+  const CHAR_KO_SHORT = {
+    gabriel: "가브리엘",
+    eva: "에바",
+    hugo: "휴고",
+    marie: "마리",
+    otto: "오토",
+    serine: "세린",
+  };
+
+  const renderBuildCard = (b) => {
+    const rmeta = ROLE_TAG_META[b.archetype_kind] || ROLE_TAG_META.farming;
+    const tp = b.tree_points && typeof b.tree_points === "object" ? Object.entries(b.tree_points) : [];
+    const tpLine = tp.length
+      ? tp
+          .filter(([, v]) => Number(v) > 0)
+          .sort((a, b2) => Number(b2[1]) - Number(a[1]))
+          .map(([k, v]) => `${TREE_KO_SHORT[k] || k} ${v}pt`)
+          .join(" · ")
+      : "";
+    const recChars = (b.recommended_characters || [])
+      .map((ck) => CHAR_KO_SHORT[ck] || ck)
+      .join(" / ");
+    return `
+      <button type="button" class="map-select-card ${b.is_active ? "active" : ""}" data-build-id="${esc(b.build_id)}" style="text-align:left">
+        <div class="row-between" style="gap:6px; margin-bottom:4px">
+          <span class="badge" style="background:${rmeta.bg}; color:${rmeta.fg}; font-size:10.5px">${esc(rmeta.label)}</span>
+          ${b.total_points ? `<span class="muted mono" style="font-size:11px">핵심 ${b.total_points}/91pt</span>` : ""}
           ${b.is_active ? `<span class="badge badge-essential">선택 중</span>` : ""}
         </div>
-        <div class="muted" style="font-size:12px">${esc(b.description || "")}</div>
+        <div style="margin-bottom:4px"><strong style="color:${esc(b.color_hex)}; font-size:14px">${esc(b.name)}</strong></div>
+        <div class="muted" style="font-size:11.8px; line-height:1.42">${esc(b.description || "")}</div>
+        ${
+          tpLine || recChars
+            ? `<div class="muted mono" style="font-size:11px; margin-top:6px; padding-top:5px; border-top:1px solid rgba(255,255,255,0.06)">
+                ${tpLine ? `<span>${esc(tpLine)}</span>` : ""}
+                ${recChars ? `<span style="margin-left:6px; color:var(--text-1)">추천: ${esc(recChars)}</span>` : ""}
+              </div>`
+            : ""
+        }
       </button>
+    `;
+  };
+
+  const allBuilds = g.builds || [];
+  const archetypeBuilds = allBuilds.filter((b) => b.is_archetype);
+  const legacyOrCustomBuilds = allBuilds.filter((b) => !b.is_archetype);
+  const primaryPool = archetypeBuilds.length ? archetypeBuilds : allBuilds;
+  const activeBuildObj = primaryPool.find((b) => b.is_active) || primaryPool[0] || null;
+  const otherPrimaryBuilds = primaryPool.filter((b) => !activeBuildObj || b.build_id !== activeBuildObj.build_id);
+  const buildCards = activeBuildObj
+    ? `
+      <div class="map-selector-row" style="margin-bottom:8px">${renderBuildCard(activeBuildObj)}</div>
+      ${
+        otherPrimaryBuilds.length
+          ? `<details>
+               <summary class="muted" style="cursor:pointer; user-select:none; font-size:12px; padding:4px 2px">
+                 다른 육성 아키타입(${otherPrimaryBuilds.length}종 · 파밍/운반/근접/사격/생존) 비교 및 전환 펼치기
+               </summary>
+               <div class="map-selector-row" style="margin-top:8px">${otherPrimaryBuilds.map(renderBuildCard).join("")}</div>
+             </details>`
+          : ""
+      }
     `
-    )
-    .join("");
+    : "";
+  const legacyBuildCards = archetypeBuilds.length && legacyOrCustomBuilds.length
+    ? `
+      <details style="margin-bottom:14px">
+        <summary class="muted" style="cursor:pointer; font-size:12px; padding:4px 2px">기존 기본 비전투 프리셋 / 커스텀 빌드 (${legacyOrCustomBuilds.length}종) 펼쳐 보기</summary>
+        <div class="map-selector-row" style="margin-top:8px">${legacyOrCustomBuilds.map(renderBuildCard).join("")}</div>
+      </details>
+    `
+    : "";
+
+  const mustPicks = g.universal_must_picks || [];
+  const mustPicksDoneCnt = mustPicks.filter((u) => u.completed).length;
+  const metaBanner = g.meta_guidance_banner || null;
+  const weaponPrefs = g.weapon_preferences || [];
+  const curWeaponPref = g.active_weapon_pref || "auto";
+  const curWeaponMeta = weaponPrefs.find((w) => w.key === curWeaponPref) || weaponPrefs[0] || null;
+
+  const survivalMetaWeaponPanelHtml =
+    metaBanner || weaponPrefs.length
+      ? `
+      <div class="panel" style="margin-bottom:14px; border-color:rgba(245,158,11,0.45); background:linear-gradient(180deg, rgba(245,158,11,0.08), rgba(8,18,23,0.45))">
+        ${
+          metaBanner
+            ? `<div style="margin-bottom:${weaponPrefs.length ? "10px" : "0"}">
+                <div style="font-weight:800; color:#FBBF24; font-size:13.5px; margin-bottom:4px">${esc(metaBanner.headline_ko)}</div>
+                <div class="muted" style="font-size:12px; line-height:1.48">${esc(metaBanner.summary_ko)}</div>
+              </div>`
+            : ""
+        }
+        ${
+          weaponPrefs.length
+            ? `<div style="padding-top:8px; border-top:1px solid rgba(255,255,255,0.08)">
+                <div class="row-between" style="gap:8px; flex-wrap:wrap; margin-bottom:6px">
+                  <strong style="font-size:12.5px; color:#FDE68A">⚔ 선호 무기 맞춤 스위치 (양손 vs 한손 근접 · 장총 vs 권총 분리 적용)</strong>
+                  <span class="badge badge-valuable mono">현재: ${esc(curWeaponMeta?.label_ko || curWeaponPref)}</span>
+                </div>
+                <div class="chip-row" style="gap:6px; flex-wrap:wrap">
+                  ${weaponPrefs
+                    .map(
+                      (wp) => `
+                      <button
+                        type="button"
+                        class="btn ${wp.key === curWeaponPref ? "btn-primary" : "btn-ghost"} btn-sm"
+                        data-weapon-pref="${esc(wp.key)}"
+                        title="${esc(wp.summary_ko || "")}"
+                      >${esc(wp.label_ko)}</button>
+                    `
+                    )
+                    .join("")}
+                </div>
+                ${
+                  curWeaponMeta?.summary_ko
+                    ? `<div class="muted" style="font-size:11.5px; margin-top:6px">▸ ${esc(curWeaponMeta.summary_ko)}</div>`
+                    : ""
+                }
+              </div>`
+            : ""
+        }
+      </div>
+    `
+      : "";
+  const mustPickBannerHtml = mustPicks.length
+    ? `
+      <div class="panel" style="margin-bottom:14px; border-color:rgba(251,191,36,0.38); background:linear-gradient(180deg, rgba(251,191,36,0.06), rgba(8,18,23,0.4))">
+        <div class="panel-header" style="margin-bottom:6px">
+          <div>
+            <h2 class="panel-title" style="color:#FDE68A">★ 전 캐릭터 공통 필수 코어 6종 (${mustPicks
+              .map((u) => `${u.completed ? "✔" : "○"}${u.name_ko}`)
+              .join(" · ")})</h2>
+            <div class="muted" style="font-size:12px">MetaForge 검증 빌드(n=105, Wilson 95% 신뢰 하한) + 커뮤니티 합의 — 18pt 필수 코어</div>
+          </div>
+          <span class="badge ${mustPicksDoneCnt === mustPicks.length ? "badge-essential" : "badge-valuable"} mono">달성 ${mustPicksDoneCnt} / ${mustPicks.length}종</span>
+        </div>
+        <details>
+          <summary class="muted" style="cursor:pointer; user-select:none; font-size:12px; padding:3px 0">
+            필수 코어 6종 개별 랭크 수동 조절 및 채택률 펼쳐 보기
+          </summary>
+          <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(275px, 1fr)); gap:8px; margin-top:8px">
+            ${mustPicks
+              .map(
+                (u) => `
+                <div style="padding:9px 11px; border:1px solid ${u.completed ? "rgba(83,242,145,0.42)" : "rgba(255,255,255,0.10)"}; border-radius:8px; background:rgba(255,255,255,0.02)">
+                  <div class="row-between" style="gap:6px">
+                    <div>
+                      <span class="badge ${u.completed ? "badge-essential" : "badge-valuable"} mono">#${u.rank}</span>
+                      <strong style="margin-left:5px; color:${u.completed ? "#53F291" : "var(--text-0)"}">${esc(u.name_ko)} (${esc(u.name_en)})</strong>
+                    </div>
+                    <div class="stepper">
+                      <button type="button" data-skill="${esc(u.skill_id)}" data-rank="${Math.max(0, (u.current_rank || 0) - 1)}">−</button>
+                      <span class="mono">${u.current_rank || 0}/${u.target_rank}</span>
+                      <button type="button" data-skill="${esc(u.skill_id)}" data-rank="${Math.min(u.target_rank, (u.current_rank || 0) + 1)}">+</button>
+                    </div>
+                  </div>
+                  <div class="row-between" style="margin-top:4px; font-size:11px">
+                    <span class="muted">${esc(u.branch_ko)} T${u.tier} · 목표 ${u.target_rank}pt</span>
+                    <span class="mono" style="color:#7DD3FC">채택 ${u.adoption_pct}% (W95 ${u.wilson95_pct}%)</span>
+                  </div>
+                  <div class="muted" style="font-size:11.5px; margin-top:4px">${esc(u.reason_ko)}</div>
+                </div>
+              `
+              )
+              .join("")}
+          </div>
+        </details>
+      </div>
+    `
+    : "";
 
   const stepRows = (g.steps || [])
     .map(
@@ -222,28 +393,40 @@ export function renderGrowthView(root, ctx) {
         </div>
         ${
           rm.active_stage
-            ? `<div style="padding:8px 10px; border:1px solid var(--green); border-radius:8px; background:rgba(83,242,145,0.08); margin-bottom:10px; font-size:12.5px">
-                <strong style="color:var(--green)">▶ 지금 투자할 단계 (Stage ${rm.active_stage.stage_num}):</strong>
+            ? (() => {
+                const remPts = Number(mp?.remaining_points ?? rm.remaining_points ?? 0);
+                const canSpendNow = remPts > 0;
+                const borderCol = canSpendNow ? "var(--green)" : "var(--accent)";
+                const bgCol = canSpendNow ? "rgba(83,242,145,0.08)" : "rgba(56,189,248,0.08)";
+                const headTxt = canSpendNow
+                  ? `▶ 지금 투자 가능 (잔여 ${remPts}pt · Stage ${rm.active_stage.stage_num}):`
+                  : `▶ 포인트 획득 후 다음 목표 (현재 0pt · Stage ${rm.active_stage.stage_num}):`;
+                return `<div style="padding:8px 10px; border:1px solid ${borderCol}; border-radius:8px; background:${bgCol}; margin-bottom:10px; font-size:12.5px">
+                <strong style="color:${borderCol}">${headTxt}</strong>
                 [${esc(rm.active_stage.branch_ko)}] <strong>${esc(rm.active_stage.skill_name_ko)}</strong>
                 <span class="mono">${rm.active_stage.current_rank}→${rm.active_stage.target_rank}</span>
                 (완료 시 ${esc(rm.active_stage.branch_ko)} ${rm.active_stage.branch_cum_points}pt · 목표 Lv.${rm.active_stage.target_level})
-              </div>`
+              </div>`;
+              })()
             : ""
         }
-        <div style="display:flex; flex-direction:column; gap:6px; max-height:360px; overflow:auto; padding-right:4px">
-          ${roadmapStagesHtml || `<div class="muted">로드맵 단계가 없습니다.</div>`}
-        </div>
-        ${
-          surplusCardsHtml
-            ? `<div style="margin-top:12px; padding-top:10px; border-top:1px solid rgba(255,255,255,0.08)">
-                <div class="row-between" style="margin-bottom:6px">
-                  <strong style="font-size:13px; color:#7DD3FC">만렙(Lv.100) 잔여 포인트 서브 추천 (${rm.surplus_points_at_100}pt 활용)</strong>
-                  <span class="muted" style="font-size:11px">비전투 유틸리티 · 현재 직업 시너지 자동 반영</span>
-                </div>
-                ${surplusCardsHtml}
-              </div>`
-            : ""
-        }
+        <details>
+          <summary class="muted" style="cursor:pointer; user-select:none; font-size:12.5px; padding:4px 0">전체 로드맵 단계 펼쳐 보기 (${(rm.stages || []).length}단계${surplusCardsHtml ? ` · 만렙 서브 추천 포함` : ""})</summary>
+          <div style="display:flex; flex-direction:column; gap:6px; max-height:360px; overflow:auto; padding-right:4px; margin-top:8px">
+            ${roadmapStagesHtml || `<div class="muted">로드맵 단계가 없습니다.</div>`}
+          </div>
+          ${
+            surplusCardsHtml
+              ? `<div style="margin-top:12px; padding-top:10px; border-top:1px solid rgba(255,255,255,0.08)">
+                  <div class="row-between" style="margin-bottom:6px">
+                    <strong style="font-size:13px; color:#7DD3FC">만렙(Lv.100) 잔여 포인트 서브 추천 (${rm.surplus_points_at_100}pt 활용)</strong>
+                    <span class="muted" style="font-size:11px">비전투 유틸리티 · 현재 직업 시너지 자동 반영</span>
+                  </div>
+                  ${surplusCardsHtml}
+                </div>`
+              : ""
+          }
+        </details>
       </div>
     `
     : "";
@@ -532,7 +715,19 @@ export function renderGrowthView(root, ctx) {
       </div>
     </div>
 
-    <div class="map-selector-row">${buildCards}</div>
+    ${mustPickBannerHtml}
+    ${survivalMetaWeaponPanelHtml}
+
+    <div class="panel" style="margin-bottom:14px">
+      <div class="panel-header" style="margin-bottom:8px">
+        <div>
+          <h2 class="panel-title">활성 육성 방향성 아키타입 (★ 현행 생존 메타 우선 · 한정 파밍 · 양손/한손 특화)</h2>
+          <div class="muted" style="font-size:12px">방향과 상단 [선호 무기]를 선택하면 인게임 <kbd>[</kbd> 숙련(해골·세부) 오버레이 순위와 단계별 로드맵이 즉시 전환됩니다.</div>
+        </div>
+      </div>
+      <div>${buildCards}</div>
+    </div>
+    ${legacyBuildCards}
 
     <div class="panel" style="margin-bottom:14px">
       <div class="panel-header">
@@ -542,10 +737,18 @@ export function renderGrowthView(root, ctx) {
         </div>
         <span class="badge badge-valuable">인게임 <kbd>[</kbd> 키로 해골·세부 화면 위에 바로 표시</span>
       </div>
+      ${
+        mp?.budget_summary_note || mp?.spend_plan_note
+          ? `<div style="padding:8px 10px; border:1px solid rgba(45,212,191,0.35); border-radius:8px; background:rgba(45,212,191,0.08); margin-bottom:8px; font-size:12px">
+              ${mp.budget_summary_note ? `<div class="mono" style="color:var(--text-0); font-weight:700">${esc(mp.budget_summary_note)}</div>` : ""}
+              ${mp.spend_plan_note ? `<div style="color:#53F291; margin-top:3px">▸ ${esc(mp.spend_plan_note)}</div>` : ""}
+            </div>`
+          : ""
+      }
       <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(250px, 1fr)); gap:10px; margin-top:8px">
         ${branchRankCards}
       </div>
-      <div class="muted" style="font-size:11.5px; margin-top:8px">※ 근접 전투·총기술 계열은 비전투 원칙에 따라 추천 순위에서 제외됩니다. 이미 잘못 찍은 스킬이 있어도 남은 스킬 기준으로 자동 재계산합니다.</div>
+      <div class="muted" style="font-size:11.5px; margin-top:8px">※ 정적 스킬 트리 육성 로드맵입니다(실시간 교전 보조·피해량 계산 미포함). 이미 다른 스킬을 찍었더라도 남은 스킬과 티어 누적 포인트를 기준으로 최적 순서를 자동 재계산합니다.</div>
     </div>
 
     ${roadmapPanelHtml}
@@ -601,15 +804,19 @@ export function renderGrowthView(root, ctx) {
           <button type="button" class="btn ${cosFilter === "all" ? "btn-primary" : "btn-ghost"} btn-sm" data-cos-filter="all">전체</button>
         </div>
       </div>
-      <div>${cosmeticsHtml}</div>
+      <div style="max-height:320px; overflow:auto; padding-right:4px">${cosmeticsHtml}</div>
     </div>
 
     <div class="panel">
-      <div class="panel-header">
-        <h2 class="panel-title">활성 빌드 세부 단계 · ${esc(g.profile?.display_tag || "")}</h2>
-        <span class="badge badge-valuable">잔여 포인트 ${g.profile?.mastery_points ?? 0}</span>
-      </div>
-      ${stepRows || `<div class="empty-state">등록된 빌드 단계가 없습니다.</div>`}
+      <details>
+        <summary class="panel-header" style="cursor:pointer; list-style:none; margin-bottom:0">
+          <h2 class="panel-title">활성 빌드 세부 단계 수동 조절 (${(g.steps || []).length}단계) · ${esc(g.profile?.display_tag || "")}</h2>
+          <span class="badge badge-valuable">잔여 포인트 ${g.profile?.mastery_points ?? 0} · 펼쳐 보기</span>
+        </summary>
+        <div style="margin-top:10px">
+          ${stepRows || `<div class="empty-state">등록된 빌드 단계가 없습니다.</div>`}
+        </div>
+      </details>
     </div>
   `;
 
@@ -674,6 +881,17 @@ export function renderGrowthView(root, ctx) {
     }
   });
 
+  root.querySelectorAll("[data-weapon-pref]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      try {
+        state.growth = await api.setWeaponPreference(btn.dataset.weaponPref);
+        toast("선호 무기에 맞춰 숙련 투자 순서와 인게임 [ 오버레이를 갱신했습니다.");
+        renderView();
+      } catch (err) {
+        toast(err.message, "err");
+      }
+    });
+  });
   root.querySelectorAll("[data-build-id]").forEach((btn) => {
     btn.addEventListener("click", async () => {
       try {

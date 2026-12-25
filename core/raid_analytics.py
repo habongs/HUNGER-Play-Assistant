@@ -9,11 +9,71 @@ Builds on profile-isolated `HA_raids` (`economy.py`) to compute:
 from __future__ import annotations
 
 from collections import defaultdict
+import json
 from typing import Any
 
 from core.currency import format_currency
 from core.game_spec import GameSpec, get_active_game_spec
 from economy import Economy, raid_summary
+
+
+def _raid_dedup_key_setting(profile_id: int) -> str:
+    return f"economy.raid_dedup.p{int(profile_id)}.v1"
+
+
+def _raid_draft_key_setting(profile_id: int) -> str:
+    return f"economy.raid_draft.p{int(profile_id)}.v1"
+
+
+def load_raid_estimate_draft(store, profile_id: int | None = None) -> dict[str, Any] | None:
+    pid = int(getattr(store, "active_profile_id", 1) or 1) if profile_id is None else int(profile_id)
+    if not hasattr(store, "get"):
+        return None
+    raw = store.get(_raid_draft_key_setting(pid), "")
+    if not raw:
+        return None
+    try:
+        obj = json.loads(raw)
+    except Exception:
+        return None
+    return obj if isinstance(obj, dict) and obj else None
+
+
+def clear_raid_estimate_draft(store, profile_id: int | None = None, *, dedup_key: str = "") -> None:
+    pid = int(getattr(store, "active_profile_id", 1) or 1) if profile_id is None else int(profile_id)
+    if not hasattr(store, "set"):
+        return
+    cur = load_raid_estimate_draft(store, pid)
+    if not cur:
+        return
+    if dedup_key and str(cur.get("dedup_key") or "") and str(cur.get("dedup_key")) != dedup_key:
+        return
+    with store.db:
+        store.set(_raid_draft_key_setting(pid), "")
+
+
+def _load_raid_dedup_map(store, profile_id: int) -> dict[str, int]:
+    raw = store.get(_raid_dedup_key_setting(profile_id), "")
+    if not raw:
+        return {}
+    try:
+        obj = json.loads(raw)
+    except Exception:
+        return {}
+    if not isinstance(obj, dict):
+        return {}
+    out: dict[str, int] = {}
+    for k, v in obj.items():
+        if isinstance(k, str) and k and isinstance(v, int) and not isinstance(v, bool) and v > 0:
+            out[k] = v
+    return out
+
+
+def _save_raid_dedup_map(store, profile_id: int, mapping: dict[str, int]) -> None:
+    # Keep most recent 80 dedup entries so settings row stays tiny
+    items = list(mapping.items())[-80:]
+    with store.db:
+        store.set(_raid_dedup_key_setting(profile_id), json.dumps(dict(items), separators=(",", ":")))
 
 
 def _clean_opt_nonneg_int(val: Any, label: str) -> int | None:
@@ -102,8 +162,20 @@ def build_raid_analytics(
         for r in rows[:safe_limit]
     ]
 
+    draft = load_raid_estimate_draft(store, store.active_profile_id)
+    draft_out = None
+    if draft is not None:
+        d_rev = draft.get("revenue")
+        draft_out = {
+            "area": str(draft.get("area") or "미확인"),
+            "revenue": d_rev,
+            "revenue_formatted": format_currency(int(d_rev), active.currency) if isinstance(d_rev, int) else "—",
+            "dedup_key": str(draft.get("dedup_key") or ""),
+        }
+
     return {
         "profile_id": store.active_profile_id,
+        "estimate_draft": draft_out,
         "summary": {
             "total_runs": total_runs,
             "escaped": escaped,
@@ -136,17 +208,62 @@ def record_raid_entry(
         raise ValueError("JSON 객체 본문이 필요합니다.")
     area = str(payload.get("area") or "").strip()
     outcome = str(payload.get("outcome") or "탈출").strip()
+    is_estimate_draft = bool(payload.get("is_estimate_draft") or outcome == "견적")
     revenue = _clean_opt_nonneg_int(payload.get("revenue"), "수익(revenue)")
     cost = _clean_opt_nonneg_int(payload.get("cost"), "비용(cost)")
     raw_id = payload.get("raid_id")
     raid_id = int(raw_id) if raw_id is not None and raw_id != "" else None
+    dedup_key = str(payload.get("dedup_key") or "").strip()[:120]
+    pid = int(getattr(store, "active_profile_id", 1) or 1)
+    if is_estimate_draft:
+        from economy import _name as _validate_name
+
+        clean_draft_area = _validate_name(area) if area else "미확인"
+        prev_draft = load_raid_estimate_draft(store, pid)
+        was_same = bool(
+            prev_draft
+            and dedup_key
+            and str(prev_draft.get("dedup_key") or "") == dedup_key
+        )
+        draft_payload = {
+            "area": clean_draft_area,
+            "revenue": revenue,
+            "cost": cost,
+            "dedup_key": dedup_key,
+        }
+        with store.db:
+            store.set(_raid_draft_key_setting(pid), json.dumps(draft_payload, ensure_ascii=False, separators=(",", ":")))
+        store.invalidate_caches()
+        return {
+            "ok": True,
+            "raid_id": None,
+            "is_estimate_draft": True,
+            "deduplicated": was_same,
+            "analytics": build_raid_analytics(store, spec=spec),
+        }
+
+    dedup_map: dict[str, int] = {}
+    if raid_id is None and dedup_key:
+        dedup_map = _load_raid_dedup_map(store, pid)
+        existing_id = dedup_map.get(dedup_key)
+        if existing_id is not None:
+            exists_row = store.db.execute(
+                "SELECT id FROM HA_raids WHERE id=? AND profile_id=?",
+                (int(existing_id), pid),
+            ).fetchone()
+            if exists_row is not None:
+                raid_id = int(existing_id)
 
     econ = Economy(store)
     saved_id = econ.record_raid(area, outcome, revenue, cost, raid_id=raid_id)
+    if dedup_key:
+        dedup_map[dedup_key] = int(saved_id)
+        _save_raid_dedup_map(store, pid, dedup_map)
     store.invalidate_caches()
     return {
         "ok": True,
         "raid_id": int(saved_id),
+        "deduplicated": bool(dedup_key and raid_id is not None),
         "analytics": build_raid_analytics(store, spec=spec),
     }
 

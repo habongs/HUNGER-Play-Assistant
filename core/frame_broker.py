@@ -63,7 +63,7 @@ class _CachedLayout:
 
 
 def compute_fast_fingerprint(bgr: Any) -> bytes:
-    """Compute a compact 256-byte downsampled luminance fingerprint (works with NumPy or raw bytes)."""
+    """Compute a compact area-averaged thumbnail fingerprint sensitive to single-slot changes."""
     if bgr is None:
         return b""
     if isinstance(bgr, (bytes, bytearray)):
@@ -75,15 +75,25 @@ def compute_fast_fingerprint(bgr: Any) -> bytes:
         h, w = int(shape[0]), int(shape[1])
         if h <= 0 or w <= 0:
             return b""
-        step_y = max(1, h // 16)
-        step_x = max(1, w // 16)
+        from core import vision_ops as cv2
+
+        if getattr(cv2, "HAS_NATIVE_VISION", False) and h >= 18 and w >= 32:
+            if h >= 144 and w >= 256:
+                from quest_auto_sync import frame_thumbnail_u8
+
+                thumb = frame_thumbnail_u8(bgr, size=(64, 36))
+                small = cv2.resize(thumb, (32, 18), interpolation=cv2.INTER_AREA)
+            else:
+                small = cv2.resize(bgr, (32, 18), interpolation=cv2.INTER_AREA)
+            return bytes((small // 4).astype("uint8").tobytes())
+        step_y = max(1, h // 18)
+        step_x = max(1, w // 32)
         sub = bgr[::step_y, ::step_x]
         if sub.ndim == 3:
-            # Green channel is sharpest proxy for UI contrast without cvtColor cost.
-            sub = sub[:16, :16, 1]
+            sub = sub[:18, :32, :]
         else:
-            sub = sub[:16, :16]
-        return bytes((sub // 8).astype("uint8").tobytes())
+            sub = sub[:18, :32]
+        return bytes((sub // 4).astype("uint8").tobytes())
     except Exception:
         return b""
 

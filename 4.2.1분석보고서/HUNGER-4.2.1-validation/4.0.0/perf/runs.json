@@ -1,0 +1,501 @@
+{
+  "off2.json": {
+    "meta": {
+      "Processor": "AMD Ryzen 5 5600X",
+      "ProcessName": "Hunger-Win64-Shipping.exe",
+      "GPU": "AMD Radeon RX 9060 XT",
+      "GPUDriverVersion": "Adrenalin 26.12.1",
+      "OS": "Microsoft Windows 11 Pro Build 26300",
+      "PresentationMode": "Fullscreen Optimized or Borderless",
+      "ResolutionInfo": "",
+      "created_kst": "2026-12-25T13:26:14+09:00",
+      "last_timestamp_s": 145.986
+    },
+    "all": {
+      "n": 11954,
+      "interval_sum_s": 145.998,
+      "avg_present_fps": 81.878,
+      "nz_display_change_per_present_time_s": 77.775,
+      "zero_display_change_count": 599,
+      "zero_display_change_pct": 5.011,
+      "zero_until_displayed_count": 592,
+      "dropped_count": 0,
+      "dropped_pct": 0.0,
+      "ms_between_presents": {
+        "p50": 12.25,
+        "p95": 15.157,
+        "p99": 17.372
+      },
+      "display_change_positive_not_dropped_ms": {
+        "p50": 12.709,
+        "p95": 16.871,
+        "p99": 26.304
+      },
+      "ms_in_present_api": {
+        "p50": 6.964,
+        "p95": 9.713,
+        "p99": 11.301
+      },
+      "gpu_active_ms": {
+        "p50": 11.895,
+        "p95": 13.997,
+        "p99": 15.115
+      },
+      "cpu_active_ms": {
+        "p50": 5.292,
+        "p95": 9.654,
+        "p99": 11.255
+      },
+      "gt25": 9,
+      "gt50": 2,
+      "gt100": 2,
+      "present_mode_raw": {
+        "4": 3026,
+        "3": 8928
+      }
+    },
+    "t10_to_110": {
+      "n": 8007,
+      "interval_sum_s": 100.001,
+      "avg_present_fps": 80.069,
+      "nz_display_change_per_present_time_s": 77.639,
+      "zero_display_change_count": 243,
+      "zero_display_change_pct": 3.035,
+      "zero_until_displayed_count": 241,
+      "dropped_count": 0,
+      "dropped_pct": 0.0,
+      "ms_between_presents": {
+        "p50": 12.611,
+        "p95": 15.16,
+        "p99": 17.033
+      },
+      "display_change_positive_not_dropped_ms": {
+        "p50": 12.758,
+        "p95": 15.795,
+        "p99": 25.941
+      },
+      "ms_in_present_api": {
+        "p50": 7.328,
+        "p95": 9.66,
+        "p99": 11.164
+      },
+      "gpu_active_ms": {
+        "p50": 12.106,
+        "p95": 13.867,
+        "p99": 15.012
+      },
+      "cpu_active_ms": {
+        "p50": 5.269,
+        "p95": 9.328,
+        "p99": 10.991
+      },
+      "gt25": 3,
+      "gt50": 0,
+      "gt100": 0,
+      "present_mode_raw": {
+        "3": 6916,
+        "4": 1091
+      }
+    },
+    "by_present_mode_t10_to_110": {
+      "3": {
+        "n": 6916,
+        "interval_sum_s": 88.086,
+        "avg_present_fps": 78.514,
+        "nz_display_change_per_present_time_s": 78.492,
+        "zero_display_change_count": 2,
+        "zero_display_change_pct": 0.029,
+        "zero_until_displayed_count": 0,
+        "dropped_count": 0,
+        "dropped_pct": 0.0,
+        "ms_between_presents": {
+          "p50": 12.759,
+          "p95": 15.287,
+          "p99": 17.185
+        },
+        "display_change_positive_not_dropped_ms": {
+          "p50": 12.753,
+          "p95": 14.61,
+          "p99": 15.786
+        },
+        "ms_in_present_api": {
+          "p50": 7.437,
+          "p95": 9.724,
+          "p99": 11.242
+        },
+        "gpu_active_ms": {
+          "p50": 12.217,
+          "p95": 14.008,
+          "p99": 15.095
+        },
+        "cpu_active_ms": {
+          "p50": 5.227,
+          "p95": 7.203,
+          "p99": 10.009
+        },
+        "gt25": 3,
+        "gt50": 0,
+        "gt100": 0,
+        "present_mode_raw": {
+          "3": 6916
+        }
+      },
+      "4": {
+        "n": 1091,
+        "interval_sum_s": 11.916,
+        "avg_present_fps": 91.56,
+        "nz_display_change_per_present_time_s": 71.334,
+        "zero_display_change_count": 241,
+        "zero_display_change_pct": 22.09,
+        "zero_until_displayed_count": 241,
+        "dropped_count": 0,
+        "dropped_pct": 0.0,
+        "ms_between_presents": {
+          "p50": 10.509,
+          "p95": 14.042,
+          "p99": 15.252
+        },
+        "display_change_positive_not_dropped_ms": {
+          "p50": 13.284,
+          "p95": 28.017,
+          "p99": 35.334
+        },
+        "ms_in_present_api": {
+          "p50": 0.367,
+          "p95": 9.272,
+          "p99": 10.098
+        },
+        "gpu_active_ms": {
+          "p50": 8.106,
+          "p95": 12.311,
+          "p99": 12.777
+        },
+        "cpu_active_ms": {
+          "p50": 8.47,
+          "p95": 10.654,
+          "p99": 11.628
+        },
+        "gt25": 0,
+        "gt50": 0,
+        "gt100": 0,
+        "present_mode_raw": {
+          "4": 1091
+        }
+      }
+    },
+    "ten_second_bins_10_to_110": [
+      {
+        "start_s": 10,
+        "count": 795,
+        "positive_display_change": 795,
+        "present_p99_ms": 16.102
+      },
+      {
+        "start_s": 20,
+        "count": 794,
+        "positive_display_change": 794,
+        "present_p99_ms": 15.925
+      },
+      {
+        "start_s": 30,
+        "count": 800,
+        "positive_display_change": 800,
+        "present_p99_ms": 16.492
+      },
+      {
+        "start_s": 40,
+        "count": 877,
+        "positive_display_change": 847,
+        "present_p99_ms": 17.042
+      },
+      {
+        "start_s": 50,
+        "count": 784,
+        "positive_display_change": 743,
+        "present_p99_ms": 17.66
+      },
+      {
+        "start_s": 60,
+        "count": 892,
+        "positive_display_change": 774,
+        "present_p99_ms": 16.946
+      },
+      {
+        "start_s": 70,
+        "count": 749,
+        "positive_display_change": 703,
+        "present_p99_ms": 17.593
+      },
+      {
+        "start_s": 80,
+        "count": 739,
+        "positive_display_change": 731,
+        "present_p99_ms": 17.449
+      },
+      {
+        "start_s": 90,
+        "count": 731,
+        "positive_display_change": 731,
+        "present_p99_ms": 17.642
+      },
+      {
+        "start_s": 100,
+        "count": 846,
+        "positive_display_change": 846,
+        "present_p99_ms": 16.378
+      }
+    ]
+  },
+  "on2.json": {
+    "meta": {
+      "Processor": "AMD Ryzen 5 5600X",
+      "ProcessName": "Hunger-Win64-Shipping.exe",
+      "GPU": "AMD Radeon RX 9060 XT",
+      "GPUDriverVersion": "Adrenalin 26.12.1",
+      "OS": "Microsoft Windows 11 Pro Build 26300",
+      "PresentationMode": "Windowed or Borderless",
+      "ResolutionInfo": "",
+      "created_kst": "2026-12-25T13:23:05+09:00",
+      "last_timestamp_s": 118.666
+    },
+    "all": {
+      "n": 3380,
+      "interval_sum_s": 118.712,
+      "avg_present_fps": 28.472,
+      "nz_display_change_per_present_time_s": 17.622,
+      "zero_display_change_count": 1288,
+      "zero_display_change_pct": 38.107,
+      "zero_until_displayed_count": 1288,
+      "dropped_count": 0,
+      "dropped_pct": 0.0,
+      "ms_between_presents": {
+        "p50": 14.503,
+        "p95": 108.047,
+        "p99": 297.306
+      },
+      "display_change_positive_not_dropped_ms": {
+        "p50": 36.581,
+        "p95": 149.086,
+        "p99": 411.8
+      },
+      "ms_in_present_api": {
+        "p50": 5.823,
+        "p95": 8.782,
+        "p99": 10.608
+      },
+      "gpu_active_ms": {
+        "p50": 11.35,
+        "p95": 13.523,
+        "p99": 14.548
+      },
+      "cpu_active_ms": {
+        "p50": 9.068,
+        "p95": 102.334,
+        "p99": 294.212
+      },
+      "gt25": 1180,
+      "gt50": 610,
+      "gt100": 200,
+      "present_mode_raw": {
+        "4": 3339,
+        "3": 41
+      }
+    },
+    "t10_to_110": {
+      "n": 2987,
+      "interval_sum_s": 100.004,
+      "avg_present_fps": 29.869,
+      "nz_display_change_per_present_time_s": 18.309,
+      "zero_display_change_count": 1156,
+      "zero_display_change_pct": 38.701,
+      "zero_until_displayed_count": 1156,
+      "dropped_count": 0,
+      "dropped_pct": 0.0,
+      "ms_between_presents": {
+        "p50": 14.29,
+        "p95": 103.258,
+        "p99": 228.677
+      },
+      "display_change_positive_not_dropped_ms": {
+        "p50": 37.023,
+        "p95": 142.42,
+        "p99": 353.432
+      },
+      "ms_in_present_api": {
+        "p50": 5.808,
+        "p95": 8.636,
+        "p99": 10.132
+      },
+      "gpu_active_ms": {
+        "p50": 11.285,
+        "p95": 13.263,
+        "p99": 14.233
+      },
+      "cpu_active_ms": {
+        "p50": 9.198,
+        "p95": 99.718,
+        "p99": 228.165
+      },
+      "gt25": 1039,
+      "gt50": 535,
+      "gt100": 165,
+      "present_mode_raw": {
+        "3": 13,
+        "4": 2974
+      }
+    },
+    "by_present_mode_t10_to_110": {
+      "3": {
+        "n": 13,
+        "interval_sum_s": 0.239,
+        "avg_present_fps": 54.318,
+        "nz_display_change_per_present_time_s": 54.318,
+        "zero_display_change_count": 0,
+        "zero_display_change_pct": 0.0,
+        "zero_until_displayed_count": 0,
+        "dropped_count": 0,
+        "dropped_pct": 0.0,
+        "ms_between_presents": {
+          "p50": 13.441,
+          "p95": 41.609,
+          "p99": 69.968
+        },
+        "display_change_positive_not_dropped_ms": {
+          "p50": 13.403,
+          "p95": 26.74,
+          "p99": 41.573
+        },
+        "ms_in_present_api": {
+          "p50": 7.806,
+          "p95": 9.786,
+          "p99": 11.486
+        },
+        "gpu_active_ms": {
+          "p50": 12.565,
+          "p95": 13.123,
+          "p99": 13.372
+        },
+        "cpu_active_ms": {
+          "p50": 6.066,
+          "p95": 22.712,
+          "p99": 41.741
+        },
+        "gt25": 1,
+        "gt50": 1,
+        "gt100": 0,
+        "present_mode_raw": {
+          "3": 13
+        }
+      },
+      "4": {
+        "n": 2974,
+        "interval_sum_s": 99.765,
+        "avg_present_fps": 29.81,
+        "nz_display_change_per_present_time_s": 18.223,
+        "zero_display_change_count": 1156,
+        "zero_display_change_pct": 38.87,
+        "zero_until_displayed_count": 1156,
+        "dropped_count": 0,
+        "dropped_pct": 0.0,
+        "ms_between_presents": {
+          "p50": 14.31,
+          "p95": 103.422,
+          "p99": 229.384
+        },
+        "display_change_positive_not_dropped_ms": {
+          "p50": 37.164,
+          "p95": 142.754,
+          "p99": 355.76
+        },
+        "ms_in_present_api": {
+          "p50": 5.797,
+          "p95": 8.636,
+          "p99": 10.108
+        },
+        "gpu_active_ms": {
+          "p50": 11.273,
+          "p95": 13.261,
+          "p99": 14.234
+        },
+        "cpu_active_ms": {
+          "p50": 9.223,
+          "p95": 99.917,
+          "p99": 228.887
+        },
+        "gt25": 1038,
+        "gt50": 534,
+        "gt100": 165,
+        "present_mode_raw": {
+          "4": 2974
+        }
+      }
+    },
+    "ten_second_bins_10_to_110": [
+      {
+        "start_s": 10,
+        "count": 362,
+        "positive_display_change": 193,
+        "present_p99_ms": 118.557
+      },
+      {
+        "start_s": 20,
+        "count": 292,
+        "positive_display_change": 152,
+        "present_p99_ms": 159.617
+      },
+      {
+        "start_s": 30,
+        "count": 286,
+        "positive_display_change": 172,
+        "present_p99_ms": 311.137
+      },
+      {
+        "start_s": 40,
+        "count": 217,
+        "positive_display_change": 123,
+        "present_p99_ms": 372.703
+      },
+      {
+        "start_s": 50,
+        "count": 288,
+        "positive_display_change": 149,
+        "present_p99_ms": 236.345
+      },
+      {
+        "start_s": 60,
+        "count": 218,
+        "positive_display_change": 134,
+        "present_p99_ms": 369.777
+      },
+      {
+        "start_s": 70,
+        "count": 296,
+        "positive_display_change": 216,
+        "present_p99_ms": 318.185
+      },
+      {
+        "start_s": 80,
+        "count": 343,
+        "positive_display_change": 258,
+        "present_p99_ms": 147.918
+      },
+      {
+        "start_s": 90,
+        "count": 358,
+        "positive_display_change": 257,
+        "present_p99_ms": 143.629
+      },
+      {
+        "start_s": 100,
+        "count": 327,
+        "positive_display_change": 177,
+        "present_p99_ms": 174.159
+      }
+    ]
+  },
+  "local_files_mtime_kst": {
+    "native_engine/crates/pa-app/src/overlay_runtime.rs": "2026-12-25T17:02:30+09:00",
+    "dist/PlayAssistant.exe": "2026-12-25T17:03:33+09:00",
+    "dist/NATIVE_BUILD_MANIFEST.json": "2026-12-25T17:03:36+09:00"
+  }
+}

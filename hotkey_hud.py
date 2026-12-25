@@ -23,7 +23,7 @@ from typing import Callable
 from core.hud_context import HUD_CONTEXT_HEADERS
 from core.overlay_engine import enforce_clickthrough_hwnd
 from hover_border import _window_api, exclude_from_capture
-from core.win32_window import get_active_window_bounds
+from core.win32_window import get_active_window_bounds, is_os_cursor_visible
 
 HOTKEY_HUD_ENABLED_KEY = "overlay.hotkey_hud.v1"
 HOTKEY_HUD_ALPHA_KEY = "overlay.hotkey_hud_alpha.v1"
@@ -68,19 +68,40 @@ def build_hotkey_hud_entries(
     overlay_on: bool,
     context: str = "default",
     bookmark_short: str = "Alt+B",
+    temp_bookmark_short: str = "",
+    delete_bookmark_short: str = "",
+    map_auto_open: bool | None = None,
 ) -> tuple[HotkeyHudEntry, ...]:
     """Return context-aware zero-conflict hotkey rows for the corner cheat-sheet."""
     r_clean = (radial_short or "").strip()
     has_radial = bool(r_clean and r_clean.upper() != "OFF")
     bm_clean = (bookmark_short or "").strip()
     has_bm = bool(bm_clean and bm_clean.upper() != "OFF")
+    tbm_clean = (temp_bookmark_short or "").strip()
+    has_tbm = bool(tbm_clean and tbm_clean.upper() != "OFF")
+    del_clean = (delete_bookmark_short or "").strip()
+    has_del = bool(del_clean and del_clean.upper() != "OFF")
 
     if context == "map":
         rows = [
             HotkeyHudEntry("]", "지도 핀 닫기", _CYAN, active=True),
         ]
+        if has_tbm:
+            rows.append(HotkeyHudEntry(tbm_clean, "임시 경유지(①②③)", "#FB7185", active=True))
+            rows.append(HotkeyHudEntry("Alt+N", "우선 경유지 전환", "#FB7185", active=True))
         if has_bm:
             rows.append(HotkeyHudEntry(bm_clean, "커서 영구 북마크", _GREEN, active=True))
+        if has_del:
+            rows.append(HotkeyHudEntry(del_clean, "호버 북마크 삭제", _AMBER, active=True))
+        if map_auto_open is not None:
+            rows.append(
+                HotkeyHudEntry(
+                    "Alt+]",
+                    "지도 자동 켜짐 ON" if map_auto_open else "지도 수동 모드",
+                    _GREEN if map_auto_open else _MUTED,
+                    active=True,
+                )
+            )
         rows.extend([
             HotkeyHudEntry("Esc", "오버레이 숨김", _AMBER, active=True),
             HotkeyHudEntry("F5", "퀘스트 동기화", _DIM),
@@ -100,18 +121,23 @@ def build_hotkey_hud_entries(
         return tuple(rows)
 
     inv_active = context == "inventory"
+    radial_is_f4 = has_radial and r_clean.upper() == "F4"
     rows = [
         HotkeyHudEntry(
             "F6",
-            "오버레이 ON" if overlay_on else "오버레이 대기",
+            "아이템 표시 ON" if overlay_on else "아이템 표시 대기",
             _GREEN if overlay_on else _AMBER,
             active=inv_active,
         ),
         HotkeyHudEntry("F5", "퀘스트 동기화", _GREEN if not inv_active else _MUTED),
-        HotkeyHudEntry("F4", "창고·가방 스캔", "#F97316", active=inv_active),
+    ]
+    if not radial_is_f4:
+        rows.append(HotkeyHudEntry("F4", "창고·가방 스캔", "#F97316", active=inv_active))
+    rows.extend([
         HotkeyHudEntry("[", "성장 · 경험치 · 직업", _TEAL if not inv_active else _MUTED),
         HotkeyHudEntry("]", "지도 퀘스트 핀", _CYAN if not inv_active else _MUTED),
-    ]
+        HotkeyHudEntry("Alt+C", "방향 HUD 내 핑만", _CYAN if not inv_active else _MUTED),
+    ])
     if has_radial:
         rows.append(
             HotkeyHudEntry(
@@ -130,23 +156,42 @@ def build_collapsed_whisper_text(
     overlay_on: bool,
     context: str = "default",
     bookmark_short: str = "Alt+B",
+    temp_bookmark_short: str = "",
+    delete_bookmark_short: str = "",
 ) -> str:
     """Return a concise 1-line translucent whisper hint when the bottom-right HUD auto-collapses."""
     r_clean = (radial_short or "").strip()
     has_radial = bool(r_clean and r_clean.upper() != "OFF")
     bm_clean = (bookmark_short or "").strip()
     has_bm = bool(bm_clean and bm_clean.upper() != "OFF")
+    tbm_clean = (temp_bookmark_short or "").strip()
+    has_tbm = bool(tbm_clean and tbm_clean.upper() != "OFF")
+    del_clean = (delete_bookmark_short or "").strip()
+    has_del = bool(del_clean and del_clean.upper() != "OFF")
     if context == "map":
-        return f"] 지도 핀 닫기 · {bm_clean} 북마크 추가 · Esc 숨김" if has_bm else "] 지도 핀 닫기 · Esc 숨김"
+        parts = ["] 닫기"]
+        if has_tbm:
+            parts.append(f"{tbm_clean} 임시")
+        if has_bm:
+            parts.append(f"{bm_clean} 영구 북마크")
+        if has_del:
+            parts.append(f"{del_clean} 삭제")
+        parts.append("Esc 숨김")
+        return " · ".join(parts)
     if context == "growth":
         return "[ 성장 가이드 닫기 · Esc 숨김"
+    radial_is_f4 = has_radial and r_clean.upper() == "F4"
     if not overlay_on:
+        if radial_is_f4:
+            return "F6 키를 눌러 오버레이 펼치기 (아이템 표시 대기 · 키 안내 유지) · F4 라디얼"
         if has_radial:
             return f"F6 키를 눌러 오버레이 펼치기 · {r_clean} 라디얼 · F4 창고"
         return "F6 키를 눌러 오버레이 펼치기 · F4 창고 스캔"
+    if radial_is_f4:
+        return "F4 꾹 눌러 라디얼 · F6 아이템 표시 숨김 · F5 퀘스트"
     if has_radial:
-        return f"{r_clean} 꾹 눌러 라디얼 · F6 오버레이 숨김 · F4 창고"
-    return "F6 오버레이 숨김 · F4 창고 스캔 · F5 퀘스트"
+        return f"{r_clean} 꾹 눌러 라디얼 · F6 아이템 표시 숨김 · F4 창고"
+    return "F6 아이템 표시 숨김 · F4 창고 스캔 · F5 퀘스트"
 
 
 def clamp_hud_auto_collapse_sec(raw) -> int:
@@ -225,8 +270,10 @@ class HotkeyHudWindow:
         self.canvas.pack(fill="both", expand=True)
         self._visible = False
         self._alpha_pct = DEFAULT_HOTKEY_HUD_ALPHA_PCT
+        self._last_alpha_byte: int = -1
         self._last_sig: tuple | None = None
         self._last_geom: tuple[int, int, int, int] | None = None
+        self._styles_verified = False
         if sys.platform == "win32":
             self.api = _window_api()
             self.win.update_idletasks()
@@ -270,6 +317,17 @@ class HotkeyHudWindow:
         sig = (entries, bool(overlay_on), context, bool(collapsed), whisper_text if collapsed else "", eff_corner)
         need_draw = (not self._visible) or (sig != self._last_sig)
         geom = (px, py, card_w, card_h)
+        eff_pct = max(18, int(round(pct * 0.80))) if (collapsed and whisper_text) else pct
+        alpha_byte = max(36, min(245, int(round(eff_pct * 2.55))))
+
+        # Zero-syscall fast path when already visible with identical content, geometry, and alpha
+        if (
+            self._visible
+            and not need_draw
+            and geom == self._last_geom
+            and alpha_byte == self._last_alpha_byte
+        ):
+            return
 
         if need_draw:
             if collapsed and whisper_text:
@@ -281,6 +339,7 @@ class HotkeyHudWindow:
         if sys.platform != "win32":
             self._visible = True
             self._last_geom = geom
+            self._last_alpha_byte = alpha_byte
             return
 
         user = self.api
@@ -288,14 +347,17 @@ class HotkeyHudWindow:
         if not hwnd:
             self.hide()
             return
-        if not enforce_clickthrough_hwnd(hwnd):
-            self.hide()
-            raise RuntimeError("클릭 통과 스타일을 적용할 수 없어 단축키 안내 HUD를 숨겼습니다.")
-        eff_pct = max(18, int(round(pct * 0.80))) if (collapsed and whisper_text) else pct
-        alpha_byte = max(36, min(245, int(round(eff_pct * 2.55))))
-        ctypes.windll.user32.SetLayeredWindowAttributes(hwnd, 0, alpha_byte, 0x02)  # LWA_ALPHA
+        if not self._styles_verified:
+            if not enforce_clickthrough_hwnd(hwnd):
+                self.hide()
+                raise RuntimeError("클릭 통과 스타일을 적용할 수 없어 단축키 안내 HUD를 숨겼습니다.")
+            self._styles_verified = True
+        if alpha_byte != self._last_alpha_byte:
+            ctypes.windll.user32.SetLayeredWindowAttributes(hwnd, 0, alpha_byte, 0x02)  # LWA_ALPHA
+            self._last_alpha_byte = alpha_byte
         if (not self._visible) or (geom != self._last_geom):
-            user.SetWindowPos(hwnd, -1, px, py, card_w, card_h, 0x10 | 0x40)
+            flags = 0x10 | (0x40 if not self._visible else 0)
+            user.SetWindowPos(hwnd, -1, px, py, card_w, card_h, flags)
             self._last_geom = geom
         self._visible = True
 
@@ -393,6 +455,9 @@ class HotkeyHudController:
         window_provider: Callable[[object], tuple[int, tuple[int, int, int, int]] | None] | None = None,
         context_provider: Callable[[], str] | None = None,
         bookmark_short_provider: Callable[[], str] | None = None,
+        temp_bookmark_short_provider: Callable[[], str] | None = None,
+        delete_bookmark_short_provider: Callable[[], str] | None = None,
+        map_auto_open_provider: Callable[[], bool | None] | None = None,
         now_provider: Callable[[], float] | None = None,
     ):
         self.root = root
@@ -406,6 +471,9 @@ class HotkeyHudController:
         self._window_provider = window_provider or get_active_window_bounds
         self._context_provider = context_provider or (lambda: "default")
         self._bookmark_short_provider = bookmark_short_provider or (lambda: "Alt+B")
+        self._temp_bookmark_short_provider = temp_bookmark_short_provider or (lambda: "")
+        self._delete_bookmark_short_provider = delete_bookmark_short_provider or (lambda: "")
+        self._map_auto_open_provider = map_auto_open_provider or (lambda: None)
         self._now_provider = now_provider or time.monotonic
         self.window = HotkeyHudWindow(root)
         self._poll_job: str | None = None
@@ -413,6 +481,7 @@ class HotkeyHudController:
         self._expanded_since: float = 0.0
         self._last_state_sig: tuple | None = None
         self._collapsed: bool = False
+        self._master_hidden: bool = False
         if self._enabled:
             self._schedule(450)
 
@@ -473,8 +542,25 @@ class HotkeyHudController:
         self.refresh_now()
         self._schedule(450)
 
+    def set_master_hidden(self, hidden: bool) -> None:
+        """Enforce complete `F6` master hide (`AGENTS.md` Rule 2) without overwriting user HUD preference."""
+        new_val = bool(hidden)
+        if self._master_hidden == new_val:
+            if new_val:
+                self.window.hide()
+            return
+        self._master_hidden = new_val
+        if new_val:
+            self._last_state_sig = None
+            self._collapsed = False
+            self.window.hide()
+        elif self._enabled and not self._destroyed:
+            self.expand_temporarily()
+            self.refresh_now()
+            self._schedule(450)
+
     def refresh_now(self) -> bool:
-        if self._destroyed or not self._enabled:
+        if self._destroyed or not self._enabled or self._master_hidden:
             self._last_state_sig = None
             self._collapsed = False
             self.window.hide()
@@ -495,7 +581,10 @@ class HotkeyHudController:
         ctx = self._context_provider() or "default"
         r_short = self._radial_short_provider()
         bm_short = self._bookmark_short_provider()
-        state_sig = (overlay_on, ctx, r_short, bm_short)
+        tbm_short = self._temp_bookmark_short_provider()
+        del_short = self._delete_bookmark_short_provider()
+        map_auto = self._map_auto_open_provider()
+        state_sig = (overlay_on, ctx, r_short, bm_short, tbm_short, del_short, map_auto)
         now = float(self._now_provider())
         if self._last_state_sig != state_sig:
             self._last_state_sig = state_sig
@@ -506,17 +595,37 @@ class HotkeyHudController:
         else:
             self._collapsed = False
 
+        # In live 1st-person 3D freelook (OS cursor hidden, default field context), completely hide the
+        # Tkinter LWA_ALPHA + WDA_EXCLUDEFROMCAPTURE window 8s after collapsing so Windows 11 DWM can
+        # promote the borderless game back into Hardware Composed: Independent Flip (240Hz VRR / 0ms DWM).
+        # The moment any menu opens (cursor visible) or context/state changes, it reappears immediately.
+        if (
+            self._collapsed
+            and self._window_provider is get_active_window_bounds
+            and ctx == "default"
+            and self._auto_collapse_sec > 0
+            and (now - self._expanded_since) >= float(self._auto_collapse_sec + 8)
+            and not is_os_cursor_visible(bounds)
+        ):
+            self.window.hide()
+            return False
+
         entries = build_hotkey_hud_entries(
             radial_short=r_short,
             overlay_on=overlay_on,
             context=ctx,
             bookmark_short=bm_short,
+            temp_bookmark_short=tbm_short,
+            delete_bookmark_short=del_short,
+            map_auto_open=map_auto,
         )
         whisper = build_collapsed_whisper_text(
             radial_short=r_short,
             overlay_on=overlay_on,
             context=ctx,
             bookmark_short=bm_short,
+            temp_bookmark_short=tbm_short,
+            delete_bookmark_short=del_short,
         )
         self.window.show(
             bounds,
@@ -548,11 +657,13 @@ class HotkeyHudController:
         self._poll_job = None
         if self._destroyed or not self._enabled:
             return
+        shown = False
         try:
-            self.refresh_now()
+            shown = self.refresh_now()
         except Exception:
             self.window.hide()
-        self._schedule(450)
+        next_ms = 900 if (not shown or self._collapsed) else 450
+        self._schedule(next_ms)
 
     def hide(self) -> None:
         self.window.hide()

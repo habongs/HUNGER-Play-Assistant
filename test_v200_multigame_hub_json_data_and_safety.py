@@ -160,7 +160,7 @@ class MultiGameHubHttpE2ETests(unittest.TestCase):
     def test_tarkov_pack_runs_full_hub_starter_bootstrap_and_triage_over_http_with_zero_core_edits(self):
         health = self._req("GET", "/api/health")
         self.assertEqual(health["version"], APP_VERSION)
-        self.assertTrue(APP_VERSION.startswith("2."))
+        self.assertGreaterEqual(int(APP_VERSION.split(".")[0]), 2)
         self.assertEqual(health["game"]["game_id"], "tarkov")
         self.assertEqual(health["game"]["currency_symbol"], "₽")
         self.assertEqual(health["game"]["anti_cheat_name"], "BattlEye")

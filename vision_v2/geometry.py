@@ -39,6 +39,7 @@ class DetectedCell:
     qty: int | None = None
     marker: str = ""
     number: int | None = None
+    vhash: int = 0
 
 
 @dataclass(frozen=True)
@@ -240,6 +241,16 @@ def _cell_occupancy(bgr: np.ndarray, x: int, y: int, sw: int, sh: int) -> tuple[
         peak = float(flat.max())
         span = peak - float(flat.min())
     empty = peak <= 25.0 or (span < 12.0 and std < 3.5)
+    if not empty and std < 9.0 and crop.shape[0] >= 4 and crop.shape[1] >= 4:
+        # Reject smooth hover-glow gradients inside empty hovered slots (e.g. weapon_locker empty hover:
+        # max step <= 2 vs >= 9 on real item icons).
+        c16 = crop.astype(np.int16)
+        max_step = max(
+            int(np.max(np.abs(np.diff(c16, axis=1)))),
+            int(np.max(np.abs(np.diff(c16, axis=0)))),
+        )
+        if max_step <= 4:
+            empty = True
     return empty, round(std, 2)
 
 
@@ -302,6 +313,25 @@ def read_slot_quantity(bgr: np.ndarray, x: int, y: int, sw: int, sh: int) -> tup
     return qty, marker, value
 
 
+def _compute_cell_vhash(bgr: np.ndarray, x: int, y: int, sw: int, sh: int) -> int:
+    """Fast (~4us) 64-bit central icon perceptual dHash immune to <=20% top/bottom scroll border clipping."""
+    h, w = bgr.shape[:2]
+    y0 = max(0, min(h - 2, y + max(3, int(round(sh * 0.20)))))
+    y1 = max(y0 + 2, min(h, y + min(sh - 3, int(round(sh * 0.78)))))
+    x0 = max(0, min(w - 2, x + max(3, int(round(sw * 0.20)))))
+    x1 = max(x0 + 2, min(w, x + min(sw - 3, int(round(sw * 0.80)))))
+    if y1 - y0 < 8 or x1 - x0 < 9:
+        return 0
+    ys = np.linspace(y0, y1 - 1, 8, dtype=np.intp)
+    xs = np.linspace(x0, x1 - 1, 9, dtype=np.intp)
+    # Luminance proxy (2*G + R + B) on 8x9 grid
+    sub = bgr[np.ix_(ys, xs)].astype(np.uint16)
+    lum = (sub[:, :, 1] << 1) + sub[:, :, 2] + sub[:, :, 0]
+    bits = (lum[:, 1:] > lum[:, :-1]).ravel()
+    val = int(np.packbits(bits, bitorder="little").view(np.uint64)[0])
+    return val if val != 0 else 1
+
+
 def make_visible_cell(bgr: np.ndarray, x: int, y: int, sw: int, sh: int,
                       row: int, col: int, score: float, *, read_qty: bool = True) -> DetectedCell:
     empty, std = _cell_occupancy(bgr, x, y, sw, sh)
@@ -309,11 +339,12 @@ def make_visible_cell(bgr: np.ndarray, x: int, y: int, sw: int, sh: int,
     qty, marker, number = (None, "", None)
     if read_qty and not empty:
         qty, marker, number = read_slot_quantity(bgr, x, y, sw, sh)
+    vhash = _compute_cell_vhash(bgr, x, y, sw, sh) if not empty else 0
     return DetectedCell(
         x=x, y=y, w=sw, h=sh, row=row, col=col,
         empty=empty, blocked=False, highlighted=lit,
         border_contrast=round(score * 100.0, 1), interior_std=std,
-        occluded=False, qty=qty, marker=marker, number=number,
+        occluded=False, qty=qty, marker=marker, number=number, vhash=vhash,
     )
 
 
@@ -338,37 +369,31 @@ def _precompute_border_maps(gray: np.ndarray, sw: int) -> tuple[np.ndarray, np.n
     cv2.max(g[:, :-1], g[:, 1:], dst=v2[:, :-1])
     v2[:, -1] = 0
 
-    # Shared dark & bright masks across both axes (halves SIMD passes).
-    g_dark = cv2.compare(g, 45, cv2.CMP_LE)
-    h_ge25 = cv2.compare(h2, 25, cv2.CMP_GE)
-    h_ge145 = cv2.compare(h2, 145, cv2.CMP_GE)
-    v_ge25 = cv2.compare(v2, 25, cv2.CMP_GE)
-    v_ge145 = cv2.compare(v2, 145, cv2.CMP_GE)
+    # Shared dark & bright boolean masks across both axes (zero uint8*255 intermediate passes!).
+    g_dark = g <= 45
+    h_ge25 = h2 >= 25
+    h_ge145 = h2 >= 145
+    v_ge25 = v2 >= 25
+    v_ge145 = v2 >= 145
 
     off = inward + outward
     h_dn = cv2.subtract(h2[outward:h - inward, :], g[off:h, :])
     h_up = cv2.subtract(h2[outward:h - inward, :], g[:h - off, :])
-    hm_dn = cv2.bitwise_and(g_dark[off:h, :], cv2.compare(h_dn, 8, cv2.CMP_GE))
-    hm_up = cv2.bitwise_and(g_dark[:h - off, :], cv2.compare(h_up, 7, cv2.CMP_GE))
-    h_norm = cv2.bitwise_and(h_ge25[outward:h - inward, :], cv2.bitwise_or(hm_dn, hm_up))
-    h_lit = cv2.bitwise_and(
-        h_ge145[outward:h - inward, :],
-        cv2.bitwise_or(cv2.compare(h_dn, 35, cv2.CMP_GE), cv2.compare(h_up, 35, cv2.CMP_GE)),
+    h_bool = (
+        (h_ge25[outward:h - inward, :] & ((g_dark[off:h, :] & (h_dn >= 8)) | (g_dark[:h - off, :] & (h_up >= 7))))
+        | (h_ge145[outward:h - inward, :] & ((h_dn >= 35) | (h_up >= 35)))
     )
     h_edge = np.zeros((h, w), dtype=np.uint8)
-    h_edge[outward:h - inward, :] = cv2.bitwise_or(h_norm, h_lit) >> 7
+    h_edge[outward:h - inward, :] = h_bool.view(np.uint8)
 
     v_rt = cv2.subtract(v2[:, outward:w - inward], g[:, off:w])
     v_lt = cv2.subtract(v2[:, outward:w - inward], g[:, :w - off])
-    vm_rt = cv2.bitwise_and(g_dark[:, off:w], cv2.compare(v_rt, 8, cv2.CMP_GE))
-    vm_lt = cv2.bitwise_and(g_dark[:, :w - off], cv2.compare(v_lt, 7, cv2.CMP_GE))
-    v_norm = cv2.bitwise_and(v_ge25[:, outward:w - inward], cv2.bitwise_or(vm_rt, vm_lt))
-    v_lit = cv2.bitwise_and(
-        v_ge145[:, outward:w - inward],
-        cv2.bitwise_or(cv2.compare(v_rt, 35, cv2.CMP_GE), cv2.compare(v_lt, 35, cv2.CMP_GE)),
+    v_bool = (
+        (v_ge25[:, outward:w - inward] & ((g_dark[:, off:w] & (v_rt >= 8)) | (g_dark[:, :w - off] & (v_lt >= 7))))
+        | (v_ge145[:, outward:w - inward] & ((v_rt >= 35) | (v_lt >= 35)))
     )
     v_edge = np.zeros((h, w), dtype=np.uint8)
-    v_edge[:, outward:w - inward] = cv2.bitwise_or(v_norm, v_lit) >> 7
+    v_edge[:, outward:w - inward] = v_bool.view(np.uint8)
 
     h_sum = cv2.boxFilter(h_edge, cv2.CV_16U, (span, 1), anchor=(0, 0),
                           normalize=False, borderType=cv2.BORDER_CONSTANT)
@@ -423,6 +448,205 @@ def _bottom_border_ratio(gray_u8: np.ndarray, maps: tuple[np.ndarray, np.ndarray
     return b_hits / float(span)
 
 
+def _lattice_partial_rect_ok(
+    bgr: np.ndarray,
+    h_edge: np.ndarray,
+    v_edge: np.ndarray,
+    h_sum_w: np.ndarray,
+    v_sum: np.ndarray,
+    h: int,
+    w: int,
+    x: int,
+    y: int,
+    cw: int,
+    ch: int,
+    *,
+    mode: str = "interior",
+) -> tuple[bool, float, bool]:
+    """Check a slot sitting on an ALREADY-VERIFIED multi-column lattice (`n_cols >= 4`).
+
+    Returns `(is_visible, score, qty_safe)`:
+      - `mode="interior"`: recovers slots where bright item artwork or minor edge fade hid 1 of the 4
+        borders (requires >=3 of 4 borders OR hover highlight; tooltip-covered cells fail cleanly).
+      - `mode="top_clipped"`: recovers a top scroll-boundary row whose top border is clipped by <=22%
+        of `ch` while the bottom border + lower 72% of left & right borders are intact (`qty_safe=True`).
+      - `mode="bottom_clipped"`: recovers a bottom scroll-boundary row whose bottom border is clipped by
+        <=22% of `ch` while the top border + upper 72% of left & right borders are intact (`qty_safe=False`
+        when bottom border is missing so clipped stack digits are never misread).
+    """
+    if x < 2 or x + cw >= w - 1 or y < 0 or y + ch > h:
+        return False, 0.0, False
+    if y >= 2 and y + ch < h - 1 and _is_highlighted_slot(bgr, x, y, cw, ch):
+        return True, 0.92, True
+    mx = max(2, cw // 16)
+    my = max(2, ch // 16)
+    span_x = cw - 2 * mx
+    span_y = ch - 2 * my
+    if span_x < 6 or span_y < 6:
+        return False, 0.0, False
+    xm = x + mx
+    ym = y + my
+    min_hx = int(span_x * 0.48)
+    min_vy = int(span_y * 0.48)
+
+    if mode == "interior":
+        if y < 2 or y + ch >= h - 1:
+            return False, 0.0, False
+        t_hits = max(int(h_sum_w[y, xm]), int(h_sum_w[y - 1, xm]))
+        b_hits = max(int(h_sum_w[y + ch - 1, xm]), int(h_sum_w[y + ch - 2, xm]))
+        l_hits = max(int(v_sum[ym, x]), int(v_sum[ym, x - 1]))
+        r_hits = max(int(v_sum[ym, x + cw - 1]), int(v_sum[ym, x + cw - 2]))
+        passed = int(t_hits >= min_hx) + int(b_hits >= min_hx) + int(l_hits >= min_vy) + int(r_hits >= min_vy)
+        if passed < 3:
+            return False, 0.0, False
+        sc = 0.25 * ((t_hits + b_hits) / float(span_x) + (l_hits + r_hits) / float(span_y))
+        return True, float(sc), bool(b_hits >= int(span_x * 0.40))
+
+    clip_band = max(4, int(round(ch * 0.24)))
+    if mode == "top_clipped":
+        if y + ch >= h - 1:
+            return False, 0.0, False
+        b_hits = max(int(h_sum_w[y + ch - 1, xm]), int(h_sum_w[y + ch - 2, xm]))
+        if b_hits < int(span_x * 0.50):
+            return False, 0.0, False
+        vy0 = max(2, y + clip_band)
+        vy1 = min(h - 2, y + ch - my)
+        v_len = vy1 - vy0
+        if v_len < int(ch * 0.52):
+            return False, 0.0, False
+        l_sub = max(int(v_edge[vy0:vy1, x].sum()), int(v_edge[vy0:vy1, x - 1].sum()))
+        r_sub = max(int(v_edge[vy0:vy1, x + cw - 1].sum()), int(v_edge[vy0:vy1, x + cw - 2].sum()))
+        if l_sub < int(v_len * 0.50) or r_sub < int(v_len * 0.50):
+            return False, 0.0, False
+        sc = (b_hits / float(span_x) + (l_sub + r_sub) / float(2 * v_len)) * 0.5
+        return True, float(sc), True
+
+    if mode == "bottom_clipped":
+        if y < 2:
+            return False, 0.0, False
+        t_hits = max(int(h_sum_w[y, xm]), int(h_sum_w[y - 1, xm]))
+        if t_hits < int(span_x * 0.50):
+            return False, 0.0, False
+        vy0 = max(2, y + my)
+        vy1 = min(h - 2, y + ch - clip_band)
+        v_len = vy1 - vy0
+        if v_len < int(ch * 0.52):
+            return False, 0.0, False
+        l_sub = max(int(v_edge[vy0:vy1, x].sum()), int(v_edge[vy0:vy1, x - 1].sum()))
+        r_sub = max(int(v_edge[vy0:vy1, x + cw - 1].sum()), int(v_edge[vy0:vy1, x + cw - 2].sum()))
+        if l_sub < int(v_len * 0.50) or r_sub < int(v_len * 0.50):
+            return False, 0.0, False
+        b_hits = max(int(h_sum_w[min(h - 2, y + ch - 1), xm]), int(h_sum_w[min(h - 2, y + ch - 2), xm]))
+        sc = (t_hits / float(span_x) + (l_sub + r_sub) / float(2 * v_len)) * 0.5
+        return True, float(sc), bool(b_hits >= int(span_x * 0.48))
+
+    return False, 0.0, False
+
+
+def _assemble_recovered_lattice_cells(
+    bgr: np.ndarray,
+    h_edge: np.ndarray,
+    v_edge: np.ndarray,
+    h_sum_w: np.ndarray,
+    v_sum: np.ndarray,
+    h: int,
+    w: int,
+    ox: int,
+    oy: int,
+    n_rows: int,
+    n_cols: int,
+    min_r: int,
+    min_c: int,
+    cw: int,
+    ch: int,
+    pitch_x: int,
+    pitch_y: int,
+    comp: set[tuple[int, int]],
+    valid_coords: dict[tuple[int, int], tuple[int, int, float]],
+    *,
+    y_bounds: tuple[int, int],
+    read_qty: bool,
+) -> tuple[list[DetectedCell], int, int]:
+    """Build grid cells while recovering 3-border interior slots and top/bottom scroll-clipped rows."""
+    allow_partial = n_cols >= 4
+    allow_clipped_rows = n_cols >= 4 and n_rows >= 2
+
+    prepend_top: list[tuple[bool, int, int, float, bool]] = []
+    if allow_clipped_rows:
+        sy_top = oy - pitch_y
+        # Only probe top-clipped row if central icon core [20%..78%] sits strictly within y_bounds
+        if sy_top >= max(0, y_bounds[0] - int(round(ch * 0.24))) and sy_top + ch < h - 1:
+            top_hits = 0
+            cand_top: list[tuple[bool, int, int, float, bool]] = []
+            for cc in range(n_cols):
+                sx = ox + cc * pitch_x
+                ok_t, sc_t, q_ok = _lattice_partial_rect_ok(
+                    bgr, h_edge, v_edge, h_sum_w, v_sum, h, w, sx, sy_top, cw, ch, mode="top_clipped"
+                )
+                if ok_t:
+                    top_hits += 1
+                cand_top.append((ok_t, sx, sy_top, sc_t, q_ok))
+            if top_hits >= max(3, (n_cols + 1) // 2):
+                prepend_top = cand_top
+
+    append_bot: list[tuple[bool, int, int, float, bool]] = []
+    if allow_clipped_rows:
+        sy_bot = oy + n_rows * pitch_y
+        if sy_bot >= 2 and sy_bot + int(round(ch * 0.78)) <= min(h, y_bounds[1]) and sy_bot + ch <= h:
+            bot_hits = 0
+            cand_bot: list[tuple[bool, int, int, float, bool]] = []
+            for cc in range(n_cols):
+                sx = ox + cc * pitch_x
+                ok_b, sc_b, q_ok = _lattice_partial_rect_ok(
+                    bgr, h_edge, v_edge, h_sum_w, v_sum, h, w, sx, sy_bot, cw, ch, mode="bottom_clipped"
+                )
+                if ok_b:
+                    bot_hits += 1
+                cand_bot.append((ok_b, sx, sy_bot, sc_b, q_ok))
+            if bot_hits >= max(3, (n_cols + 1) // 2):
+                append_bot = cand_bot
+
+    cells: list[DetectedCell] = []
+    row_offset = 1 if prepend_top else 0
+    eff_oy = (oy - pitch_y) if prepend_top else oy
+
+    if prepend_top:
+        for cc, (ok_t, sx, sy_t, sc_t, q_ok) in enumerate(prepend_top):
+            if ok_t:
+                cells.append(make_visible_cell(bgr, sx, sy_t, cw, ch, 0, cc, sc_t, read_qty=(read_qty and q_ok)))
+            else:
+                cells.append(DetectedCell(sx, sy_t, cw, ch, 0, cc, False, True, False, 0.0, 0.0, occluded=True))
+
+    for rr in range(n_rows):
+        out_r = rr + row_offset
+        for cc in range(n_cols):
+            key = (min_r + rr, min_c + cc)
+            sx = ox + cc * pitch_x
+            sy = oy + rr * pitch_y
+            if key in comp:
+                sx_v, sy_v, score = valid_coords[key]
+                cells.append(make_visible_cell(bgr, sx_v, sy_v, cw, ch, out_r, cc, score, read_qty=read_qty))
+            elif allow_partial:
+                ok_p, sc_p, q_ok = _lattice_partial_rect_ok(
+                    bgr, h_edge, v_edge, h_sum_w, v_sum, h, w, sx, sy, cw, ch, mode="interior"
+                )
+                if ok_p:
+                    cells.append(make_visible_cell(bgr, sx, sy, cw, ch, out_r, cc, sc_p, read_qty=(read_qty and q_ok)))
+                else:
+                    cells.append(DetectedCell(sx, sy, cw, ch, out_r, cc, False, True, False, 0.0, 0.0, occluded=True))
+            else:
+                cells.append(DetectedCell(sx, sy, cw, ch, out_r, cc, False, True, False, 0.0, 0.0, occluded=True))
+
+    if append_bot:
+        bot_r = n_rows + row_offset
+        for cc, (ok_b, sx, sy_b, sc_b, q_ok) in enumerate(append_bot):
+            if ok_b:
+                cells.append(make_visible_cell(bgr, sx, sy_b, cw, ch, bot_r, cc, sc_b, read_qty=(read_qty and q_ok)))
+            else:
+                cells.append(DetectedCell(sx, sy_b, cw, ch, bot_r, cc, False, True, False, 0.0, 0.0, occluded=True))
+
+    total_rows = n_rows + row_offset + (1 if append_bot else 0)
+    return cells, eff_oy, total_rows
 # Shop/Merchant screens render a price row under every slot (~30px at FHD: 84px -> 114px vertical pitch).
 SHOP_PRICE_PITCH_RATIO = 114.0 / 84.0
 
@@ -445,7 +669,7 @@ def _find_lattice_grids(bgr: np.ndarray, gray_u8: np.ndarray, geom: GridGeometry
     if x1 - x0 < size + 4 or y1 - y0 < size + 4:
         return []
 
-    h_edge, v_edge, _, _ = maps
+    h_edge, v_edge, h_sum, v_sum = maps
     v_score = v_edge[y0:y1, x0:x1].sum(axis=0, dtype=np.int32).astype(np.float64)
     h_score = h_edge[y0:y1, x0:x1].sum(axis=1, dtype=np.int32).astype(np.float64)
 
@@ -520,31 +744,26 @@ def _find_lattice_grids(bgr: np.ndarray, gray_u8: np.ndarray, geom: GridGeometry
                 max_c = max(c for _, c in comp)
                 ox = int(round(np.median([valid_coords[(r, c)][0] - (c - min_c) * pitch for r, c in comp])))
                 oy = int(round(np.median([valid_coords[(r, c)][1] - (r - min_r) * py_step for r, c in comp])))
-                comp_rect = (ox, oy, (max_c - min_c + 1) * pitch, (max_r - min_r + 1) * py_step)
-                if any(_overlap_ratio(comp_rect, prev) > 0.35 for prev in used_rects):
-                    continue
-                cells: list[DetectedCell] = []
                 n_rows = max_r - min_r + 1
                 n_cols = max_c - min_c + 1
-                for rr in range(n_rows):
-                    for cc in range(n_cols):
-                        key = (min_r + rr, min_c + cc)
-                        sx = ox + cc * pitch
-                        sy = oy + rr * py_step
-                        if key in comp:
-                            sx, sy, score = valid_coords[key]
-                            cells.append(make_visible_cell(bgr, sx, sy, size, size, rr, cc, score, read_qty=read_qty))
-                        else:
-                            cells.append(DetectedCell(sx, sy, size, size, rr, cc, False, True, False, 0.0, 0.0, occluded=True))
+                cells, eff_oy, eff_rows = _assemble_recovered_lattice_cells(
+                    bgr, h_edge, v_edge, h_sum, v_sum, h, w,
+                    ox, oy, n_rows, n_cols, min_r, min_c, size, size, pitch, py_step,
+                    comp, valid_coords, y_bounds=y_bounds, read_qty=read_qty,
+                )
                 while cells and cells[-1].blocked:
                     cells.pop()
                 if sum(not cell.blocked for cell in cells) < 2:
                     continue
+                eff_rows = max(c.row for c in cells) + 1
+                comp_rect = (ox, eff_oy, n_cols * pitch, eff_rows * py_step)
+                if any(_overlap_ratio(comp_rect, prev) > 0.35 for prev in used_rects):
+                    continue
                 used_rects.append(comp_rect)
                 grids.append(DetectedGrid(
                     cells=tuple(cells),
-                    origin=(ox, oy),
-                    rows=n_rows,
+                    origin=(ox, eff_oy),
+                    rows=eff_rows,
                     cols=n_cols,
                     cell_w=size,
                     cell_h=size,
@@ -711,34 +930,25 @@ def _find_wide_lattice_grids(
                 oy = int(round(np.median([valid_coords[(r, c)][1] - (r - min_r) * pitch_y for r, c in comp])))
                 n_rows = max_r - min_r + 1
                 n_cols = max_c - min_c + 1
-                comp_rect = (ox, oy, n_cols * pitch_x, n_rows * pitch_y)
-                if any(_overlap_ratio(comp_rect, prev) > 0.35 for prev in used_rects):
-                    continue
-                cells: list[DetectedCell] = []
-                for rr in range(n_rows):
-                    for cc in range(n_cols):
-                        key = (min_r + rr, min_c + cc)
-                        sx = ox + cc * pitch_x
-                        sy = oy + rr * pitch_y
-                        if key in comp:
-                            sx, sy, score = valid_coords[key]
-                            cells.append(
-                                make_visible_cell(bgr, sx, sy, wide_w, slot_h, rr, cc, score, read_qty=read_qty)
-                            )
-                        else:
-                            cells.append(
-                                DetectedCell(sx, sy, wide_w, slot_h, rr, cc, False, True, False, 0.0, 0.0, occluded=True)
-                            )
+                cells, eff_oy, eff_rows = _assemble_recovered_lattice_cells(
+                    bgr, h_edge, v_edge, h_sum_w, v_sum, h, w,
+                    ox, oy, n_rows, n_cols, min_r, min_c, wide_w, slot_h, pitch_x, pitch_y,
+                    comp, valid_coords, y_bounds=y_bounds, read_qty=read_qty,
+                )
                 while cells and cells[-1].blocked:
                     cells.pop()
                 if sum(not cell.blocked for cell in cells) < 2:
+                    continue
+                eff_rows = max(c.row for c in cells) + 1
+                comp_rect = (ox, eff_oy, n_cols * pitch_x, eff_rows * pitch_y)
+                if any(_overlap_ratio(comp_rect, prev) > 0.35 for prev in used_rects):
                     continue
                 used_rects.append(comp_rect)
                 grids.append(
                     DetectedGrid(
                         cells=tuple(cells),
-                        origin=(ox, oy),
-                        rows=n_rows,
+                        origin=(ox, eff_oy),
+                        rows=eff_rows,
                         cols=n_cols,
                         cell_w=wide_w,
                         cell_h=slot_h,

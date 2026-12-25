@@ -158,6 +158,26 @@
       "가장 안전한 운용을 위해 보조 모니터 웹 대시보드(하이드아웃·카파 퀘스트 납품 트래커 & 귀환 정산) 위주 사용을 권장합니다."
     ]
   },
+  "rules": {
+    "has_characters": false,
+    "default_character_key": "",
+    "has_safe_pocket": true,
+    "death_safe_pocket_behavior": "keep_in_pocket",
+    "map_scale_meters": 1000.0
+  },
+  "capabilities": {
+    "in_game_overlay": true,
+    "quest_ocr": false,
+    "maps": false,
+    "map_pins": false,
+    "compass_hud": false,
+    "growth": false,
+    "growth_planner": false,
+    "cosmetics": false,
+    "professions": false,
+    "safe_pocket": true,
+    "characters": false
+  },
   "metadata": {
     "engine": "Unity",
     "steam_app_id": "",

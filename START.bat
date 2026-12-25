@@ -1,5 +1,11 @@
 @echo off
 cd /d "%~dp0"
+if exist "%~dp0.venv\Scripts\pythonw.exe" (
+    if exist "%~dp0launcher.py" (
+        start "" "%~dp0.venv\Scripts\pythonw.exe" "%~dp0launcher.py" %*
+        exit /b 0
+    )
+)
 if exist "dist\PlayAssistant\PlayAssistant.exe" (
     set "_PA_READY=0"
     if exist "dist\PlayAssistant\_internal\games\hunger\game_spec.json" set "_PA_READY=1"

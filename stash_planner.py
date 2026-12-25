@@ -107,6 +107,11 @@ def _cfg_key(profile_id: int, field: str) -> str:
     return f"stash.{field}.p{int(profile_id)}"
 
 
+# Ephemeral in-memory live observed slot usage cache `(id(store), profile_id) -> {"bag_used": int, "stash_used": int}`
+# so 1Hz overlay / hover ticks during chest looting update live free-slot math with ZERO disk SQLite commits.
+_LIVE_OBSERVED_USED: dict[tuple[int, int], dict[str, int]] = {}
+
+
 def get_stash_config(store, profile_id: int | None = None) -> dict[str, Any]:
     """Read per-profile stash capacity & cleanup preferences from local settings."""
     pid = int(profile_id if profile_id is not None else store.active_profile_id)
@@ -141,12 +146,20 @@ def get_stash_config(store, profile_id: int | None = None) -> dict[str, Any]:
             pass
         return None
 
+    live_mem = _LIVE_OBSERVED_USED.get((id(store), pid)) or {}
+    bag_obs = live_mem.get("bag_used")
+    if bag_obs is None:
+        bag_obs = _opt_int_pref("bag_observed_used", 0, 200)
+    stash_obs = live_mem.get("stash_used")
+    if stash_obs is None:
+        stash_obs = _opt_int_pref("stash_observed_used", 0, 10000)
+
     return {
         "profile_id": pid,
         "capacity": _int_pref("capacity", DEFAULT_STASH_CAPACITY, 1, 10000),
         "bag_capacity": _int_pref("bag_capacity", DEFAULT_BAG_CAPACITY, 4, 200),
-        "bag_observed_used": _opt_int_pref("bag_observed_used", 0, 200),
-        "stash_observed_used": _opt_int_pref("stash_observed_used", 0, 10000),
+        "bag_observed_used": bag_obs,
+        "stash_observed_used": stash_obs,
         "target_free": _int_pref("target_free", DEFAULT_TARGET_FREE_SLOTS, 0, 10000),
         "protect_future_quests": _bool_pref("protect_future", True),
         "protect_high_value": _bool_pref("protect_high_value", False),
@@ -251,27 +264,47 @@ def record_observed_capacities(
     bag_capacity: int | None = None,
     bag_used: int | None = None,
     profile_id: int | None = None,
+    persist_used: bool = True,
 ) -> dict[str, int | None]:
     """Idempotently persist auto-scanned stash/bag total & used slot counts (zero stock mutation).
 
-    Only performs a SQLite write when at least one valid value actually changed, so repeated
-    hover/full-slot ticks incur zero write overhead.
+    When ``persist_used=False`` (passive hover / 1Hz full-slot looting ticks), total capacities
+    still persist to SQLite if changed, while rapidly fluctuating ``bag_used`` / ``stash_used``
+    counts update in memory only — eliminating SQLite WAL commits and cross-thread cache reloads.
     """
     pid = int(profile_id if profile_id is not None else store.active_profile_id)
     cur = get_stash_config(store, pid)
+    mem_key = (id(store), pid)
+    mem_entry = _LIVE_OBSERVED_USED.get(mem_key)
     updates: dict[str, str] = {}
     if isinstance(stash_capacity, int) and not isinstance(stash_capacity, bool) and 30 <= stash_capacity <= 10000:
         if cur["capacity"] != stash_capacity:
             updates[_cfg_key(pid, "capacity")] = str(stash_capacity)
     if isinstance(stash_used, int) and not isinstance(stash_used, bool) and 0 <= stash_used <= 10000:
-        if cur["stash_observed_used"] != stash_used:
-            updates[_cfg_key(pid, "stash_observed_used")] = str(stash_used)
+        if persist_used:
+            if mem_entry is not None:
+                mem_entry.pop("stash_used", None)
+            if cur["stash_observed_used"] != stash_used or store.get(_cfg_key(pid, "stash_observed_used"), "") != str(stash_used):
+                updates[_cfg_key(pid, "stash_observed_used")] = str(stash_used)
+        else:
+            if mem_entry is None:
+                mem_entry = {}
+                _LIVE_OBSERVED_USED[mem_key] = mem_entry
+            mem_entry["stash_used"] = stash_used
     if isinstance(bag_capacity, int) and not isinstance(bag_capacity, bool) and 4 <= bag_capacity <= 200:
         if cur["bag_capacity"] != bag_capacity:
             updates[_cfg_key(pid, "bag_capacity")] = str(bag_capacity)
     if isinstance(bag_used, int) and not isinstance(bag_used, bool) and 0 <= bag_used <= 200:
-        if cur["bag_observed_used"] != bag_used:
-            updates[_cfg_key(pid, "bag_observed_used")] = str(bag_used)
+        if persist_used:
+            if mem_entry is not None:
+                mem_entry.pop("bag_used", None)
+            if cur["bag_observed_used"] != bag_used or store.get(_cfg_key(pid, "bag_observed_used"), "") != str(bag_used):
+                updates[_cfg_key(pid, "bag_observed_used")] = str(bag_used)
+        else:
+            if mem_entry is None:
+                mem_entry = {}
+                _LIVE_OBSERVED_USED[mem_key] = mem_entry
+            mem_entry["bag_used"] = bag_used
     if updates:
         with store.db:
             for k, v in updates.items():

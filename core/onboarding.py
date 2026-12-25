@@ -121,17 +121,23 @@ def _discover_steam_library_roots() -> list[Path]:
     return roots
 
 
-def detect_steam_hunger_locres(*, extra_game_dirs: list[Path] | None = None) -> list[dict[str, Any]]:
+def detect_steam_hunger_locres(
+    *,
+    extra_game_dirs: list[Path] | None = None,
+    include_system_steam: bool | None = None,
+) -> list[dict[str, Any]]:
     """Read-only search for installed HUNGER `Game.locres` files across Steam libraries."""
     game_dirs: list[Path] = []
-    if extra_game_dirs:
+    if extra_game_dirs is not None:
         game_dirs.extend(Path(p) for p in extra_game_dirs if p)
-    for lib in _discover_steam_library_roots():
-        common = lib / "steamapps" / "common"
-        for folder_name in ("HUNGER", "Hunger", "HUNGER Playtest"):
-            cand = common / folder_name
-            if cand.is_dir():
-                game_dirs.append(cand)
+    scan_system = (extra_game_dirs is None) if include_system_steam is None else bool(include_system_steam)
+    if scan_system:
+        for lib in _discover_steam_library_roots():
+            common = lib / "steamapps" / "common"
+            for folder_name in ("HUNGER", "Hunger", "HUNGER Playtest"):
+                cand = common / folder_name
+                if cand.is_dir():
+                    game_dirs.append(cand)
 
     found: list[dict[str, Any]] = []
     seen_files: set[str] = set()

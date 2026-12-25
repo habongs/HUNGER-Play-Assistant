@@ -1,0 +1,252 @@
+{
+  "same_client_methods": true,
+  "client_files": 13,
+  "changed_web_files": [
+    "web_ui/settings_drawer.js"
+  ],
+  "all": {
+    "total": 94,
+    "rust_status": {
+      "matched_unverified": 43,
+      "no_route": 37,
+      "fixed_core_payload": 14
+    },
+    "old_python": 94,
+    "new_python": 94,
+    "missing_rust": [
+      "autoSyncQuests",
+      "undoQuests",
+      "equipment",
+      "saveXp",
+      "recordQuote",
+      "recordRaid",
+      "deleteRaid",
+      "saveCraftingRecipe",
+      "saveCosmetic",
+      "deleteCosmetic",
+      "setSampleHotkey",
+      "setSampleWatch",
+      "importSampleFolder",
+      "deleteSample",
+      "saveMapPinOverride",
+      "resetMapPinOverride",
+      "mapBookmarks",
+      "depositTriage",
+      "settleRaid",
+      "bootstrapStarter",
+      "onboardingAutoImport",
+      "onboardingUpload",
+      "metaforgeSync",
+      "visionTemplates",
+      "forgetTemplates",
+      "reassignTemplates",
+      "rollbackTranslations",
+      "saveAiConfig",
+      "aiPlan",
+      "aiBridgePrompt",
+      "aiParseJson",
+      "aiApply",
+      "aiUndo",
+      "createDesktopShortcut",
+      "exportPersonalBackup",
+      "importPersonalBackup",
+      "importLocationHtml"
+    ],
+    "fixed_rust": [
+      "shopStatus",
+      "raids",
+      "professions",
+      "professionMaterials",
+      "cosmetics",
+      "samples",
+      "metaforgeConsensus",
+      "metaforgeQuests",
+      "metaforgeMapIntel",
+      "translationHistory",
+      "aiConfig",
+      "aiHistory",
+      "searchLocationItems",
+      "mapItemSpawns"
+    ]
+  },
+  "used": {
+    "total": 78,
+    "rust_status": {
+      "matched_unverified": 41,
+      "no_route": 28,
+      "fixed_core_payload": 9
+    },
+    "old_python": 78,
+    "new_python": 78,
+    "missing_rust": [
+      "autoSyncQuests",
+      "undoQuests",
+      "saveXp",
+      "recordQuote",
+      "recordRaid",
+      "saveCosmetic",
+      "setSampleHotkey",
+      "saveMapPinOverride",
+      "resetMapPinOverride",
+      "settleRaid",
+      "bootstrapStarter",
+      "onboardingAutoImport",
+      "onboardingUpload",
+      "metaforgeSync",
+      "visionTemplates",
+      "forgetTemplates",
+      "reassignTemplates",
+      "rollbackTranslations",
+      "saveAiConfig",
+      "aiPlan",
+      "aiBridgePrompt",
+      "aiParseJson",
+      "aiApply",
+      "aiUndo",
+      "createDesktopShortcut",
+      "exportPersonalBackup",
+      "importPersonalBackup",
+      "importLocationHtml"
+    ],
+    "fixed_rust": [
+      "raids",
+      "samples",
+      "metaforgeConsensus",
+      "metaforgeMapIntel",
+      "translationHistory",
+      "aiConfig",
+      "aiHistory",
+      "searchLocationItems",
+      "mapItemSpawns"
+    ]
+  },
+  "unused": [
+    "equipment",
+    "masteryPlan",
+    "shopStatus",
+    "deleteRaid",
+    "professions",
+    "professionMaterials",
+    "saveCraftingRecipe",
+    "cosmetics",
+    "deleteCosmetic",
+    "setSampleWatch",
+    "importSampleFolder",
+    "deleteSample",
+    "mapBookmarks",
+    "depositTriage",
+    "metaforgeQuests",
+    "itemLocations"
+  ],
+  "scope": "Static JS request names vs Python and Rust method/path declarations. Fixed core means feature-specific response data empty/constant. Matched routes are not necessarily functional. Call sites are literal api.method(...) occurrences in other JS files.",
+  "game_pack": {
+    "template_game": {
+      "metadata": {
+        "engine": "Generic",
+        "steam_app_id": "",
+        "game_build": "Template v1",
+        "non_combat_policy": true,
+        "supports_maps": false,
+        "supports_growth": false,
+        "supports_weapon_locker": false
+      },
+      "capabilities": null,
+      "overlay": "allowed_opt_in",
+      "price": 1000
+    },
+    "hunger": {
+      "metadata": {
+        "engine": "Unreal Engine 5",
+        "steam_app_id": "1752080",
+        "game_build": "Early Access 1.0 Hotfix 2 (Steam Build 27261870)",
+        "non_combat_policy": true
+      },
+      "capabilities": null,
+      "overlay": "allowed_opt_in",
+      "price": 1000
+    },
+    "tactical_fps": {
+      "metadata": {
+        "engine": "IW Engine / Generic FPS",
+        "steam_app_id": "",
+        "game_build": "Second-Screen Safe Meta Tracker Pack v1",
+        "non_combat_policy": true,
+        "supports_maps": false,
+        "supports_growth": false,
+        "supports_weapon_locker": false
+      },
+      "capabilities": null,
+      "overlay": "second_screen_only",
+      "price": 5000
+    },
+    "tarkov": {
+      "metadata": {
+        "engine": "Unity",
+        "steam_app_id": "",
+        "game_build": "Reference Pack v1 (FIR / Hideout / Flea Slot Value)",
+        "non_combat_policy": true,
+        "supports_maps": false,
+        "supports_growth": false,
+        "supports_weapon_locker": false
+      },
+      "capabilities": null,
+      "overlay": "allowed_opt_in",
+      "price": 25000
+    }
+  },
+  "triage_root_fields": [
+    "turn_in",
+    "keep_stash",
+    "safe_sell",
+    "verify_needed",
+    "est_sell_total",
+    "est_sell_formatted"
+  ],
+  "triage_js_visibility_condition": ": tr && (tr.bag_item_types > 0 || (tr.safe_pocket_total_units || 0) > 0)",
+  "deduction_personal_target_3": {
+    "input": "generic 100, price threshold 1000, bag 3, target 3, stash 0, pocket 0, no quests/cosmetic/lock/profession",
+    "eval_protected_qty": 3,
+    "eval_safe_dispose_qty": 0,
+    "triage_api_safe_sell_qty": 3,
+    "triage_est_value": 300,
+    "triage_panel_visible": false
+  },
+  "deduction_page_model": [
+    {
+      "offset": 0,
+      "rows": [
+        1,
+        180
+      ],
+      "range_shown": [
+        1,
+        180
+      ],
+      "total": 450
+    },
+    {
+      "offset": 180,
+      "rows": [
+        1,
+        180
+      ],
+      "range_shown": [
+        181,
+        360
+      ],
+      "total": 450
+    },
+    {
+      "offset": 360,
+      "rows": [
+        1,
+        180
+      ],
+      "range_shown": [
+        361,
+        540
+      ],
+      "total": 450
+    }
+  ]
+}

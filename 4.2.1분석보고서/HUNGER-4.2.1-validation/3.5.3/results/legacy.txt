@@ -1,0 +1,41 @@
+test_changed_catalog_and_inactive_items (test_inventory.SyncTest.test_changed_catalog_and_inactive_items) ... ok
+test_conflicting_manual_edit_rolls_back_entire_batch (test_inventory.SyncTest.test_conflicting_manual_edit_rolls_back_entire_batch) ... ok
+test_guard_undo_with_later_edit (test_inventory.SyncTest.test_guard_undo_with_later_edit) ... ok
+test_partial_and_idempotent (test_inventory.SyncTest.test_partial_and_idempotent) ... ok
+test_review_and_restore_on_reopen (test_inventory.SyncTest.test_review_and_restore_on_reopen) ... ok
+test_unknown_duplicate_decrease_and_zero (test_inventory.SyncTest.test_unknown_duplicate_decrease_and_zero) ... ok
+test_invalid_inputs (test_economy.EconomyTest.test_invalid_inputs) ... ok
+test_link_validation_and_rollback (test_economy.EconomyTest.test_link_validation_and_rollback) ... ok
+test_net_unknowns_and_corrections (test_economy.EconomyTest.test_net_unknowns_and_corrections) ... ok
+test_prices_by_id_latest_comparison (test_economy.EconomyTest.test_prices_by_id_latest_comparison) ... ok
+test_reopen_reimport_and_user_data (test_economy.EconomyTest.test_reopen_reimport_and_user_data) ... ok
+test_window (test_economy.EconomyTest.test_window) ... ok
+test_cheapest_partial_and_full_stacks (test_valuation.ValuationTests.test_cheapest_partial_and_full_stacks) ... ok
+test_compare_marginal_units_only (test_valuation.ValuationTests.test_compare_marginal_units_only) ... ok
+test_container_value_keeps_each_source_separate (test_valuation.ValuationTests.test_container_value_keeps_each_source_separate) ... ok
+test_input_limits (test_valuation.ValuationTests.test_input_limits) ... ok
+test_missing_incoming_data (test_valuation.ValuationTests.test_missing_incoming_data) ... ok
+test_pack_existing_stack_first (test_valuation.ValuationTests.test_pack_existing_stack_first) ... ok
+test_protected_and_uncertain_items_are_never_swapped (test_valuation.ValuationTests.test_protected_and_uncertain_items_are_never_swapped) ... ok
+test_current_bag_slot_and_special_markers (test_bag_preview.BagPreviewTests.test_current_bag_slot_and_special_markers) ... ok
+test_header_occlusion_and_empty (test_bag_preview.BagPreviewTests.test_header_occlusion_and_empty) ... ok
+test_occupied_crop_with_item_in_stash (test_bag_preview.BagPreviewTests.test_occupied_crop_with_item_in_stash) ... ok
+test_standalone_top_left_bag_preview (test_bag_preview.BagPreviewTests.test_standalone_top_left_bag_preview) ... ok
+test_inactive_unknown_and_invalid_threshold (test_loot_hint.LootHintTests.test_inactive_unknown_and_invalid_threshold) ... ok
+test_incomplete_quest_amounts_never_assert_a_total (test_loot_hint.LootHintTests.test_incomplete_quest_amounts_never_assert_a_total) ... ok
+test_no_inferred_shortage_from_kb_or_partial_stock (test_loot_hint.LootHintTests.test_no_inferred_shortage_from_kb_or_partial_stock) ... ok
+test_personal_target_zero_never_erases_active_quest_and_lock_coexists (test_loot_hint.LootHintTests.test_personal_target_zero_never_erases_active_quest_and_lock_coexists) ... ok
+test_quest_shortage_and_fulfilled_have_different_colors (test_loot_hint.LootHintTests.test_quest_shortage_and_fulfilled_have_different_colors) ... ok
+test_read_only_by_active_id_and_bounded_text (test_loot_hint.LootHintTests.test_read_only_by_active_id_and_bounded_text) ... ok
+test_reference_candidate_completion_and_repeat_opt_in (test_loot_hint.LootHintTests.test_reference_candidate_completion_and_repeat_opt_in) ... ok
+test_unit_price_threshold_and_unknown_price (test_loot_hint.LootHintTests.test_unit_price_threshold_and_unknown_price) ... ok
+test_unlinked_and_unparsed_quest_items (test_loot_hint.LootHintTests.test_unlinked_and_unparsed_quest_items) ... ok
+test_zero_and_unknown_are_distinct (test_loot_hint.LootHintTests.test_zero_and_unknown_are_distinct) ... ok
+test_future_quest_calculation_and_hover_card_never_activates_q_bang (test_stash_planner.FutureQuestAndStashPlannerTests.test_future_quest_calculation_and_hover_card_never_activates_q_bang) ... ok
+test_observed_used_gap_profile_isolation_and_config_persistence (test_stash_planner.FutureQuestAndStashPlannerTests.test_observed_used_gap_profile_isolation_and_config_persistence) ... ok
+test_stash_cleanup_exact_stack_math_tier_order_and_hard_protections (test_stash_planner.FutureQuestAndStashPlannerTests.test_stash_cleanup_exact_stack_math_tier_order_and_hard_protections) ... ok
+
+----------------------------------------------------------------------
+Ran 36 tests in 8.447s
+
+OK

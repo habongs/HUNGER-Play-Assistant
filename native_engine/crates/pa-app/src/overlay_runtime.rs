@@ -1,0 +1,4636 @@
+//! Pure-Rust Single-Screen In-Game Overlay Orchestrator (Phase C — Zero Python, Zero IPC).
+//!
+//! Links `pa-compositor`, `pa-vision`, and `pa-db` directly in-process on a dedicated Win32 UI thread:
+//! - Top Compass 360° Direction HUD (`AffinityPolicy::AutoDisjoint` -> `WDA_NONE = 0`!)
+//! - Full-Slot Priority Color Border & Corner Badge Overlay (`Q!`, `Q?`, `보`, `미`, `₩`, `스`, `직`)
+//! - Live Mouse Hover Dwell (`0.26s`) -> Icon-First + Native WinRT OCR + Auto-Learning ->
+//!   3px Priority Slot Border & Rich Price / Quest / Profession (`직`) / Skin (`스`) Card (`10s` hold)
+//! - Visual Auto-Map Detection (`M` / parchment + 2D Zoom/Pan Camera + Crimson Player Arrow + Pin Hover Card)
+//! - `F4` Live Stash / Weapon Locker / Bag High-Confidence Stock Scan + `Shift+F4` 1-Key Commit
+//! - Top-Left Auto-Collapsing Hotkey & Toast HUD (`SW_HIDE`s in 3D combat for 0 DWM overhead!).
+
+use std::collections::HashMap;
+use std::ptr::null_mut;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use pa_compositor::canvas::{GlyphMaskCache, NativeCanvas, Rgba};
+use pa_compositor::NativeCompositor;
+use pa_db::{DeclaredMapDef, GameSpec, ItemEvaluation, NativeStore, PlayerMapPos};
+use pa_protocol::{AffinityPolicy, CaptureRoiSpec, ScreenRect};
+use pa_vision::{
+    central_parchment_warmth_ratio, detect_inventory_grids, finalize_quest_sync_into_store,
+    find_highlighted_slot_and_tooltip, find_visible_game_window_bounds, get_cursor_screen_pos,
+    get_game_window_visibility_state, heading_to_cardinal_ko, is_system_cursor_showing,
+    parchment_roi_warmth_ratio, recognize_bgr_winrt_boxes, recognize_bgr_winrt_lines,
+    scan_and_persist_growth_screen_with_boxes, scan_quests_frame_with_catalog,
+    CompassPanoramaDetector, DetectedMapView, MapAutoDetector, MapViewCamera,
+    NativeGrowthScanResult, NativeIconLibrary, NativeQuestSyncResult, QuestScanCatalog,
+};
+use serde::Serialize;
+use serde_json::{json, Value};
+use windows_sys::Win32::Graphics::Gdi::{
+    BitBlt, CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GetDC, ReleaseDC,
+    SelectObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, HBITMAP, HDC, HGDIOBJ,
+    SRCCOPY,
+};
+use windows_sys::Win32::UI::HiDpi::{
+    SetThreadDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    DispatchMessageW, PeekMessageW, TranslateMessage, MSG, PM_REMOVE,
+};
+
+const VK_LBUTTON: i32 = 0x01;
+const VK_MBUTTON: i32 = 0x04;
+const VK_XBUTTON1: i32 = 0x05; // MB4 (Mouse Back)
+const VK_XBUTTON2: i32 = 0x06; // MB5 (Mouse Forward)
+const VK_BACK: i32 = 0x08;
+const VK_TAB: i32 = 0x09;
+const VK_SHIFT: i32 = 0x10;
+const VK_MENU: i32 = 0x12; // Alt
+const VK_ESCAPE: i32 = 0x1B;
+const VK_INSERT: i32 = 0x2D;
+const VK_DELETE: i32 = 0x2E;
+const VK_B: i32 = 0x42;
+const VK_C: i32 = 0x43;
+const VK_E: i32 = 0x45;
+const VK_M: i32 = 0x4D;
+const VK_N: i32 = 0x4E;
+const VK_Q: i32 = 0x51;
+const VK_T: i32 = 0x54;
+const VK_X: i32 = 0x58;
+const VK_F2: i32 = 0x71;
+const VK_F4: i32 = 0x73;
+const VK_F5: i32 = 0x74;
+const VK_F6: i32 = 0x75;
+const VK_OEM_1: i32 = 0xBA; // ';'
+const VK_OEM_3: i32 = 0xC0; // '~' / '`'
+const VK_OEM_4: i32 = 0xDB; // '['
+const VK_OEM_5: i32 = 0xDC; // '\'
+const VK_OEM_6: i32 = 0xDD; // ']'
+
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct OverlayRuntimeTelemetry {
+    pub master_enabled: bool,
+    pub overlay_permitted: bool,
+    pub map_auto_open: bool,
+    pub hud_diag_mode: String,
+    pub compass_visible: bool,
+    pub full_slot_visible: bool,
+    pub full_slot_marks: usize,
+    pub hover_visible: bool,
+    pub map_visible: bool,
+    pub growth_visible: bool,
+    pub hotkey_hud_visible: bool,
+    pub display_heading: Option<f32>,
+    pub player_position_known: bool,
+    pub learned_square_templates: usize,
+    pub learned_wide_templates: usize,
+    pub learned_legacy_signatures: usize,
+    pub compass_frames: u64,
+    pub compass_skipped_unchanged: u64,
+    pub compass_hidden_empty_fov: u64,
+    pub compass_submit_failures: u64,
+    pub compass_capture_us: u64,
+    pub compass_detect_us: u64,
+    pub compass_render_us: u64,
+    pub compass_submit_us: u64,
+    pub map_indicator_probes: u64,
+    pub map_full_captures: u64,
+    pub matcher_queries: u64,
+    pub matcher_center_hits: u64,
+    pub matcher_shift_retries: u64,
+    pub matcher_chroma_rejects: u64,
+    pub hover_hits: u64,
+    pub stash_scans: u64,
+    pub growth_scans: u64,
+}
+
+pub struct SharedOverlayState {
+    pub stop: AtomicBool,
+    pub master_enabled: AtomicBool,
+    pub map_visible: AtomicBool,
+    pub map_auto_open: AtomicBool,
+    pub compass_show_quests: AtomicBool,
+    pub reload_templates: AtomicBool,
+    /// Live A/B diagnostic mode (`"full"` default, `"off"`, `"capture_only"`, `"render_only"`, `"compass_only"`).
+    pub hud_diag_mode: Mutex<String>,
+    pub telemetry: Mutex<OverlayRuntimeTelemetry>,
+}
+
+impl Default for SharedOverlayState {
+    fn default() -> Self {
+        Self {
+            stop: AtomicBool::new(false),
+            master_enabled: AtomicBool::new(true),
+            map_visible: AtomicBool::new(false),
+            map_auto_open: AtomicBool::new(true),
+            compass_show_quests: AtomicBool::new(true),
+            reload_templates: AtomicBool::new(true),
+            hud_diag_mode: Mutex::new("full".into()),
+            telemetry: Mutex::new(OverlayRuntimeTelemetry {
+                master_enabled: true,
+                overlay_permitted: true,
+                map_auto_open: true,
+                hud_diag_mode: "full".into(),
+                ..Default::default()
+            }),
+        }
+    }
+}
+
+/// Fast persistent GDI DIB screen ROI capturer (zero allocation after warm-up).
+pub struct DirectDibCapturer {
+    mem_dc: HDC,
+    dib: HBITMAP,
+    old_obj: HGDIOBJ,
+    bits: *mut u8,
+    w: i32,
+    h: i32,
+    stride: usize,
+}
+
+impl Default for DirectDibCapturer {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl DirectDibCapturer {
+    pub fn new() -> Self {
+        Self {
+            mem_dc: null_mut(),
+            dib: null_mut(),
+            old_obj: null_mut(),
+            bits: null_mut(),
+            w: 0,
+            h: 0,
+            stride: 0,
+        }
+    }
+
+    pub fn capture_bgr(&mut self, rect: ScreenRect) -> Option<Vec<u8>> {
+        if !rect.is_valid() {
+            return None;
+        }
+        unsafe {
+            if self.mem_dc.is_null() || self.w != rect.w || self.h != rect.h {
+                self.free();
+                let sdc = GetDC(null_mut());
+                if sdc.is_null() {
+                    return None;
+                }
+                let mdc = CreateCompatibleDC(sdc);
+                ReleaseDC(null_mut(), sdc);
+                if mdc.is_null() {
+                    return None;
+                }
+                let stride = (((rect.w as usize) * 3 + 3) & !3).max(4);
+                let mut bmi: BITMAPINFO = core::mem::zeroed();
+                bmi.bmiHeader.biSize = core::mem::size_of::<BITMAPINFOHEADER>() as u32;
+                bmi.bmiHeader.biWidth = rect.w;
+                bmi.bmiHeader.biHeight = -rect.h;
+                bmi.bmiHeader.biPlanes = 1;
+                bmi.bmiHeader.biBitCount = 24;
+                bmi.bmiHeader.biCompression = BI_RGB;
+                bmi.bmiHeader.biSizeImage = (stride * (rect.h as usize)) as u32;
+                let mut bits: *mut core::ffi::c_void = null_mut();
+                let dib = CreateDIBSection(mdc, &bmi, DIB_RGB_COLORS, &mut bits, null_mut(), 0);
+                if dib.is_null() || bits.is_null() {
+                    DeleteDC(mdc);
+                    return None;
+                }
+                let old = SelectObject(mdc, dib as HGDIOBJ);
+                self.mem_dc = mdc;
+                self.dib = dib;
+                self.old_obj = old;
+                self.bits = bits as *mut u8;
+                self.w = rect.w;
+                self.h = rect.h;
+                self.stride = stride;
+            }
+
+            let sdc = GetDC(null_mut());
+            if sdc.is_null() {
+                return None;
+            }
+            let ok = BitBlt(
+                self.mem_dc,
+                0,
+                0,
+                rect.w,
+                rect.h,
+                sdc,
+                rect.x,
+                rect.y,
+                SRCCOPY,
+            );
+            ReleaseDC(null_mut(), sdc);
+            if ok == 0 {
+                return None;
+            }
+
+            let tight = (rect.w as usize) * 3;
+            let mut out = vec![0u8; tight * (rect.h as usize)];
+            for r in 0..(rect.h as usize) {
+                core::ptr::copy_nonoverlapping(
+                    self.bits.add(r * self.stride),
+                    out.as_mut_ptr().add(r * tight),
+                    tight,
+                );
+            }
+            Some(out)
+        }
+    }
+
+    fn free(&mut self) {
+        unsafe {
+            if !self.mem_dc.is_null() {
+                if !self.old_obj.is_null() {
+                    SelectObject(self.mem_dc, self.old_obj);
+                    self.old_obj = null_mut();
+                }
+                if !self.dib.is_null() {
+                    DeleteObject(self.dib as HGDIOBJ);
+                    self.dib = null_mut();
+                }
+                DeleteDC(self.mem_dc);
+                self.mem_dc = null_mut();
+            }
+            self.bits = null_mut();
+            self.w = 0;
+            self.h = 0;
+        }
+    }
+}
+
+impl Drop for DirectDibCapturer {
+    fn drop(&mut self) {
+        self.free();
+    }
+}
+
+struct RisingKeyTracker {
+    prev: [bool; 256],
+}
+
+impl RisingKeyTracker {
+    fn new() -> Self {
+        Self { prev: [false; 256] }
+    }
+
+    fn pressed(&mut self, vk: i32) -> bool {
+        if !(0..256).contains(&vk) {
+            return false;
+        }
+        let raw = unsafe { GetAsyncKeyState(vk) as u16 };
+        let down = (raw & 0x8000) != 0;
+        let latched_since_last = (raw & 0x0001) != 0;
+        let was = self.prev[vk as usize];
+        self.prev[vk as usize] = down;
+        (down && !was) || (!down && !was && latched_since_last)
+    }
+
+    fn is_down(&self, vk: i32) -> bool {
+        unsafe { (GetAsyncKeyState(vk) as u16 & 0x8000) != 0 }
+    }
+}
+
+fn shortest_angle_delta(target: f32, current: f32) -> f32 {
+    ((target - current + 540.0).rem_euclid(360.0)) - 180.0
+}
+
+fn compute_bearing_and_meters(from: (f64, f64), to: (f64, f64), scale_meters: f64) -> (f32, i32) {
+    let dx = to.0 - from.0;
+    let dy = to.1 - from.1;
+    let rad = dx.atan2(-dy);
+    let deg = ((rad.to_degrees() as f32) + 360.0).rem_euclid(360.0);
+    let eff_scale = if scale_meters > 10.0 {
+        scale_meters
+    } else {
+        1000.0
+    };
+    let meters = (((dx * dx + dy * dy).sqrt()) * eff_scale).round() as i32;
+    (deg, meters.max(1))
+}
+
+fn frame_thumb_32x18(bgr: &[u8], w: usize, h: usize) -> [u8; 32 * 18] {
+    let mut out = [0u8; 32 * 18];
+    if w < 32 || h < 18 || bgr.len() < w * h * 3 {
+        return out;
+    }
+    for ty in 0..18 {
+        let yy = (ty * h + h / 36) / 18;
+        for tx in 0..32 {
+            let xx = (tx * w + w / 64) / 32;
+            let o = (yy.min(h - 1) * w + xx.min(w - 1)) * 3;
+            out[ty * 32 + tx] = bgr[o + 1];
+        }
+    }
+    out
+}
+
+fn thumb_changed(a: &[u8; 32 * 18], b: &[u8; 32 * 18]) -> bool {
+    let mut sum_diff = 0u32;
+    let mut max_diff = 0u8;
+    for i in 0..(32 * 18) {
+        let d = a[i].abs_diff(b[i]);
+        sum_diff += d as u32;
+        max_diff = max_diff.max(d);
+    }
+    max_diff >= 18 || (sum_diff as f32 / (32.0 * 18.0)) >= 1.4
+}
+
+/// Area-sampled `48x27` interior map thumbnail (`0.04 ms` on 1080p) used to gate zoom/pan recalculation
+/// so a stationary map consumes `0%` CPU while wheel zoom or LMB pan triggers within `55 ms`.
+fn map_interior_thumb_48x27(bgr: &[u8], w: usize, h: usize) -> [u8; 48 * 27] {
+    let mut out = [0u8; 48 * 27];
+    if w < 96 || h < 64 || bgr.len() < w * h * 3 {
+        return out;
+    }
+    let x0 = w * 14 / 100;
+    let y0 = h * 13 / 100;
+    let rw = (w * 72 / 100).max(48);
+    let rh = (h * 74 / 100).max(27);
+    for ty in 0..27 {
+        let sy0 = y0 + (ty * rh) / 27;
+        let sy1 = (y0 + ((ty + 1) * rh) / 27).min(h);
+        let my = ((sy0 + sy1) / 2).min(h - 1);
+        for tx in 0..48 {
+            let sx0 = x0 + (tx * rw) / 48;
+            let sx1 = (x0 + ((tx + 1) * rw) / 48).min(w);
+            let mx = ((sx0 + sx1) / 2).min(w - 1);
+            let o1 = (sy0.min(h - 1) * w + sx0.min(w - 1)) * 3;
+            let o2 = (my * w + mx) * 3;
+            let l1 = (bgr[o1 + 1] as u32 + bgr[o1 + 2] as u32) >> 1;
+            let l2 = (bgr[o2 + 1] as u32 + bgr[o2 + 2] as u32) >> 1;
+            out[ty * 48 + tx] = ((l1 + l2) >> 1) as u8;
+        }
+    }
+    out
+}
+
+fn map_thumb_changed(a: &[u8; 48 * 27], b: &[u8; 48 * 27]) -> bool {
+    let mut sum_diff = 0u32;
+    let mut changed_cells = 0u32;
+    for i in 0..(48 * 27) {
+        let d = a[i].abs_diff(b[i]);
+        sum_diff += d as u32;
+        if d >= 7 {
+            changed_cells += 1;
+        }
+    }
+    changed_cells >= 14 || (sum_diff as f32 / (48.0 * 27.0)) >= 1.15
+}
+
+/// Clamp an off-screen zoomed map pin to the viewport edge along the ray from screen center,
+/// returning `(clamped_x, clamped_y, directional_arrow)`.
+fn clamp_offscreen_map_pin(px: i32, py: i32, vw: i32, vh: i32) -> (i32, i32, &'static str) {
+    let min_x = 38;
+    let max_x = (vw - 38).max(min_x + 10);
+    let min_y = 76; // Stay clear of top-left Hotkey HUD
+    let max_y = (vh - 34).max(min_y + 10);
+    let cx = vw as f64 * 0.5;
+    let cy = vh as f64 * 0.5;
+    let dx = px as f64 - cx;
+    let dy = py as f64 - cy;
+
+    let mut t = 1.0f64;
+    if dx > 1.0 {
+        t = t.min((max_x as f64 - cx) / dx);
+    } else if dx < -1.0 {
+        t = t.min((min_x as f64 - cx) / dx);
+    }
+    if dy > 1.0 {
+        t = t.min((max_y as f64 - cy) / dy);
+    } else if dy < -1.0 {
+        t = t.min((min_y as f64 - cy) / dy);
+    }
+    t = t.clamp(0.0, 1.0);
+    let ex = (cx + dx * t).round() as i32;
+    let ey = (cy + dy * t).round() as i32;
+    let arrow = if dx.abs() >= dy.abs() {
+        if dx < 0.0 { "◀" } else { "▶" }
+    } else if dy < 0.0 {
+        "▲"
+    } else {
+        "▼"
+    };
+    (ex.clamp(min_x, max_x), ey.clamp(min_y, max_y), arrow)
+}
+
+fn crop_bgr_subrect(bgr: &[u8], fw: usize, fh: usize, rc: ScreenRect) -> Option<Vec<u8>> {
+    if !rc.is_valid()
+        || rc.x < 0
+        || rc.y < 0
+        || (rc.x + rc.w) as usize > fw
+        || (rc.y + rc.h) as usize > fh
+    {
+        return None;
+    }
+    let cw = rc.w as usize;
+    let ch = rc.h as usize;
+    let mut out = vec![0u8; cw * ch * 3];
+    for r in 0..ch {
+        let so = ((rc.y as usize + r) * fw + rc.x as usize) * 3;
+        let doff = r * cw * 3;
+        out[doff..doff + cw * 3].copy_from_slice(&bgr[so..so + cw * 3]);
+    }
+    Some(out)
+}
+
+fn rects_overlap_px(a: ScreenRect, b: ScreenRect, min_px: i32) -> bool {
+    let ix1 = a.x.max(b.x);
+    let iy1 = a.y.max(b.y);
+    let ix2 = (a.x + a.w).min(b.x + b.w);
+    let iy2 = (a.y + a.h).min(b.y + b.h);
+    (ix2 - ix1) > min_px && (iy2 - iy1) > min_px
+}
+
+/// Disperse clustered map pins radially (`15px`) so quests at the same building never stack over each other.
+fn disperse_pin_coords(mut pts: Vec<(i32, i32)>) -> Vec<(i32, i32)> {
+    let n = pts.len();
+    let mut used = vec![false; n];
+    for i in 0..n {
+        if used[i] {
+            continue;
+        }
+        let (bx, by) = pts[i];
+        let mut group = vec![i];
+        used[i] = true;
+        for j in (i + 1)..n {
+            if !used[j] {
+                let dx = pts[j].0 - bx;
+                let dy = pts[j].1 - by;
+                if dx * dx + dy * dy <= 20 * 20 {
+                    used[j] = true;
+                    group.push(j);
+                }
+            }
+        }
+        if group.len() >= 2 {
+            let k = group.len();
+            let rad = 14.0 + ((k.min(6) as f32) * 1.5);
+            for (ord, &gidx) in group.iter().enumerate() {
+                let ang = (ord as f32) * (std::f32::consts::TAU / (k as f32)) - std::f32::consts::FRAC_PI_2;
+                pts[gidx] = (
+                    bx + (ang.cos() * rad).round() as i32,
+                    by + (ang.sin() * rad).round() as i32,
+                );
+            }
+        }
+    }
+    pts
+}
+
+/// Live Stash / Weapon Locker / Bag Scanner shared by in-game `F4` hotkey and Web UI `/api/stash/sync-preview`!
+pub fn execute_live_stash_scan(
+    store: &Arc<Mutex<NativeStore>>,
+    place_override: Option<&str>,
+    reset_pages: bool,
+) -> Result<(Value, String), String> {
+    let t0 = Instant::now();
+    let (win_spec, vspec, sq_b, wide_b, tips_b, icons_b) = {
+        let mut st = store.lock().unwrap();
+        st.sync_if_external_changed();
+        if !st.spec.overlay_permitted() {
+            return Err(format!(
+                "[{}] 보조 모니터 전용 모드에서는 화면 스캔이 차단됩니다.",
+                st.spec.display_name
+            ));
+        }
+        let (sq, wide, tips, icons) = st.load_all_learned_vision_blobs();
+        (st.spec.window.clone(), st.spec.vision.clone(), sq, wide, tips, icons)
+    };
+
+    let Some((_hwnd, bounds)) = find_visible_game_window_bounds(&win_spec) else {
+        return Err("게임 창을 찾지 못했습니다. 게임 창이 화면에 열려 있는지 확인하세요.".into());
+    };
+
+    let mut cap = DirectDibCapturer::new();
+    let Some(frame_bgr) = cap.capture_bgr(bounds) else {
+        return Err("게임 화면 캡처에 실패했습니다.".into());
+    };
+
+    let lib = NativeIconLibrary::from_spec_and_all_blobs(&vspec, &sq_b, &wide_b, &tips_b, &icons_b);
+    let fw = bounds.w as usize;
+    let fh = bounds.h as usize;
+    let scan = detect_inventory_grids(&frame_bgr, fw, fh, &vspec, true);
+    if scan.grids.is_empty() {
+        return Err("창고·무기함·소지품 격자가 감지되지 않았습니다. 인벤토리/창고를 연 뒤 다시 스캔하세요.".into());
+    }
+
+    let auto_place = match scan.screen_type.as_str() {
+        "stash_split" | "weapon_locker" => "stash",
+        "standalone_inventory" => "bag",
+        _ => "bag",
+    };
+    let place = place_override.unwrap_or(auto_place);
+    let target_regions: &[&str] = if place == "stash" {
+        &["stash", "weapon_locker"]
+    } else {
+        &["bag"]
+    };
+
+    let mut st = store.lock().unwrap();
+    let pid = st.active_profile().profile_id;
+    if let Some(bc) = scan.bag_capacity {
+        if bc >= 6 {
+            st.set_setting(&format!("bag.capacity.p{pid}.v1"), &bc.to_string());
+        }
+    }
+    let evals = st.evaluate_all_items();
+
+    // Match every grid cell for BOTH staging stock sync AND 2D Mirror Board
+    let mut agg_items: HashMap<String, (i64, usize, f32)> = HashMap::new();
+    let mut mirror_grids = Vec::new();
+    let mut cnt_urgent = 0usize;
+    let mut cnt_locked = 0usize;
+    let mut cnt_future = 0usize;
+    let mut cnt_valuable = 0usize;
+    let mut cnt_cosmetic = 0usize;
+    let mut cnt_profession = 0usize;
+    let mut cnt_unknown = 0usize;
+
+    for g in &scan.grids {
+        let region_ko = match g.region.as_str() {
+            "stash" => "일반 보관함",
+            "weapon_locker" => "무기 보관함",
+            "bag" => "소지품 가방",
+            "field_container" => "필드 상자 · 상점",
+            _ => &g.region,
+        };
+        let mut occupied_cnt = 0usize;
+        let mut identified_cnt = 0usize;
+        let mut cells_json = Vec::with_capacity(g.cells.len());
+
+        for cell in &g.cells {
+            if cell.occluded {
+                cells_json.push(json!({
+                    "state": "occluded",
+                    "is_wide": cell.is_wide,
+                    "short_ko": "가림",
+                    "detail_line": "툴팁에 가려진 슬롯 (기존 재고 보존)",
+                }));
+                continue;
+            }
+            if cell.empty {
+                cells_json.push(json!({
+                    "state": "empty",
+                    "is_wide": cell.is_wide,
+                }));
+                continue;
+            }
+            occupied_cnt += 1;
+            let matched = crop_bgr_subrect(&frame_bgr, fw, fh, cell.rect)
+                .and_then(|patch| lib.match_patch(&patch, cell.rect.w as usize, cell.rect.h as usize));
+
+            if let Some(ref m_sc) = matched {
+                if m_sc.ambiguous_scroll {
+                    identified_cnt += 1;
+                    cells_json.push(json!({
+                        "state": "item",
+                        "is_wide": cell.is_wide,
+                        "item_id": m_sc.item_id,
+                        "name_ko": "제작법 · 도안 두루마리",
+                        "short_ko": "📜도안",
+                        "qty": cell.qty.unwrap_or(1).max(1),
+                        "tag": "도안",
+                        "color": "#C084FC",
+                        "detail_line": "공용 양피지 도안 아이콘 (인게임 마우스 호버 시 정확한 도안명을 OCR로 판별합니다)",
+                    }));
+                    continue;
+                }
+            }
+
+            if let Some(m) = matched.filter(|m| !m.uncertain && m.score >= 0.84) {
+                identified_cnt += 1;
+                let qty = cell.qty.unwrap_or(1).max(1);
+                if target_regions.contains(&g.region.as_str()) && m.score >= 0.86 {
+                    let entry = agg_items.entry(m.item_id.clone()).or_insert((0, 0, m.score));
+                    entry.0 += qty;
+                    entry.1 += 1;
+                    entry.2 = entry.2.min(m.score);
+                }
+
+                let name_ko = st
+                    .get_item_by_id(&m.item_id)
+                    .map(|it| if it.ko.is_empty() { it.en.clone() } else { it.ko.clone() })
+                    .unwrap_or_else(|| m.item_id.clone());
+                let short_ko: String = name_ko.chars().take(6).collect();
+                if let Some(ev) = evals.get(&m.item_id) {
+                    if ev.locked {
+                        cnt_locked += 1;
+                    }
+                    match ev.badge_short.as_str() {
+                        "Q!" | "Q?" => cnt_urgent += 1,
+                        "미" => cnt_future += 1,
+                        "₩" => cnt_valuable += 1,
+                        "스" => cnt_cosmetic += 1,
+                        "직" => cnt_profession += 1,
+                        _ => {}
+                    }
+                    cells_json.push(json!({
+                        "state": "item",
+                        "is_wide": cell.is_wide,
+                        "item_id": m.item_id,
+                        "name_ko": name_ko,
+                        "short_ko": short_ko,
+                        "qty": qty,
+                        "tag": ev.badge_short,
+                        "color": ev.color_hex,
+                        "locked": ev.locked,
+                        "detail_line": format!("{} · {}", ev.headline, st.spec.format_currency(ev.unit_price)),
+                    }));
+                } else {
+                    cells_json.push(json!({
+                        "state": "item",
+                        "is_wide": cell.is_wide,
+                        "item_id": m.item_id,
+                        "name_ko": name_ko,
+                        "short_ko": short_ko,
+                        "qty": qty,
+                    }));
+                }
+            } else {
+                cnt_unknown += 1;
+                cells_json.push(json!({
+                    "state": "unknown",
+                    "is_wide": cell.is_wide,
+                    "short_ko": "?",
+                    "qty": cell.qty.unwrap_or(1),
+                    "detail_line": "미학습 아이콘 (인게임에서 마우스를 한 번 올리면 자동 학습됩니다)",
+                }));
+            }
+        }
+
+        mirror_grids.push(json!({
+            "region": g.region,
+            "region_ko": region_ko,
+            "rows": g.rows,
+            "cols": g.cols,
+            "is_wide": g.is_wide,
+            "occupied_count": occupied_cnt,
+            "identified_count": identified_cnt,
+            "cells": cells_json,
+        }));
+    }
+
+    let elapsed_ms = t0.elapsed().as_millis() as u64;
+    let screen_ko = match scan.screen_type.as_str() {
+        "stash_split" => "창고 · 소지품 분할 화면",
+        "weapon_locker" => "무기 보관함 화면",
+        "field_container" => "필드 상자 · 상점 화면",
+        "standalone_inventory" => "단독 소지품 화면",
+        _ => "인벤토리 화면",
+    };
+    let mirror_board = json!({
+        "enabled": true,
+        "has_snapshot": true,
+        "screen_type": scan.screen_type,
+        "screen_label_ko": screen_ko,
+        "source_label_ko": "네이티브 F4/웹 실시간 스캔",
+        "elapsed_ms": elapsed_ms,
+        "summary_counts": {
+            "urgent_quest": cnt_urgent,
+            "locked": cnt_locked,
+            "future": cnt_future,
+            "valuable": cnt_valuable,
+            "cosmetic": cnt_cosmetic,
+            "profession": cnt_profession,
+            "unknown": cnt_unknown,
+        },
+        "grids": mirror_grids,
+    });
+
+    let obs_vec: Vec<(String, i64, usize, f32)> = agg_items
+        .into_iter()
+        .map(|(k, (q, sc_n, min_s))| (k, q, sc_n, min_s))
+        .collect();
+    let preview = st.record_scanned_inventory(place, reset_pages, obs_vec, mirror_board);
+    let cand_cnt = preview
+        .get("candidates")
+        .and_then(Value::as_array)
+        .map(Vec::len)
+        .unwrap_or(0);
+    let chg_cnt = preview
+        .get("changed_count")
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    let place_ko = if place == "bag" { "가방" } else { "창고" };
+    let msg = if cand_cnt > 0 {
+        format!(
+            "[F4] {place_ko} 스캔 완료: {cand_cnt}종 인식 (변경 {chg_cnt}종) · Shift+F4 즉시 반영 / 웹 [반영]"
+        )
+    } else {
+        format!("[F4] {screen_ko} 미러 스캔 완료 (학습된 대상 품목 0종 · 미학습 슬롯 마우스 호버 시 자동 학습)")
+    };
+    Ok((preview, msg))
+}
+
+/// Live Journal (`일지`) / Field Right-Side Tracker (`우측 추적기`) OCR Auto-Sync shared by `F5` and `/api/quests/auto-sync`!
+/// Runs GDI capture and multi-crop WinRT OCR completely outside `store.lock()` so HTTP & UI stay `<10ms` responsive.
+pub fn execute_live_quest_auto_sync(
+    store: &Arc<Mutex<NativeStore>>,
+    apply: bool,
+) -> Result<NativeQuestSyncResult, String> {
+    let (win_spec, catalog) = {
+        let mut st = store.lock().unwrap();
+        st.sync_if_external_changed();
+        if !st.spec.overlay_permitted() {
+            return Err(format!(
+                "[{}] 보조 모니터 전용 모드에서는 화면 스캔이 차단됩니다.",
+                st.spec.display_name
+            ));
+        }
+        (st.spec.window.clone(), QuestScanCatalog::from_store(&st))
+    };
+    let Some((_hwnd, bounds)) = find_visible_game_window_bounds(&win_spec) else {
+        return Err("게임 창을 찾지 못했습니다. 게임 창이 화면에 열려 있는지 확인하세요.".into());
+    };
+    let mut cap = DirectDibCapturer::new();
+    let Some(frame_bgr) = cap.capture_bgr(bounds) else {
+        return Err("게임 화면 캡처에 실패했습니다.".into());
+    };
+    let (res, matched) = scan_quests_frame_with_catalog(
+        &frame_bgr,
+        bounds.w as usize,
+        bounds.h as usize,
+        &catalog,
+    );
+    let mut st = store.lock().unwrap();
+    Ok(finalize_quest_sync_into_store(res, &matched, &mut st, apply))
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum HoveredUserPin {
+    Temp(i64),
+    Bookmark(i64),
+}
+
+fn find_hovered_user_pin(
+    pins_val: &Value,
+    cam: &MapViewCamera,
+    cursor_rel: (i32, i32),
+    vw: i32,
+    vh: i32,
+    is_zoomed_in: bool,
+    max_radius: i32,
+) -> Option<HoveredUserPin> {
+    let mut best_d2 = max_radius * max_radius;
+    let mut found = None;
+    let (cx, cy) = cursor_rel;
+
+    if let Some(tarr) = pins_val.get("temp_bookmarks").and_then(Value::as_array) {
+        for t in tarr {
+            let Some(tid) = t.get("temp_id").and_then(Value::as_i64) else { continue };
+            let nx = t.get("nx").and_then(Value::as_f64).unwrap_or(0.5);
+            let ny = t.get("ny").and_then(Value::as_f64).unwrap_or(0.5);
+            let (rx, ry) = cam.project(nx, ny);
+            let (px, py) = if rx >= 8 && ry >= 8 && rx < vw - 8 && ry < vh - 8 {
+                (rx, ry)
+            } else if is_zoomed_in {
+                let (ex, ey, _) = clamp_offscreen_map_pin(rx, ry, vw, vh);
+                (ex, ey)
+            } else {
+                continue;
+            };
+            let d2 = (cx - px) * (cx - px) + (cy - py) * (cy - py);
+            if d2 <= best_d2 {
+                best_d2 = d2;
+                found = Some(HoveredUserPin::Temp(tid));
+            }
+        }
+    }
+
+    if let Some(bms) = pins_val.get("bookmarks").and_then(Value::as_array) {
+        for bm in bms {
+            let Some(bid) = bm.get("bookmark_id").and_then(Value::as_i64) else { continue };
+            let nx = bm.get("nx").and_then(Value::as_f64).unwrap_or(0.5);
+            let ny = bm.get("ny").and_then(Value::as_f64).unwrap_or(0.5);
+            let (rx, ry) = cam.project(nx, ny);
+            let (px, py) = if rx >= 8 && ry >= 8 && rx < vw - 8 && ry < vh - 8 {
+                (rx, ry)
+            } else if is_zoomed_in {
+                let (ex, ey, _) = clamp_offscreen_map_pin(rx, ry, vw, vh);
+                (ex, ey)
+            } else {
+                continue;
+            };
+            let d2 = (cx - px) * (cx - px) + (cy - py) * (cy - py);
+            if d2 <= best_d2 {
+                best_d2 = d2;
+                found = Some(HoveredUserPin::Bookmark(bid));
+            }
+        }
+    }
+    found
+}
+
+fn is_radial_key_held(keys: &RisingKeyTracker, code: &str, alt_down: bool) -> bool {
+    match code {
+        "backslash" => keys.is_down(VK_OEM_5) && !alt_down,
+        "tilde" => keys.is_down(VK_OEM_3) && !alt_down,
+        "alt_q" => alt_down && keys.is_down(VK_Q),
+        "alt_e" => alt_down && keys.is_down(VK_E),
+        "mb4" => keys.is_down(VK_XBUTTON1),
+        "mb5" => keys.is_down(VK_XBUTTON2),
+        _ => false,
+    }
+}
+
+fn render_radial_wheel_canvas(selected_sector: Option<usize>) -> NativeCanvas {
+    let size = 276i32;
+    let mut cv = NativeCanvas::new(size, size);
+    let c = size / 2;
+    let items: [(&str, &str); 6] = [
+        ("F6 숨김", "#F87171"),
+        ("F5 퀘스트", "#53F291"),
+        ("] 지도 핀", "#38BDF8"),
+        ("F4 창고스캔", "#FBBF24"),
+        ("[ 숙련·외형", "#C084FC"),
+        ("Shift+F4 반영", "#34D399"),
+    ];
+    cv.fill_circle(
+        c,
+        c,
+        32,
+        Rgba::from_hex("#081217", 232),
+        Some(Rgba::from_hex("#53F291", 210)),
+    );
+    let center_lbl = match selected_sector {
+        Some(idx) => items[idx].0,
+        None => "취소",
+    };
+    let (ctw, _) = NativeCanvas::measure_text(center_lbl, 10, true);
+    cv.draw_text(
+        (c - ctw / 2).max(4),
+        c - 6,
+        center_lbl,
+        10,
+        true,
+        Rgba::from_hex("#E2E8F0", 245),
+    );
+
+    let rad = 92.0f32;
+    for (idx, &(lbl, col)) in items.iter().enumerate() {
+        let ang = (idx as f32) * (std::f32::consts::TAU / 6.0) - std::f32::consts::FRAC_PI_2;
+        let nx = c + (ang.cos() * rad).round() as i32;
+        let ny = c + (ang.sin() * rad).round() as i32;
+        let is_sel = selected_sector == Some(idx);
+        let (tw, _) = NativeCanvas::measure_text(lbl, 11, true);
+        let pw = (tw + 16).max(74);
+        let ph = 26;
+        cv.rounded_panel(
+            (nx - pw / 2).clamp(2, size - pw - 2),
+            (ny - ph / 2).clamp(2, size - ph - 2),
+            pw,
+            ph,
+            6,
+            Rgba::from_hex(if is_sel { "#112830" } else { "#081217" }, if is_sel { 248 } else { 224 }),
+            Some((
+                Rgba::from_hex(if is_sel { col } else { "#475569" }, 245),
+                if is_sel { 2 } else { 1 },
+            )),
+        );
+        cv.draw_text(
+            (nx - tw / 2).clamp(6, size - tw - 6),
+            ny - 7,
+            lbl,
+            11,
+            true,
+            Rgba::from_hex(if is_sel { col } else { "#E2E8F0" }, 250),
+        );
+    }
+    cv
+}
+
+#[derive(Clone)]
+struct SlotBadgeMark {
+    rect: ScreenRect,
+    tag: String,
+    color_hex: String,
+    alpha: u8,
+}
+
+fn render_growth_scan_canvas(
+    res: &NativeGrowthScanResult,
+    vw: i32,
+    vh: i32,
+    cursor_rel: Option<(i32, i32)>,
+) -> NativeCanvas {
+    let mut cv = NativeCanvas::new(vw, vh);
+    let mp = &res.growth_state["mastery_plan"];
+    let bcol = mp["color_hex"].as_str().unwrap_or("#14B8A6");
+    let bname = mp["build_name"].as_str().unwrap_or("활성 아키타입");
+    let pt_status = mp["point_status_label"].as_str().unwrap_or("");
+    let spend_note = mp["spend_plan_note"].as_str().unwrap_or("");
+
+    // Format Must-Pick Core 6 compact line
+    let mut core_chips: Vec<String> = Vec::new();
+    if let Some(umps) = res.growth_state["universal_must_picks"].as_array() {
+        for u in umps.iter().take(6) {
+            let ko = u["name_ko"].as_str().unwrap_or("");
+            let done = u["completed"].as_bool().unwrap_or(false);
+            core_chips.push(format!("{}{ko}", if done { "✔" } else { "○" }));
+        }
+    }
+    let core_line = if core_chips.is_empty() {
+        String::new()
+    } else {
+        format!("★ 필수코어: {}", core_chips.join(" · "))
+    };
+
+    match res.screen_kind.as_str() {
+        "mastery_overview" => {
+            // 1) Draw ①②③④⑤ badges right beside each skull branch label
+            if let Some(branches) = mp["branches"].as_array() {
+                for br in branches {
+                    if br["excluded_combat"].as_bool().unwrap_or(false) {
+                        continue;
+                    }
+                    let Some(bk) = br["branch"].as_str() else { continue };
+                    let Some(rc) = res.branch_boxes.get(bk) else { continue };
+                    let rk = br["rank"].as_i64().unwrap_or(1);
+                    let badge_txt = br["badge_text"].as_str().unwrap_or("");
+                    if badge_txt.is_empty() {
+                        continue;
+                    }
+                    let is_hov = cursor_rel.is_some_and(|(cx, cy)| {
+                        cx >= rc.x - 36
+                            && cx <= rc.x + rc.w + 180
+                            && cy >= rc.y - 24
+                            && cy <= rc.y + rc.h + 24
+                    });
+                    let col = if rk == 1 { "#53F291" } else { bcol };
+                    let (tw, _) = NativeCanvas::measure_text(badge_txt, 12, true);
+                    let pw = tw + 16;
+                    let ph = 24;
+                    let px = (rc.x + rc.w + 10).clamp(8, vw - pw - 8);
+                    let py = (rc.y + rc.h / 2 - ph / 2).clamp(8, vh - ph - 8);
+                    cv.rounded_panel(
+                        px,
+                        py,
+                        pw,
+                        ph,
+                        6,
+                        Rgba::from_hex("#081217", if is_hov { 246 } else { 228 }),
+                        Some((
+                            Rgba::from_hex(if is_hov { "#FFFFFF" } else { col }, 245),
+                            if rk == 1 || is_hov { 2 } else { 1 },
+                        )),
+                    );
+                    cv.draw_text(
+                        px + 8,
+                        py + 4,
+                        badge_txt,
+                        12,
+                        true,
+                        Rgba::from_hex(if rk == 1 { "#53F291" } else { "#F1F5F9" }, 252),
+                    );
+                }
+            }
+
+            // 2) Left Archetype & Universal Must-Pick Summary Card
+            let cw = 360.min(vw - 24);
+            let ch = 178;
+            let cx0 = 18;
+            let cy0 = ((vh as f32 * 0.14) as i32).clamp(74, vh - ch - 16);
+            cv.rounded_panel(
+                cx0,
+                cy0,
+                cw,
+                ch,
+                8,
+                Rgba::from_hex("#081217", 236),
+                Some((Rgba::from_hex(bcol, 235), 2)),
+            );
+            cv.draw_text(
+                cx0 + 12,
+                cy0 + 8,
+                &format!("[육성 방향] {bname}"),
+                13,
+                true,
+                Rgba::from_hex(bcol, 255),
+            );
+            cv.draw_text(
+                cx0 + 12,
+                cy0 + 29,
+                pt_status,
+                11,
+                true,
+                Rgba::from_hex("#E2E8F0", 240),
+            );
+            if !spend_note.is_empty() {
+                cv.draw_text(
+                    cx0 + 12,
+                    cy0 + 48,
+                    &format!("▸ {spend_note}"),
+                    11,
+                    true,
+                    Rgba::from_hex("#53F291", 250),
+                );
+            }
+            if !core_line.is_empty() {
+                let short_c: String = core_line.chars().take(36).collect();
+                cv.draw_text(
+                    cx0 + 12,
+                    cy0 + 69,
+                    &short_c,
+                    11,
+                    false,
+                    Rgba::from_hex("#FDE68A", 240),
+                );
+            }
+            let mut ry = cy0 + 92;
+            if let Some(branches) = mp["branches"].as_array() {
+                for br in branches
+                    .iter()
+                    .filter(|b| !b["excluded_combat"].as_bool().unwrap_or(false))
+                    .take(3)
+                {
+                    let bt = br["badge_text"].as_str().unwrap_or("");
+                    cv.draw_text(cx0 + 12, ry, bt, 11, false, Rgba::from_hex("#CBD5E1", 235));
+                    ry += 19;
+                }
+            }
+            cv.draw_text(
+                cx0 + 12,
+                cy0 + ch - 21,
+                "해골 계열 클릭 시 자동 재스캔 · 웹 탭4에서 파밍/전투 방향 전환 · [ 닫기",
+                10,
+                false,
+                Rgba::from_hex("#94A3B8", 220),
+            );
+        }
+        "mastery_branch" => {
+            let det_br = res.detected_branch.as_deref().unwrap_or("");
+            let br_obj = mp["branches"].as_array().and_then(|arr| {
+                arr.iter()
+                    .find(|b| b["branch"].as_str() == Some(det_br))
+            });
+            let br_ko = br_obj
+                .and_then(|b| b["name_ko"].as_str())
+                .unwrap_or(det_br);
+
+            // Build skill lookup in this branch
+            let mut skill_plan_map: HashMap<&str, &Value> = HashMap::new();
+            if let Some(sks) = br_obj.and_then(|b| b["skills"].as_array()) {
+                for s in sks {
+                    if let Some(sid) = s["skill_id"].as_str() {
+                        skill_plan_map.insert(sid, s);
+                    }
+                }
+            }
+
+            // 1) Draw numbered priority borders & pills on detected tiles
+            for (sid, rc) in &res.node_boxes {
+                if let Some(&sp) = skill_plan_map.get(sid.as_str()) {
+                    let done = sp["completed"].as_bool().unwrap_or(false);
+                    let sub_r = sp["sub_rank"].as_i64();
+                    let cur = sp["current_rank"].as_i64().unwrap_or(0);
+                    let tgt = sp["target_rank"].as_i64().unwrap_or(1);
+                    let pre_ok = sp["prereq_met"].as_bool().unwrap_or(true);
+                    let (col, thick, tag) = if done {
+                        ("#53F291", 2, format!("✔ {cur}/{tgt}"))
+                    } else if sub_r == Some(1) && pre_ok {
+                        ("#53F291", 3, format!("★1순위 {cur}→{tgt}"))
+                    } else if let Some(sr) = sub_r {
+                        (bcol, 2, format!("#{sr} {cur}→{tgt}"))
+                    } else {
+                        continue;
+                    };
+                    cv.stroke_rect(
+                        rc.x - 2,
+                        rc.y - 2,
+                        rc.w + 4,
+                        rc.h + 4,
+                        thick,
+                        Rgba::from_hex(col, if done { 170 } else { 248 }),
+                    );
+                    let (tw, _) = NativeCanvas::measure_text(&tag, 10, true);
+                    let pw = tw + 10;
+                    let ph = 17;
+                    let px = rc.x.clamp(4, vw - pw - 4);
+                    let py = (rc.y - ph - 2).max(4);
+                    cv.rounded_panel(
+                        px,
+                        py,
+                        pw,
+                        ph,
+                        4,
+                        Rgba::from_hex("#081217", 235),
+                        Some((Rgba::from_hex(col, 235), 1)),
+                    );
+                    cv.draw_text(px + 5, py + 2, &tag, 10, true, Rgba::from_hex(col, 252));
+                }
+            }
+
+            // 2) Cross-branch guidance banner if overall #1 step is in ANOTHER branch!
+            let next_ov = &mp["next_overall"];
+            if !next_ov.is_null() {
+                let ov_br = next_ov["branch"].as_str().unwrap_or("");
+                if !ov_br.is_empty() && ov_br != det_br {
+                    let ov_name = next_ov["name_ko"].as_str().unwrap_or("");
+                    let ov_c = next_ov["current_rank"].as_i64().unwrap_or(0);
+                    let ov_t = next_ov["target_rank"].as_i64().unwrap_or(1);
+                    let ov_br_ko = mp["branches"]
+                        .as_array()
+                        .and_then(|arr| arr.iter().find(|b| b["branch"].as_str() == Some(ov_br)))
+                        .and_then(|b| b["name_ko"].as_str())
+                        .unwrap_or(ov_br);
+                    let banner = format!(
+                        "↪ 현재 최우선 1순위는 [{ov_br_ko}] '{ov_name}' ({ov_c}→{ov_t}) — ESC/뒤로 눌러 [{ov_br_ko}] 탭으로 이동!"
+                    );
+                    let (bw_t, _) = NativeCanvas::measure_text(&banner, 12, true);
+                    let pw = (bw_t + 24).min(vw - 32);
+                    let bx = ((vw - pw) / 2).max(16);
+                    cv.rounded_panel(
+                        bx,
+                        68,
+                        pw,
+                        28,
+                        6,
+                        Rgba::from_hex("#081217", 242),
+                        Some((Rgba::from_hex("#FBBF24", 245), 2)),
+                    );
+                    cv.draw_text(bx + 12, 73, &banner, 12, true, Rgba::from_hex("#FDE68A", 252));
+                }
+            }
+
+            // 3) Compact Sub-Tree Order Card (top-left, clear of center tiles & right detail panel)
+            let cw = 262.min(vw / 4);
+            let ch = 198;
+            let cx0 = 14;
+            let cy0 = ((vh as f32 * 0.175) as i32).clamp(104, vh - ch - 48);
+            cv.rounded_panel(
+                cx0,
+                cy0,
+                cw,
+                ch,
+                7,
+                Rgba::from_hex("#081217", 236),
+                Some((Rgba::from_hex(bcol, 230), 2)),
+            );
+            cv.draw_text(
+                cx0 + 10,
+                cy0 + 8,
+                &format!("[{br_ko}] 하위 투자 순서"),
+                12,
+                true,
+                Rgba::from_hex(bcol, 255),
+            );
+            let short_bn: String = bname.chars().take(20).collect();
+            cv.draw_text(
+                cx0 + 10,
+                cy0 + 27,
+                &format!("{short_bn} · 잔여 {}pt", mp["remaining_points"].as_i64().unwrap_or(0)),
+                10,
+                false,
+                Rgba::from_hex("#94A3B8", 235),
+            );
+            let mut sy = cy0 + 48;
+            let mut shown = 0usize;
+            if let Some(sks) = br_obj.and_then(|b| b["skills"].as_array()) {
+                for s in sks.iter().take(6) {
+                    let done = s["completed"].as_bool().unwrap_or(false);
+                    let nm = s["name_ko"].as_str().unwrap_or("");
+                    let cur = s["current_rank"].as_i64().unwrap_or(0);
+                    let tgt = s["target_rank"].as_i64().unwrap_or(1);
+                    let sr = s["sub_rank"].as_i64().unwrap_or(0);
+                    let line = if done {
+                        format!("✔ {nm} ({cur}/{tgt})")
+                    } else {
+                        format!("{sr}. {nm} ({cur}→{tgt})")
+                    };
+                    let fg = if done {
+                        "#64748B"
+                    } else if sr == 1 {
+                        "#53F291"
+                    } else {
+                        "#E2E8F0"
+                    };
+                    cv.draw_text(cx0 + 10, sy, &line, 11, sr == 1, Rgba::from_hex(fg, 245));
+                    sy += 20;
+                    shown += 1;
+                }
+            }
+            if shown == 0 {
+                cv.draw_text(
+                    cx0 + 10,
+                    sy,
+                    "이 계열의 활성 빌드 목표 없음",
+                    11,
+                    false,
+                    Rgba::from_hex("#94A3B8", 225),
+                );
+            }
+            cv.draw_text(
+                cx0 + 10,
+                cy0 + ch - 20,
+                &format!("타일 {}개 인식 · 강화 클릭 시 자동갱신", res.node_boxes.len()),
+                10,
+                false,
+                Rgba::from_hex("#94A3B8", 215),
+            );
+        }
+        "cosmetic" | "chateau_crafting" => {
+            let det = res.cosmetic_detail.as_ref();
+            let is_cos = res.screen_kind == "cosmetic";
+            let accent = if is_cos { "#F472B6" } else { "#F59E0B" };
+            let title = det
+                .and_then(|d| d.get("title"))
+                .and_then(Value::as_str)
+                .unwrap_or(if is_cos { "외형 스캔" } else { "샤토 제작 스캔" });
+            let sub = det
+                .and_then(|d| d.get("subtitle"))
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let ings = det
+                .and_then(|d| d.get("ingredients"))
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default();
+            let cw = 436.min(vw - 32);
+            let ch = (98 + (ings.len().min(6) as i32) * 21).max(132);
+            let cx0 = 20;
+            let cy0 = 82;
+            cv.rounded_panel(
+                cx0,
+                cy0,
+                cw,
+                ch,
+                8,
+                Rgba::from_hex("#081217", 242),
+                Some((Rgba::from_hex(accent, 245), 2)),
+            );
+            let tag_lbl = if is_cos { "스킨 · 외형 재료 스캔" } else { "샤토 직업 · 레시피 스캔" };
+            cv.draw_text(
+                cx0 + 12,
+                cy0 + 8,
+                &format!("[{tag_lbl}] {title}"),
+                13,
+                true,
+                Rgba::from_hex(accent, 255),
+            );
+            cv.draw_text(
+                cx0 + 12,
+                cy0 + 29,
+                sub,
+                11,
+                true,
+                Rgba::from_hex("#E2E8F0", 242),
+            );
+            let mut ry = cy0 + 52;
+            if ings.is_empty() {
+                let empty_msg = if det.and_then(|d| d.get("status")).and_then(Value::as_str) == Some("crafted") {
+                    "✔ 보유/완성 완료 — 이 외형의 재료 '스' 테두리 강조가 자동 해제되었습니다."
+                } else if det.and_then(|d| d.get("status")).and_then(Value::as_str) == Some("locked_level") {
+                    "🔒 레벨업 성장 외형 등록 완료 — 해제 레벨 도달 후 [ 키로 재료를 스캔하세요."
+                } else {
+                    "도안 발견 외형 또는 제작 품목을 선택한 상태에서 [ 키를 누르면 재료가 동기화됩니다."
+                };
+                let short_e: String = empty_msg.chars().take(42).collect();
+                cv.draw_text(cx0 + 12, ry, &short_e, 11, false, Rgba::from_hex("#53F291", 242));
+            } else {
+                for ing in ings.iter().take(6) {
+                    let ko = ing.get("name_ko").and_then(Value::as_str).unwrap_or("");
+                    let req = ing.get("required_qty").and_then(Value::as_i64);
+                    let sub_q = ing.get("submitted_qty").and_then(Value::as_i64).unwrap_or(0);
+                    let st_q = ing.get("stash_qty").and_then(Value::as_i64).unwrap_or(0);
+                    let bg_q = ing.get("bag_qty").and_then(Value::as_i64).unwrap_or(0);
+                    let miss = ing.get("shortage").and_then(Value::as_i64);
+                    let (line, col) = match req {
+                        Some(r) if sub_q >= r && is_cos => (
+                            format!("✔ {ko} ({sub_q}/{r} 투입 완료)"),
+                            "#53F291",
+                        ),
+                        Some(r) => {
+                            let m = miss.unwrap_or_else(|| (r - sub_q - st_q - bg_q).max(0));
+                            if m > 0 {
+                                (
+                                    format!("• {ko}: 필요 {r} (투입 {sub_q} · 창고 {st_q}/가방 {bg_q}) → 부족 +{m}"),
+                                    "#FF6B78",
+                                )
+                            } else {
+                                (
+                                    format!("✔ {ko}: 필요 {r} 확보 완료 (창고 {st_q}/가방 {bg_q})"),
+                                    "#53F291",
+                                )
+                            }
+                        }
+                        None => (
+                            format!("• {ko} (창고 {st_q}/가방 {bg_q})"),
+                            "#E2E8F0",
+                        ),
+                    };
+                    let short_l: String = line.chars().take(46).collect();
+                    cv.draw_text(cx0 + 12, ry, &short_l, 11, col != "#E2E8F0", Rgba::from_hex(col, 248));
+                    ry += 21;
+                }
+            }
+            cv.draw_text(
+                cx0 + 12,
+                cy0 + ch - 21,
+                "창고·파밍 슬롯에 '스'/'직' 테두리 즉시 반영 · 다른 품목 클릭 시 자동 재스캔 · [ 닫기",
+                10,
+                false,
+                Rgba::from_hex("#94A3B8", 220),
+            );
+        }
+        _ => {
+            // XP / Profession / Ability / General Roadmap Card
+            let cw = 420.min(vw - 32);
+            let ch = 158;
+            let cx0 = 20;
+            let cy0 = 82;
+            cv.rounded_panel(
+                cx0,
+                cy0,
+                cw,
+                ch,
+                8,
+                Rgba::from_hex("#081217", 240),
+                Some((Rgba::from_hex(bcol, 240), 2)),
+            );
+            let head = match res.screen_kind.as_str() {
+                "xp" => {
+                    let lv = res
+                        .scanned_level
+                        .unwrap_or_else(|| res.growth_state["profile"]["character_level"].as_i64().unwrap_or(1));
+                    let p = res.growth_state["xp_snapshot"]["prestige_level"].as_i64().unwrap_or(0);
+                    format!("경험치 · 레벨 동기화 완료 (Lv.{lv} · 프레스티지 {p})")
+                }
+                "profession" => "직업 슬롯 동기화 완료 (창고·루팅 '직' 배지 즉시 반영)".to_string(),
+                "ability" => "캐릭터 능력 · 육성 로드맵 확인".to_string(),
+                _ => format!("[성장 가이드] {bname}"),
+            };
+            cv.draw_text(cx0 + 12, cy0 + 8, &head, 13, true, Rgba::from_hex("#53F291", 255));
+
+            if res.screen_kind == "xp" {
+                let xp_obj = &res.growth_state["xp_snapshot"];
+                let xp_txt = match (xp_obj["current_xp"].as_i64(), xp_obj["next_xp"].as_i64()) {
+                    (Some(c), Some(n)) => {
+                        let pct = xp_obj["xp_pct"].as_f64().unwrap_or(0.0);
+                        format!("현재 경험치: {c} / {n} ({pct:.1}%)")
+                    }
+                    _ => format!("누적 숙련 예산: {}", mp["budget_summary_note"].as_str().unwrap_or("")),
+                };
+                cv.draw_text(cx0 + 12, cy0 + 31, &xp_txt, 11, true, Rgba::from_hex("#7DD3FC", 245));
+                if let Some(ms_lv) = xp_obj["next_milestone"]["level"].as_i64() {
+                    let ms_rem = xp_obj["next_milestone"]["remaining"].as_i64().unwrap_or(0);
+                    let ms_d = xp_obj["next_milestone"]["desc"].as_str().unwrap_or("");
+                    let short_d: String = ms_d.chars().take(28).collect();
+                    cv.draw_text(
+                        cx0 + 12,
+                        cy0 + 52,
+                        &format!("다음 해금: Lv.{ms_lv} (-{ms_rem}Lv) · {short_d}"),
+                        11,
+                        false,
+                        Rgba::from_hex("#E2E8F0", 238),
+                    );
+                }
+            } else {
+                cv.draw_text(
+                    cx0 + 12,
+                    cy0 + 31,
+                    &res.status_message,
+                    11,
+                    false,
+                    Rgba::from_hex("#E2E8F0", 240),
+                );
+                if !core_line.is_empty() {
+                    let short_c: String = core_line.chars().take(40).collect();
+                    cv.draw_text(
+                        cx0 + 12,
+                        cy0 + 52,
+                        &short_c,
+                        11,
+                        false,
+                        Rgba::from_hex("#FDE68A", 240),
+                    );
+                }
+            }
+
+            if !spend_note.is_empty() {
+                cv.draw_text(
+                    cx0 + 12,
+                    cy0 + 76,
+                    &format!("▸ {spend_note}"),
+                    11,
+                    true,
+                    Rgba::from_hex(bcol, 250),
+                );
+            }
+            cv.draw_text(
+                cx0 + 12,
+                cy0 + 99,
+                &format!("활성 방향: {bname}"),
+                11,
+                false,
+                Rgba::from_hex("#CBD5E1", 230),
+            );
+            cv.draw_text(
+                cx0 + 12,
+                cy0 + ch - 22,
+                "숙련(해골/세부)·경험치·직업 탭에서 [ 키 스캔 · ESC / [ 닫기",
+                10,
+                false,
+                Rgba::from_hex("#94A3B8", 220),
+            );
+        }
+    }
+    cv
+}
+
+struct CachedOverlayConfig {
+    initialized: bool,
+    mutation_count: u64,
+    profile_epoch: u64,
+    spec: GameSpec,
+    profile_tag: String,
+    future_alpha: u8,
+    mastery_alpha: u8,
+    hud_corner: String,
+    hud_alpha: u8,
+    hud_collapse_sec: u64,
+    compass_enabled: bool,
+    compact_verdict: bool,
+    hover_skin: String,
+    radial_key_code: String,
+    map_bm_key: String,
+    map_temp_key: String,
+    map_del_key: String,
+    active_map_id: String,
+    pins_val: Value,
+    compass_show_quests: bool,
+    player_pos_known: bool,
+    has_any_map_targets: bool,
+    compass_markers: Vec<(String, f32, i32, String)>,
+    declared_maps: Vec<DeclaredMapDef>,
+}
+
+impl CachedOverlayConfig {
+    fn empty(spec: GameSpec) -> Self {
+        Self {
+            initialized: false,
+            mutation_count: 0,
+            profile_epoch: u64::MAX,
+            spec,
+            profile_tag: String::new(),
+            future_alpha: 179,
+            mastery_alpha: 242,
+            hud_corner: "top_left".into(),
+            hud_alpha: 184,
+            hud_collapse_sec: 8,
+            compass_enabled: true,
+            compact_verdict: true,
+            hover_skin: "tactical".into(),
+            radial_key_code: "backslash".into(),
+            map_bm_key: "alt_b".into(),
+            map_temp_key: "mmb".into(),
+            map_del_key: "del_or_alt_x".into(),
+            active_map_id: String::new(),
+            pins_val: json!({"pins": [], "bookmarks": [], "temp_bookmarks": []}),
+            compass_show_quests: true,
+            player_pos_known: false,
+            has_any_map_targets: false,
+            compass_markers: Vec::new(),
+            declared_maps: Vec::new(),
+        }
+    }
+
+    fn refresh_compass_markers_only(&mut self, st: &NativeStore, show_quests: bool) {
+        self.compass_show_quests = show_quests;
+        let (known, has_targets, markers) =
+            build_compass_markers_snapshot(st, &self.active_map_id, &self.pins_val, show_quests);
+        self.player_pos_known = known;
+        self.has_any_map_targets = has_targets;
+        self.compass_markers = markers;
+    }
+
+    fn refresh_from_store(&mut self, st: &NativeStore, show_quests: bool) {
+        let was_init = self.initialized;
+        self.initialized = true;
+        self.mutation_count = st.mutation_count();
+        self.profile_epoch = st.profile_epoch;
+        if !was_init || self.spec.game_id != st.spec.game_id || self.declared_maps.is_empty() {
+            self.spec = st.spec.clone();
+            self.declared_maps = st.declared_map_specs();
+        } else {
+            self.spec = st.spec.clone();
+        }
+        let prof = st.active_profile();
+        self.profile_tag = format!("{} Lv.{}", prof.profile_name, prof.character_level);
+        let fut_pct = st
+            .get_setting("overlay.future_alpha.v1", "70")
+            .parse::<i32>()
+            .unwrap_or(70)
+            .clamp(10, 100);
+        self.future_alpha = ((fut_pct * 255) / 100).clamp(26, 255) as u8;
+        let mas_pct = st
+            .get_setting("overlay.mastery_alpha.v1", "95")
+            .parse::<i32>()
+            .unwrap_or(95)
+            .clamp(35, 100);
+        self.mastery_alpha = ((mas_pct * 255) / 100).clamp(90, 255) as u8;
+        let h_enabled = st.get_setting("overlay.hotkey_hud_enabled.v1", "1") != "0";
+        self.hud_corner = if !h_enabled {
+            "off".to_string()
+        } else {
+            st.get_setting("overlay.hotkey_hud_corner.v1", "top_left")
+        };
+        let h_pct = st
+            .get_setting("overlay.hotkey_hud_alpha.v1", "72")
+            .parse::<i32>()
+            .unwrap_or(72)
+            .clamp(25, 95);
+        self.hud_alpha = ((h_pct * 255) / 100).clamp(64, 245) as u8;
+        self.hud_collapse_sec = st
+            .get_setting("overlay.hotkey_hud_collapse_sec.v1", "8")
+            .parse::<u64>()
+            .unwrap_or(8);
+        self.compass_enabled = st.get_setting("overlay.compass_hud.v1", "1") != "0";
+        self.compact_verdict = st.get_setting("hover.compact_verdict.v1", "1") != "0";
+        self.hover_skin = st.get_setting("overlay.hover_skin.v1", "tactical");
+        self.radial_key_code = st.get_setting("overlay.radial_key.v1", "backslash");
+        self.map_bm_key = st.get_setting("overlay.map_bookmark_key.v1", "alt_b");
+        self.map_temp_key = st.get_setting("overlay.map_temp_bookmark_key.v1", "mmb");
+        self.map_del_key = st.get_setting("overlay.map_bookmark_delete_key.v1", "del_or_alt_x");
+        self.active_map_id = st.active_map_id.clone();
+        self.pins_val = st.build_map_pins_json(&self.active_map_id);
+        self.refresh_compass_markers_only(st, show_quests);
+    }
+}
+
+/// Build compass directional markers ONLY when the player's arrow position has actually been observed
+/// on `mid` (`#12`: never substitute `(0.5, 0.5)` map center to fabricate fake bearings or distances!).
+fn build_compass_markers_snapshot(
+    st: &NativeStore,
+    mid: &str,
+    pins_j: &Value,
+    show_q: bool,
+) -> (bool, bool, Vec<(String, f32, i32, String)>) {
+    let temp_cnt = st.temp_waypoints.iter().filter(|w| w.map_id == mid).count();
+    let bm_cnt = pins_j
+        .get("bookmarks")
+        .and_then(Value::as_array)
+        .map(Vec::len)
+        .unwrap_or(0);
+    let q_cnt = if show_q || (temp_cnt == 0 && bm_cnt == 0) {
+        pins_j
+            .get("pins")
+            .and_then(Value::as_array)
+            .map(Vec::len)
+            .unwrap_or(0)
+    } else {
+        0
+    };
+    let has_targets = (temp_cnt + bm_cnt + q_cnt) > 0;
+
+    let now_sec = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    // Treat observed player arrow position as valid when observed within the current raid window (<= 600s)
+    let Some(origin) = st.player_positions.get(mid).and_then(|p| {
+        (now_sec.saturating_sub(p.updated_epoch_sec) <= 600).then_some((p.nx, p.ny))
+    }) else {
+        return (false, has_targets, Vec::new());
+    };
+
+    let scale_m = st.spec.rules.map_scale_meters;
+    let mut list = Vec::new();
+    for wp in st.temp_waypoints.iter().filter(|w| w.map_id == mid) {
+        let (b_deg, m) = compute_bearing_and_meters(origin, (wp.nx, wp.ny), scale_m);
+        list.push((
+            format!("◈{} {}", wp.order_num, wp.label),
+            b_deg,
+            m,
+            "#FF4757".to_string(),
+        ));
+    }
+    if let Some(bms) = pins_j.get("bookmarks").and_then(Value::as_array) {
+        for bm in bms.iter().take(3) {
+            let nx = bm.get("nx").and_then(Value::as_f64).unwrap_or(0.5);
+            let ny = bm.get("ny").and_then(Value::as_f64).unwrap_or(0.5);
+            let lbl = bm.get("label").and_then(Value::as_str).unwrap_or("내 핑");
+            let col = bm
+                .get("color_hex")
+                .and_then(Value::as_str)
+                .unwrap_or("#FF4757");
+            let short_l: String = lbl.chars().take(7).collect();
+            let (b_deg, m) = compute_bearing_and_meters(origin, (nx, ny), scale_m);
+            list.push((format!("★{short_l}"), b_deg, m, col.to_string()));
+        }
+    }
+    if show_q || list.is_empty() {
+        if let Some(arr) = pins_j.get("pins").and_then(Value::as_array) {
+            for p in arr.iter().take(5) {
+                let nx = p.get("nx").and_then(Value::as_f64).unwrap_or(0.5);
+                let ny = p.get("ny").and_then(Value::as_f64).unwrap_or(0.5);
+                let is_rep = p
+                    .get("is_repeatable")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                let cad = p
+                    .get("cadence")
+                    .and_then(Value::as_str)
+                    .unwrap_or(if is_rep { "반복" } else { "스토리" });
+                let col = p
+                    .get("color_hex")
+                    .and_then(Value::as_str)
+                    .unwrap_or(if is_rep { "#53B4FF" } else { "#53F291" });
+                let tko = p
+                    .get("title_ko")
+                    .and_then(Value::as_str)
+                    .unwrap_or("의뢰");
+                let short_t: String = tko.chars().take(8).collect();
+                let prefix = if is_rep {
+                    format!("[{cad}]")
+                } else {
+                    "Q!".to_string()
+                };
+                let (b_deg, m) = compute_bearing_and_meters(origin, (nx, ny), scale_m);
+                list.push((format!("{prefix} {short_t}"), b_deg, m, col.to_string()));
+            }
+        }
+    }
+    (true, has_targets, list)
+}
+
+#[derive(Default)]
+struct VisionBusyFlags {
+    compass: AtomicBool,
+    map_probe: AtomicBool,
+    full_slot: AtomicBool,
+    hover: AtomicBool,
+    action: AtomicBool,
+}
+
+enum ActionJob {
+    QuestSync,
+    GrowthScan {
+        bounds: ScreenRect,
+        shift_down: bool,
+        auto_rescan: bool,
+        bracket_pressed: bool,
+        prev_thumb: Option<[u8; 32 * 18]>,
+    },
+    StashScan,
+    ManualMapLock {
+        bounds: ScreenRect,
+        game_id: String,
+        cur_mid: String,
+        prev_cam: Option<MapViewCamera>,
+        map_specs: Vec<DeclaredMapDef>,
+    },
+}
+
+struct CompassJob {
+    cap_rect: ScreenRect,
+    bounds_w: i32,
+    bounds_h: i32,
+    strip_y_off: i32,
+    prev_heading: Option<f32>,
+    capture_only: bool,
+}
+
+enum ProbeJob {
+    AutoMap {
+        bounds: ScreenRect,
+        game_id: String,
+        cur_mid: String,
+        cur_map_vis: bool,
+        m_probe_active: bool,
+        prev_cam: Option<MapViewCamera>,
+        prev_thumb: Option<[u8; 48 * 27]>,
+        map_specs: Vec<DeclaredMapDef>,
+    },
+    FullSlot {
+        bounds: ScreenRect,
+        spec: GameSpec,
+        future_alpha: u8,
+        prev_thumb: Option<[u8; 32 * 18]>,
+    },
+    Hover {
+        bounds: ScreenRect,
+        cursor: (i32, i32),
+        spec: GameSpec,
+    },
+}
+
+struct HoverHitPayload {
+    abs_slot: ScreenRect,
+    panel_rect_abs: ScreenRect,
+    ev: ItemEvaluation,
+    price_str: String,
+    slot_val_str: String,
+}
+
+enum VisionEvent {
+    CompassHeading {
+        heading: Option<f32>,
+        baseline_y: i32,
+        capture_us: u64,
+        detect_us: u64,
+    },
+    MapProbed {
+        mv: Option<DetectedMapView>,
+        thumb: [u8; 48 * 27],
+        warmth: f32,
+        manual_lock: bool,
+    },
+    FullSlotScanned {
+        thumb: [u8; 32 * 18],
+        has_grids: bool,
+        marks: Vec<SlotBadgeMark>,
+        tip_rect: Option<ScreenRect>,
+    },
+    HoverResolved {
+        cursor: (i32, i32),
+        hit: Option<HoverHitPayload>,
+    },
+    QuestSyncDone(Result<NativeQuestSyncResult, String>),
+    GrowthToggledOff,
+    GrowthScanDone {
+        res: NativeGrowthScanResult,
+        thumb: [u8; 32 * 18],
+        auto_rescan: bool,
+        bracket_pressed: bool,
+    },
+    StashScanDone(Result<String, String>),
+}
+
+/// Dedicated non-contended Compass Strip Capturer & Panorama Detector (`pa-phase-c-compass`).
+/// Runs completely isolated from heavy `AutoMap` / `FullSlot` / WinRT OCR tasks so 3D camera
+/// rotation updates are never delayed by background map or inventory work.
+fn spawn_compass_worker_thread(
+    shared: Arc<SharedOverlayState>,
+    busy: Arc<VisionBusyFlags>,
+    compass_rx: Receiver<CompassJob>,
+    event_tx: Sender<VisionEvent>,
+) -> thread::JoinHandle<()> {
+    thread::Builder::new()
+        .name("pa-phase-c-compass".into())
+        .spawn(move || {
+            unsafe {
+                let _ = SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+            }
+            let compass_detector = CompassPanoramaDetector::new();
+            let mut strip_cap = DirectDibCapturer::new();
+            while !shared.stop.load(Ordering::Relaxed) {
+                let Ok(job) = compass_rx.recv_timeout(Duration::from_millis(180)) else {
+                    continue;
+                };
+                if shared.stop.load(Ordering::Relaxed) {
+                    break;
+                }
+                let t_cap = Instant::now();
+                let strip_opt = strip_cap.capture_bgr(job.cap_rect);
+                let cap_us = t_cap.elapsed().as_micros() as u64;
+                let mut det_us = 0u64;
+                let mut out = (None, 76);
+                if !job.capture_only {
+                    if let Some(ref strip_bgr) = strip_opt {
+                        let t_det = Instant::now();
+                        if let Some(rd) = compass_detector.detect_heading(
+                            strip_bgr,
+                            job.cap_rect.w as usize,
+                            job.cap_rect.h as usize,
+                            job.bounds_w,
+                            job.bounds_h,
+                            job.strip_y_off,
+                            job.prev_heading,
+                        ) {
+                            out = (Some(rd.heading_deg), rd.baseline_y);
+                        }
+                        det_us = t_det.elapsed().as_micros() as u64;
+                    }
+                }
+                busy.compass.store(false, Ordering::Release);
+                let _ = event_tx.send(VisionEvent::CompassHeading {
+                    heading: out.0,
+                    baseline_y: out.1,
+                    capture_us: cap_us,
+                    detect_us: det_us,
+                });
+            }
+        })
+        .expect("Failed to spawn Phase C dedicated compass worker thread")
+}
+
+fn spawn_vision_worker_thread(
+    store: Arc<Mutex<NativeStore>>,
+    shared: Arc<SharedOverlayState>,
+    busy: Arc<VisionBusyFlags>,
+    action_rx: Receiver<ActionJob>,
+    probe_rx: Receiver<ProbeJob>,
+    notify_rx: Receiver<()>,
+    event_tx: Sender<VisionEvent>,
+) -> thread::JoinHandle<()> {
+    thread::Builder::new()
+        .name("pa-phase-c-vision".into())
+        .spawn(move || {
+            unsafe {
+                let _ = SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+            }
+            let mut map_detector = MapAutoDetector::new();
+            let mut map_ind_cap = DirectDibCapturer::new();
+            let mut hover_cap = DirectDibCapturer::new();
+            let mut full_cap = DirectDibCapturer::new();
+            let mut icon_lib: Option<NativeIconLibrary> = None;
+            let mut loaded_game_id = String::new();
+
+            let ensure_icon_lib = |icon_lib: &mut Option<NativeIconLibrary>,
+                                   loaded_game_id: &mut String,
+                                   store: &Arc<Mutex<NativeStore>>,
+                                   shared: &Arc<SharedOverlayState>| {
+                let want_reload = shared.reload_templates.swap(false, Ordering::AcqRel)
+                    || icon_lib.is_none();
+                if want_reload {
+                    let (gid, vspec, sq_b, wide_b, tips_b, icons_b, permitted) = {
+                        let st = store.lock().unwrap();
+                        let (sq, wide, tips, icons) = st.load_all_learned_vision_blobs();
+                        (
+                            st.spec.game_id.clone(),
+                            st.spec.vision.clone(),
+                            sq,
+                            wide,
+                            tips,
+                            icons,
+                            st.spec.overlay_permitted(),
+                        )
+                    };
+                    let lib = NativeIconLibrary::from_spec_and_all_blobs(
+                        &vspec, &sq_b, &wide_b, &tips_b, &icons_b,
+                    );
+                    let (sq_n, wide_n) = lib.template_counts();
+                    let leg_n = lib.legacy_tooltip_count();
+                    if let Ok(mut tel) = shared.telemetry.lock() {
+                        tel.learned_square_templates = sq_n;
+                        tel.learned_wide_templates = wide_n;
+                        tel.learned_legacy_signatures = leg_n;
+                        tel.overlay_permitted = permitted;
+                    }
+                    *loaded_game_id = gid;
+                    *icon_lib = Some(lib);
+                }
+            };
+
+            ensure_icon_lib(&mut icon_lib, &mut loaded_game_id, &store, &shared);
+
+            while !shared.stop.load(Ordering::Relaxed) {
+                let _ = notify_rx.recv_timeout(Duration::from_millis(180));
+                if shared.stop.load(Ordering::Relaxed) {
+                    break;
+                }
+                ensure_icon_lib(&mut icon_lib, &mut loaded_game_id, &store, &shared);
+
+                loop {
+                    // Priority 1: Always drain user-initiated hotkeys (`F5`, `[`, `F4`, `]`) FIRST!
+                    if let Ok(act) = action_rx.try_recv() {
+                        match act {
+                            ActionJob::QuestSync => {
+                                let res = execute_live_quest_auto_sync(&store, true);
+                                busy.action.store(false, Ordering::Release);
+                                let _ = event_tx.send(VisionEvent::QuestSyncDone(res));
+                            }
+                            ActionJob::GrowthScan {
+                                bounds,
+                                shift_down,
+                                auto_rescan,
+                                bracket_pressed,
+                                prev_thumb,
+                            } => {
+                                if let Some(fbgr) = full_cap.capture_bgr(bounds) {
+                                    let fw = bounds.w as usize;
+                                    let fh = bounds.h as usize;
+                                    let cur_th = frame_thumb_32x18(&fbgr, fw, fh);
+                                    if bracket_pressed
+                                        && !shift_down
+                                        && prev_thumb.is_some_and(|pt| !thumb_changed(&cur_th, &pt))
+                                    {
+                                        busy.action.store(false, Ordering::Release);
+                                        let _ = event_tx.send(VisionEvent::GrowthToggledOff);
+                                        continue;
+                                    }
+                                    // Full-frame WinRT OCR runs completely lock-free outside `store.lock()`!
+                                    let boxes = recognize_bgr_winrt_boxes(&fbgr, fw, fh, "ko")
+                                        .unwrap_or_default();
+                                    let res = {
+                                        let mut st = store.lock().unwrap();
+                                        scan_and_persist_growth_screen_with_boxes(
+                                            &fbgr,
+                                            fw,
+                                            fh,
+                                            boxes,
+                                            &mut st,
+                                            true,
+                                            !shift_down,
+                                        )
+                                    };
+                                    busy.action.store(false, Ordering::Release);
+                                    let _ = event_tx.send(VisionEvent::GrowthScanDone {
+                                        res,
+                                        thumb: cur_th,
+                                        auto_rescan,
+                                        bracket_pressed,
+                                    });
+                                } else {
+                                    busy.action.store(false, Ordering::Release);
+                                }
+                            }
+                            ActionJob::StashScan => {
+                                let res = execute_live_stash_scan(&store, None, false)
+                                    .map(|(_, msg)| msg);
+                                busy.action.store(false, Ordering::Release);
+                                let _ = event_tx.send(VisionEvent::StashScanDone(res));
+                            }
+                            ActionJob::ManualMapLock {
+                                bounds,
+                                game_id,
+                                cur_mid,
+                                prev_cam,
+                                map_specs,
+                            } => {
+                                if let Some(fbgr) = full_cap.capture_bgr(bounds) {
+                                    let fw = bounds.w as usize;
+                                    let fh = bounds.h as usize;
+                                    let th = map_interior_thumb_48x27(&fbgr, fw, fh);
+                                    let warmth = central_parchment_warmth_ratio(&fbgr, fw, fh);
+                                    map_detector.ensure_loaded_specs(&game_id, &map_specs);
+                                    let mv = map_detector.detect_map_view_tracked(
+                                        &fbgr, fw, fh, &cur_mid, prev_cam, true,
+                                    );
+                                    busy.map_probe.store(false, Ordering::Release);
+                                    let _ = event_tx.send(VisionEvent::MapProbed {
+                                        mv,
+                                        thumb: th,
+                                        warmth,
+                                        manual_lock: true,
+                                    });
+                                } else {
+                                    busy.map_probe.store(false, Ordering::Release);
+                                }
+                            }
+                        }
+                        continue;
+                    }
+
+                    // Priority 2: Background periodic probes (`Compass`, `AutoMap`, `FullSlot`, `Hover`)
+                    let Ok(prb) = probe_rx.try_recv() else {
+                        break;
+                    };
+                    ensure_icon_lib(&mut icon_lib, &mut loaded_game_id, &store, &shared);
+
+                    match prb {
+                        ProbeJob::AutoMap {
+                            bounds,
+                            game_id,
+                            cur_mid,
+                            cur_map_vis,
+                            m_probe_active,
+                            prev_cam,
+                            prev_thumb,
+                            map_specs,
+                        } => {
+                            // When the map is closed during normal 3D gameplay, probe ONLY a tiny
+                            // central-right indicator ROI (`~320x180`, `<0.18 MB`) instead of a `6.22 MB`
+                            // full-screen `1920x1080` capture!
+                            if !cur_map_vis && !m_probe_active {
+                                let ind_w = (bounds.w / 6).clamp(160, 380);
+                                let ind_h = (bounds.h / 6).clamp(100, 220);
+                                let ind_rect = ScreenRect {
+                                    x: bounds.x + (bounds.w * 56 / 100) - ind_w / 2,
+                                    y: bounds.y + (bounds.h / 2) - ind_h / 2,
+                                    w: ind_w,
+                                    h: ind_h,
+                                };
+                                let ind_warmth = map_ind_cap
+                                    .capture_bgr(ind_rect)
+                                    .map(|ibgr| {
+                                        parchment_roi_warmth_ratio(
+                                            &ibgr,
+                                            ind_w as usize,
+                                            ind_h as usize,
+                                        )
+                                    })
+                                    .unwrap_or(0.0);
+                                if let Ok(mut tel) = shared.telemetry.lock() {
+                                    tel.map_indicator_probes += 1;
+                                }
+                                if ind_warmth < 0.22 {
+                                    busy.map_probe.store(false, Ordering::Release);
+                                    continue;
+                                }
+                            }
+
+                            if let Some(fbgr) = full_cap.capture_bgr(bounds) {
+                                if let Ok(mut tel) = shared.telemetry.lock() {
+                                    tel.map_full_captures += 1;
+                                }
+                                let fw = bounds.w as usize;
+                                let fh = bounds.h as usize;
+                                let cur_mthumb = map_interior_thumb_48x27(&fbgr, fw, fh);
+                                let frame_moved = !cur_map_vis
+                                    || prev_cam.is_none()
+                                    || prev_thumb
+                                        .is_none_or(|pt| map_thumb_changed(&cur_mthumb, &pt));
+                                if !frame_moved {
+                                    busy.map_probe.store(false, Ordering::Release);
+                                    continue;
+                                }
+                                let warmth = central_parchment_warmth_ratio(&fbgr, fw, fh);
+                                map_detector.ensure_loaded_specs(&game_id, &map_specs);
+                                let detected_mv = map_detector.detect_map_view_tracked(
+                                    &fbgr,
+                                    fw,
+                                    fh,
+                                    &cur_mid,
+                                    prev_cam,
+                                    cur_map_vis,
+                                );
+                                busy.map_probe.store(false, Ordering::Release);
+                                let _ = event_tx.send(VisionEvent::MapProbed {
+                                    mv: detected_mv,
+                                    thumb: cur_mthumb,
+                                    warmth,
+                                    manual_lock: false,
+                                });
+                            } else {
+                                busy.map_probe.store(false, Ordering::Release);
+                            }
+                        }
+                        ProbeJob::FullSlot {
+                            bounds,
+                            spec,
+                            future_alpha,
+                            prev_thumb,
+                        } => {
+                            if let Some(fbgr) = full_cap.capture_bgr(bounds) {
+                                let fw = bounds.w as usize;
+                                let fh = bounds.h as usize;
+                                let cur_thumb = frame_thumb_32x18(&fbgr, fw, fh);
+                                if prev_thumb.is_some_and(|pt| !thumb_changed(&cur_thumb, &pt)) {
+                                    busy.full_slot.store(false, Ordering::Release);
+                                    continue;
+                                }
+                                let scan = detect_inventory_grids(&fbgr, fw, fh, &spec.vision, false);
+                                let mut raw_hits: Vec<(ScreenRect, String)> = Vec::new();
+                                if !scan.grids.is_empty() {
+                                    if let Some(ref lib) = icon_lib {
+                                        for g in &scan.grids {
+                                            for cell in &g.cells {
+                                                if cell.empty || cell.occluded {
+                                                    continue;
+                                                }
+                                                if let Some(tr) = scan.tooltip_rect {
+                                                    if rects_overlap_px(cell.rect, tr, 4) {
+                                                        continue;
+                                                    }
+                                                }
+                                                let Some(patch) =
+                                                    crop_bgr_subrect(&fbgr, fw, fh, cell.rect)
+                                                else {
+                                                    continue;
+                                                };
+                                                let Some(m) = lib.match_patch(
+                                                    &patch,
+                                                    cell.rect.w as usize,
+                                                    cell.rect.h as usize,
+                                                ) else {
+                                                    continue;
+                                                };
+                                                if m.uncertain {
+                                                    continue;
+                                                }
+                                                raw_hits.push((cell.rect, m.item_id));
+                                            }
+                                        }
+                                    }
+                                }
+                                let mut marks = Vec::new();
+                                if !raw_hits.is_empty() {
+                                    let evals = store.lock().unwrap().evaluate_all_items();
+                                    for (rc, iid) in raw_hits {
+                                        let Some(ev) = evals.get(&iid) else { continue };
+                                        if ev.badge_short.is_empty() || ev.badge_short == "제출" {
+                                            continue;
+                                        }
+                                        let alpha = if ev.badge_short == "미" {
+                                            future_alpha
+                                        } else {
+                                            238
+                                        };
+                                        marks.push(SlotBadgeMark {
+                                            rect: rc,
+                                            tag: ev.badge_short.clone(),
+                                            color_hex: ev.color_hex.clone(),
+                                            alpha,
+                                        });
+                                    }
+                                }
+                                if let (Some(ref lib), Ok(mut tel)) =
+                                    (&icon_lib, shared.telemetry.lock())
+                                {
+                                    let snap = lib.telemetry_snapshot();
+                                    tel.matcher_queries = snap.queries;
+                                    tel.matcher_center_hits = snap.center_hits;
+                                    tel.matcher_shift_retries = snap.shift_retries;
+                                    tel.matcher_chroma_rejects = snap.chroma_rejects;
+                                }
+                                busy.full_slot.store(false, Ordering::Release);
+                                let _ = event_tx.send(VisionEvent::FullSlotScanned {
+                                    thumb: cur_thumb,
+                                    has_grids: !scan.grids.is_empty(),
+                                    marks,
+                                    tip_rect: scan.tooltip_rect,
+                                });
+                            } else {
+                                busy.full_slot.store(false, Ordering::Release);
+                            }
+                        }
+                        ProbeJob::Hover {
+                            bounds,
+                            cursor,
+                            spec,
+                        } => {
+                            let (cx, cy) = cursor;
+                            let roi_x0 = (cx - 620).max(bounds.x);
+                            let roi_y0 = (cy - 420).max(bounds.y);
+                            let roi_x1 = (cx + 620).min(bounds.x + bounds.w);
+                            let roi_y1 = (cy + 300).min(bounds.y + bounds.h);
+                            let roi = ScreenRect {
+                                x: roi_x0,
+                                y: roi_y0,
+                                w: roi_x1 - roi_x0,
+                                h: roi_y1 - roi_y0,
+                            };
+                            let mut hit_out: Option<HoverHitPayload> = None;
+                            if let Some(roi_bgr) = hover_cap.capture_bgr(roi) {
+                                if let Some(det) = find_highlighted_slot_and_tooltip(
+                                    &roi_bgr,
+                                    roi.w as usize,
+                                    roi.h as usize,
+                                    bounds.w,
+                                    cx - roi.x,
+                                    cy - roi.y,
+                                    &spec.vision,
+                                ) {
+                                    let slot_patch = crop_bgr_subrect(
+                                        &roi_bgr,
+                                        roi.w as usize,
+                                        roi.h as usize,
+                                        det.slot_rect,
+                                    );
+                                    let mut matched_id: Option<String> = None;
+                                    let mut from_ocr = false;
+                                    if let (Some(ref lib), Some(ref sp)) = (&icon_lib, &slot_patch) {
+                                        if let Some(m) = lib.match_patch(
+                                            sp,
+                                            det.slot_rect.w as usize,
+                                            det.slot_rect.h as usize,
+                                        ) {
+                                            if !m.uncertain {
+                                                let is_scroll_cat = {
+                                                    let st = store.lock().unwrap();
+                                                    st.get_item_by_id(&m.item_id).is_some_and(|it| {
+                                                        it.category.eq_ignore_ascii_case("Recipes")
+                                                            || it.category
+                                                                .eq_ignore_ascii_case("LoreItems")
+                                                    })
+                                                };
+                                                if !is_scroll_cat {
+                                                    matched_id = Some(m.item_id);
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    // Stage-2 WinRT OCR runs completely lock-free outside `store.lock()`!
+                                    if matched_id.is_none() {
+                                        if let Some(title_bgr) = crop_bgr_subrect(
+                                            &roi_bgr,
+                                            roi.w as usize,
+                                            roi.h as usize,
+                                            det.title_crop,
+                                        ) {
+                                            if let Ok(lines) = recognize_bgr_winrt_lines(
+                                                &title_bgr,
+                                                det.title_crop.w as usize,
+                                                det.title_crop.h as usize,
+                                                "ko",
+                                            ) {
+                                                let st = store.lock().unwrap();
+                                                for line in &lines {
+                                                    if let Some(cat_item) =
+                                                        st.match_ocr_title_to_item(line)
+                                                    {
+                                                        matched_id = Some(cat_item.id.clone());
+                                                        from_ocr = true;
+                                                        break;
+                                                    }
+                                                }
+                                                if matched_id.is_none() && lines.len() >= 2 {
+                                                    for win in lines.windows(2) {
+                                                        let joined =
+                                                            format!("{} {}", win[0], win[1]);
+                                                        if let Some(cat_item) =
+                                                            st.match_ocr_title_to_item(&joined)
+                                                        {
+                                                            matched_id = Some(cat_item.id.clone());
+                                                            from_ocr = true;
+                                                            break;
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    if from_ocr {
+                                        if let (Some(ref iid), Some(ref lib), Some(ref sp)) =
+                                            (&matched_id, &icon_lib, &slot_patch)
+                                        {
+                                            let learnable = {
+                                                let st = store.lock().unwrap();
+                                                st.get_item_by_id(iid).is_some_and(|it| {
+                                                    !it.category.eq_ignore_ascii_case("Recipes")
+                                                        && !it
+                                                            .category
+                                                            .eq_ignore_ascii_case("LoreItems")
+                                                })
+                                            };
+                                            if learnable {
+                                                if let Some((enc_t, is_w)) = lib
+                                                    .encode_patch_template(
+                                                        sp,
+                                                        det.slot_rect.w as usize,
+                                                        det.slot_rect.h as usize,
+                                                    )
+                                                {
+                                                    if store
+                                                        .lock()
+                                                        .unwrap()
+                                                        .learn_hover_template(iid, &enc_t, is_w)
+                                                    {
+                                                        shared
+                                                            .reload_templates
+                                                            .store(true, Ordering::Release);
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    if let Some(iid) = matched_id {
+                                        let eval_opt: Option<(ItemEvaluation, String, String)> = {
+                                            let st = store.lock().unwrap();
+                                            let evals = st.evaluate_all_items();
+                                            evals.get(&iid).cloned().map(|ev| {
+                                                let p_str = st.spec.format_currency(ev.unit_price);
+                                                let stack = st
+                                                    .get_item_by_id(&iid)
+                                                    .map(|it| it.stack.max(1))
+                                                    .unwrap_or(1);
+                                                let slot_str = if stack > 1 {
+                                                    format!(
+                                                        " · 칸당 {}(×{stack})",
+                                                        st.spec
+                                                            .format_currency(ev.unit_price * stack)
+                                                    )
+                                                } else {
+                                                    String::new()
+                                                };
+                                                (ev, p_str, slot_str)
+                                            })
+                                        };
+                                        if let Some((ev, price_str, slot_val_str)) = eval_opt {
+                                            hit_out = Some(HoverHitPayload {
+                                                abs_slot: ScreenRect {
+                                                    x: roi.x + det.slot_rect.x,
+                                                    y: roi.y + det.slot_rect.y,
+                                                    w: det.slot_rect.w,
+                                                    h: det.slot_rect.h,
+                                                },
+                                                panel_rect_abs: ScreenRect {
+                                                    x: roi.x + det.panel_rect.x,
+                                                    y: roi.y + det.panel_rect.y,
+                                                    w: det.panel_rect.w,
+                                                    h: det.panel_rect.h,
+                                                },
+                                                ev,
+                                                price_str,
+                                                slot_val_str,
+                                            });
+                                        }
+                                    }
+                                }
+                            }
+                            busy.hover.store(false, Ordering::Release);
+                            let _ = event_tx.send(VisionEvent::HoverResolved {
+                                cursor,
+                                hit: hit_out,
+                            });
+                        }
+                    }
+                }
+            }
+        })
+        .expect("Failed to spawn Phase C background vision worker thread")
+}
+
+pub fn spawn_native_overlay_thread(
+    store: Arc<Mutex<NativeStore>>,
+    shared: Arc<SharedOverlayState>,
+) -> thread::JoinHandle<()> {
+    thread::Builder::new()
+        .name("pa-phase-c-overlay".into())
+        .spawn(move || {
+            unsafe {
+                let _ = SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+            }
+            let mut msg: MSG = unsafe { core::mem::zeroed() };
+            unsafe {
+                let _ = PeekMessageW(&mut msg, null_mut(), 0, 0, PM_REMOVE);
+            }
+
+            let self_pid = std::process::id();
+            let mut cfg = {
+                let st = store.lock().unwrap();
+                let auto_m = st.get_setting("overlay.map_auto_open.v1", "1") != "0";
+                let show_q = st.get_setting("overlay.compass_show_quests.v1", "1") != "0";
+                shared.map_auto_open.store(auto_m, Ordering::Relaxed);
+                shared.compass_show_quests.store(show_q, Ordering::Relaxed);
+                if let Ok(mut tel) = shared.telemetry.lock() {
+                    tel.map_auto_open = auto_m;
+                    tel.overlay_permitted = st.spec.overlay_permitted();
+                }
+                let mut c = CachedOverlayConfig::empty(st.spec.clone());
+                c.refresh_from_store(&st, show_q);
+                c
+            };
+
+            let busy = Arc::new(VisionBusyFlags::default());
+            let (action_tx, action_rx) = mpsc::channel::<ActionJob>();
+            let (probe_tx, probe_rx) = mpsc::channel::<ProbeJob>();
+            let (compass_tx, compass_rx) = mpsc::channel::<CompassJob>();
+            let (notify_tx, notify_rx) = mpsc::channel::<()>();
+            let (event_tx, event_rx) = mpsc::channel::<VisionEvent>();
+            let compass_worker = spawn_compass_worker_thread(
+                Arc::clone(&shared),
+                Arc::clone(&busy),
+                compass_rx,
+                event_tx.clone(),
+            );
+            let vision_worker = spawn_vision_worker_thread(
+                Arc::clone(&store),
+                Arc::clone(&shared),
+                Arc::clone(&busy),
+                action_rx,
+                probe_rx,
+                notify_rx,
+                event_tx,
+            );
+
+            let mut compositor = NativeCompositor::new();
+            let mut glyph_cache = GlyphMaskCache::new(512);
+            let mut compass_canvas = NativeCanvas::new(512, 44);
+            let mut last_compass_visual_key: Option<String> = None;
+            let mut keys = RisingKeyTracker::new();
+            let mut seq_gen: u64 = 1;
+            let mut last_ext_sync_check = Instant::now();
+
+            let mut target_heading: Option<f32> = None;
+            let mut display_heading: Option<f32> = None;
+            let mut last_heading_seen_at: Option<Instant> = None;
+            let mut last_compass_step_at = Instant::now();
+            let mut last_baseline_y: i32 = 76;
+            let mut last_compass_cap = Instant::now() - Duration::from_secs(1);
+
+            let mut last_cursor: (i32, i32) = (-1, -1);
+            let mut cursor_still_since = Instant::now();
+            let mut hover_resolved_for_pos = false;
+            let mut hover_shown_until: Option<Instant> = None;
+            let mut hover_slot_screen: Option<ScreenRect> = None;
+            let mut hover_card_screen: Option<ScreenRect> = None;
+
+            let mut hud_state_changed_at = Instant::now();
+            let mut last_hud_sig: u64 = 0;
+            let mut was_overlay_active = false;
+            let mut prev_cursor_vis = false;
+            let mut toast_msg: Option<(String, String, Instant)> = None;
+
+            // Auto-map & Full-slot state
+            let mut last_auto_map_probe = Instant::now() - Duration::from_secs(2);
+            let mut m_key_probe_until: Option<Instant> = None;
+            let mut manual_map_muted = false;
+            let mut map_opened_by_auto = false;
+            let mut active_map_cam: Option<MapViewCamera> = None;
+            let mut last_map_draw_sig: u64 = 0;
+            let mut last_map_thumb = [0u8; 48 * 27];
+            let mut has_map_thumb = false;
+            let mut map_miss_streak: u8 = 0;
+            let mut map_drag_prev_cursor: Option<(i32, i32)> = None;
+
+            let mut last_full_slot_scan = Instant::now() - Duration::from_secs(2);
+            let mut last_full_thumb = [0u8; 32 * 18];
+            let mut has_full_thumb = false;
+            let mut empty_grid_streak: u8 = 0;
+            let mut cached_slot_marks: Vec<SlotBadgeMark> = Vec::new();
+            let mut cached_tip_rect: Option<ScreenRect> = None;
+            let mut last_full_draw_sig: u64 = 0;
+
+            // `[` Growth/XP/Mastery/Cosmetic Scan & Overlay state + Clickless 6-Way Radial Wheel state
+            let mut active_growth_scan: Option<NativeGrowthScanResult> = None;
+            let mut growth_scan_thumb = [0u8; 32 * 18];
+            let mut growth_shown_until: Option<Instant> = None;
+            let mut pending_growth_rescan_at: Option<Instant> = None;
+            let mut last_growth_draw_sig: u64 = 0;
+            let mut growth_gen: u64 = 1;
+            let mut radial_center: Option<(i32, i32)> = None;
+            let mut radial_selected: Option<usize> = None;
+            let mut last_radial_sig: u64 = u64::MAX;
+
+            while !shared.stop.load(Ordering::Relaxed) {
+                unsafe {
+                    while PeekMessageW(&mut msg, null_mut(), 0, 0, PM_REMOVE) != 0 {
+                        TranslateMessage(&msg);
+                        DispatchMessageW(&msg);
+                    }
+                }
+
+                let now = Instant::now();
+                let cur_show_q = shared.compass_show_quests.load(Ordering::Relaxed);
+
+                // Zero-SQLite-query hot path: touch `store` ONLY when `mutation_count` changed or every 1.5s for external WAL check!
+                let check_ext = now.duration_since(last_ext_sync_check) >= Duration::from_millis(1500);
+                if let Ok(mut st) = store.try_lock() {
+                    let ext_chg = if check_ext {
+                        last_ext_sync_check = now;
+                        st.sync_if_external_changed()
+                    } else {
+                        false
+                    };
+                    if !cfg.initialized
+                        || ext_chg
+                        || st.mutation_count() != cfg.mutation_count
+                        || st.active_map_id != cfg.active_map_id
+                        || cur_show_q != cfg.compass_show_quests
+                    {
+                        let prev_ep = cfg.profile_epoch;
+                        cfg.refresh_from_store(&st, cur_show_q);
+                        has_full_thumb = false;
+                        last_full_draw_sig = 0;
+                        last_map_draw_sig = 0;
+                        last_hud_sig = 0;
+                        if cfg.profile_epoch != prev_ep {
+                            active_growth_scan = None;
+                            pending_growth_rescan_at = None;
+                            let _ = compositor.set_visible("growth_scan", false);
+                        } else if let Some(ref mut gs) = active_growth_scan {
+                            // Live Web UI <-> In-Game Mastery sync (e.g. clicking `+`/`-` on 검술 or changing weapon pref)
+                            gs.growth_state = st.build_full_growth_json();
+                            growth_gen = growth_gen.wrapping_add(1);
+                            last_growth_draw_sig = 0;
+                        }
+                    }
+                }
+
+                if !cfg.spec.overlay_permitted() {
+                    compositor.hide_all();
+                    thread::sleep(Duration::from_millis(180));
+                    continue;
+                }
+
+                // Dual-monitor aware visibility check:
+                // - Keep Monitor 1 overlays steadily visible when clicking our Companion window on Monitor 2!
+                // - Scope game hotkeys strictly to `win_state.game_foreground == true`!
+                let Some(win_state) = get_game_window_visibility_state(&cfg.spec.window, self_pid)
+                    .filter(|ws| ws.game_foreground || ws.companion_foreground)
+                else {
+                    if was_overlay_active {
+                        compositor.hide_all();
+                        was_overlay_active = false;
+                        last_hud_sig = 0;
+                        last_full_draw_sig = 0;
+                        last_map_draw_sig = 0;
+                        hover_shown_until = None;
+                        hover_card_screen = None;
+                        radial_center = None;
+                        let _ = compositor.set_visible("radial_wheel", false);
+                        if let Ok(mut tel) = shared.telemetry.lock() {
+                            tel.compass_visible = false;
+                            tel.full_slot_visible = false;
+                            tel.hover_visible = false;
+                            tel.map_visible = false;
+                            tel.growth_visible = false;
+                            tel.hotkey_hud_visible = false;
+                        }
+                    }
+                    thread::sleep(Duration::from_millis(75));
+                    continue;
+                };
+                let bounds = win_state.bounds;
+
+                if !was_overlay_active {
+                    was_overlay_active = true;
+                    hud_state_changed_at = now;
+                    last_hud_sig = 0;
+                    last_full_draw_sig = 0;
+                    last_map_draw_sig = 0;
+                    has_full_thumb = false;
+                }
+
+                // Drain completed Vision Worker events (`0ms` non-blocking!)
+                while let Ok(ev) = event_rx.try_recv() {
+                    match ev {
+                        VisionEvent::CompassHeading {
+                            heading,
+                            baseline_y,
+                            capture_us,
+                            detect_us,
+                        } => {
+                            if let Ok(mut tel) = shared.telemetry.lock() {
+                                tel.compass_capture_us = capture_us;
+                                tel.compass_detect_us = detect_us;
+                            }
+                            if let Some(h) = heading {
+                                target_heading = Some(h);
+                                last_baseline_y = baseline_y;
+                                last_heading_seen_at = Some(now);
+                            } else if last_heading_seen_at
+                                .is_none_or(|t| now.duration_since(t) >= Duration::from_millis(1800))
+                            {
+                                target_heading = None;
+                                display_heading = None;
+                                last_compass_visual_key = None;
+                            }
+                        }
+                        VisionEvent::MapProbed {
+                            mv,
+                            thumb,
+                            warmth,
+                            manual_lock,
+                        } => {
+                            let auto_map_on = shared.map_auto_open.load(Ordering::Relaxed);
+                            let cur_map_vis = shared.map_visible.load(Ordering::Relaxed);
+                            last_map_thumb = thumb;
+                            has_map_thumb = true;
+                            if let Some(mv) = mv {
+                                map_miss_streak = 0;
+                                let cam_shifted = manual_lock
+                                    || active_map_cam.map_or(true, |prev| {
+                                        (mv.camera.tx - prev.tx).abs() >= 1.5
+                                            || (mv.camera.ty - prev.ty).abs() >= 1.5
+                                            || (mv.camera.sx - prev.sx).abs() >= 2.0
+                                    });
+                                if cam_shifted {
+                                    active_map_cam = Some(mv.camera);
+                                    last_map_draw_sig = 0;
+                                }
+                                if cfg.active_map_id != mv.map_id || mv.player_arrow.is_some() {
+                                    if let Ok(mut st) = store.lock() {
+                                        let mut map_id_changed = false;
+                                        let mut arrow_updated = false;
+                                        if st.active_map_id != mv.map_id {
+                                            st.active_map_id = mv.map_id.clone();
+                                            map_id_changed = true;
+                                            last_map_draw_sig = 0;
+                                        }
+                                        if let Some((nx, ny)) = mv.player_arrow {
+                                            let ts = SystemTime::now()
+                                                .duration_since(UNIX_EPOCH)
+                                                .map(|d| d.as_secs())
+                                                .unwrap_or(0);
+                                            let mid_copy = mv.map_id.clone();
+                                            st.player_positions.insert(
+                                                mv.map_id,
+                                                PlayerMapPos {
+                                                    map_id: mid_copy,
+                                                    nx,
+                                                    ny,
+                                                    updated_epoch_sec: ts,
+                                                },
+                                            );
+                                            arrow_updated = true;
+                                        }
+                                        if map_id_changed {
+                                            cfg.refresh_from_store(&st, cur_show_q);
+                                            last_compass_visual_key = None;
+                                        } else if arrow_updated {
+                                            // Fast in-memory compass marker recomputation (`0` SQLite queries!)
+                                            cfg.refresh_compass_markers_only(&st, cur_show_q);
+                                            last_compass_visual_key = None;
+                                        }
+                                    }
+                                }
+                                if !manual_lock && auto_map_on && !manual_map_muted && !cur_map_vis {
+                                    shared.map_visible.store(true, Ordering::Relaxed);
+                                    map_opened_by_auto = true;
+                                    hud_state_changed_at = now;
+                                    last_hud_sig = 0;
+                                    last_map_draw_sig = 0;
+                                }
+                            } else if !manual_lock {
+                                if cur_map_vis && warmth >= 0.16 {
+                                    map_miss_streak = 0;
+                                } else {
+                                    map_miss_streak = map_miss_streak.saturating_add(1);
+                                    if !cur_map_vis || map_miss_streak >= 3 {
+                                        manual_map_muted = false;
+                                        active_map_cam = None;
+                                        has_map_thumb = false;
+                                        map_miss_streak = 0;
+                                        if cur_map_vis && map_opened_by_auto {
+                                            shared.map_visible.store(false, Ordering::Relaxed);
+                                            map_opened_by_auto = false;
+                                            let _ = compositor.set_visible("map_pins", false);
+                                            last_hud_sig = 0;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        VisionEvent::FullSlotScanned {
+                            thumb,
+                            has_grids,
+                            marks,
+                            tip_rect,
+                        } => {
+                            last_full_thumb = thumb;
+                            has_full_thumb = true;
+                            cached_tip_rect = tip_rect;
+                            if has_grids {
+                                empty_grid_streak = 0;
+                                cached_slot_marks = marks;
+                                last_full_draw_sig = 0;
+                            } else if !cached_slot_marks.is_empty() {
+                                // 3-frame anti-flicker hysteresis against transient animation flashes
+                                empty_grid_streak = empty_grid_streak.saturating_add(1);
+                                if empty_grid_streak >= 3 {
+                                    empty_grid_streak = 0;
+                                    cached_slot_marks.clear();
+                                    last_full_draw_sig = 0;
+                                }
+                            }
+                        }
+                        VisionEvent::HoverResolved { cursor, hit } => {
+                            let still_near = get_cursor_screen_pos().is_some_and(|(cx, cy)| {
+                                (cx - cursor.0).abs() <= 14 && (cy - cursor.1).abs() <= 14
+                            });
+                            if still_near && is_system_cursor_showing() {
+                                if let Some(h) = hit {
+                                    let mut b_cv =
+                                        NativeCanvas::new(h.abs_slot.w, h.abs_slot.h);
+                                    b_cv.stroke_rect(
+                                        0,
+                                        0,
+                                        h.abs_slot.w,
+                                        h.abs_slot.h,
+                                        3,
+                                        Rgba::from_hex(&h.ev.color_hex, 248),
+                                    );
+                                    seq_gen += 1;
+                                    let _ = compositor.upsert_bgra_bytes(
+                                        "hover_border",
+                                        h.abs_slot,
+                                        252,
+                                        true,
+                                        AffinityPolicy::Exclude,
+                                        &b_cv.bgra,
+                                        seq_gen,
+                                    );
+
+                                    let _ = cfg.compact_verdict;
+                                    let cw = 376;
+                                    let ch = 92;
+                                    let panel_bg = match cfg.hover_skin.as_str() {
+                                        "glass" => Rgba::from_hex("#0D1B22", 214),
+                                        "parchment" => Rgba::from_hex("#1E1A14", 244),
+                                        _ => Rgba::from_hex("#081217", 242),
+                                    };
+                                    let mut c_cv = NativeCanvas::new(cw, ch);
+                                    c_cv.rounded_panel(
+                                        0,
+                                        0,
+                                        cw,
+                                        ch,
+                                        7,
+                                        panel_bg,
+                                        Some((Rgba::from_hex(&h.ev.color_hex, 245), 2)),
+                                    );
+                                    let head_prefix = if !h.ev.badge_short.is_empty() {
+                                        format!("[{}] {}", h.ev.badge_short, h.ev.headline)
+                                    } else {
+                                        h.ev.headline.clone()
+                                    };
+                                    c_cv.draw_text(
+                                        10,
+                                        7,
+                                        &head_prefix,
+                                        13,
+                                        true,
+                                        Rgba::from_hex(&h.ev.color_hex, 255),
+                                    );
+
+                                    let trader_part = if !h.ev.best_trader.is_empty() {
+                                        format!(" ({})", h.ev.best_trader)
+                                    } else {
+                                        String::new()
+                                    };
+                                    let mut tags_extra = Vec::new();
+                                    if h.ev.is_profession_needed && h.ev.badge_short != "직" {
+                                        tags_extra.push("[직 직업]".to_string());
+                                    }
+                                    if h.ev.is_cosmetic_needed && h.ev.badge_short != "스" {
+                                        tags_extra.push("[스 외형]".to_string());
+                                    }
+                                    if h.ev.future_quest_missing > 0 && h.ev.badge_short != "미" {
+                                        tags_extra.push(format!(
+                                            "[미 +{}]",
+                                            h.ev.future_quest_missing
+                                        ));
+                                    }
+                                    let extra_str = if tags_extra.is_empty() {
+                                        String::new()
+                                    } else {
+                                        format!(" · {}", tags_extra.join(" "))
+                                    };
+                                    c_cv.draw_text(
+                                        10,
+                                        28,
+                                        &format!(
+                                            "단가 {}{}{}{}",
+                                            h.price_str, trader_part, h.slot_val_str, extra_str
+                                        ),
+                                        11,
+                                        true,
+                                        Rgba::from_hex("#7DD3FC", 245),
+                                    );
+
+                                    let stash_txt = h
+                                        .ev
+                                        .stash_qty
+                                        .map(|v| format!("{v}개"))
+                                        .unwrap_or_else(|| "미등록".into());
+                                    let bag_txt = h
+                                        .ev
+                                        .bag_qty
+                                        .map(|v| format!("{v}개"))
+                                        .unwrap_or_else(|| "미등록".into());
+                                    let safe_txt = if h.ev.safe_pocket_qty > 0 {
+                                        format!(" · 금고 {}개", h.ev.safe_pocket_qty)
+                                    } else {
+                                        String::new()
+                                    };
+                                    c_cv.draw_text(
+                                        10,
+                                        48,
+                                        &format!("창고 {stash_txt} · 가방 {bag_txt}{safe_txt}"),
+                                        11,
+                                        false,
+                                        Rgba::from_hex("#D8E8EC", 238),
+                                    );
+
+                                    let mut detail_line = h.ev.action_label.clone();
+                                    if let Some(aq) = h.ev.active_quests.first() {
+                                        let qtitle = aq
+                                            .title_ko
+                                            .split(" · ")
+                                            .last()
+                                            .unwrap_or(&aq.title_ko);
+                                        detail_line =
+                                            format!("의뢰 '{qtitle}' · {}", h.ev.action_label);
+                                    } else if !h.ev.profession_note.is_empty()
+                                        && h.ev.is_profession_needed
+                                    {
+                                        detail_line = format!("직업: {}", h.ev.profession_note);
+                                    } else if !h.ev.cosmetic_note.is_empty()
+                                        && h.ev.is_cosmetic_needed
+                                    {
+                                        detail_line = format!("스킨: {}", h.ev.cosmetic_note);
+                                    } else if let Some(fq) = h.ev.future_quests.first() {
+                                        let ftitle = fq.split(" · ").last().unwrap_or(fq);
+                                        detail_line = format!(
+                                            "미래 의뢰 '{ftitle}' (+{}개 예정)",
+                                            h.ev.future_quest_missing
+                                        );
+                                    }
+                                    c_cv.draw_text(
+                                        10,
+                                        68,
+                                        &detail_line,
+                                        11,
+                                        true,
+                                        Rgba::from_hex("#FFFFFF", 248),
+                                    );
+
+                                    let card_x = h.panel_rect_abs.x.clamp(
+                                        bounds.x + 6,
+                                        bounds.x + bounds.w - cw - 6,
+                                    );
+                                    let card_y =
+                                        if h.panel_rect_abs.y - ch - 6 >= bounds.y + 6 {
+                                            h.panel_rect_abs.y - ch - 6
+                                        } else {
+                                            (h.panel_rect_abs.y + h.panel_rect_abs.h + 6)
+                                                .min(bounds.y + bounds.h - ch - 6)
+                                        };
+                                    let card_rc = ScreenRect {
+                                        x: card_x,
+                                        y: card_y,
+                                        w: cw,
+                                        h: ch,
+                                    };
+                                    seq_gen += 1;
+                                    let _ = compositor.upsert_bgra_bytes(
+                                        "hover_card",
+                                        card_rc,
+                                        250,
+                                        true,
+                                        AffinityPolicy::Exclude,
+                                        &c_cv.bgra,
+                                        seq_gen,
+                                    );
+                                    hover_slot_screen = Some(h.abs_slot);
+                                    hover_card_screen = Some(card_rc);
+                                    hover_shown_until = Some(now + Duration::from_secs(10));
+                                    last_full_draw_sig = 0;
+                                    if let Ok(mut tel) = shared.telemetry.lock() {
+                                        tel.hover_visible = true;
+                                        tel.hover_hits += 1;
+                                    }
+                                }
+                            }
+                        }
+                        VisionEvent::QuestSyncDone(res) => match res {
+                            Ok(qres) => {
+                                has_full_thumb = false;
+                                last_map_draw_sig = 0;
+                                last_hud_sig = 0;
+                                let tcol = if qres.ok { "#53F291" } else { "#FBBF24" };
+                                toast_msg = Some((
+                                    qres.status_message,
+                                    tcol.into(),
+                                    now + Duration::from_millis(4200),
+                                ));
+                            }
+                            Err(e) => {
+                                last_hud_sig = 0;
+                                toast_msg = Some((
+                                    format!("[F5 퀘스트] {e}"),
+                                    "#FBBF24".into(),
+                                    now + Duration::from_millis(3600),
+                                ));
+                            }
+                        },
+                        VisionEvent::GrowthToggledOff => {
+                            active_growth_scan = None;
+                            growth_shown_until = None;
+                            last_growth_draw_sig = 0;
+                            let _ = compositor.set_visible("growth_scan", false);
+                            if let Ok(mut tel) = shared.telemetry.lock() {
+                                tel.growth_visible = false;
+                            }
+                        }
+                        VisionEvent::GrowthScanDone {
+                            res,
+                            thumb,
+                            auto_rescan,
+                            bracket_pressed,
+                        } => {
+                            if auto_rescan && res.screen_kind == "unknown" {
+                                active_growth_scan = None;
+                                growth_shown_until = None;
+                                last_growth_draw_sig = 0;
+                                let _ = compositor.set_visible("growth_scan", false);
+                                if let Ok(mut tel) = shared.telemetry.lock() {
+                                    tel.growth_visible = false;
+                                }
+                            } else {
+                                growth_scan_thumb = thumb;
+                                let hold_secs = match res.screen_kind.as_str() {
+                                    "mastery_overview" | "mastery_branch" => 45,
+                                    _ => 14,
+                                };
+                                growth_shown_until = Some(now + Duration::from_secs(hold_secs));
+                                growth_gen = growth_gen.wrapping_add(1);
+                                last_growth_draw_sig = 0;
+                                if bracket_pressed {
+                                    hud_state_changed_at = now;
+                                    last_hud_sig = 0;
+                                    toast_msg = Some((
+                                        format!("[[] {}", res.status_message),
+                                        "#53F291".into(),
+                                        now + Duration::from_millis(3800),
+                                    ));
+                                }
+                                if let Ok(mut tel) = shared.telemetry.lock() {
+                                    tel.growth_scans += 1;
+                                    tel.growth_visible = true;
+                                }
+                                active_growth_scan = Some(res);
+                            }
+                        }
+                        VisionEvent::StashScanDone(res) => match res {
+                            Ok(msg) => {
+                                if let Ok(mut tel) = shared.telemetry.lock() {
+                                    tel.stash_scans += 1;
+                                }
+                                last_hud_sig = 0;
+                                toast_msg = Some((
+                                    msg,
+                                    "#53F291".into(),
+                                    now + Duration::from_millis(4500),
+                                ));
+                            }
+                            Err(e) => {
+                                last_hud_sig = 0;
+                                toast_msg = Some((
+                                    format!("[F4] {e}"),
+                                    "#FBBF24".into(),
+                                    now + Duration::from_millis(3600),
+                                ));
+                            }
+                        },
+                    }
+                }
+
+                // Foreground-scoped hotkeys (`10ms` / `100 Hz`, active ONLY when game window itself has foreground focus!)
+                let mut radial_action: Option<usize> = None;
+                if win_state.game_foreground {
+                    let alt_down = keys.is_down(VK_MENU);
+                    let shift_down = keys.is_down(VK_SHIFT);
+
+                    // Clickless 6-Way Radial Wheel (`\` default, `~`, `Alt+Q`, `Alt+E`, `MB4`, `MB5`)
+                    let radial_held = cfg.radial_key_code != "off"
+                        && is_radial_key_held(&keys, &cfg.radial_key_code, alt_down);
+                    if radial_held {
+                        if radial_center.is_none() {
+                            radial_center = get_cursor_screen_pos();
+                            radial_selected = None;
+                            last_radial_sig = u64::MAX;
+                        }
+                        if let (Some((rcx, rcy)), Some((cx, cy))) =
+                            (radial_center, get_cursor_screen_pos())
+                        {
+                            let dx = (cx - rcx) as f32;
+                            let dy = (cy - rcy) as f32;
+                            if dx * dx + dy * dy >= 34.0 * 34.0 {
+                                let ang = (dy.atan2(dx)
+                                    + std::f32::consts::FRAC_PI_2
+                                    + std::f32::consts::TAU)
+                                    .rem_euclid(std::f32::consts::TAU);
+                                let sec = (((ang + std::f32::consts::PI / 6.0)
+                                    / (std::f32::consts::TAU / 6.0))
+                                    .floor() as usize)
+                                    % 6;
+                                radial_selected = Some(sec);
+                            } else {
+                                radial_selected = None;
+                            }
+                            let rsig = radial_selected.map(|s| s as u64 + 1).unwrap_or(0);
+                            if rsig != last_radial_sig {
+                                last_radial_sig = rsig;
+                                let rcv = render_radial_wheel_canvas(radial_selected);
+                                seq_gen += 1;
+                                let _ = compositor.upsert_bgra_bytes(
+                                    "radial_wheel",
+                                    ScreenRect {
+                                        x: rcx - 138,
+                                        y: rcy - 138,
+                                        w: 276,
+                                        h: 276,
+                                    },
+                                    248,
+                                    true,
+                                    AffinityPolicy::Exclude,
+                                    &rcv.bgra,
+                                    seq_gen,
+                                );
+                            }
+                        }
+                    } else if radial_center.is_some() {
+                        radial_action = radial_selected;
+                        radial_center = None;
+                        radial_selected = None;
+                        last_radial_sig = u64::MAX;
+                        let _ = compositor.set_visible("radial_wheel", false);
+                    }
+
+                    if keys.pressed(VK_F6) || radial_action == Some(0) {
+                        let next = !shared.master_enabled.load(Ordering::Relaxed);
+                        shared.master_enabled.store(next, Ordering::Relaxed);
+                        hud_state_changed_at = now;
+                        last_hud_sig = 0;
+                        if !next {
+                            compositor.hide_all();
+                            shared.map_visible.store(false, Ordering::Relaxed);
+                            active_growth_scan = None;
+                            pending_growth_rescan_at = None;
+                        }
+                    }
+
+                    // `F5` (`VK_F5`) or Radial Sector 1: Non-blocking `<10ms` Quest Journal / Tracker Auto-Sync
+                    if (keys.pressed(VK_F5) && !alt_down) || radial_action == Some(1) {
+                        hud_state_changed_at = now;
+                        last_hud_sig = 0;
+                        if !busy.action.swap(true, Ordering::AcqRel) {
+                            toast_msg = Some((
+                                "[F5] 일지 · 우측 추적기 퀘스트 스캔 중...".into(),
+                                "#38BDF8".into(),
+                                now + Duration::from_millis(3200),
+                            ));
+                            let _ = action_tx.send(ActionJob::QuestSync);
+                            let _ = notify_tx.send(());
+                        }
+                    }
+
+                    // `[` (`VK_OEM_4`) or Radial Sector 4: Non-blocking `<10ms` Growth / Mastery / XP / Cosmetic Scan
+                    let bracket_pressed =
+                        (keys.pressed(VK_OEM_4) && !alt_down) || radial_action == Some(4);
+                    let lclick_pressed = keys.pressed(VK_LBUTTON);
+                    if lclick_pressed && active_growth_scan.is_some() {
+                        pending_growth_rescan_at = Some(now + Duration::from_millis(340));
+                    }
+                    let auto_rescan_due = pending_growth_rescan_at.is_some_and(|t| now >= t);
+                    if bracket_pressed || auto_rescan_due {
+                        if !busy.action.swap(true, Ordering::AcqRel) {
+                            pending_growth_rescan_at = None;
+                            if bracket_pressed && active_growth_scan.is_none() {
+                                hud_state_changed_at = now;
+                                last_hud_sig = 0;
+                                toast_msg = Some((
+                                    "[[] 숙련 · 성장 · 외형 화면 스캔 중...".into(),
+                                    "#38BDF8".into(),
+                                    now + Duration::from_millis(2400),
+                                ));
+                            }
+                            let _ = action_tx.send(ActionJob::GrowthScan {
+                                bounds,
+                                shift_down,
+                                auto_rescan: auto_rescan_due,
+                                bracket_pressed,
+                                prev_thumb: active_growth_scan.as_ref().map(|_| growth_scan_thumb),
+                            });
+                            let _ = notify_tx.send(());
+                        }
+                    }
+
+                    // `F4` or Radial Sector 3/5: Live Stash/Bag Scan (`Shift+F4` / Sector 5: 1-key DB commit!)
+                    if (keys.pressed(VK_F4) && !alt_down)
+                        || radial_action == Some(3)
+                        || radial_action == Some(5)
+                    {
+                        hud_state_changed_at = now;
+                        last_hud_sig = 0;
+                        if shift_down || radial_action == Some(5) {
+                            let res = store.lock().unwrap().commit_stash_sync();
+                            match res {
+                                Ok(val) => {
+                                    let cnt = val
+                                        .get("applied_count")
+                                        .and_then(Value::as_u64)
+                                        .unwrap_or(0);
+                                    toast_msg = Some((
+                                        format!(
+                                            "[Shift+F4] 재고 {cnt}종 DB 반영 완료 (웹에서 1클릭 되돌리기 가능)"
+                                        ),
+                                        "#53F291".into(),
+                                        now + Duration::from_millis(4000),
+                                    ));
+                                    has_full_thumb = false;
+                                }
+                                Err(e) => {
+                                    toast_msg = Some((
+                                        format!("[Shift+F4] {e}"),
+                                        "#FBBF24".into(),
+                                        now + Duration::from_millis(3600),
+                                    ));
+                                }
+                            }
+                        } else if !busy.action.swap(true, Ordering::AcqRel) {
+                            toast_msg = Some((
+                                "[F4] 창고 · 무기함 · 소지품 격자 스캔 중...".into(),
+                                "#38BDF8".into(),
+                                now + Duration::from_millis(2600),
+                            ));
+                            let _ = action_tx.send(ActionJob::StashScan);
+                            let _ = notify_tx.send(());
+                        }
+                    }
+
+                    // `Alt + ]`: Toggle Map Auto-Open Mode; `]` or Radial Sector 2: `<10ms` Manual Map Pin Toggle
+                    if keys.pressed(VK_OEM_6) || radial_action == Some(2) {
+                        hud_state_changed_at = now;
+                        last_hud_sig = 0;
+                        if alt_down && radial_action.is_none() {
+                            let next_auto = !shared.map_auto_open.load(Ordering::Relaxed);
+                            shared.map_auto_open.store(next_auto, Ordering::Relaxed);
+                            store
+                                .lock()
+                                .unwrap()
+                                .set_setting(
+                                    "overlay.map_auto_open.v1",
+                                    if next_auto { "1" } else { "0" },
+                                );
+                            if let Ok(mut tel) = shared.telemetry.lock() {
+                                tel.map_auto_open = next_auto;
+                            }
+                            manual_map_muted = false;
+                            toast_msg = Some((
+                                if next_auto {
+                                    "[Alt+]] 지도 펼침 자동 감지: 켜짐 (M 키 지도 열면 핀 자동 표시)"
+                                        .into()
+                                } else {
+                                    "[Alt+]] 지도 수동 모드 (] 키로 직접 토글)".into()
+                                },
+                                "#38BDF8".into(),
+                                now + Duration::from_millis(3200),
+                            ));
+                        } else {
+                            let next_map = !shared.map_visible.load(Ordering::Relaxed);
+                            shared.map_visible.store(next_map, Ordering::Relaxed);
+                            map_opened_by_auto = false;
+                            last_map_draw_sig = 0;
+                            if !next_map {
+                                manual_map_muted = true;
+                                has_map_thumb = false;
+                                let _ = compositor.set_visible("map_pins", false);
+                            } else {
+                                manual_map_muted = false;
+                                has_map_thumb = false;
+                                map_miss_streak = 0;
+                                if !busy.map_probe.swap(true, Ordering::AcqRel) {
+                                    let _ = action_tx.send(ActionJob::ManualMapLock {
+                                        bounds,
+                                        game_id: cfg.spec.game_id.clone(),
+                                        cur_mid: cfg.active_map_id.clone(),
+                                        prev_cam: active_map_cam,
+                                        map_specs: cfg.declared_maps.clone(),
+                                    });
+                                    let _ = notify_tx.send(());
+                                }
+                            }
+                        }
+                    }
+
+                    if alt_down && keys.pressed(VK_C) {
+                        let next_q = !shared.compass_show_quests.load(Ordering::Relaxed);
+                        shared.compass_show_quests.store(next_q, Ordering::Relaxed);
+                        hud_state_changed_at = now;
+                        last_hud_sig = 0;
+                    }
+                    if alt_down && keys.pressed(VK_N) {
+                        if let Ok(mut st) = store.lock() {
+                            let mid = st.active_map_id.clone();
+                            let idxs: Vec<usize> = st
+                                .temp_waypoints
+                                .iter()
+                                .enumerate()
+                                .filter_map(|(i, w)| (w.map_id == mid).then_some(i))
+                                .collect();
+                            if idxs.len() >= 2 {
+                                let cur_p = idxs
+                                    .iter()
+                                    .position(|&i| st.temp_waypoints[i].is_primary)
+                                    .unwrap_or(0);
+                                for &i in &idxs {
+                                    st.temp_waypoints[i].is_primary = false;
+                                }
+                                let next_i = idxs[(cur_p + 1) % idxs.len()];
+                                st.temp_waypoints[next_i].is_primary = true;
+                                st.bump_revision();
+                            }
+                        }
+                    }
+
+                    // In-Game Map Ping Add / Toggle-Delete / Hover-Delete (`휠클릭`, `Alt+T`, `T`, `Alt+B`, `B`, `Delete`, `Alt+X`, `Backspace`)
+                    let mmb_pressed = keys.pressed(VK_MBUTTON);
+                    let alt_t_pressed = alt_down && keys.pressed(VK_T);
+                    let temp_key_trig = match cfg.map_temp_key.as_str() {
+                        "alt_t" => alt_t_pressed,
+                        "t" => (!alt_down && keys.pressed(VK_T)) || alt_t_pressed,
+                        "mb4" => keys.pressed(VK_XBUTTON1) || mmb_pressed,
+                        "mb5" => keys.pressed(VK_XBUTTON2) || mmb_pressed,
+                        "off" => false,
+                        _ => mmb_pressed || alt_t_pressed,
+                    };
+                    let perm_key_trig = match cfg.map_bm_key.as_str() {
+                        "b" => (!alt_down && keys.pressed(VK_B)) || (alt_down && keys.pressed(VK_B)),
+                        "mmb" => mmb_pressed && cfg.map_temp_key != "mmb",
+                        "f2" => keys.pressed(VK_F2),
+                        "insert" => keys.pressed(VK_INSERT),
+                        "semicolon" => keys.pressed(VK_OEM_1),
+                        "mb4" => keys.pressed(VK_XBUTTON1),
+                        "mb5" => keys.pressed(VK_XBUTTON2),
+                        "off" => false,
+                        _ => alt_down && keys.pressed(VK_B),
+                    };
+                    let alt_x_pressed = alt_down && keys.pressed(VK_X);
+                    let del_key_trig = match cfg.map_del_key.as_str() {
+                        "off" => false,
+                        "alt_x" => alt_x_pressed,
+                        "delete" => keys.pressed(VK_DELETE) || alt_x_pressed,
+                        "backspace" => keys.pressed(VK_BACK) || alt_x_pressed,
+                        _ => keys.pressed(VK_DELETE) || keys.pressed(VK_BACK) || alt_x_pressed,
+                    };
+
+                    if (temp_key_trig || perm_key_trig || del_key_trig)
+                        && shared.map_visible.load(Ordering::Relaxed)
+                    {
+                        if let Some((cx, cy)) = get_cursor_screen_pos() {
+                            let crel = (cx - bounds.x, cy - bounds.y);
+                            let cam = active_map_cam.unwrap_or_else(|| {
+                                let side = (bounds.h as f64) * 0.86;
+                                MapViewCamera {
+                                    tx: ((bounds.w as f64) - side) * 0.5,
+                                    ty: ((bounds.h as f64) - side) * 0.5,
+                                    sx: side,
+                                    sy: side,
+                                    score: 1.0,
+                                }
+                            });
+                            let is_zoomed_in = cam.sx > (bounds.h as f64) * 1.12;
+                            let mid = cfg.active_map_id.clone();
+                            let hovered_user = find_hovered_user_pin(
+                                &cfg.pins_val,
+                                &cam,
+                                crel,
+                                bounds.w,
+                                bounds.h,
+                                is_zoomed_in,
+                                32,
+                            );
+
+                            if del_key_trig {
+                                let mut st = store.lock().unwrap();
+                                if alt_down && shift_down {
+                                    let removed = st.clear_temp_waypoints(Some(&mid));
+                                    toast_msg = Some((
+                                        format!(
+                                            "[내 핑 전체 삭제] 현재 지도의 임시 핑 {removed}개를 모두 지웠습니다."
+                                        ),
+                                        "#FF6B78".into(),
+                                        now + Duration::from_millis(3200),
+                                    ));
+                                } else if let Some(hit) = hovered_user {
+                                    match hit {
+                                        HoveredUserPin::Temp(tid) => {
+                                            st.remove_temp_waypoint(tid);
+                                            toast_msg = Some((
+                                                "[내 핑 삭제] 선택한 내 핑을 제거했습니다.".into(),
+                                                "#FF6B78".into(),
+                                                now + Duration::from_millis(2800),
+                                            ));
+                                        }
+                                        HoveredUserPin::Bookmark(bid) => {
+                                            st.delete_user_bookmark(bid);
+                                            toast_msg = Some((
+                                                "[영구 핑 삭제] 선택한 영구 북마크를 제거했습니다."
+                                                    .into(),
+                                                "#FF6B78".into(),
+                                                now + Duration::from_millis(2800),
+                                            ));
+                                        }
+                                    }
+                                } else if let Some(tid) = st
+                                    .temp_waypoints
+                                    .iter()
+                                    .rev()
+                                    .find(|t| t.map_id == mid)
+                                    .map(|t| t.temp_id)
+                                {
+                                    st.remove_temp_waypoint(tid);
+                                    toast_msg = Some((
+                                        "[내 핑 삭제] 최근 찍은 내 핑을 지웠습니다.".into(),
+                                        "#FF6B78".into(),
+                                        now + Duration::from_millis(2800),
+                                    ));
+                                } else {
+                                    toast_msg = Some((
+                                        "지울 내 핑 위에 마우스를 올린 뒤 Delete / Alt+X / 휠클릭을 누르세요."
+                                            .into(),
+                                        "#FBBF24".into(),
+                                        now + Duration::from_millis(3000),
+                                    ));
+                                }
+                                cfg.refresh_from_store(&st, cur_show_q);
+                                hud_state_changed_at = now;
+                                last_hud_sig = 0;
+                                last_map_draw_sig = 0;
+                            } else if temp_key_trig {
+                                let mut st = store.lock().unwrap();
+                                if let Some(HoveredUserPin::Temp(tid)) = hovered_user {
+                                    st.remove_temp_waypoint(tid);
+                                    toast_msg = Some((
+                                        "[내 핑 삭제] 핑을 제거했습니다.".into(),
+                                        "#FF6B78".into(),
+                                        now + Duration::from_millis(2600),
+                                    ));
+                                    cfg.refresh_from_store(&st, cur_show_q);
+                                    hud_state_changed_at = now;
+                                    last_hud_sig = 0;
+                                    last_map_draw_sig = 0;
+                                } else if crel.0 >= 0
+                                    && crel.1 >= 0
+                                    && crel.0 < bounds.w
+                                    && crel.1 < bounds.h
+                                {
+                                    let (nx, ny) = cam.unproject(crel.0, crel.1);
+                                    if (0.0..=1.0).contains(&nx) && (0.0..=1.0).contains(&ny) {
+                                        let wp = st.add_temp_waypoint(&mid, nx, ny, "");
+                                        toast_msg = Some((
+                                            format!(
+                                                "[{}] 추가됨 (다시 휠클릭 또는 Delete/Alt+X로 삭제)",
+                                                wp.label
+                                            ),
+                                            "#FF6B78".into(),
+                                            now + Duration::from_millis(2800),
+                                        ));
+                                        cfg.refresh_from_store(&st, cur_show_q);
+                                        hud_state_changed_at = now;
+                                        last_hud_sig = 0;
+                                        last_map_draw_sig = 0;
+                                    }
+                                }
+                            } else if perm_key_trig {
+                                let st = store.lock().unwrap();
+                                if let Some(HoveredUserPin::Bookmark(bid)) = hovered_user {
+                                    st.delete_user_bookmark(bid);
+                                    toast_msg = Some((
+                                        "[영구 핑 삭제] 영구 북마크를 제거했습니다.".into(),
+                                        "#FF6B78".into(),
+                                        now + Duration::from_millis(2800),
+                                    ));
+                                    cfg.refresh_from_store(&st, cur_show_q);
+                                    hud_state_changed_at = now;
+                                    last_hud_sig = 0;
+                                    last_map_draw_sig = 0;
+                                } else if crel.0 >= 0
+                                    && crel.1 >= 0
+                                    && crel.0 < bounds.w
+                                    && crel.1 < bounds.h
+                                {
+                                    let (nx, ny) = cam.unproject(crel.0, crel.1);
+                                    if (0.0..=1.0).contains(&nx) && (0.0..=1.0).contains(&ny) {
+                                        if st
+                                            .add_user_bookmark(
+                                                &mid,
+                                                "bookmark",
+                                                "내 거점 핑",
+                                                "#FF4757",
+                                                nx,
+                                                ny,
+                                                "인게임 지도 저장",
+                                            )
+                                            .is_ok()
+                                        {
+                                            toast_msg = Some((
+                                                "[영구 핑 저장] 마우스를 올리고 Alt+B 또는 Delete/Alt+X로 삭제 가능"
+                                                    .into(),
+                                                "#FF6B78".into(),
+                                                now + Duration::from_millis(3000),
+                                            ));
+                                            cfg.refresh_from_store(&st, cur_show_q);
+                                            hud_state_changed_at = now;
+                                            last_hud_sig = 0;
+                                            last_map_draw_sig = 0;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // <10ms instant dismiss on Esc / M / Tab
+                    if keys.pressed(VK_ESCAPE) {
+                        shared.map_visible.store(false, Ordering::Relaxed);
+                        manual_map_muted = false;
+                        active_map_cam = None;
+                        has_map_thumb = false;
+                        map_miss_streak = 0;
+                        active_growth_scan = None;
+                        growth_shown_until = None;
+                        pending_growth_rescan_at = None;
+                        hover_shown_until = None;
+                        hover_card_screen = None;
+                        cached_slot_marks.clear();
+                        empty_grid_streak = 0;
+                        last_full_draw_sig = 0;
+                        last_map_draw_sig = 0;
+                        last_growth_draw_sig = 0;
+                        let _ = compositor.set_visible("map_pins", false);
+                        let _ = compositor.set_visible("growth_scan", false);
+                        let _ = compositor.set_visible("full_slot", false);
+                        let _ = compositor.set_visible("hover_border", false);
+                        let _ = compositor.set_visible("hover_card", false);
+                    }
+                    if keys.pressed(VK_M) {
+                        active_growth_scan = None;
+                        pending_growth_rescan_at = None;
+                        let _ = compositor.set_visible("growth_scan", false);
+                        manual_map_muted = false;
+                        if shared.map_visible.load(Ordering::Relaxed) {
+                            shared.map_visible.store(false, Ordering::Relaxed);
+                            active_map_cam = None;
+                            has_map_thumb = false;
+                            map_miss_streak = 0;
+                            last_map_draw_sig = 0;
+                            let _ = compositor.set_visible("map_pins", false);
+                        } else if shared.map_auto_open.load(Ordering::Relaxed) {
+                            has_map_thumb = false;
+                            m_key_probe_until = Some(now + Duration::from_millis(2400));
+                            last_auto_map_probe = now - Duration::from_secs(1);
+                        }
+                    }
+                    if keys.pressed(VK_TAB) {
+                        active_growth_scan = None;
+                        pending_growth_rescan_at = None;
+                        hover_shown_until = None;
+                        hover_card_screen = None;
+                        cached_slot_marks.clear();
+                        empty_grid_streak = 0;
+                        has_full_thumb = false;
+                        last_full_draw_sig = 0;
+                        let _ = compositor.set_visible("growth_scan", false);
+                        let _ = compositor.set_visible("full_slot", false);
+                        let _ = compositor.set_visible("hover_border", false);
+                        let _ = compositor.set_visible("hover_card", false);
+                    }
+                } else if radial_center.is_some() {
+                    radial_center = None;
+                    radial_selected = None;
+                    last_radial_sig = u64::MAX;
+                    let _ = compositor.set_visible("radial_wheel", false);
+                }
+
+                let diag_mode = shared
+                    .hud_diag_mode
+                    .lock()
+                    .map(|m| m.clone())
+                    .unwrap_or_else(|_| "full".into());
+                let master_on =
+                    shared.master_enabled.load(Ordering::Relaxed) && diag_mode != "off";
+                if !master_on {
+                    compositor.hide_all();
+                    last_hud_sig = 0;
+                    last_full_draw_sig = 0;
+                    last_map_draw_sig = 0;
+                    last_compass_visual_key = None;
+                    hover_shown_until = None;
+                    if let Ok(mut tel) = shared.telemetry.lock() {
+                        tel.master_enabled = shared.master_enabled.load(Ordering::Relaxed);
+                        tel.hud_diag_mode = diag_mode;
+                        tel.compass_visible = false;
+                        tel.full_slot_visible = false;
+                        tel.hover_visible = false;
+                        tel.map_visible = false;
+                        tel.hotkey_hud_visible = false;
+                    }
+                    thread::sleep(Duration::from_millis(50));
+                    continue;
+                }
+
+                // Dual-monitor safe 2D vs 3D check: global Win32 `CURSOR_SHOWING` stays true even when
+                // the cursor moves onto Monitor 2 (`x < 0`), preventing overlay blinking!
+                let cursor_vis = is_system_cursor_showing();
+                if cursor_vis != prev_cursor_vis {
+                    hud_state_changed_at = now;
+                    last_hud_sig = 0;
+                    if cursor_vis {
+                        has_full_thumb = false;
+                    } else {
+                        manual_map_muted = false;
+                    }
+                }
+                prev_cursor_vis = cursor_vis;
+
+                if toast_msg.as_ref().is_some_and(|(_, _, exp)| now >= *exp) {
+                    toast_msg = None;
+                    last_hud_sig = 0;
+                }
+
+                // ------------------------------------------------------------------
+                // 0. Schedule Non-Blocking Auto-Map & 2D Zoom/Pan Camera Probe
+                // ------------------------------------------------------------------
+                let auto_map_on = shared.map_auto_open.load(Ordering::Relaxed);
+                let cur_map_vis = shared.map_visible.load(Ordering::Relaxed);
+                let m_probe_active = m_key_probe_until.is_some_and(|u| now <= u);
+                let probe_interval = if cur_map_vis {
+                    Duration::from_millis(55)
+                } else if m_probe_active {
+                    Duration::from_millis(100)
+                } else if cursor_vis && auto_map_on {
+                    Duration::from_millis(260)
+                } else if auto_map_on {
+                    Duration::from_millis(750)
+                } else {
+                    Duration::from_secs(3600)
+                };
+
+                if (auto_map_on || cur_map_vis)
+                    && diag_mode != "compass_only"
+                    && diag_mode != "render_only"
+                    && map_drag_prev_cursor.is_none()
+                    && now.duration_since(last_auto_map_probe) >= probe_interval
+                    && !busy.map_probe.swap(true, Ordering::AcqRel)
+                {
+                    last_auto_map_probe = now;
+                    let _ = probe_tx.send(ProbeJob::AutoMap {
+                        bounds,
+                        game_id: cfg.spec.game_id.clone(),
+                        cur_mid: cfg.active_map_id.clone(),
+                        cur_map_vis,
+                        m_probe_active,
+                        prev_cam: active_map_cam,
+                        prev_thumb: has_map_thumb.then_some(last_map_thumb),
+                        map_specs: cfg.declared_maps.clone(),
+                    });
+                    let _ = notify_tx.send(());
+                }
+
+                let map_vis = shared.map_visible.load(Ordering::Relaxed);
+
+                // ------------------------------------------------------------------
+                // 1. Configurable Corner Non-Intrusive Hotkey & Toast HUD (auto-hides in 3D combat!)
+                // ------------------------------------------------------------------
+                let elapsed_since_change = now.duration_since(hud_state_changed_at).as_secs();
+                let auto_hide_3d = cfg.hud_corner == "off"
+                    || (toast_msg.is_none()
+                        && !cursor_vis
+                        && !map_vis
+                        && cfg.hud_collapse_sec > 0
+                        && elapsed_since_change >= cfg.hud_collapse_sec.saturating_add(6));
+                if auto_hide_3d {
+                    let _ = compositor.set_visible("hotkey_hud", false);
+                    last_hud_sig = 0;
+                    if let Ok(mut tel) = shared.telemetry.lock() {
+                        tel.hotkey_hud_visible = false;
+                    }
+                } else {
+                    if let Ok(mut tel) = shared.telemetry.lock() {
+                        tel.master_enabled = true;
+                        tel.hotkey_hud_visible = true;
+                        tel.map_visible = map_vis;
+                    }
+                    let collapsed = toast_msg.is_none()
+                        && cfg.hud_collapse_sec > 0
+                        && elapsed_since_change >= cfg.hud_collapse_sec;
+                    let toast_hash = toast_msg
+                        .as_ref()
+                        .map(|(m, _, _)| {
+                            m.bytes()
+                                .fold(m.len() as u64, |acc, b| acc.wrapping_mul(131) ^ b as u64)
+                        })
+                        .unwrap_or(0);
+                    let corner_hash = cfg
+                        .hud_corner
+                        .bytes()
+                        .fold(0u64, |acc, b| acc.wrapping_mul(31) + b as u64);
+                    let hud_sig = (toast_hash << 16)
+                        ^ (corner_hash << 24)
+                        ^ ((cfg.hud_alpha as u64) << 12)
+                        | (u64::from(auto_map_on) << 10)
+                        | (u64::from(collapsed) << 8)
+                        | (u64::from(map_vis) << 4)
+                        | u64::from(cursor_vis);
+                    if hud_sig != last_hud_sig {
+                        last_hud_sig = hud_sig;
+                        let (hw, hh) = if toast_msg.is_some() {
+                            (556, 56)
+                        } else if collapsed {
+                            (416, 26)
+                        } else {
+                            (500, 52)
+                        };
+                        let border_hex = toast_msg
+                            .as_ref()
+                            .map(|(_, c, _)| c.as_str())
+                            .unwrap_or("#53F291");
+                        let mut cv = NativeCanvas::new(hw, hh);
+                        cv.rounded_panel(
+                            0,
+                            0,
+                            hw,
+                            hh,
+                            6,
+                            Rgba::from_hex("#091318", cfg.hud_alpha),
+                            Some((Rgba::from_hex(border_hex, 175), 1)),
+                        );
+                        if let Some((ref tmsg, ref tcol, _)) = toast_msg {
+                            cv.draw_text(
+                                10,
+                                6,
+                                &format!("PlayAssistant Native · {}", cfg.profile_tag),
+                                11,
+                                true,
+                                Rgba::from_hex("#94A3B8", 225),
+                            );
+                            cv.draw_text(10, 27, tmsg, 12, true, Rgba::from_hex(tcol, 250));
+                        } else if collapsed {
+                            cv.draw_text(
+                                10,
+                                5,
+                                "F6 숨김 · F4 창고 · F5 퀘스트 · [ 숙련/외형 · ] 지도 · \\ 라디얼",
+                                11,
+                                false,
+                                Rgba::from_hex("#D7E8EC", 215),
+                            );
+                        } else {
+                            let map_mode = if auto_map_on { "자동" } else { "수동" };
+                            cv.draw_text(
+                                10,
+                                6,
+                                &format!(
+                                    "PlayAssistant Native · {} · 지도({map_mode})",
+                                    cfg.profile_tag
+                                ),
+                                12,
+                                true,
+                                Rgba::from_hex("#53F291", 240),
+                            );
+                            cv.draw_text(
+                                10,
+                                27,
+                                "F6 숨김 · F4 창고 · F5 퀘스트 · [ 숙련/외형 · ] 지도 · 휠클릭/Alt+X/Del 핑",
+                                11,
+                                false,
+                                Rgba::from_hex("#E6F3F7", 225),
+                            );
+                        }
+                        let (hx, hy) = match cfg.hud_corner.as_str() {
+                            "top_right" => {
+                                (bounds.x + (bounds.w - hw - 14).max(14), bounds.y + 14)
+                            }
+                            "bottom_left" => {
+                                (bounds.x + 14, bounds.y + (bounds.h - hh - 14).max(14))
+                            }
+                            "bottom_right" => (
+                                bounds.x + (bounds.w - hw - 14).max(14),
+                                bounds.y + (bounds.h - hh - 14).max(14),
+                            ),
+                            _ => (bounds.x + 14, bounds.y + 14),
+                        };
+                        seq_gen += 1;
+                        let _ = compositor.upsert_bgra_bytes(
+                            "hotkey_hud",
+                            ScreenRect {
+                                x: hx,
+                                y: hy,
+                                w: hw,
+                                h: hh,
+                            },
+                            236,
+                            true,
+                            AffinityPolicy::Exclude,
+                            &cv.bgra,
+                            seq_gen,
+                        );
+                    }
+                }
+
+                // ------------------------------------------------------------------
+                // 2. Expedition Map Pin Overlay (Auto-Detected + 2D Zoom/Pan Camera + Pin Hover Card)
+                // ------------------------------------------------------------------
+                if map_vis {
+                    let _ = compositor.set_visible("compass_hud", false);
+                    let _ = compositor.set_visible("growth_scan", false);
+                    let _ = compositor.set_visible("full_slot", false);
+                    let _ = compositor.set_visible("hover_border", false);
+                    let _ = compositor.set_visible("hover_card", false);
+
+                    let cursor_rel =
+                        get_cursor_screen_pos().map(|(cx, cy)| (cx - bounds.x, cy - bounds.y));
+
+                    // Instant 0ms live LMB pan translation while dragging inside the game window
+                    if win_state.game_foreground && keys.is_down(VK_LBUTTON) {
+                        if let Some((cx, cy)) = cursor_rel {
+                            if cx >= bounds.w * 15 / 100
+                                && cx < bounds.w
+                                && cy >= 32
+                                && cy < bounds.h - 16
+                            {
+                                if let Some((px_prev, py_prev)) = map_drag_prev_cursor {
+                                    let ddx = cx - px_prev;
+                                    let ddy = cy - py_prev;
+                                    if (ddx != 0 || ddy != 0)
+                                        && ddx.abs() <= 260
+                                        && ddy.abs() <= 260
+                                    {
+                                        if let Some(ref mut c_mut) = active_map_cam {
+                                            c_mut.tx += ddx as f64;
+                                            c_mut.ty += ddy as f64;
+                                            last_map_draw_sig = 0;
+                                        }
+                                    }
+                                }
+                                map_drag_prev_cursor = Some((cx, cy));
+                            }
+                        }
+                    } else if map_drag_prev_cursor.is_some() {
+                        map_drag_prev_cursor = None;
+                        has_map_thumb = false;
+                        last_auto_map_probe = now - Duration::from_secs(1);
+                    }
+
+                    let cam = active_map_cam.unwrap_or_else(|| {
+                        let side = (bounds.h as f64) * 0.86;
+                        MapViewCamera {
+                            tx: ((bounds.w as f64) - side) * 0.5,
+                            ty: ((bounds.h as f64) - side) * 0.5,
+                            sx: side,
+                            sy: side,
+                            score: 1.0,
+                        }
+                    });
+                    let pins_val = &cfg.pins_val;
+                    let is_zoomed_in = cam.sx > (bounds.h as f64) * 1.12;
+                    let zoom_factor = (cam.sx / ((bounds.h as f64) * 0.91)).max(1.0);
+                    let map_title_ko = pins_val
+                        .get("name_ko")
+                        .and_then(Value::as_str)
+                        .unwrap_or("원정 지도");
+
+                    let mut raw_pin_pts: Vec<(i32, i32)> = Vec::new();
+                    let pins_slice = pins_val
+                        .get("pins")
+                        .and_then(Value::as_array)
+                        .cloned()
+                        .unwrap_or_default();
+                    for p in pins_slice.iter().take(32) {
+                        let nx = p.get("nx").and_then(Value::as_f64).unwrap_or(0.5);
+                        let ny = p.get("ny").and_then(Value::as_f64).unwrap_or(0.5);
+                        raw_pin_pts.push(cam.project(nx, ny));
+                    }
+                    let dispersed_pts = disperse_pin_coords(raw_pin_pts);
+                    let mut render_pin_pts: Vec<(i32, i32, Option<&'static str>)> =
+                        Vec::with_capacity(dispersed_pts.len());
+                    let mut offscreen_shown = 0usize;
+                    for &(px, py) in &dispersed_pts {
+                        let in_view =
+                            px >= 10 && py >= 10 && px < bounds.w - 10 && py < bounds.h - 10;
+                        if in_view {
+                            render_pin_pts.push((px, py, None));
+                        } else if is_zoomed_in && offscreen_shown < 10 {
+                            offscreen_shown += 1;
+                            let (cx, cy, arr) =
+                                clamp_offscreen_map_pin(px, py, bounds.w, bounds.h);
+                            render_pin_pts.push((cx, cy, Some(arr)));
+                        } else {
+                            render_pin_pts.push((px, py, None));
+                        }
+                    }
+                    if offscreen_shown >= 2 {
+                        let base_xy: Vec<(i32, i32)> =
+                            render_pin_pts.iter().map(|&(x, y, _)| (x, y)).collect();
+                        let disp_edge = disperse_pin_coords(base_xy);
+                        for (i, &(nx_i, ny_i)) in disp_edge.iter().enumerate() {
+                            if render_pin_pts[i].2.is_some() {
+                                render_pin_pts[i].0 = nx_i.clamp(24, bounds.w - 24);
+                                render_pin_pts[i].1 = ny_i.clamp(70, bounds.h - 28);
+                            }
+                        }
+                    }
+
+                    let mut hovered_pin_idx: Option<usize> = None;
+                    if let Some((crx, cry)) = cursor_rel {
+                        if crx >= 0 && cry >= 0 && crx < bounds.w && cry < bounds.h {
+                            let mut best_d2 = 22 * 22;
+                            for (idx, &(px, py, edge_opt)) in render_pin_pts.iter().enumerate() {
+                                if edge_opt.is_none()
+                                    && (px < 10
+                                        || py < 10
+                                        || px >= bounds.w - 10
+                                        || py >= bounds.h - 10)
+                                {
+                                    continue;
+                                }
+                                let d2 = (crx - px) * (crx - px) + (cry - py) * (cry - py);
+                                if d2 <= best_d2 {
+                                    best_d2 = d2;
+                                    hovered_pin_idx = Some(idx);
+                                }
+                            }
+                        }
+                    }
+
+                    let bm_cnt = pins_val
+                        .get("bookmarks")
+                        .and_then(Value::as_array)
+                        .map(Vec::len)
+                        .unwrap_or(0) as u64;
+                    let tmp_cnt = pins_val
+                        .get("temp_bookmarks")
+                        .and_then(Value::as_array)
+                        .map(Vec::len)
+                        .unwrap_or(0) as u64;
+                    let cam_sig = ((cam.tx.round() as i64 as u64 & 0xFFFF) << 32)
+                        ^ ((cam.ty.round() as i64 as u64 & 0xFFFF) << 16)
+                        ^ (cam.sx.round() as i64 as u64 & 0xFFFF)
+                        ^ ((hovered_pin_idx.unwrap_or(999) as u64) << 48)
+                        ^ ((bm_cnt & 0xFF) << 56)
+                        ^ ((tmp_cnt & 0xFF) << 40)
+                        ^ (cfg.mutation_count << 2);
+
+                    if cam_sig != last_map_draw_sig {
+                        last_map_draw_sig = cam_sig;
+                        let mut cv = NativeCanvas::new(bounds.w, bounds.h);
+
+                        let status_left = format!("🗺 {map_title_ko} · {zoom_factor:.1}×");
+                        let (slw, _) = NativeCanvas::measure_text(&status_left, 11, true);
+                        let leg1 = "스토리";
+                        let leg2 = "일일·주간·반복";
+                        let leg3 = "내 핑";
+                        let (l1w, _) = NativeCanvas::measure_text(leg1, 11, true);
+                        let (l2w, _) = NativeCanvas::measure_text(leg2, 11, true);
+                        let (l3w, _) = NativeCanvas::measure_text(leg3, 11, true);
+                        let spw_pill = slw + l1w + l2w + l3w + 88;
+                        let spx_pill = (bounds.w - spw_pill - 18).max(16);
+                        cv.rounded_panel(
+                            spx_pill,
+                            14,
+                            spw_pill,
+                            24,
+                            6,
+                            Rgba::from_hex("#081217", 222),
+                            Some((Rgba::from_hex("#53F291", 185), 1)),
+                        );
+                        let mut cur_lx = spx_pill + 10;
+                        cv.draw_text(
+                            cur_lx,
+                            18,
+                            &status_left,
+                            11,
+                            true,
+                            Rgba::from_hex("#E2F8EE", 245),
+                        );
+                        cur_lx += slw + 14;
+                        cv.fill_circle(cur_lx, 26, 4, Rgba::from_hex("#53F291", 250), None);
+                        cv.draw_text(cur_lx + 7, 18, leg1, 11, true, Rgba::from_hex("#53F291", 248));
+                        cur_lx += l1w + 19;
+                        cv.fill_circle(cur_lx, 26, 4, Rgba::from_hex("#53B4FF", 250), None);
+                        cv.draw_text(cur_lx + 7, 18, leg2, 11, true, Rgba::from_hex("#53B4FF", 248));
+                        cur_lx += l2w + 19;
+                        cv.fill_circle(cur_lx, 26, 4, Rgba::from_hex("#FF4757", 250), None);
+                        cv.draw_text(cur_lx + 7, 18, leg3, 11, true, Rgba::from_hex("#FF6B78", 248));
+
+                        if let Some(bms) = pins_val.get("bookmarks").and_then(Value::as_array) {
+                            for bm in bms.iter().take(40) {
+                                let nx = bm.get("nx").and_then(Value::as_f64).unwrap_or(0.5);
+                                let ny = bm.get("ny").and_then(Value::as_f64).unwrap_or(0.5);
+                                let (raw_x, raw_y) = cam.project(nx, ny);
+                                let in_v = raw_x >= 8
+                                    && raw_y >= 8
+                                    && raw_x < bounds.w - 8
+                                    && raw_y < bounds.h - 8;
+                                let col = bm
+                                    .get("color_hex")
+                                    .and_then(Value::as_str)
+                                    .unwrap_or("#FF4757");
+                                let lbl = bm.get("label").and_then(Value::as_str).unwrap_or("내 핑");
+                                let short_l: String = lbl.chars().take(10).collect();
+                                let (px, py, disp_txt) = if in_v {
+                                    (raw_x, raw_y, format!("★{short_l}"))
+                                } else if is_zoomed_in {
+                                    let (cx, cy, arr) =
+                                        clamp_offscreen_map_pin(raw_x, raw_y, bounds.w, bounds.h);
+                                    (cx, cy, format!("{arr}★{short_l}"))
+                                } else {
+                                    continue;
+                                };
+                                cv.fill_circle(
+                                    px,
+                                    py,
+                                    if in_v { 6 } else { 5 },
+                                    Rgba::from_hex(col, if in_v { 242 } else { 190 }),
+                                    Some(Rgba::from_hex("#FFFFFF", 235)),
+                                );
+                                cv.draw_text(
+                                    (px + 8).min(bounds.w - 96),
+                                    (py - 6).max(4),
+                                    &disp_txt,
+                                    11,
+                                    true,
+                                    Rgba::from_hex(col, 248),
+                                );
+                            }
+                        }
+
+                        for (idx, p) in pins_slice.iter().take(32).enumerate() {
+                            let (px, py, edge_opt) = render_pin_pts[idx];
+                            if edge_opt.is_none()
+                                && (px < 10 || py < 10 || px >= bounds.w - 10 || py >= bounds.h - 10)
+                            {
+                                continue;
+                            }
+                            let is_rep = p
+                                .get("is_repeatable")
+                                .and_then(Value::as_bool)
+                                .unwrap_or(false);
+                            let cad = p
+                                .get("cadence")
+                                .and_then(Value::as_str)
+                                .unwrap_or(if is_rep { "반복" } else { "스토리" });
+                            let col = p
+                                .get("color_hex")
+                                .and_then(Value::as_str)
+                                .unwrap_or(if is_rep { "#53B4FF" } else { "#53F291" });
+                            let is_hov = hovered_pin_idx == Some(idx);
+                            let title = p.get("title_ko").and_then(Value::as_str).unwrap_or("의뢰");
+                            let alpha_pin = if edge_opt.is_some() && !is_hov { 188 } else { 246 };
+                            cv.fill_circle(
+                                px,
+                                py,
+                                if is_hov {
+                                    8
+                                } else if edge_opt.is_some() {
+                                    5
+                                } else {
+                                    6
+                                },
+                                Rgba::from_hex(col, alpha_pin),
+                                Some(Rgba::from_hex("#091318", 248)),
+                            );
+                            let short_name: String = title.chars().take(10).collect();
+                            let base_lbl = if is_rep {
+                                format!("[{cad}] {short_name}")
+                            } else {
+                                short_name
+                            };
+                            let short_t = if let Some(arr) = edge_opt {
+                                format!("{arr} {base_lbl}")
+                            } else {
+                                base_lbl
+                            };
+                            let (tw, _) = NativeCanvas::measure_text(&short_t, 11, true);
+                            cv.rounded_panel(
+                                (px - tw / 2 - 5).clamp(4, bounds.w - tw - 14),
+                                (py + 9).clamp(4, bounds.h - 24),
+                                tw + 10,
+                                18,
+                                4,
+                                Rgba::from_hex("#091318", if edge_opt.is_some() { 196 } else { 224 }),
+                                Some((Rgba::from_hex(col, if is_hov { 255 } else { 215 }), 1)),
+                            );
+                            let txt_col = if is_rep { "#D8EEFF" } else { "#ECFDF3" };
+                            cv.draw_text(
+                                (px - tw / 2).clamp(8, bounds.w - tw - 8),
+                                (py + 11).clamp(6, bounds.h - 22),
+                                &short_t,
+                                11,
+                                true,
+                                Rgba::from_hex(txt_col, if edge_opt.is_some() { 220 } else { 250 }),
+                            );
+                        }
+
+                        if let Some(tarr) = pins_val.get("temp_bookmarks").and_then(Value::as_array) {
+                            for t in tarr {
+                                let nx = t.get("nx").and_then(Value::as_f64).unwrap_or(0.5);
+                                let ny = t.get("ny").and_then(Value::as_f64).unwrap_or(0.5);
+                                let ord = t.get("order_num").and_then(Value::as_u64).unwrap_or(1);
+                                let (raw_x, raw_y) = cam.project(nx, ny);
+                                let in_v = raw_x >= 8
+                                    && raw_y >= 8
+                                    && raw_x < bounds.w - 8
+                                    && raw_y < bounds.h - 8;
+                                let (px, py, lbl_txt) = if in_v {
+                                    (raw_x, raw_y, format!("◈{ord} 내 핑"))
+                                } else if is_zoomed_in {
+                                    let (cx, cy, arr) =
+                                        clamp_offscreen_map_pin(raw_x, raw_y, bounds.w, bounds.h);
+                                    (cx, cy, format!("{arr}◈{ord} 내 핑"))
+                                } else {
+                                    continue;
+                                };
+                                cv.fill_circle(
+                                    px,
+                                    py,
+                                    if in_v { 7 } else { 5 },
+                                    Rgba::from_hex("#FF4757", if in_v { 250 } else { 196 }),
+                                    Some(Rgba::from_hex("#FFFFFF", 245)),
+                                );
+                                let (tw_p, _) = NativeCanvas::measure_text(&lbl_txt, 11, true);
+                                let lx_p = (px + 10).clamp(4, bounds.w - tw_p - 14);
+                                let ly_p = (py - 9).clamp(4, bounds.h - 22);
+                                cv.rounded_panel(
+                                    lx_p,
+                                    ly_p,
+                                    tw_p + 10,
+                                    18,
+                                    4,
+                                    Rgba::from_hex("#1B090D", 224),
+                                    Some((Rgba::from_hex("#FF4757", 235), 1)),
+                                );
+                                cv.draw_text(
+                                    lx_p + 5,
+                                    ly_p + 2,
+                                    &lbl_txt,
+                                    11,
+                                    true,
+                                    Rgba::from_hex("#FFE4E6", 252),
+                                );
+                            }
+                        }
+
+                        if let Some(hidx) = hovered_pin_idx {
+                            if let Some(hp) = pins_slice.get(hidx) {
+                                let (px, py, _) = render_pin_pts[hidx];
+                                let title =
+                                    hp.get("title_ko").and_then(Value::as_str).unwrap_or("의뢰");
+                                let giver = hp.get("giver").and_then(Value::as_str).unwrap_or("");
+                                let cad =
+                                    hp.get("cadence").and_then(Value::as_str).unwrap_or("스토리");
+                                let hcol = hp
+                                    .get("color_hex")
+                                    .and_then(Value::as_str)
+                                    .unwrap_or("#53F291");
+                                let lm =
+                                    hp.get("landmark_ko").and_then(Value::as_str).unwrap_or("");
+                                let sum =
+                                    hp.get("summary_ko").and_then(Value::as_str).unwrap_or("");
+                                let cw = 336;
+                                let ch = 72;
+                                let cx0 = if px + 18 + cw < bounds.w - 8 {
+                                    px + 18
+                                } else {
+                                    (px - cw - 18).max(8)
+                                };
+                                let cy0 = (py - ch / 2).clamp(8, bounds.h - ch - 8);
+                                cv.rounded_panel(
+                                    cx0,
+                                    cy0,
+                                    cw,
+                                    ch,
+                                    7,
+                                    Rgba::from_hex("#081217", 244),
+                                    Some((Rgba::from_hex(hcol, 240), 2)),
+                                );
+                                let head = if giver.is_empty() {
+                                    format!("[{cad}] {title}")
+                                } else {
+                                    format!("[{cad}] {title} · {giver}")
+                                };
+                                cv.draw_text(
+                                    cx0 + 10,
+                                    cy0 + 7,
+                                    &head,
+                                    12,
+                                    true,
+                                    Rgba::from_hex(hcol, 255),
+                                );
+                                if !lm.is_empty() {
+                                    cv.draw_text(
+                                        cx0 + 10,
+                                        cy0 + 27,
+                                        &format!("지점: {lm}"),
+                                        11,
+                                        false,
+                                        Rgba::from_hex("#FDE68A", 240),
+                                    );
+                                }
+                                let short_s: String = sum.chars().take(28).collect();
+                                if !short_s.is_empty() {
+                                    cv.draw_text(
+                                        cx0 + 10,
+                                        cy0 + 46,
+                                        &short_s,
+                                        11,
+                                        false,
+                                        Rgba::from_hex("#E2EFF3", 235),
+                                    );
+                                }
+                            }
+                        }
+
+                        seq_gen += 1;
+                        let _ = compositor.upsert_bgra_bytes(
+                            "map_pins",
+                            bounds,
+                            248,
+                            true,
+                            AffinityPolicy::Exclude,
+                            &cv.bgra,
+                            seq_gen,
+                        );
+                    }
+                    thread::sleep(Duration::from_millis(10));
+                    continue;
+                } else {
+                    let _ = compositor.set_visible("map_pins", false);
+                    last_map_draw_sig = 0;
+                }
+
+                // ------------------------------------------------------------------
+                // 3. 3D Gameplay Top Compass 360° Direction HUD (Disjoint `WDA_NONE = 0`!)
+                // ------------------------------------------------------------------
+                if !cursor_vis {
+                    if !cfg.compass_enabled {
+                        let _ = compositor.set_visible("compass_hud", false);
+                        last_compass_visual_key = None;
+                        thread::sleep(Duration::from_millis(20));
+                        continue;
+                    }
+                    let _ = compositor.set_visible("growth_scan", false);
+                    let _ = compositor.set_visible("full_slot", false);
+                    let _ = compositor.set_visible("hover_border", false);
+                    let _ = compositor.set_visible("hover_card", false);
+                    active_growth_scan = None;
+                    growth_shown_until = None;
+                    pending_growth_rescan_at = None;
+                    last_growth_draw_sig = 0;
+                    hover_shown_until = None;
+                    hover_card_screen = None;
+                    cached_slot_marks.clear();
+                    empty_grid_streak = 0;
+                    last_full_draw_sig = 0;
+
+                    let s_factor: f32 = (bounds.h as f32 / 1080.0).clamp(0.55_f32, 2.2_f32);
+                    let strip_w =
+                        ((bounds.w as f32 * 0.46).round() as i32).clamp(260, bounds.w - 20);
+                    let strip_x = bounds.x + (bounds.w - strip_w) / 2;
+                    let strip_y_off = ((bounds.h as f32 * 0.012).round() as i32).max(4);
+                    let strip_h = ((bounds.h as f32 * 0.080).round() as i32).clamp(36, 120);
+                    let cap_rect = ScreenRect {
+                        x: strip_x,
+                        y: bounds.y + strip_y_off,
+                        w: strip_w,
+                        h: strip_h,
+                    };
+
+                    // `compass_strip` is the ONLY registered capture ROI (100% disjoint from `compass_hud` -> permanent `WDA_NONE = 0`)
+                    compositor.set_capture_rois(vec![CaptureRoiSpec {
+                        roi_id: "compass_strip".into(),
+                        x: cap_rect.x,
+                        y: cap_rect.y,
+                        w: cap_rect.w,
+                        h: cap_rect.h,
+                    }]);
+
+                    if diag_mode != "render_only"
+                        && now.duration_since(last_compass_cap) >= Duration::from_millis(85)
+                        && !busy.compass.swap(true, Ordering::AcqRel)
+                    {
+                        last_compass_cap = now;
+                        let _ = compass_tx.send(CompassJob {
+                            cap_rect,
+                            bounds_w: bounds.w,
+                            bounds_h: bounds.h,
+                            strip_y_off,
+                            prev_heading: target_heading,
+                            capture_only: diag_mode == "capture_only",
+                        });
+                    }
+
+                    if diag_mode == "capture_only" {
+                        let _ = compositor.set_visible("compass_hud", false);
+                        last_compass_visual_key = None;
+                        thread::sleep(Duration::from_millis(12));
+                        continue;
+                    }
+
+                    let eff_target = if diag_mode == "render_only" {
+                        Some(target_heading.unwrap_or(180.0))
+                    } else if last_heading_seen_at
+                        .is_some_and(|t| now.duration_since(t) < Duration::from_millis(1800))
+                    {
+                        target_heading
+                    } else {
+                        target_heading = None;
+                        display_heading = None;
+                        None
+                    };
+
+                    if let Some(tgt_deg) = eff_target {
+                        let dt = now
+                            .duration_since(last_compass_step_at)
+                            .as_secs_f32()
+                            .clamp(0.001, 0.25);
+                        last_compass_step_at = now;
+                        let smooth_alpha = 1.0 - (-dt * 18.0).exp();
+                        let cur_deg = match display_heading {
+                            Some(d) => {
+                                let delta = shortest_angle_delta(tgt_deg, d);
+                                if delta.abs() <= 0.35 {
+                                    tgt_deg
+                                } else {
+                                    (d + delta * smooth_alpha + 360.0).rem_euclid(360.0)
+                                }
+                            }
+                            None => tgt_deg,
+                        };
+                        display_heading = Some(cur_deg);
+
+                        let hud_y =
+                            (bounds.y + last_baseline_y + 8).max(cap_rect.y + cap_rect.h + 2);
+                        let hud_w = strip_w;
+                        let hud_h = ((44.0 * s_factor).round() as i32).max(36);
+                        let px_per_deg = 2.7718 * s_factor;
+                        let cx = hud_w / 2;
+
+                        // Pre-evaluate visible pills & quantized pixel positions BEFORE touching canvas/GDI!
+                        // `#12`: When player position has NOT been observed on `active_map_id`, never fabricate
+                        // bearings/meters from `(0.5, 0.5)`; show an honest `"위치 미확인(M 지도)"` indicator!
+                        let mut visible_pills: Vec<(i32, bool, String, String)> = Vec::new();
+                        let mut center_pill_text: Option<String> = None;
+
+                        if !cfg.player_pos_known {
+                            let deg_round = cur_deg.round() as i32 % 360;
+                            if cfg.has_any_map_targets {
+                                center_pill_text = Some(format!(
+                                    "{} {deg_round}° · 내 위치 미확인(M 지도)",
+                                    heading_to_cardinal_ko(cur_deg)
+                                ));
+                            } else {
+                                center_pill_text = Some(format!(
+                                    "{} {deg_round}°",
+                                    heading_to_cardinal_ko(cur_deg)
+                                ));
+                            }
+                        } else if cfg.compass_markers.is_empty() {
+                            let deg_round = cur_deg.round() as i32 % 360;
+                            center_pill_text = Some(format!(
+                                "{} {deg_round}°",
+                                heading_to_cardinal_ko(cur_deg)
+                            ));
+                        } else {
+                            for (lbl, b_deg, meters, col_hex) in cfg.compass_markers.iter().take(5)
+                            {
+                                let delta = shortest_angle_delta(*b_deg, cur_deg);
+                                if delta.abs() <= 72.0 {
+                                    let px = (cx as f32 + delta * px_per_deg).round() as i32;
+                                    let aligned = delta.abs() <= 6.0;
+                                    let pill = format!("{lbl} {meters}m");
+                                    visible_pills.push((px, aligned, pill, col_hex.clone()));
+                                }
+                            }
+                        }
+
+                        // When markers exist and player position is known, but 0 markers lie inside `±72°` FOV,
+                        // hide the compass layer ONCE instead of uploading an empty `883x44` DIB every 12ms!
+                        if center_pill_text.is_none() && visible_pills.is_empty() {
+                            let _ = compositor.set_visible("compass_hud", false);
+                            last_compass_visual_key = None;
+                            if let Ok(mut tel) = shared.telemetry.lock() {
+                                tel.compass_visible = false;
+                                tel.display_heading = Some(cur_deg);
+                                tel.player_position_known = cfg.player_pos_known;
+                                tel.compass_hidden_empty_fov += 1;
+                            }
+                            thread::sleep(Duration::from_millis(12));
+                            continue;
+                        }
+
+                        let mut visual_key =
+                            format!("{strip_x}:{hud_y}:{hud_w}:{hud_h}:");
+                        if let Some(ref ctxt) = center_pill_text {
+                            visual_key.push_str(ctxt);
+                        } else {
+                            for (px, al, pill, col) in &visible_pills {
+                                visual_key.push_str(&format!("|{px}:{}:{pill}:{col}", u8::from(*al)));
+                            }
+                        }
+
+                        if last_compass_visual_key.as_deref() == Some(visual_key.as_str()) {
+                            if let Ok(mut tel) = shared.telemetry.lock() {
+                                tel.compass_visible = true;
+                                tel.display_heading = Some(cur_deg);
+                                tel.player_position_known = cfg.player_pos_known;
+                                tel.hud_diag_mode = diag_mode;
+                                tel.compass_skipped_unchanged += 1;
+                            }
+                            thread::sleep(Duration::from_millis(12));
+                            continue;
+                        }
+
+                        let t_render = Instant::now();
+                        compass_canvas.resize_or_clear(hud_w, hud_h);
+                        if let Some(ref txt) = center_pill_text {
+                            let (tw, _) = glyph_cache.measure(txt, 11, true);
+                            let pw = (tw + 16).min(hud_w - 4);
+                            let x0 = (cx - pw / 2).clamp(2, (hud_w - pw - 2).max(2));
+                            let bcol = if !cfg.player_pos_known && cfg.has_any_map_targets {
+                                "#FBBF24"
+                            } else {
+                                "#38BDF8"
+                            };
+                            compass_canvas.rounded_panel(
+                                x0,
+                                8,
+                                pw,
+                                20,
+                                5,
+                                Rgba::from_hex("#091217", 182),
+                                Some((Rgba::from_hex(bcol, 175), 1)),
+                            );
+                            glyph_cache.draw(
+                                &mut compass_canvas,
+                                x0 + 8,
+                                10,
+                                txt,
+                                11,
+                                true,
+                                Rgba::from_hex("#E6F3F7", 238),
+                            );
+                        } else {
+                            for (px, aligned, pill, col_hex) in &visible_pills {
+                                let (tw, _) = glyph_cache.measure(pill, 11, *aligned);
+                                let pw = tw + 12;
+                                let x0 = (*px - pw / 2).clamp(2, (hud_w - pw - 2).max(2));
+                                compass_canvas.draw_up_chevron(
+                                    (*px).clamp(4, hud_w - 5),
+                                    1,
+                                    7,
+                                    Rgba::from_hex(col_hex, 240),
+                                    *aligned,
+                                );
+                                compass_canvas.rounded_panel(
+                                    x0,
+                                    8,
+                                    pw,
+                                    21,
+                                    5,
+                                    Rgba::from_hex(
+                                        if *aligned { "#0D1F18" } else { "#091217" },
+                                        205,
+                                    ),
+                                    Some((
+                                        Rgba::from_hex(
+                                            col_hex,
+                                            if *aligned { 245 } else { 180 },
+                                        ),
+                                        if *aligned { 2 } else { 1 },
+                                    )),
+                                );
+                                glyph_cache.draw(
+                                    &mut compass_canvas,
+                                    x0 + 6,
+                                    11,
+                                    pill,
+                                    11,
+                                    *aligned,
+                                    Rgba::from_hex("#FFFFFF", 245),
+                                );
+                            }
+                        }
+                        let render_us = t_render.elapsed().as_micros() as u64;
+
+                        seq_gen += 1;
+                        let t_sub = Instant::now();
+                        let sub_res = compositor.upsert_bgra_bytes(
+                            "compass_hud",
+                            ScreenRect {
+                                x: strip_x,
+                                y: hud_y,
+                                w: hud_w,
+                                h: hud_h,
+                            },
+                            245,
+                            true,
+                            AffinityPolicy::AutoDisjoint,
+                            &compass_canvas.bgra,
+                            seq_gen,
+                        );
+                        let submit_us = t_sub.elapsed().as_micros() as u64;
+
+                        if let Ok(mut tel) = shared.telemetry.lock() {
+                            tel.hud_diag_mode = diag_mode;
+                            tel.player_position_known = cfg.player_pos_known;
+                            tel.compass_render_us = render_us;
+                            tel.compass_submit_us = submit_us;
+                            if sub_res.is_ok() {
+                                tel.compass_visible = true;
+                                tel.display_heading = Some(cur_deg);
+                                tel.compass_frames += 1;
+                                last_compass_visual_key = Some(visual_key);
+                            } else {
+                                tel.compass_submit_failures += 1;
+                            }
+                        }
+                    } else {
+                        let _ = compositor.set_visible("compass_hud", false);
+                        last_compass_visual_key = None;
+                        if let Ok(mut tel) = shared.telemetry.lock() {
+                            tel.compass_visible = false;
+                            tel.player_position_known = cfg.player_pos_known;
+                        }
+                    }
+                    thread::sleep(Duration::from_millis(12));
+                    continue;
+                }
+
+                // ------------------------------------------------------------------
+                // 4. Cursor-Visible 2D Menu / Inventory / Mastery Mode:
+                // ------------------------------------------------------------------
+                let _ = compositor.set_visible("compass_hud", false);
+                last_compass_visual_key = None;
+
+                if growth_shown_until.is_some_and(|u| now >= u) {
+                    active_growth_scan = None;
+                    growth_shown_until = None;
+                    last_growth_draw_sig = 0;
+                    let _ = compositor.set_visible("growth_scan", false);
+                    if let Ok(mut tel) = shared.telemetry.lock() {
+                        tel.growth_visible = false;
+                    }
+                }
+                if let Some(ref gs) = active_growth_scan {
+                    let _ = compositor.set_visible("full_slot", false);
+                    let _ = compositor.set_visible("hover_border", false);
+                    let _ = compositor.set_visible("hover_card", false);
+                    let cursor_rel =
+                        get_cursor_screen_pos().map(|(cx, cy)| (cx - bounds.x, cy - bounds.y));
+                    let hov_br_sig: u64 = if gs.screen_kind == "mastery_overview" {
+                        cursor_rel
+                            .and_then(|(cx, cy)| {
+                                gs.branch_boxes.iter().enumerate().find_map(|(i, (_, rc))| {
+                                    (cx >= rc.x - 36
+                                        && cx <= rc.x + rc.w + 180
+                                        && cy >= rc.y - 24
+                                        && cy <= rc.y + rc.h + 24)
+                                        .then_some((i + 1) as u64)
+                                })
+                            })
+                            .unwrap_or(0)
+                    } else {
+                        0
+                    };
+                    let g_sig = ((gs.screen_kind.len() as u64) << 32)
+                        ^ ((growth_gen & 0xFFFF) << 16)
+                        ^ ((cfg.mastery_alpha as u64) << 8)
+                        ^ hov_br_sig
+                        ^ 0xA500_0000_0000_0000;
+                    if g_sig != last_growth_draw_sig {
+                        last_growth_draw_sig = g_sig;
+                        let cv = render_growth_scan_canvas(gs, bounds.w, bounds.h, cursor_rel);
+                        seq_gen += 1;
+                        let _ = compositor.upsert_bgra_bytes(
+                            "growth_scan",
+                            bounds,
+                            cfg.mastery_alpha,
+                            true,
+                            AffinityPolicy::Exclude,
+                            &cv.bgra,
+                            seq_gen,
+                        );
+                    }
+                    thread::sleep(Duration::from_millis(12));
+                    continue;
+                } else {
+                    let _ = compositor.set_visible("growth_scan", false);
+                }
+
+                // (A) Schedule Non-Blocking Full-Slot Priority Border & Badge Scan
+                if now.duration_since(last_full_slot_scan) >= Duration::from_millis(200)
+                    && !busy.full_slot.swap(true, Ordering::AcqRel)
+                {
+                    last_full_slot_scan = now;
+                    let _ = probe_tx.send(ProbeJob::FullSlot {
+                        bounds,
+                        spec: cfg.spec.clone(),
+                        future_alpha: cfg.future_alpha,
+                        prev_thumb: has_full_thumb.then_some(last_full_thumb),
+                    });
+                    let _ = notify_tx.send(());
+                }
+
+                let hover_sig = hover_card_screen
+                    .map(|r| ((r.x as u64 & 0xFFF) << 12) | (r.y as u64 & 0xFFF))
+                    .unwrap_or(0xFFFFFF);
+                let full_sig = ((cached_slot_marks.len() as u64) << 32)
+                    ^ ((cfg.future_alpha as u64) << 24)
+                    ^ hover_sig;
+                if cached_slot_marks.is_empty() {
+                    let _ = compositor.set_visible("full_slot", false);
+                    if let Ok(mut tel) = shared.telemetry.lock() {
+                        tel.full_slot_visible = false;
+                        tel.full_slot_marks = 0;
+                    }
+                } else if full_sig != last_full_draw_sig {
+                    last_full_draw_sig = full_sig;
+                    let mut cv = NativeCanvas::new(bounds.w, bounds.h);
+                    for mk in &cached_slot_marks {
+                        let abs_rc = ScreenRect {
+                            x: bounds.x + mk.rect.x,
+                            y: bounds.y + mk.rect.y,
+                            w: mk.rect.w,
+                            h: mk.rect.h,
+                        };
+                        if hover_card_screen.is_some_and(|hc| rects_overlap_px(abs_rc, hc, 2)) {
+                            continue;
+                        }
+                        if cached_tip_rect.is_some_and(|tr| rects_overlap_px(mk.rect, tr, 4)) {
+                            continue;
+                        }
+                        let col = Rgba::from_hex(&mk.color_hex, mk.alpha);
+                        cv.stroke_rect(
+                            mk.rect.x + 1,
+                            mk.rect.y + 1,
+                            mk.rect.w - 2,
+                            mk.rect.h - 2,
+                            2,
+                            col,
+                        );
+                        let (tw, _) = NativeCanvas::measure_text(&mk.tag, 10, true);
+                        let pw = (tw + 8).max(18);
+                        let ph = 16;
+                        let bg_a = ((mk.alpha as u16 * 225) / 255).clamp(70, 232) as u8;
+                        cv.rounded_panel(
+                            mk.rect.x + 3,
+                            mk.rect.y + 3,
+                            pw,
+                            ph,
+                            3,
+                            Rgba::from_hex("#0C161B", bg_a),
+                            Some((col, 1)),
+                        );
+                        cv.draw_text(
+                            mk.rect.x + 3 + (pw - tw) / 2,
+                            mk.rect.y + 4,
+                            &mk.tag,
+                            10,
+                            true,
+                            col,
+                        );
+                    }
+                    seq_gen += 1;
+                    let _ = compositor.upsert_bgra_bytes(
+                        "full_slot",
+                        bounds,
+                        255,
+                        true,
+                        AffinityPolicy::Exclude,
+                        &cv.bgra,
+                        seq_gen,
+                    );
+                    if let Ok(mut tel) = shared.telemetry.lock() {
+                        tel.full_slot_visible = true;
+                        tel.full_slot_marks = cached_slot_marks.len();
+                    }
+                }
+
+                // (B) Non-Blocking Mouse Hover Dwell (`0.22s`, strictly inside game client bounds!)
+                if let Some((cx, cy)) = get_cursor_screen_pos() {
+                    let cursor_in_bounds = cx >= bounds.x
+                        && cx < bounds.x + bounds.w
+                        && cy >= bounds.y
+                        && cy < bounds.y + bounds.h;
+                    if let (Some(until), Some(s_rc)) = (hover_shown_until, hover_slot_screen) {
+                        let inside = cursor_in_bounds
+                            && cx >= s_rc.x
+                            && cx <= s_rc.x + s_rc.w
+                            && cy >= s_rc.y
+                            && cy <= s_rc.y + s_rc.h;
+                        if !inside || now >= until {
+                            hover_shown_until = None;
+                            hover_slot_screen = None;
+                            hover_card_screen = None;
+                            last_full_draw_sig = 0;
+                            let _ = compositor.set_visible("hover_border", false);
+                            let _ = compositor.set_visible("hover_card", false);
+                            if let Ok(mut tel) = shared.telemetry.lock() {
+                                tel.hover_visible = false;
+                            }
+                        }
+                    }
+
+                    let moved = (cx - last_cursor.0).abs() > 5 || (cy - last_cursor.1).abs() > 5;
+                    if moved {
+                        last_cursor = (cx, cy);
+                        cursor_still_since = now;
+                        hover_resolved_for_pos = false;
+                    } else if cursor_in_bounds
+                        && win_state.game_foreground
+                        && !hover_resolved_for_pos
+                        && hover_shown_until.is_none()
+                        && now.duration_since(cursor_still_since) >= Duration::from_millis(220)
+                        && !busy.hover.swap(true, Ordering::AcqRel)
+                    {
+                        hover_resolved_for_pos = true;
+                        let _ = probe_tx.send(ProbeJob::Hover {
+                            bounds,
+                            cursor: (cx, cy),
+                            spec: cfg.spec.clone(),
+                        });
+                        let _ = notify_tx.send(());
+                    }
+                }
+
+                thread::sleep(Duration::from_millis(10));
+            }
+
+            let _ = notify_tx.send(());
+            drop(compass_tx);
+            let _ = compass_worker.join();
+            let _ = vision_worker.join();
+            compositor.destroy_all();
+        })
+        .expect("Failed to spawn Phase C native overlay thread")
+}

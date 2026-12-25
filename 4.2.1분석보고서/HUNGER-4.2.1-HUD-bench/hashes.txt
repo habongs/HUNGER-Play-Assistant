@@ -1,0 +1,5 @@
+cec42d57d50eb732850ee6dad0e786e1dc696a936876203bf6d9f2c0b8b64376  pa-app/src/overlay_runtime.rs
+c11a9938eada55d49fcf26496675c15cd471969c0c5b7fb47de08af900b73f95  pa-vision/src/compass.rs
+339cc031a303ac4cfa276ec95c3130bb59847e73e4fc35b9d066f021e9e3c150  pa-vision/src/ops.rs
+3869bb68c8fd9a0d61bd9b54cf53ad12ce10d45f3158882e2fe892e1e9c90181  pa-compositor/src/canvas.rs
+0f758d8426ef03fa786ea0d1454573db28898aa7d2baa5824f5ff73c86fead50  pa-compositor/src/lib.rs

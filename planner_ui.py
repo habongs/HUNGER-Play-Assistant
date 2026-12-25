@@ -303,7 +303,8 @@ class PlannerWindow:
             ("참고 후보", "reference_candidate"),
         ]:
             ttk.Button(bar2, text=title, command=lambda st=state: self.change(st)).pack(side="left", padx=2)
-        ttk.Button(bar2, text="지도에서 보기", command=self.open_quest_on_map).pack(side="left", padx=(8, 2))
+        ttk.Button(bar2, text="일퀘 리셋", command=self.reset_daily_quests).pack(side="left", padx=(8, 2))
+        ttk.Button(bar2, text="지도에서 보기", command=self.open_quest_on_map).pack(side="left", padx=(4, 2))
         self.quest_count = tk.StringVar()
         ttk.Label(bar2, textvariable=self.quest_count).pack(side="right")
 
@@ -783,6 +784,17 @@ class PlannerWindow:
             )
         self.summary.set(
             f"[{prof.display_tag}] 관측 수량 기준가 합계: {total:,}동 / 가격·수량 미확인 품목: {unknown}개"
+        )
+
+    def reset_daily_quests(self):
+        res = self.p.reset_repeatable_quests(cadences=("일간",), include_completed=True, source="planner_ui_reset")
+        cnt = int(res.get("reset_count", 0))
+        self.app.stock_changed()
+        self.refresh()
+        self.qdetails.set(
+            f"일일 퀘스트 {cnt}건을 리셋했습니다 (상단 직전 변경 되돌리기 가능)."
+            if cnt > 0
+            else "초기화할 일일 퀘스트가 없습니다."
         )
 
     def quest_detail(self, *_):

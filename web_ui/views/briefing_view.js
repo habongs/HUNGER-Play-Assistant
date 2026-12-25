@@ -17,7 +17,7 @@ export function renderBriefingView(root, ctx) {
         <button type="button" class="map-select-card ${isSel ? "active" : ""}" data-bmap="${m.map_id}">
           <div class="row-between">
             <strong style="font-size:15px">${esc(m.name_ko)}</strong>
-            ${isRec ? `<span class="badge badge-essential">추천 1순위</span>` : `<span class="muted mono">${esc(m.name_en)}</span>`}
+            ${isRec ? `<span class="badge badge-essential">진행 의뢰 최다</span>` : `<span class="muted mono">${esc(m.name_en)}</span>`}
           </div>
           <div class="chip-row" style="gap:6px; margin-top:2px">
             <span class="badge ${m.active_quest_count > 0 ? "badge-essential" : "badge-neutral"}">진행 퀘스트 ${m.active_quest_count}건</span>
@@ -32,16 +32,35 @@ export function renderBriefingView(root, ctx) {
   const questListHtml = curMap?.quests?.length
     ? curMap.quests
         .map(
-          (q) => `
+          (q) => {
+            const isRep =
+              q.cadence === "일간" ||
+              q.cadence === "주간" ||
+              q.cadence === "월간" ||
+              String(q.quest_id || "").startsWith("[일간]") ||
+              String(q.quest_id || "").startsWith("[주간]") ||
+              String(q.quest_id || "").startsWith("[월간]");
+            const cadTag = q.cadence && q.cadence !== "메인"
+              ? `<span class="badge ${isRep ? "badge-valuable" : "badge-neutral"}" style="margin-right:6px">${esc(q.cadence)}</span>`
+              : "";
+            return `
           <div class="chain-step-row is-active" style="flex-direction:column; align-items:stretch; gap:6px; padding:12px">
-            <div class="row-between">
+            <div class="row-between" style="gap:8px; flex-wrap:wrap">
               <div>
-                <div style="font-weight:800; font-size:14.5px">${esc(q.title_ko)}</div>
+                <div style="font-weight:800; font-size:14.5px">${cadTag}${esc(q.title_ko)}</div>
                 <div class="muted">${esc(q.giver)}${q.chain_label ? ` · ${esc(q.chain_label)}` : ""} · ${esc(q.landmark_ko)}</div>
               </div>
-              <button type="button" class="btn btn-ghost btn-sm" data-goto-map="${curMap.map_id}" data-focus-quest="${esc(q.quest_id)}">지도 핀 보기</button>
+              <div class="chip-row" style="gap:6px">
+                <button type="button" class="btn btn-ghost btn-sm" data-brief-reset-quest="${esc(q.quest_id)}" style="color:#FB7185" title="지나간 일일 퀘스트나 포기한 의뢰를 즉시 해제합니다">✕ 해제</button>
+                <button type="button" class="btn btn-ghost btn-sm" data-goto-map="${curMap.map_id}" data-focus-quest="${esc(q.quest_id)}" data-focus-pin="${esc(q.pin_id || "")}">지도 핀 보기</button>
+              </div>
             </div>
             <div class="muted" style="white-space:pre-line; font-size:12.5px; color:var(--text-1)">${esc(q.summary_ko)}</div>
+            ${
+              q.tip_ko
+                ? `<div style="font-size:12px; line-height:1.45; color:#FDE68A; background:rgba(251,191,36,0.09); border-left:3px solid #FBBF24; padding:6px 9px; border-radius:4px">💡 <strong>실전 팁:</strong> ${esc(q.tip_ko)}</div>`
+                : ""
+            }
             ${
               q.stock_lines?.length
                 ? `<div class="chip-row" style="gap:6px; flex-wrap:wrap">${q.stock_lines
@@ -50,7 +69,8 @@ export function renderBriefingView(root, ctx) {
                 : ""
             }
           </div>
-        `
+        `;
+          }
         )
         .join("")
     : `<div class="empty-state" style="padding:26px">이 원정 맵에 활성화된 퀘스트가 없습니다.<br/>인게임 일지나 추적기에서 <kbd>F5</kbd>를 눌러 동기화하세요.</div>`;
@@ -58,17 +78,24 @@ export function renderBriefingView(root, ctx) {
   const keysHtml = curMap?.keys?.length
     ? curMap.keys
         .map(
-          (k) => `
+          (k) => {
+            const carried = (k.bag_qty ?? 0) + (k.safe_pocket_qty ?? 0);
+            const cls = k.ready ? "badge-essential" : k.in_stash ? "badge-valuable" : "badge-quest";
+            const txt = k.ready
+              ? `지참 확인 (휴대 ${carried} · 창고 ${k.stash_qty ?? 0})`
+              : k.in_stash
+                ? `창고에서 챙기기 (창고 ${k.stash_qty ?? 0} · 휴대 0)`
+                : "소지 미확인";
+            return `
           <div class="key-row">
             <div>
               <div style="font-weight:700">${esc(k.name_ko)}</div>
               <div class="muted" style="font-size:12px">${esc(k.purpose)}</div>
             </div>
-            <span class="badge ${k.ready ? "badge-essential" : "badge-quest"}">
-              ${k.ready ? `준비됨 (창고 ${k.stash_qty ?? 0} · 가방 ${k.bag_qty ?? 0})` : "미보유 / 미등록"}
-            </span>
+            <span class="badge ${cls}">${txt}</span>
           </div>
-        `
+        `;
+          }
         )
         .join("")
     : `<div class="muted" style="padding:8px 0">이 맵의 현재 진행 퀘스트에 필요한 전용 열쇠가 없습니다.</div>`;
@@ -125,8 +152,8 @@ export function renderBriefingView(root, ctx) {
             <div class="muted" style="font-size:12px">상단에서 캐릭터를 선택하거나, 게임 내 능력/직업 화면에서 <kbd>[</kbd> 키를 눌러 자동 스캔하세요.</div>
           </div>
           <div class="chain-step-row" style="flex-direction:column; align-items:flex-start; gap:6px; padding:10px">
-            <strong>2. 아이템 DB (${totalItems > 0 ? `${totalItems}종 완료` : "미등록"})</strong>
-            <div class="muted" style="font-size:12px">${totalItems > 0 ? "아이템 DB가 준비되었습니다. 추가 파일(전체 DB·한글패치)도 아래에서 언제든 덮어쓸 수 있습니다." : "다운로드/스팀 폴더 자동 감지 또는 파일 선택으로 즉시 세팅하세요 (파일이 없어도 내장 핵심 시드로 바로 시작 가능)."}</div>
+            <strong>2. 아이템 DB (${totalItems > 30 ? `${totalItems}종 등록됨` : totalItems > 0 ? `내장 ${totalItems}종 사용 중 · 전체 추가 가능` : "미등록"})</strong>
+            <div class="muted" style="font-size:12px">${totalItems > 30 ? "전체 아이템 카탈로그가 준비되었습니다. 추가 파일(업데이트 DB·한글패치)도 아래에서 언제든 가져올 수 있습니다." : totalItems > 0 ? "기본 핵심 시드만 등록된 상태입니다. 전체 품목 파일(.json/.zip)이나 한글패치(.locres)를 추가하거나 미등록 품목을 직접 등록할 수 있습니다." : "다운로드/스팀 폴더 자동 감지 또는 파일 선택으로 세팅하세요 (파일이 없어도 내장 기본 시드로 시작 가능)."}</div>
             <div class="chip-row" style="gap:6px; flex-wrap:wrap; margin-top:2px">
               <button type="button" class="btn btn-primary btn-sm" id="btn-onboard-auto">자동 감지 · 1클릭 세팅</button>
               <button type="button" class="btn btn-ghost btn-sm" id="btn-onboard-pick">파일 선택 (.json/.zip/.locres)</button>
@@ -147,11 +174,16 @@ export function renderBriefingView(root, ctx) {
     <div class="briefing-hero">
       <div>
         <div class="briefing-kicker">PRE-RAID TACTICAL BRIEFING</div>
-        <h2>추천 원정: ${esc(b.recommended_map_name)}</h2>
+        <h2>${b.recommended_map_id ? `후보 원정지: ${esc(b.recommended_map_name)}` : "원정지 선택 대기 (진행 의뢰 0건)"}</h2>
         <div class="muted" style="color:var(--text-1)">${esc(b.recommended_reason)}</div>
       </div>
-      <div class="chip-row" style="gap:8px; flex-shrink:0">
-        <button type="button" class="btn btn-primary" id="btn-open-rec-map">지도 & 핀 열기</button>
+      <div class="chip-row" style="gap:8px; flex-shrink:0; flex-wrap:wrap">
+        ${
+          (b.active_daily_count || 0) > 0
+            ? `<button type="button" class="btn btn-ghost" id="btn-briefing-reset-daily" style="border-color:rgba(251,113,133,0.55); color:#FB7185" title="못 깨고 지나간 일일 퀘스트를 모두 리셋합니다 (되돌리기 가능)">🔄 일퀘 리셋 (${b.active_daily_count})</button>`
+            : ""
+        }
+        <button type="button" class="btn btn-primary" id="btn-open-rec-map">지도 & 의뢰 열기</button>
       </div>
     </div>
 
@@ -232,12 +264,46 @@ export function renderBriefingView(root, ctx) {
   root.querySelectorAll("[data-bmap]").forEach((btn) => {
     btn.addEventListener("click", () => {
       state.selectedBriefingMap = btn.dataset.bmap;
+      state.userSelectedBriefingMap = btn.dataset.bmap;
       renderView();
     });
   });
   root.querySelector("#btn-open-rec-map")?.addEventListener("click", () => {
-    state.selectedMapId = curMap?.map_id || b.recommended_map_id;
+    state.selectedMapId = curMap?.map_id || b.recommended_map_id || "jacques_bridge";
     switchView("quests");
+  });
+  root.querySelector("#btn-briefing-reset-daily")?.addEventListener("click", async () => {
+    try {
+      const res = await api.resetQuests({
+        cadence: "daily",
+        include_completed: true,
+        expected_profile_id: state.activeProfileId,
+      });
+      toast(res.message);
+      if (ctx.loadCoreState) await ctx.loadCoreState();
+      if (ctx.loadCurrentViewData) await ctx.loadCurrentViewData();
+      renderView();
+    } catch (err) {
+      toast(err.message, "err");
+    }
+  });
+  root.querySelectorAll("[data-brief-reset-quest]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const qid = btn.dataset.briefResetQuest;
+      if (!qid) return;
+      try {
+        const res = await api.resetQuests({
+          quest_keys: [qid],
+          expected_profile_id: state.activeProfileId,
+        });
+        toast(res.message || "퀘스트를 해제했습니다.");
+        if (ctx.loadCoreState) await ctx.loadCoreState();
+        if (ctx.loadCurrentViewData) await ctx.loadCurrentViewData();
+        renderView();
+      } catch (err) {
+        toast(err.message, "err");
+      }
+    });
   });
   root.querySelector("#btn-go-stash")?.addEventListener("click", () => {
     state.stashToolsOpen = true;
@@ -246,6 +312,8 @@ export function renderBriefingView(root, ctx) {
   root.querySelectorAll("[data-goto-map]").forEach((btn) => {
     btn.addEventListener("click", () => {
       state.selectedMapId = btn.dataset.gotoMap;
+      state.focusQuestId = btn.dataset.focusQuest || "";
+      state.focusPinId = btn.dataset.focusPin || "";
       switchView("quests");
     });
   });

@@ -1,0 +1,24 @@
+[package]
+name = "pa-vision"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+pa-protocol = { path = "../pa-protocol" }
+pa-compositor = { path = "../pa-compositor" }
+pa-db = { path = "../pa-db" }
+base64 = "0.22"
+flate2 = "1.0"
+regex.workspace = true
+rusqlite.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+windows-sys.workspace = true
+windows = { version = "0.58", features = [
+    "Foundation",
+    "Foundation_Collections",
+    "Globalization",
+    "Graphics_Imaging",
+    "Media_Ocr",
+    "Storage_Streams",
+] }

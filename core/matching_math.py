@@ -58,8 +58,12 @@ def extract_fused_template_features(
     r = f_bgr[:, :, 2]
     luma = 0.114 * b + 0.587 * g + 0.299 * r
     masked_luma = luma[mask_bool]
-    if masked_luma.size >= 8:
-        p_lo, p_hi = np.percentile(masked_luma, (5.0, 95.0))
+    m_sz = int(masked_luma.size)
+    if m_sz >= 8:
+        k_lo = int(round(0.05 * (m_sz - 1)))
+        k_hi = int(round(0.95 * (m_sz - 1)))
+        part = np.partition(masked_luma, (k_lo, k_hi))
+        p_lo, p_hi = float(part[k_lo]), float(part[k_hi])
         if p_hi - p_lo > 4.0:
             luma_clamped = np.clip(luma, p_lo, p_hi)
             luma_norm = (luma_clamped - p_lo) * (255.0 / (p_hi - p_lo))
@@ -92,6 +96,75 @@ def extract_fused_template_features(
     if f_norm > 1e-6:
         fused /= f_norm
     return raw, fused
+
+
+def extract_fused_template_features_batch(
+    tmpls_bgr: np.ndarray,
+    mask_bool: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Vectorized batch version of ``extract_fused_template_features`` for ``(N, H, W, 3)`` templates."""
+    n = int(tmpls_bgr.shape[0])
+    m = int(np.sum(mask_bool))
+    if n == 0:
+        return (
+            np.empty((0, m, 3), dtype=np.float32),
+            np.empty((0, m * 6), dtype=np.float32),
+        )
+    f_bgr = tmpls_bgr.astype(np.float32)
+    raw = f_bgr[:, mask_bool, :]  # (N, M, 3)
+
+    # 1. Zero-mean BGR unit vectors (N, 3*M)
+    bgr_zm = (raw - np.mean(raw, axis=1, keepdims=True)).reshape(n, m * 3)
+    bgr_norm = np.linalg.norm(bgr_zm, axis=1, keepdims=True)
+    bgr_unit = np.divide(bgr_zm, np.maximum(bgr_norm, 1e-6), out=np.zeros_like(bgr_zm), where=bgr_norm > 1e-6)
+
+    # 2. Percentile-clamped luma gradient magnitude (N, M)
+    luma = 0.114 * f_bgr[:, :, :, 0] + 0.587 * f_bgr[:, :, :, 1] + 0.299 * f_bgr[:, :, :, 2]
+    masked_luma = luma[:, mask_bool]
+    if m >= 8:
+        k_lo = int(round(0.05 * (m - 1)))
+        k_hi = int(round(0.95 * (m - 1)))
+        part = np.partition(masked_luma, (k_lo, k_hi), axis=1)
+        p_lo = part[:, k_lo]
+        p_hi = part[:, k_hi]
+        span = p_hi - p_lo
+        valid_span = span > 4.0
+        p_lo_3 = p_lo[:, None, None]
+        p_hi_3 = p_hi[:, None, None]
+        scale_3 = np.where(valid_span, 255.0 / np.maximum(span, 1e-6), 1.0)[:, None, None]
+        luma_clamped = np.clip(luma, p_lo_3, p_hi_3)
+        luma_norm = np.where(valid_span[:, None, None], (luma_clamped - p_lo_3) * scale_3, luma)
+    else:
+        luma_norm = luma
+
+    pad = np.pad(luma_norm, ((0, 0), (1, 1), (1, 1)), mode="edge")
+    gx = 0.5 * (pad[:, 1:-1, 2:] - pad[:, 1:-1, :-2])
+    gy = 0.5 * (pad[:, 2:, 1:-1] - pad[:, :-2, 1:-1])
+    grad_masked = np.hypot(gx, gy)[:, mask_bool]
+    edge_zm = grad_masked - np.mean(grad_masked, axis=1, keepdims=True)
+    edge_norm = np.linalg.norm(edge_zm, axis=1, keepdims=True)
+    edge_unit = np.divide(edge_zm, np.maximum(edge_norm, 1e-6), out=np.zeros_like(edge_zm), where=edge_norm > 1e-6)
+
+    # 3. Exposure-normalized opponent chroma (N, 2*M)
+    denom = raw[:, :, 0] * 0.114 + raw[:, :, 1] * 0.587 + raw[:, :, 2] * 0.299 + 28.0
+    opp_rg = (raw[:, :, 2] - raw[:, :, 1]) / denom
+    opp_yb = (0.5 * (raw[:, :, 2] + raw[:, :, 1]) - raw[:, :, 0]) / denom
+    opp = np.stack((opp_rg, opp_yb), axis=2)
+    opp_zm = (opp - np.mean(opp, axis=1, keepdims=True)).reshape(n, m * 2)
+    opp_norm = np.linalg.norm(opp_zm, axis=1, keepdims=True)
+    opp_unit = np.divide(opp_zm, np.maximum(opp_norm, 1e-6), out=np.zeros_like(opp_zm), where=opp_norm > 1e-6)
+
+    fused = np.concatenate(
+        (
+            _SQ_BGR * bgr_unit,
+            _SQ_EDGE * edge_unit,
+            _SQ_OPP * opp_unit,
+        ),
+        axis=1,
+    ).astype(np.float32)
+    f_norm = np.linalg.norm(fused, axis=1, keepdims=True)
+    np.divide(fused, np.maximum(f_norm, 1e-6), out=fused, where=f_norm > 1e-6)
+    return raw.astype(np.float32), fused
 
 
 def fused_descriptor_dim(mask_pixel_count: int) -> int:

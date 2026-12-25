@@ -57,18 +57,24 @@ function Read-Hover($inputData, [ref]$patchOut, [ref]$frameOut) {
         # Do not OCR the surrounding desktop, description or equipment stats.
         $swOcr = [Diagnostics.Stopwatch]::StartNew()
         $title = [Drawing.Rectangle]::new($box[0], $box[1], $box[2], 39)
-        $lines = @(Read-Label $image $title $false)
+        function Join-WrappedBilingual($arr) {
+            if ($arr -and $arr.Count -eq 2 -and $arr[0] -match '\([A-Za-z]' -and $arr[0] -notmatch '\)' -and $arr[1] -match '\)') {
+                return @("$($arr[0].Trim()) $($arr[1].Trim())")
+            }
+            return $arr
+        }
+        $lines = Join-WrappedBilingual @(Read-Label $image $title $false)
         $other = @()
         if ($lines.Count -ne 1) {
-            $lines = @(Read-Label $image $title $false 2 $true)
+            $lines = Join-WrappedBilingual @(Read-Label $image $title $false 2 $true)
         }
         if ($lines.Count -ne 1) {
-            $lines = @(Read-Label $image $title $false 3 $true)
+            $lines = Join-WrappedBilingual @(Read-Label $image $title $false 3 $true)
         }
         if ($inputData.retry) {
-            $other = @(Read-Label $image $title $false 2 $true)
+            $other = Join-WrappedBilingual @(Read-Label $image $title $false 2 $true)
             if ($other.Count -ne 1 -or ($lines.Count -eq 1 -and $other[0] -eq $lines[0])) {
-                $other = @(Read-Label $image $title $false 3 $true)
+                $other = Join-WrappedBilingual @(Read-Label $image $title $false 3 $true)
             }
             if ($lines.Count -ne 1) { $lines = $other }
         }
@@ -141,83 +147,95 @@ function Read-SlotProbe($inputData) {
 [Console]::WriteLine('ready')
 $stream = [Console]::OpenStandardOutput()
 while ($null -ne ($request = [Console]::ReadLine())) {
-    $job = ConvertFrom-Json -InputObject $request
-    if ($job.probe) {
-        $result = Read-SlotProbe $job
-        [Console]::WriteLine((ConvertTo-Json -InputObject $result -Compress))
-        continue
-    }
-    if ($job.ocr_png) {
-        $swOcr = [Diagnostics.Stopwatch]::StartNew()
-        $ms = [IO.MemoryStream]::new([Convert]::FromBase64String($job.ocr_png))
-        $img = [Drawing.Bitmap]::new($ms)
-        try {
-            $lines = @(Read-Image $img)
-            $swOcr.Stop()
-            $result = @{lines=$lines; ocr_ms=[Math]::Round($swOcr.Elapsed.TotalMilliseconds, 2)}
-        } finally {
-            $img.Dispose()
-            $ms.Dispose()
+    $job = $null
+    try {
+        $job = ConvertFrom-Json -InputObject $request
+        if ($job.probe) {
+            $result = Read-SlotProbe $job
+            [Console]::WriteLine((ConvertTo-Json -InputObject $result -Compress))
+            continue
         }
-        [Console]::WriteLine((ConvertTo-Json -InputObject $result -Compress))
-        continue
-    }
-    $patchBytes = $null
-    $frameBytes = $null
-    $result = Read-Hover $job ([ref]$patchBytes) ([ref]$frameBytes)
-    $pixels = $null
-    if ($job.bag -and $result.line) {
-        # Read only the visible ordinary bag region (right split-screen first,
-        # then standalone top-left fallback), under the same focus and pointer
-        # checks as the tooltip. Never write a screenshot to disk.
-        $r = $job.bag
-        $p = $job.point
-        $fs = $job.full_size
-        $job.region = $r
-        $bag = Get-Frame $job {
-            [Hunger.Target]::Check($job.hwnd, $r[0], $r[1], $r[2], $r[3], $p[0], $p[1])
-        }
-        if ($bag) {
+        if ($job.ocr_png) {
+            $swOcr = [Diagnostics.Stopwatch]::StartNew()
+            $ms = [IO.MemoryStream]::new([Convert]::FromBase64String($job.ocr_png))
+            $img = [Drawing.Bitmap]::new($ms)
             try {
-                $raw = Get-ImageBytes $bag
-                $bo = $job.bag_origin
-                if ([Hunger.Tooltip]::HasBagHeader($raw, $bag.Width, $bag.Height, $bo[0], $bo[1], $fs[0], $fs[1], $false)) {
-                    $pixels = $raw
-                    $result.bytes = $pixels.Length
-                    $result.bag_side = 'right'
-                }
-            } finally { $bag.Dispose() }
-        } else { $result = @{reason='frame'}; $patchBytes = $null; $frameBytes = $null }
-        if ($result.line -and -not $pixels -and $job.bag_left) {
-            $r = $job.bag_left
-            $job.region = $r
-            $bag2 = Get-Frame $job {
-                [Hunger.Target]::Check($job.hwnd, $r[0], $r[1], $r[2], $r[3], $p[0], $p[1])
+                $lines = @(Read-Image $img)
+                $swOcr.Stop()
+                $result = @{lines=$lines; ocr_ms=[Math]::Round($swOcr.Elapsed.TotalMilliseconds, 2)}
+            } finally {
+                $img.Dispose()
+                $ms.Dispose()
             }
-            if ($bag2) {
-                try {
-                    $raw = Get-ImageBytes $bag2
-                    $lo = $job.bag_left_origin
-                    if ([Hunger.Tooltip]::HasBagHeader($raw, $bag2.Width, $bag2.Height, $lo[0], $lo[1], $fs[0], $fs[1], $true)) {
-                        $pixels = $raw
-                        $result.bytes = $pixels.Length
-                        $result.bag_side = 'left'
-                    }
-                } finally { $bag2.Dispose() }
-            } else { $result = @{reason='frame'}; $patchBytes = $null; $frameBytes = $null }
+            [Console]::WriteLine((ConvertTo-Json -InputObject $result -Compress))
+            continue
         }
-    }
-    if ($patchBytes) { $result.patch_bytes = $patchBytes.Length }
-    if ($frameBytes) { $result.frame_bytes = $frameBytes.Length }
-    [Console]::WriteLine((ConvertTo-Json -InputObject $result -Compress))
-    if ($pixels) { $stream.Write($pixels, 0, $pixels.Length) }
-    if ($patchBytes) { $stream.Write($patchBytes, 0, $patchBytes.Length) }
-    if ($frameBytes) { $stream.Write($frameBytes, 0, $frameBytes.Length) }
-    if ($pixels -or $patchBytes -or $frameBytes) {
-        $stream.Flush()
-        $pixels = $null
         $patchBytes = $null
         $frameBytes = $null
+        $result = Read-Hover $job ([ref]$patchBytes) ([ref]$frameBytes)
+        $pixels = $null
+        if ($job.bag -and $result.line) {
+            # Read only the visible ordinary bag region (right split-screen first,
+            # then standalone top-left fallback), under the same focus and pointer
+            # checks as the tooltip. Never write a screenshot to disk.
+            $r = $job.bag
+            $p = $job.point
+            $fs = $job.full_size
+            $job.region = $r
+            $bag = Get-Frame $job {
+                [Hunger.Target]::Check($job.hwnd, $r[0], $r[1], $r[2], $r[3], $p[0], $p[1])
+            }
+            if ($bag) {
+                try {
+                    $raw = Get-ImageBytes $bag
+                    $bo = $job.bag_origin
+                    if ([Hunger.Tooltip]::HasBagHeader($raw, $bag.Width, $bag.Height, $bo[0], $bo[1], $fs[0], $fs[1], $false)) {
+                        $pixels = $raw
+                        $result.bytes = $pixels.Length
+                        $result.bag_side = 'right'
+                    }
+                } finally { $bag.Dispose() }
+            } else { $result = @{reason='frame'}; $patchBytes = $null; $frameBytes = $null }
+            if ($result.line -and -not $pixels -and $job.bag_left) {
+                $r = $job.bag_left
+                $job.region = $r
+                $bag2 = Get-Frame $job {
+                    [Hunger.Target]::Check($job.hwnd, $r[0], $r[1], $r[2], $r[3], $p[0], $p[1])
+                }
+                if ($bag2) {
+                    try {
+                        $raw = Get-ImageBytes $bag2
+                        $lo = $job.bag_left_origin
+                        if ([Hunger.Tooltip]::HasBagHeader($raw, $bag2.Width, $bag2.Height, $lo[0], $lo[1], $fs[0], $fs[1], $true)) {
+                            $pixels = $raw
+                            $result.bytes = $pixels.Length
+                            $result.bag_side = 'left'
+                        }
+                    } finally { $bag2.Dispose() }
+                } else { $result = @{reason='frame'}; $patchBytes = $null; $frameBytes = $null }
+            }
+        }
+        if ($patchBytes) { $result.patch_bytes = $patchBytes.Length }
+        if ($frameBytes) { $result.frame_bytes = $frameBytes.Length }
+        [Console]::WriteLine((ConvertTo-Json -InputObject $result -Compress))
+        if ($pixels) { $stream.Write($pixels, 0, $pixels.Length) }
+        if ($patchBytes) { $stream.Write($patchBytes, 0, $patchBytes.Length) }
+        if ($frameBytes) { $stream.Write($frameBytes, 0, $frameBytes.Length) }
+        if ($pixels -or $patchBytes -or $frameBytes) {
+            $stream.Flush()
+            $pixels = $null
+            $patchBytes = $null
+            $frameBytes = $null
+        }
+    } catch {
+        if ([string]$_.Exception.Message -eq 'capture') { throw }
+        if ($job -and $job.probe) {
+            [Console]::WriteLine('{"probe":null}')
+        } elseif ($job -and $job.ocr_png) {
+            [Console]::WriteLine('{"lines":[],"ocr_ms":0}')
+        } else {
+            [Console]::WriteLine('{"reason":"frame"}')
+        }
     }
 }
 """

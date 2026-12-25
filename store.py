@@ -7,9 +7,16 @@ import hashlib
 import json
 from pathlib import Path
 import sqlite3
+import threading
 import zipfile
 
 from core.app_log import get_logger
+from core.canonical_dictionary import (
+    ensure_canonical_dictionary_schema,
+    sync_canonical_dictionary,
+    ue_candidate_hashes,
+)
+from core.item_locations import ensure_item_locations_schema
 from core.profession_cosmetics import ensure_profession_cosmetics_schema
 from economy import SCHEMA as ECONOMY_SCHEMA
 from inventory import SCHEMA as INVENTORY_SCHEMA
@@ -71,9 +78,19 @@ CREATE TABLE IF NOT EXISTS translation_history(ts TEXT DEFAULT CURRENT_TIMESTAMP
 """
 
 
+ICON_TEMPLATE_SETTINGS_KEYS = frozenset({
+    "slot.icons.v1",
+    "slot.tooltips.v1",
+    "vision_v2.templates.v1",
+    "vision_v2.wide_templates.v1",
+})
+
+
 class Store:
     def __init__(self, path, *, check_same_thread: bool = True):
         self.path = path
+        self._check_same_thread = bool(check_same_thread)
+        self._owner_thread_id = threading.get_ident()
         self.db = sqlite3.connect(path, check_same_thread=check_same_thread)
         self.db.row_factory = sqlite3.Row
         self.db.executescript(SCHEMA + INVENTORY_SCHEMA + ECONOMY_SCHEMA)
@@ -82,16 +99,46 @@ class Store:
         self.planner = Planner(self)
         self.migration_info = migrate(self.db, path)
         ensure_profession_cosmetics_schema(self.db, seed=True)
+        ensure_item_locations_schema(self.db, seed=(str(path) != ":memory:"))
         from core.ai_commander import ensure_ai_commander_schema
 
         ensure_ai_commander_schema(self.db)
+        ensure_canonical_dictionary_schema(self.db)
+        if str(path) != ":memory:":
+            with self.db:
+                sync_canonical_dictionary(self.db, propagate_to_catalog=False)
         self._cache_version = 0
+        self.icon_template_version = 0
         self.profile_epoch = 0
         self._profile_listeners = []
         self.profiles = ProfileManager(self)
         self.active_profile_id = self._restore_active_profile_id()
         self._rec_cache = ProfileRecommendationCache(self)
         self._db_data_version = self._query_data_version()
+        self._external_change_seq = 0
+        self._consumer_change_seq: dict[str, int] = {}
+        self._icon_template_sig = self._query_icon_template_sig()
+
+    def _query_icon_template_sig(self) -> tuple:
+        try:
+            rows = self.db.execute(
+                """SELECT k, v
+                   FROM settings
+                   WHERE k IN ('slot.icons.v1','slot.tooltips.v1','vision_v2.templates.v1','vision_v2.wide_templates.v1')
+                   ORDER BY k"""
+            ).fetchall()
+            act_cnt = int(self.db.execute("SELECT COUNT(*) FROM items WHERE active=1").fetchone()[0])
+            digests = tuple(
+                (
+                    str(r[0]),
+                    len(str(r[1] or "")),
+                    hashlib.blake2b(str(r[1] or "").encode("utf-8"), digest_size=8).hexdigest(),
+                )
+                for r in rows
+            )
+            return (act_cnt, digests)
+        except sqlite3.Error:
+            return ()
 
     def _query_data_version(self) -> int:
         try:
@@ -100,29 +147,46 @@ class Store:
         except sqlite3.Error:
             return 0
 
-    def sync_external_changes(self) -> bool:
-        """Detect writes made by another process (e.g. START.bat <-> START_WEB.bat) via PRAGMA data_version.
-
-        Returns True when external changes were detected and in-memory caches were invalidated.
-        """
+    def _poll_external_data_version(self) -> bool:
+        """Advance internal `_external_change_seq` and invalidate caches when another connection wrote to SQLite."""
         ver = self._query_data_version()
         if ver == self._db_data_version:
             return False
         self._db_data_version = ver
-        new_pid = self._restore_active_profile_id()
-        if new_pid != self.active_profile_id:
-            self.active_profile_id = new_pid
-            self.profile_epoch += 1
-        self.invalidate_caches()
+        self._external_change_seq = int(getattr(self, "_external_change_seq", 0)) + 1
+        if hasattr(self, "_restore_active_profile_id"):
+            new_pid = self._restore_active_profile_id()
+            if new_pid != self.active_profile_id:
+                self.active_profile_id = new_pid
+                self.profile_epoch += 1
+        new_icon_sig = self._query_icon_template_sig()
+        if new_icon_sig != self._icon_template_sig:
+            self._icon_template_sig = new_icon_sig
+            self.icon_template_version += 1
+        if hasattr(self, "invalidate_caches"):
+            self.invalidate_caches()
         _LOG.info(
-            "External SQLite write detected (data_version=%d, active_profile=%d); caches reloaded",
-            ver, self.active_profile_id,
+            "External SQLite write detected (data_version=%d, seq=%d, active_profile=%d); caches reloaded",
+            ver, self._external_change_seq, self.active_profile_id,
         )
+        return True
+
+    def sync_external_changes(self, consumer: str = "default") -> bool:
+        """Detect writes made by another process/connection per `consumer` so pollers never steal events."""
+        self._poll_external_data_version()
+        seq = int(getattr(self, "_external_change_seq", 0))
+        cdict = getattr(self, "_consumer_change_seq", None)
+        if cdict is None:
+            cdict = {}
+            self._consumer_change_seq = cdict
+        if cdict.get(consumer, 0) == seq:
+            return False
+        cdict[consumer] = seq
         return True
 
     def db_revision_token(self) -> str:
         """Compact cross-process revision signature for lightweight Web UI auto-refresh."""
-        self.sync_external_changes()
+        self._poll_external_data_version()
         try:
             q_cnt = int(
                 self.db.execute(
@@ -194,6 +258,9 @@ class Store:
 
     def set(self, k, v):
         self.db.execute("INSERT OR REPLACE INTO settings VALUES(?,?)", (k, str(v)))
+        if k in ICON_TEMPLATE_SETTINGS_KEYS:
+            self.icon_template_version += 1
+            self._icon_template_sig = self._query_icon_template_sig()
 
     def alias(self, id, name):
         if name:
@@ -259,8 +326,11 @@ class Store:
 
             reapply_custom_items(self)
             sync_catalog_objectives(self)
+            sync_canonical_dictionary(self.db, propagate_to_catalog=False)
             self.set("item_source_sha", hashlib.sha256(raw).hexdigest())
             self.db.execute("INSERT INTO history(kind,detail) VALUES(?,?)", ("items", str(len(ids))))
+        self.icon_template_version += 1
+        self._icon_template_sig = self._query_icon_template_sig()
         self.invalidate_caches()
         return len(ids)
 
@@ -288,12 +358,16 @@ class Store:
                 s = split_bilingual(t)
                 if s:
                     idx[norm(s[1])].append((key, h))
+        by_hash = collections.defaultdict(list)
+        for key, (h, _t) in records.items():
+            by_hash[int(h)].append((key, int(h)))
         matched = changed = 0
         missing = []
         ambiguous = []
         with self.db:
             for item in allrows:
                 id, en, old = item["id"], item["en"], item["ko"]
+                used_hash_fallback = False
                 if bi:
                     keys = idx.get(norm(en), [])
                 else:
@@ -301,6 +375,13 @@ class Store:
                         ((r["ns"], r["k"]), r["source_hash"])
                         for r in self.db.execute("SELECT * FROM loc_keys WHERE id=?", (id,))
                     ]
+                    if not keys:
+                        for cand_h in ue_candidate_hashes(en):
+                            if cand_h in by_hash:
+                                pref = [kh for kh in by_hash[cand_h] if kh[0][0] in ("", "Herbs")]
+                                keys = pref if pref else by_hash[cand_h]
+                                used_hash_fallback = True
+                                break
                 valid = [
                     (key, h, records[key][1]) for key, h in keys if key in records and records[key][0] == h
                 ]
@@ -318,7 +399,7 @@ class Store:
                     missing.append(en)
                     continue
                 matched += 1
-                if bi:
+                if bi or used_hash_fallback:
                     self.db.execute("DELETE FROM loc_keys WHERE id=?", (id,))
                     for (ns, k), h, _ in valid:
                         self.db.execute("INSERT OR IGNORE INTO loc_keys VALUES(?,?,?,?)", (id, ns, k, h))
@@ -334,6 +415,9 @@ class Store:
             if not matched:
                 raise ValueError("번역 매핑 0건: 최초 한영 병기판 ZIP이 필요합니다.")
             index_patch_titles(self, records, korean, bi, allrows)
+            dict_sync = sync_canonical_dictionary(
+                self.db, records, patch_hash=digest, propagate_to_catalog=True
+            )
             self.set("loc_hash", digest)
             self.set("loc_unresolved", json.dumps(missing + ambiguous, ensure_ascii=False))
             self.set("loc_mode", mode)
@@ -379,33 +463,69 @@ class Store:
             )
         )
 
-    def count(self, id, place):
-        """Read active character's stash/bag count (None = unknown, never 0)."""
+    def _safe_pocket_key(self, profile_id: int | None = None) -> str:
+        pid = self.active_profile_id if profile_id is None else int(profile_id)
+        return f"stash.safe_pocket.p{pid}.v1"
+
+    def safe_pocket_map(self, profile_id: int | None = None) -> dict[str, int]:
+        raw = self.get(self._safe_pocket_key(profile_id), "{}")
+        try:
+            data = json.loads(raw or "{}")
+            if isinstance(data, dict):
+                return {
+                    str(k): int(v)
+                    for k, v in data.items()
+                    if isinstance(v, int) and not isinstance(v, bool) and v >= 0
+                }
+        except Exception:
+            pass
+        return {}
+
+    def count(self, id, place, *, profile_id: int | None = None):
+        """Read active character's stash/bag/safe_pocket count (None = unknown, never 0)."""
+        pid = self.active_profile_id if profile_id is None else int(profile_id)
         if place == "shared_stash":
             qty, _ = self.profiles.get_shared_stash(id)
             return qty
+        if place == "safe_pocket":
+            return self.safe_pocket_map(pid).get(id)
         r = self.db.execute(
             "SELECT owned_qty FROM HA_StashInventory WHERE profile_id=? AND item_id=? AND location=?",
-            (self.active_profile_id, id, place),
+            (pid, id, place),
         ).fetchone()
         if r is not None:
             return int(r[0])
         # Legacy fallback ONLY for legacy profile if raw SQL inserted into `stock`.
-        if self.profiles.active().is_legacy:
+        if pid == self.active_profile_id and self.profiles.active().is_legacy:
             r2 = self.db.execute("SELECT qty FROM stock WHERE id=? AND place=?", (id, place)).fetchone()
             if r2 is not None:
                 return int(r2[0])
         return None
 
-    def put(self, id, place, qty):
-        """Write active character's stash/bag count (or delete when qty is None)."""
-        if place not in ("stash", "bag"):
+    def put(self, id, place, qty, *, profile_id: int | None = None, _commit: bool = True):
+        """Write active character's stash/bag/safe_pocket count (or delete when qty is None)."""
+        if place not in ("stash", "bag", "safe_pocket"):
             raise ValueError("수량 오류")
         if qty is not None and (type(qty) is not int or not 0 <= qty <= 1000000):
             raise ValueError("수량 오류")
-        pid = self.active_profile_id
-        is_legacy = self.profiles.active().is_legacy
-        with self.db:
+        pid = self.active_profile_id if profile_id is None else int(profile_id)
+        if place == "safe_pocket":
+            cur_map = self.safe_pocket_map(pid)
+            if qty is None:
+                cur_map.pop(str(id), None)
+            else:
+                cur_map[str(id)] = int(qty)
+            raw_json = json.dumps(cur_map, ensure_ascii=False, separators=(",", ":"))
+            if _commit:
+                with self.db:
+                    self.set(self._safe_pocket_key(pid), raw_json)
+                self.invalidate_caches()
+            else:
+                self.set(self._safe_pocket_key(pid), raw_json)
+            return
+        is_legacy = pid == self.active_profile_id and self.profiles.active().is_legacy
+
+        def _exec_write() -> None:
             if qty is None:
                 self.db.execute(
                     "DELETE FROM HA_StashInventory WHERE profile_id=? AND item_id=? AND location=?",
@@ -424,7 +544,13 @@ class Store:
                 )
                 if is_legacy:
                     self.db.execute("INSERT OR REPLACE INTO stock(id,place,qty) VALUES(?,?,?)", (id, place, qty))
-        self.invalidate_caches()
+
+        if _commit:
+            with self.db:
+                _exec_write()
+            self.invalidate_caches()
+        else:
+            _exec_write()
 
     def pref(self, id):
         r = self.db.execute(
@@ -438,12 +564,13 @@ class Store:
             return self.db.execute("SELECT * FROM preferences WHERE id=?", (id,)).fetchone()
         return None
 
-    def save_pref(self, id, target, locked, known):
+    def save_pref(self, id, target, locked, known, *, _commit: bool = True):
         if target is not None and (type(target) is not int or not 0 <= target <= 1000000):
             raise ValueError("목표 수량 오류")
         pid = self.active_profile_id
         is_legacy = self.profiles.active().is_legacy
-        with self.db:
+
+        def _exec_pref() -> None:
             self.db.execute(
                 """INSERT INTO HA_ProfilePreference(
                     profile_id, item_id, custom_target_qty, locked, recipe_known, manual_rule, updated_at
@@ -461,7 +588,13 @@ class Store:
                     "INSERT OR REPLACE INTO preferences VALUES(?,?,?,?)",
                     (id, target, int(bool(locked)), int(bool(known))),
                 )
-        self.invalidate_caches()
+
+        if _commit:
+            with self.db:
+                _exec_pref()
+            self.invalidate_caches()
+        else:
+            _exec_pref()
 
     def recommend(self, item_id: str, high_price: int = DEFAULT_PRICE):
         """Single unified recommendation API shared across UI, hover, swaps, and diagnostics."""

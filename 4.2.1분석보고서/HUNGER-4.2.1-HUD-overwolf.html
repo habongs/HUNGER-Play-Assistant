@@ -1,0 +1,319 @@
+<!doctype html><html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>HUNGER 4.2.1 × Overwolf | HUD 성능 비교</title>
+<style>
+:root{--pine:#103935;--green:#11675a;--line:#d3ddd7;--gray:#526460;--light:#eef4ef}*{box-sizing:border-box}html{scroll-padding-top:74px}body{margin:0;font:16px/1.83 "Malgun Gothic","맑은 고딕",sans-serif;background:#f2f3ee;color:#1e3331;word-break:keep-all;overflow-wrap:anywhere}a{color:var(--green);text-underline-offset:4px}header,main,footer{max-width:1080px;margin:auto}header{background:var(--pine);padding:36px 6% 40px;color:#fbfcf7;border-bottom:5px solid #d9af65}header div,.num{font:600 13px/1.6 Consolas,monospace;letter-spacing:1px;color:#ffdc9a}header b{float:right}h1{margin:31px 0 18px;font-size:clamp(30px,4vw,46px);line-height:1.3;letter-spacing:-1.9px}header p{margin:0 0 26px;max-width:780px;color:#e8eeea;font-size:17px}header a{font-size:14px;color:#ffdd9b;margin-right:22px;display:inline-block}nav{background:#fff;position:sticky;top:0;z-index:1;border-bottom:1px solid var(--line);overflow-x:auto}nav div{max-width:1010px;margin:auto;display:flex;align-items:center;justify-content:space-between;min-width:max-content;gap:18px;padding:12px 20px}nav a{text-decoration:none;font-size:14px;font-weight:700}button{cursor:pointer;border-radius:6px;padding:6px 13px;border:1px solid #aabcb6;background:#fff;color:var(--pine);font:inherit;font-size:13px}button[aria-pressed=true],button:hover{background:var(--pine);color:white}section{margin-top:18px;background:#fffefa;padding:clamp(23px,5vw,57px) clamp(19px,5vw,60px);border:1px solid var(--line)}.num{color:var(--green);margin-bottom:10px}h2,h3{color:var(--pine);line-height:1.45;letter-spacing:-.7px}h2{font-size:clamp(24px,3vw,31px);margin:0 0 23px}h3{font-size:21px;margin:34px 0 10px}p{margin:15px 0}strong{color:#0b5045}code{font: .91em/1.45 Consolas,"Malgun Gothic",monospace;background:#eff1ea;padding:2px 4px;border-radius:3px}ul{padding-left:22px}li{margin-top:10px}.tbl{overflow:auto;margin:24px 0}table{border-collapse:collapse;width:100%;font-size:14.5px;min-width:620px;line-height:1.7}th,td{text-align:left;padding:12px 15px;vertical-align:top;border-bottom:1px solid var(--line)}th{background:var(--pine);color:white}td:first-child{font-weight:700;color:var(--pine);min-width:115px}tr:nth-child(even){background:#f3f7f3}#s2 td:first-child{min-width:124px}#s2 td:nth-child(2){width:44%}#s1 p:first-of-type{border-left:4px solid var(--green);padding:17px 22px;background:var(--light)}.graph{padding:22px;background:var(--light);border-radius:10px;margin:22px 0}.ctrl{display:flex;align-items:center;gap:6px}.ctrl span{font-size:14px;font-weight:700;margin-right:6px}.plots{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:35px}.plots h3{font-size:17px;margin:24px 0 10px}.plot{margin:10px 0 17px}.label{display:flex;justify-content:space-between;line-height:1.5;font-size:14px;margin:0 0 7px}.track{height:11px;background:#d5e4dd;border-radius:2px}.track b{display:block;background:#8c6936;height:100%;border-radius:2px}.plot+.plot b{background:#4c9982}.plot:last-child b{background:#0a6759}.graph small{font-size:13px;color:var(--gray)}footer{padding:22px;color:var(--gray);font-size:14px}footer a{float:right}
+@media(max-width:670px){.plots{grid-template-columns:1fr;gap:0}header b{float:none;display:block}header{padding:26px 22px}h1{letter-spacing:-1.6px;margin-top:20px}body{font-size:15px}header p{font-size:15px}section{margin-top:10px}.graph{padding:15px}table{font-size:14px}.ctrl span{display:none}}
+@media print{nav,button,footer{display:none}header,section{border:0;margin:0;padding:10px;background:white;color:black}header *,header div,header a,header p{color:#123e39}tr,.graph{break-inside:avoid}table{font-size:10pt;min-width:0}th{background:white;color:black}td,th{padding:6px}body{font-size:11pt}h3,h2{break-after:avoid}.tbl{overflow:visible}}
+</style></head><body id="top"><header><div>HUNGER &nbsp; / &nbsp; PLAY ASSISTANT <b>4.2.1-NATIVE &nbsp; × &nbsp; OVERWOLF</b></div>
+<h1>시야를 돌릴 때<br>HUD는 어디서 시간을 쓸까?</h1>
+<p>Overwolf의 공유 텍스처는 출력 비용을 줄인다. 현재 엔진에서는 닫힌 지도 감지와 방향 판독에서도 비용이 발생한다. 두 경로를 분리해 확인한 뒤 합성기 교체를 결정하는 편이 좋다.</p>
+<a href="#s1">게임 안에서 바로 비교하기</a><a href="#s4">Rust 측정 결과 보기</a><a href="HUNGER-4.2.1-HUD-bench.zip">검증 자료 ZIP ↓</a></header>
+<nav><div><a href="#s1">01 빠른 진단</a><a href="#s2">02 Overwolf 비교</a><a href="#s3">03 코드 분석</a><a href="#s4">04 분리 측정</a><a href="#s5">05 적용 순서</a><button onclick="window.print()">인쇄</button></div></nav>
+<main><section id="s1"><div class="num">01 / 05</div><h2>지금 할 수 있는 가장 빠른 원인 분리</h2><p><strong>게임 안에서 지도를 닫고 나침반을 유지한 채 <code>Alt + ]</code>로 지도 자동 감지만 수동으로 바꾼다.</strong> 전환 토스트와 설정 저장이 끝난 뒤 같은 장소에서 시야를 좌우로 돌려 본다. 수동 모드에서도 <code>]</code>로 지도 핀을 직접 켤 수 있다. 비교를 마치면 원래 자동 감지 설정을 복원한다.</p>
+<p>기본키 기준이다. <code>web_ui/settings_drawer.js:196–202</code>의 ‘인게임 지도(M) 열 때 지도 오버레이 자동 표시’와 ‘상단 방향 HUD (나침반) 오버레이’를 따로 바꿀 수도 있다. 단축키 처리는 <code>pa-app/src/overlay_runtime.rs:2964–2998</code>, 설정 반영은 <code>pa-app/src/http_api.rs:1255–1260</code>에서 확인했다.</p>
+<div class="tbl" tabindex="0"><table>
+<thead>
+<tr>
+<th>회전 중 결과</th>
+<th>다음 검사</th>
+<th>먼저 검토할 변경</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>자동 감지를 수동으로 바꾸면 개선</td>
+<td>자동 감지만 켠 조건에서 재확인</td>
+<td>게임 화면 전체 캡처 빈도 및 판별 영역 축소</td>
+</tr>
+<tr>
+<td>나침반을 꺼야 개선</td>
+<td>고정 표본 그리기와 방향 읽기만 각각 실행</td>
+<td>텍스트 재사용과 판독 최적화를 따로 평가</td>
+</tr>
+<tr>
+<td>게임은 매끄러운데 화살표만 늦음</td>
+<td>표본 시각, 검출 실패, 보간, 재표시 기록</td>
+<td>오래된 표본 폐기와 시간 기반 보간</td>
+</tr>
+<tr>
+<td>지도를 열어 끌 때만 끊김</td>
+<td>같은 지도에서 핀 OFF / ON 비교</td>
+<td>지도와 툴팁 분리, 이동·확대 시 재사용</td>
+</tr>
+<tr>
+<td>둘 다 꺼도 마우스를 돌릴 때만 끊김</td>
+<td>전체 기능 OFF, 앱 종료, 다른 오버레이·녹화·폴링 조건 대조</td>
+<td>게임 자체 부하, 표시 모드, 다른 앱과의 상호작용 확인</td>
+</tr>
+</tbody>
+</table></div>
+<p>빠른 비교는 원인 후보를 줄이기 위한 절차다. 체감만으로 확정하지 말고 05장의 측정 조건과 함께 사용한다.</p></section><section id="s2"><div class="num">02 / 05</div><h2>Overwolf가 해결한 구간과 남아 있는 문제</h2><p>Overwolf도 <a rel="noopener noreferrer" target="_blank" href="https://support.overwolf.com/support/solutions/articles/9000184425-performance-issues-fps-cpu-memory-">성능 문제 지원 문서</a>에서 FPS 하락, 녹화 부하, 타 오버레이 충돌, 마우스 보고율을 다룬다. 모든 앱과 게임에서 드롭이 사라졌다는 근거는 없다. 아래는 공개된 기능과 개발 권고를 구분한 비교다.</p>
+<div class="tbl" tabindex="0"><table>
+<thead>
+<tr>
+<th>구간</th>
+<th>공식 문서에서 확인한 내용</th>
+<th>4.2.1에 적용할 판단</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>표시 영역</td>
+<td><a rel="noopener noreferrer" target="_blank" href="https://dev.overwolf.com/ow-native/guides/dev-tools/windows/general-tips-for-using-windows/">Overwolf Native 창 설계</a>는 대부분 투명한 전체 화면 창을 피하고 작은 창을 권장한다.</td>
+<td>나침반은 이미 얇은 창이다. 큰 이득 후보는 전체 지도와 작은 툴팁을 한 장에 합치는 경로다.</td>
+</tr>
+<tr>
+<td>오버레이 전달</td>
+<td><a rel="noopener noreferrer" target="_blank" href="https://dev.overwolf.com/ow-electron/reference/examples/overlay/shared-texture-rendering/">ow-electron 공유 텍스처</a>는 기본 CPU 픽셀 복사 경로에 더해 39.8.10 이상에서 지원 조건을 만족하는 창에 GPU 텍스처 전달을 선택할 수 있다.</td>
+<td>외부 Rust 창에 이 설정을 붙일 수는 없다. D3D11 텍스처에 배지를 보관하고 변환만 갱신하는 방식을 별도 시험한다.</td>
+</tr>
+<tr>
+<td>실패 복구</td>
+<td>같은 문서는 그래픽 API의 지원 여부와 현재 창에서 실제 활성화됐는지를 나눈다. 활성화할 수 없으면 CPU 경로로 복귀한다.</td>
+<td>사용자가 선택한 방식, 실제 방식, 복귀 사유와 시간을 따로 기록한다. 공유 텍스처 경로에서 투명 영역의 입력 처리도 달라질 수 있으므로 클릭 통과를 검증한다.</td>
+</tr>
+<tr>
+<td>데이터 수집</td>
+<td><a rel="noopener noreferrer" target="_blank" href="https://dev.overwolf.com/ow-native/reference/games/events/">게임 이벤트 API</a>는 지원 게임에서 제공되는 이벤트를 구독한다. 게임마다 제공 범위가 다르다.</td>
+<td>HUNGER의 실시간 방위나 지도 열림 이벤트가 제공된다고 가정할 수 없다. 허용된 이벤트가 있는 게임에만 사용하고 나머지는 화면 관측을 최소화한다.</td>
+</tr>
+<tr>
+<td>진단</td>
+<td><a rel="noopener noreferrer" target="_blank" href="https://dev.overwolf.com/ow-native/guides/test-your-app/ow-logs/overlay-game-html/">Overwolf 로그 안내</a>는 해상도·창 모드·렌더 API·성공 여부·공존 상황을 구분한다.</td>
+<td>기능 ON만 저장하면 실패하거나 느린 경로로 복귀했을 때 알 수 없다. 실제 호출 시간과 결과를 저장한다.</td>
+</tr>
+</tbody>
+</table></div>
+<p><strong>출력과 입력은 서로 반대 방향이다.</strong> 공유 텍스처가 줄이는 비용은 앱에서 그린 오버레이를 게임에 넘기는 비용이다. 4.2.1이 게임 화면을 가져와 방향을 추정하는 작업은 남는다. 4.2.1의 단독 실행 경로는 이미 프로세스 내부에서 데이터가 전달되므로 사이드카의 공유 메모리만 손봐도 이 경로에는 효과가 없다.</p></section><section id="s3"><div class="num">03 / 05</div><h2>4.2.1에서 회전과 맞물리는 네 지점</h2><p>이 장에서 <code>R</code>은 <code>native_engine/crates/pa-app/src/overlay_runtime.rs</code>다. 프로젝트와 보존한 4.2.1 소스 288개 파일의 해시를 다시 대조했고 모두 일치했다. 배포 EXE 해시 앞 12자리는 <code>d35f4a644f55</code>다.</p>
+<h3>① 지도 닫힘 상태에서도 화면 전체를 읽는다</h3>
+<p><code>R:3350–3381, 1895–1942</code>의 자동 지도 감지는 지도 닫힘·커서 없음에서 750ms, 커서 표시 시 260ms, M 직후 최대 2.4초 동안 100ms, 지도 열림 시 55ms 간격을 기준으로 요청한다. 지도 드래그 중이거나 이전 작업이 진행 중이면 요청을 건너뛸 수 있다. <strong>48×27 축소본을 만드는 시점은 게임 화면 전체를 복사한 다음이다.</strong> 지도가 닫혀 있으면 <code>!cur_map_vis</code>로 인해 축소본 일치에 따른 조기 종료도 건너뛴다.</p>
+<p><code>R:158–228</code>에서 DIB를 크기별로 재사용하지만 <code>GetDC → BitBlt → 새 Vec → 행별 복사</code>가 남는다. 이 단독 실행 경로는 <code>pa-capture</code>의 사이드카 함수와 다르다. 한 번에 복사하는 유효 이미지 크기는 아래와 같다.</p>
+<div class="tbl" tabindex="0"><table>
+<thead>
+<tr>
+<th>대상</th>
+<th style="text-align: right;">1920×1080</th>
+<th style="text-align: right;">3840×2160</th>
+<th>발생 조건</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>지도 감지 BGR 입력</td>
+<td style="text-align: right;">6.22 MB</td>
+<td style="text-align: right;">24.88 MB</td>
+<td>게임 화면 전체를 읽는 요청마다</td>
+</tr>
+<tr>
+<td>지도 핀 BGRA 출력</td>
+<td style="text-align: right;">8.29 MB</td>
+<td style="text-align: right;">33.18 MB</td>
+<td>표시 변경으로 전체 창을 다시 제출할 때</td>
+</tr>
+<tr>
+<td>나침반 BGR 입력</td>
+<td style="text-align: right;">0.228 MB</td>
+<td style="text-align: right;">0.636 MB</td>
+<td>883×86 또는 1,766×120 영역</td>
+</tr>
+<tr>
+<td>나침반 BGRA 출력</td>
+<td style="text-align: right;">0.155 MB</td>
+<td style="text-align: right;">0.622 MB</td>
+<td>883×44 또는 1,766×88 영역</td>
+</tr>
+</tbody>
+</table></div>
+<p>표의 MB는 10진 단위이며 패딩·드라이버 내부 전송을 제외한 계산값이다. 용량만으로 스톨의 원인을 정할 수 없다. 750ms 간격의 감지가 회전 내내 지속되는 낮은 FPS를 혼자 설명하기도 어렵다. 해당 간격과 긴 프레임의 시각이 겹치는지 본다.</p>
+<p><strong>수정안</strong>　M·커서 변화로 감지 우선순위를 올리고 평상시에는 지도 고유 UI가 나타나는 작은 후보 영역을 먼저 읽는다. 후보가 잡히거나 수동 확인이 들어올 때 전체를 읽는다. 한 번 포착한 지도 사각형은 <code>pa-vision/src/map_detect.rs:903</code>의 재검출 대신 전달한다. 어두운 지도·다른 키 설정·확대 상태의 누락률도 비교한다.</p>
+<h3>② 나침반과 지도가 같은 인식 워커를 쓴다</h3>
+<p><code>R:1702, 1861–1904, 2245–2258</code>은 화면 표시와 인식을 분리하지만 나침반과 지도 요청이 같은 워커에서 순차 처리된다. 같은 종류의 요청은 진행 중 플래그로 제한된다. 이미 실행되는 지도 인식 때문에 새 방향을 기다릴 수 있다. 나침반은 화면 위 글자 모양을 정규화 상관계수로 비교해 720개 방위 후보를 평가한다. WinRT OCR을 매번 부르는 구조가 아니다.</p>
+<p><code>R:3999–4025</code>는 최소 85ms 간격으로 방향을 요청하며 표시 루프는 12ms 대기와 계산을 거친다. 새 방향은 이론상 초당 약 11.8회 이하이고, 표시할 때 남은 오차의 24%를 따라간다. 새 목표가 고정돼도 오차가 10% 이하가 되려면 일반적으로 9번 갱신해야 한다. 첫 갱신부터 아홉 번째까지 이상적 12ms 간격에서 약 96ms가 더 걸린다. 방향 판독 시간과 큐 대기는 별도다.</p>
+<p><code>R:2407–2415, 4124–4127</code>에서 판독 결과가 비면 목표를 없애고 HUD를 숨긴다. 이후 성공 시 이전 표시 각도에서 따라갈 수 있다. <strong>재검출 실패와 창 숨김 반복은 깜빡임 후보</strong>다. 관측 시각·실패 연속 횟수·최종 표시 시각을 기록하고 오래된 방향은 숨긴다. 재획득 시 만료된 각도에서 보간하지 않는다. 시간 기반 보간은 경과 시간에 따라 가중치를 정해 표시 주기 변화에 대응한다.</p>
+<h3>③ 재사용 기능은 이미 있지만 호출부가 무력화한다</h3>
+<p><code>pa-compositor/src/lib.rs:112–116, 249–297</code>에는 동일 크기 DIB 재사용과 같은 번호의 업로드 생략이 있다. 그런데 <code>R:4031–4127</code>이 새 캔버스를 만들고 매번 <code>seq_gen</code>을 증가시킨다. 정지 상태나 다섯 마커가 모두 ±72° 밖인 경우도 방향값만 있으면 투명한 장면까지 제출할 수 있다. <a rel="noopener noreferrer" target="_blank" href="https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-updatelayeredwindow">Windows 문서</a>에 따르면 <code>UpdateLayeredWindow</code>는 해당 창 전체를 갱신한다.</p>
+<p><code>pa-compositor/src/canvas.rs:224–337</code>에서 문자열 측정과 실제 그리기가 각각 DC·폰트를 만들고 측정한다. 마커 5개가 모두 보이면 한 장에 최대 DC 10개, 폰트 10개, 문자 DIB 5개를 생성한다. 회전 시 같은 글자가 옆으로 이동하는 상황에 낭비가 크다.</p>
+<p><strong>수정안</strong>　좌표를 반올림한 뒤 마커 순서·정렬 강조·문구·거리·색·배율·크기를 키로 쓴다. 실제 픽셀과 창 위치가 그대로면 제출 함수 자체를 건너뛴다. 동일 번호를 넘기는 것만으로는 <code>SetWindowPos</code>가 남는다. 바깥으로 나간 마커만 남으면 한 번 숨긴다. 숨김 후 재표시·DPI 변경·장치 복구 때는 캐시를 무효화한다. 회전 중에는 글자 마스크와 캔버스를 재사용한다.</p>
+<h3>④ 지도 드래그와 3D 회전은 별개다</h3>
+<p><code>R:3526–3540, 3947–3957</code>에서 지도 표시 분기는 나침반을 숨기고 다음 루프로 간다. 양쪽의 최대 비용을 합쳐 회전 중 비용이라고 계산할 수 없다. 지도는 변경 검사가 있지만 <code>R:3585–3668</code>에서 핀 복제·투영·충돌 처리가 먼저 이루어진다. 카메라 이동이나 마우스가 올라간 핀이 바뀌면 전체 크기 캔버스를 다시 만든다. 플레이어 화살표가 검출되면 <code>R:2438–2465</code>의 표시 스레드가 저장소 잠금을 기다리며 설정·핀을 갱신할 수도 있다.</p>
+<p><strong>수정안</strong>　고정 안내와 작은 툴팁을 별도 갱신하고, 같은 확대율의 이동은 기존 핀 묶음의 위치만 변환한다. 화면 경계 밖 마커와 겹침 재배치는 이동 종료나 경계 통과 시 재계산한다. 플레이어 좌표 변경만으로 DB를 다시 읽지 않도록 핀과 좌표를 분리한다.</p></section><section id="s4"><div class="num">04 / 05</div><h2>실제 Rust 코드로 분리해 측정한 결과</h2><p>Windows · Ryzen 5 5600X · Rust 1.101.0 release · 1080p 기준. 현재판 소스에서 판독 함수와 그리기 본문을 추출해 별도 프로그램에서 실행했다. 원본과 시험본의 실행 순서를 여섯 가지로 교차했다. <strong>실제 게임·화면 캡처·창 제출·DWM 합성은 측정에 포함되지 않는다.</strong> 막대는 각 작업 내부에서만 비교한다.</p>
+<div class="graph"><div class="ctrl"><span>측정 지표</span><button data-v="a" aria-pressed="true">중앙값</button><button data-v="b" aria-pressed="false">p95</button><button data-v="c" aria-pressed="false">p99</button></div><div class="plots"><div class="metric"><h3>방향 판독 · 1회</h3><div class="plot" data-a="6.4706" data-b="7.934699999999999" data-c="10.094700000000001"><div class="label">현재판<strong>6.471 ms</strong></div><div class="track"><b style="width:100.00%"></b></div></div><div class="plot" data-a="4.0483" data-b="4.5779" data-c="4.7511"><div class="label">범위 제한<strong>4.048 ms</strong></div><div class="track"><b style="width:62.56%"></b></div></div><div class="plot" data-a="1.6764000000000001" data-b="2.1125" data-c="2.4949"><div class="label">범위 + 배치 변경<strong>1.676 ms</strong></div><div class="track"><b style="width:25.91%"></b></div></div></div><div class="metric"><h3>그리기 · 마커 5개</h3><div class="plot" data-a="0.7541" data-b="1.1204" data-c="1.2801"><div class="label">현재판<strong>0.754 ms</strong></div><div class="track"><b style="width:100.00%"></b></div></div><div class="plot" data-a="0.0645" data-b="0.0988" data-c="0.1198"><div class="label">글자와 캔버스 재사용<strong>0.065 ms</strong></div><div class="track"><b style="width:8.55%"></b></div></div></div></div><small>각 그래프에서 현재판 시간을 100%로 두었다. 짧을수록 처리 시간이 적다.</small></div>
+<h3>방향 판독</h3>
+<p><code>pa-vision/src/compass.rs:153–245</code>는 폭 442의 축소 이미지에서 글자 폭 28을 제외한 414개 가로 위치를 검사한다. 마지막 투표에서 쓰는 위치는 중심에서 약 ±119픽셀 이내에 제한된다. 시험본은 반올림 여유를 두고 해당 구간으로 줄인 후, 같은 픽셀에서 여덟 방향의 글자 값을 나란히 읽도록 메모리 배치를 바꿨다. 720개 각도 후보, 0.5° 단위, 신뢰도 기준은 유지했다.</p>
+<div class="tbl" tabindex="0"><table>
+<thead>
+<tr>
+<th>합성 방위 글자 96장 × 6회</th>
+<th style="text-align: right;">중앙값</th>
+<th style="text-align: right;">p95</th>
+<th style="text-align: right;">p99</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>4.2.1 원래 함수</td>
+<td style="text-align: right;">6.471ms</td>
+<td style="text-align: right;">7.935ms</td>
+<td style="text-align: right;">10.095ms</td>
+</tr>
+<tr>
+<td>투표에서 쓰는 범위만 비교</td>
+<td style="text-align: right;">4.048ms</td>
+<td style="text-align: right;">4.578ms</td>
+<td style="text-align: right;">4.751ms</td>
+</tr>
+<tr>
+<td>범위 제한 + 여덟 글자 값 배치 변경</td>
+<td style="text-align: right;">1.676ms</td>
+<td style="text-align: right;">2.113ms</td>
+<td style="text-align: right;">2.495ms</td>
+</tr>
+</tbody>
+</table></div>
+<p>96개 방위 표본, 글자가 없는 질감 표본 96개, 평탄 표본 96개에서 두 시험본 모두 원본과 결과가 같았다. 판독 성공 여부와 각도·신뢰도·방위 문자열·기준선·각도당 픽셀 수를 대조했다. <strong>동일 출력 검증이며 합성 도형을 실제 게임 정답으로 간주하지 않았다.</strong> 소스 첫 줄의 0.35ms 미만이라는 설명은 유효한 방향을 찾는 이 입력에서 재현되지 않았다. 평탄 입력은 기준선을 찾지 못하고 약 0.035ms 만에 종료했다.</p>
+<h3>나침반 그리기</h3>
+<p>한 조건당 360개 상태 × 6회, 방식별 2,160회다. 마커 5개를 좌우 15° 범위에서 움직이는 조건에서는 360장 중 첫 장을 포함해 328번 화면 픽셀이 달라졌다. 정지 상태에선 첫 장만 달랐다. 따라서 정지 시에는 중복 제출 생략이, 회전 시에는 텍스트 재사용이 각각 효과적이다.</p>
+<div class="tbl" tabindex="0"><table>
+<thead>
+<tr>
+<th>조건</th>
+<th style="text-align: right;">원래 그리기 중앙값</th>
+<th style="text-align: right;">재사용 중앙값</th>
+<th style="text-align: right;">원본 p95 → 시험본 p95</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>방위 숫자만 회전</td>
+<td style="text-align: right;">0.146ms</td>
+<td style="text-align: right;">0.012ms</td>
+<td style="text-align: right;">0.230 → 0.019ms</td>
+</tr>
+<tr>
+<td>마커 1개 회전</td>
+<td style="text-align: right;">0.148ms</td>
+<td style="text-align: right;">0.014ms</td>
+<td style="text-align: right;">0.248 → 0.019ms</td>
+</tr>
+<tr>
+<td>마커 5개 회전</td>
+<td style="text-align: right;">0.754ms</td>
+<td style="text-align: right;">0.065ms</td>
+<td style="text-align: right;">1.120 → 0.099ms</td>
+</tr>
+<tr>
+<td>마커 5개 정지, 매번 그리는 조건</td>
+<td style="text-align: right;">0.793ms</td>
+<td style="text-align: right;">0.065ms</td>
+<td style="text-align: right;">1.203 → 0.083ms</td>
+</tr>
+</tbody>
+</table></div>
+<p>시험본은 문자별 투명도 마스크와 캔버스를 미리 준비해 재사용했다. 다섯 장면의 검증용 1,800장 전체에서 BGRA 픽셀 차이 0건이다. 마커가 모두 화면 밖인 다섯 번째 장면은 360장 모두 투명했다. 캐시를 처음 채우는 비용은 타이밍에서 제외했다. 실제 제품에는 캐시 메모리 한도와 글꼴·배율 변경 시 초기화가 필요하다. <a rel="noopener noreferrer" target="_blank" href="https://learn.microsoft.com/en-us/windows/win32/api/wingdi/nf-wingdi-createdibsection">Microsoft의 DIB 동기화 지침</a>에 따라 GDI 그리기 직후 동기화한 결과와도 대조했다.</p>
+<p><strong>해석 주의</strong>　6.471ms는 방향을 판독할 때의 워커 시간이고 0.754ms는 마커 5개를 그릴 때의 다른 스레드 시간이다. 서로 호출 주기가 다르므로 더해서 매 게임 프레임의 손실로 쓰면 안 된다. 새 방향을 받기까지 대기 시간이 그대로라면 판독을 단축해도 사용자가 느끼는 지연은 일부만 줄어든다.</p></section><section id="s5"><div class="num">05 / 05</div><h2>다음 빌드에서의 판단 기준</h2><h3>1단계 · 원인 분리와 계측</h3>
+<p><code>R:4104–4123</code>의 <code>compass_frames</code>는 제출 함수의 성공 여부와 무관하게 증가할 수 있다. <code>pa-compositor/src/lib.rs:147–152</code>도 창 캡처 제외 설정의 반환값 확인이 필요하다. 화면을 새로 그렸다는 카운터를 게임 FPS나 화면에 보인 프레임 수로 해석할 수 없다. <code>R:3990–3997</code>은 나침반 캡처 띠만 등록한다. 매 회전 시 캡처 제외 모드가 전환된다고 단정할 근거는 없다.</p>
+<ul>
+<li><strong>앱 기록</strong>　단조 시계로 작업 요청·실행 시작·캡처 완료·판독 완료·화면 준비·제출 완료를 기록한다. 큐 대기, <code>BitBlt</code>, 판독, 그리기, <code>UpdateLayeredWindow</code> 시간과 제출 성공·실패·생략, 감지 실패, 표시 모드 전환을 분리한다. 파일은 묶어서 기록한다.</li>
+<li><strong>게임 기록</strong>　<a rel="noopener noreferrer" target="_blank" href="https://github.com/GameTechDev/PresentMon/blob/main/README-ConsoleApplication.md">PresentMon</a>에서 게임 PID와 주 스왑체인을 구분한다. <code>PresentMode</code>, <code>MsBetweenPresents</code>, <code>DisplayedTime</code>, 평균 FPS, 1% low, p95·p99, 25/40ms 초과를 확인한다. 표시되지 않은 프레임과 0으로 기록된 표시 변화 간격을 섞어 세지 않는다. 제출 완료와 실제 화면 표시 시각도 구분한다.</li>
+<li><strong>시험 절차</strong>　같은 장소·해상도·창 모드·FPS 제한·마우스 폴링과 같은 패턴으로 15초 예열 후 정지 15초 → 회전 30초 → 정지 15초를 최소 5번 수행한다. 순서를 교차하고 조건 전환 직후는 제외한다. 게임 이동을 자동화하지 않는다. 전체 OFF와 앱 종료를 서로 구분한다.</li>
+</ul>
+<div class="tbl" tabindex="0"><table>
+<thead>
+<tr>
+<th>조건</th>
+<th>나침반</th>
+<th>지도 자동 감지</th>
+<th>목적</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>A</td>
+<td>끔</td>
+<td>끔</td>
+<td>앱은 켜고 두 기능만 끈 기준</td>
+</tr>
+<tr>
+<td>B</td>
+<td>켬</td>
+<td>끔</td>
+<td>B−A로 나침반 전체 영향 확인</td>
+</tr>
+<tr>
+<td>C</td>
+<td>끔</td>
+<td>켬</td>
+<td>C−A로 자동 감지 영향 확인</td>
+</tr>
+<tr>
+<td>D</td>
+<td>켬</td>
+<td>켬</td>
+<td>D−B와 C−A를 비교해 함께 켤 때 추가 지연 확인</td>
+</tr>
+<tr>
+<td>E / F</td>
+<td>지도 열림</td>
+<td>수동</td>
+<td>같은 확대율과 이동에서 핀 숨김 / 표시 비교</td>
+</tr>
+</tbody>
+</table></div>
+<p>B에서 악화된다면 개발용 스위치로 ‘캡처·판독만’과 ‘기록된 각도 재생·표시만’을 분리한다. 마우스 폴링과 다른 오버레이는 1차 시험에서 고정하고 별도 시험에서 한 번에 하나만 바꾼다. 과거 <code>off2.json</code>과 <code>on2.json</code>은 현재 EXE보다 먼저 만들어졌고 창 모드도 달라 현재판 수치에 넣지 않았다.</p>
+<h3>2단계 · 현재 엔진에서 먼저 적용할 변경</h3>
+<div class="tbl" tabindex="0"><table>
+<thead>
+<tr>
+<th>우선순위</th>
+<th>변경 단위</th>
+<th>통과 기준 제안</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>P0</td>
+<td>실패·생략·워커 지연과 실제 표시 경로 기록</td>
+<td>오류를 주입해도 성공 카운터 불변, 실패 뒤 재시도</td>
+</tr>
+<tr>
+<td>P1</td>
+<td>나침반 글자 마스크·버퍼 재사용 및 표시 상태 비교</td>
+<td>동일 장면 반복 제출 0, 마커가 사라질 때 한 번 숨김, 재표시 누락 0</td>
+</tr>
+<tr>
+<td>P1</td>
+<td>투표 범위 제한과 글자 데이터 배치 변경</td>
+<td>합성 288건 동일, 같은 CPU에서 유효 표본 p95 3ms 이내, 별도 실게임 회전 영상에서 오차와 실패율 악화 없음</td>
+</tr>
+<tr>
+<td>P1</td>
+<td>작은 영역으로 지도 후보 확인 후 전체 화면 판별</td>
+<td>닫힌 상태에서 전체 캡처 횟수 감소, 어두운 지도와 수동 열기 누락 없음</td>
+</tr>
+<tr>
+<td>P1</td>
+<td>지도 위치·핀 데이터를 표시와 분리</td>
+<td>위치 변경만으로 표시 스레드가 DB 잠금을 기다리지 않음</td>
+</tr>
+<tr>
+<td>P2</td>
+<td>표시만 켰을 때 드롭이 남으면 GPU 합성 시험</td>
+<td>같은 장면에서 프레임 꼬리 지연 개선, 포커스·클릭 통과·숨김·장치 복구 회귀 없음</td>
+</tr>
+</tbody>
+</table></div>
+<h3>3단계 · GPU 경로를 도입할 조건</h3>
+<p>표시 전용 시험에서만 프레임 하락이 반복되고, GDI 제출 또는 표시 모드 변경과 긴 프레임이 맞물릴 때 <code>pa-compositor</code>에 별도 GPU 경로를 추가한다. 기존 Rust 앱과 외부 투명 창 방식은 유지할 수 있다. <a rel="noopener noreferrer" target="_blank" href="https://learn.microsoft.com/en-us/windows/win32/directcomp/transforms">DirectComposition 시각 요소 변환</a>을 사용해 텍스트·핀은 D3D11 텍스처에 두고 이동 때 위치만 바꾸는 후보를 비교한다. 전체 BGRA를 매번 CPU로 그리고 GPU에 다시 업로드한다면 이득은 작을 수 있다.</p>
+<p>GPU 사용 불가·장치 손실 때 기존 GDI 경로로 복귀하고 사유를 기록한다. 평균 FPS 하락 3% 미만이라는 프로젝트 목표에 더해, OFF 대비 p99·25/40ms 초과 횟수와 입력 후 숨김 시간을 함께 본다. <strong>캡처만으로 이미 끊기면 출력 엔진 교체를 보류하고 화면 수집 방식을 먼저 개선한다.</strong> 전체 작업에서 게임 프로세스 내부 변경은 필요하지 않다.</p>
+<p><a href="HUNGER-4.2.1-HUD-bench.zip">재현 코드와 원시 측정표 다운로드</a> · 이번 검토에는 프로젝트 변경과 실게임 플레이가 포함되지 않았다.</p></section></main><footer>HUNGER · 4.2.1 &nbsp; / &nbsp; HUD 독립 검증 <a href="#top">처음으로 ↑</a></footer>
+<script>
+const buttons=[...document.querySelectorAll('.ctrl button')];
+function update(which){
+buttons.forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.v===which)));
+for(const m of document.querySelectorAll('.metric')){
+const base=+m.querySelector('.plot').dataset[which];
+for(const p of m.querySelectorAll('.plot')){
+const v=+p.dataset[which];p.querySelector('.track b').style.width=100*v/base+'%';p.querySelector('strong').textContent=v.toFixed(4)+' ms';
+}}}
+buttons.forEach(b=>b.onclick=()=>update(b.dataset.v));update('a');
+</script></body></html>

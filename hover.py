@@ -1,5 +1,6 @@
 """One bounded tooltip request per deliberate mouse pause, plus one delayed retry."""
 
+from concurrent.futures import CancelledError
 from dataclasses import replace
 from datetime import datetime, timezone
 import queue
@@ -10,6 +11,12 @@ import time
 from core.app_log import get_logger
 from core.currency import format_currency
 from core.game_spec import GameSpec, get_active_game_spec
+from core.inventory_mirror import (
+    SHARED_INVENTORY_MIRROR,
+    locate_slot_in_live_bag,
+    locate_slot_in_live_safe_pocket,
+)
+from core.shop_passive_reader import SHARED_SHOP_TRACKER
 from core.window_match import is_valid_slot_rect
 from hover_target import capture_box, contains
 from loot_hint import evaluate, full_bag_swap_line
@@ -87,6 +94,7 @@ class Session:
         self.border, self.price, self.status = border, price, status
         self.worker = self.pending = self.anchor = self.slot = self.slot_icon = None
         self.slot_qty_sig = None
+        self._active_item_meta: tuple[str, int | None, str, int | None] | None = None
         self.probe_pending = None
         self.probe_suspect = False
         self.probe_stats = {"checks": 0, "unavailable": 0, "mismatches": 0, "refreshes": 0}
@@ -108,6 +116,7 @@ class Session:
         self.generation += 1
         self._hide()
         self.slot = self.slot_icon = self.slot_qty_sig = self.anchor = None
+        self._active_item_meta = None
         self.pending = None
         self.probe_pending = None
 
@@ -115,6 +124,7 @@ class Session:
         self.generation += 1
         self._hide()
         self.slot = self.slot_icon = self.slot_qty_sig = self.anchor = None
+        self._active_item_meta = None
         self.probe_pending = None
         if self.worker:
             self.worker.close()
@@ -209,7 +219,10 @@ class Session:
         threading.Thread(target=run, daemon=True).start()
 
     def _miss(self, reason, now, raw_line=""):
-        if self.tries == 1 and reason not in ("conflict", "ambiguous"):
+        skip_empty_retry = bool(
+            reason == "panel" and getattr(self.worker, "no_highlight_near_cursor", False)
+        )
+        if self.tries == 1 and reason not in ("conflict", "ambiguous") and not skip_empty_retry:
             self.due = now + RETRY
         else:
             self.last_problem = _problem_text(reason, raw_line)
@@ -222,9 +235,13 @@ class Session:
         except queue.Empty:
             return
         self.pending = None
+        if generation != self.generation or epoch != getattr(self.store, "profile_epoch", 0):
+            return
+        if isinstance(value, CancelledError):
+            return
         if isinstance(value, Exception):
             raise value
-        if request is None or generation != self.generation or epoch != getattr(self.store, "profile_epoch", 0):
+        if request is None:
             return
         if not value:
             reason = self.worker.last_reason or "panel"
@@ -234,20 +251,27 @@ class Session:
             self._miss(reason, now)
             return
         lines, icon, slot = value
-        allow_scaled = _safe_str(self.worker, "executed_engine", "") == "opencv_v2"
+        allow_scaled = _safe_str(self.worker, "executed_engine", "") in ("opencv_v2", "opencv_icon_first")
         if not valid_slot(request, slot, allow_scaled=allow_scaled) or not valid_slot(current, slot, allow_scaled=allow_scaled):
             elapsed = (time.perf_counter() - started) * 1000.0
             self._record_diag(ok=False, reason="slot", request=request, retry=retry, slot=slot, lines=lines,
                               learn_reason="skipped:invalid_slot", total_ms=elapsed)
+            self._miss("slot", now)
             return
         alt = self.worker.alternative
         stack_qty = getattr(self.worker, "stack_qty", None)
         if type(stack_qty) is not int or not 1 <= stack_qty <= 9999:
             stack_qty = None
         visual_id = getattr(self.worker, "visual_match_id", None)
-        item_id, reason = resolve_hover(
-            self.store, icon, lines, alt, allow_fuzzy=retry, visual_item_id=visual_id,
-        )
+        fast_item_id = getattr(self.worker, "_icon_first_item_id", None)
+        if bool(getattr(self.worker, "icon_first_skipped_ocr", False)) and isinstance(fast_item_id, str) and fast_item_id:
+            from tooltip_icons import resolve_icon_first_hover
+
+            item_id, reason = resolve_icon_first_hover(self.store, icon, fast_item_id)
+        else:
+            item_id, reason = resolve_hover(
+                self.store, icon, lines, alt, allow_fuzzy=retry, visual_item_id=visual_id,
+            )
         if not item_id:
             elapsed = (time.perf_counter() - started) * 1000.0
             self._record_diag(ok=False, reason=reason, request=request, retry=retry,
@@ -284,23 +308,61 @@ class Session:
         if reason == "spelling":
             hint = replace(hint, title=f"{hint.title} (표기 추정)")
         bag = self.worker.bag_note
+        live_bag = SHARED_INVENTORY_MIRROR.get_live_bag_state(
+            profile_id=getattr(self.store, "active_profile_id", None)
+        )
+        if not bag and live_bag is not None and int(live_bag.get("unknown_occluded", 0) or 0) == 0:
+            bag = f"화면 가방 {live_bag['used_slots']}/{live_bag['total_slots']}칸"
         # Auto-record live observed bag capacity (e.g. 18 -> 24 -> 29 slots) when unobstructed
         try:
             b_tot = _safe_int(self.worker, "bag_total_slots", None)
             b_occ = _safe_int(self.worker, "bag_occluded_slots", None)
+            if (b_tot is None or b_tot < 4) and live_bag is not None and int(live_bag.get("unknown_occluded", 0) or 0) == 0:
+                b_tot = int(live_bag["total_slots"])
+                b_occ = 0
             if b_tot is not None and 4 <= b_tot <= 200 and (b_occ is None or b_occ == 0):
                 m_bag = re.search(r"(\d{1,3})\s*/\s*(\d{1,3})\s*칸", bag or "")
                 b_used = int(m_bag.group(1)) if m_bag and int(m_bag.group(2)) == b_tot else None
                 from stash_planner import record_observed_capacities
 
-                record_observed_capacities(self.store, bag_capacity=b_tot, bag_used=b_used)
+                record_observed_capacities(
+                    self.store, bag_capacity=b_tot, bag_used=b_used, persist_used=False
+                )
         except Exception:
             pass
+        SHARED_SHOP_TRACKER.drain_to_store(self.store, now=now)
+        price_row = self.store.db.execute("SELECT price FROM items WHERE id=?", (item_id,)).fetchone()
+        base_price = int(price_row["price"]) if (price_row and price_row["price"] is not None) else None
+        in_bag, bag_rc = locate_slot_in_live_bag(live_bag, slot, getattr(current, "bounds", None))
+        in_safe, _safe_rc = locate_slot_in_live_safe_pocket(live_bag, slot, getattr(current, "bounds", None))
+        hover_is_wide = bool(slot[2] >= int(max(1, slot[3]) * 1.45))
         top_line = _compose_top(self.store, item_id, bag, stack_qty)
-        swap_line = full_bag_swap_line(self.store, item_id, bag, stack_qty)
-        extra_prefix = "\n".join(s for s in (swap_line, top_line) if s)
+        swap_line = full_bag_swap_line(
+            self.store,
+            item_id,
+            bag,
+            stack_qty,
+            live_bag_state=live_bag,
+            hovering_in_bag=in_bag,
+            hovered_bag_rc=bag_rc,
+            hovering_in_safe_pocket=in_safe,
+            hover_is_wide=hover_is_wide,
+            high_price=self.price,
+        )
+        shop_line = SHARED_SHOP_TRACKER.format_item_shop_line(self.store, item_id, base_price, now=now)
+        extra_prefix = "\n".join(s for s in (swap_line, shop_line, top_line) if s)
         if extra_prefix:
             hint = replace(hint, detail=f"{extra_prefix}\n{hint.detail}")
+        self._active_item_meta = (item_id, base_price, bag or "", stack_qty)
+        SHARED_SHOP_TRACKER.schedule_hover_probe(
+            hwnd=getattr(current, "hwnd", None),
+            bounds=getattr(current, "bounds", None),
+            slot=slot,
+            item_id=item_id,
+            base_price=base_price,
+            stack_qty=stack_qty,
+            screen_type=_safe_str(self.worker, "screen_type", "unknown") or "unknown",
+        )
         self.identities.add(item_id)
         if slot[2] != slot[3] and reason == "dim":
             mode = "넓은 칸 · OpenCV 학습" if opencv_learned else "넓은 칸 · 이름만 조회"
@@ -382,6 +444,7 @@ class Session:
     def tick(self, now):
         if self.closed:
             return
+        drained = SHARED_SHOP_TRACKER.drain_to_store(self.store, now=now)
         sample = self.target()
         if sample is None:
             if self.anchor:
@@ -395,6 +458,36 @@ class Session:
             self._reset()
         if self.slot:
             if contains(self.slot, sample.point):
+                if drained > 0 and self.displayed and self._active_item_meta is not None:
+                    act_id, act_base, act_bag, act_stack = self._active_item_meta
+                    refreshed = evaluate(self.store, act_id, self.price)
+                    live_bag = SHARED_INVENTORY_MIRROR.get_live_bag_state(
+                        profile_id=getattr(self.store, "active_profile_id", None)
+                    )
+                    eff_bag = act_bag
+                    if not eff_bag and live_bag is not None and int(live_bag.get("unknown_occluded", 0) or 0) == 0:
+                        eff_bag = f"화면 가방 {live_bag['used_slots']}/{live_bag['total_slots']}칸"
+                    in_bag, bag_rc = locate_slot_in_live_bag(live_bag, self.slot, sample.bounds)
+                    is_wide = bool(self.slot[2] >= int(max(1, self.slot[3]) * 1.45))
+                    t_line = _compose_top(self.store, act_id, eff_bag, act_stack)
+                    sw_line = full_bag_swap_line(
+                        self.store,
+                        act_id,
+                        eff_bag,
+                        act_stack,
+                        live_bag_state=live_bag,
+                        hovering_in_bag=in_bag,
+                        hovered_bag_rc=bag_rc,
+                        hover_is_wide=is_wide,
+                        high_price=self.price,
+                    )
+                    sh_line = SHARED_SHOP_TRACKER.format_item_shop_line(
+                        self.store, act_id, act_base, now=now
+                    )
+                    pref = "\n".join(s for s in (sw_line, sh_line, t_line) if s)
+                    if pref:
+                        refreshed = replace(refreshed, detail=f"{pref}\n{refreshed.detail}")
+                    self.border.show(self.slot, refreshed, sample.bounds)
                 if now >= self.until:
                     self._hide()
                     self.slot = self.slot_icon = self.slot_qty_sig = None

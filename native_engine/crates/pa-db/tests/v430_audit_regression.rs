@@ -1,0 +1,811 @@
+use std::collections::HashSet;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
+
+use pa_db::{ApiMutationError, NativeStore};
+use rusqlite::params;
+use serde_json::{json, Value};
+
+static TEMP_SEQ: AtomicU64 = AtomicU64::new(1);
+
+struct TempWorkspace {
+    dir: PathBuf,
+}
+
+impl TempWorkspace {
+    fn new(tag: &str) -> Self {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!(
+            "pa_v430_audit_{tag}_{}_{}_{}",
+            std::process::id(),
+            nanos,
+            seq
+        ));
+        fs::create_dir_all(&dir).expect("create isolated temp test dir");
+        Self { dir }
+    }
+
+    fn db_path(&self, filename: &str) -> PathBuf {
+        self.dir.join(filename)
+    }
+}
+
+impl Drop for TempWorkspace {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.dir);
+    }
+}
+
+fn repo_root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .and_then(Path::parent)
+        .and_then(Path::parent)
+        .expect("workspace root")
+        .to_path_buf()
+}
+
+#[test]
+fn starter_catalog_prices_auto_heal_nullable_tier_and_game_rules() {
+    let root = repo_root();
+    let tmp = TempWorkspace::new("starter");
+
+    // 1. Unknown game pack must return Err and never create a fallback DB file!
+    let bad_db = tmp.db_path("should_not_exist.sqlite3");
+    let bad_res = NativeStore::open_for_game(&root, "absent_game_pack_xyz", Some(&bad_db));
+    assert!(bad_res.is_err(), "unknown game pack must fail explicitly");
+    assert!(
+        !bad_db.exists(),
+        "unknown game pack must not create an empty/hunger DB file"
+    );
+
+    // 2. All 3 registered game packs load 100% positive starter prices + declarative rules
+    let cases = [
+        ("hunger", 24usize, 21usize, true, true),
+        ("tarkov", 3usize, 0usize, false, true),
+        ("tactical_fps", 2usize, 0usize, false, false),
+    ];
+    for (gid, exp_count, min_multi_stack, exp_has_chars, exp_has_safe_pocket) in cases {
+        let dbp = tmp.db_path(&format!("{gid}.sqlite3"));
+        let store = NativeStore::open_for_game(&root, gid, Some(&dbp))
+            .unwrap_or_else(|e| panic!("open {gid} failed: {e}"));
+        assert_eq!(store.cached_items.len(), exp_count, "{gid} starter count");
+        let pos_prices = store.cached_items.iter().filter(|it| it.price > 0).count();
+        assert_eq!(
+            pos_prices, exp_count,
+            "{gid} every starter item must have price > 0"
+        );
+        let non_empty_tiers = store
+            .cached_items
+            .iter()
+            .filter(|it| !it.tier.trim().is_empty())
+            .count();
+        assert_eq!(
+            non_empty_tiers, exp_count,
+            "{gid} every starter item must have non-empty tier"
+        );
+        let multi_stack = store.cached_items.iter().filter(|it| it.stack > 1).count();
+        assert!(
+            multi_stack >= min_multi_stack,
+            "{gid} expected >= {min_multi_stack} multi-stack starter items, got {multi_stack}"
+        );
+
+        let prof = store.active_profile();
+        assert_eq!(store.spec.rules.has_characters, exp_has_chars);
+        assert_eq!(store.spec.rules.has_safe_pocket, exp_has_safe_pocket);
+        if exp_has_chars {
+            assert!(!prof.character_key.is_empty());
+            assert_eq!(prof.character_key, store.spec.rules.default_character_key);
+        } else {
+            assert!(
+                prof.character_key.is_empty(),
+                "{gid} non-character game must not leak character_key: {:?}",
+                prof.character_key
+            );
+        }
+    }
+
+    // 3. Legacy v4.0-4.2.1 zeroed starter rows auto-heal on reopen while preserving custom user prices
+    let heal_db = tmp.db_path("heal_legacy.sqlite3");
+    let custom_item_id: String;
+    {
+        let st = NativeStore::open_for_game(&root, "hunger", Some(&heal_db)).unwrap();
+        custom_item_id = st.cached_items[0].id.clone();
+        st.conn
+            .execute("UPDATE items SET price = 0, stack = 1, tier = ''", [])
+            .unwrap();
+        st.conn
+            .execute(
+                "UPDATE items SET price = 9876 WHERE id = ?1",
+                params![custom_item_id],
+            )
+            .unwrap();
+    }
+    {
+        let st = NativeStore::open_for_game(&root, "hunger", Some(&heal_db)).unwrap();
+        assert_eq!(st.cached_items.len(), 24);
+        assert!(
+            st.cached_items.iter().all(|it| it.price > 0),
+            "zeroed starter prices must be healed on reopen"
+        );
+        let preserved = st.get_item_by_id(&custom_item_id).unwrap();
+        assert_eq!(
+            preserved.price, 9876,
+            "user custom price must not be overwritten during starter auto-heal"
+        );
+    }
+
+    // 4. Legacy DB where `items.tier` column was nullable (`tier TEXT` with NULL values) must load 100% of items
+    let legacy_null_db = tmp.db_path("legacy_nullable_tier.sqlite3");
+    {
+        let conn = rusqlite::Connection::open(&legacy_null_db).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE items (
+                 id TEXT PRIMARY KEY,
+                 en TEXT,
+                 ko TEXT,
+                 base_ko TEXT,
+                 category TEXT,
+                 rarity TEXT,
+                 price INTEGER,
+                 stack INTEGER,
+                 tier TEXT,
+                 quests TEXT,
+                 active INTEGER DEFAULT 1
+             );
+             INSERT INTO items(id, en, ko, category, rarity, price, stack, tier, quests, active)
+             VALUES('ID_Legacy_NullTier_1', 'Legacy Rope', '낡은 밧줄', '재료', '일반', 120, 10, NULL, '[]', 1);
+             INSERT INTO items(id, en, ko, category, rarity, price, stack, tier, quests, active)
+             VALUES('ID_Legacy_NullTier_2', 'Legacy Nail', '녹슨 못', '재료', '일반', 85, 20, NULL, '[]', 1);",
+        )
+        .unwrap();
+    }
+    {
+        let st_null = NativeStore::open_for_game(&root, "hunger", Some(&legacy_null_db)).unwrap();
+        assert!(
+            st_null.get_item_by_id("ID_Legacy_NullTier_1").is_some(),
+            "NULL items.tier row 1 must coalesce cleanly without dropping"
+        );
+        assert!(
+            st_null.get_item_by_id("ID_Legacy_NullTier_2").is_some(),
+            "NULL items.tier row 2 must coalesce cleanly without dropping"
+        );
+    }
+}
+
+#[test]
+fn cross_game_db_ownership_and_ddl_constraint_parity() {
+    let root = repo_root();
+    let tmp = TempWorkspace::new("ownership_ddl");
+    let hunger_db = tmp.db_path("shared_wrong_mount.sqlite3");
+
+    let first_item_id: String;
+    {
+        let mut st = NativeStore::open_for_game(&root, "hunger", Some(&hunger_db)).unwrap();
+        first_item_id = st.cached_items[0].id.clone();
+
+        // Duplicate profile name must be rejected
+        st.create_profile("중복검증캐릭", "", 10).unwrap();
+        let dup = st.create_profile("중복검증캐릭", "", 12);
+        assert!(dup.is_err(), "duplicate profile_name must be rejected");
+
+        // HA_ItemDropSource AUTOINCREMENT + UNIQUE(item_id, source_kind, source_slug, map_id)
+        st.conn
+            .execute(
+                "INSERT INTO HA_ItemDropSource(item_id, source_kind, source_slug, map_id, source_name_ko)
+                 VALUES(?1, 'container', 'wooden_crate', 'map_a', '나무 상자')",
+                params![first_item_id],
+            )
+            .expect("HA_ItemDropSource must support omitted source_id AUTOINCREMENT");
+        let dup_src = st.conn.execute(
+            "INSERT INTO HA_ItemDropSource(item_id, source_kind, source_slug, map_id, source_name_ko)
+             VALUES(?1, 'container', 'wooden_crate', 'map_a', '중복 상자')",
+            params![first_item_id],
+        );
+        assert!(
+            dup_src.is_err(),
+            "HA_ItemDropSource composite UNIQUE constraint must block duplicate drop row"
+        );
+
+        // Required schema parity objects (all 6 personal tables + HA_SchemaMigration + HA_V_* views)
+        for (obj_type, obj_name) in [
+            ("table", "HA_SchemaMigration"),
+            ("table", "HA_AppSetting"),
+            ("table", "HA_EquipmentChecklist"),
+            ("view", "HA_V_ProfileStockSummary"),
+            ("view", "HA_V_QuestChainProgress"),
+            ("view", "HA_V_ItemBestDropSource"),
+        ] {
+            let cnt: i64 = st
+                .conn
+                .query_row(
+                    "SELECT COUNT(*) FROM sqlite_master WHERE type=?1 AND name=?2",
+                    params![obj_type, obj_name],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(cnt, 1, "missing {obj_type} {obj_name}");
+        }
+    }
+
+    // Mounting a hunger DB as tarkov must fail immediately (owner_game_id check)
+    let cross1 = NativeStore::open_for_game(&root, "tarkov", Some(&hunger_db));
+    assert!(
+        cross1.is_err(),
+        "opening hunger DB under tarkov must be blocked"
+    );
+
+    // Simulate legacy v3.5.3 DB lacking `db.owner_game_id` setting -> starter catalog ownership check must STILL block!
+    {
+        let conn = rusqlite::Connection::open(&hunger_db).unwrap();
+        conn.execute(
+            "DELETE FROM HA_AppSetting WHERE setting_key='db.owner_game_id'",
+            [],
+        )
+        .unwrap();
+        conn.execute("DELETE FROM settings WHERE k='db.owner_game_id'", [])
+            .unwrap();
+    }
+    let cross_legacy = NativeStore::open_for_game(&root, "tarkov", Some(&hunger_db));
+    assert!(
+        cross_legacy.is_err(),
+        "legacy hunger DB without db.owner_game_id must still block tarkov cross-mount"
+    );
+}
+
+#[test]
+fn atomic_transactions_negative_and_unknown_rejection_and_stash_conflict_guard() {
+    let root = repo_root();
+    let tmp = TempWorkspace::new("tx_atomicity");
+    let dbp = tmp.db_path("tx.sqlite3");
+    let mut st = NativeStore::open_for_game(&root, "hunger", Some(&dbp)).unwrap();
+    let pid = st.active_profile().profile_id;
+    let item_a = st.cached_items[0].id.clone();
+    let item_b = st.cached_items[1].id.clone();
+
+    // Baseline stash = 4
+    st.update_item_stock(&item_a, Some(Some(4)), Some(Some(1)), Some(0))
+        .unwrap();
+
+    // 1. Negative bag qty must reject BEFORE mutating stash (stash must stay 4, never 9!)
+    let neg_res = st.update_item_stock(&item_a, Some(Some(9)), Some(Some(-1)), None);
+    assert!(neg_res.is_err(), "negative bag qty must fail");
+    let stash_after_neg: i64 = st
+        .conn
+        .query_row(
+            "SELECT owned_qty FROM HA_StashInventory WHERE profile_id=?1 AND item_id=?2 AND location='stash'",
+            params![pid, item_a],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        stash_after_neg, 4,
+        "failed bag=-1 write must not partially commit stash=9"
+    );
+
+    // 2. Unknown item_id must return NotFound (404) and insert 0 orphan rows
+    let unk_res = st.update_item_stock_and_pref_checked(
+        Some(pid),
+        Some("hunger"),
+        "ID_Totally_Unknown_99999",
+        Some(Some(5)),
+        None,
+        None,
+        Some(true),
+        Some(Some(3)),
+        None,
+    );
+    assert!(matches!(unk_res, Err(ApiMutationError::NotFound(_))));
+    let orphan_cnt: i64 = st
+        .conn
+        .query_row(
+            "SELECT COUNT(*) FROM HA_StashInventory WHERE item_id='ID_Totally_Unknown_99999'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(orphan_cnt, 0);
+
+    // 3. Failure injection inside combined stock + pref transaction rolls back 100%
+    st.conn
+        .execute_batch(
+            "CREATE TEMP TRIGGER fail_pref_write BEFORE INSERT ON HA_ProfilePreference
+             BEGIN
+                 SELECT RAISE(ABORT, 'injected preference failure');
+             END;",
+        )
+        .unwrap();
+    let inj_stock = st.update_item_stock_and_pref_checked(
+        Some(pid),
+        Some("hunger"),
+        &item_a,
+        Some(Some(77)),
+        Some(Some(8)),
+        Some(Some(2)),
+        Some(true),
+        Some(Some(10)),
+        Some(true),
+    );
+    assert!(inj_stock.is_err(), "injected trigger must fail transaction");
+    st.conn
+        .execute_batch("DROP TRIGGER fail_pref_write;")
+        .unwrap();
+
+    let stash_after_inj: i64 = st
+        .conn
+        .query_row(
+            "SELECT owned_qty FROM HA_StashInventory WHERE profile_id=?1 AND item_id=?2 AND location='stash'",
+            params![pid, item_a],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        stash_after_inj, 4,
+        "trigger abort on preference write must roll back stash=77"
+    );
+
+    // 4. Stash F4 scan conflict protection: manual edit `11` after scan must survive commit,
+    //    and multi-page scan `2 + 3 = 5` on `item_b` must commit cleanly!
+    st.record_scanned_inventory(
+        "stash",
+        true,
+        vec![
+            (item_a.clone(), 9, 1, 0.94),
+            (item_b.clone(), 2, 1, 0.95),
+        ],
+        json!({"ok": true}),
+    );
+    st.record_scanned_inventory(
+        "stash",
+        false,
+        vec![(item_b.clone(), 3, 1, 0.93)],
+        json!({"ok": true}),
+    );
+    // Newer manual edit on item_a -> 11 after F4 scan was recorded (baseline was 4)
+    st.update_item_stock(&item_a, Some(Some(11)), None, None)
+        .unwrap();
+
+    // Inject trigger failure on HA_InventoryChange first to verify commit_stash_sync atomicity
+    st.conn
+        .execute_batch(
+            "CREATE TEMP TRIGGER fail_inv_hist BEFORE INSERT ON HA_InventoryChange
+             BEGIN
+                 SELECT RAISE(ABORT, 'injected history failure');
+             END;",
+        )
+        .unwrap();
+    assert!(
+        st.commit_stash_sync().is_err(),
+        "commit_stash_sync must propagate HA_InventoryChange trigger failure"
+    );
+    st.conn
+        .execute_batch("DROP TRIGGER fail_inv_hist;")
+        .unwrap();
+    let b_during_abort: Option<i64> = st
+        .conn
+        .query_row(
+            "SELECT owned_qty FROM HA_StashInventory WHERE profile_id=?1 AND item_id=?2 AND location='stash'",
+            params![pid, item_b],
+            |r| r.get(0),
+        )
+        .ok();
+    assert_eq!(
+        b_during_abort, None,
+        "aborted commit_stash_sync must roll back HA_StashInventory writes"
+    );
+
+    // Now perform clean commit: item_a must preserve manual edit `11` (`held_conflicts == 1`), item_b -> `5`
+    let commit_res = st.commit_stash_sync().expect("clean commit_stash_sync");
+    assert_eq!(commit_res["held_count"].as_u64(), Some(1));
+    assert_eq!(commit_res["held_conflicts"].as_array().map(Vec::len), Some(1));
+    let qty_a_after_commit: i64 = st
+        .conn
+        .query_row(
+            "SELECT owned_qty FROM HA_StashInventory WHERE profile_id=?1 AND item_id=?2 AND location='stash'",
+            params![pid, item_a],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let qty_b_after_commit: i64 = st
+        .conn
+        .query_row(
+            "SELECT owned_qty FROM HA_StashInventory WHERE profile_id=?1 AND item_id=?2 AND location='stash'",
+            params![pid, item_b],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(qty_a_after_commit, 11, "manual edit 11 must not be overwritten by stale scan 9");
+    assert_eq!(qty_b_after_commit, 5, "multi-page 2+3=5 scan must commit");
+
+    // 5. Manual edit `18` on `item_b` AFTER commit must be preserved when `undo_stash_sync` runs!
+    st.update_item_stock(&item_b, Some(Some(18)), None, None)
+        .unwrap();
+    let undo_res = st.undo_stash_sync().expect("undo_stash_sync");
+    assert_eq!(undo_res["held_count"].as_u64(), Some(1));
+    assert_eq!(undo_res["held_conflicts"].as_array().map(Vec::len), Some(1));
+    let qty_b_after_undo: i64 = st
+        .conn
+        .query_row(
+            "SELECT owned_qty FROM HA_StashInventory WHERE profile_id=?1 AND item_id=?2 AND location='stash'",
+            params![pid, item_b],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        qty_b_after_undo, 18,
+        "manual edit 18 after commit must survive undo_stash_sync"
+    );
+}
+
+#[test]
+fn triage_protection_stale_profile_409_and_raid_settlement_idempotency() {
+    let root = repo_root();
+    let tmp = TempWorkspace::new("triage_raid");
+    let dbp = tmp.db_path("triage_raid.sqlite3");
+    let mut st = NativeStore::open_for_game(&root, "hunger", Some(&dbp)).unwrap();
+    let pid_a = st.active_profile().profile_id;
+    let item_x = st.cached_items[0].id.clone();
+
+    // Audit reproduction #03: stash=0, bag=3, personal_target=3 -> ALL 3 units are needed to reach target!
+    // Must NEVER classify the 3 bag items as `safe_sell`!
+    st.update_item_stock_and_pref_checked(
+        Some(pid_a),
+        Some("hunger"),
+        &item_x,
+        Some(Some(0)),
+        Some(Some(3)),
+        Some(Some(0)),
+        Some(false),
+        Some(Some(3)),
+        None,
+    )
+    .unwrap();
+
+    let tr = st.build_triage_json();
+    assert_eq!(
+        tr["safe_sell"].as_array().map(Vec::len),
+        Some(0),
+        "protected target items (stash=0, bag=3, target=3) must have 0 safe_sell"
+    );
+    assert_eq!(tr["est_sell_total"].as_i64(), Some(0));
+    assert_eq!(tr["counts"]["safe_sell"].as_u64(), Some(0));
+    assert_eq!(tr["counts"]["keep_store"].as_u64(), Some(1));
+    assert_eq!(tr["buckets"]["keep_store"][0]["qty"].as_i64(), Some(3));
+    assert_eq!(tr["keep_stash"][0]["qty"].as_i64(), Some(3));
+
+    // Switch to new Profile B with 7 items in bag
+    let prof_b = st.create_profile("새캐릭터B", "", 15).unwrap();
+    let pid_b = prof_b.profile_id;
+    assert_ne!(pid_a, pid_b);
+    st.update_item_stock(&item_x, Some(Some(2)), Some(Some(7)), Some(1))
+        .unwrap();
+
+    // Audit reproduction #01: delayed death settlement or stock save from Profile A must return 409 Conflict
+    // and leave Profile B's 7 bag items completely untouched!
+    let stale_death = st.settle_raid_outcome_checked(&json!({
+        "expected_profile_id": pid_a,
+        "outcome": "died",
+        "map_id": "test_map",
+        "settlement_id": "stale-death-from-a"
+    }));
+    assert!(matches!(stale_death, Err(ApiMutationError::Conflict(_))));
+
+    let stale_stock = st.update_item_stock_and_pref_checked(
+        Some(pid_a),
+        Some("hunger"),
+        &item_x,
+        Some(Some(0)),
+        Some(Some(0)),
+        None,
+        None,
+        None,
+        None,
+    );
+    assert!(matches!(stale_stock, Err(ApiMutationError::Conflict(_))));
+
+    let b_bag_qty: i64 = st
+        .conn
+        .query_row(
+            "SELECT owned_qty FROM HA_StashInventory WHERE profile_id=?1 AND item_id=?2 AND location='bag'",
+            params![pid_b, item_x],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        b_bag_qty, 7,
+        "stale Profile A death/stock request must not touch Profile B's bag=7"
+    );
+
+    // Audit reproduction #05a: invalid outcome `"미확인"` must return 400 BadRequest with 0 raids & 0 bag loss
+    let bad_outcome = st.settle_raid_outcome_checked(&json!({
+        "expected_profile_id": pid_b,
+        "outcome": "미확인",
+        "settlement_id": "invalid-outcome-1"
+    }));
+    assert!(matches!(bad_outcome, Err(ApiMutationError::BadRequest(_))));
+    let raid_cnt_0: i64 = st
+        .conn
+        .query_row(
+            "SELECT COUNT(*) FROM HA_raids WHERE profile_id=?1",
+            params![pid_b],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(raid_cnt_0, 0);
+
+    // Audit reproduction #05b: duplicate `settlement_id` must replay idempotently (1 raid, no double stock transfer)
+    let r1 = st
+        .settle_raid_outcome_checked(&json!({
+            "expected_profile_id": pid_b,
+            "outcome": "extracted",
+            "deposit_bag_to_stash": true,
+            "settlement_id": "extract-idem-001"
+        }))
+        .expect("first extraction");
+    assert_eq!(r1["idempotent_replay"].as_bool(), Some(false));
+
+    // Put 5 new items in bag, then replay the EXACT SAME `settlement_id` -> must NOT deposit again or add a 2nd raid!
+    st.update_item_stock(&item_x, None, Some(Some(5)), None)
+        .unwrap();
+    let r1_dup = st
+        .settle_raid_outcome_checked(&json!({
+            "expected_profile_id": pid_b,
+            "outcome": "extracted",
+            "deposit_bag_to_stash": true,
+            "settlement_id": "extract-idem-001"
+        }))
+        .expect("duplicate extraction replay");
+    assert_eq!(r1_dup["idempotent_replay"].as_bool(), Some(true));
+    assert_eq!(r1["raid"]["raid_id"], r1_dup["raid"]["raid_id"]);
+
+    let raid_cnt_1: i64 = st
+        .conn
+        .query_row(
+            "SELECT COUNT(*) FROM HA_raids WHERE profile_id=?1",
+            params![pid_b],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(raid_cnt_1, 1, "duplicate settlement_id must not create 2nd raid");
+
+    // Distinct `settlement_id` creates 2nd raid normally
+    let r2 = st
+        .settle_raid_outcome_checked(&json!({
+            "expected_profile_id": pid_b,
+            "outcome": "extracted",
+            "deposit_bag_to_stash": true,
+            "settlement_id": "extract-idem-002"
+        }))
+        .expect("second distinct extraction");
+    assert_eq!(r2["idempotent_replay"].as_bool(), Some(false));
+    let raid_cnt_2: i64 = st
+        .conn
+        .query_row(
+            "SELECT COUNT(*) FROM HA_raids WHERE profile_id=?1",
+            params![pid_b],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(raid_cnt_2, 2);
+
+    // Declarative Tarkov `keep_safe_pocket` death behavior check (#17)
+    let tk_db = tmp.db_path("tarkov_death.sqlite3");
+    let mut tk = NativeStore::open_for_game(&root, "tarkov", Some(&tk_db)).unwrap();
+    let tk_item = tk.cached_items[0].id.clone();
+    tk.update_item_stock(&tk_item, Some(Some(1)), Some(Some(4)), Some(2))
+        .unwrap();
+    let tk_died = tk
+        .settle_raid_outcome_checked(&json!({
+            "outcome": "died",
+            "settlement_id": "tk-death-01"
+        }))
+        .unwrap();
+    assert_eq!(
+        tk_died["triage"]["bag_total_units"].as_i64(),
+        Some(0),
+        "tarkov death settlement must clear bag items"
+    );
+    assert_eq!(
+        tk_died["triage"]["safe_pocket_total_units"].as_i64(),
+        Some(2),
+        "tarkov keep_in_pocket rule must preserve secure container on death"
+    );
+}
+
+#[test]
+fn personal_backup_safe_pocket_legacy_schema_foreign_block_and_online_prebackup() {
+    let root = repo_root();
+    let tmp = TempWorkspace::new("backup");
+    let src_db = tmp.db_path("src_hunger.sqlite3");
+    let dst_db = tmp.db_path("dst_hunger.sqlite3");
+
+    let item_id: String;
+    let exported: Value;
+    {
+        let mut src = NativeStore::open_for_game(&root, "hunger", Some(&src_db)).unwrap();
+        item_id = src.cached_items[0].id.clone();
+        src.update_item_stock_and_pref_checked(
+            None,
+            None,
+            &item_id,
+            Some(Some(12)),
+            Some(Some(3)),
+            Some(Some(2)),
+            Some(true),
+            Some(Some(15)),
+            Some(true),
+        )
+        .unwrap();
+        exported = src.export_personal_backup_json();
+        assert_eq!(exported["game_id"].as_str(), Some("hunger"));
+    }
+
+    let mut dst = NativeStore::open_for_game(&root, "hunger", Some(&dst_db)).unwrap();
+
+    // 1. Foreign-game backup MUST be rejected in BOTH `merge` and `replace` modes!
+    let mut foreign = exported.clone();
+    foreign["game_id"] = json!("tarkov");
+    for mode in ["merge", "replace"] {
+        let res = dst.import_personal_backup_json(&json!({
+            "mode": mode,
+            "backup": foreign
+        }));
+        assert!(
+            res.is_err(),
+            "foreign tarkov backup must be rejected in mode={mode}"
+        );
+    }
+
+    // 2. Clean import restores stash, bag, AND safe_pocket, plus creates a valid online SQLite pre-backup!
+    let imp = dst
+        .import_personal_backup_json(&json!({
+            "mode": "replace",
+            "backup": exported
+        }))
+        .expect("valid hunger backup import");
+    assert_eq!(imp["ok"].as_bool(), Some(true));
+    let pre_bak = PathBuf::from(imp["backup_saved_at"].as_str().expect("backup_saved_at"));
+    assert!(pre_bak.is_file(), "pre_backup_path file must exist");
+    let bak_conn = rusqlite::Connection::open(&pre_bak).unwrap();
+    let bak_tables: i64 = bak_conn
+        .query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type='table'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert!(
+        bak_tables >= 8,
+        "online pre-import backup must contain valid SQLite schema tables, got {bak_tables}"
+    );
+
+    let tr = dst.build_triage_json();
+    assert_eq!(
+        tr["safe_pocket_total_units"].as_i64(),
+        Some(2),
+        "safe_pocket units must survive backup export -> replace import round-trip"
+    );
+
+    // 3. Legacy Python v3.5.3 `schema: "play_assistant.personal_backup.v1"` + `tables` payload compatibility
+    let legacy_payload = json!({
+        "mode": "merge",
+        "backup": {
+            "schema": "play_assistant.personal_backup.v1",
+            "game_id": "hunger",
+            "tables": {
+                "HA_MapBookmark": [
+                    {
+                        "map_id": "legacy_map",
+                        "nx": 0.33,
+                        "ny": 0.44,
+                        "label": "레거시북마크",
+                        "category": "loot"
+                    }
+                ]
+            }
+        }
+    });
+    let leg_res = dst
+        .import_personal_backup_json(&legacy_payload)
+        .expect("legacy personal_backup.v1 schema must be accepted");
+    assert_eq!(leg_res["ok"].as_bool(), Some(true));
+}
+
+#[test]
+fn paged_items_offset_correctness_and_5001_item_latency_benchmark() {
+    let root = repo_root();
+    let tmp = TempWorkspace::new("perf_page");
+    let db450 = tmp.db_path("page450.sqlite3");
+    {
+        let mut st = NativeStore::open_for_game(&root, "hunger", Some(&db450)).unwrap();
+        let existing = st.cached_items.len();
+        let tx = st.conn.unchecked_transaction().unwrap();
+        for idx in existing..450 {
+            tx.execute(
+                "INSERT INTO items(id, en, ko, category, tier, price, stack, active)
+                 VALUES(?1, ?2, ?3, '재료', '일반', ?4, 20, 1)",
+                params![
+                    format!("ID_Synth_Page_{idx:04}"),
+                    format!("Synth Item {idx:04}"),
+                    format!("합성 품목 {idx:04}"),
+                    ((idx % 50) as i64 + 1) * 40
+                ],
+            )
+            .unwrap();
+        }
+        tx.commit().unwrap();
+        st.refresh_catalog_cache();
+        assert_eq!(st.cached_items.len(), 450);
+
+        let p0 = st.build_items_paged_json("", "", "", 180, 0);
+        let p1 = st.build_items_paged_json("", "", "", 180, 180);
+        let p2 = st.build_items_paged_json("", "", "", 180, 360);
+        let a0 = p0["items"].as_array().unwrap();
+        let a1 = p1["items"].as_array().unwrap();
+        let a2 = p2["items"].as_array().unwrap();
+        assert_eq!(p0["total"].as_u64(), Some(450));
+        assert_eq!((a0.len(), a1.len(), a2.len()), (180, 180, 90));
+
+        let mut seen = HashSet::new();
+        for row in a0.iter().chain(a1.iter()).chain(a2.iter()) {
+            let iid = row["item_id"].as_str().unwrap().to_string();
+            assert!(seen.insert(iid), "duplicate item across offset pages");
+        }
+        assert_eq!(seen.len(), 450);
+    }
+
+    // Benchmark 900 items and 5,001 items (`limit=180, offset=0`)
+    for target_n in [900usize, 5001usize] {
+        let dbn = tmp.db_path(&format!("bench_{target_n}.sqlite3"));
+        let mut st = NativeStore::open_for_game(&root, "hunger", Some(&dbn)).unwrap();
+        let existing = st.cached_items.len();
+        let tx = st.conn.unchecked_transaction().unwrap();
+        for idx in existing..target_n {
+            tx.execute(
+                "INSERT INTO items(id, en, ko, category, tier, price, stack, active)
+                 VALUES(?1, ?2, ?3, '재료', '고급', ?4, 15, 1)",
+                params![
+                    format!("ID_Bench_{idx:05}"),
+                    format!("Bench Item {idx:05}"),
+                    format!("벤치 품목 {idx:05}"),
+                    ((idx % 90) as i64 + 1) * 35
+                ],
+            )
+            .unwrap();
+        }
+        tx.commit().unwrap();
+        st.refresh_catalog_cache();
+        assert_eq!(st.cached_items.len(), target_n);
+
+        // Warm-up
+        let _ = st.build_items_paged_json("", "", "", 180, 0);
+
+        let mut samples_ms = Vec::with_capacity(25);
+        for _ in 0..25 {
+            let t0 = Instant::now();
+            let out = st.build_items_paged_json("", "", "", 180, 0);
+            let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
+            assert_eq!(out["items"].as_array().map(Vec::len), Some(180));
+            assert_eq!(out["total"].as_u64(), Some(target_n as u64));
+            samples_ms.push(elapsed_ms);
+        }
+        samples_ms.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        let p50 = samples_ms[samples_ms.len() / 2];
+        let p95 = samples_ms[(samples_ms.len() * 95) / 100];
+        println!(
+            "[BENCH v4.3.0] build_items_paged_json(N={target_n}, limit=180, offset=0): p50={p50:.3}ms p95={p95:.3}ms"
+        );
+        if !cfg!(debug_assertions) && target_n == 5001 {
+            assert!(
+                p50 < 15.0,
+                "5,001-item paged query p50 must be < 15ms in release mode (got {p50:.3}ms)"
+            );
+        }
+    }
+}

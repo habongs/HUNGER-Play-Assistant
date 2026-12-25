@@ -1,0 +1,27 @@
+[package]
+name = "pa-app"
+version.workspace = true
+edition.workspace = true
+build = "build.rs"
+
+[[bin]]
+name = "PlayAssistant"
+path = "src/main.rs"
+
+[dependencies]
+pa-protocol = { path = "../pa-protocol" }
+pa-compositor = { path = "../pa-compositor" }
+pa-db = { path = "../pa-db" }
+pa-vision = { path = "../pa-vision" }
+flate2 = "1.0"
+rusqlite.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tiny_http = "0.12"
+tao = "0.30"
+wry = "0.47"
+windows-sys.workspace = true
+
+[build-dependencies]
+flate2 = "1.0"
+winresource = "0.1"

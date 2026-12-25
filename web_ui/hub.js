@@ -176,7 +176,7 @@ export async function openGameHubModal({ esc, toast, onApplied, forceManual = fa
             ${
               isCurrentProcessGame
                 ? `현재 활성 프로세스: ${esc(selected.display_name)}`
-                : `전환 예약: 저장 후 PlayAssistant를 재실행하면 ${esc(selected.display_name)} 전용 DB로 기동합니다.`
+                : `재실행 없이 ${esc(selected.display_name)} 전용 DB 및 규칙으로 즉시 전환합니다.`
             }
           </div>
           <div style="display:flex; gap:8px">

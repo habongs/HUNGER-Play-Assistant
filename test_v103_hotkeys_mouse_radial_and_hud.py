@@ -154,11 +154,11 @@ class TestV103HotkeysMouseRadialAndHud(unittest.TestCase):
         # Entries show F5/F4 (never F9/F10!) + live Radial key (or omit when OFF)
         rows = build_hotkey_hud_entries(radial_short="마우스 뒤로", overlay_on=True)
         keys = [r.key for r in rows]
-        self.assertEqual(keys, ["F6", "F5", "F4", "[", "]", "마우스 뒤로"])
+        self.assertEqual(keys, ["F6", "F5", "F4", "[", "]", "Alt+C", "마우스 뒤로"])
         self.assertNotIn("F9", keys)
         self.assertNotIn("F10", keys)
         rows_off = build_hotkey_hud_entries(radial_short="OFF", overlay_on=False)
-        self.assertEqual([r.key for r in rows_off], ["F6", "F5", "F4", "[", "]"])
+        self.assertEqual([r.key for r in rows_off], ["F6", "F5", "F4", "[", "]", "Alt+C"])
 
         root = tk.Tk()
         root.withdraw()

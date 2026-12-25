@@ -1,0 +1,21 @@
+sha256 4ca2e85a7a87f437b388d0f0035f5def9b7dec9d94e0920cba6159fda28765ec bytes 5158912
+input hunger exit 0
+{"active_game":"hunger","active_profile":"기본 프로필","architecture":"phase_c_pure_rust_native","catalog_items":24,"engine_version":"4.0.0-native","evaluated_items":24,"learned_square_templates":0,"learned_wide_templates":0,"ok":true,"overlay_permitted":true,"python_dependency":false,"registered_games":["hunger","tactical_fps","tarkov"],"web_ui_ready":true,"winrt_ocr_ready":true}
+ 
+schema [('table', 24)]
+count,positive price,stack>1,nonempty tier (24, 0, 0, 0)
+input tarkov exit 0
+{"active_game":"tarkov","active_profile":"기본 프로필","architecture":"phase_c_pure_rust_native","catalog_items":3,"engine_version":"4.0.0-native","evaluated_items":3,"learned_square_templates":0,"learned_wide_templates":0,"ok":true,"overlay_permitted":true,"python_dependency":false,"registered_games":["hunger","tactical_fps","tarkov"],"web_ui_ready":true,"winrt_ocr_ready":true}
+ 
+schema [('table', 24)]
+count,positive price,stack>1,nonempty tier (3, 0, 0, 0)
+input tactical_fps exit 0
+{"active_game":"tactical_fps","active_profile":"기본 프로필","architecture":"phase_c_pure_rust_native","catalog_items":2,"engine_version":"4.0.0-native","evaluated_items":2,"learned_square_templates":0,"learned_wide_templates":0,"ok":true,"overlay_permitted":false,"python_dependency":false,"registered_games":["hunger","tactical_fps","tarkov"],"web_ui_ready":true,"winrt_ocr_ready":true}
+ 
+schema [('table', 24)]
+count,positive price,stack>1,nonempty tier (2, 0, 0, 0)
+input absent_game exit 0
+{"active_game":"hunger","active_profile":"기본 프로필","architecture":"phase_c_pure_rust_native","catalog_items":24,"engine_version":"4.0.0-native","evaluated_items":24,"learned_square_templates":0,"learned_wide_templates":0,"ok":true,"overlay_permitted":true,"python_dependency":false,"registered_games":["hunger","tactical_fps","tarkov"],"web_ui_ready":true,"winrt_ocr_ready":true}
+ 
+schema [('table', 24)]
+count,positive price,stack>1,nonempty tier (24, 0, 0, 0)

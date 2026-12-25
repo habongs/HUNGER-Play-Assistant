@@ -48,6 +48,18 @@ _KB = {
     "[주간] 피로 · 블로트 유인하기": ("Grey Ham", "Bait the Bloat"),
 }
 
+# Built-in official Korean patch quest title aliases where the Korean-only patch phrasing differs
+# from the item catalog quest tag — ensures 100% matching even without importing a bilingual patch.
+PATCH_KO_TITLE_ALIASES: dict[str, tuple[str, ...]] = {
+    "[일간] 피로 · 쓴 약 한 모금": ("쓴 물약",),
+    "[메인] 엘루아즈 · 최소한의 생필품": ("꼭 필요한 것들",),
+    "[메인] 스위트 씨 · 길쭉한 녀석": ("롱 보이", "롱보이"),
+    "[메인] 루이 · 아이 장난": ("애들 장난",),
+    "[메인] 피로 · 표본 채취": ("물 떠보기", "분위기를 살피다"),
+    "[메인] 레이노 · 일기 챙기기": ("달콤한 비밀",),
+    "[월간] 레이노 · 피치스킨 처치하기": ("역청피부 처치",),
+}
+
 
 def _compact(text):
     return norm(text).replace(" ", "")
@@ -123,7 +135,7 @@ class QuestNames:
         self.exact = defaultdict(set)
         self.search = {}
         for key, q in self.journal.items():
-            labels = [_title(key)]
+            labels = [_title(key), *PATCH_KO_TITLE_ALIASES.get(key, ())]
             if key in self.links:
                 t = self.titles[self.links[key]]
                 labels.extend((t["ko"], t["en"], *t["aliases"]))

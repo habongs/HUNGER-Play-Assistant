@@ -1,0 +1,275 @@
+//! Phase C Multi-Game Pure Native Engine (`PlayAssistantNative.exe`).
+//!
+//! Zero Python (`python.exe` = 0), Zero legacy UI toolkit, Zero PyInstaller:
+//! - Combines `pa-db` (`rusqlite` bundled SQLite 3 + Multi-Game `GamePack` + Quest-First Recommendation),
+//!   `pa-vision` (Pure-Rust SIMD icon/weapon template NCC + 360° Compass + Native WinRT In-Memory OCR),
+//!   `pa-compositor` (`NativeCanvas` TrueType ARGB + Geometric `WDA_NONE` / `WDA_EXCLUDEFROMCAPTURE`),
+//!   and Tauri's `tao` + `wry` WebView2 desktop shell hosting the existing 4-tab `web_ui/`!
+
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod http_api;
+mod overlay_runtime;
+
+mod embedded {
+    include!(concat!(env!("OUT_DIR"), "/embedded_bundle.rs"));
+}
+
+use std::collections::HashMap;
+use std::io::{Read, Write};
+use std::net::{SocketAddr, TcpStream};
+use std::path::PathBuf;
+use std::sync::atomic::Ordering;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use flate2::read::ZlibDecoder;
+use pa_db::{
+    discover_game_packs, get_embedded_asset, load_launcher_config, locate_workspace_root,
+    register_embedded_assets, NativeStore, ENGINE_VERSION,
+};
+use pa_vision::{recognize_bgr_winrt_lines, NativeIconLibrary};
+use serde_json::json;
+use tao::dpi::LogicalSize;
+use tao::event::{Event, WindowEvent};
+use tao::event_loop::{ControlFlow, EventLoopBuilder};
+use tao::window::WindowBuilder;
+use windows_sys::Win32::UI::HiDpi::{
+    SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+};
+use wry::{WebContext, WebViewBuilder};
+
+use crate::http_api::spawn_http_server;
+use crate::overlay_runtime::{spawn_native_overlay_thread, SharedOverlayState};
+
+#[derive(Clone, Debug)]
+enum AppUserEvent {
+    Shutdown,
+}
+
+struct CliArgs {
+    game_id: Option<String>,
+    port: Option<u16>,
+    db_path: Option<PathBuf>,
+    smoke_test: bool,
+    headless: bool,
+}
+
+fn unpack_embedded_assets_to_ram() {
+    let mut dec = ZlibDecoder::new(embedded::EMBEDDED_ZLIB_BLOB);
+    let mut raw = Vec::with_capacity(embedded::EMBEDDED_UNCOMPRESSED_LEN);
+    if dec.read_to_end(&mut raw).is_ok() {
+        let mut map = HashMap::with_capacity(embedded::EMBEDDED_INDEX.len());
+        for &(key, off, len) in embedded::EMBEDDED_INDEX {
+            if off + len <= raw.len() {
+                map.insert(key.to_string(), raw[off..off + len].to_vec());
+            }
+        }
+        register_embedded_assets(map);
+    }
+}
+
+fn parse_cli() -> CliArgs {
+    let mut args = std::env::args().skip(1);
+    let mut out = CliArgs {
+        game_id: None,
+        port: None,
+        db_path: None,
+        smoke_test: false,
+        headless: false,
+    };
+    while let Some(a) = args.next() {
+        match a.as_str() {
+            "--game" => out.game_id = args.next(),
+            "--port" => out.port = args.next().and_then(|v| v.parse::<u16>().ok()),
+            "--db" => out.db_path = args.next().map(PathBuf::from),
+            "--smoke-test" => out.smoke_test = true,
+            "--headless" | "--no-window" => out.headless = true,
+            _ => {}
+        }
+    }
+    out
+}
+
+/// Gracefully hand off port `4173` if an older Python or Native instance is currently running.
+fn request_existing_instance_shutdown(port: u16) {
+    let addr = SocketAddr::from(([127, 0, 0, 1], port));
+    if let Ok(mut stream) = TcpStream::connect_timeout(&addr, Duration::from_millis(250)) {
+        let _ = stream.set_read_timeout(Some(Duration::from_millis(800)));
+        let _ = stream.set_write_timeout(Some(Duration::from_millis(500)));
+        let body = r#"{"reason":"handoff_to_phase_c_native"}"#;
+        let req = format!(
+            "POST /api/system/shutdown HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        if stream.write_all(req.as_bytes()).is_ok() {
+            let mut resp = String::new();
+            let _ = stream.read_to_string(&mut resp);
+            std::thread::sleep(Duration::from_millis(450));
+        }
+    }
+}
+
+fn run_smoke_test(cli: &CliArgs) -> i32 {
+    let root = locate_workspace_root();
+    let packs = discover_game_packs(&root, false);
+    let pack_ids: Vec<String> = packs.iter().map(|(s, _)| s.game_id.clone()).collect();
+    let target_game = cli
+        .game_id
+        .clone()
+        .unwrap_or_else(|| load_launcher_config().active_game_id);
+
+    let store_res = NativeStore::open_for_game(&root, &target_game, cli.db_path.as_deref());
+    let Ok(st) = store_res else {
+        let err = store_res.err().unwrap_or_default();
+        println!(
+            "{}",
+            json!({"ok": false, "error": err, "registered_games": pack_ids})
+        );
+        return 1;
+    };
+
+    let (sq_b, wide_b, _) = st.load_learned_vision_blobs();
+    let lib = NativeIconLibrary::from_spec_and_blobs(&st.spec.vision, &sq_b, &wide_b);
+    let (sq_cnt, wide_cnt) = lib.template_counts();
+    let evals = st.evaluate_all_items();
+
+    // Smoke-test WinRT in-memory OCR on a tiny synthetic blank bitmap
+    let blank = vec![0u8; 64 * 24 * 3];
+    let winrt_ocr_ok = recognize_bgr_winrt_lines(&blank, 64, 24, "ko").is_ok();
+    let web_ui_ok = (root.join("web_ui").join("index.html").is_file()
+        && root.join("web_ui").join("app.js").is_file())
+        || (get_embedded_asset("web_ui/index.html").is_some()
+            && get_embedded_asset("web_ui/app.js").is_some());
+
+    let ok = pack_ids.len() >= 3 && web_ui_ok && winrt_ocr_ok;
+    let report = json!({
+        "ok": ok,
+        "engine_version": ENGINE_VERSION,
+        "architecture": "phase_c_pure_rust_native",
+        "python_dependency": false,
+        "active_game": st.spec.game_id,
+        "overlay_permitted": st.spec.overlay_permitted(),
+        "registered_games": pack_ids,
+        "active_profile": st.active_profile().profile_name,
+        "catalog_items": st.total_active_items(),
+        "evaluated_items": evals.len(),
+        "learned_square_templates": sq_cnt,
+        "learned_wide_templates": wide_cnt,
+        "winrt_ocr_ready": winrt_ocr_ok,
+        "web_ui_ready": web_ui_ok,
+    });
+    println!("{report}");
+    if ok { 0 } else { 1 }
+}
+
+fn main() {
+    unsafe {
+        let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    }
+    unpack_embedded_assets_to_ram();
+
+    let cli = parse_cli();
+    if cli.smoke_test {
+        std::process::exit(run_smoke_test(&cli));
+    }
+
+    let cfg = load_launcher_config();
+    let game_id = cli.game_id.unwrap_or(cfg.active_game_id);
+    let desired_port = cli.port.unwrap_or(cfg.port);
+    let root = locate_workspace_root();
+
+    request_existing_instance_shutdown(desired_port);
+
+    let store = match NativeStore::open_for_game(&root, &game_id, cli.db_path.as_deref()) {
+        Ok(s) => Arc::new(Mutex::new(s)),
+        Err(err) => {
+            eprintln!("[FATAL] {err}");
+            std::process::exit(2);
+        }
+    };
+
+    let overlay_state = Arc::new(SharedOverlayState::default());
+
+    if cli.headless {
+        let overlay_quit = Arc::clone(&overlay_state);
+        let (_bound_port, http_handle) = spawn_http_server(
+            desired_port,
+            Arc::clone(&store),
+            Arc::clone(&overlay_state),
+            Arc::new(move || {
+                overlay_quit.stop.store(true, Ordering::Release);
+            }),
+        )
+        .expect("Failed to start headless HTTP server");
+        let _ = http_handle.join();
+        overlay_state.stop.store(true, Ordering::Release);
+        return;
+    }
+
+    let _overlay_thread = spawn_native_overlay_thread(Arc::clone(&store), Arc::clone(&overlay_state));
+
+    let event_loop = EventLoopBuilder::<AppUserEvent>::with_user_event().build();
+    let proxy = event_loop.create_proxy();
+
+    let (bound_port, _http_handle) = spawn_http_server(
+        desired_port,
+        Arc::clone(&store),
+        Arc::clone(&overlay_state),
+        Arc::new(move || {
+            let _ = proxy.send_event(AppUserEvent::Shutdown);
+        }),
+    )
+    .expect("Failed to start local HTTP server");
+
+    let title = {
+        let st = store.lock().unwrap();
+        format!(
+            "{} · Pure Native Engine ({ENGINE_VERSION})",
+            if st.spec.app_title_prefix.is_empty() {
+                &st.spec.display_name
+            } else {
+                &st.spec.app_title_prefix
+            }
+        )
+    };
+
+    let window = WindowBuilder::new()
+        .with_title(title)
+        .with_inner_size(LogicalSize::new(1280.0, 860.0))
+        .build(&event_loop)
+        .expect("Failed to create native window");
+
+    let wv_data_dir = std::env::var_os("LOCALAPPDATA")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| root.join("build"))
+        .join("PlayAssistant")
+        .join("WebView2");
+    let _ = std::fs::create_dir_all(&wv_data_dir);
+    let mut web_context = WebContext::new(Some(wv_data_dir));
+
+    let url = format!("http://127.0.0.1:{bound_port}/");
+    let _webview = WebViewBuilder::with_web_context(&mut web_context)
+        .with_url(&url)
+        .with_background_color((9, 16, 21, 255))
+        .build(&window)
+        .expect("Failed to initialize Windows EdgeWebView2");
+
+    event_loop.run(move |event, _, control_flow| {
+        *control_flow = ControlFlow::Wait;
+        match event {
+            Event::UserEvent(AppUserEvent::Shutdown) => {
+                overlay_state.stop.store(true, Ordering::Release);
+                *control_flow = ControlFlow::Exit;
+            }
+            Event::WindowEvent {
+                event: WindowEvent::CloseRequested,
+                ..
+            } => {
+                overlay_state.stop.store(true, Ordering::Release);
+                *control_flow = ControlFlow::Exit;
+            }
+            _ => {}
+        }
+    });
+}

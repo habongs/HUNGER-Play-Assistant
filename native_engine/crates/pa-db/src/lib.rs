@@ -1,0 +1,21 @@
+pub mod ai_copilot;
+pub mod cosmetics_prof;
+pub mod game_pack;
+pub mod logistics_extra;
+pub mod metaforge_native;
+pub mod recommend;
+pub mod store;
+pub mod winhttp_client;
+
+pub use game_pack::{
+    discover_game_packs, get_embedded_asset, load_launcher_config, locate_workspace_root,
+    register_embedded_assets, save_launcher_config, GameDataBundle, GameSpec, LauncherConfig,
+    PackRulesSpec,
+};
+pub use recommend::{evaluate_item, EvalInput, ItemEvaluation, QuestNeedDetail};
+pub use store::{
+    build_item_decision_json, normalize_lookup_key, parse_expected_profile_id,
+    parse_nullable_qty_field, split_bilingual_smart_rust, ApiMutationError, CatalogItem,
+    DeclaredMapDef, MapLandmarkDef, NativeStore, PlayerMapPos, TempWaypoint, UserProfile,
+    ENGINE_VERSION,
+};
