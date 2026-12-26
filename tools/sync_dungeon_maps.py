@@ -178,13 +178,13 @@ def _probe_existing_tiles(mf_slug: str, floor_key: str, box: list[float], offlin
     if tile_cache_file.is_file() and (offline_only or (time.time() - tile_cache_file.stat().st_mtime) < 7 * 86400):
         return json.loads(tile_cache_file.read_text(encoding="utf-8"))
 
-    # Use zoom=3 (8x8 grid, crisp 512px-equiv per cell, only 2..6 tiles per dungeon!)
-    z = 3
+    # Use zoom=4 (16x16 grid = 4096x4096 native resolution, 4x sharper when zoomed into dungeon!)
+    z = 4
     grid = 1 << z
     tx_min = max(0, int(math.floor(nx0 * grid)) - 1)
-    tx_max = min(grid - 1, int(math.floor(nx1 * grid)))
+    tx_max = min(grid - 1, int(math.floor(nx1 * grid)) + 1)
     ty_min = max(0, int(math.floor(ny0 * grid)) - 1)
-    ty_max = min(grid - 1, int(math.floor(ny1 * grid)))
+    ty_max = min(grid - 1, int(math.floor(ny1 * grid)) + 1)
 
     tiles: list[list[int]] = []
     if not offline_only:

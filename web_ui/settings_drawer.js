@@ -281,10 +281,24 @@ export async function renderSettingsDrawer({
                 <div class="muted mono" id="hud-prof-stats" style="font-size:11px; line-height:1.5; margin-bottom:7px">
                   합성: <strong style="color:var(--green)">${esc(hudDiag.telemetry.compositor_backend || "dcomp_d3d11")}</strong> ·
                   캡처: <strong style="color:var(--accent)">${esc(hudDiag.telemetry.capture_backend || "dxgi_duplication")}</strong> ·
+                  화면: <strong style="color:${hudDiag.telemetry.exclusive_fullscreen_warning ? "#FBBF24" : "var(--green)"}">${
+                    hudDiag.telemetry.target_display_mode === "borderless"
+                      ? "전체 창 화면 (최적)"
+                      : hudDiag.telemetry.target_display_mode === "windowed"
+                        ? "창 모드"
+                        : hudDiag.telemetry.exclusive_fullscreen_warning
+                          ? "⚠ 독점 전체화면 (전체 창 화면 권장!)"
+                          : "대기 중"
+                  }</strong> ·
                   모드: <strong>${esc(hudDiag.hud_diag_mode || "full")}</strong><br/>
                   캡처 ${hudDiag.telemetry.compass_capture_us ?? 0}µs · 검출 ${hudDiag.telemetry.compass_detect_us ?? 0}µs · 렌더 ${hudDiag.telemetry.compass_render_us ?? 0}µs · 제출 ${hudDiag.telemetry.compass_submit_us ?? 0}µs (EMA ${hudDiag.telemetry.compass_ema_total_us ?? 0}µs)<br/>
                   DXGI 생략 ${hudDiag.telemetry.compass_dxgi_unchanged_skips ?? 0}회 · 페이스 생략 ${hudDiag.telemetry.compass_rate_limited_skips ?? 0}회 · 가버너 절전 ${hudDiag.telemetry.governor_throttle_count ?? 0}회
                 </div>
+                ${
+                  hudDiag.telemetry.exclusive_fullscreen_warning
+                    ? `<div style="font-size:11px; padding:5px 8px; margin-bottom:6px; border-radius:6px; background:rgba(251,191,36,0.12); border:1px solid rgba(251,191,36,0.45); color:#FDE68A">⚠ 독점 전체화면(Exclusive Fullscreen)이 감지되었습니다. 게임 디스플레이 설정을 <strong>[전체 창 화면]</strong>으로 변경하면 프레임 저하 없이 오버레이가 작동합니다.</div>`
+                    : ""
+                }
                 <div class="chip-row" style="gap:4px; flex-wrap:wrap">
                   ${["full", "off", "capture_only", "render_only", "compass_only"]
                     .map(

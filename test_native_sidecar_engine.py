@@ -153,16 +153,17 @@ class NativeSidecarEngineTests(unittest.TestCase):
             u32.GetWindowDisplayAffinity(wintypes.HWND(hwnd1), ctypes.byref(aff))
             self.assertEqual(aff.value, WDA_NONE)
 
-            # Verify strict click-through & no-activate Win32 styles (either GPU DirectComposition
-            # `WS_EX_NOREDIRECTIONBITMAP` or GDI fallback `WS_EX_LAYERED` surface mode)
+            # Verify strict click-through & no-activate Win32 styles (BOTH WS_EX_LAYERED & WS_EX_TRANSPARENT
+            # are required by win32k for cross-process WM_MOUSEWHEEL / WM_SETCURSOR / WindowFromPoint pass-through,
+            # while DirectComposition also preserves WS_EX_NOREDIRECTIONBITMAP for MPO / iFlip).
             ex_style = u32.GetWindowLongW(wintypes.HWND(hwnd1), GWL_EXSTYLE)
-            required_base = WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW
+            required_base = WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW
             self.assertEqual(ex_style & required_base, required_base)
-            WS_EX_NOREDIRECTIONBITMAP = 0x00200000
-            self.assertTrue(
-                bool(ex_style & WS_EX_NOREDIRECTIONBITMAP) or bool(ex_style & WS_EX_LAYERED),
-                f"Expected DirectComposition (0x200000) or Layered (0x80000), got ex_style=0x{ex_style:08x}",
-            )
+            # Confirm OS hit-test passes straight through overlay HWND (prevents stash scroll lock / cursor override)
+            class _PT(ctypes.Structure):
+                _fields_ = [("x", ctypes.c_long), ("y", ctypes.c_long)]
+            hit = u32.WindowFromPoint(_PT(120 + w // 2, 64 + h // 2))
+            self.assertNotEqual(int(hit or 0), hwnd1)
 
             # 3) Pure move with identical content_hash -> uploaded MUST be False (zero pixel re-upload!)
             up_move = cli.upsert_layer_bgra(

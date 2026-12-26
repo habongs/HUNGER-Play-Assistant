@@ -49,6 +49,7 @@ pub struct DxgiRoiCapturer {
     pub total_fresh: u64,
     pub total_unchanged: u64,
     pub total_fallbacks: u64,
+    pub total_access_lost: u64,
     pub last_error: Option<String>,
 }
 
@@ -72,6 +73,7 @@ impl DxgiRoiCapturer {
             total_fresh: 0,
             total_unchanged: 0,
             total_fallbacks: 0,
+            total_access_lost: 0,
             last_error: None,
         }
     }
@@ -247,6 +249,7 @@ impl DxgiRoiCapturer {
                     return DxgiCaptureStatus::Unchanged;
                 }
                 if err.code() == DXGI_ERROR_ACCESS_LOST {
+                    self.total_access_lost += 1;
                     self.reset();
                     self.retry_after = Instant::now() + Duration::from_millis(800);
                 }

@@ -284,3 +284,98 @@ pub fn winhttp_request(
         })
     }
 }
+
+/// Binary WinHTTP GET helper (preserves exact bytes for `.webp`/`.png` floor map tiles, capped at 8 MiB).
+pub fn winhttp_get_bytes(
+    url: &str,
+    user_agent: &str,
+    timeout_ms: i32,
+) -> Result<(u16, Vec<u8>), String> {
+    let (secure, host, port, path) = parse_url_parts(url)?;
+    let ua_w = to_wide_z(user_agent);
+    let host_w = to_wide_z(&host);
+    let verb_w = to_wide_z("GET");
+    let path_w = to_wide_z(&path);
+
+    unsafe {
+        let h_sess = HandleGuard(WinHttpOpen(
+            ua_w.as_ptr(),
+            WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
+            null(),
+            null(),
+            0,
+        ));
+        if h_sess.0.is_null() {
+            return Err("WinHttpOpen 초기화에 실패했습니다.".into());
+        }
+        let t_ms = timeout_ms.max(1500);
+        let _ = WinHttpSetTimeouts(h_sess.0, 5000, 6000, t_ms, t_ms);
+
+        let h_conn = HandleGuard(WinHttpConnect(h_sess.0, host_w.as_ptr(), port, 0));
+        if h_conn.0.is_null() {
+            return Err(format!("호스트 연결 실패: {host}:{port}"));
+        }
+
+        let flags = if secure { WINHTTP_FLAG_SECURE } else { 0 };
+        let h_req = HandleGuard(WinHttpOpenRequest(
+            h_conn.0,
+            verb_w.as_ptr(),
+            path_w.as_ptr(),
+            null(),
+            null(),
+            null(),
+            flags,
+        ));
+        if h_req.0.is_null() {
+            return Err("WinHttpOpenRequest 생성에 실패했습니다.".into());
+        }
+
+        if WinHttpSendRequest(h_req.0, null(), 0, null(), 0, 0, 0) == 0 {
+            return Err(format!("네트워크 요청 전송 실패 ({host})"));
+        }
+        if WinHttpReceiveResponse(h_req.0, null_mut()) == 0 {
+            return Err(format!("네트워크 응답 수신 실패 ({host})"));
+        }
+
+        let mut status_code: u32 = 0;
+        let mut sc_len: u32 = core::mem::size_of::<u32>() as u32;
+        if WinHttpQueryHeaders(
+            h_req.0,
+            WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+            null(),
+            &mut status_code as *mut u32 as *mut c_void,
+            &mut sc_len,
+            null_mut(),
+        ) == 0
+        {
+            return Err("HTTP 상태 코드 조회 실패".into());
+        }
+
+        let mut out_bytes: Vec<u8> = Vec::new();
+        loop {
+            let mut avail: u32 = 0;
+            if WinHttpQueryDataAvailable(h_req.0, &mut avail) == 0 || avail == 0 {
+                break;
+            }
+            let chunk_sz = (avail as usize).min(65536);
+            let mut chunk = vec![0u8; chunk_sz];
+            let mut read_n: u32 = 0;
+            if WinHttpReadData(
+                h_req.0,
+                chunk.as_mut_ptr() as *mut c_void,
+                chunk_sz as u32,
+                &mut read_n,
+            ) == 0
+                || read_n == 0
+            {
+                break;
+            }
+            out_bytes.extend_from_slice(&chunk[..read_n as usize]);
+            if out_bytes.len() > 8 * 1024 * 1024 {
+                return Err("바이너리 응답이 8MB 상한을 초과했습니다.".into());
+            }
+        }
+
+        Ok((status_code as u16, out_bytes))
+    }
+}

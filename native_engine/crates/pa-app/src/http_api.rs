@@ -5,14 +5,14 @@
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::Path;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 
 use pa_db::{
     build_item_decision_json, discover_game_packs, get_embedded_asset, load_launcher_config,
-    parse_expected_profile_id, parse_nullable_qty_field, save_launcher_config, NativeStore,
-    ENGINE_VERSION,
+    parse_expected_profile_id, parse_nullable_qty_field, save_launcher_config, winhttp_get_bytes,
+    NativeStore, ENGINE_VERSION,
 };
 use rusqlite::params;
 use serde_json::{json, Value};
@@ -128,6 +128,7 @@ pub fn spawn_http_server(
         .map(|a| a.port())
         .unwrap_or(port);
 
+    let tile_fetch_inflight = Arc::new(AtomicUsize::new(0));
     let handle = thread::Builder::new()
         .name("pa-native-http".into())
         .spawn(move || {
@@ -174,6 +175,128 @@ pub fn spawn_http_server(
                         .unwrap();
                         let _ = req.respond(Response::from_data(bytes.to_vec()).with_header(ct));
                         continue;
+                    }
+                    let _ = req.respond(
+                        Response::from_string("Not Found").with_status_code(StatusCode(404)),
+                    );
+                    continue;
+                }
+
+                // Same-Origin CSP-Safe Offline-Caching Floor Tile Proxy
+                // (`/api/maps/<id>/floors/<floor_id>/tile/<z>/<x>_<y>.webp`)
+                if method == Method::Get
+                    && path.starts_with("/api/maps/")
+                    && path.contains("/floors/")
+                    && path.contains("/tile/")
+                {
+                    let segs: Vec<&str> = path.split('/').collect();
+                    // ["", "api", "maps", mid, "floors", fid, "tile", z_str, "x_y.webp"]
+                    if segs.len() >= 9 {
+                        let mid = url_decode(segs[3]);
+                        let fid = url_decode(segs[5]);
+                        let z_opt = segs[7].parse::<i64>().ok();
+                        let stem = segs[8].trim_end_matches(".webp").trim_end_matches(".png");
+                        let xy_opt = stem.split_once('_').and_then(|(xs, ys)| {
+                            Some((xs.parse::<i64>().ok()?, ys.parse::<i64>().ok()?))
+                        });
+                        if let (Some(z), Some((x, y))) = (z_opt, xy_opt) {
+                            let spec_opt = {
+                                let st = store.lock().unwrap();
+                                st.resolve_dungeon_tile_spec(&mid, &fid, z, x, y)
+                            };
+                            if let Some((cache_path, upstream_url)) = spec_opt {
+                                // Fast path: 100% offline disk cache hit (<0.2ms)
+                                if cache_path.is_file() {
+                                    if let Ok(bytes) = fs::read(&cache_path) {
+                                        if !bytes.is_empty() {
+                                            let ct = Header::from_bytes(
+                                                &b"Content-Type"[..],
+                                                &b"image/webp"[..],
+                                            )
+                                            .unwrap();
+                                            let cc = Header::from_bytes(
+                                                &b"Cache-Control"[..],
+                                                &b"public, max-age=604800"[..],
+                                            )
+                                            .unwrap();
+                                            let _ = req.respond(
+                                                Response::from_data(bytes)
+                                                    .with_header(ct)
+                                                    .with_header(cc),
+                                            );
+                                            continue;
+                                        }
+                                    }
+                                }
+                                // Cache miss: non-blocking parallel worker fetch + atomic cache save!
+                                let prev = tile_fetch_inflight.fetch_add(1, Ordering::AcqRel);
+                                if prev < 24 {
+                                    let inflight = Arc::clone(&tile_fetch_inflight);
+                                    let ua = format!("PlayAssistant/{ENGINE_VERSION} (local-tile-cache)");
+                                    let _ = thread::Builder::new()
+                                        .name("pa-tile-fetch".into())
+                                        .spawn(move || {
+                                            struct Guard(Arc<AtomicUsize>);
+                                            impl Drop for Guard {
+                                                fn drop(&mut self) {
+                                                    self.0.fetch_sub(1, Ordering::AcqRel);
+                                                }
+                                            }
+                                            let _g = Guard(inflight);
+                                            match winhttp_get_bytes(&upstream_url, &ua, 10_000) {
+                                                Ok((200, bytes)) if !bytes.is_empty() => {
+                                                    if let Some(parent) = cache_path.parent() {
+                                                        let _ = fs::create_dir_all(parent);
+                                                    }
+                                                    static TILE_TMP_SEQ: AtomicU64 =
+                                                        AtomicU64::new(1);
+                                                    let seq_id = TILE_TMP_SEQ
+                                                        .fetch_add(1, Ordering::Relaxed);
+                                                    let tmp = cache_path.with_extension(format!(
+                                                        "tmp.{}.{}",
+                                                        std::process::id(),
+                                                        seq_id
+                                                    ));
+                                                    if fs::write(&tmp, &bytes).is_ok() {
+                                                        if fs::rename(&tmp, &cache_path).is_err() {
+                                                            let _ = fs::remove_file(&tmp);
+                                                        }
+                                                    }
+                                                    let ct = Header::from_bytes(
+                                                        &b"Content-Type"[..],
+                                                        &b"image/webp"[..],
+                                                    )
+                                                    .unwrap();
+                                                    let cc = Header::from_bytes(
+                                                        &b"Cache-Control"[..],
+                                                        &b"public, max-age=604800"[..],
+                                                    )
+                                                    .unwrap();
+                                                    let _ = req.respond(
+                                                        Response::from_data(bytes)
+                                                            .with_header(ct)
+                                                            .with_header(cc),
+                                                    );
+                                                }
+                                                _ => {
+                                                    let _ = req.respond(
+                                                        Response::from_string("Tile unavailable")
+                                                            .with_status_code(StatusCode(502)),
+                                                    );
+                                                }
+                                            }
+                                        });
+                                    continue;
+                                } else {
+                                    tile_fetch_inflight.fetch_sub(1, Ordering::AcqRel);
+                                    let _ = req.respond(
+                                        Response::from_string("Busy")
+                                            .with_status_code(StatusCode(503)),
+                                    );
+                                    continue;
+                                }
+                            }
+                        }
                     }
                     let _ = req.respond(
                         Response::from_string("Not Found").with_status_code(StatusCode(404)),

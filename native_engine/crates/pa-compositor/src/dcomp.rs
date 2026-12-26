@@ -37,8 +37,8 @@ use windows_sys::Win32::Foundation::HWND;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DestroyWindow, SetWindowDisplayAffinity, SetWindowPos, ShowWindow,
     HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE,
-    SW_SHOWNOACTIVATE, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW,
-    WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+    SW_SHOWNOACTIVATE, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP,
+    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
 
 pub struct DCompContext {
@@ -122,9 +122,12 @@ impl DCompLayer {
             .encode_wide()
             .chain(core::iter::once(0))
             .collect();
-        // Zero GDI redirection bitmap (`WS_EX_NOREDIRECTIONBITMAP`) -> Hardware MPO / iFlip compatible!
+        // Combine `WS_EX_NOREDIRECTIONBITMAP` (zero GDI redirection bitmap -> Hardware MPO / iFlip)
+        // WITH `WS_EX_LAYERED | WS_EX_TRANSPARENT` (REQUIRED by win32k for true cross-process
+        // `WindowFromPoint` / `WM_MOUSEWHEEL` / `WM_SETCURSOR` input pass-through!).
         let ex_style = WS_EX_NOACTIVATE
             | WS_EX_NOREDIRECTIONBITMAP
+            | WS_EX_LAYERED
             | WS_EX_TOOLWINDOW
             | WS_EX_TRANSPARENT
             | WS_EX_TOPMOST;

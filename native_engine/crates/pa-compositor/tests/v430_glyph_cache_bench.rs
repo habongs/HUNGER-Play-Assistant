@@ -270,6 +270,65 @@ fn gpu_directcomposition_and_gdi_fallback_present_and_hide() {
     assert!(comp.move_layer("test_compass_gpu", 48, 44, 320, 44));
     assert_eq!(comp.hide_all(), 1);
 
+    // Empirical Win32 click-through, WM_MOUSEWHEEL / WM_SETCURSOR pass-through & DWM visibility check
+    {
+        use windows_sys::Win32::Foundation::POINT;
+        use windows_sys::Win32::Graphics::Gdi::{GetDC, GetPixel, ReleaseDC};
+        use windows_sys::Win32::UI::WindowsAndMessaging::{GetWindowLongPtrW, WindowFromPoint, GWL_EXSTYLE, WS_EX_LAYERED, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TRANSPARENT};
+
+        let mut mag = NativeCanvas::new(120, 120);
+        mag.fill_rect(0, 0, 120, 120, Rgba::new(255, 0, 255, 255));
+        let test_rc = ScreenRect { x: 160, y: 160, w: 120, h: 120 };
+        let res_vis = comp
+            .upsert_bgra_bytes(
+                "test_dcomp_hittest",
+                test_rc,
+                255,
+                true,
+                AffinityPolicy::None,
+                &mag.bgra,
+                1,
+            )
+            .expect("dcomp hit-test visibility layer");
+        std::thread::sleep(std::time::Duration::from_millis(80));
+
+        let raw_hwnd = res_vis.hwnd as *mut core::ffi::c_void;
+        let ex_bits = unsafe { GetWindowLongPtrW(raw_hwnd, GWL_EXSTYLE) } as u32;
+        assert_ne!(ex_bits & WS_EX_TRANSPARENT, 0, "DComp HWND must have WS_EX_TRANSPARENT");
+        assert_ne!(ex_bits & WS_EX_LAYERED, 0, "DComp HWND must have WS_EX_LAYERED for cross-process wheel/cursor pass-through");
+        if active == "dcomp_d3d11" {
+            assert_ne!(ex_bits & WS_EX_NOREDIRECTIONBITMAP, 0, "DComp HWND must preserve WS_EX_NOREDIRECTIONBITMAP");
+        }
+
+        // WindowFromPoint at center MUST skip the overlay HWND (guarantees WM_MOUSEWHEEL & WM_SETCURSOR go to the game!)
+        let hit_hwnd = unsafe { WindowFromPoint(POINT { x: 220, y: 220 }) };
+        println!(
+            "[DCOMP v4.5.1] ex_style=0x{ex_bits:08X} overlay_hwnd={:?} WindowFromPoint(220,220)={:?}",
+            raw_hwnd, hit_hwnd
+        );
+        assert_ne!(
+            hit_hwnd, raw_hwnd,
+            "DComp overlay MUST NOT intercept WindowFromPoint (breaks game scroll wheel & cursor)!"
+        );
+
+        // Desktop pixel readback verifies DirectComposition actually composited visible pixels on screen!
+        let px = unsafe {
+            let sdc = GetDC(core::ptr::null_mut());
+            let c = GetPixel(sdc, 220, 220);
+            ReleaseDC(core::ptr::null_mut(), sdc);
+            c
+        };
+        let r = px & 0xFF;
+        let g = (px >> 8) & 0xFF;
+        let b = (px >> 16) & 0xFF;
+        println!("[DCOMP v4.5.1] Desktop readback at (220,220): RGB=({r},{g},{b})");
+        assert!(
+            r > 200 && g < 50 && b > 200,
+            "DComp layer with WS_EX_LAYERED|WS_EX_NOREDIRECTIONBITMAP must actually render visible pixels (got RGB=({r},{g},{b}))"
+        );
+        let _ = comp.hide_all();
+    }
+
     // Runtime switch to GDI Layered fallback must succeed cleanly
     assert!(comp.set_backend_mode(CompositorBackendMode::GdiLayered));
     assert_eq!(comp.active_backend_name(), "gdi_layered");

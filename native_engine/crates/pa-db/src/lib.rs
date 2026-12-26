@@ -19,3 +19,4 @@ pub use store::{
     DeclaredMapDef, MapLandmarkDef, NativeStore, PlayerMapPos, TempWaypoint, UserProfile,
     ENGINE_VERSION,
 };
+pub use winhttp_client::winhttp_get_bytes;

@@ -16,7 +16,7 @@ use crate::game_pack::{
 };
 use crate::recommend::{evaluate_item, EvalInput, ItemEvaluation, QuestNeedDetail};
 
-pub const ENGINE_VERSION: &str = "4.5.0-native";
+pub const ENGINE_VERSION: &str = "4.5.1-native";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ApiMutationError {
@@ -3136,6 +3136,37 @@ impl NativeStore {
                             json!(format!("/api/maps/{mid}/floors/{fid}/image")),
                         );
                     }
+                    // Inject same-origin CSP-safe local caching proxy URL & offline cache progress
+                    if let Some(ov) = obj.get_mut("tile_overlay").and_then(Value::as_object_mut) {
+                        let z = ov.get("zoom").and_then(Value::as_i64).unwrap_or(4);
+                        let tile_arr = ov
+                            .get("tiles")
+                            .and_then(Value::as_array)
+                            .cloned()
+                            .unwrap_or_default();
+                        let total_tiles = tile_arr.len();
+                        let mut cached_tiles = 0usize;
+                        let cache_dir = self.dungeon_tile_cache_dir(&mid, &fid);
+                        for t in &tile_arr {
+                            if let Some(pair) = t.as_array() {
+                                if pair.len() >= 2 {
+                                    let tx = pair[0].as_i64().unwrap_or(-1);
+                                    let ty = pair[1].as_i64().unwrap_or(-1);
+                                    if cache_dir.join(format!("{z}_{tx}_{ty}.webp")).is_file() {
+                                        cached_tiles += 1;
+                                    }
+                                }
+                            }
+                        }
+                        ov.insert(
+                            "proxy_url_template".into(),
+                            json!(format!(
+                                "/api/maps/{mid}/floors/{fid}/tile/{{z}}/{{x}}_{{y}}.webp"
+                            )),
+                        );
+                        ov.insert("cached_tiles".into(), json!(cached_tiles));
+                        ov.insert("total_tiles".into(), json!(total_tiles));
+                    }
                 }
             }
         }
@@ -3165,6 +3196,97 @@ impl NativeStore {
             "player_position": ppos,
             "pins": pins_out,
         })
+    }
+
+    pub fn dungeon_tile_cache_dir(&self, map_id: &str, floor_id: &str) -> PathBuf {
+        let mid: String = map_id
+            .trim()
+            .to_lowercase()
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
+            .collect();
+        let fid: String = floor_id
+            .trim()
+            .to_lowercase()
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
+            .collect();
+        let gid: String = self
+            .spec
+            .game_id
+            .trim()
+            .to_lowercase()
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
+            .collect();
+        let base = self
+            .db_path
+            .parent()
+            .map(|p| p.to_path_buf())
+            .unwrap_or_else(|| self.workspace_root.clone());
+        base.join("cache")
+            .join("dungeon_tiles")
+            .join(if gid.is_empty() { "default".into() } else { gid })
+            .join(mid)
+            .join(fid)
+    }
+
+    /// Strict allowlist resolver for declarative multi-floor tile overlays (zero SSRF, game-agnostic).
+    /// Returns `(local_cache_path, upstream_url)` ONLY if `(map_id, floor_id, z, x, y)` is declared
+    /// in `dungeon_maps.json`.
+    pub fn resolve_dungeon_tile_spec(
+        &self,
+        map_id: &str,
+        floor_id: &str,
+        z: i64,
+        x: i64,
+        y: i64,
+    ) -> Option<(PathBuf, String)> {
+        let mid = map_id.trim().to_lowercase();
+        let fid = floor_id.trim().to_lowercase();
+        let floors = self
+            .bundle
+            .dungeon_maps
+            .get("maps")
+            .and_then(|m| m.get(&mid))
+            .and_then(|m| m.get("floors"))
+            .and_then(Value::as_array)?;
+        let fl = floors.iter().find(|f| {
+            f.get("floor_id")
+                .and_then(Value::as_str)
+                .map(|s| s.eq_ignore_ascii_case(&fid))
+                .unwrap_or(false)
+        })?;
+        let ov = fl.get("tile_overlay")?;
+        let expected_z = ov.get("zoom").and_then(Value::as_i64)?;
+        if expected_z != z {
+            return None;
+        }
+        let tiles = ov.get("tiles").and_then(Value::as_array)?;
+        let allowed = tiles.iter().any(|t| {
+            t.as_array()
+                .map(|pair| {
+                    pair.len() >= 2
+                        && pair[0].as_i64() == Some(x)
+                        && pair[1].as_i64() == Some(y)
+                })
+                .unwrap_or(false)
+        });
+        if !allowed {
+            return None;
+        }
+        let tpl = ov.get("url_template").and_then(Value::as_str)?;
+        if !tpl.starts_with("https://") {
+            return None;
+        }
+        let upstream = tpl
+            .replace("{z}", &z.to_string())
+            .replace("{x}", &x.to_string())
+            .replace("{y}", &y.to_string());
+        let cache_file = self
+            .dungeon_tile_cache_dir(&mid, &fid)
+            .join(format!("{z}_{x}_{y}.webp"));
+        Some((cache_file, upstream))
     }
 
     pub fn resolve_map_floor_image_path(&self, map_id: &str, floor_id: &str) -> Option<PathBuf> {

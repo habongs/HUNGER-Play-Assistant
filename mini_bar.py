@@ -56,7 +56,7 @@ class MiniControlBar:
         self.app = app
         gname = getattr(getattr(app, "game_spec", None), "display_name", "HUNGER")
         self.win = tk.Toplevel(app.root, bg=_BORDER)
-        self.win.title(f"{gname} Assistant · v4.5.0")
+        self.win.title(f"{gname} Assistant · v4.5.1")
         self.win.overrideredirect(True)
         self.win.resizable(False, False)
         self.win.protocol("WM_DELETE_WINDOW", self._on_close)

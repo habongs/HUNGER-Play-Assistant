@@ -311,33 +311,37 @@ export function renderQuestsAndMapView(root, ctx) {
 
   // Counter-scale pins slightly when zoomed in so markers stay crisp & never gigantic
   const invScale = 1 / Math.max(1, Math.sqrt(mv.zoom));
-  const pinDots = pins
-    .map((p, idx) => {
-      const isPing = p.pin_kind === "ping" || p.status === "user_bookmark";
-      const isRep =
-        !isPing &&
-        (Boolean(p.is_repeatable) ||
-          p.pin_kind === "repeatable" ||
-          ["일일", "일간", "주간", "월간", "반복"].includes(p.cadence || ""));
-      const kindCls = isPing ? "pin-ping" : isRep ? "pin-repeatable" : "pin-story";
-      const calCls = !isPing && p.precision === "user_bookmark" ? "pin-user" : "";
-      const cadTag = isPing
-        ? "[내 핑] "
-        : isRep
-          ? `[${p.cadence && p.cadence !== "탐험" ? p.cadence : "반복"}] `
-          : "[스토리] ";
-      const isSel = !selBm && idx === state.selectedPinIdx;
-      return `
-        <button
-          type="button"
-          class="map-pin-dot ${kindCls} ${calCls} ${isSel ? "selected" : ""}"
-          style="left:${(p.nx * 100).toFixed(2)}%; top:${(p.ny * 100).toFixed(2)}%; ${!p.is_active ? "opacity:0.84;" : ""} transform:translate(-50%,-50%) scale(${invScale.toFixed(3)})"
-          data-pin-idx="${idx}"
-          title="${esc(cadTag + p.title_ko)} — ${esc(p.landmark_ko)}"
-        >${idx + 1}</button>
-      `;
-    })
-    .join("");
+  const showSurfacePinsHere = !activeFloor.is_dungeon || Boolean(state.showSurfacePinsOnDungeon);
+  const pinDots = showSurfacePinsHere
+    ? pins
+        .map((p, idx) => {
+          const isPing = p.pin_kind === "ping" || p.status === "user_bookmark";
+          const isRep =
+            !isPing &&
+            (Boolean(p.is_repeatable) ||
+              p.pin_kind === "repeatable" ||
+              ["일일", "일간", "주간", "월간", "반복"].includes(p.cadence || ""));
+          const kindCls = isPing ? "pin-ping" : isRep ? "pin-repeatable" : "pin-story";
+          const calCls = !isPing && p.precision === "user_bookmark" ? "pin-user" : "";
+          const cadTag = isPing
+            ? "[내 핑] "
+            : isRep
+              ? `[${p.cadence && p.cadence !== "탐험" ? p.cadence : "반복"}] `
+              : "[스토리] ";
+          const isSel = !selBm && idx === state.selectedPinIdx;
+          const dimOp = activeFloor.is_dungeon ? "opacity:0.42;" : !p.is_active ? "opacity:0.84;" : "";
+          return `
+            <button
+              type="button"
+              class="map-pin-dot ${kindCls} ${calCls} ${isSel ? "selected" : ""}"
+              style="left:${(p.nx * 100).toFixed(2)}%; top:${(p.ny * 100).toFixed(2)}%; ${dimOp} transform:translate(-50%,-50%) scale(${invScale.toFixed(3)})"
+              data-pin-idx="${idx}"
+              title="${esc(cadTag + p.title_ko)} — ${esc(p.landmark_ko)}"
+            >${idx + 1}</button>
+          `;
+        })
+        .join("")
+    : "";
 
   const bookmarkDots = bookmarks
     .map((bm) => {
@@ -432,10 +436,36 @@ export function renderQuestsAndMapView(root, ctx) {
     })
     .join("");
 
+  const floorSwitchBarHtml = floors.length > 1
+    ? `
+      <div class="map-floor-tabs-bar" style="margin-bottom:8px">
+        <span style="font-size:11.5px; font-weight:800; color:#FDE68A; white-space:nowrap">🗺️ 층 전환:</span>
+        ${floors
+          .map((f) => {
+            const isAct = f.floor_id === activeFloor.floor_id;
+            const shortName = !f.is_dungeon
+              ? "지상"
+              : String(f.name_ko || f.floor_id).replace(/\s*\([^)]*\)\s*/g, "").trim();
+            const badge = f.key_spawn_count ? ` 🔑${f.key_spawn_count}` : f.entrance_count ? ` 🚪${f.entrance_count}` : "";
+            return `<button type="button" class="chip ${isAct ? "active" : ""}" data-floor-pick="${esc(f.floor_id)}" style="padding:3px 9px; font-size:11.5px; ${isAct ? "border-color:#FBBF24; color:#FEF08A; background:rgba(251,191,36,0.18)" : ""}">
+              ${esc(shortName)}${badge}
+            </button>`;
+          })
+          .join("")}
+        ${
+          activeFloor.is_dungeon
+            ? `<button type="button" class="chip ${state.showSurfacePinsOnDungeon ? "active" : ""}" id="btn-toggle-surface-pins" style="padding:2px 7px; font-size:11px; margin-left:auto" title="지하 층에서 지상 퀘스트 핀을 반투명으로 함께 표시">지상 핀 ${state.showSurfacePinsOnDungeon ? "표시 중" : "숨김"}</button>`
+            : ""
+        }
+      </div>
+    `
+    : "";
+
   const dungeonBarHtml = floors.length > 1
     ? `
+      ${floorSwitchBarHtml}
       <div class="chip-row" style="gap:5px; margin-bottom:8px; align-items:center; flex-wrap:wrap">
-        <span style="font-size:11.5px; font-weight:700; color:#FBBF24">🏰 던전·층 레이어:</span>
+        <span style="font-size:11.5px; font-weight:700; color:#FBBF24">🏰 던전 마커:</span>
         ${dgCatDefs
           .map((d) => {
             const cnt = floorDungeonPins.filter((p) => p.kind === d.key).length;
@@ -450,46 +480,81 @@ export function renderQuestsAndMapView(root, ctx) {
     `
     : "";
 
-  // Render active dungeon floor tile overlay + sibling ghost floor tiles + offline SVG corridor fallback
+  // Render crisp active dungeon floor tiles via SAME-ORIGIN CSP-safe local caching proxy (`/api/maps/.../tile/...`).
+  // Note: Each floor tile already includes dimmed silhouettes of sibling floors, so stacking ghost tiles is unnecessary!
   let floorOverlayHtml = "";
   if (activeFloor.is_dungeon) {
-    const renderTileGrid = (fl, isGhost) => {
-      if (fl.has_local_image && fl.local_image_url && !isGhost) {
+    const renderActiveFloor = (fl) => {
+      if (fl.has_local_image && fl.local_image_url) {
         const [bx0, by0, bx1, by1] = fl.box_norm || [0, 0, 1, 1];
         return `<img class="map-floor-tile" src="${esc(fl.local_image_url)}" alt="${esc(fl.name_ko)}" style="left:${(bx0 * 100).toFixed(2)}%; top:${(by0 * 100).toFixed(2)}%; width:${((bx1 - bx0) * 100).toFixed(2)}%; height:${((by1 - by0) * 100).toFixed(2)}%" draggable="false" />`;
       }
       const ov = fl.tile_overlay;
       if (!ov || !Array.isArray(ov.tiles) || !ov.tiles.length) return "";
-      const grid = ov.grid || 8;
+      const grid = ov.grid || 16;
       const cellPct = 100 / grid;
+      // Prefer same-origin caching proxy (100% CSP `img-src 'self'` compliant + 100% offline after first view!)
+      const tpl = String(ov.proxy_url_template || ov.url_template || "");
       return ov.tiles
         .map(([tx, ty]) => {
-          const url = String(ov.url_template || "")
-            .replace("{z}", String(ov.zoom ?? 3))
+          const url = tpl
+            .replace("{z}", String(ov.zoom ?? 4))
             .replace("{x}", String(tx))
             .replace("{y}", String(ty));
-          return `<img class="map-floor-tile ${isGhost ? "is-ghost" : ""}" src="${esc(url)}" alt="" loading="lazy" onerror="this.style.display='none'" style="left:${(tx * cellPct).toFixed(4)}%; top:${(ty * cellPct).toFixed(4)}%; width:${(cellPct + 0.08).toFixed(4)}%; height:${(cellPct + 0.08).toFixed(4)}%" draggable="false" />`;
+          return `<img class="map-floor-tile" src="${esc(url)}" alt="" decoding="async" style="left:${(tx * cellPct).toFixed(4)}%; top:${(ty * cellPct).toFixed(4)}%; width:${(cellPct + 0.12).toFixed(4)}%; height:${(cellPct + 0.12).toFixed(4)}%" draggable="false" />`;
         })
         .join("");
     };
-    const siblingFloors = floors.filter(
-      (f) => f.is_dungeon && f.dungeon_key === activeFloor.dungeon_key && f.floor_id !== activeFloor.floor_id
-    );
-    const ghostTiles = siblingFloors.map((sf) => renderTileGrid(sf, true)).join("");
-    const activeTiles = renderTileGrid(activeFloor, false);
+    const activeTiles = renderActiveFloor(activeFloor);
     const cpts = Array.isArray(activeFloor.corridor_points) ? activeFloor.corridor_points : [];
     const svgFallback = cpts.length
       ? `<svg class="map-floor-svg-fallback" viewBox="0 0 1000 1000" preserveAspectRatio="none">
           ${cpts
             .map(
               ([cx, cy]) =>
-                `<circle cx="${(cx * 1000).toFixed(1)}" cy="${(cy * 1000).toFixed(1)}" r="10" fill="rgba(232,217,178,0.22)" />`
+                `<circle cx="${(cx * 1000).toFixed(1)}" cy="${(cy * 1000).toFixed(1)}" r="8" fill="rgba(232,217,178,0.14)" />`
             )
             .join("")}
         </svg>`
       : "";
-    floorOverlayHtml = `<div class="map-floor-overlay-stack">${svgFallback}${ghostTiles}${activeTiles}</div>`;
+    floorOverlayHtml = `<div class="map-floor-overlay-stack">${svgFallback}${activeTiles}</div>`;
   }
+
+  const floorQuickListHtml = activeFloor.is_dungeon
+    ? (() => {
+        const keyItems = floorDungeonPins.filter((p) =>
+          ["entrance", "key_spawn", "vault", "dungeon_quest"].includes(p.kind)
+        );
+        if (!keyItems.length) return "";
+        const cachedN = activeFloor.tile_overlay?.cached_tiles ?? 0;
+        const totalN = activeFloor.tile_overlay?.total_tiles ?? 0;
+        const cacheTag =
+          totalN > 0
+            ? cachedN >= totalN
+              ? `<span class="badge badge-essential" style="font-size:10px">오프라인 캐시 완료 (${cachedN}/${totalN})</span>`
+              : `<span class="badge badge-neutral" style="font-size:10px">고해상도 타일 자동 캐싱 중 (${cachedN}/${totalN})</span>`
+            : "";
+        return `
+          <div style="margin-top:10px; padding:8px 10px; border-radius:8px; background:rgba(251,191,36,0.06); border:1px solid rgba(251,191,36,0.28)">
+            <div class="row-between" style="margin-bottom:6px; gap:6px; flex-wrap:wrap">
+              <span style="font-size:11.5px; font-weight:700; color:#FDE68A">🏰 ${esc(activeFloor.name_ko)} 주요 입구 · 열쇠 · 금고 (${keyItems.length}곳)</span>
+              ${cacheTag}
+            </div>
+            <div class="chip-row" style="gap:5px; flex-wrap:wrap">
+              ${keyItems
+                .map((dp) => {
+                  const def = dgCatDefs.find((c) => c.key === dp.kind) || { symbol: "◆", color: "#FBBF24" };
+                  const isSel = selDungeonPin && selDungeonPin.pin_id === dp.pin_id;
+                  return `<button type="button" class="chip ${isSel ? "active" : ""}" data-dg-pin-id="${esc(dp.pin_id)}" style="padding:2px 7px; font-size:11px; border-color:${def.color}66">
+                    <span>${def.symbol}</span> ${esc(dp.name_ko)}
+                  </button>`;
+                })
+                .join("")}
+            </div>
+          </div>
+        `;
+      })()
+    : "";
 
   const floorDropdownHtml =
     floors.length > 1
@@ -794,6 +859,7 @@ export function renderQuestsAndMapView(root, ctx) {
                   </div>
                 </div>
                 ${detailCard}
+                ${floorQuickListHtml}
                 ${tempListBar}
                 ${bmListBar}
               </div>
@@ -898,7 +964,7 @@ export function renderQuestsAndMapView(root, ctx) {
     });
   });
 
-  // Floor selector & auto-focus dungeon zoom helper
+  // Floor selector & auto-focus dungeon zoom helper (up to 4.8x for razor-sharp z=4 corridors!)
   const focusFloorBox = (fl) => {
     const wrapElLocal = root.querySelector("#map-canvas-wrap");
     if (!fl || !fl.is_dungeon || !Array.isArray(fl.box_norm) || !wrapElLocal) {
@@ -906,9 +972,9 @@ export function renderQuestsAndMapView(root, ctx) {
       return;
     }
     const [bx0, by0, bx1, by1] = fl.box_norm;
-    const bw = Math.max(0.12, bx1 - bx0);
-    const bh = Math.max(0.12, by1 - by0);
-    const z = Math.max(1.8, Math.min(3.4, 0.72 / Math.max(bw, bh)));
+    const bw = Math.max(0.11, bx1 - bx0);
+    const bh = Math.max(0.11, by1 - by0);
+    const z = Math.max(2.4, Math.min(4.8, 0.82 / Math.max(bw, bh)));
     const cx = (bx0 + bx1) * 0.5;
     const cy = (by0 + by1) * 0.5;
     const w = wrapElLocal.clientWidth || 560;
@@ -918,13 +984,29 @@ export function renderQuestsAndMapView(root, ctx) {
     state.mapView = { zoom: z, tx, ty };
   };
 
-  root.querySelector("#sel-map-floor")?.addEventListener("change", (e) => {
-    const fid = e.target.value || "surface";
-    state.selectedFloorId = fid;
+  const selectFloorId = (fid) => {
+    state.selectedFloorId = fid || "surface";
     state.selectedDungeonPinId = null;
-    const targetFl = floors.find((f) => f.floor_id === fid);
+    const targetFl = floors.find((f) => f.floor_id === state.selectedFloorId);
     focusFloorBox(targetFl);
     renderView();
+  };
+
+  root.querySelector("#sel-map-floor")?.addEventListener("change", (e) => {
+    selectFloorId(e.target.value);
+  });
+  root.querySelectorAll("[data-floor-pick]").forEach((btn) => {
+    btn.addEventListener("click", () => selectFloorId(btn.dataset.floorPick));
+  });
+  root.querySelector("#btn-toggle-surface-pins")?.addEventListener("click", () => {
+    state.showSurfacePinsOnDungeon = !state.showSurfacePinsOnDungeon;
+    renderView();
+  });
+  // CSP-safe error handler for floor tile images (never use inline onerror=!)
+  root.querySelectorAll(".map-floor-tile").forEach((img) => {
+    img.addEventListener("error", () => {
+      img.style.display = "none";
+    });
   });
   root.querySelector("#btn-focus-dungeon")?.addEventListener("click", (e) => {
     e.stopPropagation();
@@ -1208,7 +1290,7 @@ export function renderQuestsAndMapView(root, ctx) {
   const setZoomAround = (nextZoom, clientX, clientY) => {
     if (!wrapEl) return;
     const rect = wrapEl.getBoundingClientRect();
-    const clamped = Math.max(1.0, Math.min(3.5, nextZoom));
+    const clamped = Math.max(1.0, Math.min(6.5, nextZoom));
     const cx = clientX !== undefined ? clientX - rect.left : rect.width * 0.5;
     const cy = clientY !== undefined ? clientY - rect.top : rect.height * 0.5;
     const ratio = clamped / mv.zoom;

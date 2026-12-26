@@ -1,5 +1,24 @@
 # 변경 이력
 
+## v4.5.1-native (DirectComposition 창고 스크롤·커서 통과 수정 + CSP-안전 오프라인 캐싱 `z=4` 고해상도 다층 지하 던전 지도 전면 개편 + 독점 전체화면 자동 경고) — 2026-12-26
+
+### 1. DirectComposition 오버레이 창고 마우스 휠 스크롤 먹통 · 윈도우 화살표 커서 노출 근본 수정 (`pa-compositor/src/dcomp.rs`, `pa-compositor/tests/v430_glyph_cache_bench.rs`, `test_native_sidecar_engine.py`)
+- **원인**: `v4.4.0`에서 도입한 GPU DirectComposition 창(`DCompLayer`)에 `WS_EX_NOREDIRECTIONBITMAP | WS_EX_TRANSPARENT`만 지정하고 `WS_EX_LAYERED`를 생략하여, Windows `win32k`가 크로스 프로세스 `WindowFromPoint` / `WM_MOUSEWHEEL` / `WM_SETCURSOR`를 게임 창이 아닌 전체화면 `full_slot` 오버레이 HWND로 라우팅하는 현상이 발생했습니다.
+- **해결 및 실증**: `ex_style`을 `WS_EX_NOACTIVATE | WS_EX_NOREDIRECTIONBITMAP | WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_TRANSPARENT | WS_EX_TOPMOST`(`0x082800A8`)로 결합해 GPU MPO/iFlip 무리디렉션 특성을 유지하면서 타 프로세스 입력을 100% 통과시켰습니다.
+- Windows 11 24H2 실기 단위 테스트에서 `WindowFromPoint(220, 220) != overlay_hwnd` 통과와 동시에 데스크톱 픽셀 리드백 `RGB(255, 0, 255)`로 GPU 합성 가시성을 동시 검증했으며, `test_native_sidecar_engine.py`에도 회귀 차단을 추가했습니다.
+
+### 2. 다층 지하 던전 지도 전면 개편 — CSP 차단 해소 · `z=4` 고해상도(`4096×4096`) · 동종 출처 오프라인 자동 캐싱 프록시 (`pa-db/src/winhttp_client.rs`, `pa-db/src/store.rs`, `pa-app/src/http_api.rs`, `tools/sync_dungeon_maps.py`, `games/hunger/data/dungeon_maps.json`, `web_ui/views/quests_map_view.js`, `web_ui/styles.css`)
+- **원인**: `web_ui/index.html`의 보안 정책(`img-src 'self' data:; script-src 'self';`)이 외부 타일 이미지(`https://static.metaforge.app/...`)와 인라인 `onerror=`를 차단하여 지하 층 선택 시 복도 지도가 전혀 그려지지 않았습니다.
+- **동종 출처 비블로킹 캐싱 프록시 (`GET /api/maps/<id>/floors/<fid>/tile/<z>/<x>_<y>.webp`)**:
+  - `pa-db`에 바이너리 `winhttp_get_bytes`와 선언적 `dungeon_maps.json` 화이트리스트 검증기(`resolve_dungeon_tile_spec` — 미등록 좌표·잘못된 줌·경로 역참조 `404` 차단)를 추가했습니다.
+  - 첫 조회 시 병렬 워커 스레드가 타일을 받아 `%LOCALAPPDATA%\HungerLocalAssistant\cache\dungeon_tiles\...`에 원자 저장하고, 이후 모든 조회는 디스크 캐시에서 `<0.2ms` 100% 오프라인 즉시 응답합니다(외부 CSP 완화 0건).
+- **4배 선명한 `z=4` 타일 승격 & 지하 지도 UX 개편**:
+  - 사를라 지하 납골당(상/중/하층 각 20타일), 자크의 별채(12타일), 어두운 숲 구덩이(상/하층 각 16타일) 전 6개 지하 층을 `z=4`(`16×16` 그리드, `4096×4096` 원본 해상도, 104타일)로 업그레이드했습니다.
+  - 이미 타 층 실루엣이 내장된 타일 위에 중복으로 쌓이던 `ghostTiles`와 `loading="lazy"`·인라인 `onerror`를 제거하고, 지도 상단 1클릭 **`🗺️ 층 전환`** 탭 바, 최대 `6.5×` 줌·`4.8×` 자동 던전 확대, 지하 모드 지상 퀘스트 핀 자동 숨김(토글 가능), 층별 입구·열쇠·금고 빠른 목록 및 오프라인 캐시 완료 배지를 추가했습니다.
+
+### 3. 독점 전체화면(`Exclusive Fullscreen`) 자동 감지 경고 (`pa-capture/src/dxgi.rs`, `pa-app/src/overlay_runtime.rs`, `web_ui/settings_drawer.js`)
+- 전체 창 화면(`Borderless Windowed`)에서 `Always`/`Peek` 모두 프레임 저하가 없음을 확인한 결과를 바탕으로, 게임이 독점 전체화면으로 실행된 경우 OS 공식 `SHQueryUserNotificationState(QUNS_RUNNING_D3D_FULL_SCREEN)` + `DXGI_ERROR_ACCESS_LOST` 카운터로 감지해 인게임 1회 안내 토스트 및 웹 `⚙ 설정 · 고급` HUD 자가 프로파일러 경고 배지를 자동 표시합니다.
+
 ## v4.5.0-native (Phase 1 Strategic Blueprint: Zero-3D-Plane `Peek Mode` (`Alt+V`) + `Adaptive Performance Governor` + In-App HUD Self-Profiler + Multi-Floor TSP Route Optimizer + Zero-Server Squad `PA-ROUTE` Share Code + Extract/Death Risk Simulator & Safe-Pocket Grid Split + `BUILD_TRUST_MANIFEST.json`) — 2026-12-26
 
 ### 1. Zero-3D-Plane `Peek Mode` (`Alt+V`), `Adaptive Performance Governor` & 앱 내 HUD 자가 성능 프로파일러 (`pa-app/src/overlay_runtime.rs`, `pa-app/src/http_api.rs`, `web_ui/settings_drawer.js`)

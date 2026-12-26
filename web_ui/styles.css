@@ -935,11 +935,22 @@ table.data-table {
   filter: brightness(0.42) saturate(0.75) contrast(1.06);
 }
 
+.map-floor-tabs-bar {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+  padding: 6px 8px;
+  border-radius: 8px;
+  background: rgba(12, 22, 30, 0.88);
+  border: 1px solid rgba(251, 191, 36, 0.34);
+}
+
 .map-floor-overlay-stack {
   position: absolute;
   inset: 0;
   pointer-events: none;
-  z-index: 1;
+  z-index: 2;
 }
 
 .map-floor-tile {
@@ -947,11 +958,7 @@ table.data-table {
   display: block;
   pointer-events: none;
   image-rendering: auto;
-}
-
-.map-floor-tile.is-ghost {
-  opacity: 0.28;
-  filter: saturate(0.45) brightness(0.75);
+  z-index: 2;
 }
 
 .map-floor-svg-fallback {
@@ -960,7 +967,7 @@ table.data-table {
   width: 100%;
   height: 100%;
   pointer-events: none;
-  z-index: 1;
+  z-index: 0;
 }
 
 .map-floor-floating-ctrl {
@@ -1053,14 +1060,14 @@ table.data-table {
   cursor: pointer;
   box-shadow: 0 3px 12px rgba(0, 0, 0, 0.65);
   transition: transform 120ms ease, box-shadow 120ms ease;
-  z-index: 2;
+  z-index: 5;
 }
 
 .map-pin-dot:hover,
 .map-pin-dot.selected {
   transform: translate(-50%, -50%) scale(1.22);
   box-shadow: 0 0 0 4px rgba(255, 255, 255, 0.28), 0 4px 16px rgba(0, 0, 0, 0.8);
-  z-index: 4;
+  z-index: 15;
 }
 
 .map-pin-dot.pin-story { background: #53f291; color: #05180e; }
@@ -1085,13 +1092,13 @@ table.data-table {
   display: grid;
   place-items: center;
   cursor: pointer;
-  z-index: 1;
+  z-index: 4;
   padding: 0;
   opacity: 0.92;
 }
 
 .map-mf-dot:hover {
-  z-index: 5;
+  z-index: 14;
   opacity: 1;
   box-shadow: 0 0 0 3px rgba(56, 189, 248, 0.35);
 }
@@ -1115,13 +1122,13 @@ table.data-table {
   cursor: pointer;
   box-shadow: 0 2px 8px rgba(0, 0, 0, 0.75);
   transition: transform 120ms ease, box-shadow 120ms ease;
-  z-index: 3;
+  z-index: 7;
 }
 
 .map-bookmark-dot:hover,
 .map-bookmark-dot.selected {
   box-shadow: 0 0 0 3px rgba(255, 255, 255, 0.3), 0 4px 14px rgba(0, 0, 0, 0.85);
-  z-index: 5;
+  z-index: 16;
 }
 
 .map-temp-bookmark-dot {

@@ -1255,3 +1255,49 @@ fn floor_aware_tsp_route_optimizer_and_extract_death_risk_simulator() {
         "locked bag item must be recommended to move into safe pocket"
     );
 }
+
+#[test]
+fn v451_dungeon_tile_proxy_allowlist_and_z4_highres() {
+    let root = repo_root();
+    let tmp = TempWorkspace::new("v451_tiles");
+    let db = tmp.db_path("tiles.sqlite3");
+    let st = NativeStore::open_for_game(&root, "hunger", Some(&db)).unwrap();
+
+    let mut checked_floors = 0usize;
+    for (mid, _, _) in st.declared_maps() {
+        let mp = st.build_map_pins_json(&mid);
+        let floors = mp["floors"].as_array().cloned().unwrap_or_default();
+        for fl in floors {
+            if !fl["is_dungeon"].as_bool().unwrap_or(false) {
+                continue;
+            }
+            let fid = fl["floor_id"].as_str().unwrap();
+            let ov = &fl["tile_overlay"];
+            assert_eq!(ov["zoom"].as_i64(), Some(4), "dungeon floor {mid}/{fid} must use high-res z=4");
+            assert_eq!(ov["grid"].as_i64(), Some(16), "z=4 grid must be 16x16");
+            let proxy_tpl = ov["proxy_url_template"].as_str().unwrap_or("");
+            assert!(
+                proxy_tpl.starts_with("/api/maps/") && proxy_tpl.contains("/tile/"),
+                "dungeon floor must expose same-origin CSP-safe proxy_url_template, got {proxy_tpl}"
+            );
+            let tiles = ov["tiles"].as_array().expect("tile list");
+            assert!(tiles.len() >= 12, "z=4 dungeon floor {mid}/{fid} should have >=12 crisp tiles");
+            let tx = tiles[0][0].as_i64().unwrap();
+            let ty = tiles[0][1].as_i64().unwrap();
+            let spec = st
+                .resolve_dungeon_tile_spec(&mid, fid, 4, tx, ty)
+                .expect("allowlisted tile must resolve");
+            assert!(spec.1.starts_with("https://"), "upstream URL must be HTTPS");
+            assert!(
+                spec.0.to_string_lossy().contains("dungeon_tiles"),
+                "cache path must live under dungeon_tiles cache dir"
+            );
+            // SSRF / out-of-range / wrong-zoom / traversal MUST be rejected!
+            assert!(st.resolve_dungeon_tile_spec(&mid, fid, 3, tx, ty).is_none());
+            assert!(st.resolve_dungeon_tile_spec(&mid, fid, 4, 99, 99).is_none());
+            assert!(st.resolve_dungeon_tile_spec(&mid, "../etc", 4, tx, ty).is_none());
+            checked_floors += 1;
+        }
+    }
+    assert!(checked_floors >= 6, "expected >=6 dungeon floors verified, got {checked_floors}");
+}

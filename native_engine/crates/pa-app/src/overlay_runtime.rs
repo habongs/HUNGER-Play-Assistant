@@ -43,8 +43,40 @@ use windows_sys::Win32::UI::HiDpi::{
 };
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    DispatchMessageW, PeekMessageW, TranslateMessage, MSG, PM_REMOVE,
+    DispatchMessageW, GetWindowLongW, PeekMessageW, TranslateMessage, GWL_STYLE, MSG, PM_REMOVE,
+    WS_CAPTION,
 };
+
+#[link(name = "shell32")]
+extern "system" {
+    fn SHQueryUserNotificationState(pquns: *mut i32) -> i32;
+}
+
+const QUNS_RUNNING_D3D_FULL_SCREEN: i32 = 3;
+
+/// Detects whether the foreground target window is running in Exclusive Fullscreen vs Borderless/Windowed
+/// using standard OS Shell API (`SHQueryUserNotificationState`) + window style + DXGI access-lost telemetry.
+fn detect_target_display_mode(
+    hwnd: *mut core::ffi::c_void,
+    bounds: ScreenRect,
+    dxgi_access_lost: u64,
+) -> (&'static str, bool) {
+    let mut quns: i32 = 0;
+    let hr = unsafe { SHQueryUserNotificationState(&mut quns) };
+    if hr == 0 && quns == QUNS_RUNNING_D3D_FULL_SCREEN {
+        return ("exclusive_fullscreen", true);
+    }
+    let style = unsafe { GetWindowLongW(hwnd, GWL_STYLE) } as u32;
+    let borderless_like = (style & WS_CAPTION) == 0 && bounds.w >= 1280 && bounds.h >= 720;
+    if borderless_like && dxgi_access_lost >= 2 {
+        return ("exclusive_suspected", true);
+    }
+    if borderless_like {
+        ("borderless", false)
+    } else {
+        ("windowed", false)
+    }
+}
 
 const VK_LBUTTON: i32 = 0x01;
 const VK_MBUTTON: i32 = 0x04;
@@ -92,6 +124,9 @@ pub struct OverlayRuntimeTelemetry {
     pub governor_throttle_count: u64,
     pub compass_poll_ms: u64,
     pub compass_ema_total_us: u64,
+    pub target_display_mode: String,
+    pub exclusive_fullscreen_warning: bool,
+    pub dxgi_access_lost_count: u64,
     pub compass_visible: bool,
     pub full_slot_visible: bool,
     pub full_slot_marks: usize,
@@ -164,6 +199,7 @@ impl Default for SharedOverlayState {
                 perf_governor_enabled: true,
                 governor_state: "nominal".into(),
                 compass_poll_ms: 85,
+                target_display_mode: "unknown".into(),
                 ..Default::default()
             }),
         }
@@ -1977,6 +2013,7 @@ enum VisionEvent {
         detect_us: u64,
         capture_backend: &'static str,
         dxgi_unchanged: bool,
+        dxgi_access_lost: u64,
     },
     MapProbed {
         mv: Option<DetectedMapView>,
@@ -2087,6 +2124,7 @@ fn spawn_compass_worker_thread(
                     detect_us: det_us,
                     capture_backend: used_backend,
                     dxgi_unchanged,
+                    dxgi_access_lost: dxgi_cap.total_access_lost,
                 });
             }
         })
@@ -2828,6 +2866,9 @@ pub fn spawn_native_overlay_thread(
             let mut cached_render_pin_pts: Vec<(i32, i32, Option<&'static str>)> = Vec::new();
 
             let mut last_full_slot_scan = Instant::now() - Duration::from_secs(2);
+            let mut last_display_mode_check = Instant::now() - Duration::from_secs(5);
+            let mut latest_dxgi_access_lost: u64 = 0;
+            let mut exclusive_warn_toasted = false;
             let mut last_full_thumb = [0u8; 32 * 18];
             let mut has_full_thumb = false;
             let mut empty_grid_streak: u8 = 0;
@@ -2962,6 +3003,35 @@ pub fn spawn_native_overlay_thread(
                     has_full_thumb = false;
                 }
 
+                // Periodic lightweight Exclusive Fullscreen detection (1 syscall / 2s, zero game intrusion)
+                if win_state.game_foreground
+                    && now.duration_since(last_display_mode_check) >= Duration::from_secs(2)
+                {
+                    last_display_mode_check = now;
+                    let (mode_str, is_excl) = detect_target_display_mode(
+                        win_state.hwnd as usize as *mut core::ffi::c_void,
+                        bounds,
+                        latest_dxgi_access_lost,
+                    );
+                    if let Ok(mut tel) = shared.telemetry.lock() {
+                        tel.target_display_mode = mode_str.into();
+                        tel.exclusive_fullscreen_warning = is_excl;
+                        tel.dxgi_access_lost_count = latest_dxgi_access_lost;
+                    }
+                    if is_excl && !exclusive_warn_toasted {
+                        exclusive_warn_toasted = true;
+                        last_hud_sig = 0;
+                        toast_msg = Some((
+                            "[화면 모드 팁] 독점 전체화면 감지 → [전체 창 화면] 설정 시 프레임 저하 0%!"
+                                .into(),
+                            "#FBBF24".into(),
+                            now + Duration::from_millis(6000),
+                        ));
+                    } else if !is_excl {
+                        exclusive_warn_toasted = false;
+                    }
+                }
+
                 // Drain completed Vision Worker events (`0ms` non-blocking!)
                 while let Ok(ev) = event_rx.try_recv() {
                     match ev {
@@ -2972,11 +3042,14 @@ pub fn spawn_native_overlay_thread(
                             detect_us,
                             capture_backend,
                             dxgi_unchanged,
+                            dxgi_access_lost,
                         } => {
+                            latest_dxgi_access_lost = dxgi_access_lost;
                             if let Ok(mut tel) = shared.telemetry.lock() {
                                 tel.compass_capture_us = capture_us;
                                 tel.compass_detect_us = detect_us;
                                 tel.capture_backend = capture_backend.into();
+                                tel.dxgi_access_lost_count = dxgi_access_lost;
                                 if dxgi_unchanged {
                                     tel.compass_dxgi_unchanged_skips += 1;
                                 }

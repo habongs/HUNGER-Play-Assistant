@@ -913,3 +913,24 @@ PASS: Python Compileall, Sidecar GPU DComp Audit, Live HTTP E2E, Schema, AI/Back
 - `verify.py` (`907/907` mapped, `0` held) & `verify_planner.py` (`65` quests, `136` requirements): PASS.
 NOT YET MEASURED / LIVE-VERIFIED IN REAL GAMEPLAY:
 - Live in-game HUNGER (UE5 DX12) `PresentMon` / `CapFrameX` FPS & `1% Low` comparison across `always` (`dcomp_d3d11` + `dxgi_duplication`) vs `peek` (`Alt+V`, 0 3D planes) vs `GDI` modes, and real live in-game verification of lower `safe_pocket` slot grid detection on a live lockbox screen.
+
+v4.5.1-native — DirectComposition Wheel/Cursor Pass-Through Fix, CSP-Safe Offline-Caching z=4 Underground Dungeon Maps & Exclusive Fullscreen Auto-Detection Verification (2026-12-26 KST)
+Environment: Windows 11 Pro 24H2 Build 26300 x64 (Ryzen 5 5600X + Radeon RX 9060 XT), rustc 1.101.0 + cargo 1.101.0 + MSVC 2022 BuildTools x64, Python 3.13.17 (all tests executed on isolated temp DBs; live personal `%LOCALAPPDATA%\HungerLocalAssistant\hunger.sqlite3` untouched).
+USER LIVE GAMEPLAY FEEDBACK RECORDED:
+- Confirmed in Borderless Windowed (`전체 창 화면`) mode: ZERO felt frame drop in both `Always` and `Peek` modes (prior lag was confirmed to be Exclusive Fullscreen `전체화면`).
+PASS: 7-Crate Pure-Rust Release Tests (`0` errors, `0` warnings, `0` forbidden domain words):
+- `cargo test --release --manifest-path native_engine/Cargo.toml`: **28/28 Rust release tests & benchmarks PASS** (`pa-app` 3/3, `pa-capture` 1/1, `pa-compositor` 2/2, `pa-db` 10/10, `pa-vision` 12/12).
+  * `pa-compositor` (`gpu_directcomposition_and_gdi_fallback_present_and_hide`): verified `DCompLayer` `ex_style = 0x082800A8` (`WS_EX_NOACTIVATE | WS_EX_NOREDIRECTIONBITMAP | WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_TRANSPARENT | WS_EX_TOPMOST`), empirical Win32 `WindowFromPoint(220, 220) = 0x6d0a44 != overlay_hwnd (0x2e08c4)` confirming full cross-process `WM_MOUSEWHEEL`/`WM_SETCURSOR` pass-through, AND simultaneous live desktop pixel readback `RGB(255, 0, 255)` confirming visible GPU DirectComposition output.
+  * `pa-db` (`v451_dungeon_tile_proxy_allowlist_and_z4_highres`): verified all 6 underground floors across all 3 maps expose `z=4` (`grid=16`, `>=12` crisp tiles each, 104 tiles total), same-origin `proxy_url_template` (`/api/maps/.../tile/...`), strict allowlist pass, and rejection (`None`) for wrong zoom (`z=3`), out-of-range coordinates (`99, 99`), and path traversal (`../etc`).
+PASS: Standalone Packaging, Build Trust Manifest & 4-Pack CLI Smoke Gate (`build_tools/build_native_exe.py`):
+- `dist/PlayAssistant.exe`: **6.99 MB** (`7,329,280 bytes`, `< 10 MB` budget, SHA-256 `6B5D0C356408C3BEEBAB20E1631C59533DB56ACC4F6C3B4F661C4149AE61D420`, `version = "4.5.1-native"`).
+- `dist/PlayAssistant_Native_Setup.exe`: **3.42 MB** (`3,590,144 bytes`, SHA-256 `CD8825E0BDEE6A1A1DEB97E662C93F2921EBEF41300943089B03FBD81321301C`).
+- Isolated CLI Smoke Tests: `hunger` (`ExitCode=0`), `tarkov` (`ExitCode=0`), `tactical_fps` (`ExitCode=0`), `absent_game_pack` (`ExitCode=1`).
+PASS: Live Deployed Instance (`%LOCALAPPDATA%\Programs\PlayAssistant\PlayAssistant.exe`, `127.0.0.1:4173`) & Python/Archive Regression:
+- Live `/api/health`: `version=4.5.1-native, active_game=hunger`.
+- Live `/api/maps/sarlat_farm/floors/undercroft-middle/tile/4/13_13.webp`: 1st request (miss -> parallel WinHTTP fetch + atomic disk cache) `200 image/webp` (`12,872 B`, `248 ms`); 2nd request (100% offline disk cache hit) `200 image/webp` (`20 ms`); disk cache verified at `%LOCALAPPDATA%\HungerLocalAssistant\cache\dungeon_tiles\hunger\sarlat_farm\undercroft-middle\4_13_13.webp`; out-of-range `99_99.webp` returned `404` (SSRF blocked).
+- Visual pixel-alignment audit performed across all 3 maps (`sarlat_farm/undercroft-middle`, `jacques_bridge/jacques-folly-main`, `sombre_forest/the-pit-upper`) confirming corridor tiles & tactical key/vault/entrance pins align cleanly on local base parchment maps.
+- `python -m compileall -q -l .`: PASS. `test_native_sidecar_engine` (4/4 PASS including live sidecar `WS_EX_LAYERED` + `WindowFromPoint` assertion & `0` forbidden domain words), `test_phase_c_pure_native_engine` (5/5 PASS), `test_schema` (2/2 PASS), `verify.py` (`907/907`, `0` held) & `verify_planner.py` (`65` quests, `136` reqs): PASS.
+NOT YET LIVE-VERIFIED IN REAL GAMEPLAY:
+- Live in-game stash wheel scroll & game cursor verification over active HUNGER client (empirically proven via Win32 `WindowFromPoint` + desktop readback on Windows 11 24H2 above; awaits user live check in stash).
+- Quantitative `PresentMon` / `CapFrameX` FPS & `1% Low` log capture in Borderless Windowed vs Exclusive Fullscreen.
