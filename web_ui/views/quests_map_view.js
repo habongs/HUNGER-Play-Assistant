@@ -309,8 +309,8 @@ export function renderQuestsAndMapView(root, ctx) {
     ["sombre_forest", "어두운 숲"],
   ];
 
-  // Counter-scale pins slightly when zoomed in so markers stay crisp & never gigantic
-  const invScale = 1 / Math.max(1, Math.sqrt(mv.zoom));
+  // Counter-scale pins cleanly when zoomed in so 50%-compact markers stay crisp & never bloat
+  const invScale = 1 / Math.max(1, Math.pow(mv.zoom, 0.72));
   const showSurfacePinsHere = !activeFloor.is_dungeon || Boolean(state.showSurfacePinsOnDungeon);
   const pinDots = showSurfacePinsHere
     ? pins
@@ -461,11 +461,19 @@ export function renderQuestsAndMapView(root, ctx) {
     `
     : "";
 
-  const dungeonBarHtml = floors.length > 1
+  const mapFiltersActiveCnt =
+    (state.mapLootLayers?.length || 0) +
+    Object.values(state.mfMapLayers || {}).filter(Boolean).length;
+  const filtersAutoOpen =
+    Boolean(state.mapFiltersFoldOpen) ||
+    Boolean(state.mapLootQuery && state.mapLootQuery.trim()) ||
+    (state.mapLootLayers?.length || 0) > 0 ||
+    activeFloor.is_dungeon;
+
+  const dungeonMarkerRowHtml = floors.length > 1
     ? `
-      ${floorSwitchBarHtml}
-      <div class="chip-row" style="gap:5px; margin-bottom:8px; align-items:center; flex-wrap:wrap">
-        <span style="font-size:11.5px; font-weight:700; color:#FBBF24">🏰 던전 마커:</span>
+      <div class="chip-row" style="gap:5px; margin-bottom:7px; align-items:center; flex-wrap:wrap">
+        <span style="font-size:11px; font-weight:700; color:#FBBF24">🏰 던전 마커:</span>
         ${dgCatDefs
           .map((d) => {
             const cnt = floorDungeonPins.filter((p) => p.kind === d.key).length;
@@ -479,6 +487,8 @@ export function renderQuestsAndMapView(root, ctx) {
       </div>
     `
     : "";
+
+  const dungeonBarHtml = floorSwitchBarHtml;
 
   // Render crisp active dungeon floor tiles via SAME-ORIGIN CSP-safe local caching proxy (`/api/maps/.../tile/...`).
   // Note: Each floor tile already includes dimmed silhouettes of sibling floors, so stacking ghost tiles is unnecessary!
@@ -830,12 +840,19 @@ export function renderQuestsAndMapView(root, ctx) {
                     <button type="button" class="btn btn-ghost btn-sm" id="btn-zoom-reset" title="원본 배율">100%</button>
                   </div>
                 </div>
-                <div class="muted" style="font-size:11px; margin-bottom:8px">
-                  <span style="color:#53F291">● 스토리 퀘스트(초록)</span> · <span style="color:#53B4FF">● 일일·주간·반복 퀘스트(파랑)</span> · <span style="color:#FF4757">● 내 핑(빨강 · 임시 ◈ 휠클릭/Alt+T · 영구 ★ Alt+B)</span> · <span style="color:#FF4D6D">▲ 내 위치</span> · 호버 삭제(Del/Alt+X) · 자동/수동(Alt+])
+                <div class="muted" style="font-size:11px; margin-bottom:7px">
+                  <span style="color:#53F291">● 스토리</span> · <span style="color:#53B4FF">● 반복</span> · <span style="color:#FF4757">● 내 핑</span> · <span style="color:#FF4D6D">▲ 내 위치</span> · 호버 삭제(Del/Alt+X)
                 </div>
                 ${dungeonBarHtml}
-                ${mfLayerBar}
-                ${lootSearchBar}
+                <details class="map-controls-fold" id="map-controls-fold" ${filtersAutoOpen ? "open" : ""}>
+                  <summary>
+                    <span>🔍 아이템 파밍 검색 · 던전/MetaForge 레이어 필터</span>
+                    <span class="muted mono" style="font-size:10.5px">${mapFiltersActiveCnt > 0 ? `활성 ${mapFiltersActiveCnt}` : "펼치기 ▾"}</span>
+                  </summary>
+                  ${dungeonMarkerRowHtml}
+                  ${mfLayerBar}
+                  ${lootSearchBar}
+                </details>
                 ${lootOverlay.barHtml}
                 ${calBanner}
                 ${bmModeBanner}
@@ -869,6 +886,9 @@ export function renderQuestsAndMapView(root, ctx) {
     }
   `;
 
+  root.querySelector("#map-controls-fold")?.addEventListener("toggle", (e) => {
+    state.mapFiltersFoldOpen = Boolean(e.currentTarget?.open);
+  });
   root.querySelectorAll("[data-qfilt]").forEach((btn) => {
     btn.addEventListener("click", () => {
       state.questFilter = btn.dataset.qfilt;

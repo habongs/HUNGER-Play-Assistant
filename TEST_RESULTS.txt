@@ -957,3 +957,13 @@ NOT YET LIVE-VERIFIED IN REAL GAMEPLAY:
 - Live multi-page `F4` stash scroll-stitching across 3+ scrolled pages inside running HUNGER client and clicking `?` BMP thumbnails on live Mirror Board to permanently teach unlearned coin pouches.
 - Saving a custom mastery build in the web planner and verifying the live in-game `[` mastery overlay highlights those exact custom-ordered tiles.
 - Quantitative `PresentMon` / `CapFrameX` FPS & `1% Low` log capture.
+
+v4.6.1-native — UX Polish: 1.25x Mirror Board Sizing, Dedicated Left-Sidebar Mastery Planner Tab & 50%-Compact Map Pins/Nodes Verification (2026-12-27 KST)
+PASS: 7-Crate Pure-Rust Release Tests (`29/29` PASS), Python Compileall, Sidecar/Schema/Bilingual (`10/10` PASS), 4-Pack CLI Smoke & Live E2E (`5/5` PASS):
+- `dist/PlayAssistant.exe`: **7.13 MB** (`7,472,128 bytes`, SHA-256 `EA481B750BD5FA8D9ACE5877A7217A3F03165DCF401389DBD0E64ADD172BA7D1`, `version = "4.6.1-native"`).
+- `dist/PlayAssistant_Native_Setup.exe`: **3.49 MB** (`3,658,752 bytes`, SHA-256 `395AFA4F1526AFAADBF237E0010B97C1DBF17428526D1BCDE265A0F4434DFD27`).
+- Isolated CLI Smoke Tests: `hunger` (`ExitCode=0`), `tarkov` (`ExitCode=0`), `tactical_fps` (`ExitCode=0`), `absent_game_pack` (`ExitCode=1`, `dbExists=False`).
+- `test_phase_c_pure_native_engine` (5/5 PASS in `10.971 s`, including `tarkov` `403` capability gate & `web_ui/app.js` single-gate static check).
+- Deployed live `%LOCALAPPDATA%\Programs\PlayAssistant\PlayAssistant.exe` (`4.6.1-native`) verified serving updated embedded `/app.js` (`id: "planner"`), `/styles.css` (`max-width: 558px`, `width: 14px`), `/mastery_planner_ui.js` (`renderMasteryPlannerView`), `/views/growth_view.js` (detached planner), `/views/quests_map_view.js` (`map-controls-fold`), `/views/stash_view.js` (`크기: 기본`), and `/item_locations_ui.js` (50% spawn/hotspot sizing).
+NOT YET VISUALLY CONFIRMED BY USER ON MONITOR:
+- User visual confirmation of the 1.25x Mirror Board size, standalone `숙련 플래너` sidebar tab, and 50%-sized map pins/nodes in their browser (`Ctrl+F5` refresh).

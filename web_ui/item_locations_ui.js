@@ -260,7 +260,7 @@ export function renderMapItemSpawnsOverlay(state, esc, invScale, activeFloorId =
           p.spawn_chance_pct != null ? ` · 스폰 ${p.spawn_chance_pct}%` : ""
         } (클릭: 다중 선택 바구니 토글)`;
         const opacity = isPicked ? 1 : floorMismatch ? 0.22 : offSurface ? 0.55 : 0.94;
-        const size = p.source_kind === "key_spawn" ? 15 : 11;
+        const size = p.source_kind === "key_spawn" ? 8 : 6;
         return `
           <button
             type="button"
@@ -269,7 +269,7 @@ export function renderMapItemSpawnsOverlay(state, esc, invScale, activeFloorId =
             data-node-layer-idx="${li}"
             data-node-pt-idx="${idx}"
             title="${esc(tip)}"
-            style="position:absolute; left:${(p.nx * 100).toFixed(2)}%; top:${(p.ny * 100).toFixed(2)}%; width:${size}px; height:${size}px; padding:0; border-radius:${p.source_kind === "key_spawn" ? "4px" : "50%"}; background:${col}; border:1.5px solid #091217; box-shadow:0 0 6px ${col}aa; opacity:${opacity}; transform:translate(-50%,-50%) scale(${invScale.toFixed(3)}); z-index:${isPicked ? 20 : 11}; cursor:pointer"
+            style="position:absolute; left:${(p.nx * 100).toFixed(2)}%; top:${(p.ny * 100).toFixed(2)}%; width:${size}px; height:${size}px; padding:0; border-radius:${p.source_kind === "key_spawn" ? "2.5px" : "50%"}; background:${col}; border:1px solid #091217; box-shadow:0 0 3px ${col}99; opacity:${opacity}; transform:translate(-50%,-50%) scale(${invScale.toFixed(3)}); z-index:${isPicked ? 20 : 11}; cursor:pointer"
           ></button>
         `;
       })
@@ -281,7 +281,6 @@ export function renderMapItemSpawnsOverlay(state, esc, invScale, activeFloorId =
         const flTag = shortFloorBadge(hsFloor);
         const nodeKey = `hs:${layer.item_id}:${h.rank}`;
         const isPicked = pickedKeys.has(nodeKey);
-        const shortNm = layer.name_ko.slice(0, 5);
         return `
         <button
           type="button"
@@ -289,9 +288,9 @@ export function renderMapItemSpawnsOverlay(state, esc, invScale, activeFloorId =
           data-toggle-hs-node="${esc(nodeKey)}"
           data-hs-layer-idx="${li}"
           data-hs-idx="${hIdx}"
-          title="[${esc(layer.name_ko)}${flTag ? ` · ${flTag}` : ""}] ${esc(h.label_ko)} (${esc(h.sources_summary)}) — 클릭해 선택 바구니에 담거나, 더블클릭으로 즉시 핑 추가"
-          style="position:absolute; left:${(h.nx * 100).toFixed(2)}%; top:${(h.ny * 100).toFixed(2)}%; padding:2px 6px; border-radius:999px; font-size:10px; font-weight:800; color:#091217; background:${layer.color}; border:2px solid ${isPicked ? "#53F291" : "#FFFBEB"}; box-shadow:0 0 10px ${layer.color}bb; transform:translate(-50%,-50%) scale(${invScale.toFixed(3)}); z-index:${isPicked ? 21 : 15}; cursor:pointer; white-space:nowrap"
-        >${isPicked ? "✓ " : ""}${esc(shortNm)} H${h.rank}×${h.count}</button>
+          title="[${esc(layer.name_ko)}${flTag ? ` · ${flTag}` : ""}] ${esc(h.label_ko)} ×${h.count} (${esc(h.sources_summary)}) — 클릭해 선택 바구니에 담거나, 더블클릭으로 즉시 핑 추가"
+          style="position:absolute; left:${(h.nx * 100).toFixed(2)}%; top:${(h.ny * 100).toFixed(2)}%; padding:0.5px 3.5px; border-radius:999px; font-size:7px; line-height:1.25; font-weight:800; color:#091217; background:${layer.color}; border:1px solid ${isPicked ? "#53F291" : "#FFFBEB"}; box-shadow:0 0 4px ${layer.color}aa; transform:translate(-50%,-50%) scale(${invScale.toFixed(3)}); z-index:${isPicked ? 21 : 15}; cursor:pointer; white-space:nowrap"
+        >${isPicked ? "✓" : ""}H${h.rank}</button>
       `;
       })
       .join("");

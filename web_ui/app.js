@@ -3,6 +3,7 @@ import { api } from "./api.js";
 import { openGameHubModal } from "./hub.js";
 import { ICONS } from "./icons.js";
 import { bindItemLocationsDrawerEvents, renderItemLocationsDrawerSection } from "./item_locations_ui.js";
+import { renderMasteryPlannerView } from "./mastery_planner_ui.js";
 import { renderSettingsDrawer } from "./settings_drawer.js";
 import { renderBriefingView } from "./views/briefing_view.js";
 import { renderGrowthView } from "./views/growth_view.js";
@@ -13,7 +14,8 @@ const NAV_ITEMS = [
   { id: "briefing", label: "출격 브리핑", subtitle: "어느 맵으로 갈지 3초 판단 · 퀘스트 묶음 · 필수 열쇠 · 부족 파밍품", icon: "briefing", badgeKey: "briefing" },
   { id: "stash", label: "창고 & 루팅", subtitle: "창고 정리 계산 · 실시간 스캔 · 아이템/장비 통합 검색", icon: "stash", badgeKey: "needed" },
   { id: "quests", label: "퀘스트 & 지도", subtitle: "NPC 스토리 체인(#1→#10) · 인터랙티브 지도 · 1클릭 핀 위치 보정", icon: "quests", badgeKey: "activeQuests" },
-  { id: "growth", label: "캐릭터 & 성장", subtitle: "빌드별 비전투 숙련 투자 순서 · 랭크 관리", icon: "growth" },
+  { id: "growth", label: "캐릭터 & 성장", subtitle: "경험치 · 능력 · 직업 · 외형(스킨) · 추천 빌드 현황", icon: "growth" },
+  { id: "planner", label: "숙련 플래너", subtitle: "5계열 사각 타일 가상 스킬 투자 · Lv.10→100 커스텀 트리 · 인게임 [ 오버레이 직결", icon: "planner" },
 ];
 
 const QUEST_STATUS_OPTIONS = [
@@ -63,7 +65,7 @@ function visibleNavItems() {
   if (!caps) return NAV_ITEMS;
   return NAV_ITEMS.filter((item) => {
     if (item.id === "briefing" && caps.maps === false) return false;
-    if (item.id === "growth" && caps.growth === false) return false;
+    if ((item.id === "growth" || item.id === "planner") && caps.growth === false) return false;
     return true;
   });
 }
@@ -260,6 +262,8 @@ async function loadCurrentViewData() {
     const [gRes, mfRes] = await Promise.all([api.growth(), api.metaforgeConsensus().catch(() => null)]);
     state.growth = gRes;
     state.metaforgeConsensus = mfRes;
+  } else if (state.view === "planner") {
+    state.growth = await api.growth();
   }
 }
 
@@ -314,6 +318,7 @@ function renderView() {
   if (state.view === "stash") return renderStashView(root, ctx);
   if (state.view === "quests") return renderQuestsAndMapView(root, ctx);
   if (state.view === "growth") return renderGrowthView(root, ctx);
+  if (state.view === "planner") return renderMasteryPlannerView(root, ctx);
 }
 
 /* ==================== DRAWERS: Item Detail & Settings/Advanced ==================== */
@@ -666,7 +671,7 @@ document.addEventListener("DOMContentLoaded", async () => {
     } else if (e.key === ",") {
       e.preventDefault();
       openSettingsDrawer();
-    } else if (["1", "2", "3", "4"].includes(e.key)) {
+    } else if (["1", "2", "3", "4", "5"].includes(e.key)) {
       const allowed = visibleNavItems();
       const target = allowed[Number(e.key) - 1];
       if (target && isViewAllowed(target.id)) switchView(target.id);

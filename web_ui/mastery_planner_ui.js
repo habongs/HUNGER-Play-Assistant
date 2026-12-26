@@ -196,12 +196,13 @@ export function ensureMasteryPlannerState(state, growth) {
   return state.masteryPlanner;
 }
 
-export function renderMasteryPlannerSection(state, growth, esc) {
+export function renderMasteryPlannerSection(state, growth, esc, { standalone = false } = {}) {
   const cat = growth?.planner_catalog;
   const skillMap = getSkillMap(growth);
   if (!cat || !skillMap.size) return "";
 
   const mp = ensureMasteryPlannerState(state, growth);
+  if (standalone) mp.open = true;
   const customBuilds = (growth.builds || []).filter((b) => b.is_custom);
   const { rankBySkill, branchPts, firstOrderBySkill, steps, totalPts } = evaluatePlannerSequence(mp.seq, skillMap);
   const maxBudget = Number(cat.max_budget_points || 91);
@@ -248,14 +249,18 @@ export function renderMasteryPlannerSection(state, growth, esc) {
       </div>
       <div class="chip-row" style="gap:6px; flex-wrap:wrap">
         <button type="button" class="btn btn-ghost btn-sm" id="btn-mp-ai-build" style="border-color:rgba(56,189,248,0.5); color:#7DD3FC">✦ AI 맞춤 트리 자동 조립</button>
-        <button type="button" class="btn ${mp.open ? "btn-ghost" : "btn-primary"} btn-sm" id="btn-mp-toggle-open">
-          ${mp.open ? "플래너 접기 ▲" : "숙련 플래너 열기 ▼"}
-        </button>
+        ${
+          standalone
+            ? ""
+            : `<button type="button" class="btn ${mp.open ? "btn-ghost" : "btn-primary"} btn-sm" id="btn-mp-toggle-open">
+                 ${mp.open ? "플래너 접기 ▲" : "숙련 플래너 열기 ▼"}
+               </button>`
+        }
       </div>
     </div>
   `;
 
-  if (!mp.open) {
+  if (!standalone && !mp.open) {
     return `<div class="panel" style="margin-bottom:14px; border-color:rgba(56,189,248,0.42); background:linear-gradient(180deg, rgba(56,189,248,0.07), rgba(10,18,26,0.9))">${headerBar}${customChipsHtml}</div>`;
   }
 
@@ -631,4 +636,19 @@ export function bindMasteryPlannerEvents(root, ctx) {
       toast(err.message, "err");
     }
   });
+}
+
+/** Dedicated standalone left-sidebar tab view (`5. 숙련 플래너`). */
+export function renderMasteryPlannerView(root, ctx) {
+  const { state, esc } = ctx;
+  const g = state.growth;
+  if (!g) {
+    root.innerHTML = `<div class="empty-state">숙련 데이터를 불러오는 중...</div>`;
+    return;
+  }
+  const html = renderMasteryPlannerSection(state, g, esc, { standalone: true });
+  root.innerHTML =
+    html ||
+    `<div class="empty-state">이 게임 팩에는 숙련 플래너 카탈로그가 등록되어 있지 않습니다.</div>`;
+  bindMasteryPlannerEvents(root, ctx);
 }

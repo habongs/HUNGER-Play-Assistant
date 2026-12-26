@@ -104,7 +104,7 @@ export function renderStashView(root, ctx) {
                     ? `<button type="button" class="btn btn-ghost btn-sm" id="btn-mirror-clear" title="누적된 미러 보드 비우기">초기화</button>`
                     : ""
                 }
-                <button type="button" class="btn btn-ghost btn-sm" id="btn-mirror-size-toggle" title="격자 셀 크기 70% 축소 / 100% 전환">${mbCompact ? "크기: 70%" : "크기: 100%"}</button>
+                <button type="button" class="btn btn-ghost btn-sm" id="btn-mirror-size-toggle" title="격자 셀 크기 기본(1.25×) / 크게 전환">${mbCompact ? "크기: 기본" : "크기: 크게"}</button>
               `
               : ""
           }
