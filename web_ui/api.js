@@ -104,9 +104,12 @@ export const api = {
   deleteMapBookmark: (bookmark_id) => request("DELETE", `/api/maps/bookmarks/${encodeURIComponent(bookmark_id)}`),
   saveTempMapBookmark: (payload) => request("POST", "/api/maps/temp-bookmarks", payload),
   saveTempMapBookmarksBatch: (payload) => request("POST", "/api/maps/temp-bookmarks/batch", payload),
+  optimizeMapRoute: (map_id, payload) =>
+    request("POST", `/api/maps/${encodeURIComponent(map_id)}/optimize-route`, payload),
   deleteTempMapBookmark: (temp_id) => request("DELETE", `/api/maps/temp-bookmarks/${encodeURIComponent(temp_id)}`),
   clearTempMapBookmarks: (map_id) => request("DELETE", `/api/maps/${encodeURIComponent(map_id)}/temp-bookmarks`),
   hudDiagnostics: () => request("GET", "/api/diagnostics/hud"),
+  setHudDiagnostics: (payload) => request("POST", "/api/diagnostics/hud", payload),
   overlaySettings: () => request("GET", "/api/settings/overlay"),
   updateOverlaySettings: (payload) => request("POST", "/api/settings/overlay", payload),
   triage: () => request("GET", "/api/triage"),

@@ -325,16 +325,21 @@
 - [x] **다층(층별) 던전 지도 & MetaForge + HUNGER Companion 입구·내부 열쇠 스폰 (`tools/sync_dungeon_maps.py`, `games/hunger/data/dungeon_maps.json`, `games/hunger/data/item_locations.json`, `pa-db`, `web_ui/views/quests_map_view.js`)**: 사를라 농장 `지하 납골당`(4층 · 84핀 · `Bishop's Crypt Key` 6곳), 자크 다리 `자크의 별채`(2층 · 75핀 · 9곳), 어두운 숲 `구덩이`(3층 · 52핀 · 5곳)의 층 드롭다운·`🔍 던전 확대`·MetaForge `z=3` 타일(오프라인 SVG 백업)·7종 전술 토글·`HA_ItemSpawnPoint.floor_id`/`key_spawn` 스키마 동기화
 - [x] **누적 다중 아이템 노드 검색 & 다중 노드 일괄 핑 선택 바구니 (`pa-db/src/logistics_extra.rs`, `pa-app/src/http_api.rs`, `web_ui/item_locations_ui.js`, `web_ui/app.js`)**: 네이티브 `pa-db` 컨테이너 조인 스폰·밀집 핫스팟(`H1~H4`) 복구, 8색 누적 멀티 아이템 레이어(`+ 상위 3종 한번에 추가`), 개별 스폰 점·핫스팟·던전 핀 연속 선택 바구니 및 `POST /api/maps/temp-bookmarks/batch`·`/bookmarks/batch` 일괄 등록 완료
 
-### v4.5.0-native (차기 중기 로드맵) · 실게임 PresentMon GPU HUD A/B 실측 · 다중 칸(`2×1`/`2×2`) 장비 격자·금고(`safe_pocket`) 시각 분리·상점 패시브 시세 & 무중단 자동 업데이터
-- [ ] **실게임 `PresentMon` / `CapFrameX` A/B 프레임타임 실측 (`pa-compositor`, `pa-capture`, `/api/diagnostics/hud`)**: 실제 HUNGER UE5 DX12 게임 환경에서 `DirectComposition + DXGI` vs `GDI` 및 `off` / `compass_only` / `capture_only` / `render_only` / `full` 모드별 평균 FPS·`1% Low`·드롭 프레임을 실측 검증
-- [ ] **순수 Rust 금고(`safe_pocket`) 격자 분리 & 공통 처분·정리 계산기 (`pa-vision/src/grid.rs`, `pa-db/src/stash_planner.rs`)**: 보관 무기 하단 자물쇠 금고 슬롯 시각 분리, `1×1`/`2×1` 실제 격자 면적 기준 `동/칸` 최저 손실 처분 추천 및 사망 시 손실 위험(`at_risk_if_died`) 정밀 계산
-- [ ] **상점(`pitch_y=114`) 패시브 매입 배율·입고 타이머 자동 수집 & 스크롤 `vhash` 다중 페이지 창고 병합 (`pa-vision`)**: 상인 화면 호버/열람만으로 `HA_quotes` 최고 매입 상인 단가·고배율(`≥1.05×`) 알림을 갱신하고, 긴 창고 스크롤 시 64-bit 지각 해시(`vhash`) 행 정합으로 중복 없는 전체 창고 합산 구현
-- [ ] **서명 검증 기반 1클릭 무중단 자동 업데이트 & 오프라인 패치 폴더 자동 감시 (`pa-app`)**: 신규 `Game.locres`(순수 한글 / 한영 병기) 변경 시 `HA_CanonicalDictionary` 실시간 자동 갱신 및 `PlayAssistant.exe` 무중단 자가 업데이트
+### v4.5.0-native (현재 릴리즈 · 완료 · 전략 청사진 Phase 1) · Zero-3D-Plane `Peek Mode`(`Alt+V`) · `Adaptive Performance Governor` · HUD 자가 프로파일러 · 다층 TSP 최단 동선 & 스쿼드 공유 코드 · 탈출/사망 리스크 시뮬레이터 & 금고 격자 분리 · 투명성 매니페스트
+- [x] **Zero-3D-Plane 3D `Peek Mode`(`Alt+V`) & `Adaptive Performance Governor` & 앱 내 HUD 자가 프로파일러 (`pa-app/src/overlay_runtime.rs`, `pa-app/src/http_api.rs`, `web_ui/settings_drawer.js`)**: `always` / `peek`(평소 평면 0개·캡처 0회 = 0.00% 손실, `Alt+V`로 `2~15초` 표시 후 자동 숨김) / `menu_only`(2D 전용) 3단 정책, 지연 스파이크 감지 시 자동 폴링 절전·복구 가버너(`CompassPerfGovernor`), 웹 5모드 A/B 원클릭 전환·JSON 복사 프로파일러 완성
+- [x] **다층 던전 연동 최단 동선 최적화 (Floor-Aware TSP) & 서버 없는 스쿼드 `PA-ROUTE:v1` 공유 코드 (`pa-db/src/logistics_extra.rs`, `pa-app/src/http_api.rs`, `web_ui/item_locations_ui.js`)**: `POST /api/maps/<id>/optimize-route` (입구 경유·층 이동 패널티 기반 Nearest-Neighbor + 2-Opt TSP + 최단 비전투 탈출구 연결 + 1클릭 HUD 경유지 적용) 및 로그인·서버 없는 Base64URL 스쿼드 공유·합산 완료
+- [x] **탈출 vs 사망 리스크 시뮬레이터 (`scenario_forecast`) & 순수 Rust 금고(`safe_pocket`) 격자 분리 (`pa-db/src/logistics_extra.rs`, `pa-vision/src/grid.rs`, `web_ui/views/stash_view.js`)**: `GET /api/triage` 탈출 충족 의뢰·사망 가방 손실·금고 보존·금고 이동 최우선 추천 5종 실시간 표시 및 `detect_inventory_grids` 하단 `safe_pocket` 슬롯 분리 검출 완료
+- [x] **비난독화 투명 배포 매니페스트 (`build_tools/build_native_exe.py`)**: 매 빌드 시 SHA-256·비개입·비전투·백엔드 선언을 기록한 `dist/BUILD_TRUST_MANIFEST.json` 자동 생성
 
-### v5.0.0-native (장기 북극성) · 멀티게임(`GamePack` v2) 실전 확장 · 플러그인 SDK · 제로 오버헤드 GPU 파이프라인
-- [ ] **제2·제3 익스트랙션/루터 게임 실전 풀스택 팩 완성 (`games/tarkov/`, 차기 익스트랙션 신작)**: 코어 Rust 크레이트 수정 `0줄`로 선언적 `game_spec.json` + 시드 JSON만 주입해 타 게임의 슬롯 격자·아이콘 학습·퀘스트/은신처 부족분·지도 핀·방향 HUD를 단일 모니터에서 즉시 구동
-- [ ] **커뮤니티 `GamePack` 검증 CLI & 오픈 스키마 SDK (`pa-pack-cli`)**: 유저나 커뮤니티 기여자가 새 게임용 `game_spec.json`, 지도 정규화 핀, `HA_CanonicalDictionary` 시드를 코드 작성 없이 생성·검증·공유할 수 있는 선언적 스펙 검증 도구 제공
-- [ ] **선택형 하드웨어 캡처/합성 적응 계층 (`pa-capture`, `pa-compositor`)**: OS 빌드·GPU 드라이버별 DWM Independent Flip 보존 자가 벤치마크 내장 및 4K/21:9 울트라와이드 HDR 톤매핑 정밀화
+### v5.0.0-native (차기 핵심 마일스톤 · 전략 청사진 Phase 2) · 실게임 PresentMon A/B 확정 · Pure GPU Zero-Readback Compute HUD · 3단 `InputAdapter` & 제2 실게임 풀스택 실증
+- [ ] **실게임 `PresentMon` / `CapFrameX` A/B 프레임타임 실측 확정**: 실제 HUNGER UE5 DX12 환경에서 `DirectComposition + DXGI` vs `GDI` 및 `always` / `peek` / `off` / `capture_only` / `render_only` 모드별 평균 FPS·`1% Low`·`p99` 실측
+- [ ] **Pure GPU Zero-Readback Compute HUD (`pa-capture`, `pa-compositor`)**: DXGI/WGC 텍스처를 CPU Readback 없이 GPU 내부 D3D11 Compute Shader로 4바이트 각도만 산출하고 `IDCompositionVisual::SetOffsetX`로 텍스처 업로드 `0 byte` 회전 합성 구현
+- [ ] **3단 무-API `InputAdapter` 아키텍처 분리 (`pa-input`: `FileWatchAdapter` / `ClipboardAdapter` / `VisionAdapter`) & 제2 실게임 풀스택 완주**: `Escape from Tarkov`(스크린샷 파일명 좌표 감시 = 0% FPS 손실) 또는 최신 익스트랙션 타이틀 1종을 코어 Rust 수정 `0줄`로 실게임 완주 검증
+- [ ] **상점(`pitch_y=114`) 패시브 시세·입고 타이머 & 스크롤 `vhash` 다중 페이지 창고 병합 & 레거시 Python 런타임 정리**
+
+### v6.0.0-native (장기 북극성 · 전략 청사진 Phase 3) · 오프라인 Extraction OS 커뮤니티 생태계
+- [ ] **No-Code `GamePack Studio` (시각적 캘리브레이션 마법사) & `pa-pack-cli` 검증기**: 새 게임 스크린샷 3장만으로 슬롯 격자·툴팁 규칙·지도 축척 `.papack`을 코딩 없이 생성·검증·공유
+- [ ] **오프라인 패치 변화 디프 리포터 (`HA_CanonicalDictionary` 범용화) & 코드 서명 무중단 자동 업데이터**
 
 ## 최우선 실기 점검 항목 (집 게이밍 PC)
 

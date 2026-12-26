@@ -775,17 +775,129 @@ impl NativeStore {
             })
         };
 
+        let mut total_bag_value: i64 = 0;
+        let mut safe_pocket_preserved_value: i64 = 0;
+        let mut safe_pocket_preserved_items: Vec<Value> = Vec::new();
+        let mut at_risk_quest_items: Vec<Value> = Vec::new();
+        let mut move_to_sp_cands: Vec<(i64, Value)> = Vec::new();
+        let mut newly_satisfied_quests: Vec<Value> = Vec::new();
+        let mut quests_still_completed_if_died: Vec<Value> = Vec::new();
+        let mut seen_sat_q: HashSet<String> = HashSet::new();
+        let mut seen_die_q: HashSet<String> = HashSet::new();
+
         for it in &self.cached_items {
             let Some(ev) = evals.get(&it.id) else { continue };
+            let nm = if it.ko.is_empty() { &it.en } else { &it.ko };
             if ev.safe_pocket_qty > 0 {
                 safe_pocket_total_units += ev.safe_pocket_qty;
+                let sp_val = ev.safe_pocket_qty.saturating_mul(ev.unit_price);
+                safe_pocket_preserved_value += sp_val;
+                safe_pocket_preserved_items.push(json!({
+                    "item_id": it.id,
+                    "name_ko": nm,
+                    "qty": ev.safe_pocket_qty,
+                    "est_value": sp_val,
+                    "est_value_formatted": self.spec.format_currency(sp_val),
+                }));
             }
             let bag = ev.bag_qty.unwrap_or(0);
+            let stash_plus_sp = ev.stash_qty.unwrap_or(0) + ev.safe_pocket_qty;
+            if ev.active_quest_required > 0 {
+                for aq in &ev.active_quests {
+                    let qkey = format!("{}:{}", aq.quest_id, it.id);
+                    if stash_plus_sp >= aq.remaining_need {
+                        if seen_die_q.insert(qkey.clone()) {
+                            quests_still_completed_if_died.push(json!({
+                                "quest_id": aq.quest_id,
+                                "title_ko": aq.title_ko,
+                                "item_id": it.id,
+                                "item_name_ko": nm,
+                                "secured_qty": stash_plus_sp,
+                                "required_qty": aq.remaining_need,
+                            }));
+                        }
+                    } else if stash_plus_sp + bag >= aq.remaining_need && bag > 0 {
+                        if seen_sat_q.insert(qkey) {
+                            newly_satisfied_quests.push(json!({
+                                "quest_id": aq.quest_id,
+                                "title_ko": aq.title_ko,
+                                "item_id": it.id,
+                                "item_name_ko": nm,
+                                "bag_contrib": bag,
+                                "required_qty": aq.remaining_need,
+                            }));
+                        }
+                    }
+                }
+            }
             if bag <= 0 {
                 continue;
             }
             total_bag_items += 1;
             bag_total_units += bag;
+            let bag_val = bag.saturating_mul(ev.unit_price);
+            total_bag_value += bag_val;
+
+            let is_quest_risk = ev.active_quest_required > 0 || ev.future_quest_required > 0;
+            if is_quest_risk || ev.locked {
+                let risk_reason = if ev.active_quest_required > 0 {
+                    format!("진행 의뢰 필요분 (가방 {}개 사망 시 손실 위험)", bag)
+                } else if ev.future_quest_required > 0 {
+                    format!("미래 의뢰 필요분 (가방 {}개)", bag)
+                } else {
+                    format!("개인 보호 잠금 품목 (가방 {}개)", bag)
+                };
+                at_risk_quest_items.push(json!({
+                    "item_id": it.id,
+                    "name_ko": nm,
+                    "bag_qty": bag,
+                    "unit_price": ev.unit_price,
+                    "est_value": bag_val,
+                    "est_value_formatted": self.spec.format_currency(bag_val),
+                    "is_active_quest": ev.active_quest_required > 0,
+                    "reason_ko": risk_reason,
+                }));
+            }
+            if self.spec.rules.has_safe_pocket
+                && self.spec.rules.death_safe_pocket_behavior != "keep_all"
+            {
+                let mut score: i64 = ev.unit_price.max(0);
+                let mut protects_q = false;
+                let mut sp_reason = format!("단가 {} 보호", self.spec.format_currency(ev.unit_price));
+                if ev.active_quest_required > 0 && stash_plus_sp < ev.active_quest_required {
+                    score += 1_000_000;
+                    protects_q = true;
+                    sp_reason = if stash_plus_sp + bag >= ev.active_quest_required {
+                        "금고 이동 시 사망해도 현재 의뢰 충족 유지".into()
+                    } else {
+                        format!(
+                            "진행 의뢰 부족분 보호 (사망 시 {}개 손실 차단)",
+                            bag.min(ev.active_quest_required - stash_plus_sp)
+                        )
+                    };
+                } else if ev.locked || ev.personal_target.unwrap_or(0) > 0 {
+                    score += 100_000;
+                    sp_reason = "개인 목표/잠금 품목 사망 손실 방지".into();
+                } else if ev.future_quest_required > 0 {
+                    score += 50_000;
+                    sp_reason = "미래 스토리 의뢰 재료 사전 보호".into();
+                }
+                if score > 0 {
+                    move_to_sp_cands.push((
+                        score,
+                        json!({
+                            "item_id": it.id,
+                            "name_ko": nm,
+                            "bag_qty": bag,
+                            "unit_price": ev.unit_price,
+                            "stack_value": bag_val,
+                            "stack_value_formatted": self.spec.format_currency(bag_val),
+                            "protects_quest": protects_q,
+                            "reason_ko": sp_reason,
+                        }),
+                    ));
+                }
+            }
             for b in it.id.as_bytes() {
                 sig_hash ^= *b as u64;
                 sig_hash = sig_hash.wrapping_mul(0x100000001b3);
@@ -898,6 +1010,45 @@ impl NativeStore {
             })
         });
 
+        move_to_sp_cands.sort_by(|a, b| b.0.cmp(&a.0));
+        let move_to_sp_recs: Vec<Value> = move_to_sp_cands
+            .into_iter()
+            .take(5)
+            .map(|(_, v)| v)
+            .collect();
+        let bag_loss_on_death = if self.spec.rules.death_safe_pocket_behavior == "keep_all" {
+            0
+        } else {
+            total_bag_value
+        };
+        let bag_loss_units_on_death = if self.spec.rules.death_safe_pocket_behavior == "keep_all" {
+            0
+        } else {
+            bag_total_units
+        };
+        let scenario_forecast = json!({
+            "death_bag_policy": self.spec.rules.death_safe_pocket_behavior,
+            "has_safe_pocket": self.spec.rules.has_safe_pocket,
+            "on_extract": {
+                "total_bag_value": total_bag_value,
+                "total_bag_value_formatted": self.spec.format_currency(total_bag_value),
+                "newly_satisfied_quests": newly_satisfied_quests,
+                "cleared_briefing_goals": newly_satisfied_quests.len(),
+            },
+            "on_death": {
+                "bag_loss_value": bag_loss_on_death,
+                "bag_loss_value_formatted": self.spec.format_currency(bag_loss_on_death),
+                "bag_loss_units": bag_loss_units_on_death,
+                "at_risk_quest_items": at_risk_quest_items,
+                "safe_pocket_preserved_units": safe_pocket_total_units,
+                "safe_pocket_preserved_value": safe_pocket_preserved_value,
+                "safe_pocket_preserved_value_formatted": self.spec.format_currency(safe_pocket_preserved_value),
+                "safe_pocket_preserved_items": safe_pocket_preserved_items,
+                "quests_still_completed_if_died": quests_still_completed_if_died,
+            },
+            "move_to_safe_pocket_recommendations": move_to_sp_recs,
+        });
+
         json!({
             "profile_id": pid,
             "triage_signature": triage_signature,
@@ -909,6 +1060,7 @@ impl NativeStore {
             "can_undo_raid": !undo_entries.is_empty(),
             "undoable_raid_count": undo_entries.len(),
             "last_undoable_settlement": last_undoable,
+            "scenario_forecast": scenario_forecast,
             "counts": counts,
             "buckets": buckets,
             "turn_in": turn_in,
@@ -3263,5 +3415,358 @@ impl NativeStore {
             "shortcut_path": lnk_path,
             "message": "바탕화면에 'Play Assistant' 1클릭 실행 아이콘을 생성했습니다.",
         }))
+    }
+
+    /// Multi-Floor Floor-Aware TSP Route Optimizer (`v4.5.0`, 100% Game-Agnostic):
+    /// Orders an arbitrary set of quest/item/key/bookmark nodes into the shortest open-TSP tour
+    /// respecting dungeon entrance portals and vertical floor transitions, optionally connecting
+    /// the nearest non-combat extraction point and applying directly to HUD temporary waypoints.
+    pub fn optimize_map_route_json(&mut self, map_id: &str, body: &Value) -> Result<Value, String> {
+        let mid = map_id.trim().to_lowercase();
+        let raw_nodes = body
+            .get("nodes")
+            .and_then(Value::as_array)
+            .ok_or_else(|| "최적화할 노드 목록(nodes)이 비어 있습니다.".to_string())?;
+        if raw_nodes.is_empty() {
+            return Err("최소 1개 이상의 지점을 선택해 주세요.".into());
+        }
+
+        let scale_m = self.spec.rules.map_scale_meters.max(100.0);
+
+        // Read declarative floor order & dungeon entrance portals from `bundle.dungeon_maps`
+        let mut floor_rank: HashMap<String, i32> = HashMap::new();
+        floor_rank.insert("surface".into(), 0);
+        let mut entrances: Vec<(f64, f64)> = Vec::new();
+        if let Some(mcfg) = self
+            .bundle
+            .dungeon_maps
+            .get("maps")
+            .and_then(|m| m.get(&mid))
+        {
+            if let Some(fls) = mcfg.get("floors").and_then(Value::as_array) {
+                for fl in fls {
+                    if let Some(fid) = fl.get("floor_id").and_then(Value::as_str) {
+                        let idx = fl.get("floor_index").and_then(Value::as_i64).unwrap_or(0) as i32;
+                        floor_rank.insert(fid.to_string(), idx);
+                    }
+                }
+            }
+            if let Some(pins) = mcfg.get("tactical_pins").and_then(Value::as_array) {
+                for tp in pins {
+                    if tp.get("kind").and_then(Value::as_str) == Some("entrance") {
+                        let enx = tp.get("nx").and_then(Value::as_f64).unwrap_or(-1.0);
+                        let eny = tp.get("ny").and_then(Value::as_f64).unwrap_or(-1.0);
+                        if (0.0..=1.0).contains(&enx) && (0.0..=1.0).contains(&eny) {
+                            entrances.push((enx, eny));
+                        }
+                    }
+                }
+            }
+        }
+
+        #[derive(Clone)]
+        struct RNode {
+            label: String,
+            nx: f64,
+            ny: f64,
+            floor_id: String,
+            floor_idx: i32,
+            kind: String,
+            color_hex: String,
+            key: String,
+        }
+
+        let mut nodes: Vec<RNode> = Vec::new();
+        for (i, n) in raw_nodes.iter().take(24).enumerate() {
+            let nx = n.get("nx").and_then(Value::as_f64).unwrap_or(-1.0);
+            let ny = n.get("ny").and_then(Value::as_f64).unwrap_or(-1.0);
+            if !(0.0..=1.0).contains(&nx) || !(0.0..=1.0).contains(&ny) {
+                continue;
+            }
+            let fid = n
+                .get("floor_id")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("surface")
+                .to_string();
+            let fidx = floor_rank.get(&fid).copied().unwrap_or(if fid == "surface" { 0 } else { 1 });
+            let lbl = n
+                .get("label")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(String::from)
+                .unwrap_or_else(|| format!("지점 #{}", i + 1));
+            nodes.push(RNode {
+                label: lbl,
+                nx,
+                ny,
+                floor_id: fid,
+                floor_idx: fidx,
+                kind: n.get("kind").and_then(Value::as_str).unwrap_or("node").to_string(),
+                color_hex: n
+                    .get("color_hex")
+                    .and_then(Value::as_str)
+                    .unwrap_or("#FF4757")
+                    .to_string(),
+                key: n.get("key").and_then(Value::as_str).unwrap_or("").to_string(),
+            });
+        }
+        if nodes.is_empty() {
+            return Err("유효한 좌표(0~1)를 가진 노드가 없습니다.".into());
+        }
+
+        let leg_cost = |a: (f64, f64, i32), b: (f64, f64, i32)| -> f64 {
+            let direct = (a.0 - b.0).hypot(a.1 - b.1) * scale_m;
+            if a.2 == b.2 {
+                return direct;
+            }
+            let df = (a.2 - b.2).abs() as f64;
+            // Crossing surface <-> dungeon routes via nearest entrance + vertical traversal penalty
+            if (a.2 == 0) != (b.2 == 0) && !entrances.is_empty() {
+                let best_via = entrances
+                    .iter()
+                    .map(|&(ex, ey)| {
+                        ((a.0 - ex).hypot(a.1 - ey) + (ex - b.0).hypot(ey - b.1)) * scale_m
+                    })
+                    .fold(f64::INFINITY, f64::min);
+                return best_via + df * 85.0;
+            }
+            direct + df * 85.0
+        };
+
+        let start_opt: Option<(f64, f64, i32)> = body
+            .get("start")
+            .and_then(|s| {
+                let sx = s.get("nx").and_then(Value::as_f64)?;
+                let sy = s.get("ny").and_then(Value::as_f64)?;
+                let sf = s.get("floor_id").and_then(Value::as_str).unwrap_or("surface");
+                let sf_idx = floor_rank.get(sf).copied().unwrap_or(0);
+                Some((sx.clamp(0.0, 1.0), sy.clamp(0.0, 1.0), sf_idx))
+            })
+            .or_else(|| {
+                self.player_positions
+                    .get(&mid)
+                    .map(|pp| (pp.nx, pp.ny, 0))
+            });
+
+        let tour_cost = |order: &[usize]| -> f64 {
+            let mut sum = 0.0;
+            if let (Some(st_p), Some(&first)) = (start_opt, order.first()) {
+                let n0 = &nodes[first];
+                sum += leg_cost(st_p, (n0.nx, n0.ny, n0.floor_idx));
+            }
+            for w in order.windows(2) {
+                let a = &nodes[w[0]];
+                let b = &nodes[w[1]];
+                sum += leg_cost((a.nx, a.ny, a.floor_idx), (b.nx, b.ny, b.floor_idx));
+            }
+            sum
+        };
+
+        let orig_order: Vec<usize> = (0..nodes.len()).collect();
+        let original_meters = tour_cost(&orig_order);
+
+        let build_nn = |seed_idx: usize| -> Vec<usize> {
+            let mut used = vec![false; nodes.len()];
+            let mut ord = Vec::with_capacity(nodes.len());
+            used[seed_idx] = true;
+            ord.push(seed_idx);
+            while ord.len() < nodes.len() {
+                let prev = &nodes[*ord.last().unwrap()];
+                let mut best_j = 0usize;
+                let mut best_d = f64::INFINITY;
+                for j in 0..nodes.len() {
+                    if used[j] {
+                        continue;
+                    }
+                    let cand = &nodes[j];
+                    let d = leg_cost((prev.nx, prev.ny, prev.floor_idx), (cand.nx, cand.ny, cand.floor_idx));
+                    if d < best_d {
+                        best_d = d;
+                        best_j = j;
+                    }
+                }
+                used[best_j] = true;
+                ord.push(best_j);
+            }
+            // 2-opt refinement (preserves open-path start when `start_opt.is_some()`)
+            let n = ord.len();
+            if n >= 4 {
+                let mut improved = true;
+                let mut guard = 0usize;
+                while improved && guard < 40 {
+                    improved = false;
+                    guard += 1;
+                    let mut best_c = tour_cost(&ord);
+                    for i in 0..(n - 2) {
+                        for k in (i + 1)..n {
+                            ord[i..=k].reverse();
+                            let c = tour_cost(&ord);
+                            if c + 0.5 < best_c {
+                                best_c = c;
+                                improved = true;
+                            } else {
+                                ord[i..=k].reverse();
+                            }
+                        }
+                    }
+                }
+            }
+            ord
+        };
+
+        let mut best_order = orig_order.clone();
+        let mut best_cost = original_meters;
+        if let Some(st_p) = start_opt {
+            // Pick closest start node first, plus try top 3 nearest seeds
+            let mut seeds: Vec<(f64, usize)> = nodes
+                .iter()
+                .enumerate()
+                .map(|(i, n)| (leg_cost(st_p, (n.nx, n.ny, n.floor_idx)), i))
+                .collect();
+            seeds.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+            for &(_, sidx) in seeds.iter().take(4) {
+                let cand = build_nn(sidx);
+                let c = tour_cost(&cand);
+                if c < best_cost {
+                    best_cost = c;
+                    best_order = cand;
+                }
+            }
+        } else {
+            for sidx in 0..nodes.len() {
+                let cand = build_nn(sidx);
+                let c = tour_cost(&cand);
+                if c < best_cost {
+                    best_cost = c;
+                    best_order = cand;
+                }
+            }
+        }
+
+        // Optional nearest non-combat extraction point connected to the final stop
+        let include_extract = body
+            .get("include_extract")
+            .and_then(Value::as_bool)
+            .unwrap_or(true);
+        let mut recommended_extract = Value::Null;
+        if include_extract {
+            if let Some(&last_idx) = best_order.last() {
+                let ln = &nodes[last_idx];
+                let mf_ex = self.get_metaforge_map_intel_json(&mid, &["extract".to_string()]);
+                let mut best_ex: Option<(f64, Value)> = None;
+                if let Some(pins) = mf_ex.get("pins").and_then(Value::as_array) {
+                    for p in pins {
+                        let ex = p.get("nx").and_then(Value::as_f64).unwrap_or(-1.0);
+                        let ey = p.get("ny").and_then(Value::as_f64).unwrap_or(-1.0);
+                        if !(0.0..=1.0).contains(&ex) || !(0.0..=1.0).contains(&ey) {
+                            continue;
+                        }
+                        let d = leg_cost((ln.nx, ln.ny, ln.floor_idx), (ex, ey, 0));
+                        if best_ex.as_ref().map_or(true, |(bd, _)| d < *bd) {
+                            let lbl = p
+                                .get("title_ko")
+                                .or_else(|| p.get("title_en"))
+                                .and_then(Value::as_str)
+                                .unwrap_or("탈출구");
+                            best_ex = Some((
+                                d,
+                                json!({
+                                    "label": lbl,
+                                    "nx": (ex * 10000.0).round() / 10000.0,
+                                    "ny": (ey * 10000.0).round() / 10000.0,
+                                    "floor_id": "surface",
+                                    "leg_meters": d.round() as i64,
+                                }),
+                            ));
+                        }
+                    }
+                }
+                if let Some((_, ev)) = best_ex {
+                    recommended_extract = ev;
+                }
+            }
+        }
+
+        let mut ordered_out = Vec::with_capacity(best_order.len());
+        let mut floor_transitions = 0usize;
+        let mut prev_pos = start_opt;
+        for (step, &idx) in best_order.iter().enumerate() {
+            let n = &nodes[idx];
+            let cur_pos = (n.nx, n.ny, n.floor_idx);
+            let leg_m = prev_pos.map(|p| leg_cost(p, cur_pos)).unwrap_or(0.0);
+            if let Some(p) = prev_pos {
+                if p.2 != n.floor_idx {
+                    floor_transitions += 1;
+                }
+            }
+            prev_pos = Some(cur_pos);
+            ordered_out.push(json!({
+                "order": step + 1,
+                "label": n.label,
+                "nx": (n.nx * 10000.0).round() / 10000.0,
+                "ny": (n.ny * 10000.0).round() / 10000.0,
+                "floor_id": n.floor_id,
+                "floor_index": n.floor_idx,
+                "kind": n.kind,
+                "color_hex": n.color_hex,
+                "key": n.key,
+                "leg_meters": leg_m.round() as i64,
+            }));
+        }
+
+        let saved_meters = (original_meters - best_cost).max(0.0).round() as i64;
+        let total_meters = best_cost.round() as i64;
+        let original_rounded = original_meters.round() as i64;
+
+        let apply_to_hud = body
+            .get("apply_to_hud")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let mut applied_count = 0usize;
+        if apply_to_hud {
+            self.clear_temp_waypoints(Some(&mid));
+            for item in &ordered_out {
+                let nx = item["nx"].as_f64().unwrap_or(0.5);
+                let ny = item["ny"].as_f64().unwrap_or(0.5);
+                let lbl = item["label"].as_str().unwrap_or("");
+                let _ = self.add_temp_waypoint(&mid, nx, ny, lbl);
+                applied_count += 1;
+            }
+            if let Some(ex) = recommended_extract.as_object() {
+                if let (Some(ex_x), Some(ex_y)) = (ex.get("nx").and_then(Value::as_f64), ex.get("ny").and_then(Value::as_f64)) {
+                    let ex_lbl = format!("🏁 {}", ex.get("label").and_then(Value::as_str).unwrap_or("탈출구"));
+                    let _ = self.add_temp_waypoint(&mid, ex_x, ex_y, &ex_lbl);
+                    applied_count += 1;
+                }
+            }
+        }
+
+        let mut res = json!({
+            "ok": true,
+            "map_id": mid,
+            "used_player_start": start_opt.is_some(),
+            "ordered_nodes": ordered_out,
+            "recommended_extract": recommended_extract,
+            "total_meters": total_meters,
+            "original_meters": original_rounded,
+            "saved_meters": saved_meters,
+            "floor_transitions": floor_transitions,
+            "applied_to_hud": apply_to_hud,
+            "applied_count": applied_count,
+            "message": format!(
+                "최단 동선 정렬 완료: {}곳 · 약 {}m (기존 대비 {}m 단축 · 층 이동 {}회)",
+                best_order.len(),
+                total_meters,
+                saved_meters,
+                floor_transitions
+            ),
+        });
+        if apply_to_hud {
+            res["map"] = self.build_map_pins_json(&mid);
+        }
+        Ok(res)
     }
 }

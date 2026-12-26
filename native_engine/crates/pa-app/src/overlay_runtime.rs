@@ -11,7 +11,7 @@
 
 use std::collections::HashMap;
 use std::ptr::null_mut;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -64,6 +64,7 @@ const VK_M: i32 = 0x4D;
 const VK_N: i32 = 0x4E;
 const VK_Q: i32 = 0x51;
 const VK_T: i32 = 0x54;
+const VK_V: i32 = 0x56;
 const VK_X: i32 = 0x58;
 const VK_F2: i32 = 0x71;
 const VK_F4: i32 = 0x73;
@@ -83,6 +84,14 @@ pub struct OverlayRuntimeTelemetry {
     pub hud_diag_mode: String,
     pub compositor_backend: String,
     pub capture_backend: String,
+    pub compass_display_mode: String,
+    pub compass_peek_active: bool,
+    pub compass_peek_remaining_ms: u64,
+    pub perf_governor_enabled: bool,
+    pub governor_state: String,
+    pub governor_throttle_count: u64,
+    pub compass_poll_ms: u64,
+    pub compass_ema_total_us: u64,
     pub compass_visible: bool,
     pub full_slot_visible: bool,
     pub full_slot_marks: usize,
@@ -128,6 +137,8 @@ pub struct SharedOverlayState {
     pub map_auto_open: AtomicBool,
     pub compass_show_quests: AtomicBool,
     pub reload_templates: AtomicBool,
+    /// Incremented by `POST /api/diagnostics/hud` (`trigger_peek: true`) or hotkey to wake 3D Peek Mode.
+    pub peek_trigger_gen: AtomicU64,
     /// Live A/B diagnostic mode (`"full"` default, `"off"`, `"capture_only"`, `"render_only"`, `"compass_only"`).
     pub hud_diag_mode: Mutex<String>,
     pub telemetry: Mutex<OverlayRuntimeTelemetry>,
@@ -142,12 +153,17 @@ impl Default for SharedOverlayState {
             map_auto_open: AtomicBool::new(true),
             compass_show_quests: AtomicBool::new(true),
             reload_templates: AtomicBool::new(true),
+            peek_trigger_gen: AtomicU64::new(0),
             hud_diag_mode: Mutex::new("full".into()),
             telemetry: Mutex::new(OverlayRuntimeTelemetry {
                 master_enabled: true,
                 overlay_permitted: true,
                 map_auto_open: true,
                 hud_diag_mode: "full".into(),
+                compass_display_mode: "always".into(),
+                perf_governor_enabled: true,
+                governor_state: "nominal".into(),
+                compass_poll_ms: 85,
                 ..Default::default()
             }),
         }
@@ -725,6 +741,7 @@ pub fn execute_live_stash_scan(
             "stash" => "일반 보관함",
             "weapon_locker" => "무기 보관함",
             "bag" => "소지품 가방",
+            "safe_pocket" => "금고 · 안전 포켓",
             "field_container" => "필드 상자 · 상점",
             _ => &g.region,
         };
@@ -1623,6 +1640,9 @@ struct CachedOverlayConfig {
     hud_alpha: u8,
     hud_collapse_sec: u64,
     compass_enabled: bool,
+    compass_display_mode: String,
+    compass_peek_sec: u64,
+    perf_governor_enabled: bool,
     compositor_backend_pref: String,
     capture_backend_pref: String,
     compact_verdict: bool,
@@ -1655,6 +1675,9 @@ impl CachedOverlayConfig {
             hud_alpha: 184,
             hud_collapse_sec: 8,
             compass_enabled: true,
+            compass_display_mode: "always".into(),
+            compass_peek_sec: 4,
+            perf_governor_enabled: true,
             compositor_backend_pref: "auto".into(),
             capture_backend_pref: "auto".into(),
             compact_verdict: true,
@@ -1744,6 +1767,19 @@ impl CachedOverlayConfig {
             .parse::<u64>()
             .unwrap_or(8);
         self.compass_enabled = st.get_setting("overlay.compass_hud.v1", "1") != "0";
+        self.compass_display_mode = {
+            let m = st.get_setting("overlay.compass_display_mode.v1", "always");
+            match m.trim().to_ascii_lowercase().as_str() {
+                "peek" | "menu_only" => m.trim().to_ascii_lowercase(),
+                _ => "always".to_string(),
+            }
+        };
+        self.compass_peek_sec = st
+            .get_setting("overlay.compass_peek_sec.v1", "4")
+            .parse::<u64>()
+            .unwrap_or(4)
+            .clamp(2, 15);
+        self.perf_governor_enabled = st.get_setting("overlay.perf_governor.v1", "1") != "0";
         self.compositor_backend_pref = st.get_setting("overlay.compositor_backend.v1", "auto");
         self.capture_backend_pref = st.get_setting("overlay.capture_backend.v1", "auto");
         self.compact_verdict = st.get_setting("hover.compact_verdict.v1", "1") != "0";
@@ -2732,6 +2768,10 @@ pub fn spawn_native_overlay_thread(
             let mut last_compass_visual_key: Option<String> = None;
             let mut compass_layer_shown = false;
             let mut last_compass_present_at = Instant::now() - Duration::from_secs(1);
+            let mut compass_peek_until: Option<Instant> = None;
+            let mut last_peek_gen: u64 = shared.peek_trigger_gen.load(Ordering::Relaxed);
+            let mut perf_gov = CompassPerfGovernor::new();
+            let mut last_cap_det_us: u64 = 0;
             let mut render_only_started_at = Instant::now();
             let mut prev_diag_mode = String::from("full");
             let mut keys = RisingKeyTracker::new();
@@ -2941,6 +2981,7 @@ pub fn spawn_native_overlay_thread(
                                     tel.compass_dxgi_unchanged_skips += 1;
                                 }
                             }
+                            last_cap_det_us = capture_us.saturating_add(detect_us);
                             if let Some(h) = heading {
                                 target_heading = Some(h);
                                 last_baseline_y = baseline_y;
@@ -3621,6 +3662,11 @@ pub fn spawn_native_overlay_thread(
                         shared.compass_show_quests.store(next_q, Ordering::Relaxed);
                         hud_state_changed_at = now;
                         last_hud_sig = 0;
+                    }
+                    // `Alt + V`: 3D Zero-Plane Compass Peek Trigger (wakes Peek Mode for `compass_peek_sec`s)
+                    if alt_down && keys.pressed(VK_V) {
+                        compass_peek_until = Some(now + Duration::from_secs(cfg.compass_peek_sec));
+                        last_compass_visual_key = None;
                     }
                     if alt_down && keys.pressed(VK_N) {
                         if let Ok(mut st) = store.lock() {
@@ -5004,13 +5050,77 @@ pub fn spawn_native_overlay_thread(
                     if cfg.expire_player_pos_if_stale(now_epoch_s, PLAYER_POS_TTL_SECS) {
                         last_compass_visual_key = None;
                     }
-                    if !cfg.compass_enabled {
+                    let cur_pgen = shared.peek_trigger_gen.load(Ordering::Relaxed);
+                    if cur_pgen != last_peek_gen {
+                        last_peek_gen = cur_pgen;
+                        compass_peek_until = Some(now + Duration::from_secs(cfg.compass_peek_sec));
+                        last_compass_visual_key = None;
+                    }
+
+                    // Menu-Only Mode: 0 3D captures, 0 3D overlay planes (strictly 2D menus/maps only!)
+                    if !cfg.compass_enabled
+                        || (diag_mode == "full" && cfg.compass_display_mode == "menu_only")
+                    {
                         let _ = compositor.set_visible("compass_hud", false);
+                        compositor.set_capture_rois(Vec::new());
                         compass_layer_shown = false;
                         last_compass_visual_key = None;
-                        thread::sleep(Duration::from_millis(20));
+                        if let Ok(mut tel) = shared.telemetry.lock() {
+                            tel.compass_visible = false;
+                            tel.compass_display_mode = cfg.compass_display_mode.clone();
+                            tel.compass_peek_active = false;
+                            tel.compass_peek_remaining_ms = 0;
+                            tel.perf_governor_enabled = cfg.perf_governor_enabled;
+                            tel.governor_state = if !cfg.compass_enabled {
+                                "disabled".into()
+                            } else {
+                                "menu_only".into()
+                            };
+                            tel.compass_poll_ms = 0;
+                        }
+                        thread::sleep(Duration::from_millis(24));
                         continue;
                     }
+
+                    // Zero-3D-Plane Peek Mode (`Alt + V` wakes for `compass_peek_sec`, then returns to 0 planes & 0 captures!)
+                    let mut peek_active = false;
+                    let mut peek_rem_ms = 0u64;
+                    if diag_mode == "full" && cfg.compass_display_mode == "peek" {
+                        if let Some(rem) = compass_peek_until.and_then(|u| u.checked_duration_since(now)) {
+                            peek_active = true;
+                            peek_rem_ms = rem.as_millis() as u64;
+                        } else {
+                            compass_peek_until = None;
+                            let _ = compositor.set_visible("compass_hud", false);
+                            compositor.set_capture_rois(Vec::new());
+                            compass_layer_shown = false;
+                            last_compass_visual_key = None;
+                            if let Ok(mut tel) = shared.telemetry.lock() {
+                                tel.compass_visible = false;
+                                tel.compass_display_mode = "peek".into();
+                                tel.compass_peek_active = false;
+                                tel.compass_peek_remaining_ms = 0;
+                                tel.perf_governor_enabled = cfg.perf_governor_enabled;
+                                tel.governor_state = "peek_sleeping".into();
+                                tel.compass_poll_ms = 0;
+                            }
+                            thread::sleep(Duration::from_millis(20));
+                            continue;
+                        }
+                    }
+
+                    let use_gov = cfg.perf_governor_enabled && diag_mode == "full";
+                    let poll_ms = if use_gov { perf_gov.poll_ms() } else { 85 };
+                    let present_cap_ms = if use_gov {
+                        perf_gov.present_cap_ms()
+                    } else {
+                        33
+                    };
+                    let gov_state_str = if use_gov {
+                        perf_gov.state_label()
+                    } else {
+                        "nominal"
+                    };
                     let _ = compositor.set_visible("growth_scan", false);
                     let _ = compositor.set_visible("full_slot", false);
                     let _ = compositor.set_visible("hover_border", false);
@@ -5048,7 +5158,7 @@ pub fn spawn_native_overlay_thread(
                     }]);
 
                     if diag_mode != "render_only"
-                        && now.duration_since(last_compass_cap) >= Duration::from_millis(85)
+                        && now.duration_since(last_compass_cap) >= Duration::from_millis(poll_ms)
                         && !busy.compass.swap(true, Ordering::AcqRel)
                     {
                         last_compass_cap = now;
@@ -5202,15 +5312,21 @@ pub fn spawn_native_overlay_thread(
                             continue;
                         }
 
-                        // Clean 30 Hz presentation pacing cap (`33ms`) eliminates 83 Hz exponential-decay
-                        // upload spam on an 11.7 Hz heading sensor while keeping GPU DirectComposition crisp!
+                        // Clean 30 Hz (or Governor-adapted) presentation pacing cap eliminates
+                        // 83 Hz exponential-decay upload spam while keeping GPU DirectComposition crisp!
                         if compass_layer_shown
                             && now.duration_since(last_compass_present_at)
-                                < Duration::from_millis(33)
+                                < Duration::from_millis(present_cap_ms)
                         {
                             if let Ok(mut tel) = shared.telemetry.lock() {
                                 tel.compass_visible = true;
                                 tel.display_heading = Some(cur_deg);
+                                tel.compass_display_mode = cfg.compass_display_mode.clone();
+                                tel.compass_peek_active = peek_active;
+                                tel.compass_peek_remaining_ms = peek_rem_ms;
+                                tel.perf_governor_enabled = cfg.perf_governor_enabled;
+                                tel.governor_state = gov_state_str.into();
+                                tel.compass_poll_ms = poll_ms;
                                 tel.compass_rate_limited_skips += 1;
                             }
                             thread::sleep(Duration::from_millis(16));
@@ -5307,9 +5423,27 @@ pub fn spawn_native_overlay_thread(
                         );
                         let submit_us = t_sub.elapsed().as_micros() as u64;
 
+                        let cycle_total_us = last_cap_det_us
+                            .saturating_add(render_us)
+                            .saturating_add(submit_us);
+                        if use_gov {
+                            perf_gov.observe_cycle(cycle_total_us, sub_res.is_ok());
+                        }
                         if let Ok(mut tel) = shared.telemetry.lock() {
                             tel.hud_diag_mode = diag_mode;
                             tel.compositor_backend = compositor.active_backend_name().into();
+                            tel.compass_display_mode = cfg.compass_display_mode.clone();
+                            tel.compass_peek_active = peek_active;
+                            tel.compass_peek_remaining_ms = peek_rem_ms;
+                            tel.perf_governor_enabled = cfg.perf_governor_enabled;
+                            tel.governor_state = if use_gov {
+                                perf_gov.state_label().into()
+                            } else {
+                                "nominal".into()
+                            };
+                            tel.governor_throttle_count = perf_gov.throttle_count;
+                            tel.compass_poll_ms = if use_gov { perf_gov.poll_ms() } else { 85 };
+                            tel.compass_ema_total_us = perf_gov.ema_total_us;
                             tel.player_position_known = cfg.player_pos_known;
                             tel.compass_render_us = render_us;
                             tel.compass_submit_us = submit_us;
@@ -5548,9 +5682,118 @@ pub fn spawn_native_overlay_thread(
         .expect("Failed to spawn Phase C native overlay thread")
 }
 
+/// Adaptive 3D Compass Performance Governor (`v4.5.0`):
+/// Monitors smoothed per-cycle overlay latency (`capture + detect + render + submit`).
+/// Automatically steps down polling & presentation rate during GPU/DWM spikes and recovers smoothly.
+#[derive(Clone, Debug)]
+struct CompassPerfGovernor {
+    level: u8, // 0=nominal (85ms/33ms), 1=throttled_l1 (200ms/66ms), 2=throttled_l2 (350ms/100ms)
+    slow_streak: u8,
+    healthy_streak: u8,
+    pub ema_total_us: u64,
+    pub throttle_count: u64,
+}
+
+impl CompassPerfGovernor {
+    fn new() -> Self {
+        Self {
+            level: 0,
+            slow_streak: 0,
+            healthy_streak: 0,
+            ema_total_us: 0,
+            throttle_count: 0,
+        }
+    }
+
+    fn poll_ms(&self) -> u64 {
+        match self.level {
+            0 => 85,
+            1 => 200,
+            _ => 350,
+        }
+    }
+
+    fn present_cap_ms(&self) -> u64 {
+        match self.level {
+            0 => 33,
+            1 => 66,
+            _ => 100,
+        }
+    }
+
+    fn state_label(&self) -> &'static str {
+        match self.level {
+            0 => "nominal",
+            1 => "throttled_l1",
+            _ => "throttled_l2",
+        }
+    }
+
+    fn observe_cycle(&mut self, total_us: u64, submit_ok: bool) {
+        self.ema_total_us = if self.ema_total_us == 0 {
+            total_us
+        } else {
+            (self.ema_total_us * 3 + total_us) / 4
+        };
+        if !submit_ok || total_us > 12_000 {
+            self.healthy_streak = 0;
+            self.slow_streak = self.slow_streak.saturating_add(1);
+            if self.slow_streak >= 3 && self.level < 2 {
+                self.level += 1;
+                self.slow_streak = 0;
+                self.throttle_count += 1;
+            }
+        } else if total_us < 6_000 {
+            self.slow_streak = 0;
+            if self.level > 0 {
+                self.healthy_streak = self.healthy_streak.saturating_add(1);
+                if self.healthy_streak >= 4 {
+                    self.level -= 1;
+                    self.healthy_streak = 0;
+                }
+            }
+        } else {
+            self.slow_streak = 0;
+            self.healthy_streak = 0;
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_compass_perf_governor_throttles_and_recovers() {
+        let mut gov = CompassPerfGovernor::new();
+        assert_eq!(gov.state_label(), "nominal");
+        assert_eq!(gov.poll_ms(), 85);
+        assert_eq!(gov.present_cap_ms(), 33);
+
+        // 3 consecutive slow cycles (>12ms) -> step down to throttled_l1
+        for _ in 0..3 {
+            gov.observe_cycle(16_000, true);
+        }
+        assert_eq!(gov.state_label(), "throttled_l1");
+        assert_eq!(gov.poll_ms(), 200);
+        assert_eq!(gov.throttle_count, 1);
+
+        // 3 submit failures -> step down to throttled_l2
+        for _ in 0..3 {
+            gov.observe_cycle(1_000, false);
+        }
+        assert_eq!(gov.state_label(), "throttled_l2");
+        assert_eq!(gov.poll_ms(), 350);
+        assert_eq!(gov.throttle_count, 2);
+
+        // 8 consecutive healthy cycles (<6ms) -> recover all the way back to nominal
+        for _ in 0..8 {
+            gov.observe_cycle(1_500, true);
+        }
+        assert_eq!(gov.state_label(), "nominal");
+        assert_eq!(gov.poll_ms(), 85);
+        assert_eq!(gov.present_cap_ms(), 33);
+    }
 
     #[test]
     fn test_player_pos_time_expiry_and_four_cardinal_bearings() {

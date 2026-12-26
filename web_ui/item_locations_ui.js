@@ -298,29 +298,47 @@ export function renderMapItemSpawnsOverlay(state, esc, invScale, activeFloorId =
   }
 
   const activeMapPicked = state.selectedMapNodes.filter((n) => n.map_id === state.selectedMapId);
-  const basketHtml = activeMapPicked.length
+  const optRes =
+    state.optimizedRoute && state.optimizedRoute.map_id === state.selectedMapId
+      ? state.optimizedRoute
+      : null;
+  const optSummaryHtml = optRes
+    ? `<div style="margin-top:6px; padding:5px 8px; border-radius:6px; background:rgba(56,189,248,0.09); border:1px solid rgba(56,189,248,0.38); font-size:11.5px; color:#BAE6FD">
+        🧭 <strong>최단 동선 적용됨:</strong> ${optRes.ordered_nodes?.length || 0}곳 · 총 <strong style="color:#53F291">${optRes.total_meters}m</strong>
+        ${optRes.saved_meters > 0 ? `(${optRes.saved_meters}m 단축)` : ""} · 층 이동 ${optRes.floor_transitions ?? 0}회
+        ${optRes.recommended_extract ? ` · 추천 탈출구: <strong>${esc(optRes.recommended_extract.label)} (${optRes.recommended_extract.leg_meters}m)</strong>` : ""}
+      </div>`
+    : "";
+  const basketHtml = activeMapPicked.length || optRes
     ? `
       <div class="map-batch-basket">
-        <div class="row-between" style="gap:6px; flex-wrap:wrap; margin-bottom:6px">
-          <strong style="color:#53F291; font-size:12.5px">🧺 다중 선택 노드 (${activeMapPicked.length}곳 선택됨 · 지도 점을 계속 클릭해 연속 추가)</strong>
-          <div class="chip-row" style="gap:5px; flex-wrap:wrap">
-            <button type="button" class="btn btn-primary btn-sm" id="btn-batch-pin-temp">◈ 선택 ${activeMapPicked.length}개 → HUD 임시 핑 일괄 추가</button>
-            <button type="button" class="btn btn-ghost btn-sm" id="btn-batch-pin-perm" style="border-color:rgba(56,189,248,0.55); color:#7DD3FC">★ 영구 북마크 일괄 저장</button>
-            <button type="button" class="btn btn-ghost btn-sm" id="btn-clear-node-basket" style="color:var(--red)">선택 해제</button>
-          </div>
-        </div>
-        <div class="chip-row" style="gap:5px; flex-wrap:wrap">
-          ${activeMapPicked
-            .map(
-              (n) => `
-              <span class="chip" style="padding:2px 7px; font-size:11px; border-color:${esc(n.color || "#53F291")}88">
-                <span style="display:inline-block; width:7px; height:7px; border-radius:50%; background:${esc(n.color || "#53F291")}; margin-right:4px"></span>
-                ${esc(n.label)}
-                <button type="button" data-remove-basket-key="${esc(n.key)}" style="background:none; border:none; color:var(--text-2); cursor:pointer; margin-left:4px; padding:0">×</button>
-              </span>`
-            )
-            .join("")}
-        </div>
+        ${
+          activeMapPicked.length
+            ? `<div class="row-between" style="gap:6px; flex-wrap:wrap; margin-bottom:6px">
+                <strong style="color:#53F291; font-size:12.5px">🧺 다중 선택 노드 (${activeMapPicked.length}곳 선택됨 · 지도 점을 계속 클릭해 연속 추가)</strong>
+                <div class="chip-row" style="gap:5px; flex-wrap:wrap">
+                  <button type="button" class="btn btn-primary btn-sm" id="btn-optimize-route-apply" title="층 이동·던전 입구·최단 탈출구까지 자동 정렬해 HUD 경유지 ①→②→③로 즉시 반영">🧭 최단 동선 최적화 → HUD 핑</button>
+                  <button type="button" class="btn btn-ghost btn-sm" id="btn-batch-pin-temp" style="border-color:rgba(83,242,145,0.5); color:#53F291">◈ 선택 순서대로 HUD 핑</button>
+                  <button type="button" class="btn btn-ghost btn-sm" id="btn-batch-pin-perm" style="border-color:rgba(56,189,248,0.55); color:#7DD3FC">★ 영구 북마크 저장</button>
+                  <button type="button" class="btn btn-ghost btn-sm" id="btn-copy-squad-route" title="로그인·서버 없이 1줄 텍스트 코드(PA-ROUTE)로 파티원과 루트 공유">🔗 스쿼드 공유 코드</button>
+                  <button type="button" class="btn btn-ghost btn-sm" id="btn-clear-node-basket" style="color:var(--red)">선택 해제</button>
+                </div>
+              </div>
+              <div class="chip-row" style="gap:5px; flex-wrap:wrap">
+                ${activeMapPicked
+                  .map(
+                    (n) => `
+                    <span class="chip" style="padding:2px 7px; font-size:11px; border-color:${esc(n.color || "#53F291")}88">
+                      <span style="display:inline-block; width:7px; height:7px; border-radius:50%; background:${esc(n.color || "#53F291")}; margin-right:4px"></span>
+                      ${esc(n.label)}
+                      <button type="button" data-remove-basket-key="${esc(n.key)}" style="background:none; border:none; color:var(--text-2); cursor:pointer; margin-left:4px; padding:0">×</button>
+                    </span>`
+                  )
+                  .join("")}
+              </div>`
+            : ""
+        }
+        ${optSummaryHtml}
       </div>
     `
     : "";
@@ -415,6 +433,7 @@ export function renderMapLootSearchBar(state, esc) {
         <span style="font-size:12px; font-weight:700; color:#FDE68A; white-space:nowrap">🎯 다중 아이템 파밍 노드</span>
         <input id="inp-map-loot-q" class="text-input" value="${esc(q)}" placeholder="아이템·열쇠 검색 후 연속 추가 (예: 주교의 묘실 열쇠, 사과, 마늘, 철...)" style="font-size:12px; flex:1; min-width:190px; padding:4px 8px" />
         <button type="button" class="btn btn-primary btn-sm" id="btn-map-loot-search">검색</button>
+        <button type="button" class="btn btn-ghost btn-sm" id="btn-import-squad-route" title="파티원이 공유한 PA-ROUTE:v1:... 코드를 붙여넣어 선택 바구니에 합치기">📥 스쿼드 코드</button>
         <button type="button" class="btn btn-ghost btn-sm" id="btn-map-import-loc-html" title="헝거 컴패니언 Ctrl+S HTML 추가">+ HTML</button>
         <input type="file" id="inp-map-loc-html" accept=".html,.htm" style="display:none" />
       </div>
@@ -661,7 +680,102 @@ export function bindMapLootLayerEvents(root, ctx) {
 
   root.querySelector("#btn-clear-node-basket")?.addEventListener("click", () => {
     state.selectedMapNodes = state.selectedMapNodes.filter((n) => n.map_id !== state.selectedMapId);
+    state.optimizedRoute = null;
     renderView();
+  });
+
+  // Floor-Aware Multi-Node TSP Route Optimizer -> 1-click ordered HUD waypoints (`①→②→③→🏁탈출`)!
+  root.querySelector("#btn-optimize-route-apply")?.addEventListener("click", async () => {
+    const picked = state.selectedMapNodes.filter((n) => n.map_id === state.selectedMapId);
+    if (!picked.length) return;
+    try {
+      const res = await api.optimizeMapRoute(state.selectedMapId, {
+        nodes: picked.map((n) => ({
+          label: n.label,
+          nx: n.nx,
+          ny: n.ny,
+          floor_id: n.floor_id || "surface",
+          kind: n.category || "node",
+          color_hex: n.color || "#53F291",
+          key: n.key,
+        })),
+        include_extract: true,
+        apply_to_hud: true,
+      });
+      state.optimizedRoute = res;
+      state.mapData = res.map || (await api.mapPins(state.selectedMapId));
+      toast(res.message || "최단 파밍 동선으로 정렬해 HUD 임시 핑에 적용했습니다!");
+      renderView();
+    } catch (err) {
+      toast(err.message, "err");
+    }
+  });
+
+  // Zero-Server Offline Squad Route Share Code (`PA-ROUTE:v1:...`)
+  root.querySelector("#btn-copy-squad-route")?.addEventListener("click", async () => {
+    const picked = state.selectedMapNodes.filter((n) => n.map_id === state.selectedMapId);
+    if (!picked.length) return;
+    try {
+      const compact = {
+        v: 1,
+        m: state.selectedMapId,
+        n: picked.slice(0, 20).map((x) => [
+          x.label.slice(0, 20),
+          Math.round(x.nx * 10000) / 10000,
+          Math.round(x.ny * 10000) / 10000,
+          x.floor_id || "surface",
+          x.category || "item",
+        ]),
+      };
+      const bytes = new TextEncoder().encode(JSON.stringify(compact));
+      let bin = "";
+      bytes.forEach((b) => (bin += String.fromCharCode(b)));
+      const b64 = btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+      const code = `PA-ROUTE:v1:${b64}`;
+      await navigator.clipboard.writeText(code);
+      toast(`스쿼드 공유 코드(${picked.length}곳)를 클립보드에 복사했습니다! 디스코드 등에 바로 붙여넣으세요.`);
+    } catch (err) {
+      toast(`코드 복사 실패: ${err.message}`, "err");
+    }
+  });
+
+  root.querySelector("#btn-import-squad-route")?.addEventListener("click", () => {
+    const raw = window.prompt("파티원이 공유한 PA-ROUTE:v1:... 코드를 붙여넣어 주세요:");
+    if (!raw || !raw.trim()) return;
+    try {
+      const cleaned = raw.trim().replace(/^PA-ROUTE:v1:/i, "").replace(/-/g, "+").replace(/_/g, "/");
+      const pad = cleaned.length % 4 ? "=".repeat(4 - (cleaned.length % 4)) : "";
+      const bin = atob(cleaned + pad);
+      const bytes = Uint8Array.from(bin, (c) => c.charCodeAt(0));
+      const parsed = JSON.parse(new TextDecoder().decode(bytes));
+      const targetMap = parsed.m || state.selectedMapId;
+      const arr = Array.isArray(parsed.n) ? parsed.n : [];
+      if (!arr.length) throw new Error("유효한 노드 좌표가 없습니다.");
+      let added = 0;
+      for (let i = 0; i < arr.length; i++) {
+        const [lbl, nx, ny, fid, cat] = arr[i];
+        if (typeof nx !== "number" || typeof ny !== "number") continue;
+        const key = `sq:${targetMap}:${nx}:${ny}`;
+        if (!state.selectedMapNodes.some((x) => x.key === key)) {
+          state.selectedMapNodes.push({
+            key,
+            map_id: targetMap,
+            floor_id: fid || "surface",
+            nx,
+            ny,
+            label: `[스쿼드] ${String(lbl || "지점").slice(0, 16)}`,
+            category: cat || "item",
+            memo: "스쿼드 공유 루트",
+            color: "#38BDF8",
+          });
+          added += 1;
+        }
+      }
+      toast(`스쿼드 공유 노드 ${added}곳을 선택 바구니에 합쳤습니다! (최단 동선 최적화 바로 가능)`);
+      renderView();
+    } catch (err) {
+      toast(`공유 코드 해석 실패: ${err.message}`, "err");
+    }
   });
 
   root.querySelector("#btn-batch-pin-temp")?.addEventListener("click", async () => {

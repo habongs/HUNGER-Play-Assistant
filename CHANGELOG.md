@@ -1,5 +1,32 @@
 # 변경 이력
 
+## v4.5.0-native (Phase 1 Strategic Blueprint: Zero-3D-Plane `Peek Mode` (`Alt+V`) + `Adaptive Performance Governor` + In-App HUD Self-Profiler + Multi-Floor TSP Route Optimizer + Zero-Server Squad `PA-ROUTE` Share Code + Extract/Death Risk Simulator & Safe-Pocket Grid Split + `BUILD_TRUST_MANIFEST.json`) — 2026-12-26
+
+### 1. Zero-3D-Plane `Peek Mode` (`Alt+V`), `Adaptive Performance Governor` & 앱 내 HUD 자가 성능 프로파일러 (`pa-app/src/overlay_runtime.rs`, `pa-app/src/http_api.rs`, `web_ui/settings_drawer.js`)
+- **3D 전투 중 상단 HUD 표시 정책 3종 (`overlay.compass_display_mode.v1`)**:
+  - `always`: 기존 GPU `DirectComposition + D3D11` + `DXGI Duplication` 상시 표시
+  - `peek` (**Zero-3D-Plane 피크 모드**): 평소 3D 전투 중에는 상단 HUD 창을 완전 `SW_HIDE` + 캡처 `0회`(DWM/MPO 오버레이 평면 `0개` = 프레임 손실 `0.00%`)로 슬립시키고, **`Alt + V`**(또는 웹/API `trigger_peek`) 입력 시 설정 시간(`overlay.compass_peek_sec.v1`, `2~15초`, 기본 `4초`)만 즉시 표시한 뒤 다시 자동 완전 숨김
+  - `menu_only`: 3D 전투 중 나침반 캡처·오버레이 완전 `0회`, 2D 메뉴·창고·지도 전용
+- **`Adaptive Performance Governor` (`CompassPerfGovernor`, `overlay.perf_governor.v1`)**:
+  - 나침반 사이클 지연(`capture + detect + render + submit` EWMA)과 GPU 제출 실패를 상시 감시해 3회 연속 `>12ms` 스파이크 시 `nominal(85ms/33ms) → throttled_l1(200ms/66ms) → throttled_l2(350ms/100ms)`로 자동 절전하고, 정상 지연(`<6ms`) 4회 연속 확인 시 자동 복구합니다(진단 A/B 모드에서는 원시 성능 측정을 위해 `nominal` 고정).
+- **앱 내 HUD 자가 성능 투명성 프로파일러 (`web_ui/settings_drawer.js`, `/api/diagnostics/hud`)**:
+  - `⚙ 설정 · 고급`에서 `compositor_backend`·`capture_backend`·`governor_state`·`compass_poll_ms`·`compass_ema_total_us`·단계별 `µs`·DXGI 생략 횟수를 실시간 조회하고, 5종 A/B 모드(`full`/`off`/`capture_only`/`render_only`/`compass_only`) 1클릭 전환·피크 깨우기·카운터 초기화·PresentMon 대조용 타임스탬프 JSON 복사를 지원합니다.
+
+### 2. 다층 던전 연동 최단 동선 최적화 (Floor-Aware TSP) & 서버 없는 스쿼드 `PA-ROUTE` 공유 코드 (`pa-db/src/logistics_extra.rs`, `pa-app/src/http_api.rs`, `web_ui/item_locations_ui.js`, `web_ui/api.js`)
+- **다층-인식 최단 파밍 동선 솔버 (`POST /api/maps/<map_id>/optimize-route`)**:
+  - 선택한 다중 노드(퀘스트·누적 아이템 핫스팟·던전 열쇠 스폰·북마크)를 **던전 입구(`entrance`) 경유 및 층 이동 패널티(`+85m/층`)**를 반영한 다중 시드 Nearest-Neighbor + 2-Opt TSP로 최단 정렬(100% 게임 비종속 · `GameSpec.rules.map_scale_meters` 및 `dungeon_maps.json` 선언적 참조)하고, 마지막 거점 기준 최단 비전투 탈출구(`recommended_extract`)를 자동 연결해 1클릭으로 HUD 경유지(`①→②→③→🏁탈출`)에 반영합니다.
+- **로그인·서버 없는 스쿼드 루트 공유 코드 (`PA-ROUTE:v1:...`)**:
+  - 선택 바구니의 다층 노드 목록을 Base64URL 1줄 코드로 복사해 디스코드 등으로 공유하고, 파티원이 `📥 스쿼드 코드`로 붙여넣어 자신의 지도에 즉시 합산·최단 동선 최적화할 수 있습니다.
+
+### 3. 탈출 vs 사망 리스크 시뮬레이터 & 순수 Rust 금고(`safe_pocket`) 격자 분리 (`pa-db/src/logistics_extra.rs`, `pa-vision/src/grid.rs`, `web_ui/views/stash_view.js`)
+- **폐루프 탈출·사망 시나리오 예측 (`GET /api/triage` → `scenario_forecast`)**:
+  - `4.2.1` 정밀 감사 보고서 07절의 핵심 제안 구현: **`on_extract`**(총 확보 가치 + 이번 탈출로 새로 충족되어 다음 브리핑에서 자동 소거될 의뢰 목록), **`on_death`**(게임 팩 `death_safe_pocket_behavior` 기반 일반 가방 손실액·위험 노출 퀘스트/잠금 품목·금고 보존 가치·사망 후에도 유지되는 의뢰), **`move_to_safe_pocket_recommendations`**(금고로 옮길 때 리스크 절감 효과가 가장 큰 상위 5품목 및 구체적 사유)를 웹 `창고 & 루팅` 귀환 정산 패널에 실시간 표시합니다.
+- **순수 Rust 금고(`safe_pocket`) 격자 시각 분리 (`pa-vision/src/grid.rs`, `pa-app/src/overlay_runtime.rs`)**:
+  - `detect_inventory_grids`가 일반 가방 하단 자물쇠 금고 슬롯 행을 별도 `region = "safe_pocket"` (`safe_pocket_used` / `safe_pocket_capacity`)으로 분리 검출합니다(`test_detect_inventory_grids_separates_safe_pocket_from_bag` 통과).
+
+### 4. 비난독화 투명 배포 매니페스트 (`build_tools/build_native_exe.py`)
+- 안티치트 오탐 위험이 있는 패킹/난독화 대신 표준 Rust 단일 실행파일 배포 투명성을 검증할 수 있도록 매 빌드 시 SHA-256, 용량, 비개입·비전투 선언 및 활성 백엔드 목록을 담은 **`dist/BUILD_TRUST_MANIFEST.json`**을 자동 생성합니다.
+
 ## v4.4.0-native (GPU `DirectComposition + D3D11` & `DXGI Desktop Duplication` Top HUD Lag Elimination + Multi-Floor Dungeon Maps [Undercroft 4-Floor / Jacques Folly / The Pit] & Key Spawns + Cumulative Multi-Item Node Search & Batch Pinning) — 2026-12-26
 
 ### 1. 상단 방향 HUD(`compass_hud`) 렉 근본 해결 — GPU DirectComposition + D3D11 + DXGI Duplication 엔진 업그레이드 (`pa-compositor`, `pa-capture`, `pa-app`, `web_ui/settings_drawer.js`)

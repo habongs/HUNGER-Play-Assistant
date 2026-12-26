@@ -1108,11 +1108,62 @@ class PhaseB2AndPhaseCNativeEngineTests(unittest.TestCase):
                 c_ov_set, ov_set = _req(
                     f"{base}/api/settings/overlay",
                     "POST",
-                    {"compositor_backend": "dcomp_d3d11", "capture_backend": "dxgi_duplication"},
+                    {
+                        "compositor_backend": "dcomp_d3d11",
+                        "capture_backend": "dxgi_duplication",
+                        "compass_display_mode": "peek",
+                        "compass_peek_sec": 6,
+                        "perf_governor_enabled": True,
+                    },
                 )
                 self.assertEqual(c_ov_set, 200)
                 self.assertEqual(ov_set.get("compositor_backend"), "dcomp_d3d11")
                 self.assertEqual(ov_set.get("capture_backend"), "dxgi_duplication")
+                self.assertEqual(ov_set.get("compass_display_mode"), "peek")
+                self.assertEqual(ov_set.get("compass_peek_sec"), 6)
+                self.assertEqual(ov_set.get("perf_governor_enabled"), True)
+
+                c_pk, pk_res = _req(
+                    f"{base}/api/diagnostics/hud",
+                    "POST",
+                    {"trigger_peek": True, "reset_counters": True},
+                )
+                self.assertEqual(c_pk, 200)
+                for k in (
+                    "compass_display_mode",
+                    "governor_state",
+                    "governor_throttle_count",
+                    "compass_poll_ms",
+                    "compass_ema_total_us",
+                ):
+                    self.assertIn(k, pk_res["telemetry"])
+
+                # 6D) v4.5.0 Multi-Floor TSP Route Optimizer + Extract/Death Scenario Forecast
+                c_rt, rt_res = _req(
+                    f"{base}/api/maps/sarlat_farm/optimize-route",
+                    "POST",
+                    {
+                        "start": {"nx": 0.12, "ny": 0.14, "floor_id": "surface"},
+                        "nodes": [
+                            {"label": "지상 퀘스트", "nx": 0.22, "ny": 0.20, "floor_id": "surface"},
+                            {"label": "지하 하층 열쇠", "nx": 0.87, "ny": 0.88, "floor_id": "undercroft-lower"},
+                            {"label": "지상 채집", "nx": 0.35, "ny": 0.28, "floor_id": "surface"},
+                            {"label": "지하 상층 입구", "nx": 0.82, "ny": 0.81, "floor_id": "undercroft-upper"},
+                        ],
+                        "include_extract": True,
+                        "apply_to_hud": True,
+                    },
+                )
+                self.assertEqual(c_rt, 200)
+                self.assertTrue(rt_res.get("ok"))
+                self.assertGreater(rt_res.get("saved_meters", 0), 100)
+                self.assertLessEqual(rt_res.get("floor_transitions", 9), 2)
+
+                _, tr_sf = _req(f"{base}/api/triage")
+                self.assertIn("scenario_forecast", tr_sf)
+                self.assertIn("on_extract", tr_sf["scenario_forecast"])
+                self.assertIn("on_death", tr_sf["scenario_forecast"])
+                self.assertIn("move_to_safe_pocket_recommendations", tr_sf["scenario_forecast"])
 
                 # 7) `/api/hub/acknowledge` switches live store to `tarkov`:
                 #    verify P2 capability gates (403 on unsupported maps/growth/briefing) + full lifecycle E2E (#18)!

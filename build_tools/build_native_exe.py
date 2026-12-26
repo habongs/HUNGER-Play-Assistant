@@ -11,6 +11,8 @@ Produces:
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
+import hashlib
 import json
 from pathlib import Path
 import shutil
@@ -124,15 +126,68 @@ def build_pure_native_executables(*, build_setup: bool = True) -> dict:
         setup_mb = round(setup_exe_path.stat().st_size / (1024 * 1024), 2)
         print(f"[3/3] Single-File Native Setup Installer ready: {setup_exe_path} ({setup_mb} MB)")
 
+    def _sha256(p: Path) -> str:
+        h = hashlib.sha256()
+        with p.open("rb") as fh:
+            for chunk in iter(lambda: fh.read(65536), b""):
+                h.update(chunk)
+        return h.hexdigest().upper()
+
+    base_ver = (ROOT / "VERSION").read_text(encoding="utf-8").strip() if (ROOT / "VERSION").is_file() else "4.5.0"
+    portable_sha = _sha256(portable_exe)
+    setup_sha = _sha256(setup_exe_path) if (setup_exe_path and setup_exe_path.is_file()) else None
     summary = {
         "ok": True,
+        "version": f"{base_ver}-native",
         "portable_exe": str(portable_exe),
         "portable_size_mb": portable_mb,
+        "portable_sha256": portable_sha,
         "setup_exe": str(setup_exe_path) if setup_exe_path else None,
         "setup_size_mb": setup_mb,
+        "setup_sha256": setup_sha,
     }
     (dist_dir / "NATIVE_BUILD_MANIFEST.json").write_text(
         json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8"
+    )
+    trust_manifest = {
+        "schema": "play_assistant.build_trust_manifest.v1",
+        "built_at_utc": datetime.now(timezone.utc).isoformat(),
+        "version": f"{base_ver}-native",
+        "artifacts": {
+            "PlayAssistant.exe": {
+                "size_bytes": portable_exe.stat().st_size,
+                "size_mb": portable_mb,
+                "sha256": portable_sha,
+            },
+            **(
+                {
+                    "PlayAssistant_Native_Setup.exe": {
+                        "size_bytes": setup_exe_path.stat().st_size,
+                        "size_mb": setup_mb,
+                        "sha256": setup_sha,
+                    }
+                }
+                if (setup_exe_path and setup_exe_path.is_file())
+                else {}
+            ),
+        },
+        "transparency_attestation": {
+            "obfuscated_or_packed": False,
+            "offline_first": True,
+            "zero_game_api_required": True,
+            "zero_ads_zero_telemetry": True,
+            "memory_read_or_write": False,
+            "dll_injection_or_dx_hook": False,
+            "packet_inspection": False,
+            "input_automation_or_macro": False,
+            "combat_assist_features": False,
+            "compositor_backends": ["dcomp_d3d11", "gdi_layered"],
+            "capture_backends": ["dxgi_duplication", "gdi_bitblt"],
+            "input_adapters": ["dxgi_duplication", "gdi_bitblt_fallback", "file_locres_readonly"],
+        },
+    }
+    (dist_dir / "BUILD_TRUST_MANIFEST.json").write_text(
+        json.dumps(trust_manifest, ensure_ascii=False, indent=2), encoding="utf-8"
     )
     return summary
 

@@ -210,6 +210,37 @@ export async function renderSettingsDrawer({
         </label>
 
         <label class="field-label" style="display:block; margin-bottom:10px; padding-left:18px">
+          3D 전투 중 상단 HUD 표시 정책 (Zero-3D-Plane 피크 모드 지원)
+          <select id="set-compass-display-mode" class="select-input" style="margin-top:4px; width:100%">
+            ${(ov.compass_display_mode_options || [
+              { key: "always", label: "상시 표시 (GPU DirectComposition + DXGI)" },
+              { key: "peek", label: "3D 피크(Peek) 모드 (Alt+V 4초 표시 · 평소 평면 0개 = 0.00% 손실)" },
+              { key: "menu_only", label: "2D 메뉴·지도 전용 (3D 전투 중 캡처·HUD 완전 0회)" },
+            ])
+              .map(
+                (opt) =>
+                  `<option value="${esc(opt.key)}" ${(ov.compass_display_mode || "always") === opt.key ? "selected" : ""}>${esc(opt.label)}</option>`
+              )
+              .join("")}
+          </select>
+        </label>
+
+        <div style="margin:0 0 10px 18px">
+          <div class="row-between">
+            <span class="field-label">3D 피크(Peek) 유지 시간 (<kbd>Alt+V</kbd> 누른 뒤 자동 완전 숨김)</span>
+            <span class="mono" id="set-peek-sec-val" style="color:var(--green); font-weight:700">${ov.compass_peek_sec ?? 4}초</span>
+          </div>
+          <div class="range-row" style="margin-top:4px">
+            <input id="set-peek-sec" type="range" min="2" max="15" step="1" value="${ov.compass_peek_sec ?? 4}" />
+          </div>
+        </div>
+
+        <label style="display:flex; align-items:center; gap:8px; cursor:pointer; margin-bottom:10px; padding-left:18px">
+          <input id="set-perf-governor" type="checkbox" ${ov.perf_governor_enabled !== false ? "checked" : ""} />
+          <span><strong>Adaptive Performance Governor (자동 프레임 보호)</strong> <span class="muted" style="font-size:11px">(지연 스파이크 감지 시 3D 폴링 자동 절전 → 정상화 시 복구)</span></span>
+        </label>
+
+        <label class="field-label" style="display:block; margin-bottom:10px; padding-left:18px">
           상단 방향 HUD 합성 엔진 (GPU MPO 프레임 무손실)
           <select id="set-compositor-backend" class="select-input" style="margin-top:4px; width:100%">
             ${(ov.compositor_backend_options || [
@@ -242,10 +273,29 @@ export async function renderSettingsDrawer({
         </label>
         ${
           hudDiag?.telemetry
-            ? `<div class="muted mono" style="font-size:11px; padding:5px 8px; margin:0 0 12px 18px; border-radius:6px; background:var(--bg-1); border:1px solid var(--border)">
-                실행 엔진: <strong style="color:var(--green)">${esc(hudDiag.telemetry.compositor_backend || "dcomp_d3d11")}</strong> ·
-                캡처: <strong style="color:var(--accent)">${esc(hudDiag.telemetry.capture_backend || "dxgi_duplication")}</strong> ·
-                제출 ${hudDiag.telemetry.compass_submit_us ?? 0}µs · DXGI생략 ${hudDiag.telemetry.compass_dxgi_unchanged_skips ?? 0}회
+            ? `<div id="hud-self-profiler-box" style="padding:8px 10px; margin:0 0 12px 18px; border-radius:8px; background:var(--bg-1); border:1px solid var(--border)">
+                <div class="row-between" style="margin-bottom:5px; gap:6px; flex-wrap:wrap">
+                  <strong style="font-size:11.5px; color:var(--text-0)">📊 HUD 자가 성능 투명성 프로파일러 (PresentMon A/B 대조)</strong>
+                  <span class="mono" style="font-size:10.5px; color:var(--green)">상태: ${esc(hudDiag.telemetry.governor_state || "nominal")} (${hudDiag.telemetry.compass_poll_ms ?? 85}ms)</span>
+                </div>
+                <div class="muted mono" id="hud-prof-stats" style="font-size:11px; line-height:1.5; margin-bottom:7px">
+                  합성: <strong style="color:var(--green)">${esc(hudDiag.telemetry.compositor_backend || "dcomp_d3d11")}</strong> ·
+                  캡처: <strong style="color:var(--accent)">${esc(hudDiag.telemetry.capture_backend || "dxgi_duplication")}</strong> ·
+                  모드: <strong>${esc(hudDiag.hud_diag_mode || "full")}</strong><br/>
+                  캡처 ${hudDiag.telemetry.compass_capture_us ?? 0}µs · 검출 ${hudDiag.telemetry.compass_detect_us ?? 0}µs · 렌더 ${hudDiag.telemetry.compass_render_us ?? 0}µs · 제출 ${hudDiag.telemetry.compass_submit_us ?? 0}µs (EMA ${hudDiag.telemetry.compass_ema_total_us ?? 0}µs)<br/>
+                  DXGI 생략 ${hudDiag.telemetry.compass_dxgi_unchanged_skips ?? 0}회 · 페이스 생략 ${hudDiag.telemetry.compass_rate_limited_skips ?? 0}회 · 가버너 절전 ${hudDiag.telemetry.governor_throttle_count ?? 0}회
+                </div>
+                <div class="chip-row" style="gap:4px; flex-wrap:wrap">
+                  ${["full", "off", "capture_only", "render_only", "compass_only"]
+                    .map(
+                      (m) =>
+                        `<button type="button" class="btn ${(hudDiag.hud_diag_mode || "full") === m ? "btn-primary" : "btn-ghost"} btn-sm" data-hud-diag-mode="${m}" style="font-size:10.5px; padding:2px 7px">${m}</button>`
+                    )
+                    .join("")}
+                  <button type="button" class="btn btn-ghost btn-sm" id="btn-hud-trigger-peek" style="font-size:10.5px; padding:2px 7px; color:var(--green)">⚡ 피크 깨우기</button>
+                  <button type="button" class="btn btn-ghost btn-sm" id="btn-hud-reset-cnt" style="font-size:10.5px; padding:2px 7px">🔄 카운터 초기화</button>
+                  <button type="button" class="btn btn-ghost btn-sm" id="btn-hud-copy-json" style="font-size:10.5px; padding:2px 7px">📋 JSON 복사</button>
+                </div>
               </div>`
             : ""
         }
@@ -534,6 +584,52 @@ export async function renderSettingsDrawer({
       document.getElementById("set-hud-collapse-val").textContent = v === 0 ? "항상 펼침" : `${v}초 후 1줄`;
     });
 
+    const peekRng = document.getElementById("set-peek-sec");
+    peekRng?.addEventListener("input", () => {
+      const el = document.getElementById("set-peek-sec-val");
+      if (el) el.textContent = `${peekRng.value}초`;
+    });
+
+    document.querySelectorAll("[data-hud-diag-mode]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const m = btn.getAttribute("data-hud-diag-mode");
+        try {
+          await api.setHudDiagnostics({ mode: m, reset_counters: true });
+          toast(`HUD 진단 모드를 '${m}'로 전환하고 카운터를 초기화했습니다.`);
+          await openSettingsDrawer(ctx);
+        } catch (err) {
+          toast(err.message, "err");
+        }
+      });
+    });
+    document.getElementById("btn-hud-trigger-peek")?.addEventListener("click", async () => {
+      try {
+        await api.setHudDiagnostics({ trigger_peek: true });
+        toast("3D 피크(Peek) HUD 트리거를 전송했습니다.");
+      } catch (err) {
+        toast(err.message, "err");
+      }
+    });
+    document.getElementById("btn-hud-reset-cnt")?.addEventListener("click", async () => {
+      try {
+        await api.setHudDiagnostics({ reset_counters: true });
+        toast("HUD 성능 카운터를 0으로 초기화했습니다.");
+        await openSettingsDrawer(ctx);
+      } catch (err) {
+        toast(err.message, "err");
+      }
+    });
+    document.getElementById("btn-hud-copy-json")?.addEventListener("click", async () => {
+      try {
+        const fresh = await api.hudDiagnostics();
+        const dump = JSON.stringify({ captured_at: new Date().toISOString(), ...fresh }, null, 2);
+        await navigator.clipboard.writeText(dump);
+        toast("HUD 실시간 성능 진단 JSON을 클립보드에 복사했습니다.");
+      } catch (err) {
+        toast(err.message, "err");
+      }
+    });
+
     document.getElementById("btn-save-overlay-set").addEventListener("click", async () => {
       try {
         const chosenSkin = document.getElementById("set-hover-skin").value;
@@ -552,6 +648,9 @@ export async function renderSettingsDrawer({
           map_auto_open: document.getElementById("set-map-auto").checked,
           compass_hud_enabled: document.getElementById("set-compass-hud").checked,
           compass_show_quests: document.getElementById("set-compass-quests").checked,
+          compass_display_mode: document.getElementById("set-compass-display-mode")?.value || "always",
+          compass_peek_sec: Number(peekRng?.value || 4),
+          perf_governor_enabled: document.getElementById("set-perf-governor")?.checked !== false,
           compositor_backend: document.getElementById("set-compositor-backend")?.value || "auto",
           capture_backend: document.getElementById("set-capture-backend")?.value || "auto",
           hotkey_hud_enabled: document.getElementById("set-hotkey-hud").checked,

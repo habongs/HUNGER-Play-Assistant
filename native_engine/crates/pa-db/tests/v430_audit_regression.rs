@@ -1153,3 +1153,105 @@ fn multi_floor_dungeon_maps_key_spawns_and_container_joined_spawns() {
         "container-joined item {first_id} must return spatial hotspots"
     );
 }
+
+#[test]
+fn floor_aware_tsp_route_optimizer_and_extract_death_risk_simulator() {
+    let root = repo_root();
+    let tmp = TempWorkspace::new("v450_tsp_risk");
+    let dbp = tmp.db_path("v450_tsp_risk.sqlite3");
+    let mut st = NativeStore::open_for_game(&root, "hunger", Some(&dbp)).unwrap();
+
+    // Pick a declared map that has >= 4 floors declaratively
+    let declared = st.declared_maps();
+    let (mid, floors) = declared
+        .iter()
+        .find_map(|(m, _, _)| {
+            let mp = st.build_map_pins_json(m);
+            let fls = mp["floors"].as_array()?.clone();
+            (fls.len() >= 4).then(|| (m.clone(), fls))
+        })
+        .expect("expected a multi-floor map in bundle");
+    let fl_upper = floors[1]["floor_id"].as_str().unwrap().to_string();
+    let fl_lower = floors[3]["floor_id"].as_str().unwrap().to_string();
+
+    // Intentionally zigzag across surface <-> underground <-> surface <-> underground
+    let opt = st
+        .optimize_map_route_json(
+            &mid,
+            &json!({
+                "start": {"nx": 0.15, "ny": 0.15, "floor_id": "surface"},
+                "nodes": [
+                    {"label": "지상 북서", "nx": 0.20, "ny": 0.20, "floor_id": "surface"},
+                    {"label": "지하 하층", "nx": 0.85, "ny": 0.85, "floor_id": fl_lower},
+                    {"label": "지상 중부", "nx": 0.35, "ny": 0.30, "floor_id": "surface"},
+                    {"label": "지하 상층", "nx": 0.80, "ny": 0.80, "floor_id": fl_upper},
+                ],
+                "include_extract": true,
+                "apply_to_hud": true,
+            }),
+        )
+        .expect("route optimization should succeed");
+    assert_eq!(opt["ok"].as_bool(), Some(true));
+    assert_eq!(opt["ordered_nodes"].as_array().map(Vec::len), Some(4));
+    assert!(
+        opt["saved_meters"].as_i64().unwrap_or(0) > 100,
+        "zigzag surface/dungeon route must save significant meters, got {:?}",
+        opt
+    );
+    assert!(
+        opt["floor_transitions"].as_u64().unwrap_or(99) <= 2,
+        "floor-aware TSP must group surface & underground floors cleanly"
+    );
+    assert!(
+        opt["applied_count"].as_u64().unwrap_or(0) >= 4,
+        "apply_to_hud must populate temp waypoints"
+    );
+
+    // Extract vs Death risk simulator (`scenario_forecast`)
+    let pid = st.active_profile().profile_id;
+    let item_a = st.cached_items[0].id.clone();
+    let item_b = st.cached_items[1].id.clone();
+    st.update_item_stock_and_pref_checked(
+        Some(pid),
+        Some("hunger"),
+        &item_a,
+        Some(Some(0)),
+        Some(Some(2)),
+        Some(Some(0)),
+        Some(true),
+        Some(Some(2)),
+        None,
+    )
+    .unwrap();
+    st.update_item_stock_and_pref_checked(
+        Some(pid),
+        Some("hunger"),
+        &item_b,
+        Some(Some(0)),
+        Some(Some(0)),
+        Some(Some(1)),
+        None,
+        None,
+        None,
+    )
+    .unwrap();
+
+    let tr = st.build_triage_json();
+    let sf = &tr["scenario_forecast"];
+    assert_eq!(sf["has_safe_pocket"].as_bool(), Some(true));
+    assert!(sf["on_extract"]["total_bag_value"].as_i64().unwrap_or(0) > 0);
+    assert!(sf["on_death"]["bag_loss_units"].as_i64().unwrap_or(0) >= 2);
+    assert!(sf["on_death"]["safe_pocket_preserved_units"].as_i64().unwrap_or(0) >= 1);
+    assert!(
+        sf["on_death"]["at_risk_quest_items"]
+            .as_array()
+            .is_some_and(|a| a.iter().any(|x| x["item_id"].as_str() == Some(item_a.as_str()))),
+        "locked bag item must appear in at_risk_quest_items"
+    );
+    assert!(
+        sf["move_to_safe_pocket_recommendations"]
+            .as_array()
+            .is_some_and(|a| a.iter().any(|x| x["item_id"].as_str() == Some(item_a.as_str()))),
+        "locked bag item must be recommended to move into safe pocket"
+    );
+}

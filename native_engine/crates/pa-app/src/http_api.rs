@@ -1380,6 +1380,18 @@ fn dispatch_api(
                 "map_auto_open": overlay.map_auto_open.load(Ordering::Relaxed),
                 "compass_hud_enabled": st.get_setting("overlay.compass_hud.v1", "1") != "0",
                 "compass_show_quests": overlay.compass_show_quests.load(Ordering::Relaxed),
+                "compass_display_mode": st.get_setting("overlay.compass_display_mode.v1", "always"),
+                "compass_display_mode_options": [
+                    {"key": "always", "label": "상시 표시 (GPU DirectComposition + DXGI)"},
+                    {"key": "peek", "label": "3D 피크(Peek) 모드 (Alt+V 4초 표시 · 평소 평면 0개 = 0.00% 손실)"},
+                    {"key": "menu_only", "label": "2D 메뉴·지도 전용 (3D 전투 중 캡처·HUD 완전 0회)"},
+                ],
+                "compass_peek_sec": st
+                    .get_setting("overlay.compass_peek_sec.v1", "4")
+                    .parse::<i64>()
+                    .unwrap_or(4)
+                    .clamp(2, 15),
+                "perf_governor_enabled": st.get_setting("overlay.perf_governor.v1", "1") != "0",
                 "compositor_backend": st.get_setting("overlay.compositor_backend.v1", "auto"),
                 "compositor_backend_options": [
                     {"key": "auto", "label": "GPU DirectComposition + D3D11 (권장 · MPO 프레임 무손실)"},
@@ -1457,6 +1469,19 @@ fn dispatch_api(
             if let Some(sq) = body.get("compass_show_quests").and_then(Value::as_bool) {
                 overlay.compass_show_quests.store(sq, Ordering::Relaxed);
                 st.set_setting("overlay.compass_show_quests.v1", if sq { "1" } else { "0" });
+            }
+            if let Some(dm) = body.get("compass_display_mode").and_then(Value::as_str) {
+                let norm = match dm.trim().to_ascii_lowercase().as_str() {
+                    "peek" | "menu_only" => dm.trim().to_ascii_lowercase(),
+                    _ => "always".to_string(),
+                };
+                st.set_setting("overlay.compass_display_mode.v1", &norm);
+            }
+            if let Some(ps) = body.get("compass_peek_sec").and_then(Value::as_i64) {
+                st.set_setting("overlay.compass_peek_sec.v1", &ps.clamp(2, 15).to_string());
+            }
+            if let Some(pg) = body.get("perf_governor_enabled").and_then(Value::as_bool) {
+                st.set_setting("overlay.perf_governor.v1", if pg { "1" } else { "0" });
             }
             if let Some(cb) = body.get("compositor_backend").and_then(Value::as_str) {
                 let norm = match cb.trim().to_ascii_lowercase().as_str() {
@@ -1545,6 +1570,9 @@ fn dispatch_api(
                     tel.hud_diag_mode = norm;
                 }
             }
+            if body.get("trigger_peek").and_then(Value::as_bool) == Some(true) {
+                overlay.peek_trigger_gen.fetch_add(1, Ordering::AcqRel);
+            }
             if body.get("reset_counters").and_then(Value::as_bool) == Some(true) {
                 if let Ok(mut tel) = overlay.telemetry.lock() {
                     tel.compass_frames = 0;
@@ -1557,6 +1585,8 @@ fn dispatch_api(
                     tel.compass_detect_us = 0;
                     tel.compass_render_us = 0;
                     tel.compass_submit_us = 0;
+                    tel.governor_throttle_count = 0;
+                    tel.compass_ema_total_us = 0;
                     tel.map_indicator_probes = 0;
                     tel.map_patch_probes = 0;
                     tel.map_full_captures = 0;
@@ -1830,6 +1860,23 @@ fn dispatch_api(
                             "temp_bookmarks": mp["temp_bookmarks"],
                         }),
                     );
+                }
+            }
+            if path.starts_with("/api/maps/")
+                && path.ends_with("/optimize-route")
+                && method == &Method::Post
+            {
+                let segs: Vec<&str> = path.split('/').collect();
+                if segs.len() >= 5 {
+                    let mid = url_decode(segs[3]).to_lowercase();
+                    let mut st = store.lock().unwrap();
+                    if !st.spec.supports("maps") {
+                        return (403, json!({"error": "현재 게임 팩은 원정 지도 기능을 지원하지 않습니다.", "supported": false, "capability": "maps"}));
+                    }
+                    return match st.optimize_map_route_json(&mid, body) {
+                        Ok(val) => (200, val),
+                        Err(e) => (400, json!({"error": e})),
+                    };
                 }
             }
             if path.starts_with("/api/maps/")

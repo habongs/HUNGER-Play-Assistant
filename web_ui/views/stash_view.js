@@ -361,6 +361,56 @@ export function renderStashView(root, ctx) {
           <span class="badge badge-quest">판단 보류 (확인 필요) ${tr.counts?.verify_needed ?? 0}</span>
         </div>
         ${
+          tr.scenario_forecast
+            ? (() => {
+                const sf = tr.scenario_forecast;
+                const exQ = sf.on_extract?.newly_satisfied_quests || [];
+                const riskQ = sf.on_death?.at_risk_quest_items || [];
+                const spRecs = sf.move_to_safe_pocket_recommendations || [];
+                return `
+                  <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(240px, 1fr)); gap:8px; margin:8px 0">
+                    <div style="padding:8px 10px; border-radius:8px; background:rgba(83,242,145,0.06); border:1px solid rgba(83,242,145,0.28); font-size:11.5px">
+                      <div style="font-weight:700; color:var(--green); margin-bottom:4px">✓ 탈출 성공 시 예측</div>
+                      <div>가방 총 가치: <strong class="mono">${esc(sf.on_extract?.total_bag_value_formatted || "0")}</strong></div>
+                      <div class="muted" style="margin-top:2px">${
+                        exQ.length
+                          ? `새로 충족될 의뢰 <strong style="color:var(--green)">${exQ.length}건</strong>: ${exQ.slice(0, 3).map((q) => esc(q.title_ko)).join(", ")}`
+                          : "추가 충족되는 진행 의뢰 없음"
+                      }</div>
+                    </div>
+                    <div style="padding:8px 10px; border-radius:8px; background:rgba(255,96,104,0.06); border:1px solid rgba(255,96,104,0.28); font-size:11.5px">
+                      <div style="font-weight:700; color:var(--red); margin-bottom:4px">⚠ 지금 사망 시 손실 위험</div>
+                      <div>가방 손실: <strong class="mono" style="color:var(--red)">-${esc(sf.on_death?.bag_loss_value_formatted || "0")}</strong> (${sf.on_death?.bag_loss_units ?? 0}개)${
+                        sf.has_safe_pocket
+                          ? ` · 금고 보존 <strong style="color:var(--green)">${esc(sf.on_death?.safe_pocket_preserved_value_formatted || "0")}</strong>`
+                          : ""
+                      }</div>
+                      <div class="muted" style="margin-top:2px">${
+                        riskQ.length
+                          ? `위험 노출 핵심품 <strong style="color:#FBBF24">${riskQ.length}종</strong>: ${riskQ.slice(0, 3).map((r) => `${esc(r.name_ko)}×${r.bag_qty}`).join(", ")}`
+                          : "사망 시 소실되는 의뢰·잠금 핵심품 없음"
+                      }</div>
+                    </div>
+                  </div>
+                  ${
+                    spRecs.length
+                      ? `<div style="padding:7px 10px; margin-bottom:8px; border-radius:8px; background:rgba(56,189,248,0.08); border:1px solid rgba(56,189,248,0.32); font-size:11.5px">
+                          <strong style="color:#7DD3FC">🔒 금고 이동 최우선 추천:</strong>
+                          ${spRecs
+                            .slice(0, 3)
+                            .map(
+                              (r) =>
+                                `<span data-open-item="${esc(r.item_id)}" style="cursor:pointer; margin-left:8px; text-decoration:underline; color:${r.protects_quest ? "#53F291" : "var(--text-0)"}"><strong>${esc(r.name_ko)}×${r.bag_qty}</strong> (${esc(r.reason_ko)})</span>`
+                            )
+                            .join("")}
+                        </div>`
+                      : ""
+                  }
+                `;
+              })()
+            : ""
+        }
+        ${
           (tr.buckets?.turn_in_ready || []).length
             ? `<div class="muted" style="font-size:12px; color:var(--green)">✓ 탈출 시 제출 가능: ${(tr.buckets.turn_in_ready || [])
                 .map((x) => `${esc(x.name_ko)} ×${x.bag_qty}`)

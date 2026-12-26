@@ -47,6 +47,8 @@ pub struct InventoryGridScan {
     pub stash_capacity: Option<usize>,
     pub bag_used: Option<usize>,
     pub bag_capacity: Option<usize>,
+    pub safe_pocket_used: Option<usize>,
+    pub safe_pocket_capacity: Option<usize>,
 }
 
 #[inline]
@@ -1011,6 +1013,8 @@ pub fn detect_inventory_grids(
         stash_capacity: None,
         bag_used: None,
         bag_capacity: None,
+        safe_pocket_used: None,
+        safe_pocket_capacity: None,
     };
     if w < 640 || h < 360 || bgr.len() < w * h * 3 {
         return empty_res;
@@ -1179,6 +1183,98 @@ pub fn detect_inventory_grids(
                     is_wide: false,
                     cells: bag_cells,
                 });
+
+                // 2B. Separate lower Safe-Pocket / Lockbox row(s) below bag + optional weapon row
+                let sp_y_min = by0 + (rows_seen as i32) * pitch_y + (pitch / 2).max(16);
+                let sp_y_max = (sp_y_min + pitch * 4).min(h as i32 - sw - 4);
+                if sp_y_min < sp_y_max {
+                    let mut sp_best: Option<(usize, i32, i32)> = None;
+                    for ty in (sp_y_min..=sp_y_max).step_by(2) {
+                        for dx in -4..=4 {
+                            let tx = bx0 + dx;
+                            let mut hits = 0usize;
+                            for c in 0..6usize {
+                                let sx = tx + (c as i32) * pitch;
+                                if (sx + sw) as usize >= w - 2 {
+                                    break;
+                                }
+                                if maps.cell_ok(sx, ty, sw, sw).0 {
+                                    hits += 1;
+                                } else if c >= 2 {
+                                    break;
+                                }
+                            }
+                            if hits >= 2 && hits <= 6 {
+                                if sp_best.map_or(true, |(bh, _, _)| hits > bh) {
+                                    sp_best = Some((hits, tx, ty));
+                                }
+                            }
+                        }
+                    }
+                    if let Some((sp_cols, sp_x0, sp_y0)) = sp_best {
+                        let mut sp_cells = Vec::new();
+                        let mut sp_rows = 0usize;
+                        for rr in 0..2usize {
+                            let sy = sp_y0 + (rr as i32) * pitch;
+                            if (sy + sw) as usize >= h - 2 {
+                                break;
+                            }
+                            let mut row_hits = 0usize;
+                            let mut row_vec = Vec::new();
+                            for c in 0..sp_cols {
+                                let sx = sp_x0 + (c as i32) * pitch;
+                                if let Some((fx, fy, _)) = maps.cell_ok_near(sx, sy, sw, sw) {
+                                    let rc = ScreenRect {
+                                        x: fx,
+                                        y: fy,
+                                        w: sw,
+                                        h: sw,
+                                    };
+                                    let occ = tip_rect
+                                        .is_some_and(|tr| rect_overlap_frac(rc, tr) >= 0.08);
+                                    let (emp, qty, marker) = if occ {
+                                        (false, None, String::new())
+                                    } else {
+                                        inspect_cell_occupancy_and_qty(
+                                            bgr, &gray, w, rc, false, read_qty,
+                                        )
+                                    };
+                                    row_vec.push(DetectedSlotCell {
+                                        rect: rc,
+                                        row: rr,
+                                        col: c,
+                                        region: "safe_pocket".into(),
+                                        is_wide: false,
+                                        empty: emp,
+                                        occluded: occ,
+                                        qty,
+                                        marker,
+                                    });
+                                    row_hits += 1;
+                                }
+                            }
+                            if row_hits >= 2 {
+                                sp_cells.extend(row_vec);
+                                sp_rows = rr + 1;
+                            } else {
+                                break;
+                            }
+                        }
+                        if sp_cells.len() >= 2 {
+                            let sp_used =
+                                sp_cells.iter().filter(|c| !c.empty && !c.occluded).count();
+                            empty_res.safe_pocket_capacity = Some(sp_cells.len());
+                            empty_res.safe_pocket_used = Some(sp_used);
+                            grids.push(DetectedSlotGrid {
+                                region: "safe_pocket".into(),
+                                rows: sp_rows,
+                                cols: sp_cols,
+                                is_wide: false,
+                                cells: sp_cells,
+                            });
+                        }
+                    }
+                }
             }
         }
     }
@@ -1542,5 +1638,82 @@ mod tests {
         // Title crop must cover the title line at py + 48..64
         assert!(det.title_crop.y <= (py + 48) as i32);
         assert!(det.title_crop.y + det.title_crop.h >= (py + 64) as i32);
+    }
+
+    #[test]
+    fn test_detect_inventory_grids_separates_safe_pocket_from_bag() {
+        let w = 1920usize;
+        let h = 1080usize;
+        let mut bgr = vec![14u8; w * h * 3];
+        let vspec = VisionSpec::default();
+
+        // Paint standard bag landmark directly from `synthesize_landmark_template` at (1000, 480)
+        let lm_x = 1000usize;
+        let lm_y = 480usize;
+        let (tmpl, sz) = synthesize_landmark_template(&vspec.landmark, vspec.landmark.base_size as usize);
+        let t_min = tmpl.iter().copied().fold(f32::INFINITY, f32::min);
+        let t_max = tmpl.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+        let t_span = (t_max - t_min).max(1e-5);
+        for ty in 0..sz {
+            for tx in 0..sz {
+                let norm = (tmpl[ty * sz + tx] - t_min) / t_span;
+                let v = (24.0 + norm * 206.0).round().clamp(0.0, 255.0) as u8;
+                let o = ((lm_y + ty) * w + (lm_x + tx)) * 3;
+                bgr[o] = v;
+                bgr[o + 1] = v;
+                bgr[o + 2] = v;
+            }
+        }
+
+        let draw_slot = |buf: &mut [u8], sx: usize, sy: usize, sw: usize, fill_icon: bool| {
+            for x in sx..(sx + sw) {
+                for &y in &[sy, sy + sw - 1] {
+                    let o = (y * w + x) * 3;
+                    buf[o] = 110;
+                    buf[o + 1] = 128;
+                    buf[o + 2] = 115;
+                }
+            }
+            for y in sy..(sy + sw) {
+                for &x in &[sx, sx + sw - 1] {
+                    let o = (y * w + x) * 3;
+                    buf[o] = 110;
+                    buf[o + 1] = 128;
+                    buf[o + 2] = 115;
+                }
+            }
+            if fill_icon {
+                for y in (sy + 20)..(sy + sw - 20) {
+                    for x in (sx + 20)..(sx + sw - 20) {
+                        let o = (y * w + x) * 3;
+                        buf[o] = 40;
+                        buf[o + 1] = 175;
+                        buf[o + 2] = 220;
+                    }
+                }
+            }
+        };
+
+        // Bag grid: 6 cols x 2 rows starting at (1011, 520), pitch=84, sw=80
+        let bx0 = lm_x + sz / 2;
+        let by0 = lm_y + sz / 2 + 29;
+        for r in 0..2usize {
+            for c in 0..6usize {
+                draw_slot(&mut bgr, bx0 + c * 84, by0 + r * 84, 80, r == 0 && c < 2);
+            }
+        }
+        // Safe-pocket lockbox row separated below bag by 112px: 3 cols x 1 row (1 occupied)
+        let sp_y = by0 + 2 * 84 + 112;
+        for c in 0..3usize {
+            draw_slot(&mut bgr, bx0 + c * 84, sp_y, 80, c == 0);
+        }
+
+        let scan = detect_inventory_grids(&bgr, w, h, &vspec, false);
+        assert_eq!(scan.bag_capacity, Some(12));
+        assert_eq!(scan.bag_used, Some(2));
+        assert_eq!(scan.safe_pocket_capacity, Some(3));
+        assert_eq!(scan.safe_pocket_used, Some(1));
+        assert!(scan.grids.iter().any(|g| g.region == "bag"));
+        assert!(scan.grids.iter().any(|g| g.region == "safe_pocket"));
     }
 }

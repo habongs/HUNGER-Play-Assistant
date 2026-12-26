@@ -153,10 +153,16 @@ class NativeSidecarEngineTests(unittest.TestCase):
             u32.GetWindowDisplayAffinity(wintypes.HWND(hwnd1), ctypes.byref(aff))
             self.assertEqual(aff.value, WDA_NONE)
 
-            # Verify strict click-through & no-activate Win32 styles
+            # Verify strict click-through & no-activate Win32 styles (either GPU DirectComposition
+            # `WS_EX_NOREDIRECTIONBITMAP` or GDI fallback `WS_EX_LAYERED` surface mode)
             ex_style = u32.GetWindowLongW(wintypes.HWND(hwnd1), GWL_EXSTYLE)
-            required_ex = WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW
-            self.assertEqual(ex_style & required_ex, required_ex)
+            required_base = WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW
+            self.assertEqual(ex_style & required_base, required_base)
+            WS_EX_NOREDIRECTIONBITMAP = 0x00200000
+            self.assertTrue(
+                bool(ex_style & WS_EX_NOREDIRECTIONBITMAP) or bool(ex_style & WS_EX_LAYERED),
+                f"Expected DirectComposition (0x200000) or Layered (0x80000), got ex_style=0x{ex_style:08x}",
+            )
 
             # 3) Pure move with identical content_hash -> uploaded MUST be False (zero pixel re-upload!)
             up_move = cli.upsert_layer_bgra(
