@@ -229,17 +229,25 @@ async function loadCurrentViewData() {
     }
   } else if (state.view === "quests") {
     const hasMaps = state.health?.game?.capabilities?.maps !== false;
-    const [qRes, mRes, mfMapRes, spRes, locHints] = await Promise.all([
+    const [qRes, mRes, mfMapRes, locHints] = await Promise.all([
       api.quests({}),
       hasMaps ? api.mapPins(state.selectedMapId).catch(() => null) : Promise.resolve(null),
       hasMaps ? api.metaforgeMapIntel(state.selectedMapId, ["hg-navigation", "hg-quest", "hg-gathering"]).catch(() => null) : Promise.resolve(null),
-      hasMaps && state.mapLootItemId ? api.mapItemSpawns(state.selectedMapId, state.mapLootItemId).catch(() => null) : Promise.resolve(null),
-      hasMaps && !state.mapLootSearchResults ? api.searchLocationItems({ q: state.mapLootQuery || "", map_id: state.selectedMapId, limit: 10 }).catch(() => null) : Promise.resolve(null),
+      hasMaps && !state.mapLootSearchResults ? api.searchLocationItems({ q: state.mapLootQuery || "", map_id: state.selectedMapId, limit: 14 }).catch(() => null) : Promise.resolve(null),
     ]);
     state.quests = qRes.quests || [];
     state.mapData = mRes;
     state.metaforgeMapIntel = mfMapRes;
-    if (state.mapLootItemId) state.mapItemSpawns = spRes;
+    if (hasMaps && Array.isArray(state.mapLootLayers) && state.mapLootLayers.length) {
+      await Promise.all(
+        state.mapLootLayers.map(async (layer) => {
+          try {
+            layer.spawnsData = await api.mapItemSpawns(state.selectedMapId, layer.item_id);
+            layer.map_id = state.selectedMapId;
+          } catch (_) {}
+        })
+      );
+    }
     if (locHints?.items) state.mapLootSearchResults = locHints.items;
     if (state.focusPinId || state.focusQuestId) {
       const fIdx = (mRes?.pins || []).findIndex((p) => (state.focusPinId && p.pin_id === state.focusPinId) || (state.focusQuestId && p.quest_id === state.focusQuestId));

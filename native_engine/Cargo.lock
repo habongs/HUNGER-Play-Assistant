@@ -1616,6 +1616,7 @@ name = "pa-app"
 version = "0.1.0"
 dependencies = [
  "flate2",
+ "pa-capture",
  "pa-compositor",
  "pa-db",
  "pa-protocol",
@@ -1635,6 +1636,7 @@ name = "pa-capture"
 version = "0.1.0"
 dependencies = [
  "pa-protocol",
+ "windows",
  "windows-sys 0.59.0",
 ]
 
@@ -1644,6 +1646,7 @@ version = "0.1.0"
 dependencies = [
  "pa-protocol",
  "serde",
+ "windows",
  "windows-sys 0.59.0",
 ]
 

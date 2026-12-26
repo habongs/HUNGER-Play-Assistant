@@ -33,13 +33,14 @@ export async function renderSettingsDrawer({
     });
 
   try {
-    const [ov, samp, preflight, games, transHist, onboard] = await Promise.all([
+    const [ov, samp, preflight, games, transHist, onboard, hudDiag] = await Promise.all([
       api.overlaySettings(),
       api.samples().catch(() => null),
       api.preflight().catch(() => null),
       api.games().catch(() => null),
       api.translationHistory().catch(() => null),
       api.onboardingStatus(false).catch(() => null),
+      api.hudDiagnostics().catch(() => null),
     ]);
     state.overlaySettings = ov;
     state.samples = samp;
@@ -208,14 +209,46 @@ export async function renderSettingsDrawer({
           <span>상단 방향 HUD에 <strong>현재 맵 진행 중 퀘스트 방향·거리</strong> 함께 표시 (<kbd>Alt+C</kbd>로 인게임 내 핑만 보기 전환)</span>
         </label>
 
-        <label class="field-label" style="display:block; margin-bottom:12px; padding-left:18px">
-          상단 방향 HUD 렌더링 엔진 (단일 모니터 프레임 보호)
-          <select id="set-compass-mode" class="select-input" style="margin-top:4px; width:100%">
-            <option value="sidecar" ${(ov.compass_mode || "dcomp") === "sidecar" ? "selected" : ""}>네이티브 사이드카 엔진 (안 B Zero-GIL · 기하학적 WDA_NONE · 권장)</option>
-            <option value="dcomp" ${(ov.compass_mode || "dcomp") === "dcomp" ? "selected" : ""}>DirectComposition + D3D11 GPU 합성</option>
-            <option value="single_argb" ${(ov.compass_mode || "dcomp") === "single_argb" ? "selected" : ""}>단일 창 Win32 ARGB 레이어 (호환 모드)</option>
+        <label class="field-label" style="display:block; margin-bottom:10px; padding-left:18px">
+          상단 방향 HUD 합성 엔진 (GPU MPO 프레임 무손실)
+          <select id="set-compositor-backend" class="select-input" style="margin-top:4px; width:100%">
+            ${(ov.compositor_backend_options || [
+              { key: "auto", label: "GPU DirectComposition + D3D11 (권장 · MPO 프레임 무손실)" },
+              { key: "dcomp_d3d11", label: "GPU DirectComposition 강제" },
+              { key: "gdi_layered", label: "GDI Layered 호환 모드 (A/B 비교용)" },
+            ])
+              .map(
+                (opt) =>
+                  `<option value="${esc(opt.key)}" ${(ov.compositor_backend || "auto") === opt.key ? "selected" : ""}>${esc(opt.label)}</option>`
+              )
+              .join("")}
           </select>
         </label>
+
+        <label class="field-label" style="display:block; margin-bottom:10px; padding-left:18px">
+          상단 나침반 캡처 백엔드 (DX12 BitBlt 스톨 제거)
+          <select id="set-capture-backend" class="select-input" style="margin-top:4px; width:100%">
+            ${(ov.capture_backend_options || [
+              { key: "auto", label: "GPU DXGI Desktop Duplication (권장 · BitBlt 제거)" },
+              { key: "dxgi_duplication", label: "DXGI Duplication 우선" },
+              { key: "gdi_bitblt", label: "GDI BitBlt 호환 모드 (A/B 비교용)" },
+            ])
+              .map(
+                (opt) =>
+                  `<option value="${esc(opt.key)}" ${(ov.capture_backend || "auto") === opt.key ? "selected" : ""}>${esc(opt.label)}</option>`
+              )
+              .join("")}
+          </select>
+        </label>
+        ${
+          hudDiag?.telemetry
+            ? `<div class="muted mono" style="font-size:11px; padding:5px 8px; margin:0 0 12px 18px; border-radius:6px; background:var(--bg-1); border:1px solid var(--border)">
+                실행 엔진: <strong style="color:var(--green)">${esc(hudDiag.telemetry.compositor_backend || "dcomp_d3d11")}</strong> ·
+                캡처: <strong style="color:var(--accent)">${esc(hudDiag.telemetry.capture_backend || "dxgi_duplication")}</strong> ·
+                제출 ${hudDiag.telemetry.compass_submit_us ?? 0}µs · DXGI생략 ${hudDiag.telemetry.compass_dxgi_unchanged_skips ?? 0}회
+              </div>`
+            : ""
+        }
 
         <label class="field-label" style="display:block; margin-bottom:12px">
           인게임 지도 영구 북마크 단축키 (지도 열린 동안 작동 · SQLite 영구 저장)
@@ -519,7 +552,8 @@ export async function renderSettingsDrawer({
           map_auto_open: document.getElementById("set-map-auto").checked,
           compass_hud_enabled: document.getElementById("set-compass-hud").checked,
           compass_show_quests: document.getElementById("set-compass-quests").checked,
-          compass_mode: document.getElementById("set-compass-mode")?.value || "sidecar",
+          compositor_backend: document.getElementById("set-compositor-backend")?.value || "auto",
+          capture_backend: document.getElementById("set-capture-backend")?.value || "auto",
           hotkey_hud_enabled: document.getElementById("set-hotkey-hud").checked,
           hotkey_hud_corner: document.getElementById("set-hud-corner").value,
           hotkey_hud_alpha_pct: Number(hudRng.value),

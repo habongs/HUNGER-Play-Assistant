@@ -1289,7 +1289,8 @@ class PoliteMetaForgeCollector:
                                 lng = float(p[2])
                                 s_idx = int(p[3])
                                 n_idx = int(p[4])
-                                zlayers = int(p[5]) if len(p) > 5 and p[5] is not None else 1
+                                floor_idx = int(p[5]) if len(p) > 5 and p[5] is not None else 0
+                                zlayers = 1 << floor_idx
                                 sub_key = str(subs_arr[s_idx]) if 0 <= s_idx < len(subs_arr) else "unknown"
                                 pin_name = str(names_arr[n_idx]) if 0 <= n_idx < len(names_arr) else sub_key
                                 ckey, cname, sname = sub_meta.get(sub_key, ("other", "Other", sub_key))

@@ -92,6 +92,7 @@ fn mime_for_path(path: &Path) -> &'static [u8] {
         "json" => b"application/json; charset=utf-8",
         "svg" => b"image/svg+xml",
         "png" => b"image/png",
+        "webp" => b"image/webp",
         "jpg" | "jpeg" => b"image/jpeg",
         "ico" => b"image/x-icon",
         _ => b"application/octet-stream",
@@ -177,6 +178,36 @@ pub fn spawn_http_server(
                     let _ = req.respond(
                         Response::from_string("Not Found").with_status_code(StatusCode(404)),
                     );
+                    continue;
+                }
+
+                // Map Floor Overlay PNG/WebP binary route (`/api/maps/<id>/floors/<floor_id>/image`)
+                if method == Method::Get
+                    && path.starts_with("/api/maps/")
+                    && path.contains("/floors/")
+                    && path.ends_with("/image")
+                {
+                    let segs: Vec<&str> = path.split('/').collect();
+                    if segs.len() >= 7 {
+                        let mid = url_decode(segs[3]);
+                        let fid = url_decode(segs[5]);
+                        let img_opt = {
+                            let st = store.lock().unwrap();
+                            st.resolve_map_floor_image_path(&mid, &fid)
+                        };
+                        if let Some(img_path) = img_opt {
+                            if let Ok(bytes) = fs::read(&img_path) {
+                                let ct = Header::from_bytes(
+                                    &b"Content-Type"[..],
+                                    mime_for_path(&img_path),
+                                )
+                                .unwrap();
+                                let _ = req.respond(Response::from_data(bytes).with_header(ct));
+                                continue;
+                            }
+                        }
+                    }
+                    let _ = req.respond(json_response(404, &json!({"error": "층 지도 이미지 없음"})));
                     continue;
                 }
 
@@ -1014,6 +1045,93 @@ fn dispatch_api(
             let map_j = st.build_map_pins_json(&mid);
             (200, json!({"ok": true, "temp_bookmark": wp, "map": map_j}))
         }
+        (&Method::Post, "/api/maps/temp-bookmarks/batch") => {
+            let mut st = store.lock().unwrap();
+            if !st.spec.supports("maps") {
+                return (403, json!({"error": "현재 게임 팩은 원정 지도 기능을 지원하지 않습니다.", "supported": false, "capability": "maps"}));
+            }
+            let fallback_mid = st.active_map_id.clone();
+            let mid = body
+                .get("map_id")
+                .and_then(Value::as_str)
+                .unwrap_or(&fallback_mid)
+                .to_lowercase();
+            let mut added = Vec::new();
+            if let Some(arr) = body.get("items").and_then(Value::as_array) {
+                for entry in arr.iter().take(24) {
+                    let nx = entry.get("nx").and_then(Value::as_f64).unwrap_or(0.5);
+                    let ny = entry.get("ny").and_then(Value::as_f64).unwrap_or(0.5);
+                    let lbl = entry.get("label").and_then(Value::as_str).unwrap_or("");
+                    let dup = st.temp_waypoints.iter().any(|w| {
+                        w.map_id == mid
+                            && (w.nx - nx).abs() < 0.004
+                            && (w.ny - ny).abs() < 0.004
+                    });
+                    if dup {
+                        continue;
+                    }
+                    let wp = st.add_temp_waypoint(&mid, nx, ny, lbl);
+                    added.push(wp);
+                }
+            }
+            let map_j = st.build_map_pins_json(&mid);
+            (
+                200,
+                json!({
+                    "ok": true,
+                    "added_count": added.len(),
+                    "added": added,
+                    "message": format!("방향 HUD 임시 핑 {}곳을 일괄 추가했습니다.", added.len()),
+                    "map": map_j,
+                }),
+            )
+        }
+        (&Method::Post, "/api/maps/bookmarks/batch") => {
+            let st = store.lock().unwrap();
+            if !st.spec.supports("maps") {
+                return (403, json!({"error": "현재 게임 팩은 원정 지도 기능을 지원하지 않습니다.", "supported": false, "capability": "maps"}));
+            }
+            let mid = body
+                .get("map_id")
+                .and_then(Value::as_str)
+                .unwrap_or(&st.active_map_id)
+                .to_lowercase();
+            let mut added_ids = Vec::new();
+            if let Some(arr) = body.get("items").and_then(Value::as_array) {
+                for entry in arr.iter().take(30) {
+                    let cat = entry
+                        .get("category")
+                        .and_then(Value::as_str)
+                        .unwrap_or("item");
+                    let lbl = entry
+                        .get("label")
+                        .and_then(Value::as_str)
+                        .unwrap_or("파밍 노드");
+                    let memo = entry.get("memo").and_then(Value::as_str).unwrap_or("");
+                    let nx = entry.get("nx").and_then(Value::as_f64).unwrap_or(0.5);
+                    let ny = entry.get("ny").and_then(Value::as_f64).unwrap_or(0.5);
+                    let col = match cat {
+                        "extract" => "#53F291",
+                        "container" | "loot" => "#FBBF24",
+                        "key" => "#C084FC",
+                        _ => "#FF4757",
+                    };
+                    if let Ok(bmid) = st.add_user_bookmark(&mid, cat, lbl, col, nx, ny, memo) {
+                        added_ids.push(bmid);
+                    }
+                }
+            }
+            (
+                200,
+                json!({
+                    "ok": true,
+                    "added_count": added_ids.len(),
+                    "bookmark_ids": added_ids,
+                    "message": format!("영구 북마크 {}곳을 일괄 저장했습니다.", added_ids.len()),
+                    "map": st.build_map_pins_json(&mid),
+                }),
+            )
+        }
         (&Method::Get, "/api/items/locations/search") => {
             let st = store.lock().unwrap();
             let sq = q.get("q").map(String::as_str).unwrap_or("");
@@ -1262,6 +1380,18 @@ fn dispatch_api(
                 "map_auto_open": overlay.map_auto_open.load(Ordering::Relaxed),
                 "compass_hud_enabled": st.get_setting("overlay.compass_hud.v1", "1") != "0",
                 "compass_show_quests": overlay.compass_show_quests.load(Ordering::Relaxed),
+                "compositor_backend": st.get_setting("overlay.compositor_backend.v1", "auto"),
+                "compositor_backend_options": [
+                    {"key": "auto", "label": "GPU DirectComposition + D3D11 (권장 · MPO 프레임 무손실)"},
+                    {"key": "dcomp_d3d11", "label": "GPU DirectComposition 강제"},
+                    {"key": "gdi_layered", "label": "GDI Layered 호환 모드 (A/B 비교용)"},
+                ],
+                "capture_backend": st.get_setting("overlay.capture_backend.v1", "auto"),
+                "capture_backend_options": [
+                    {"key": "auto", "label": "GPU DXGI Desktop Duplication (권장 · BitBlt 제거)"},
+                    {"key": "dxgi_duplication", "label": "DXGI Duplication 우선"},
+                    {"key": "gdi_bitblt", "label": "GDI BitBlt 호환 모드 (A/B 비교용)"},
+                ],
                 "compass_mode": "sidecar",
                 "compass_mode_options": ["sidecar"],
                 "hotkey_hud_enabled": st.get_setting("overlay.hotkey_hud_enabled.v1", "1") != "0",
@@ -1327,6 +1457,20 @@ fn dispatch_api(
             if let Some(sq) = body.get("compass_show_quests").and_then(Value::as_bool) {
                 overlay.compass_show_quests.store(sq, Ordering::Relaxed);
                 st.set_setting("overlay.compass_show_quests.v1", if sq { "1" } else { "0" });
+            }
+            if let Some(cb) = body.get("compositor_backend").and_then(Value::as_str) {
+                let norm = match cb.trim().to_ascii_lowercase().as_str() {
+                    "dcomp_d3d11" | "gdi_layered" => cb.trim().to_ascii_lowercase(),
+                    _ => "auto".to_string(),
+                };
+                st.set_setting("overlay.compositor_backend.v1", &norm);
+            }
+            if let Some(capb) = body.get("capture_backend").and_then(Value::as_str) {
+                let norm = match capb.trim().to_ascii_lowercase().as_str() {
+                    "dxgi_duplication" | "gdi_bitblt" => capb.trim().to_ascii_lowercase(),
+                    _ => "auto".to_string(),
+                };
+                st.set_setting("overlay.capture_backend.v1", &norm);
             }
             if let Some(he) = body.get("hotkey_hud_enabled").and_then(Value::as_bool) {
                 st.set_setting("overlay.hotkey_hud_enabled.v1", if he { "1" } else { "0" });
@@ -1405,6 +1549,8 @@ fn dispatch_api(
                 if let Ok(mut tel) = overlay.telemetry.lock() {
                     tel.compass_frames = 0;
                     tel.compass_skipped_unchanged = 0;
+                    tel.compass_dxgi_unchanged_skips = 0;
+                    tel.compass_rate_limited_skips = 0;
                     tel.compass_hidden_empty_fov = 0;
                     tel.compass_submit_failures = 0;
                     tel.compass_capture_us = 0;

@@ -10,6 +10,7 @@ path = "src/main.rs"
 
 [dependencies]
 pa-protocol = { path = "../pa-protocol" }
+pa-capture = { path = "../pa-capture" }
 pa-compositor = { path = "../pa-compositor" }
 pa-db = { path = "../pa-db" }
 pa-vision = { path = "../pa-vision" }

@@ -42,6 +42,7 @@ MAP_ID_LABELS_KO: dict[str, str] = {
 SOURCE_KIND_LABELS_KO: dict[str, str] = {
     "gathering": "채집 노드",
     "loose": "필드 고정 스폰",
+    "key_spawn": "던전 열쇠 스폰",
     "container": "컨테이너(상자·가구)",
     "creature": "생명체 드롭",
     "vendor": "상인 판매",
@@ -65,7 +66,7 @@ CREATE TABLE IF NOT EXISTS HA_ItemDropSource (
     source_id       INTEGER PRIMARY KEY AUTOINCREMENT,
     item_id         TEXT NOT NULL,
     source_kind     TEXT NOT NULL
-                    CHECK(source_kind IN ('container', 'gathering', 'loose', 'creature', 'vendor', 'quest')),
+                    CHECK(source_kind IN ('container', 'gathering', 'loose', 'key_spawn', 'creature', 'vendor', 'quest')),
     source_slug     TEXT NOT NULL,
     source_name_ko  TEXT NOT NULL,
     source_name_en  TEXT NOT NULL DEFAULT '',
@@ -84,11 +85,12 @@ CREATE TABLE IF NOT EXISTS HA_ItemDropSource (
 CREATE TABLE IF NOT EXISTS HA_ItemSpawnPoint (
     point_id         TEXT PRIMARY KEY,
     source_kind      TEXT NOT NULL
-                     CHECK(source_kind IN ('container', 'gathering', 'loose')),
+                     CHECK(source_kind IN ('container', 'gathering', 'loose', 'key_spawn')),
     source_slug      TEXT NOT NULL,
     source_name_ko   TEXT NOT NULL,
     item_id          TEXT NOT NULL DEFAULT '',
     map_id           TEXT NOT NULL,
+    floor_id         TEXT NOT NULL DEFAULT 'surface',
     nx               REAL NOT NULL CHECK(nx >= 0.0 AND nx <= 1.0),
     ny               REAL NOT NULL CHECK(ny >= 0.0 AND ny <= 1.0),
     spawn_chance_pct REAL CHECK(spawn_chance_pct IS NULL OR (spawn_chance_pct >= 0.0 AND spawn_chance_pct <= 100.0)),
@@ -126,6 +128,7 @@ WHERE ds.source_id = (
     ORDER BY
         CASE d2.source_kind
             WHEN 'gathering' THEN 0
+            WHEN 'key_spawn' THEN 1
             WHEN 'loose' THEN 1
             WHEN 'container' THEN 2
             WHEN 'creature' THEN 3
@@ -179,6 +182,7 @@ def _load_cached_seed_tuples(game_id: str = "hunger") -> tuple[str, tuple[tuple[
             str(p["source_name_ko"]),
             str(p.get("item_id") or ""),
             str(p["map_id"]),
+            str(p.get("floor_id") or "surface"),
             round(min(1.0, max(0.0, float(p["nx"]))), 5),
             round(min(1.0, max(0.0, float(p["ny"]))), 5),
             (float(p["spawn_chance_pct"]) if p.get("spawn_chance_pct") is not None else None),
@@ -203,10 +207,24 @@ def ensure_item_locations_schema(
 ) -> None:
     """Create `HA_ItemDropSource` / `HA_ItemSpawnPoint` tables & idempotently apply bundled seed."""
     has_tbl = db.execute(
-        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='HA_ItemDropSource'"
+        "SELECT sql FROM sqlite_master WHERE type='table' AND name='HA_ItemDropSource'"
     ).fetchone()
     if has_tbl is None:
         db.executescript(ITEM_LOCATIONS_SCHEMA)
+    else:
+        ds_sql = str(has_tbl[0] or "")
+        sp_row = db.execute(
+            "SELECT sql FROM sqlite_master WHERE type='table' AND name='HA_ItemSpawnPoint'"
+        ).fetchone()
+        sp_sql = str(sp_row[0] or "") if sp_row else ""
+        if "'key_spawn'" not in ds_sql or "'key_spawn'" not in sp_sql or "floor_id" not in sp_sql:
+            # External master tables only (zero personal tables touched): refresh DDL for key_spawn + floor_id
+            db.executescript(
+                "DROP VIEW IF EXISTS HA_V_ItemBestDropSource;"
+                "DROP TABLE IF EXISTS HA_ItemDropSource;"
+                "DROP TABLE IF EXISTS HA_ItemSpawnPoint;"
+                + ITEM_LOCATIONS_SCHEMA
+            )
 
     if not seed:
         return
@@ -250,10 +268,11 @@ def ensure_item_locations_schema(
             db.executemany(
                 """INSERT INTO HA_ItemSpawnPoint(
                        point_id, source_kind, source_slug, source_name_ko, item_id,
-                       map_id, nx, ny, spawn_chance_pct, per_open_pct, note_ko
-                   ) VALUES(?,?,?,?,?,?,?,?,?,?,?)
+                       map_id, floor_id, nx, ny, spawn_chance_pct, per_open_pct, note_ko
+                   ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)
                    ON CONFLICT(point_id) DO UPDATE SET
                        source_name_ko=excluded.source_name_ko,
+                       floor_id=excluded.floor_id,
                        nx=excluded.nx,
                        ny=excluded.ny,
                        spawn_chance_pct=COALESCE(excluded.spawn_chance_pct, HA_ItemSpawnPoint.spawn_chance_pct),
@@ -302,6 +321,7 @@ def upsert_item_location_dataset(
             str(p["source_name_ko"]),
             str(p.get("item_id") or ""),
             str(p["map_id"]),
+            str(p.get("floor_id") or "surface"),
             round(min(1.0, max(0.0, float(p["nx"]))), 5),
             round(min(1.0, max(0.0, float(p["ny"]))), 5),
             (float(p["spawn_chance_pct"]) if p.get("spawn_chance_pct") is not None else None),
@@ -336,10 +356,11 @@ def upsert_item_location_dataset(
             db.executemany(
                 """INSERT INTO HA_ItemSpawnPoint(
                        point_id, source_kind, source_slug, source_name_ko, item_id,
-                       map_id, nx, ny, spawn_chance_pct, per_open_pct, note_ko
-                   ) VALUES(?,?,?,?,?,?,?,?,?,?,?)
+                       map_id, floor_id, nx, ny, spawn_chance_pct, per_open_pct, note_ko
+                   ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)
                    ON CONFLICT(point_id) DO UPDATE SET
                        source_name_ko=excluded.source_name_ko,
+                       floor_id=excluded.floor_id,
                        nx=excluded.nx,
                        ny=excluded.ny,
                        spawn_chance_pct=COALESCE(excluded.spawn_chance_pct, HA_ItemSpawnPoint.spawn_chance_pct),
@@ -436,7 +457,7 @@ def get_item_drop_locations(
     sources_list = list(grouped.values())
     sources_list.sort(
         key=lambda e: (
-            {"gathering": 0, "loose": 1, "container": 2, "creature": 3, "vendor": 4, "quest": 5}.get(e["source_kind"], 9),
+            {"gathering": 0, "key_spawn": 1, "loose": 1, "container": 2, "creature": 3, "vendor": 4, "quest": 5}.get(e["source_kind"], 9),
             -(e["drop_chance_pct"] if e["drop_chance_pct"] is not None else -1.0),
             -e["total_spots"],
         )
@@ -514,10 +535,10 @@ def get_map_item_spawns(
     item_ko = str(item_row["ko"]) if item_row else iid
     item_en = str(item_row["en"]) if item_row else ""
 
-    # 1. Direct item points (gathering nodes + loose world spawns)
+    # 1. Direct item points (gathering nodes + loose world spawns + dungeon key spawns)
     direct_rows = store.db.execute(
         """SELECT sp.point_id, sp.source_kind, sp.source_slug, sp.source_name_ko,
-                  sp.nx, sp.ny, sp.spawn_chance_pct, sp.per_open_pct, sp.note_ko,
+                  sp.floor_id, sp.nx, sp.ny, sp.spawn_chance_pct, sp.per_open_pct, sp.note_ko,
                   ds.drop_chance_pct, ds.odds_label, ds.rolls_label, ds.req_profession, ds.req_level
            FROM HA_ItemSpawnPoint sp
            LEFT JOIN HA_ItemDropSource ds
@@ -532,7 +553,7 @@ def get_map_item_spawns(
     # 2. Container points joined via HA_ItemDropSource (ordered by highest drop probability first!)
     cont_rows = store.db.execute(
         """SELECT sp.point_id, sp.source_kind, sp.source_slug, sp.source_name_ko,
-                  sp.nx, sp.ny, sp.spawn_chance_pct, sp.per_open_pct, sp.note_ko,
+                  sp.floor_id, sp.nx, sp.ny, sp.spawn_chance_pct, sp.per_open_pct, sp.note_ko,
                   ds.drop_chance_pct, ds.odds_label, ds.rolls_label, ds.req_profession, ds.req_level
            FROM HA_ItemDropSource ds
            JOIN HA_ItemSpawnPoint sp
@@ -568,6 +589,7 @@ def get_map_item_spawns(
                 "source_kind_ko": SOURCE_KIND_LABELS_KO.get(str(r["source_kind"]), str(r["source_kind"])),
                 "source_slug": str(r["source_slug"]),
                 "source_name_ko": str(r["source_name_ko"]),
+                "floor_id": str(r["floor_id"] or "surface"),
                 "nx": round(float(r["nx"]), 4),
                 "ny": round(float(r["ny"]), 4),
                 "drop_chance_pct": round(pct, 2) if pct is not None else None,
@@ -582,7 +604,7 @@ def get_map_item_spawns(
 
     all_pts.sort(
         key=lambda p: (
-            0 if p["source_kind"] in ("gathering", "loose") else 1,
+            0 if p["source_kind"] in ("gathering", "loose", "key_spawn") else 1,
             -(p["drop_chance_pct"] if p["drop_chance_pct"] is not None else 50.0),
             -(p["spawn_chance_pct"] if p["spawn_chance_pct"] is not None else 100.0),
         )

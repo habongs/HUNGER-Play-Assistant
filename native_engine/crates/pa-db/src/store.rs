@@ -16,7 +16,7 @@ use crate::game_pack::{
 };
 use crate::recommend::{evaluate_item, EvalInput, ItemEvaluation, QuestNeedDetail};
 
-pub const ENGINE_VERSION: &str = "4.3.2-native";
+pub const ENGINE_VERSION: &str = "4.4.0-native";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ApiMutationError {
@@ -3105,12 +3105,54 @@ impl NativeStore {
             .map(|(_, ko, en)| (ko, en))
             .unwrap_or_else(|| (mid.clone(), mid.clone()));
 
+        let dg_entry = self
+            .bundle
+            .dungeon_maps
+            .get("maps")
+            .and_then(|m| m.get(&mid));
+        let dungeons_val = dg_entry
+            .and_then(|d| d.get("dungeons"))
+            .cloned()
+            .unwrap_or_else(|| json!([]));
+        let mut floors_val = dg_entry
+            .and_then(|d| d.get("floors"))
+            .cloned()
+            .unwrap_or_else(|| json!([]));
+        if let Some(farr) = floors_val.as_array_mut() {
+            for fl in farr.iter_mut() {
+                let fid = fl
+                    .get("floor_id")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                let has_local = !fid.is_empty()
+                    && fid != "surface"
+                    && self.resolve_map_floor_image_path(&mid, &fid).is_some();
+                if let Some(obj) = fl.as_object_mut() {
+                    obj.insert("has_local_image".into(), json!(has_local));
+                    if has_local {
+                        obj.insert(
+                            "local_image_url".into(),
+                            json!(format!("/api/maps/{mid}/floors/{fid}/image")),
+                        );
+                    }
+                }
+            }
+        }
+        let dungeon_tactical_pins = dg_entry
+            .and_then(|d| d.get("tactical_pins"))
+            .cloned()
+            .unwrap_or_else(|| json!([]));
+
         json!({
             "map_id": mid,
             "name_ko": name_ko,
             "name_en": name_en,
             "has_image": self.resolve_map_image_path(&mid).is_some(),
             "image_url": format!("/api/maps/{mid}/image"),
+            "dungeons": dungeons_val,
+            "floors": floors_val,
+            "dungeon_tactical_pins": dungeon_tactical_pins,
             "other_maps_active": {},
             "bookmark_categories": [
                 {"key": "bookmark", "label": "내 핑 · 거점", "color": "#FF4757", "color_hex": "#FF4757", "symbol": "★"},
@@ -3123,6 +3165,47 @@ impl NativeStore {
             "player_position": ppos,
             "pins": pins_out,
         })
+    }
+
+    pub fn resolve_map_floor_image_path(&self, map_id: &str, floor_id: &str) -> Option<PathBuf> {
+        let mid = map_id.trim().to_lowercase();
+        let fid = floor_id
+            .trim()
+            .to_lowercase()
+            .replace(['/', '\\', '.'], "");
+        if mid.is_empty() || fid.is_empty() || fid == "surface" {
+            return None;
+        }
+        let mut bases = vec![self.workspace_root.join("Import").join("지도")];
+        if let Some(db_dir) = self.db_path.parent() {
+            bases.push(db_dir.join("maps"));
+        }
+        if let Ok(exe_p) = std::env::current_exe() {
+            let mut cur = exe_p.parent();
+            for _ in 0..4 {
+                if let Some(dir) = cur {
+                    bases.push(dir.join("Import").join("지도"));
+                    cur = dir.parent();
+                } else {
+                    break;
+                }
+            }
+        }
+        for dir in bases {
+            for ext in ["png", "webp", "jpg"] {
+                for cand in [
+                    format!("{mid}_{fid}.{ext}"),
+                    format!("{mid}-{fid}.{ext}"),
+                    format!("{fid}.{ext}"),
+                ] {
+                    let p = dir.join(cand);
+                    if p.is_file() {
+                        return Some(p);
+                    }
+                }
+            }
+        }
+        None
     }
 
     pub fn resolve_map_image_path(&self, map_id: &str) -> Option<PathBuf> {

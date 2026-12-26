@@ -1057,3 +1057,99 @@ fn paged_items_offset_correctness_and_5001_item_latency_benchmark() {
         }
     }
 }
+
+#[test]
+fn multi_floor_dungeon_maps_key_spawns_and_container_joined_spawns() {
+    let root = repo_root();
+    let tmp = TempWorkspace::new("dungeons_v440");
+    let db_p = tmp.db_path("dungeons_v440.sqlite3");
+    let st = NativeStore::open_for_game(&root, "hunger", Some(&db_p)).unwrap();
+
+    // Every declared expedition map exposes declarative `floors`, `dungeons`, and `dungeon_tactical_pins`
+    let declared = st.declared_maps();
+    assert!(declared.len() >= 3);
+    let mut total_floors = 0usize;
+    let mut total_key_spawns = 0usize;
+    let mut total_entrances = 0usize;
+    let mut multi_floor_map_id = String::new();
+    let mut sample_key_item_id = String::new();
+
+    for (mid, _, _) in &declared {
+        let mp = st.build_map_pins_json(mid);
+        let floors = mp["floors"].as_array().expect("floors array");
+        let tpins = mp["dungeon_tactical_pins"]
+            .as_array()
+            .expect("dungeon_tactical_pins array");
+        total_floors += floors.len();
+        if floors.len() >= 4 {
+            multi_floor_map_id = mid.clone();
+        }
+        for tp in tpins {
+            match tp["kind"].as_str() {
+                Some("key_spawn") => {
+                    total_key_spawns += 1;
+                    if sample_key_item_id.is_empty() {
+                        if let Some(iid) = tp["item_id"].as_str().filter(|s| !s.is_empty()) {
+                            sample_key_item_id = iid.to_string();
+                        }
+                    }
+                }
+                Some("entrance") => total_entrances += 1,
+                _ => {}
+            }
+            // Non-combat guarantee: zero creatures/miniboss/ai-spawn pins!
+            assert_ne!(tp["kind"].as_str(), Some("ai-spawn"));
+            assert_ne!(tp["kind"].as_str(), Some("miniboss"));
+        }
+    }
+    assert!(
+        !multi_floor_map_id.is_empty(),
+        "expected a 4-floor dungeon map (surface + 3 underground floors)"
+    );
+    assert!(
+        total_floors >= 9,
+        "expected >= 9 total floors across 3 maps, got {total_floors}"
+    );
+    assert!(
+        total_key_spawns >= 20,
+        "expected >= 20 internal dungeon key spawns, got {total_key_spawns}"
+    );
+    assert!(
+        total_entrances >= 6,
+        "expected >= 6 dungeon entrance markers, got {total_entrances}"
+    );
+    assert!(!sample_key_item_id.is_empty());
+
+    // Ensure key spawn item resolves in `get_map_item_spawns_json` with non-surface floor tags & hotspots!
+    let key_spawns = st.get_map_item_spawns_json(&multi_floor_map_id, &sample_key_item_id);
+    assert!(
+        key_spawns["total_points"].as_u64().unwrap_or(0) >= 1,
+        "expected dungeon key spawn points for {sample_key_item_id} on {multi_floor_map_id}"
+    );
+    assert!(
+        key_spawns["hotspots"]
+            .as_array()
+            .is_some_and(|a| !a.is_empty()),
+        "expected computed hotspots for dungeon key spawns"
+    );
+
+    // Search location items must return unified `name_ko` + `total_spots` fields and find container-joined items
+    let sr = st.search_location_items_json("", &multi_floor_map_id, 15);
+    let sitems = sr["items"].as_array().expect("search items array");
+    assert!(!sitems.is_empty());
+    let first = &sitems[0];
+    assert!(first["name_ko"].as_str().is_some_and(|s| !s.is_empty()));
+    assert!(first["total_spots"].as_i64().unwrap_or(0) > 0);
+    let first_id = first["item_id"].as_str().unwrap();
+    let sp_join = st.get_map_item_spawns_json(&multi_floor_map_id, first_id);
+    assert!(
+        sp_join["total_points"].as_u64().unwrap_or(0) > 0,
+        "container-joined item {first_id} must return map spawn points"
+    );
+    assert!(
+        sp_join["hotspots"]
+            .as_array()
+            .is_some_and(|a| !a.is_empty()),
+        "container-joined item {first_id} must return spatial hotspots"
+    );
+}

@@ -71,6 +71,7 @@ impl NativeStore {
                  source_name_ko   TEXT NOT NULL DEFAULT '',
                  item_id          TEXT NOT NULL DEFAULT '',
                  map_id           TEXT NOT NULL DEFAULT '',
+                 floor_id         TEXT NOT NULL DEFAULT 'surface',
                  nx               REAL NOT NULL,
                  ny               REAL NOT NULL,
                  spawn_chance_pct REAL,
@@ -110,48 +111,120 @@ impl NativeStore {
             [],
         );
 
-        // Seed `HA_ItemDropSource` / `HA_ItemSpawnPoint` from `bundle.item_locations` if empty
+        // Backfill `floor_id` column on older `HA_ItemSpawnPoint` tables
+        let has_floor_col: bool = self
+            .conn
+            .prepare("PRAGMA table_info(HA_ItemSpawnPoint)")
+            .and_then(|mut st| {
+                let names: Vec<String> = st
+                    .query_map([], |r| r.get::<_, String>(1))?
+                    .flatten()
+                    .collect();
+                Ok(names.iter().any(|n| n.eq_ignore_ascii_case("floor_id")))
+            })
+            .unwrap_or(false);
+        if !has_floor_col {
+            let _ = self.conn.execute(
+                "ALTER TABLE HA_ItemSpawnPoint ADD COLUMN floor_id TEXT NOT NULL DEFAULT 'surface'",
+                [],
+            );
+        }
+
+        // Seed `HA_ItemDropSource` / `HA_ItemSpawnPoint` from `bundle.item_locations` if empty,
+        // and non-destructively upsert new dungeon `key_spawn` entries when not yet present.
         let cur_ds: i64 = self
             .conn
             .query_row("SELECT COUNT(*) FROM HA_ItemDropSource", [], |r| r.get(0))
             .unwrap_or(0);
-        if cur_ds == 0 {
-            if let Some(srcs) = self.bundle.item_locations.get("drop_sources").or_else(|| self.bundle.item_locations.get("sources")).and_then(Value::as_array) {
+        let cur_ks: i64 = self
+            .conn
+            .query_row(
+                "SELECT COUNT(*) FROM HA_ItemSpawnPoint WHERE source_kind='key_spawn'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap_or(0);
+        if cur_ds == 0 || cur_ks == 0 {
+            let only_keys = cur_ds > 0;
+            if let Some(srcs) = self
+                .bundle
+                .item_locations
+                .get("drop_sources")
+                .or_else(|| self.bundle.item_locations.get("sources"))
+                .and_then(Value::as_array)
+            {
                 for s in srcs {
-                    let Some(iid) = s.get("item_id").and_then(Value::as_str).filter(|x| !x.is_empty()) else {
+                    let sk = s
+                        .get("source_kind")
+                        .and_then(Value::as_str)
+                        .unwrap_or("container");
+                    if only_keys && sk != "key_spawn" {
+                        continue;
+                    }
+                    let Some(iid) = s
+                        .get("item_id")
+                        .and_then(Value::as_str)
+                        .filter(|x| !x.is_empty())
+                    else {
                         continue;
                     };
                     let _ = self.conn.execute(
-                        "INSERT OR IGNORE INTO HA_ItemDropSource(item_id, source_kind, source_slug, source_name_ko, source_name_en, map_id, drop_chance_pct, odds_label, spot_count, note_ko)
-                         VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                        "INSERT OR IGNORE INTO HA_ItemDropSource(item_id, source_kind, source_slug, source_name_ko, source_name_en, map_id, drop_chance_pct, odds_label, rolls_label, spot_count, req_profession, req_level, note_ko)
+                         VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
                         params![
                             iid,
-                            s.get("source_kind").and_then(Value::as_str).unwrap_or("container"),
+                            sk,
                             s.get("source_slug").and_then(Value::as_str).unwrap_or(""),
                             s.get("source_name_ko").and_then(Value::as_str).unwrap_or(""),
                             s.get("source_name_en").and_then(Value::as_str).unwrap_or(""),
                             s.get("map_id").and_then(Value::as_str).unwrap_or(""),
                             s.get("drop_chance_pct").and_then(Value::as_f64),
                             s.get("odds_label").and_then(Value::as_str).unwrap_or(""),
+                            s.get("rolls_label").and_then(Value::as_str).unwrap_or(""),
                             s.get("spot_count").and_then(Value::as_i64).unwrap_or(0),
+                            s.get("req_profession").and_then(Value::as_str).unwrap_or(""),
+                            s.get("req_level").and_then(Value::as_i64).unwrap_or(0),
                             s.get("note_ko").and_then(Value::as_str).unwrap_or(""),
                         ],
                     );
                 }
             }
-            if let Some(pts) = self.bundle.item_locations.get("spawn_points").or_else(|| self.bundle.item_locations.get("points")).and_then(Value::as_array) {
+            if let Some(pts) = self
+                .bundle
+                .item_locations
+                .get("spawn_points")
+                .or_else(|| self.bundle.item_locations.get("points"))
+                .and_then(Value::as_array)
+            {
                 for (i, p) in pts.iter().enumerate() {
-                    let pid = p.get("point_id").and_then(Value::as_str).map(String::from).unwrap_or_else(|| format!("seed_sp_{i}"));
+                    let sk = p
+                        .get("source_kind")
+                        .and_then(Value::as_str)
+                        .unwrap_or("container");
+                    if only_keys && sk != "key_spawn" {
+                        continue;
+                    }
+                    let pid = p
+                        .get("point_id")
+                        .and_then(Value::as_str)
+                        .map(String::from)
+                        .unwrap_or_else(|| format!("seed_sp_{i}"));
+                    let fl = p
+                        .get("floor_id")
+                        .and_then(Value::as_str)
+                        .filter(|x| !x.is_empty())
+                        .unwrap_or("surface");
                     let _ = self.conn.execute(
-                        "INSERT OR IGNORE INTO HA_ItemSpawnPoint(point_id, source_kind, source_slug, source_name_ko, item_id, map_id, nx, ny, spawn_chance_pct, per_open_pct, note_ko)
-                         VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                        "INSERT OR IGNORE INTO HA_ItemSpawnPoint(point_id, source_kind, source_slug, source_name_ko, item_id, map_id, floor_id, nx, ny, spawn_chance_pct, per_open_pct, note_ko)
+                         VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
                         params![
                             pid,
-                            p.get("source_kind").and_then(Value::as_str).unwrap_or("container"),
+                            sk,
                             p.get("source_slug").and_then(Value::as_str).unwrap_or(""),
                             p.get("source_name_ko").and_then(Value::as_str).unwrap_or(""),
                             p.get("item_id").and_then(Value::as_str).unwrap_or(""),
                             p.get("map_id").and_then(Value::as_str).unwrap_or(""),
+                            fl,
                             p.get("nx").and_then(Value::as_f64).unwrap_or(0.5),
                             p.get("ny").and_then(Value::as_f64).unwrap_or(0.5),
                             p.get("spawn_chance_pct").and_then(Value::as_f64),
@@ -1767,82 +1840,406 @@ impl NativeStore {
         self.ensure_extra_logistics_schema();
         let qn = normalize_lookup_key(q);
         let mf = map_id.trim().to_lowercase();
-        let mut items_with_spawns: HashMap<String, i64> = HashMap::new();
+        let mut items_spots: HashMap<String, i64> = HashMap::new();
+        let mut items_max_pct: HashMap<String, f64> = HashMap::new();
+        let mut items_has_direct: HashSet<String> = HashSet::new();
+
         if let Ok(mut stmt) = self.conn.prepare(
-            "SELECT item_id, COUNT(*) FROM HA_ItemSpawnPoint WHERE (?1 = '' OR LOWER(map_id) = ?1) AND item_id != '' GROUP BY item_id",
+            "SELECT item_id, COUNT(*), MAX(COALESCE(per_open_pct, 0.0))
+             FROM HA_ItemSpawnPoint
+             WHERE (?1 = '' OR LOWER(map_id) = ?1) AND item_id != ''
+             GROUP BY item_id",
         ) {
-            if let Ok(rows) = stmt.query_map(params![mf], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))) {
-                for (iid, cnt) in rows.flatten() {
-                    items_with_spawns.insert(iid, cnt);
+            if let Ok(rows) = stmt.query_map(params![mf], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, i64>(1)?,
+                    r.get::<_, f64>(2)?,
+                ))
+            }) {
+                for (iid, cnt, mp) in rows.flatten() {
+                    *items_spots.entry(iid.clone()).or_insert(0) += cnt;
+                    items_has_direct.insert(iid.clone());
+                    if mp > 0.0 {
+                        let e = items_max_pct.entry(iid).or_insert(0.0);
+                        if mp > *e {
+                            *e = mp;
+                        }
+                    }
                 }
             }
         }
         if let Ok(mut stmt) = self.conn.prepare(
-            "SELECT item_id, SUM(MAX(1, spot_count)) FROM HA_ItemDropSource WHERE (?1 = '' OR LOWER(map_id) = ?1 OR map_id = '') GROUP BY item_id",
+            "SELECT item_id, SUM(MAX(1, spot_count)), MAX(COALESCE(drop_chance_pct, 0.0))
+             FROM HA_ItemDropSource
+             WHERE (?1 = '' OR LOWER(map_id) = ?1 OR map_id = '')
+             GROUP BY item_id",
         ) {
-            if let Ok(rows) = stmt.query_map(params![mf], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))) {
-                for (iid, cnt) in rows.flatten() {
-                    items_with_spawns.entry(iid).or_insert(cnt);
+            if let Ok(rows) = stmt.query_map(params![mf], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, i64>(1)?,
+                    r.get::<_, f64>(2)?,
+                ))
+            }) {
+                for (iid, cnt, mp) in rows.flatten() {
+                    let e_cnt = items_spots.entry(iid.clone()).or_insert(0);
+                    if cnt > *e_cnt {
+                        *e_cnt = cnt;
+                    }
+                    if mp > 0.0 {
+                        let e = items_max_pct.entry(iid).or_insert(0.0);
+                        if mp > *e {
+                            *e = mp;
+                        }
+                    }
                 }
             }
         }
 
-        let mut out = Vec::new();
+        let mut ranked: Vec<(i32, i64, Value)> = Vec::new();
         for it in &self.cached_items {
-            let Some(&cnt) = items_with_spawns.get(&it.id) else { continue };
+            let Some(&cnt) = items_spots.get(&it.id) else { continue };
+            let ko_norm = normalize_lookup_key(&it.ko);
+            let en_norm = normalize_lookup_key(&it.en);
+            let id_norm = normalize_lookup_key(&it.id);
+            let mut rank = if items_has_direct.contains(&it.id) { 2 } else { 3 };
             if !qn.is_empty() {
-                let hay = format!("{} {}", normalize_lookup_key(&it.ko), normalize_lookup_key(&it.en));
-                if !hay.contains(&qn) {
+                if ko_norm == qn || en_norm == qn {
+                    rank = 0;
+                } else if ko_norm.starts_with(&qn) || en_norm.starts_with(&qn) {
+                    rank = 1;
+                } else if !ko_norm.contains(&qn) && !en_norm.contains(&qn) && !id_norm.contains(&qn)
+                {
                     continue;
                 }
             }
-            out.push(json!({
-                "item_id": it.id,
-                "ko": if it.ko.is_empty() { &it.en } else { &it.ko },
-                "en": it.en,
-                "category": it.category,
-                "spot_count": cnt,
-            }));
-            if out.len() >= limit.clamp(1, 80) {
-                break;
-            }
+            let disp_ko = if it.ko.is_empty() {
+                it.en.clone()
+            } else {
+                it.ko.clone()
+            };
+            let max_pct = items_max_pct
+                .get(&it.id)
+                .copied()
+                .map(|v| (v * 10.0).round() / 10.0);
+            ranked.push((
+                rank,
+                cnt,
+                json!({
+                    "item_id": it.id,
+                    "ko": disp_ko,
+                    "name_ko": disp_ko,
+                    "en": it.en,
+                    "category": it.category,
+                    "spot_count": cnt,
+                    "total_spots": cnt,
+                    "max_drop_chance_pct": max_pct,
+                    "has_direct_spawn": items_has_direct.contains(&it.id),
+                }),
+            ));
         }
+        ranked.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| b.1.cmp(&a.1)));
+        let cap = limit.clamp(1, 80);
+        let out: Vec<Value> = ranked.into_iter().take(cap).map(|x| x.2).collect();
         json!({"total": out.len(), "items": out})
     }
 
     pub fn get_map_item_spawns_json(&self, map_id: &str, item_id: &str) -> Value {
         self.ensure_extra_logistics_schema();
         let mid = map_id.trim().to_lowercase();
-        let mut points = Vec::new();
+        let kind_ko = |k: &str| -> &'static str {
+            match k {
+                "gathering" => "채집 노드",
+                "key_spawn" => "열쇠 고정 스폰",
+                "loose" => "바닥 배치 루트",
+                "container" => "컨테이너 드롭",
+                _ => "획득 지점",
+            }
+        };
+
+        #[derive(Clone)]
+        struct SpawnRec {
+            point_id: String,
+            source_kind: String,
+            source_name_ko: String,
+            floor_id: String,
+            nx: f64,
+            ny: f64,
+            drop_chance_pct: Option<f64>,
+            odds_label: String,
+            rolls_label: String,
+            spawn_chance_pct: Option<f64>,
+            note_ko: String,
+        }
+
+        let mut recs: Vec<SpawnRec> = Vec::new();
+        let mut seen_pids: HashSet<String> = HashSet::new();
+
+        // 1. Direct spawn points (gathering nodes, dungeon key spawns, loose world loot)
         if let Ok(mut stmt) = self.conn.prepare(
-            "SELECT point_id, source_kind, source_name_ko, nx, ny, spawn_chance_pct, per_open_pct, note_ko
-             FROM HA_ItemSpawnPoint WHERE LOWER(map_id)=?1 AND item_id=?2 LIMIT 300",
+            "SELECT point_id, source_kind, source_name_ko, COALESCE(floor_id, 'surface'),
+                    nx, ny, spawn_chance_pct, per_open_pct, note_ko
+             FROM HA_ItemSpawnPoint
+             WHERE LOWER(map_id)=?1 AND item_id=?2
+             LIMIT 320",
         ) {
             if let Ok(rows) = stmt.query_map(params![mid, item_id], |r| {
-                Ok(json!({
-                    "point_id": r.get::<_, String>(0)?,
-                    "source_kind": r.get::<_, String>(1)?,
-                    "source_name_ko": r.get::<_, String>(2)?,
-                    "nx": r.get::<_, f64>(3)?,
-                    "ny": r.get::<_, f64>(4)?,
-                    "spawn_chance_pct": r.get::<_, Option<f64>>(5)?,
-                    "per_open_pct": r.get::<_, Option<f64>>(6)?,
-                    "note_ko": r.get::<_, String>(7)?,
-                }))
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, String>(3)?,
+                    r.get::<_, f64>(4)?,
+                    r.get::<_, f64>(5)?,
+                    r.get::<_, Option<f64>>(6)?,
+                    r.get::<_, Option<f64>>(7)?,
+                    r.get::<_, String>(8)?,
+                ))
             }) {
-                points.extend(rows.flatten());
+                for (pid, sk, sn, fl, nx, ny, spc, pop, note) in rows.flatten() {
+                    if !seen_pids.insert(pid.clone()) {
+                        continue;
+                    }
+                    let odds = if sk == "key_spawn" {
+                        "고정 스폰".to_string()
+                    } else if sk == "gathering" {
+                        "채집 확정".to_string()
+                    } else {
+                        String::new()
+                    };
+                    recs.push(SpawnRec {
+                        point_id: pid,
+                        source_kind: sk,
+                        source_name_ko: sn,
+                        floor_id: if fl.is_empty() { "surface".into() } else { fl },
+                        nx,
+                        ny,
+                        drop_chance_pct: pop,
+                        odds_label: odds,
+                        rolls_label: String::new(),
+                        spawn_chance_pct: spc,
+                        note_ko: note,
+                    });
+                }
             }
         }
+
+        // 2. Container spawn points joined via `HA_ItemDropSource.source_slug`
+        if let Ok(mut stmt) = self.conn.prepare(
+            "SELECT sp.point_id, ds.source_kind,
+                    CASE WHEN ds.source_name_ko != '' THEN ds.source_name_ko ELSE sp.source_name_ko END,
+                    COALESCE(sp.floor_id, 'surface'),
+                    sp.nx, sp.ny, ds.drop_chance_pct, ds.odds_label, ds.rolls_label,
+                    sp.spawn_chance_pct, sp.note_ko
+             FROM HA_ItemDropSource ds
+             JOIN HA_ItemSpawnPoint sp
+               ON sp.source_slug = ds.source_slug
+              AND LOWER(sp.map_id) = ?1
+              AND sp.item_id = ''
+             WHERE ds.item_id = ?2
+               AND (LOWER(ds.map_id) = ?1 OR ds.map_id = '')
+             ORDER BY COALESCE(ds.drop_chance_pct, 0) DESC
+             LIMIT 350",
+        ) {
+            if let Ok(rows) = stmt.query_map(params![mid, item_id], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, String>(3)?,
+                    r.get::<_, f64>(4)?,
+                    r.get::<_, f64>(5)?,
+                    r.get::<_, Option<f64>>(6)?,
+                    r.get::<_, String>(7)?,
+                    r.get::<_, String>(8)?,
+                    r.get::<_, Option<f64>>(9)?,
+                    r.get::<_, String>(10)?,
+                ))
+            }) {
+                for (pid, sk, sn, fl, nx, ny, dpct, odds, rolls, spc, note) in rows.flatten() {
+                    if !seen_pids.insert(pid.clone()) {
+                        continue;
+                    }
+                    recs.push(SpawnRec {
+                        point_id: pid,
+                        source_kind: sk,
+                        source_name_ko: sn,
+                        floor_id: if fl.is_empty() { "surface".into() } else { fl },
+                        nx,
+                        ny,
+                        drop_chance_pct: dpct,
+                        odds_label: odds,
+                        rolls_label: rolls,
+                        spawn_chance_pct: spc,
+                        note_ko: note,
+                    });
+                }
+            }
+        }
+
+        // Prioritize direct spawns (`key_spawn`/`gathering`/`loose`) then highest drop probability
+        recs.sort_by(|a, b| {
+            let pa = match a.source_kind.as_str() {
+                "key_spawn" => 0,
+                "gathering" => 1,
+                "loose" => 2,
+                _ => 3,
+            };
+            let pb = match b.source_kind.as_str() {
+                "key_spawn" => 0,
+                "gathering" => 1,
+                "loose" => 2,
+                _ => 3,
+            };
+            pa.cmp(&pb).then_with(|| {
+                b.drop_chance_pct
+                    .unwrap_or(0.0)
+                    .partial_cmp(&a.drop_chance_pct.unwrap_or(0.0))
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            })
+        });
+
+        let total_points = recs.len();
+        let truncated = total_points > 260;
+        let shown = &recs[..total_points.min(260)];
+
+        // Compute up to 4 spatial hotspots (radius ~0.075)
+        let landmarks = self
+            .bundle
+            .map_guides
+            .get("map_landmarks")
+            .and_then(|m| m.get(&mid))
+            .and_then(Value::as_array);
+        let nearest_landmark = |nx: f64, ny: f64| -> String {
+            let mut best = (0.14_f64, String::new());
+            if let Some(arr) = landmarks {
+                for lm in arr {
+                    let lx = lm.get("nx").and_then(Value::as_f64).unwrap_or(-1.0);
+                    let ly = lm.get("ny").and_then(Value::as_f64).unwrap_or(-1.0);
+                    let d = ((nx - lx).powi(2) + (ny - ly).powi(2)).sqrt();
+                    if d < best.0 {
+                        best = (
+                            d,
+                            lm.get("label").and_then(Value::as_str).unwrap_or("").into(),
+                        );
+                    }
+                }
+            }
+            best.1
+        };
+
+        let mut used = vec![false; shown.len()];
+        let mut hotspots = Vec::new();
+        for rank in 1..=4usize {
+            let mut best_center: Option<(usize, f64, Vec<usize>)> = None;
+            for i in 0..shown.len() {
+                if used[i] {
+                    continue;
+                }
+                let mut members = Vec::new();
+                let mut weight = 0.0;
+                for j in 0..shown.len() {
+                    if used[j] || shown[j].floor_id != shown[i].floor_id {
+                        continue;
+                    }
+                    let d = ((shown[i].nx - shown[j].nx).powi(2)
+                        + (shown[i].ny - shown[j].ny).powi(2))
+                    .sqrt();
+                    if d <= 0.075 {
+                        members.push(j);
+                        let w = match shown[j].source_kind.as_str() {
+                            "key_spawn" => 120.0,
+                            "gathering" => 80.0,
+                            "loose" => 50.0,
+                            _ => shown[j].drop_chance_pct.unwrap_or(5.0).max(2.0),
+                        };
+                        weight += w;
+                    }
+                }
+                if best_center.as_ref().is_none_or(|b| weight > b.1) {
+                    best_center = Some((i, weight, members));
+                }
+            }
+            let Some((_, _, members)) = best_center else { break };
+            if members.is_empty() {
+                break;
+            }
+            let mut sx = 0.0;
+            let mut sy = 0.0;
+            let mut max_p: Option<f64> = None;
+            let mut src_names: Vec<String> = Vec::new();
+            let fl_id = shown[members[0]].floor_id.clone();
+            for &idx in &members {
+                used[idx] = true;
+                sx += shown[idx].nx;
+                sy += shown[idx].ny;
+                if let Some(p) = shown[idx].drop_chance_pct {
+                    max_p = Some(max_p.map_or(p, |c| c.max(p)));
+                }
+                if !src_names.contains(&shown[idx].source_name_ko) && src_names.len() < 3 {
+                    src_names.push(shown[idx].source_name_ko.clone());
+                }
+            }
+            let cx = sx / (members.len() as f64);
+            let cy = sy / (members.len() as f64);
+            let lm = nearest_landmark(cx, cy);
+            hotspots.push(json!({
+                "rank": rank,
+                "nx": (cx * 10000.0).round() / 10000.0,
+                "ny": (cy * 10000.0).round() / 10000.0,
+                "floor_id": fl_id,
+                "count": members.len(),
+                "landmark": lm,
+                "max_drop_chance_pct": max_p.map(|v| (v * 10.0).round() / 10.0),
+                "sources_summary": src_names.join(" · "),
+                "label_ko": format!("H{rank} ({}곳)", members.len()),
+            }));
+        }
+
+        let points: Vec<Value> = shown
+            .iter()
+            .map(|r| {
+                json!({
+                    "point_id": r.point_id,
+                    "source_kind": r.source_kind,
+                    "source_kind_ko": kind_ko(&r.source_kind),
+                    "source_name_ko": r.source_name_ko,
+                    "floor_id": r.floor_id,
+                    "nx": r.nx,
+                    "ny": r.ny,
+                    "drop_chance_pct": r.drop_chance_pct,
+                    "per_open_pct": r.drop_chance_pct,
+                    "odds_label": r.odds_label,
+                    "rolls_label": r.rolls_label,
+                    "spawn_chance_pct": r.spawn_chance_pct,
+                    "note_ko": r.note_ko,
+                })
+            })
+            .collect();
+
         let item_ko = self
             .get_item_by_id(item_id)
             .map(|it| if it.ko.is_empty() { it.en.clone() } else { it.ko.clone() })
             .unwrap_or_else(|| item_id.to_string());
+        let map_name_ko = self
+            .declared_maps()
+            .into_iter()
+            .find(|(id, _, _)| id == &mid)
+            .map(|(_, ko, _)| ko)
+            .unwrap_or_else(|| mid.clone());
+
         json!({
             "map_id": mid,
+            "map_name_ko": map_name_ko,
             "item_id": item_id,
             "item_ko": item_ko,
-            "total": points.len(),
+            "item_name_ko": item_ko,
+            "total": total_points,
+            "total_points": total_points,
+            "truncated": truncated,
             "points": points,
+            "hotspots": hotspots,
             "sources": self.get_item_locations_json(item_id, &mid)["sources"],
         })
     }

@@ -28,6 +28,7 @@ import sys
 import tempfile
 import time
 import unittest
+import urllib.parse
 import urllib.request
 
 from core.native_sidecar import NativeOverlaySidecarClient
@@ -1039,11 +1040,79 @@ class PhaseB2AndPhaseCNativeEngineTests(unittest.TestCase):
                     "map_drag_moves",
                     "player_position_known",
                     "matcher_chroma_rejects",
+                    "compositor_backend",
+                    "capture_backend",
+                    "compass_dxgi_unchanged_skips",
+                    "compass_rate_limited_skips",
                 ):
                     self.assertIn(k, tel)
                 self.assertEqual(tel["map_pins_uploads"], 0)
                 self.assertEqual(tel["map_patch_probes"], 0)
                 _req(f"{base}/api/diagnostics/hud", "POST", {"mode": "full"})
+
+                # 6B) v4.4.0-native Multi-Floor Dungeon Maps (Sarlat Undercroft 4 floors, 6 internal key spawns),
+                #     GPU backend settings persistence, & Multi-Node Batch Pinning!
+                _, sf_pins = _req(f"{base}/api/maps/sarlat_farm/pins")
+                sf_floor_ids = [f["floor_id"] for f in sf_pins.get("floors", [])]
+                self.assertEqual(
+                    sf_floor_ids,
+                    ["surface", "undercroft-upper", "undercroft-middle", "undercroft-lower"],
+                )
+                sf_keys = [
+                    p for p in sf_pins.get("dungeon_tactical_pins", []) if p.get("kind") == "key_spawn"
+                ]
+                self.assertEqual(len(sf_keys), 6)
+
+                _, loc_sr = _req(f"{base}/api/items/locations/search?map_id=sarlat_farm&limit=10")
+                self.assertGreater(len(loc_sr.get("items", [])), 0)
+                first_loc = loc_sr["items"][0]
+                self.assertTrue(first_loc.get("name_ko"))
+                self.assertGreater(first_loc.get("total_spots", 0), 0)
+
+                _, sp_res = _req(
+                    f"{base}/api/maps/sarlat_farm/item-spawns?item_id={urllib.parse.quote(first_loc['item_id'])}"
+                )
+                self.assertGreater(sp_res.get("total_points", 0), 0)
+                self.assertGreater(len(sp_res.get("hotspots", [])), 0)
+
+                # Batch temporary HUD pings (with duplicate coord deduplication) & batch permanent bookmarks
+                c_bt, bt_res = _req(
+                    f"{base}/api/maps/temp-bookmarks/batch",
+                    "POST",
+                    {
+                        "map_id": "sarlat_farm",
+                        "items": [
+                            {"nx": 0.831, "ny": 0.816, "label": "열쇠 스폰 #1"},
+                            {"nx": 0.882, "ny": 0.850, "label": "열쇠 스폰 #2"},
+                            {"nx": 0.831, "ny": 0.816, "label": "중복 무시"},
+                        ],
+                    },
+                )
+                self.assertEqual(c_bt, 200)
+                self.assertEqual(bt_res.get("added_count"), 2)
+
+                c_bp, bp_res = _req(
+                    f"{base}/api/maps/bookmarks/batch",
+                    "POST",
+                    {
+                        "map_id": "sarlat_farm",
+                        "items": [
+                            {"nx": 0.744, "ny": 0.813, "label": "지하실 입구", "category": "key"},
+                            {"nx": 0.926, "ny": 0.846, "label": "주교의 묘실", "category": "container"},
+                        ],
+                    },
+                )
+                self.assertEqual(c_bp, 200)
+                self.assertEqual(bp_res.get("added_count"), 2)
+
+                c_ov_set, ov_set = _req(
+                    f"{base}/api/settings/overlay",
+                    "POST",
+                    {"compositor_backend": "dcomp_d3d11", "capture_backend": "dxgi_duplication"},
+                )
+                self.assertEqual(c_ov_set, 200)
+                self.assertEqual(ov_set.get("compositor_backend"), "dcomp_d3d11")
+                self.assertEqual(ov_set.get("capture_backend"), "dxgi_duplication")
 
                 # 7) `/api/hub/acknowledge` switches live store to `tarkov`:
                 #    verify P2 capability gates (403 on unsupported maps/growth/briefing) + full lifecycle E2E (#18)!

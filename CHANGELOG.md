@@ -1,5 +1,36 @@
 # 변경 이력
 
+## v4.4.0-native (GPU `DirectComposition + D3D11` & `DXGI Desktop Duplication` Top HUD Lag Elimination + Multi-Floor Dungeon Maps [Undercroft 4-Floor / Jacques Folly / The Pit] & Key Spawns + Cumulative Multi-Item Node Search & Batch Pinning) — 2026-12-26
+
+### 1. 상단 방향 HUD(`compass_hud`) 렉 근본 해결 — GPU DirectComposition + D3D11 + DXGI Duplication 엔진 업그레이드 (`pa-compositor`, `pa-capture`, `pa-app`, `web_ui/settings_drawer.js`)
+- **GPU DirectComposition + D3D11 Flip-Model 합성기 (`pa-compositor/src/dcomp.rs`, `pa-compositor/src/lib.rs`)**:
+  - Windows 10/11에서 `WS_EX_LAYERED` + `UpdateLayeredWindow`의 GDI 리디렉션 비트맵이 UE5 DX12 게임 위의 **Hardware MPO / Independent Flip을 강등**시켜 상단 HUD가 켜질 때마다 스터터를 유발하던 구조적 한계를 해결했습니다.
+  - `WS_EX_NOREDIRECTIONBITMAP` 창 위에 `D3D11CreateDevice` + `DCompositionCreateDevice` + `CreateSwapChainForComposition`(`DXGI_FORMAT_B8G8R8A8_UNORM`, `DXGI_SWAP_EFFECT_FLIP_DISCARD`, `DXGI_ALPHA_MODE_PREMULTIPLIED`)을 바인딩해 `Present(0, 0)` + `Commit()`(VSync 블로킹 없음)으로 직접 GPU 합성합니다(실측 웜 Present `320×44`: **`p50 = 131 µs`**, `p95 = 321 µs`; 호환성 문제 시 기존 GDI `UpdateLayeredWindow`로 자동 무중단 폴백).
+  - `overlay.compositor_backend.v1`(`auto` | `dcomp_d3d11` | `gdi_layered`) 설정으로 런타임 동적 전환을 지원합니다.
+- **GPU DXGI Desktop Duplication 소형 ROI 캡처 (`pa-capture/src/dxgi.rs`, `pa-app/src/overlay_runtime.rs`)**:
+  - 3D 나침반 전용 워커(`pa-phase-c-compass`)가 `GDI GetDC(0) + BitBlt`(DX12→GDI 동기화 플러시 유발) 대신 `IDXGIOutput1::DuplicateOutput` + `CopySubresourceRegion`으로 상단 나침반 스트립(`883×86` = `303 KB`)만 GPU 스테이징 텍스처로 복사합니다.
+  - `DXGI_ERROR_WAIT_TIMEOUT` 시 `0` GPU 복사로 즉시 스킵(`compass_dxgi_unchanged_skips`)하고, Alt-Tab/해상도 전환 등 `DXGI_ERROR_ACCESS_LOST` 발생 시 자동 복구하며 `overlay.capture_backend.v1`(`auto` | `dxgi_duplication` | `gdi_bitblt`)로 A/B 비교가 가능합니다.
+- **3D 유휴 `AutoMap` `BitBlt` 제거 & 30Hz 나침반 페이스 캡 (`pa-app/src/overlay_runtime.rs`, `pa-app/src/http_api.rs`)**:
+  - 순수 3D 전투 중(`!cursor_vis && !cur_map_vis && !m_probe_active`) 불필요하게 돌던 `750ms` 주기 `AutoMap` `BitBlt` 프로브를 완전 차단했습니다.
+  - 기존 `12ms`(83 Hz) 지수 꼬리 업로드 폭주를 **`33ms`(~30 Hz) 페이스 캡 + `2px` 수평 양자화 + `16ms` 유휴 슬립**으로 제한하고, `/api/diagnostics/hud`에 `compositor_backend`, `capture_backend`, `compass_dxgi_unchanged_skips`, `compass_rate_limited_skips` 지표를 추가했습니다.
+
+### 2. 다층(층별) 던전 지도 & MetaForge + HUNGER Companion 입구·내부 열쇠 스폰 통합 (`tools/sync_dungeon_maps.py`, `core/metaforge_collector.py`, `games/hunger/data/dungeon_maps.json`, `games/hunger/data/item_locations.json`, `pa-db`, `core/item_locations.py`, `Database/00_HungerAssistant_Schema_Master.sql`, `web_ui/views/quests_map_view.js`)
+- **MetaForge `zlayers` 비트마스크 버그 수정 및 3대 던전 전수 수집 (`tools/sync_dungeon_maps.py`, `core/metaforge_collector.py`)**:
+  - MetaForge `p[5]` 0-기반 층 인덱스가 누락 시 `1`로 잘못 치환돼 지상 핀과 지하 상층/자크 별채 619핀이 섞이던 버그를 `1 << floor_idx`로 교정하고, 비전투(몬스터/보스 0건) 전술 마커만 수집해 선언적 `games/hunger/data/dungeon_maps.json`을 생성했습니다.
+  - **사를라 농장 — 지하 납골당 (`The Undercroft`)**: **4층**(`지상` · `Undercroft upper` · `Undercroft middle` · `Undercroft lower`), 비전투 84핀, **내부 `Bishop's Crypt Key` 스폰 6곳**(Companion 3D Z고도 매핑: 상층 2 · 중층 3 · 하층 1), `Undercroft Key` 입구, `Bishop's Crypt` 전설 금고, 승강기/파괴벽/던전 퀘스트 및 검증된 MetaForge `z=3` WebP 타일(6매/층) + 오프라인 SVG 통로 백업.
+  - **자크 다리 — 자크의 별채 (`Jacques Folly`)**: **2층**(`지상` · `별채 내부`), 75핀, 내부 열쇠 스폰 **9곳**(`Bloodbox Key` ×4 · `Bloodrooms Key` ×5), `Jacques Folly Key` 입구 3곳, `Bloodbox` 금고.
+  - **어두운 숲 — 구덩이 (`The Pit`)**: **3층**(`지상` · `구덩이 상층` · `구덩이 하층`), 52핀, 내부 열쇠 스폰 **5곳**(`Ambrose's Tithe Key` ×1 · `Gold Key` ×4), `The Pit Key` 입구 2곳, `Ambrose's Tithe` 금고.
+  - `games/hunger/data/item_locations.json`에 `key_spawn` 5개 출처와 층별(`floor_id`) 던전 열쇠 스폰 20곳을 추가하고 `HA_ItemDropSource`·`HA_ItemSpawnPoint`(`floor_id`, `source_kind='key_spawn'`) 스키마를 Rust(`pa-db`)·Python(`core/item_locations.py`)·마스터 SQL에 동기화했습니다.
+- **웹 지도 층별 전환 UI (`web_ui/views/quests_map_view.js`, `web_ui/styles.css`, `pa-app/src/http_api.rs`)**:
+  - 우측 상단 MetaForge 스타일 플로팅 층 선택 드롭다운 + 1클릭 **`🔍 던전 확대`**(`box_norm` 자동 줌/센터링), 지하 선택 시 지상 지도 자동 감광(`dimmed-for-dungeon`) + 타 층 반투명 고스트 + 활성 층 타일(로컬 PNG → MetaForge `z=3` WebP → 오프라인 SVG 폴백) 렌더링, 7종 던전 전술 레이어 토글(`🚪 입구` · `🔑 열쇠 스폰` · `👑 전설 금고` · `⇅ 층 이동` · `📜 던전 퀘스트` · `🔒 잠금문` · `📦 고가 상자`) 및 `GET /api/maps/<id>/floors/<floor_id>/image` 라우트를 구현했습니다.
+
+### 3. 누적 다중 아이템 노드 검색 & 다중 노드 일괄 핑 선택 바구니 (`pa-db/src/logistics_extra.rs`, `pa-app/src/http_api.rs`, `web_ui/item_locations_ui.js`, `web_ui/app.js`, `web_ui/api.js`)
+- **네이티브 `pa-db` 컨테이너 조인 스폰 & 핫스팟 엔진 복구 (`pa-db/src/logistics_extra.rs`)**:
+  - 기존 `get_map_item_spawns_json`이 직접 스폰(`item_id = ?`)만 조회해 컨테이너 드롭 아이템과 `H1~H4` 핫스팟이 누락되던 문제를 해결해, 직접 스폰(채집·루즈·열쇠)과 `HA_ItemDropSource` 조인 컨테이너 스폰을 함께 반환하고 반경 `0.068` 밀집 핫스팟(`H1~H4`, 랜드마크·층 라벨 포함) 및 `search_location_items_json`(`name_ko`, `total_spots`, `max_drop_chance_pct`)을 완비했습니다.
+- **누적 다중 아이템 레이어 & 다중 노드 일괄 핑 (`POST /api/maps/temp-bookmarks/batch`, `POST /api/maps/bookmarks/batch`)**:
+  - 단일 `mapLootItemId`를 8색 구분 누적 **`state.mapLootLayers`**로 확장해 여러 아이템을 검색하며 계속 `+ 추가` / `+ 상위 3종 한번에 추가` / `⚡ 전체 핫스팟 일괄 핑`할 수 있습니다.
+  - 지도의 개별 스폰 점, `H1~H4` 핫스팟 배지, 던전 전술 핀(`Shift+클릭` 또는 상세 카드 `[+ 선택 바구니]`)을 연속 클릭해 **`state.selectedMapNodes`** 바구니에 모은 뒤, **`◈ 선택 N개 → HUD 임시 핑 일괄 추가`**(근접 중복 좌표 자동 제거) 또는 **`★ 영구 북마크 일괄 저장`**으로 한 번에 반영합니다.
+
 ## v4.3.2-native (`4.3.1` Audit Full P0·P1·P2 Counterexample Resolution: Cross-Profile/Revision Undo Isolation + Atomic Raid Undo + `price=0` Preservation + Per-Raid `settlement_id` + Strict Backup/Mixed-DB Guards + Map/Compass Edge Cases + `shift4` `64/64` + Unified Capability Gate) — 2026-12-26
 
 ### `HUNGER-4.3.1-review` 재평가 반례 전수 해결 (P0 5건 · P1 5건 · P2 3건)

@@ -1,7 +1,10 @@
-//! Game-agnostic Zero-Alloc Win32 Persistent DIB `SRCCOPY` Screen ROI Capturer.
-//!
-//! Avoids `IDXGIOutputDuplication` + `WDA_EXCLUDEFROMCAPTURE` DWM protected-recomposition stalls
-//! on Windows 11 24H2 while running completely outside any Python GIL.
+//! Game-agnostic Zero-Alloc Win32 Screen ROI Capturer:
+//! - Primary 3D/Disjoint path (`dxgi`): GPU `IDXGIOutputDuplication` + `CopySubresourceRegion`
+//!   tiny-ROI staging readback (zero `GDI BitBlt` desktop locks!).
+//! - Fallback / Full-Screen-Exclude path (`NativeRoiCapturer`): Persistent GDI DIB `SRCCOPY`.
+
+pub mod dxgi;
+pub use dxgi::{DxgiCaptureStatus, DxgiRoiCapturer};
 
 use std::collections::HashMap;
 use std::ffi::OsStr;

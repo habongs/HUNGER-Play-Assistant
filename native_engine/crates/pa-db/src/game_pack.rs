@@ -458,6 +458,7 @@ impl GameSpec {
 pub struct GameDataBundle {
     pub pack_dir: PathBuf,
     pub map_guides: Value,
+    pub dungeon_maps: Value,
     pub quest_chains: Value,
     pub quest_tips: Value,
     pub growth_seed: Value,
@@ -497,6 +498,7 @@ impl GameDataBundle {
         Self {
             pack_dir: pack_dir.to_path_buf(),
             map_guides: read_json("map_guides.json"),
+            dungeon_maps: read_json("dungeon_maps.json"),
             quest_chains: read_json("quest_chains.json"),
             quest_tips: read_json("quest_tips.json"),
             growth_seed: read_json("growth_seed.json"),

@@ -193,3 +193,97 @@ fn glyph_mask_cache_and_canvas_reuse_bit_exact_and_speed() {
         );
     }
 }
+
+#[test]
+fn gpu_directcomposition_and_gdi_fallback_present_and_hide() {
+    use pa_compositor::{CompositorBackendMode, NativeCompositor};
+    use pa_protocol::{AffinityPolicy, ScreenRect};
+
+    let mut comp = NativeCompositor::with_mode(CompositorBackendMode::Auto);
+    let active = comp.active_backend_name();
+    println!(
+        "[DCOMP v4.4.0] Auto compositor backend = {active} (err={:?})",
+        comp.dcomp_init_error()
+    );
+
+    let mut cv = NativeCanvas::new(320, 44);
+    cv.rounded_panel(
+        0,
+        0,
+        320,
+        44,
+        6,
+        Rgba::new(10, 20, 26, 210),
+        Some((Rgba::new(83, 242, 145, 245), 1)),
+    );
+    let rc = ScreenRect {
+        x: 40,
+        y: 40,
+        w: 320,
+        h: 44,
+    };
+
+    let t0 = Instant::now();
+    let res = comp
+        .upsert_bgra_bytes(
+            "test_compass_gpu",
+            rc,
+            245,
+            true,
+            AffinityPolicy::AutoDisjoint,
+            &cv.bgra,
+            1,
+        )
+        .expect("upsert_bgra_bytes on Auto backend");
+    let sub_us = t0.elapsed().as_micros();
+    assert_eq!(res.backend, active);
+    assert!(res.uploaded);
+    assert_eq!(res.effective_affinity, 0, "disjoint layer must use WDA_NONE(0)");
+    println!("[DCOMP v4.4.0] Initial present ({active}): {sub_us}us");
+
+    // Measure warm GPU upload + Present(0) + Commit() latency
+    let mut warm_us = Vec::with_capacity(20);
+    for seq in 2..=21u64 {
+        let ts = Instant::now();
+        let o = comp
+            .upsert_bgra_bytes(
+                "test_compass_gpu",
+                rc,
+                245,
+                true,
+                AffinityPolicy::AutoDisjoint,
+                &cv.bgra,
+                seq,
+            )
+            .expect("warm present");
+        assert!(o.uploaded);
+        warm_us.push(ts.elapsed().as_micros());
+    }
+    warm_us.sort_unstable();
+    println!(
+        "[DCOMP v4.4.0] Warm present ({active}, 320x44): p50={}us p95={}us",
+        warm_us[warm_us.len() / 2],
+        warm_us[(warm_us.len() * 95) / 100]
+    );
+
+    // Zero-upload move + instant hide
+    assert!(comp.move_layer("test_compass_gpu", 48, 44, 320, 44));
+    assert_eq!(comp.hide_all(), 1);
+
+    // Runtime switch to GDI Layered fallback must succeed cleanly
+    assert!(comp.set_backend_mode(CompositorBackendMode::GdiLayered));
+    assert_eq!(comp.active_backend_name(), "gdi_layered");
+    let gdi_res = comp
+        .upsert_bgra_bytes(
+            "test_compass_gdi",
+            rc,
+            245,
+            false,
+            AffinityPolicy::None,
+            &cv.bgra,
+            1,
+        )
+        .expect("GDI fallback upsert");
+    assert_eq!(gdi_res.backend, "gdi_layered");
+    comp.destroy_all();
+}

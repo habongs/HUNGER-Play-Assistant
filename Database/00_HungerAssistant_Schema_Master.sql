@@ -792,7 +792,7 @@ CREATE TABLE IF NOT EXISTS HA_ItemDropSource (
     source_id       INTEGER PRIMARY KEY AUTOINCREMENT,
     item_id         TEXT NOT NULL,
     source_kind     TEXT NOT NULL
-                    CHECK(source_kind IN ('container', 'gathering', 'loose', 'creature', 'vendor', 'quest')),
+                    CHECK(source_kind IN ('container', 'gathering', 'loose', 'key_spawn', 'creature', 'vendor', 'quest')),
     source_slug     TEXT NOT NULL,
     source_name_ko  TEXT NOT NULL,
     source_name_en  TEXT NOT NULL DEFAULT '',
@@ -811,11 +811,12 @@ CREATE TABLE IF NOT EXISTS HA_ItemDropSource (
 CREATE TABLE IF NOT EXISTS HA_ItemSpawnPoint (
     point_id         TEXT PRIMARY KEY,
     source_kind      TEXT NOT NULL
-                     CHECK(source_kind IN ('container', 'gathering', 'loose')),
+                     CHECK(source_kind IN ('container', 'gathering', 'loose', 'key_spawn')),
     source_slug      TEXT NOT NULL,
     source_name_ko   TEXT NOT NULL,
     item_id          TEXT NOT NULL DEFAULT '',
     map_id           TEXT NOT NULL,
+    floor_id         TEXT NOT NULL DEFAULT 'surface',
     nx               REAL NOT NULL CHECK(nx >= 0.0 AND nx <= 1.0),
     ny               REAL NOT NULL CHECK(ny >= 0.0 AND ny <= 1.0),
     spawn_chance_pct REAL CHECK(spawn_chance_pct IS NULL OR (spawn_chance_pct >= 0.0 AND spawn_chance_pct <= 100.0)),
@@ -853,6 +854,7 @@ WHERE ds.source_id = (
     ORDER BY
         CASE d2.source_kind
             WHEN 'gathering' THEN 0
+            WHEN 'key_spawn' THEN 1
             WHEN 'loose' THEN 1
             WHEN 'container' THEN 2
             WHEN 'creature' THEN 3

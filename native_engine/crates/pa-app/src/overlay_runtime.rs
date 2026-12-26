@@ -17,8 +17,9 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use pa_capture::{DxgiCaptureStatus, DxgiRoiCapturer};
 use pa_compositor::canvas::{GlyphMaskCache, NativeCanvas, Rgba};
-use pa_compositor::NativeCompositor;
+use pa_compositor::{CompositorBackendMode, NativeCompositor};
 use pa_db::{DeclaredMapDef, GameSpec, ItemEvaluation, NativeStore, PlayerMapPos};
 use pa_protocol::{AffinityPolicy, CaptureRoiSpec, ScreenRect};
 use pa_vision::{
@@ -80,6 +81,8 @@ pub struct OverlayRuntimeTelemetry {
     pub overlay_permitted: bool,
     pub map_auto_open: bool,
     pub hud_diag_mode: String,
+    pub compositor_backend: String,
+    pub capture_backend: String,
     pub compass_visible: bool,
     pub full_slot_visible: bool,
     pub full_slot_marks: usize,
@@ -94,6 +97,8 @@ pub struct OverlayRuntimeTelemetry {
     pub learned_legacy_signatures: usize,
     pub compass_frames: u64,
     pub compass_skipped_unchanged: u64,
+    pub compass_dxgi_unchanged_skips: u64,
+    pub compass_rate_limited_skips: u64,
     pub compass_hidden_empty_fov: u64,
     pub compass_submit_failures: u64,
     pub compass_capture_us: u64,
@@ -1618,6 +1623,8 @@ struct CachedOverlayConfig {
     hud_alpha: u8,
     hud_collapse_sec: u64,
     compass_enabled: bool,
+    compositor_backend_pref: String,
+    capture_backend_pref: String,
     compact_verdict: bool,
     hover_skin: String,
     radial_key_code: String,
@@ -1648,6 +1655,8 @@ impl CachedOverlayConfig {
             hud_alpha: 184,
             hud_collapse_sec: 8,
             compass_enabled: true,
+            compositor_backend_pref: "auto".into(),
+            capture_backend_pref: "auto".into(),
             compact_verdict: true,
             hover_skin: "tactical".into(),
             radial_key_code: "backslash".into(),
@@ -1735,6 +1744,8 @@ impl CachedOverlayConfig {
             .parse::<u64>()
             .unwrap_or(8);
         self.compass_enabled = st.get_setting("overlay.compass_hud.v1", "1") != "0";
+        self.compositor_backend_pref = st.get_setting("overlay.compositor_backend.v1", "auto");
+        self.capture_backend_pref = st.get_setting("overlay.capture_backend.v1", "auto");
         self.compact_verdict = st.get_setting("hover.compact_verdict.v1", "1") != "0";
         self.hover_skin = st.get_setting("overlay.hover_skin.v1", "tactical");
         self.radial_key_code = st.get_setting("overlay.radial_key.v1", "backslash");
@@ -1881,6 +1892,7 @@ struct CompassJob {
     strip_y_off: i32,
     prev_heading: Option<f32>,
     capture_only: bool,
+    capture_backend_pref: String,
 }
 
 enum ProbeJob {
@@ -1927,6 +1939,8 @@ enum VisionEvent {
         baseline_y: i32,
         capture_us: u64,
         detect_us: u64,
+        capture_backend: &'static str,
+        dxgi_unchanged: bool,
     },
     MapProbed {
         mv: Option<DetectedMapView>,
@@ -1973,8 +1987,10 @@ fn spawn_compass_worker_thread(
                 let _ = SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
             }
             let compass_detector = CompassPanoramaDetector::new();
+            let mut dxgi_cap = DxgiRoiCapturer::new();
             let mut strip_cap = DirectDibCapturer::new();
             let mut strip_buf: Vec<u8> = Vec::new();
+            let mut last_baseline_y: i32 = 76;
             while !shared.stop.load(Ordering::Relaxed) {
                 let Ok(job) = compass_rx.recv_timeout(Duration::from_millis(180)) else {
                     continue;
@@ -1982,11 +1998,35 @@ fn spawn_compass_worker_thread(
                 if shared.stop.load(Ordering::Relaxed) {
                     break;
                 }
+                let prefer_gdi = job.capture_backend_pref.eq_ignore_ascii_case("gdi_bitblt");
                 let t_cap = Instant::now();
-                let cap_ok = strip_cap.capture_bgr_into(job.cap_rect, &mut strip_buf);
+                let mut used_backend: &'static str = "gdi_bitblt";
+                let mut dxgi_unchanged = false;
+                let cap_ok = if !prefer_gdi {
+                    match dxgi_cap.capture_bgr_into(job.cap_rect, &mut strip_buf) {
+                        DxgiCaptureStatus::Fresh => {
+                            used_backend = "dxgi_duplication";
+                            true
+                        }
+                        DxgiCaptureStatus::Unchanged => {
+                            used_backend = "dxgi_duplication";
+                            dxgi_unchanged = true;
+                            false
+                        }
+                        DxgiCaptureStatus::FallbackNeeded => {
+                            strip_cap.capture_bgr_into(job.cap_rect, &mut strip_buf)
+                        }
+                    }
+                } else {
+                    strip_cap.capture_bgr_into(job.cap_rect, &mut strip_buf)
+                };
                 let cap_us = t_cap.elapsed().as_micros() as u64;
                 let mut det_us = 0u64;
-                let mut out = (None, 76);
+                let mut out = if dxgi_unchanged {
+                    (job.prev_heading, last_baseline_y)
+                } else {
+                    (None, last_baseline_y)
+                };
                 if !job.capture_only && cap_ok {
                     let t_det = Instant::now();
                     if let Some(rd) = compass_detector.detect_heading(
@@ -1998,6 +2038,7 @@ fn spawn_compass_worker_thread(
                         job.strip_y_off,
                         job.prev_heading,
                     ) {
+                        last_baseline_y = rd.baseline_y;
                         out = (Some(rd.heading_deg), rd.baseline_y);
                     }
                     det_us = t_det.elapsed().as_micros() as u64;
@@ -2008,6 +2049,8 @@ fn spawn_compass_worker_thread(
                     baseline_y: out.1,
                     capture_us: cap_us,
                     detect_us: det_us,
+                    capture_backend: used_backend,
+                    dxgi_unchanged,
                 });
             }
         })
@@ -2672,11 +2715,23 @@ pub fn spawn_native_overlay_thread(
                 event_tx,
             );
 
-            let mut compositor = NativeCompositor::new();
+            let mut compositor = NativeCompositor::with_mode(CompositorBackendMode::parse(
+                &cfg.compositor_backend_pref,
+            ));
+            if let Ok(mut tel) = shared.telemetry.lock() {
+                tel.compositor_backend = compositor.active_backend_name().into();
+                tel.capture_backend = if cfg.capture_backend_pref.eq_ignore_ascii_case("gdi_bitblt")
+                {
+                    "gdi_bitblt".into()
+                } else {
+                    "dxgi_duplication".into()
+                };
+            }
             let mut glyph_cache = GlyphMaskCache::new(512);
             let mut compass_canvas = NativeCanvas::new(512, 44);
             let mut last_compass_visual_key: Option<String> = None;
             let mut compass_layer_shown = false;
+            let mut last_compass_present_at = Instant::now() - Duration::from_secs(1);
             let mut render_only_started_at = Instant::now();
             let mut prev_diag_mode = String::from("full");
             let mut keys = RisingKeyTracker::new();
@@ -2779,6 +2834,14 @@ pub fn spawn_native_overlay_thread(
                     {
                         let prev_ep = cfg.profile_epoch;
                         cfg.refresh_from_store(&st, cur_show_q);
+                        let want_mode = CompositorBackendMode::parse(&cfg.compositor_backend_pref);
+                        if compositor.set_backend_mode(want_mode) {
+                            compass_layer_shown = false;
+                            last_compass_visual_key = None;
+                            if let Ok(mut tel) = shared.telemetry.lock() {
+                                tel.compositor_backend = compositor.active_backend_name().into();
+                            }
+                        }
                         has_full_thumb = false;
                         last_full_draw_sig = 0;
                         last_map_draw_sig = 0;
@@ -2867,17 +2930,25 @@ pub fn spawn_native_overlay_thread(
                             baseline_y,
                             capture_us,
                             detect_us,
+                            capture_backend,
+                            dxgi_unchanged,
                         } => {
                             if let Ok(mut tel) = shared.telemetry.lock() {
                                 tel.compass_capture_us = capture_us;
                                 tel.compass_detect_us = detect_us;
+                                tel.capture_backend = capture_backend.into();
+                                if dxgi_unchanged {
+                                    tel.compass_dxgi_unchanged_skips += 1;
+                                }
                             }
                             if let Some(h) = heading {
                                 target_heading = Some(h);
                                 last_baseline_y = baseline_y;
                                 last_heading_seen_at = Some(now);
-                            } else if last_heading_seen_at
-                                .is_none_or(|t| now.duration_since(t) >= Duration::from_millis(1800))
+                            } else if !dxgi_unchanged
+                                && last_heading_seen_at.is_none_or(|t| {
+                                    now.duration_since(t) >= Duration::from_millis(1800)
+                                })
                             {
                                 target_heading = None;
                                 display_heading = None;
@@ -3975,9 +4046,8 @@ pub fn spawn_native_overlay_thread(
                     Duration::from_millis(140)
                 } else if cursor_vis && auto_map_on {
                     Duration::from_millis(280)
-                } else if auto_map_on {
-                    Duration::from_millis(750)
                 } else {
+                    // Zero background AutoMap GDI BitBlt captures during pure 3D gameplay (`!cursor_vis && !m_probe_active`)!
                     Duration::from_secs(3600)
                 };
 
@@ -4989,6 +5059,7 @@ pub fn spawn_native_overlay_thread(
                             strip_y_off,
                             prev_heading: target_heading,
                             capture_only: diag_mode == "capture_only",
+                            capture_backend_pref: cfg.capture_backend_pref.clone(),
                         });
                     }
 
@@ -5079,7 +5150,9 @@ pub fn spawn_native_overlay_thread(
                             {
                                 let delta = shortest_angle_delta(*b_deg, cur_deg);
                                 if delta.abs() <= 72.0 {
-                                    let px = (cx as f32 + delta * px_per_deg).round() as i32;
+                                    // Quantize to 2px horizontal steps to prevent 1px jitter uploads while keeping turning silky
+                                    let raw_px = (cx as f32 + delta * px_per_deg).round() as i32;
+                                    let px = (raw_px / 2) * 2;
                                     let aligned = delta.abs() <= 6.0;
                                     let pill = format!("{lbl} {meters}m");
                                     visible_pills.push((px, aligned, pill, col_hex.clone()));
@@ -5125,7 +5198,22 @@ pub fn spawn_native_overlay_thread(
                                 tel.hud_diag_mode = diag_mode;
                                 tel.compass_skipped_unchanged += 1;
                             }
-                            thread::sleep(Duration::from_millis(12));
+                            thread::sleep(Duration::from_millis(16));
+                            continue;
+                        }
+
+                        // Clean 30 Hz presentation pacing cap (`33ms`) eliminates 83 Hz exponential-decay
+                        // upload spam on an 11.7 Hz heading sensor while keeping GPU DirectComposition crisp!
+                        if compass_layer_shown
+                            && now.duration_since(last_compass_present_at)
+                                < Duration::from_millis(33)
+                        {
+                            if let Ok(mut tel) = shared.telemetry.lock() {
+                                tel.compass_visible = true;
+                                tel.display_heading = Some(cur_deg);
+                                tel.compass_rate_limited_skips += 1;
+                            }
+                            thread::sleep(Duration::from_millis(16));
                             continue;
                         }
 
@@ -5221,11 +5309,13 @@ pub fn spawn_native_overlay_thread(
 
                         if let Ok(mut tel) = shared.telemetry.lock() {
                             tel.hud_diag_mode = diag_mode;
+                            tel.compositor_backend = compositor.active_backend_name().into();
                             tel.player_position_known = cfg.player_pos_known;
                             tel.compass_render_us = render_us;
                             tel.compass_submit_us = submit_us;
                             if sub_res.is_ok() {
                                 compass_layer_shown = true;
+                                last_compass_present_at = now;
                                 tel.compass_visible = true;
                                 tel.display_heading = Some(cur_deg);
                                 tel.compass_frames += 1;
@@ -5244,7 +5334,7 @@ pub fn spawn_native_overlay_thread(
                             tel.player_position_known = cfg.player_pos_known;
                         }
                     }
-                    thread::sleep(Duration::from_millis(12));
+                    thread::sleep(Duration::from_millis(16));
                     continue;
                 }
 
