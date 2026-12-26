@@ -844,7 +844,9 @@ class PhaseB2AndPhaseCNativeEngineTests(unittest.TestCase):
                         pass
                 self.assertIsNotNone(health)
                 assert health is not None
-                self.assertEqual(health["version"], "4.3.1-native")
+                repo_root = Path(__file__).resolve().parent
+                expected_ver = (repo_root / "VERSION").read_text(encoding="utf-8").strip() + "-native"
+                self.assertEqual(health["version"], expected_ver)
 
                 # 1) Fresh starter catalog prices > 0 & offset pagination works
                 code_p0, page0 = _req(f"{base}/api/items?limit=10&offset=0")
@@ -956,10 +958,53 @@ class PhaseB2AndPhaseCNativeEngineTests(unittest.TestCase):
                 self.assertEqual((c_r1, c_r2), (200, 200))
                 self.assertFalse(r1.get("idempotent_replay", True))
                 self.assertTrue(r2.get("idempotent_replay", False))
+                self.assertIsNotNone(r1.get("raid_id"))
+                self.assertEqual(r1.get("raid_id"), r2.get("raid_id"))
                 _, raids_list = _req(f"{base}/api/economy/raids")
                 self.assertEqual(len(raids_list["raids"]), 1)
 
-                # 5) Foreign backup rejected with 400
+                # 4b) 4.3.1 audit P0 (#01): cross-profile undo & stale expected_revision -> 409,
+                #     dedicated /api/triage/undo atomically restores stash + bag + deletes HA_raids!
+                c_bad_rev, _ = _req(
+                    f"{base}/api/items/{first_iid}/stock",
+                    "PATCH",
+                    {"expected_profile_id": pid_b, "expected_revision": "bad-rev", "stash": 66},
+                )
+                self.assertEqual(c_bad_rev, 409)
+                c_cross_sync_undo, _ = _req(
+                    f"{base}/api/stash/sync-undo",
+                    "POST",
+                    {"expected_profile_id": pid_a, "expected_game_id": "hunger"},
+                )
+                self.assertEqual(c_cross_sync_undo, 409)
+                c_cross_raid_undo, _ = _req(
+                    f"{base}/api/triage/undo",
+                    "POST",
+                    {"expected_profile_id": pid_a, "expected_game_id": "hunger"},
+                )
+                self.assertEqual(c_cross_raid_undo, 409)
+                _, h_before_undo = _req(f"{base}/api/health")
+                c_good_undo, good_undo = _req(
+                    f"{base}/api/triage/undo",
+                    "POST",
+                    {
+                        "expected_profile_id": pid_b,
+                        "expected_game_id": "hunger",
+                        "expected_revision": h_before_undo["db_revision"],
+                        "expected_raid_id": r1["raid_id"],
+                    },
+                )
+                self.assertEqual(c_good_undo, 200)
+                self.assertEqual(good_undo.get("deleted_raids"), 1)
+                self.assertEqual(good_undo["triage"]["bag_total_units"], 7)
+
+                # 5) Foreign backup & empty metadata-only replace backup rejected with 400
+                c_ebak, _ = _req(
+                    f"{base}/api/backup/import",
+                    "POST",
+                    {"mode": "replace", "backup": {"format": "play_assistant.personal_backup.v1", "game_id": "hunger"}},
+                )
+                self.assertEqual(c_ebak, 400)
                 _, bak = _req(f"{base}/api/backup/export")
                 bak["game_id"] = "tarkov"
                 c_fbak, _ = _req(
@@ -969,11 +1014,11 @@ class PhaseB2AndPhaseCNativeEngineTests(unittest.TestCase):
                 )
                 self.assertEqual(c_fbak, 400)
 
-                # 6) HUD Diagnostics A/B mode switch & stage latency telemetry keys
+                # 6) HUD Diagnostics A/B mode switch, reset_counters & stage latency telemetry keys
                 c_hd, hd = _req(
                     f"{base}/api/diagnostics/hud",
                     "POST",
-                    {"mode": "compass_only"},
+                    {"mode": "compass_only", "reset_counters": True},
                 )
                 self.assertEqual(c_hd, 200)
                 self.assertEqual(hd.get("hud_diag_mode"), "compass_only")
@@ -996,9 +1041,12 @@ class PhaseB2AndPhaseCNativeEngineTests(unittest.TestCase):
                     "matcher_chroma_rejects",
                 ):
                     self.assertIn(k, tel)
+                self.assertEqual(tel["map_pins_uploads"], 0)
+                self.assertEqual(tel["map_patch_probes"], 0)
                 _req(f"{base}/api/diagnostics/hud", "POST", {"mode": "full"})
 
-                # 7) `/api/hub/acknowledge` directly switches live store to `tarkov` (character_key == "")
+                # 7) `/api/hub/acknowledge` switches live store to `tarkov`:
+                #    verify P2 capability gates (403 on unsupported maps/growth/briefing) + full lifecycle E2E (#18)!
                 c_ack, ack = _req(
                     f"{base}/api/hub/acknowledge",
                     "POST",
@@ -1010,6 +1058,51 @@ class PhaseB2AndPhaseCNativeEngineTests(unittest.TestCase):
                 self.assertEqual(h_tk["game"]["game_id"], "tarkov")
                 _, tk_profs = _req(f"{base}/api/profiles")
                 self.assertEqual(tk_profs["profiles"][0]["character_key"], "")
+
+                c_tk_br, _ = _req(f"{base}/api/briefing")
+                c_tk_gr, _ = _req(f"{base}/api/growth")
+                c_tk_mp, _ = _req(f"{base}/api/maps/sarlat_farm/pins")
+                self.assertEqual((c_tk_br, c_tk_gr, c_tk_mp), (403, 403, 403))
+
+                _, tk_items = _req(f"{base}/api/items")
+                tk_iid = tk_items["items"][0]["item_id"]
+                c_tk_st, _ = _req(
+                    f"{base}/api/items/{tk_iid}/stock",
+                    "PATCH",
+                    {"expected_game_id": "tarkov", "stash": 1, "bag": 3, "safe_pocket": 2},
+                )
+                self.assertEqual(c_tk_st, 200)
+                c_tk_die, tk_die = _req(
+                    f"{base}/api/triage/settle",
+                    "POST",
+                    {"expected_game_id": "tarkov", "outcome": "died", "settlement_id": "e2e-tk-die-1"},
+                )
+                self.assertEqual(c_tk_die, 200)
+                self.assertEqual(tk_die["triage"]["bag_total_units"], 0)
+                self.assertEqual(tk_die["triage"]["safe_pocket_total_units"], 2)
+                c_tk_undo, tk_undo = _req(
+                    f"{base}/api/triage/undo",
+                    "POST",
+                    {"expected_game_id": "tarkov", "expected_settlement_id": "e2e-tk-die-1"},
+                )
+                self.assertEqual(c_tk_undo, 200)
+                self.assertEqual(tk_undo["triage"]["bag_total_units"], 3)
+                _, tk_bak = _req(f"{base}/api/backup/export")
+                self.assertEqual(tk_bak.get("game_id"), "tarkov")
+                c_tk_imp, _ = _req(
+                    f"{base}/api/backup/import",
+                    "POST",
+                    {"mode": "replace", "backup": tk_bak},
+                )
+                self.assertEqual(c_tk_imp, 200)
+
+                # Static guard on Web UI capability gate & non-deterministic per-attempt settlement_id
+                app_js = (repo_root / "web_ui" / "app.js").read_text(encoding="utf-8")
+                stash_js = (repo_root / "web_ui" / "views" / "stash_view.js").read_text(encoding="utf-8")
+                self.assertIn("isViewAllowed", app_js)
+                self.assertIn("const allowed = visibleNavItems()", app_js)
+                self.assertIn("acquireSettlementId", stash_js)
+                self.assertNotIn("makeSettlementId", stash_js)
 
                 _req(f"{base}/api/system/shutdown", "POST", {})
                 proc.wait(timeout=3.0)

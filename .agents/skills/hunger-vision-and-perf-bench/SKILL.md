@@ -43,10 +43,11 @@ Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:4173/api/diagnostics/hud" 
 
 오버레이(`native_engine/crates/pa-compositor`, `pa-vision`, `pa-app/src/overlay_runtime.rs` 및 Python 하위 호환 `core/overlay_engine.py`, `hover_border.py`, `full_slot_overlay.py`, `map_overlay.py`, `compass_overlay.py`) 수정 시 아래 5가지를 반드시 검증합니다:
 
-1. **기하학적 캡처 친화도 (`AutoDisjoint` vs `Exclude`) & 중복 합성 억제**:
-   - 활성 `CaptureRoi`(예: 최상단 `compass_strip`)와 기하학적으로 겹치지 않는 소형 레이어(`compass_hud` 등)는 `AutoDisjoint` → `WDA_NONE(0x00)`을 유지해 Windows 11 DWM 보호 표면 재합성 부하를 피합니다.
-   - 전체 화면 캡처 ROI와 겹치는 레이어(`full_slot`, `hover_border`, `hover_card`, `map_pins`, `growth_scan`, `hotkey_hud`)는 `WDA_EXCLUDEFROMCAPTURE(0x11)`를 적용해 자신의 테두리·카드를 게임 화면 변화로 오인(깜빡임)하지 않도록 차단합니다. (이 속성으로 인해 화면 녹화 영상에는 `0x11` 레이어가 찍히지 않는 것이 정상 동작임)
-   - 동일한 양자화 시각 상태 프레임에서는 `UpdateLayeredWindow`와 중복 `ShowWindow` 호출이 생략(`ulw_skipped_frames` 증가)되는지 확인합니다.
+1. **기하학적 캡처 친화도 (`WDA_NONE(0)` vs `AutoDisjoint` vs `Exclude`) & 중복 합성 억제**:
+   - **나침반 HUD(`compass_hud`) · 코너 단축키 HUD(`hotkey_hud`)**: `AffinityPolicy::AutoDisjoint`를 사용하여 활성 `CaptureRoi`(최상단 `compass_strip`)와 겹치지 않는 동안 `WDA_NONE(0x00)`을 유지해 Windows 11 DWM 보호 표면 재합성 부하를 피합니다.
+   - **원정 지도 3-레이어(`map_pins`, `map_status`, `map_hover`)**: `AffinityPolicy::None`(`WDA_NONE(0x00)`) + 타이트 바운딩 박스 + `overlay_mask_rects` 픽셀 마스킹으로 DWM 보호 표면 및 전체 화면 재업로드 비용을 제거합니다. (핀/호버 영역은 자체 마스킹되어 플레이어 화살표·변화 감지를 오염시키지 않음)
+   - **인벤토리/성장 계층(`full_slot`, `hover_border`, `hover_card`, `growth_scan`)**: 전체 화면 인벤토리 캡처와 겹치므로 `WDA_EXCLUDEFROMCAPTURE(0x11)`를 유지해 자신의 테두리·카드를 게임 화면 변화로 오인(깜빡임)하지 않도록 차단합니다.
+   - 동일한 양자화 시각 상태 프레임에서는 `UpdateLayeredWindow`와 중복 `ShowWindow` 호출이 생략되는지 `/api/diagnostics/hud`의 실제 지표(`compass_skipped_unchanged`, `compass_hidden_empty_fov`, `compass_capture_us`, `compass_detect_us`, `compass_render_us`, `compass_submit_us`, `map_indicator_probes`, `map_patch_probes`, `map_full_captures`, `map_pins_uploads`, `map_drag_moves`, `matcher_queries`, `matcher_chroma_rejects`)로 확인합니다.
 2. **포커스 · 클릭 통과**: `WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW` 스타일이 유지되어 게임 입력을 가로채지 않는지 확인.
 3. **즉시 숨김(`<15ms` `SW_HIDE`)**: `F6`, `Esc`, 지도 `M`, 인벤토리 `Tab`, 게임 창 비활성화, 프로필 전환 시 잔상 없이 `<15ms` 이내 즉시 숨겨지고 유휴 캡처·OCR이 중지되며, 시야 내 나침반 마커가 0개일 때 `compass_hud`가 `SW_HIDE` 상태인지 확인.
 4. **창고 `?` 미인식 · 색조 오인식(`tint`) 차단 및 도안 구분 점검 (`pa-vision/src/matcher.rs`)**:

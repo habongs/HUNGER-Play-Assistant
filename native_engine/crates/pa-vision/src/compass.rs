@@ -1,4 +1,4 @@
-//! Pure-Rust 360° Top Compass Panorama Detector (`< 0.35 ms`, Zero OCR).
+//! Pure-Rust 360° Top Compass Panorama Detector (~1.55 ms median on 1080p Release, Zero OCR).
 //!
 //! Reads top-center compass cardinal glyphs (`북 · 북동 · 동 · 남동 · 남 · 남서 · 서 · 북서`) via
 //! bilateral neutral-white stroke extraction + 720-angle cosine-tapered NCC lattice vote.

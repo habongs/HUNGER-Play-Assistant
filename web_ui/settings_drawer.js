@@ -48,6 +48,7 @@ export async function renderSettingsDrawer({
     state.translationHistory = transHist;
 
     const overlayAllowed = state.health?.game?.overlay_permitted !== false;
+    const hasCharacters = state.health?.game?.rules?.has_characters !== false;
     const sampleCount = samp?.total ?? 0;
     const pfRows = (preflight?.checks || [])
       .map((c) => {
@@ -326,18 +327,21 @@ export async function renderSettingsDrawer({
 
       <div class="settings-section">
         <div class="row-between" style="margin-bottom:6px">
-          <h3 style="margin:0">보유 캐릭터 프로필 관리 (${(state.profiles || []).length}개)</h3>
+          <h3 style="margin:0">${hasCharacters ? "보유 캐릭터 프로필 관리" : "보유 프로필 관리"} (${(state.profiles || []).length}개)</h3>
           <span class="muted" style="font-size:11px">최소 1개 유지</span>
         </div>
         <div style="display:flex; flex-direction:column; gap:6px; margin-bottom:12px">
           ${(state.profiles || [])
             .map((p) => {
               const canDel = (state.profiles || []).length > 1;
+              const metaSub = hasCharacters && p.character_key
+                ? `ID #${p.profile_id} · ${esc(p.character_key)} Lv.${p.character_level}`
+                : `ID #${p.profile_id} · Lv.${p.character_level}`;
               return `
                 <div class="row-between" style="padding:6px 8px; border:1px solid var(--border); border-radius:8px; gap:8px">
                   <div style="display:flex; flex-direction:column; gap:2px; min-width:0">
                     <strong style="font-size:12.5px; color:${p.is_active ? "var(--green)" : "var(--text-0)"}">${esc(p.display_tag || p.profile_name)}</strong>
-                    <span class="muted mono" style="font-size:11px">ID #${p.profile_id} · ${esc(p.character_key)} Lv.${p.character_level}</span>
+                    <span class="muted mono" style="font-size:11px">${metaSub}</span>
                   </div>
                   <div class="chip-row" style="gap:6px; flex-shrink:0">
                     ${
@@ -361,20 +365,24 @@ export async function renderSettingsDrawer({
             })
             .join("")}
         </div>
-        <h3>새 캐릭터 프로필 추가</h3>
+        <h3>${hasCharacters ? "새 캐릭터 프로필 추가" : "새 프로필 추가"}</h3>
         <div style="display:flex; flex-direction:column; gap:8px">
-          <input id="np-name" class="text-input" placeholder="프로필 별명 (예: 부캐 에바)" />
-          <div style="display:grid; grid-template-columns:1fr 90px; gap:8px">
-            <select id="np-char" class="select-input">
-              <option value="gabriel">가브리엘</option>
-              <option value="eva">에바</option>
-              <option value="hugo">휴고</option>
-              <option value="marie">마리</option>
-              <option value="otto">오토</option>
-              <option value="serine">세린</option>
-            </select>
-            <input id="np-lvl" class="text-input mono" type="number" min="1" max="100" value="1" />
-          </div>
+          <input id="np-name" class="text-input" placeholder="${hasCharacters ? "프로필 별명 (예: 부캐 에바)" : "프로필 별명 (예: 시즌 2 · 솔로)"}" />
+          ${
+            hasCharacters
+              ? `<div style="display:grid; grid-template-columns:1fr 90px; gap:8px">
+                  <select id="np-char" class="select-input">
+                    <option value="gabriel">가브리엘</option>
+                    <option value="eva">에바</option>
+                    <option value="hugo">휴고</option>
+                    <option value="marie">마리</option>
+                    <option value="otto">오토</option>
+                    <option value="serine">세린</option>
+                  </select>
+                  <input id="np-lvl" class="text-input mono" type="number" min="1" max="100" value="1" />
+                </div>`
+              : `<input id="np-lvl" class="text-input mono" type="number" min="1" max="100" value="1" placeholder="레벨" />`
+          }
           <button type="button" class="btn btn-ghost" id="btn-create-prof">프로필 생성</button>
         </div>
       </div>
@@ -569,7 +577,7 @@ export async function renderSettingsDrawer({
       try {
         await api.createProfile({
           profile_name: document.getElementById("np-name").value.trim(),
-          character_key: document.getElementById("np-char").value,
+          character_key: hasCharacters ? (document.getElementById("np-char")?.value || "") : "",
           character_level: Number(document.getElementById("np-lvl").value || 1),
         });
         toast("새 프로필을 생성했습니다.");

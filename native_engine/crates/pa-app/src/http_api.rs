@@ -400,6 +400,16 @@ fn dispatch_api(
         }
         (&Method::Get, "/api/briefing") => {
             let mut st = store.lock().unwrap();
+            if !st.spec.supports("maps") {
+                return (
+                    403,
+                    json!({
+                        "error": format!("현재 게임 팩('{}')은 원정 지도 브리핑을 지원하지 않습니다.", st.spec.display_name),
+                        "supported": false,
+                        "capability": "maps",
+                    }),
+                );
+            }
             st.sync_if_external_changed();
             (200, st.build_briefing_json())
         }
@@ -612,11 +622,24 @@ fn dispatch_api(
         // ---------------------------------------------------------------------
         (&Method::Get, "/api/growth") | (&Method::Get, "/api/growth/mastery-plan") => {
             let mut st = store.lock().unwrap();
+            if !st.spec.supports("growth") {
+                return (
+                    403,
+                    json!({
+                        "error": format!("현재 게임 팩('{}')은 캐릭터 성장/숙련 기능을 지원하지 않습니다.", st.spec.display_name),
+                        "supported": false,
+                        "capability": "growth",
+                    }),
+                );
+            }
             st.sync_if_external_changed();
             (200, st.build_full_growth_json())
         }
         (&Method::Post, "/api/growth/build") => {
             let st = store.lock().unwrap();
+            if !st.spec.supports("growth") {
+                return (403, json!({"error": "현재 게임 팩은 성장 빌드를 지원하지 않습니다.", "supported": false, "capability": "growth"}));
+            }
             let bid = body
                 .get("build_id")
                 .and_then(Value::as_str)
@@ -627,6 +650,9 @@ fn dispatch_api(
         }
         (&Method::Post, "/api/growth/weapon-pref") => {
             let st = store.lock().unwrap();
+            if !st.spec.supports("growth") {
+                return (403, json!({"error": "현재 게임 팩은 성장 빌드를 지원하지 않습니다.", "supported": false, "capability": "growth"}));
+            }
             let pid = st.active_profile().profile_id;
             let wp = body
                 .get("weapon_pref")
@@ -638,6 +664,9 @@ fn dispatch_api(
         }
         (&Method::Post, "/api/growth/xp") => {
             let st = store.lock().unwrap();
+            if !st.spec.supports("growth") {
+                return (403, json!({"error": "현재 게임 팩은 성장/경험치 기능을 지원하지 않습니다.", "supported": false, "capability": "growth"}));
+            }
             let lvl = body.get("level").and_then(Value::as_i64);
             let cur_xp = body.get("current_xp").and_then(Value::as_i64);
             let nxt_xp = body.get("next_xp").and_then(Value::as_i64);
@@ -649,6 +678,9 @@ fn dispatch_api(
         }
         (&Method::Patch, "/api/growth/skill") => {
             let st = store.lock().unwrap();
+            if !st.spec.supports("growth") {
+                return (403, json!({"error": "현재 게임 팩은 숙련 스킬 기능을 지원하지 않습니다.", "supported": false, "capability": "growth"}));
+            }
             let sid = body.get("skill_id").and_then(Value::as_str).unwrap_or("");
             let rk = body.get("rank").and_then(Value::as_i64).unwrap_or(0).max(0);
             st.set_skill_rank_single(sid, rk);
@@ -657,6 +689,9 @@ fn dispatch_api(
         }
         (&Method::Get, "/api/professions") | (&Method::Get, "/api/professions/materials") => {
             let st = store.lock().unwrap();
+            if !st.spec.supports("professions") {
+                return (403, json!({"error": "현재 게임 팩은 직업 제작 기능을 지원하지 않습니다.", "supported": false, "capability": "professions"}));
+            }
             (200, st.build_profession_materials_json())
         }
         (&Method::Post, "/api/professions") => {
@@ -746,12 +781,18 @@ fn dispatch_api(
         }
         (&Method::Get, "/api/cosmetics") => {
             let st = store.lock().unwrap();
+            if !st.spec.supports("cosmetics") {
+                return (403, json!({"error": "현재 게임 팩은 외형/스킨 기능을 지원하지 않습니다.", "supported": false, "capability": "cosmetics"}));
+            }
             let ck = q.get("character_key").map(String::as_str).filter(|s| !s.is_empty());
             let list = st.list_cosmetics_vec(ck);
             (200, json!({"cosmetics": list, "schemas": list}))
         }
         (&Method::Post, "/api/cosmetics") => {
             let st = store.lock().unwrap();
+            if !st.spec.supports("cosmetics") {
+                return (403, json!({"error": "현재 게임 팩은 외형/스킨 기능을 지원하지 않습니다.", "supported": false, "capability": "cosmetics"}));
+            }
             match st.save_cosmetic_from_body(body) {
                 Ok(val) => {
                     overlay.reload_templates.store(true, Ordering::Release);
@@ -803,17 +844,17 @@ fn dispatch_api(
             }
         }
         (&Method::Post, "/api/stash/sync-commit") => {
-            let res = store.lock().unwrap().commit_stash_sync();
-            match res {
+            let mut st = store.lock().unwrap();
+            match st.commit_stash_sync_checked(body) {
                 Ok(val) => (200, val),
-                Err(e) => (400, json!({"error": e})),
+                Err(e) => (e.http_status(), json!({"error": e.message()})),
             }
         }
         (&Method::Post, "/api/stash/sync-undo") => {
-            let res = store.lock().unwrap().undo_stash_sync();
-            match res {
+            let mut st = store.lock().unwrap();
+            match st.undo_stash_sync_checked(body) {
                 Ok(val) => (200, val),
-                Err(e) => (400, json!({"error": e})),
+                Err(e) => (e.http_status(), json!({"error": e.message()})),
             }
         }
         (&Method::Get, "/api/mirror/board") => {
@@ -845,6 +886,13 @@ fn dispatch_api(
                 Err(e) => (e.http_status(), json!({"error": e.message()})),
             }
         }
+        (&Method::Post, "/api/triage/undo") => {
+            let mut st = store.lock().unwrap();
+            match st.undo_last_raid_settlement_checked(body) {
+                Ok(val) => (200, val),
+                Err(e) => (e.http_status(), json!({"error": e.message()})),
+            }
+        }
         (&Method::Get, "/api/economy/raids") => {
             let st = store.lock().unwrap();
             let lim = q
@@ -871,6 +919,9 @@ fn dispatch_api(
         // ---------------------------------------------------------------------
         (&Method::Post, "/api/maps/pin-override") => {
             let st = store.lock().unwrap();
+            if !st.spec.supports("maps") {
+                return (403, json!({"error": "현재 게임 팩은 원정 지도 기능을 지원하지 않습니다.", "supported": false, "capability": "maps"}));
+            }
             let mid = body
                 .get("map_id")
                 .and_then(Value::as_str)
@@ -1356,8 +1407,24 @@ fn dispatch_api(
                     tel.compass_skipped_unchanged = 0;
                     tel.compass_hidden_empty_fov = 0;
                     tel.compass_submit_failures = 0;
+                    tel.compass_capture_us = 0;
+                    tel.compass_detect_us = 0;
+                    tel.compass_render_us = 0;
+                    tel.compass_submit_us = 0;
                     tel.map_indicator_probes = 0;
+                    tel.map_patch_probes = 0;
                     tel.map_full_captures = 0;
+                    tel.map_pins_uploads = 0;
+                    tel.map_pins_render_us = 0;
+                    tel.map_pins_submit_us = 0;
+                    tel.map_drag_moves = 0;
+                    tel.matcher_queries = 0;
+                    tel.matcher_center_hits = 0;
+                    tel.matcher_shift_retries = 0;
+                    tel.matcher_chroma_rejects = 0;
+                    tel.hover_hits = 0;
+                    tel.stash_scans = 0;
+                    tel.growth_scans = 0;
                 }
             }
             let tel = overlay.telemetry.lock().unwrap().clone();
@@ -1636,6 +1703,9 @@ fn dispatch_api(
                 if segs.len() >= 5 {
                     let mid = url_decode(segs[3]);
                     let mut st = store.lock().unwrap();
+                    if !st.spec.supports("maps") {
+                        return (403, json!({"error": "현재 게임 팩은 원정 지도 기능을 지원하지 않습니다.", "supported": false, "capability": "maps"}));
+                    }
                     st.active_map_id = mid.clone();
                     return (200, st.build_map_pins_json(&mid));
                 }
@@ -1676,10 +1746,20 @@ fn dispatch_api(
                         let lck = body.get("locked").and_then(Value::as_bool);
                         let rec = body.get("recipe_known").and_then(Value::as_bool);
                         let mut st = store.lock().unwrap();
+                        if !st.spec.rules.has_safe_pocket && sp.flatten().unwrap_or(0) > 0 {
+                            return (
+                                400,
+                                json!({"error": format!("현재 게임 팩('{}')은 안전 포켓/금고 기능을 지원하지 않습니다.", st.spec.display_name)}),
+                            );
+                        }
+                        let eff_sp = if st.spec.rules.has_safe_pocket { sp } else { None };
+                        if let Err(e) = st.validate_mutation_context(body) {
+                            return (e.http_status(), json!({"error": e.message()}));
+                        }
                         return match st.update_item_stock_and_pref_checked(
-                            exp_pid, exp_gid, &iid, stash, bag, sp, lck, tgt, rec,
+                            exp_pid, exp_gid, &iid, stash, bag, eff_sp, lck, tgt, rec,
                         ) {
-                            Ok(()) => (200, json!({"ok": true, "item_id": iid})),
+                            Ok(()) => (200, json!({"ok": true, "item_id": iid, "db_revision": st.current_db_revision()})),
                             Err(e) => (e.http_status(), json!({"error": e.message()})),
                         };
                     }
@@ -1706,10 +1786,13 @@ fn dispatch_api(
                         };
                         let rec = body.get("recipe_known").and_then(Value::as_bool);
                         let mut st = store.lock().unwrap();
+                        if let Err(e) = st.validate_mutation_context(body) {
+                            return (e.http_status(), json!({"error": e.message()}));
+                        }
                         return match st.update_item_stock_and_pref_checked(
                             exp_pid, exp_gid, &iid, None, None, None, lck, tgt, rec,
                         ) {
-                            Ok(()) => (200, json!({"ok": true, "item_id": iid})),
+                            Ok(()) => (200, json!({"ok": true, "item_id": iid, "db_revision": st.current_db_revision()})),
                             Err(e) => (e.http_status(), json!({"error": e.message()})),
                         };
                     }

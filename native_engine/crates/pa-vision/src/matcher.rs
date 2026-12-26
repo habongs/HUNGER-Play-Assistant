@@ -662,7 +662,7 @@ impl NativeIconLibrary {
             }
             let cdiff = exposure_chroma_diff(q_raw, &tmpl.raw_masked, is_hover);
             if cdiff > MAX_COLOR_DIFF {
-                if dot >= 0.84 {
+                if dot >= 0.92 {
                     high_dot_chroma_rejected = true;
                 }
                 continue;
@@ -754,7 +754,7 @@ impl NativeIconLibrary {
                 let best_unshifted = scores.values().copied().fold(0.0f32, f32::max);
                 if best_unshifted >= 0.88 {
                     self.stat_center_hits.fetch_add(1, AtomicOrdering::Relaxed);
-                } else if center_raw_dot >= 0.36 && !(best_unshifted < 0.72 && center_chroma_rej) {
+                } else if center_raw_dot >= 0.25 && !(best_unshifted < 0.72 && center_chroma_rej) {
                     self.stat_shift_retries.fetch_add(1, AtomicOrdering::Relaxed);
                     // Pass 1: 4 cardinal `±2px` shifts (resolves 1D/2D axis shifts in 4 checks instead of 12!)
                     for &(dx, dy) in &[(-2, 0), (2, 0), (0, -2), (0, 2)] {
@@ -773,8 +773,20 @@ impl NativeIconLibrary {
                             );
                         }
                     }
-                    let best_after_cardinal = scores.values().copied().fold(0.0f32, f32::max);
-                    if best_after_cardinal < 0.88 {
+                    let is_confident = |m: &HashMap<&str, f32>, min_sc: f32, min_mg: f32| -> bool {
+                        let mut top1 = 0.0f32;
+                        let mut top2 = 0.0f32;
+                        for &sc in m.values() {
+                            if sc > top1 {
+                                top2 = top1;
+                                top1 = sc;
+                            } else if sc > top2 {
+                                top2 = sc;
+                            }
+                        }
+                        top1 >= min_sc && (top1 - top2) >= min_mg
+                    };
+                    if !is_confident(&scores, 0.88, self.min_margin) {
                         for &(dx, dy) in &[
                             (-2, -2),
                             (2, -2),
@@ -799,6 +811,27 @@ impl NativeIconLibrary {
                                     &su,
                                     is_hover,
                                     0.010,
+                                    &mut scores,
+                                );
+                            }
+                        }
+                    }
+                    if !is_confident(&scores, 0.88, self.min_margin) {
+                        for &(dx, dy) in &[(-4, 0), (4, 0), (0, -4), (0, 4)] {
+                            let sh80 = shift_patch_80(&patch80, dx, dy);
+                            let sh36 = resize_bgr_area(&sh80, 80, 80, self.sq_size, self.sq_size);
+                            if let Some((sr, su)) = extract_fused_features(
+                                &sh36,
+                                self.sq_size,
+                                self.sq_size,
+                                &self.sq_mask,
+                            ) {
+                                let _ = Self::score_bank(
+                                    &self.sq_templates,
+                                    &sr,
+                                    &su,
+                                    is_hover,
+                                    0.012,
                                     &mut scores,
                                 );
                             }

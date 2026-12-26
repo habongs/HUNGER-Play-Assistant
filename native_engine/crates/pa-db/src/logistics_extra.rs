@@ -813,6 +813,18 @@ impl NativeStore {
             "verify_needed": verify_needed,
         });
 
+        let undo_log_raw = self.get_setting(&format!("stash.raid_undo_log.p{pid}.v1"), "[]");
+        let undo_entries: Vec<Value> = serde_json::from_str(&undo_log_raw).unwrap_or_default();
+        let last_undoable = undo_entries.last().map(|e| {
+            json!({
+                "kind": e["kind"],
+                "batch_id": e["batch_id"],
+                "raid_id": e["raid_id"],
+                "settlement_id": e["settlement_id"],
+                "outcome": e["outcome"],
+            })
+        });
+
         json!({
             "profile_id": pid,
             "triage_signature": triage_signature,
@@ -821,6 +833,9 @@ impl NativeStore {
             "bag_item_types": total_bag_items,
             "bag_total_units": bag_total_units,
             "safe_pocket_total_units": safe_pocket_total_units,
+            "can_undo_raid": !undo_entries.is_empty(),
+            "undoable_raid_count": undo_entries.len(),
+            "last_undoable_settlement": last_undoable,
             "counts": counts,
             "buckets": buckets,
             "turn_in": turn_in,
@@ -876,7 +891,16 @@ impl NativeStore {
             .conn
             .transaction()
             .map_err(|e| ApiMutationError::Internal(format!("반출 트랜잭션 시작 실패: {e}")))?;
+        let sp_key = format!("stash.safe_pocket.p{pid}.v1");
+        let before_sp_json: String = tx
+            .query_row("SELECT v FROM settings WHERE k=?1", params![sp_key], |r| r.get(0))
+            .optional()
+            .map_err(|e| ApiMutationError::Internal(e.to_string()))?
+            .unwrap_or_else(|| "{}".into());
+
         let mut moved = 0usize;
+        let mut stash_changes: Vec<Value> = Vec::new();
+        let mut bag_changes: Vec<Value> = Vec::new();
         for (iid, ev) in &evals {
             let bag_q = ev.bag_qty.unwrap_or(0);
             if bag_q <= 0 {
@@ -904,12 +928,6 @@ impl NativeStore {
             let next_st = prev_st + deposit_q;
             let rem_bag = (bag_q - deposit_q).max(0);
             tx.execute(
-                "INSERT OR REPLACE INTO HA_InventoryChange(batch, profile_id, place, item_id, before_qty, after_qty, seen, source, automatic, undone)
-                 VALUES(?1, ?2, 'stash', ?3, ?4, ?5, datetime('now'), 'triage_deposit', 0, 0)",
-                params![batch_id, pid, iid, ev.stash_qty, next_st],
-            )
-            .map_err(|e| ApiMutationError::Internal(format!("반출 이력 기록 실패: {e}")))?;
-            tx.execute(
                 "INSERT OR REPLACE INTO HA_StashInventory(profile_id, item_id, location, owned_qty, source, updated_at)
                  VALUES(?1, ?2, 'stash', ?3, 'triage_deposit', datetime('now'))",
                 params![pid, iid, next_st],
@@ -921,7 +939,40 @@ impl NativeStore {
                 params![pid, iid, rem_bag],
             )
             .map_err(|e| ApiMutationError::Internal(format!("가방 차감 실패: {e}")))?;
+            stash_changes.push(json!({"item_id": iid, "before": ev.stash_qty, "after": next_st}));
+            bag_changes.push(json!({"item_id": iid, "before": ev.bag_qty, "after": rem_bag}));
             moved += 1;
+        }
+        if moved > 0 {
+            let undo_key = format!("stash.raid_undo_log.p{pid}.v1");
+            let cur_log: String = tx
+                .query_row("SELECT v FROM settings WHERE k=?1", params![undo_key], |r| r.get(0))
+                .optional()
+                .map_err(|e| ApiMutationError::Internal(e.to_string()))?
+                .unwrap_or_else(|| "[]".into());
+            let mut log_arr: Vec<Value> = serde_json::from_str(&cur_log).unwrap_or_default();
+            log_arr.push(json!({
+                "kind": "triage_deposit",
+                "batch_id": batch_id,
+                "raid_id": Value::Null,
+                "settlement_id": "",
+                "outcome": "반출",
+                "stash_changes": stash_changes,
+                "bag_changes": bag_changes,
+                "before_safe_pocket": before_sp_json,
+                "after_safe_pocket": before_sp_json,
+            }));
+            if log_arr.len() > 20 {
+                let trim_n = log_arr.len() - 20;
+                log_arr.drain(0..trim_n);
+            }
+            let ser_log = serde_json::to_string(&log_arr)
+                .map_err(|e| ApiMutationError::Internal(e.to_string()))?;
+            tx.execute(
+                "INSERT OR REPLACE INTO settings(k, v) VALUES(?1, ?2)",
+                params![undo_key, ser_log],
+            )
+            .map_err(|e| ApiMutationError::Internal(format!("반출 되돌리기 로그 저장 실패: {e}")))?;
         }
         tx.commit()
             .map_err(|e| ApiMutationError::Internal(format!("반출 커밋 실패: {e}")))?;
@@ -932,8 +983,9 @@ impl NativeStore {
             "ok": true,
             "batch": batch_id,
             "deposited_count": moved,
+            "db_revision": self.current_db_revision(),
             "triage": self.build_triage_json(),
-            "message": format!("가방 전리품 {moved}종을 창고 재고로 일괄 반출했습니다 (되돌리기 지원)."),
+            "message": format!("가방 전리품 {moved}종을 창고 재고로 일괄 반출했습니다 (원정 정산 되돌리기 지원)."),
         }))
     }
 
@@ -989,14 +1041,22 @@ impl NativeStore {
                         "다른 프로필에서 이미 사용된 settlement_id입니다.".into(),
                     ));
                 }
+                let raids_val = self.build_raid_analytics_json(40);
                 return Ok(json!({
                     "ok": true,
                     "idempotent_replay": true,
                     "raid_id": rid,
+                    "raid": {
+                        "raid_id": rid,
+                        "outcome": prev_out,
+                        "settlement_id": settlement_id,
+                    },
                     "settlement_id": settlement_id,
                     "outcome": prev_out,
+                    "db_revision": self.current_db_revision(),
                     "triage": self.build_triage_json(),
-                    "raids": self.build_raid_analytics_json(40),
+                    "raids": raids_val,
+                    "analytics": raids_val,
                     "message": format!("이미 반영된 원정 정산 요청입니다 ({prev_out})"),
                 }));
             }
@@ -1021,6 +1081,11 @@ impl NativeStore {
             .get("deposit_keep_only")
             .and_then(Value::as_bool)
             .unwrap_or(false);
+        let clear_surplus_as_sold = body
+            .get("clear_surplus_as_sold")
+            .or_else(|| body.get("sell_surplus"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
         let sell_rev = tr["est_sell_total"].as_i64().unwrap_or(0);
         let cost = body.get("cost").and_then(Value::as_i64).unwrap_or(0);
         if cost < 0 {
@@ -1043,7 +1108,20 @@ impl NativeStore {
             .transaction()
             .map_err(|e| ApiMutationError::Internal(format!("원정 정산 트랜잭션 실패: {e}")))?;
 
+        let sp_key = format!("stash.safe_pocket.p{pid}.v1");
+        let before_sp_json: String = tx
+            .query_row("SELECT v FROM settings WHERE k=?1", params![sp_key], |r| r.get(0))
+            .optional()
+            .map_err(|e| ApiMutationError::Internal(e.to_string()))?
+            .unwrap_or_else(|| "{}".into());
+        let mut after_sp_json = before_sp_json.clone();
+
         let mut saved_to_stash_units = 0i64;
+        let mut sold_surplus_units = 0i64;
+        let mut remaining_in_bag_units = 0i64;
+        let mut stash_changes: Vec<Value> = Vec::new();
+        let mut bag_changes: Vec<Value> = Vec::new();
+
         if survived {
             for (iid, ev) in &evals {
                 let bag_q = ev.bag_qty.unwrap_or(0);
@@ -1065,26 +1143,48 @@ impl NativeStore {
                     let prev_st = ev.stash_qty.unwrap_or(0);
                     let next_st = prev_st + deposit_q;
                     tx.execute(
-                        "INSERT OR REPLACE INTO HA_InventoryChange(batch, profile_id, place, item_id, before_qty, after_qty, seen, source, automatic, undone)
-                         VALUES(?1, ?2, 'stash', ?3, ?4, ?5, datetime('now'), 'raid_settle', 0, 0)",
-                        params![batch_id, pid, iid, ev.stash_qty, next_st],
-                    )
-                    .map_err(|e| ApiMutationError::Internal(format!("정산 이력 저장 실패: {e}")))?;
-                    tx.execute(
                         "INSERT OR REPLACE INTO HA_StashInventory(profile_id, item_id, location, owned_qty, source, updated_at)
                          VALUES(?1, ?2, 'stash', ?3, 'raid_settle', datetime('now'))",
                         params![pid, iid, next_st],
                     )
                     .map_err(|e| ApiMutationError::Internal(format!("정산 창고 반영 실패: {e}")))?;
+                    stash_changes.push(json!({"item_id": iid, "before": ev.stash_qty, "after": next_st}));
                 }
-                tx.execute(
-                    "INSERT OR REPLACE INTO HA_StashInventory(profile_id, item_id, location, owned_qty, source, updated_at)
-                     VALUES(?1, ?2, 'bag', 0, 'raid_settle', datetime('now'))",
-                    params![pid, iid],
-                )
-                .map_err(|e| ApiMutationError::Internal(format!("정산 가방 비우기 실패: {e}")))?;
+                let surplus_q = (bag_q - deposit_q).max(0);
+                let next_bag = if keep_only && !clear_surplus_as_sold {
+                    remaining_in_bag_units += surplus_q;
+                    surplus_q
+                } else {
+                    sold_surplus_units += surplus_q;
+                    0
+                };
+                if next_bag != bag_q {
+                    tx.execute(
+                        "INSERT OR REPLACE INTO HA_StashInventory(profile_id, item_id, location, owned_qty, source, updated_at)
+                         VALUES(?1, ?2, 'bag', ?3, 'raid_settle', datetime('now'))",
+                        params![pid, iid, next_bag],
+                    )
+                    .map_err(|e| ApiMutationError::Internal(format!("정산 가방 갱신 실패: {e}")))?;
+                    bag_changes.push(json!({"item_id": iid, "before": ev.bag_qty, "after": next_bag}));
+                }
             }
         } else {
+            // Snapshot every bag row that currently has owned_qty > 0 for exact atomic undo
+            let mut bag_rows: Vec<(String, i64)> = Vec::new();
+            {
+                let mut bstmt = tx
+                    .prepare("SELECT item_id, owned_qty FROM HA_StashInventory WHERE profile_id=?1 AND location='bag' AND owned_qty > 0")
+                    .map_err(|e| ApiMutationError::Internal(e.to_string()))?;
+                let rows = bstmt
+                    .query_map(params![pid], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))
+                    .map_err(|e| ApiMutationError::Internal(e.to_string()))?;
+                for r in rows.flatten() {
+                    bag_rows.push(r);
+                }
+            }
+            for (iid, prev_bq) in bag_rows {
+                bag_changes.push(json!({"item_id": iid, "before": prev_bq, "after": 0}));
+            }
             tx.execute(
                 "UPDATE HA_StashInventory SET owned_qty=0, updated_at=datetime('now')
                  WHERE profile_id=?1 AND location='bag'",
@@ -1093,30 +1193,22 @@ impl NativeStore {
             .map_err(|e| ApiMutationError::Internal(format!("사망 가방 소실 반영 실패: {e}")))?;
 
             if self.spec.rules.death_safe_pocket_behavior == "move_to_stash" {
-                let sp_key = format!("stash.safe_pocket.p{pid}.v1");
-                let sp_raw: String = tx
-                    .query_row("SELECT v FROM settings WHERE k=?1", params![sp_key], |r| {
-                        r.get(0)
-                    })
-                    .optional()
-                    .map_err(|e| ApiMutationError::Internal(e.to_string()))?
-                    .unwrap_or_else(|| "{}".into());
                 let sp_map: HashMap<String, i64> =
-                    serde_json::from_str(&sp_raw).unwrap_or_default();
+                    serde_json::from_str(&before_sp_json).unwrap_or_default();
                 for (iid, sq) in sp_map {
                     if sq > 0 {
-                        let prev_st = evals
-                            .get(&iid)
-                            .and_then(|e| e.stash_qty)
-                            .unwrap_or(0);
+                        let prev_st_opt = evals.get(&iid).and_then(|e| e.stash_qty);
+                        let next_st = prev_st_opt.unwrap_or(0) + sq;
                         tx.execute(
                             "INSERT OR REPLACE INTO HA_StashInventory(profile_id, item_id, location, owned_qty, source, updated_at)
                              VALUES(?1, ?2, 'stash', ?3, 'safe_pocket_return', datetime('now'))",
-                            params![pid, iid, prev_st + sq],
+                            params![pid, iid, next_st],
                         )
                         .map_err(|e| ApiMutationError::Internal(e.to_string()))?;
+                        stash_changes.push(json!({"item_id": iid, "before": prev_st_opt, "after": next_st}));
                     }
                 }
+                after_sp_json = "{}".into();
                 tx.execute(
                     "INSERT OR REPLACE INTO settings(k, v) VALUES(?1, '{}')",
                     params![sp_key],
@@ -1125,7 +1217,7 @@ impl NativeStore {
             } else if self.spec.rules.death_safe_pocket_behavior == "none"
                 && !self.spec.rules.has_safe_pocket
             {
-                let sp_key = format!("stash.safe_pocket.p{pid}.v1");
+                after_sp_json = "{}".into();
                 tx.execute("DELETE FROM settings WHERE k=?1", params![sp_key])
                     .map_err(|e| ApiMutationError::Internal(e.to_string()))?;
             }
@@ -1136,34 +1228,284 @@ impl NativeStore {
             .and_then(Value::as_bool)
             .unwrap_or(!area.is_empty())
             || !settlement_id.is_empty();
+        let mut inserted_raid_id: Option<i64> = None;
         if should_record {
+            let default_rev = if survived {
+                if keep_only && !clear_surplus_as_sold {
+                    0
+                } else {
+                    sell_rev
+                }
+            } else {
+                0
+            };
             let rev = body
                 .get("revenue")
                 .and_then(Value::as_i64)
-                .unwrap_or(if survived { sell_rev } else { 0 });
+                .unwrap_or(default_rev);
             tx.execute(
                 "INSERT INTO HA_raids(profile_id, seen, area, outcome, revenue, cost, settlement_id)
                  VALUES(?1, datetime('now'), ?2, ?3, ?4, ?5, ?6)",
                 params![pid, area, canonical_outcome, rev, cost, settlement_id],
             )
             .map_err(|e| ApiMutationError::Internal(format!("원정 통계 기록 실패: {e}")))?;
+            inserted_raid_id = Some(tx.last_insert_rowid());
         }
+
+        // Persist complete atomic undo snapshot for this profile (stash + bag + safe_pocket + raid_id)
+        let undo_key = format!("stash.raid_undo_log.p{pid}.v1");
+        let cur_log: String = tx
+            .query_row("SELECT v FROM settings WHERE k=?1", params![undo_key], |r| r.get(0))
+            .optional()
+            .map_err(|e| ApiMutationError::Internal(e.to_string()))?
+            .unwrap_or_else(|| "[]".into());
+        let mut log_arr: Vec<Value> = serde_json::from_str(&cur_log).unwrap_or_default();
+        log_arr.push(json!({
+            "kind": "raid_settle",
+            "batch_id": batch_id,
+            "raid_id": inserted_raid_id,
+            "settlement_id": settlement_id,
+            "outcome": canonical_outcome,
+            "stash_changes": stash_changes,
+            "bag_changes": bag_changes,
+            "before_safe_pocket": before_sp_json,
+            "after_safe_pocket": after_sp_json,
+        }));
+        if log_arr.len() > 20 {
+            let trim_n = log_arr.len() - 20;
+            log_arr.drain(0..trim_n);
+        }
+        let ser_log = serde_json::to_string(&log_arr)
+            .map_err(|e| ApiMutationError::Internal(e.to_string()))?;
+        tx.execute(
+            "INSERT OR REPLACE INTO settings(k, v) VALUES(?1, ?2)",
+            params![undo_key, ser_log],
+        )
+        .map_err(|e| ApiMutationError::Internal(format!("정산 되돌리기 로그 저장 실패: {e}")))?;
 
         tx.commit()
             .map_err(|e| ApiMutationError::Internal(format!("원정 정산 커밋 실패: {e}")))?;
         self.bump_revision();
 
         let raids_val = self.build_raid_analytics_json(40);
+        let msg = if survived && keep_only && !clear_surplus_as_sold && remaining_in_bag_units > 0 {
+            format!(
+                "원정 정산 완료 (탈출 · 보관품 {saved_to_stash_units}개 창고 반출 · 판매 잉여 {remaining_in_bag_units}개 가방 유지)"
+            )
+        } else if survived && sold_surplus_units > 0 {
+            format!(
+                "원정 정산 완료 (탈출 · 보관품 {saved_to_stash_units}개 창고 반출 · 잉여 {sold_surplus_units}개 매각 정산)"
+            )
+        } else {
+            format!("원정 정산 완료 ({canonical_outcome})")
+        };
         Ok(json!({
             "ok": true,
             "idempotent_replay": false,
+            "raid_id": inserted_raid_id,
+            "raid": {
+                "raid_id": inserted_raid_id,
+                "outcome": canonical_outcome,
+                "settlement_id": settlement_id,
+            },
             "settlement_id": settlement_id,
             "outcome": canonical_outcome,
             "saved_to_stash_units": saved_to_stash_units,
+            "sold_surplus_units": sold_surplus_units,
+            "remaining_in_bag_units": remaining_in_bag_units,
+            "db_revision": self.current_db_revision(),
             "triage": self.build_triage_json(),
             "raids": raids_val,
             "analytics": raids_val,
-            "message": format!("원정 정산 완료 ({canonical_outcome})"),
+            "message": msg,
+        }))
+    }
+
+    /// Atomic full undo for the active profile's most recent raid settlement or triage deposit:
+    /// restores stash, bag, safe_pocket, AND removes the exact `HA_raids` record in one transaction.
+    pub fn undo_last_raid_settlement_checked(
+        &mut self,
+        body: &Value,
+    ) -> Result<Value, ApiMutationError> {
+        self.ensure_extra_logistics_schema();
+        let pid = self.validate_mutation_context(body)?;
+        let expected_raid_id = body.get("expected_raid_id").or_else(|| body.get("raid_id")).and_then(Value::as_i64);
+        let expected_settlement_id = body
+            .get("expected_settlement_id")
+            .or_else(|| body.get("settlement_id"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+
+        let undo_key = format!("stash.raid_undo_log.p{pid}.v1");
+        let cur_log = self.get_setting(&undo_key, "[]");
+        let mut log_arr: Vec<Value> = serde_json::from_str(&cur_log).unwrap_or_default();
+        let Some(entry) = log_arr.pop() else {
+            return Err(ApiMutationError::BadRequest(
+                "되돌릴 최근 원정 정산 또는 반출 이력이 없습니다.".into(),
+            ));
+        };
+
+        let entry_raid_id = entry.get("raid_id").and_then(Value::as_i64);
+        let entry_settlement_id = entry.get("settlement_id").and_then(Value::as_str).unwrap_or("");
+        if let Some(exp_rid) = expected_raid_id {
+            if entry_raid_id != Some(exp_rid) {
+                return Err(ApiMutationError::Conflict(format!(
+                    "취소할 원정 ID가 일치하지 않습니다 (요청: #{exp_rid}, 최신: {:?}).",
+                    entry_raid_id
+                )));
+            }
+        }
+        if let Some(exp_sid) = expected_settlement_id {
+            if entry_settlement_id != exp_sid {
+                return Err(ApiMutationError::Conflict(format!(
+                    "취소할 정산 ID가 일치하지 않습니다 (요청: '{exp_sid}', 최신: '{entry_settlement_id}')."
+                )));
+            }
+        }
+
+        let sp_key = format!("stash.safe_pocket.p{pid}.v1");
+        let before_sp = entry
+            .get("before_safe_pocket")
+            .and_then(Value::as_str)
+            .unwrap_or("{}");
+        let after_sp = entry
+            .get("after_safe_pocket")
+            .and_then(Value::as_str)
+            .unwrap_or("{}");
+
+        let tx = self
+            .conn
+            .transaction()
+            .map_err(|e| ApiMutationError::Internal(format!("원정 되돌리기 트랜잭션 실패: {e}")))?;
+
+        let mut reverted_stash = 0usize;
+        let mut reverted_bag = 0usize;
+        let mut held_conflicts: Vec<Value> = Vec::new();
+
+        for (loc, arr_key, counter) in [
+            ("stash", "stash_changes", &mut reverted_stash),
+            ("bag", "bag_changes", &mut reverted_bag),
+        ] {
+            if let Some(arr) = entry.get(arr_key).and_then(Value::as_array) {
+                for ch in arr {
+                    let Some(iid) = ch.get("item_id").and_then(Value::as_str) else {
+                        continue;
+                    };
+                    let before_q = ch.get("before").and_then(Value::as_i64);
+                    let after_q = ch.get("after").and_then(Value::as_i64);
+                    let cur_live: Option<i64> = tx
+                        .query_row(
+                            "SELECT owned_qty FROM HA_StashInventory WHERE profile_id=?1 AND item_id=?2 AND location=?3",
+                            params![pid, iid, loc],
+                            |r| r.get(0),
+                        )
+                        .optional()
+                        .map_err(|e| ApiMutationError::Internal(e.to_string()))?;
+                    if cur_live != after_q {
+                        held_conflicts.push(json!({
+                            "item_id": iid,
+                            "location": loc,
+                            "expected_after": after_q,
+                            "current_qty": cur_live,
+                            "reason": "정산 이후 수동 수정된 수량 보호",
+                        }));
+                        continue;
+                    }
+                    match before_q {
+                        Some(q) => {
+                            tx.execute(
+                                "INSERT OR REPLACE INTO HA_StashInventory(profile_id, item_id, location, owned_qty, source, updated_at)
+                                 VALUES(?1, ?2, ?3, ?4, 'raid_undo', datetime('now'))",
+                                params![pid, iid, loc, q],
+                            )
+                            .map_err(|e| ApiMutationError::Internal(e.to_string()))?;
+                        }
+                        None => {
+                            tx.execute(
+                                "DELETE FROM HA_StashInventory WHERE profile_id=?1 AND item_id=?2 AND location=?3",
+                                params![pid, iid, loc],
+                            )
+                            .map_err(|e| ApiMutationError::Internal(e.to_string()))?;
+                        }
+                    }
+                    *counter += 1;
+                }
+            }
+        }
+
+        let mut reverted_sp = false;
+        if before_sp != after_sp {
+            let cur_sp: String = tx
+                .query_row("SELECT v FROM settings WHERE k=?1", params![sp_key], |r| r.get(0))
+                .optional()
+                .map_err(|e| ApiMutationError::Internal(e.to_string()))?
+                .unwrap_or_else(|| "{}".into());
+            if cur_sp == after_sp {
+                tx.execute(
+                    "INSERT OR REPLACE INTO settings(k, v) VALUES(?1, ?2)",
+                    params![sp_key, before_sp],
+                )
+                .map_err(|e| ApiMutationError::Internal(e.to_string()))?;
+                reverted_sp = true;
+            } else {
+                held_conflicts.push(json!({
+                    "location": "safe_pocket",
+                    "reason": "정산 이후 수동 수정된 안전 포켓 보호",
+                }));
+            }
+        }
+
+        let mut deleted_raids = 0usize;
+        if let Some(rid) = entry_raid_id {
+            deleted_raids = tx
+                .execute(
+                    "DELETE FROM HA_raids WHERE id=?1 AND profile_id=?2",
+                    params![rid, pid],
+                )
+                .map_err(|e| ApiMutationError::Internal(format!("원정 통계 삭제 실패: {e}")))?;
+        } else if !entry_settlement_id.is_empty() {
+            deleted_raids = tx
+                .execute(
+                    "DELETE FROM HA_raids WHERE settlement_id=?1 AND profile_id=?2",
+                    params![entry_settlement_id, pid],
+                )
+                .map_err(|e| ApiMutationError::Internal(format!("원정 통계 삭제 실패: {e}")))?;
+        }
+
+        let ser_log = serde_json::to_string(&log_arr)
+            .map_err(|e| ApiMutationError::Internal(e.to_string()))?;
+        tx.execute(
+            "INSERT OR REPLACE INTO settings(k, v) VALUES(?1, ?2)",
+            params![undo_key, ser_log],
+        )
+        .map_err(|e| ApiMutationError::Internal(e.to_string()))?;
+
+        tx.commit()
+            .map_err(|e| ApiMutationError::Internal(format!("원정 되돌리기 커밋 실패: {e}")))?;
+        self.bump_revision();
+
+        let raids_val = self.build_raid_analytics_json(40);
+        let outcome_lbl = entry.get("outcome").and_then(Value::as_str).unwrap_or("정산");
+        Ok(json!({
+            "ok": true,
+            "undone_kind": entry["kind"],
+            "undone_batch": entry["batch_id"],
+            "undone_raid_id": entry_raid_id,
+            "undone_settlement_id": entry_settlement_id,
+            "reverted_stash": reverted_stash,
+            "reverted_bag": reverted_bag,
+            "reverted_safe_pocket": reverted_sp,
+            "deleted_raids": deleted_raids,
+            "held_count": held_conflicts.len(),
+            "held_conflicts": held_conflicts,
+            "db_revision": self.current_db_revision(),
+            "triage": self.build_triage_json(),
+            "raids": raids_val,
+            "analytics": raids_val,
+            "message": format!(
+                "직전 원정 정산({outcome_lbl})을 원복했습니다 (창고 {reverted_stash}종 · 가방 {reverted_bag}종 · 통계 {deleted_raids}건 취소)."
+            ),
         }))
     }
 
@@ -1803,6 +2145,71 @@ impl NativeStore {
                 bookmarks.extend(rows.flatten());
             }
         }
+        let mut objective_progress = Vec::new();
+        if let Ok(mut stmt) = self.conn.prepare(
+            "SELECT profile_id, objective_id, quest_id, required_qty, submitted_qty, game_progress_qty,
+                    status, manual_confirmed, conflict_flag, conflict_detail, last_source
+             FROM HA_UserObjectiveProgress",
+        ) {
+            if let Ok(rows) = stmt.query_map([], |r| {
+                Ok(json!({
+                    "profile_id": r.get::<_, i64>(0)?,
+                    "objective_id": r.get::<_, String>(1)?,
+                    "quest_id": r.get::<_, String>(2)?,
+                    "required_qty": r.get::<_, Option<i64>>(3)?,
+                    "submitted_qty": r.get::<_, i64>(4)?,
+                    "game_progress_qty": r.get::<_, Option<i64>>(5)?,
+                    "status": r.get::<_, String>(6)?,
+                    "manual_confirmed": r.get::<_, i64>(7)?,
+                    "conflict_flag": r.get::<_, i64>(8)?,
+                    "conflict_detail": r.get::<_, String>(9)?,
+                    "last_source": r.get::<_, String>(10)?,
+                }))
+            }) {
+                objective_progress.extend(rows.flatten());
+            }
+        }
+        let mut equipment_checklist = Vec::new();
+        if let Ok(mut stmt) = self.conn.prepare(
+            "SELECT profile_id, item_id, owned_count, is_recipe_unlocked, is_wishlist, priority_rank, COALESCE(personal_note, '')
+             FROM HA_EquipmentChecklist",
+        ) {
+            if let Ok(rows) = stmt.query_map([], |r| {
+                Ok(json!({
+                    "profile_id": r.get::<_, i64>(0)?,
+                    "item_id": r.get::<_, String>(1)?,
+                    "owned_count": r.get::<_, i64>(2)?,
+                    "is_recipe_unlocked": r.get::<_, i64>(3)?,
+                    "is_wishlist": r.get::<_, i64>(4)?,
+                    "priority_rank": r.get::<_, i64>(5)?,
+                    "personal_note": r.get::<_, String>(6)?,
+                }))
+            }) {
+                equipment_checklist.extend(rows.flatten());
+            }
+        }
+        let mut custom_items = Vec::new();
+        if let Ok(mut stmt) = self.conn.prepare(
+            "SELECT item_id, en, ko, category, rarity, price, stack, tier, quests_json, aliases_json
+             FROM HA_CustomItem",
+        ) {
+            if let Ok(rows) = stmt.query_map([], |r| {
+                Ok(json!({
+                    "item_id": r.get::<_, String>(0)?,
+                    "en": r.get::<_, String>(1)?,
+                    "ko": r.get::<_, String>(2)?,
+                    "category": r.get::<_, String>(3)?,
+                    "rarity": r.get::<_, String>(4)?,
+                    "price": r.get::<_, i64>(5)?,
+                    "stack": r.get::<_, i64>(6)?,
+                    "tier": r.get::<_, String>(7)?,
+                    "quests_json": r.get::<_, String>(8)?,
+                    "aliases_json": r.get::<_, String>(9)?,
+                }))
+            }) {
+                custom_items.extend(rows.flatten());
+            }
+        }
         let mut raids = Vec::new();
         if let Ok(mut stmt) = self.conn.prepare(
             "SELECT profile_id, seen, area, outcome, revenue, cost, COALESCE(settlement_id, '')
@@ -1822,6 +2229,7 @@ impl NativeStore {
                 raids.extend(rows.flatten());
             }
         }
+        let cosmetics_vec = self.list_cosmetics_vec(Some("all"));
         json!({
             "format": "play_assistant.personal_backup.v1",
             "schema": "play_assistant.personal_backup.v1",
@@ -1834,11 +2242,28 @@ impl NativeStore {
             "safe_pocket": Value::Object(safe_pocket_by_profile),
             "profile_preferences": prefs,
             "quest_progress": quests,
+            "objective_progress": objective_progress,
             "user_skills": skills,
             "professions": profs,
+            "equipment_checklist": equipment_checklist,
             "map_bookmarks": bookmarks,
             "raids": raids,
-            "cosmetics": self.list_cosmetics_vec(Some("all")),
+            "cosmetics": cosmetics_vec,
+            "custom_items": custom_items,
+            "backup_counts": {
+                "profiles": profiles.len(),
+                "stash_inventory": inv.len(),
+                "profile_preferences": prefs.len(),
+                "quest_progress": quests.len(),
+                "objective_progress": objective_progress.len(),
+                "user_skills": skills.len(),
+                "professions": profs.len(),
+                "equipment_checklist": equipment_checklist.len(),
+                "map_bookmarks": bookmarks.len(),
+                "raids": raids.len(),
+                "cosmetics": cosmetics_vec.len(),
+                "custom_items": custom_items.len(),
+            },
             "vision_templates": {
                 "square": self.get_setting("vision_v2.templates.v1", "[]"),
                 "wide": self.get_setting("vision_v2.wide_templates.v1", "[]"),
@@ -1913,7 +2338,6 @@ impl NativeStore {
             ));
         }
 
-        let bak_path = self.create_consistent_online_backup()?;
         let tables_obj = backup.get("tables").and_then(Value::as_object);
         let get_arr = |top_key: &str, legacy_table_key: &str| -> Option<&Vec<Value>> {
             backup
@@ -1921,6 +2345,50 @@ impl NativeStore {
                 .and_then(Value::as_array)
                 .or_else(|| tables_obj.and_then(|t| t.get(legacy_table_key)).and_then(Value::as_array))
         };
+
+        // Pre-validate payload completeness BEFORE creating backup or mutating ANY table!
+        if mode == "replace" {
+            let profs_opt = get_arr("profiles", "HA_UserProfile");
+            let inv_opt = get_arr("stash_inventory", "HA_StashInventory");
+            let prefs_opt = get_arr("profile_preferences", "HA_ProfilePreference");
+            let quests_opt = get_arr("quest_progress", "HA_UserQuestProgress");
+            if profs_opt.is_none() || inv_opt.is_none() || prefs_opt.is_none() || quests_opt.is_none() {
+                return Err(
+                    "불완전한 백업 문서입니다: replace 복원에는 profiles, stash_inventory, profile_preferences, quest_progress 섹션이 모두 포함되어야 합니다."
+                        .into(),
+                );
+            }
+            if profs_opt.map(|a| a.is_empty()).unwrap_or(true) {
+                return Err(
+                    "불완전한 백업 문서입니다: replace 복원의 profiles 목록이 비어 있어 기존 데이터를 덮어쓸 수 없습니다."
+                        .into(),
+                );
+            }
+        } else {
+            let has_any_section = [
+                ("profiles", "HA_UserProfile"),
+                ("stash_inventory", "HA_StashInventory"),
+                ("profile_preferences", "HA_ProfilePreference"),
+                ("quest_progress", "HA_UserQuestProgress"),
+                ("objective_progress", "HA_UserObjectiveProgress"),
+                ("user_skills", "HA_UserSkill"),
+                ("professions", "HA_professions"),
+                ("equipment_checklist", "HA_EquipmentChecklist"),
+                ("map_bookmarks", "HA_MapBookmark"),
+                ("raids", "HA_raids"),
+                ("cosmetics", "HA_CosmeticSchema"),
+                ("custom_items", "HA_CustomItem"),
+            ]
+            .iter()
+            .any(|(tk, lk)| get_arr(tk, lk).is_some())
+                || backup.get("safe_pocket").and_then(Value::as_object).is_some()
+                || backup.get("vision_templates").and_then(Value::as_object).is_some();
+            if !has_any_section {
+                return Err("복원할 데이터 섹션이 없는 빈 백업 문서입니다.".into());
+            }
+        }
+
+        let bak_path = self.create_consistent_online_backup()?;
 
         let tx = self
             .conn
@@ -1934,10 +2402,12 @@ impl NativeStore {
                 "DELETE FROM HA_UserQuestProgress",
                 "DELETE FROM HA_UserObjectiveProgress",
                 "DELETE FROM HA_UserSkill",
+                "DELETE FROM HA_EquipmentChecklist",
                 "DELETE FROM HA_MapBookmark",
                 "DELETE FROM HA_professions",
                 "DELETE FROM HA_raids",
                 "DELETE FROM settings WHERE k LIKE 'stash.safe_pocket.p%.v1'",
+                "DELETE FROM settings WHERE k LIKE 'stash.raid_undo_log.p%.v1'",
             ] {
                 tx.execute(sql, [])
                     .map_err(|e| format!("기존 데이터 초기화 실패: {e}"))?;
@@ -2204,6 +2674,127 @@ impl NativeStore {
             }
         }
 
+        let mut imported_obj = 0usize;
+        if let Some(objs) = get_arr("objective_progress", "HA_UserObjectiveProgress") {
+            for r in objs {
+                let pid = r.get("profile_id").and_then(Value::as_i64).unwrap_or(1);
+                let oid = r.get("objective_id").and_then(Value::as_str).unwrap_or("");
+                let qid = r.get("quest_id").and_then(Value::as_str).unwrap_or("");
+                let req_q = r.get("required_qty").and_then(Value::as_i64);
+                let sub_q = r.get("submitted_qty").and_then(Value::as_i64).unwrap_or(0).max(0);
+                let gp_q = r.get("game_progress_qty").and_then(Value::as_i64);
+                let st = r.get("status").and_then(Value::as_str).unwrap_or("in_progress");
+                let mc = r.get("manual_confirmed").and_then(Value::as_i64).unwrap_or(0);
+                let cf = r.get("conflict_flag").and_then(Value::as_i64).unwrap_or(0);
+                let cd = r.get("conflict_detail").and_then(Value::as_str).unwrap_or("");
+                let ls = r.get("last_source").and_then(Value::as_str).unwrap_or("backup_import");
+                if !oid.is_empty() && !qid.is_empty() {
+                    tx.execute(
+                        "INSERT OR REPLACE INTO HA_UserObjectiveProgress(
+                             profile_id, objective_id, quest_id, required_qty, submitted_qty,
+                             game_progress_qty, status, manual_confirmed, conflict_flag,
+                             conflict_detail, last_source, updated_at
+                         ) VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, datetime('now'))",
+                        params![pid, oid, qid, req_q, sub_q, gp_q, st, i64::from(mc != 0), i64::from(cf != 0), cd, ls],
+                    )
+                    .map_err(|e| format!("세부 목표 진행도 복원 실패: {e}"))?;
+                    imported_obj += 1;
+                }
+            }
+        }
+
+        if let Some(ec_arr) = get_arr("equipment_checklist", "HA_EquipmentChecklist") {
+            for r in ec_arr {
+                let pid = r.get("profile_id").and_then(Value::as_i64).unwrap_or(1);
+                let iid = r.get("item_id").and_then(Value::as_str).unwrap_or("");
+                let oc = r.get("owned_count").and_then(Value::as_i64).unwrap_or(0).max(0);
+                let ru = r.get("is_recipe_unlocked").and_then(Value::as_i64).unwrap_or(0);
+                let wl = r.get("is_wishlist").and_then(Value::as_i64).unwrap_or(0);
+                let pr = r.get("priority_rank").and_then(Value::as_i64).unwrap_or(3);
+                let pn = r.get("personal_note").and_then(Value::as_str).unwrap_or("");
+                if !iid.is_empty() {
+                    tx.execute(
+                        "INSERT OR REPLACE INTO HA_EquipmentChecklist(
+                             profile_id, item_id, owned_count, is_recipe_unlocked,
+                             is_wishlist, priority_rank, personal_note, updated_at
+                         ) VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, datetime('now'))",
+                        params![pid, iid, oc, i64::from(ru != 0), i64::from(wl != 0), pr, pn],
+                    )
+                    .map_err(|e| format!("장비 체크리스트 복원 실패: {e}"))?;
+                }
+            }
+        }
+
+        if let Some(ci_arr) = get_arr("custom_items", "HA_CustomItem") {
+            for r in ci_arr {
+                let iid = r.get("item_id").and_then(Value::as_str).unwrap_or("");
+                if iid.is_empty() {
+                    continue;
+                }
+                let en = r.get("en").and_then(Value::as_str).unwrap_or(iid);
+                let ko = r.get("ko").and_then(Value::as_str).unwrap_or(en);
+                let cat = r.get("category").and_then(Value::as_str).unwrap_or("Misc");
+                let rar = r.get("rarity").and_then(Value::as_str).unwrap_or("Common");
+                let pr = r.get("price").and_then(Value::as_i64).unwrap_or(0).max(0);
+                let stk = r.get("stack").and_then(Value::as_i64).unwrap_or(1).max(1);
+                let tier = r.get("tier").and_then(Value::as_str).unwrap_or("");
+                let qj = r.get("quests_json").and_then(Value::as_str).unwrap_or("[]");
+                let aj = r.get("aliases_json").and_then(Value::as_str).unwrap_or("[]");
+                tx.execute(
+                    "INSERT OR REPLACE INTO HA_CustomItem(item_id, en, ko, category, rarity, price, stack, tier, quests_json, aliases_json, updated_at)
+                     VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, datetime('now'))",
+                    params![iid, en, ko, cat, rar, pr, stk, tier, qj, aj],
+                )
+                .map_err(|e| format!("커스텀 아이템 복원 실패: {e}"))?;
+            }
+        }
+
+        if let Some(cos_arr) = get_arr("cosmetics", "HA_CosmeticSchema") {
+            if mode == "replace" {
+                let _ = tx.execute("DELETE FROM HA_CosmeticRequirement", []);
+                let _ = tx.execute("DELETE FROM HA_CosmeticSchema", []);
+            }
+            for c in cos_arr {
+                let sid = c.get("schema_id").and_then(Value::as_str).unwrap_or("");
+                if sid.is_empty() {
+                    continue;
+                }
+                let ck = c.get("character_key").and_then(Value::as_str).unwrap_or("all");
+                let stype = c.get("slot_type").and_then(Value::as_str).unwrap_or("body");
+                let nko = c.get("name_ko").and_then(Value::as_str).unwrap_or(sid);
+                let nen = c.get("name_en").and_then(Value::as_str).unwrap_or(nko);
+                let stat = c.get("status").and_then(Value::as_str).unwrap_or("discovered");
+                let ulv = c.get("unlock_level").and_then(Value::as_i64);
+                let snote = c.get("source_note").and_then(Value::as_str).unwrap_or("");
+                tx.execute(
+                    "INSERT OR REPLACE INTO HA_CosmeticSchema(schema_id, character_key, slot_type, name_ko, name_en, status, unlock_level, source_note, updated_at)
+                     VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, datetime('now'))",
+                    params![sid, ck, stype, nko, nen, stat, ulv, snote],
+                )
+                .map_err(|e| format!("외형 스킨 복원 실패: {e}"))?;
+                if let Some(reqs) = c
+                    .get("requirements")
+                    .or_else(|| c.get("ingredients"))
+                    .and_then(Value::as_array)
+                {
+                    for rq in reqs {
+                        let iid = rq.get("item_id").and_then(Value::as_str).unwrap_or("");
+                        if iid.is_empty() {
+                            continue;
+                        }
+                        let need = rq.get("required_qty").and_then(Value::as_i64).unwrap_or(1).max(1);
+                        let sub = rq.get("submitted_qty").and_then(Value::as_i64).unwrap_or(0).max(0);
+                        tx.execute(
+                            "INSERT OR REPLACE INTO HA_CosmeticRequirement(schema_id, item_id, required_qty, submitted_qty)
+                             VALUES(?1, ?2, ?3, ?4)",
+                            params![sid, iid, need, sub],
+                        )
+                        .map_err(|e| format!("외형 재료 복원 실패: {e}"))?;
+                    }
+                }
+            }
+        }
+
         if let Some(vt) = backup.get("vision_templates").and_then(Value::as_object) {
             if mode == "replace" {
                 for (jk, sk) in [
@@ -2223,8 +2814,17 @@ impl NativeStore {
             }
         }
 
+        // Pre-commit integrity check: at least 1 profile must exist after replace
+        let final_prof_cnt: i64 = tx
+            .query_row("SELECT COUNT(*) FROM HA_UserProfile", [], |r| r.get(0))
+            .map_err(|e| format!("복원 프로필 무결성 검사 실패: {e}"))?;
+        if final_prof_cnt <= 0 {
+            return Err("복원 무결성 검사 실패: 복원 후 프로필이 0건이어서 중단했습니다.".into());
+        }
+
         tx.commit()
             .map_err(|e| format!("백업 복원 커밋 실패: {e}"))?;
+        self.refresh_catalog_cache();
         self.profile_epoch += 1;
         self.bump_revision();
 
@@ -2235,7 +2835,10 @@ impl NativeStore {
             "imported_inventory": imported_inv,
             "imported_safe_pocket": imported_pocket,
             "imported_quests": imported_q,
-            "message": format!("개인 데이터 백업 {mode} 복원 완료 (재고 {imported_inv}건 · 안전포켓 {imported_pocket}건 · 퀘스트 {imported_q}건)"),
+            "imported_objectives": imported_obj,
+            "message": format!(
+                "개인 데이터 백업 {mode} 복원 완료 (재고 {imported_inv}건 · 안전포켓 {imported_pocket}건 · 퀘스트 {imported_q}건 · 세부 목표 {imported_obj}건)"
+            ),
         }))
     }
 

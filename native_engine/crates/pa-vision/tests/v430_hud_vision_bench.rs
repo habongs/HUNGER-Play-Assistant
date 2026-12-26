@@ -132,6 +132,16 @@ fn closed_map_parchment_indicator_roi_fast_reject() {
     let closed_us = t0.elapsed().as_secs_f64() * 1_000_000.0;
     assert!(ratio_closed < 0.05, "dark field ROI must reject map open");
 
+    // 4.3.1 audit counterexample (#11): uniform neutral grays 101/102/128/245 MUST return 0.00!
+    for gray_v in [101u8, 102u8, 128u8, 245u8] {
+        let gray_roi = vec![gray_v; rw * rh * 3];
+        let g_ratio = parchment_roi_warmth_ratio(&gray_roi, rw, rh);
+        assert_eq!(
+            g_ratio, 0.0,
+            "neutral gray {gray_v} must not trigger parchment warmth (got {g_ratio})"
+        );
+    }
+
     // Warm parchment map ROI (desaturated sepia paper BGR: B=126, G=148, R=164 -> |R-B|=38 <= 62)
     let mut warm_roi = vec![0u8; rw * rh * 3];
     for i in 0..(rw * rh) {
@@ -311,11 +321,14 @@ fn matcher_64_shape_shift_exposure_novel_and_tint_rejection_benchmark() {
             hit_shift2 += 1;
         }
         let s4 = shift_80(img, 4, 0);
-        if lib
-            .match_patch(&s4, 80, 80)
+        let m_s4 = lib.match_patch(&s4, 80, 80);
+        if m_s4
+            .as_ref()
             .is_some_and(|m| !m.uncertain && &m.item_id == exp_id)
         {
             hit_shift4 += 1;
+        } else {
+            println!("  [MISS shift4] idx={idx} exp={exp_id} got={m_s4:?}");
         }
         let dark = scale_brightness(img, 0.80);
         if lib
@@ -356,9 +369,9 @@ fn matcher_64_shape_shift_exposure_novel_and_tint_rejection_benchmark() {
     assert_eq!(hit_base, 64);
     assert_eq!(hit_corner, 64);
     assert_eq!(hit_shift2, 64);
-    assert!(
-        hit_shift4 >= 62,
-        "expected >=62/64 on 4px shift, got {hit_shift4}/64"
+    assert_eq!(
+        hit_shift4, 64,
+        "expected 64/64 on 4px shift after Pass-3 shift recovery, got {hit_shift4}/64"
     );
     assert_eq!(hit_dark, 64);
     assert_eq!(hit_light, 64);

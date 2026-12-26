@@ -524,7 +524,10 @@ pub fn parchment_roi_warmth_ratio(roi_bgr: &[u8], rw: usize, rh: usize) -> f32 {
             let g = roi_bgr[o + 1] as i16;
             let r = roi_bgr[o + 2] as i16;
             tot += 1;
-            if r >= 102 && g >= 92 && b >= 76 && (r - b).abs() <= 62 && r >= b - 16 {
+            // Require genuine warm parchment sepia chroma (`R > G > B` with `R - B >= 8`)
+            // so neutral gray UI/fog (`R == G == B`, e.g. 102/128/245) returns 0.00!
+            let rb = r - b;
+            if r >= 108 && g >= 94 && b >= 70 && rb >= 8 && rb <= 68 && g >= b + 2 && r >= g - 4 {
                 warm += 1;
             }
         }
@@ -555,7 +558,8 @@ pub fn central_parchment_warmth_ratio(bgr: &[u8], w: usize, h: usize) -> f32 {
             let g = bgr[o + 1] as i16;
             let r = bgr[o + 2] as i16;
             tot += 1;
-            if r >= 96 && g >= 88 && b >= 72 && (r - b).abs() <= 66 && r >= b - 18 {
+            let rb = r - b;
+            if r >= 102 && g >= 88 && b >= 66 && rb >= 8 && rb <= 72 && g >= b + 2 && r >= g - 4 {
                 warm += 1;
             }
         }

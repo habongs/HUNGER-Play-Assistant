@@ -396,6 +396,10 @@ impl GameSpec {
             && self.capabilities.get("in_game_overlay").copied().unwrap_or(true)
     }
 
+    pub fn supports(&self, capability: &str) -> bool {
+        self.capabilities.get(capability).copied().unwrap_or(true)
+    }
+
     pub fn resolve_db_path(&self) -> PathBuf {
         let local_app = std::env::var_os("LOCALAPPDATA")
             .map(PathBuf::from)

@@ -195,8 +195,8 @@ export function renderStashView(root, ctx) {
           <div class="chip-row" style="gap:6px">
             <button type="button" class="btn btn-primary btn-sm" id="btn-sync-stash" ${state.stashSyncBusy ? "disabled" : ""}>창고 스캔</button>
             <button type="button" class="btn btn-ghost btn-sm" id="btn-sync-bag" ${state.stashSyncBusy ? "disabled" : ""}>가방 스캔</button>
-            <button type="button" class="btn btn-primary btn-sm" id="btn-sync-commit" ${sp?.can_commit ? "" : "disabled"}>반영</button>
-            <button type="button" class="btn btn-ghost btn-sm" id="btn-sync-undo">되돌리기</button>
+            <button type="button" class="btn btn-primary btn-sm" id="btn-sync-commit" ${sp?.can_commit ? "" : "disabled"}>스캔 반영</button>
+            <button type="button" class="btn btn-ghost btn-sm" id="btn-sync-undo">스캔 되돌리기</button>
           </div>
         </div>
         ${
@@ -318,13 +318,17 @@ export function renderStashView(root, ctx) {
         <div class="muted" style="color:var(--red)">⚠ 귀환 정산 계산 중 오류가 발생했습니다: ${esc(state.triageError)} (확인 전 자동 처분을 보류합니다)</div>
       </div>
     `
-    : tr && (tr.bag_item_types > 0 || (tr.safe_pocket_total_units || 0) > 0)
+    : tr && (tr.bag_item_types > 0 || (tr.safe_pocket_total_units || 0) > 0 || tr.can_undo_raid)
       ? `
       <div class="panel" style="margin-bottom:14px; border-color: rgba(83, 242, 145, 0.28)">
         <div class="panel-header">
           <div>
-            <h2 class="panel-title">귀환 정산 (${esc(activeTag)} · 가방 ${tr.bag_item_types}종 / ${tr.bag_total_units}개${(tr.safe_pocket_total_units || 0) > 0 ? ` · 금고 보호 ${tr.safe_pocket_total_units}개` : ""})</h2>
-            <div class="muted">사망 시 일반 가방 <strong>${tr.bag_total_units}개 손실</strong> · 금고 <strong style="color:var(--green)">${tr.safe_pocket_total_units || 0}개 보존</strong> | 목표·의뢰 보존 후 판매 가능 잉여 예상 수익: <strong style="color:var(--blue)">${esc(tr.safe_sell_total_formatted)}</strong></div>
+            <h2 class="panel-title">귀환 정산 (${esc(activeTag)} · 가방 ${tr.bag_item_types}종 / ${tr.bag_total_units}개${state.health?.game?.rules?.has_safe_pocket !== false && (tr.safe_pocket_total_units || 0) > 0 ? ` · 금고 보호 ${tr.safe_pocket_total_units}개` : ""})</h2>
+            <div class="muted">${
+              state.health?.game?.rules?.has_safe_pocket !== false
+                ? `사망 시 일반 가방 <strong>${tr.bag_total_units}개 손실</strong> · 금고 <strong style="color:var(--green)">${tr.safe_pocket_total_units || 0}개 보존</strong> | `
+                : `사망 시 가방 <strong>${tr.bag_total_units}개 손실</strong> | `
+            }목표·의뢰 보존 후 판매 가능 잉여 예상 수익: <strong style="color:var(--blue)">${esc(tr.safe_sell_total_formatted)}</strong></div>
           </div>
           <div class="chip-row" style="gap:6px; flex-wrap:wrap">
             ${
@@ -332,9 +336,22 @@ export function renderStashView(root, ctx) {
                 ? `<button type="button" class="btn btn-ghost btn-sm" id="btn-triage-record-raid" style="border-color:rgba(83,180,255,0.45); color:var(--blue)" title="생존율 통계에 산입하지 않고 원정 예상 수익 초안으로만 임시 보관합니다">₩ 예상 수익 초안 저장</button>`
                 : ""
             }
-            <button type="button" class="btn btn-primary btn-sm" id="btn-triage-deposit-keep">탈출 · 보관품 창고 반출</button>
-            <button type="button" class="btn btn-ghost btn-sm" id="btn-triage-deposit-all">탈출 · 전체 반출</button>
-            <button type="button" class="btn btn-ghost btn-sm" id="btn-triage-settle-died" style="border-color:rgba(255,96,104,0.42); color:var(--red)" title="일반 가방은 손실 처리하고 금고 보호품만 창고에 보존합니다 (되돌리기 가능)">사망 · 금고만 보존</button>
+            ${
+              tr.bag_item_types > 0 || (tr.safe_pocket_total_units || 0) > 0
+                ? `<button type="button" class="btn btn-primary btn-sm" id="btn-triage-deposit-keep" ${state.triageBusy ? "disabled" : ""} title="보호·의뢰 수량만 창고로 반출하고, 판매 가능 잉여는 가방에 남깁니다">탈출 · 보관품만 창고 반출</button>
+                   <button type="button" class="btn btn-ghost btn-sm" id="btn-triage-deposit-all" ${state.triageBusy ? "disabled" : ""}>탈출 · 전체 반출</button>
+                   <button type="button" class="btn btn-ghost btn-sm" id="btn-triage-settle-died" ${state.triageBusy ? "disabled" : ""} style="border-color:rgba(255,96,104,0.42); color:var(--red)" title="${
+                     state.health?.game?.rules?.has_safe_pocket !== false
+                       ? "일반 가방은 손실 처리하고 금고 보호품만 보존합니다 (직전 정산 되돌리기 가능)"
+                       : "일반 가방을 손실 처리합니다 (직전 정산 되돌리기 가능)"
+                   }">${state.health?.game?.rules?.has_safe_pocket !== false ? "사망 · 금고만 보존" : "사망 · 가방 손실 정산"}</button>`
+                : ""
+            }
+            ${
+              tr.can_undo_raid
+                ? `<button type="button" class="btn btn-ghost btn-sm" id="btn-triage-undo-raid" ${state.triageBusy ? "disabled" : ""} title="직전 원정 정산(창고·가방·금고·원정 통계)을 한 번에 되돌립니다">↩ 원정 정산 되돌리기</button>`
+                : ""
+            }
           </div>
         </div>
         <div class="chip-row" style="gap:8px; flex-wrap:wrap; margin-bottom:8px">
@@ -384,7 +401,7 @@ export function renderStashView(root, ctx) {
           </div>
         </div>
         <div class="toolbar" style="margin-bottom:10px; flex-wrap:wrap; gap:8px">
-          <input id="raid-area" class="text-input" style="width:150px" placeholder="지역/맵 이름" value="${esc(raSum.best_area || "사를라 농장")}" />
+          <input id="raid-area" class="text-input" style="width:150px" placeholder="지역/맵 이름" value="${esc(raSum.best_area || state.briefing?.maps?.[0]?.name_ko || "")}" />
           <select id="raid-outcome" class="select-input" style="width:95px">
             <option value="탈출">탈출</option>
             <option value="사망">사망</option>
@@ -560,9 +577,25 @@ export function renderStashView(root, ctx) {
 
   const expectedTriageProfileId = tr?.profile_id ?? state.summary?.active_profile?.profile_id ?? state.activeProfileId;
   const expectedGameId = state.health?.game?.game_id || "";
+  const expectedRevision = state.health?.db_revision || "";
   const expectedTriageSig = tr?.triage_signature || "";
-  const makeSettlementId = (actionKey) =>
-    `ui_${expectedTriageProfileId || 0}_${expectedTriageSig || Date.now()}_${actionKey}`;
+  // Issue a fresh unique settlement_id per distinct raid settlement click; reuse ONLY when retrying
+  // the exact same failed/in-flight attempt so two separate raids with identical bag never collide!
+  if (!state._pendingSettlementIds) state._pendingSettlementIds = {};
+  const acquireSettlementId = (actionKey) => {
+    const slotKey = `${expectedGameId}:${expectedTriageProfileId}:${actionKey}`;
+    if (!state._pendingSettlementIds[slotKey]) {
+      const nonce =
+        typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+          ? crypto.randomUUID()
+          : `${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
+      state._pendingSettlementIds[slotKey] = `ui_${expectedTriageProfileId || 0}_${actionKey}_${nonce}`;
+    }
+    return { slotKey, settlementId: state._pendingSettlementIds[slotKey] };
+  };
+  const clearSettlementId = (slotKey) => {
+    if (state._pendingSettlementIds) delete state._pendingSettlementIds[slotKey];
+  };
   const handleTriageConflict = async (err) => {
     toast(err.message, "err");
     await loadCoreState();
@@ -601,69 +634,72 @@ export function renderStashView(root, ctx) {
     }
   });
 
-  root.querySelector("#btn-triage-deposit-keep")?.addEventListener("click", async () => {
+  const runRaidSettle = async (actionKey, payloadExtras) => {
+    if (state.triageBusy) return;
+    state.triageBusy = true;
+    renderView();
+    const { slotKey, settlementId } = acquireSettlementId(actionKey);
     try {
       const areaName = resolveKnownRaidArea();
       const res = await api.settleRaid({
-        outcome: "탈출",
         area: areaName,
-        deposit_keep_only: true,
         record_analytics: true,
-        settlement_id: makeSettlementId("extract_keep"),
+        settlement_id: settlementId,
         expected_game_id: expectedGameId,
         expected_profile_id: expectedTriageProfileId,
+        expected_revision: expectedRevision,
         expected_triage_signature: expectedTriageSig,
+        ...payloadExtras,
       });
+      clearSettlementId(slotKey);
       if (res.analytics) state.raidAnalytics = res.analytics;
-      toast(res.message || `보관품 ${res.saved_to_stash_units ?? 0}개를 창고로 반출했습니다.`);
+      toast(res.message || "원정 정산을 완료했습니다.");
       await loadCoreState();
       await loadCurrentViewData();
-      renderView();
     } catch (err) {
+      // Clear pending ID on definitive conflict/validation errors; keep only for transient network retries
+      if (err && /409|400|변경|프로필|게임|버전/.test(String(err.message || ""))) {
+        clearSettlementId(slotKey);
+      }
       await handleTriageConflict(err);
+      return;
+    } finally {
+      state.triageBusy = false;
+      renderView();
     }
-  });
-  root.querySelector("#btn-triage-deposit-all")?.addEventListener("click", async () => {
+  };
+
+  root.querySelector("#btn-triage-deposit-keep")?.addEventListener("click", () =>
+    runRaidSettle("extract_keep", { outcome: "탈출", deposit_keep_only: true, clear_surplus_as_sold: false })
+  );
+  root.querySelector("#btn-triage-deposit-all")?.addEventListener("click", () =>
+    runRaidSettle("extract_all", { outcome: "탈출", deposit_keep_only: false })
+  );
+  root.querySelector("#btn-triage-settle-died")?.addEventListener("click", () =>
+    runRaidSettle("died", { outcome: "사망" })
+  );
+  root.querySelector("#btn-triage-undo-raid")?.addEventListener("click", async () => {
+    if (state.triageBusy) return;
+    state.triageBusy = true;
+    renderView();
     try {
-      const areaName = resolveKnownRaidArea();
-      const res = await api.settleRaid({
-        outcome: "탈출",
-        area: areaName,
-        deposit_keep_only: false,
-        record_analytics: true,
-        settlement_id: makeSettlementId("extract_all"),
+      const res = await api.undoRaidSettlement({
         expected_game_id: expectedGameId,
         expected_profile_id: expectedTriageProfileId,
-        expected_triage_signature: expectedTriageSig,
+        expected_revision: expectedRevision,
+        expected_raid_id: tr?.last_undoable_settlement?.raid_id ?? undefined,
+        expected_settlement_id: tr?.last_undoable_settlement?.settlement_id || undefined,
       });
       if (res.analytics) state.raidAnalytics = res.analytics;
-      toast(res.message || `가방·금고 전체 ${res.saved_to_stash_units ?? 0}개를 창고로 반출했습니다.`);
+      toast(res.message || "직전 원정 정산을 되돌렸습니다.");
       await loadCoreState();
       await loadCurrentViewData();
-      renderView();
     } catch (err) {
       await handleTriageConflict(err);
-    }
-  });
-  root.querySelector("#btn-triage-settle-died")?.addEventListener("click", async () => {
-    try {
-      const areaName = resolveKnownRaidArea();
-      const res = await api.settleRaid({
-        outcome: "사망",
-        area: areaName,
-        record_analytics: true,
-        settlement_id: makeSettlementId("died"),
-        expected_game_id: expectedGameId,
-        expected_profile_id: expectedTriageProfileId,
-        expected_triage_signature: expectedTriageSig,
-      });
-      if (res.analytics) state.raidAnalytics = res.analytics;
-      toast(res.message || "사망 정산 완료 (금고 보존 · 일반 가방 손실 처리)");
-      await loadCoreState();
-      await loadCurrentViewData();
+      return;
+    } finally {
+      state.triageBusy = false;
       renderView();
-    } catch (err) {
-      await handleTriageConflict(err);
     }
   });
   root.querySelector("#btn-toggle-raid-panel")?.addEventListener("click", () => {
@@ -763,25 +799,33 @@ export function renderStashView(root, ctx) {
   root.querySelector("#btn-sync-bag")?.addEventListener("click", () => runSync("bag"));
   root.querySelector("#btn-sync-commit")?.addEventListener("click", async () => {
     try {
-      const res = await api.stashSyncCommit();
+      const res = await api.stashSyncCommit({
+        expected_game_id: expectedGameId,
+        expected_profile_id: expectedTriageProfileId,
+        expected_revision: expectedRevision,
+      });
       state.stashSyncPreview = null;
-      toast(res.message);
+      toast(res.message || "스캔 결과를 반영했습니다.");
       await loadCoreState();
       await loadCurrentViewData();
       renderView();
     } catch (err) {
-      toast(err.message, "err");
+      await handleTriageConflict(err);
     }
   });
   root.querySelector("#btn-sync-undo")?.addEventListener("click", async () => {
     try {
-      const res = await api.stashSyncUndo();
-      toast(res.message);
+      const res = await api.stashSyncUndo({
+        expected_game_id: expectedGameId,
+        expected_profile_id: expectedTriageProfileId,
+        expected_revision: expectedRevision,
+      });
+      toast(res.message || "직전 창고 스캔 반영을 되돌렸습니다.");
       await loadCoreState();
       await loadCurrentViewData();
       renderView();
     } catch (err) {
-      toast(err.message, "err");
+      await handleTriageConflict(err);
     }
   });
 

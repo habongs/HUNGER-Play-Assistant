@@ -16,7 +16,7 @@ use crate::game_pack::{
 };
 use crate::recommend::{evaluate_item, EvalInput, ItemEvaluation, QuestNeedDetail};
 
-pub const ENGINE_VERSION: &str = "4.3.1-native";
+pub const ENGINE_VERSION: &str = "4.3.2-native";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ApiMutationError {
@@ -599,15 +599,16 @@ impl NativeStore {
                         best_other = Some((sp.game_id, hits));
                     }
                 }
-                if my_hits == 0 {
-                    if let Some((other_gid, _)) = best_other {
-                        return Err(format!(
-                            "DB game mismatch: '{}' contains '{}' catalog data, cannot open under '{}'",
-                            db_path.display(),
-                            other_gid,
-                            target_game_id
-                        ));
-                    }
+                if let Some((other_gid, other_hits)) = best_other {
+                    return Err(format!(
+                        "DB game mismatch: '{}' contains '{}' catalog data ({} items, target '{}' hits={}) without db.owner_game_id; refusing write-open under '{}'",
+                        db_path.display(),
+                        other_gid,
+                        other_hits,
+                        target_game_id,
+                        my_hits,
+                        target_game_id
+                    ));
                 }
             }
         }
@@ -1033,6 +1034,10 @@ impl NativeStore {
             .conn
             .query_row("SELECT COUNT(*) FROM items WHERE active=1", [], |r| r.get(0))
             .unwrap_or(0);
+        let already_repaired = self.get_setting("starter_catalog.repaired_v43.v1", "0") == "1";
+        if count > 0 && already_repaired {
+            return;
+        }
         if let Ok(tx) = self.conn.transaction() {
             for row in arr {
                 let Some(id) = row.get("id").and_then(|v| v.as_str()) else {
@@ -1065,18 +1070,26 @@ impl NativeStore {
                          VALUES(?1, ?2, ?3, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 1)",
                         params![id, en, ko, cat, rar, price, stack, tier, quests],
                     );
-                } else if price > 0 || stack > 1 || !tier.is_empty() {
+                } else if !already_repaired && (price > 0 || stack > 1 || !tier.is_empty()) {
+                    // One-time repair strictly for legacy v4.0-4.2.1 uninitialized starter rows
+                    // (`price=0 AND stack=1 AND tier=''`) so intentional manual price=0 edits stay untouched.
                     let _ = tx.execute(
                         "UPDATE items
-                            SET price = CASE WHEN COALESCE(price, 0) <= 0 AND ?2 > 0 THEN ?2 ELSE COALESCE(price, 0) END,
+                            SET price = CASE WHEN COALESCE(price, 0) = 0 AND ?2 > 0 THEN ?2 ELSE COALESCE(price, 0) END,
                                 stack = CASE WHEN COALESCE(stack, 1) <= 1 AND ?3 > 1 THEN ?3 ELSE COALESCE(stack, 1) END,
                                 tier  = CASE WHEN COALESCE(tier, '') = '' AND ?4 != '' THEN ?4 ELSE COALESCE(tier, '') END
                           WHERE id = ?1
-                            AND (COALESCE(price, 0) <= 0 OR COALESCE(tier, '') = '')",
+                            AND COALESCE(price, 0) = 0
+                            AND COALESCE(stack, 1) <= 1
+                            AND COALESCE(tier, '') = ''",
                         params![id, price, stack, tier],
                     );
                 }
             }
+            let _ = tx.execute(
+                "INSERT OR REPLACE INTO settings(k, v) VALUES('starter_catalog.repaired_v43.v1', '1')",
+                [],
+            );
             let _ = tx.commit();
         }
     }
@@ -2197,6 +2210,17 @@ impl NativeStore {
         out
     }
 
+    pub fn current_db_revision(&self) -> String {
+        let pid = self.active_profile().profile_id;
+        format!(
+            "p{}:dv{}:ep{}:m{}",
+            pid,
+            self.last_data_version,
+            self.profile_epoch,
+            self.mutation_count()
+        )
+    }
+
     pub fn validate_mutation_context(&self, body: &Value) -> Result<i64, ApiMutationError> {
         if let Some(exp_gid) = body
             .get("expected_game_id")
@@ -2216,6 +2240,19 @@ impl NativeStore {
             if exp_pid != active_pid {
                 return Err(ApiMutationError::Conflict(format!(
                     "활성 프로필이 전환되었습니다 (요청 프로필 #{exp_pid}, 현재 활성 #{active_pid})."
+                )));
+            }
+        }
+        if let Some(exp_rev) = body
+            .get("expected_revision")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            let cur_rev = self.current_db_revision();
+            if exp_rev != cur_rev {
+                return Err(ApiMutationError::Conflict(format!(
+                    "기준 상태 버전이 변경되었습니다 (요청: '{exp_rev}', 현재: '{cur_rev}'). 최신 상태를 새로고침하세요."
                 )));
             }
         }
@@ -2407,13 +2444,7 @@ impl NativeStore {
             "{} · {} Lv.{}",
             prof.profile_name, prof.character_key, prof.character_level
         );
-        let rev = format!(
-            "p{}:dv{}:ep{}:m{}",
-            prof.profile_id,
-            self.last_data_version,
-            self.profile_epoch,
-            self.mutation_count()
-        );
+        let rev = self.current_db_revision();
         json!({
             "status": "ok",
             "version": ENGINE_VERSION,
@@ -3742,10 +3773,12 @@ impl NativeStore {
         })
     }
 
-    pub fn commit_stash_sync(&mut self) -> Result<Value, String> {
-        let pid = self.active_profile().profile_id;
+    pub fn commit_stash_sync_checked(&mut self, body: &Value) -> Result<Value, ApiMutationError> {
+        let pid = self.validate_mutation_context(body)?;
         if self.stash_sync_profile_id != pid || self.stash_sync_observed.is_empty() {
-            return Err("반영할 스캔 결과가 없습니다. 먼저 F4 또는 [창고 스캔]을 실행하세요.".into());
+            return Err(ApiMutationError::BadRequest(
+                "반영할 스캔 결과가 없습니다. 먼저 F4 또는 [창고 스캔]을 실행하세요.".into(),
+            ));
         }
         let place = if self.stash_sync_place == "bag" {
             "bag".to_string()
@@ -3783,7 +3816,7 @@ impl NativeStore {
         let tx = self
             .conn
             .transaction()
-            .map_err(|e| format!("트랜잭션 시작 실패: {e}"))?;
+            .map_err(|e| ApiMutationError::Internal(format!("트랜잭션 시작 실패: {e}")))?;
         for (iid, &(obs_qty, _, _, baseline_qty)) in &self.stash_sync_observed {
             let (live_q, before_seen) = prior_map.get(iid).cloned().unwrap_or((None, None));
             if live_q != baseline_qty {
@@ -3804,17 +3837,17 @@ impl NativeStore {
                  VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, datetime('now'), 'screen', 0, 0)",
                 params![batch_id, pid, place, iid, live_q, before_seen, obs_qty],
             )
-            .map_err(|e| format!("재고 변경 이력 기록 실패: {e}"))?;
+            .map_err(|e| ApiMutationError::Internal(format!("재고 변경 이력 기록 실패: {e}")))?;
             tx.execute(
                 "INSERT OR REPLACE INTO HA_StashInventory(profile_id, item_id, location, owned_qty, source, updated_at)
                  VALUES(?1, ?2, ?3, ?4, 'native_f4_scan', datetime('now'))",
                 params![pid, iid, place, obs_qty],
             )
-            .map_err(|e| format!("재고 동기화 반영 실패: {e}"))?;
+            .map_err(|e| ApiMutationError::Internal(format!("재고 동기화 반영 실패: {e}")))?;
             applied_ids.push((iid.clone(), obs_qty));
         }
         tx.commit()
-            .map_err(|e| format!("재고 동기화 커밋 실패: {e}"))?;
+            .map_err(|e| ApiMutationError::Internal(format!("재고 동기화 커밋 실패: {e}")))?;
 
         for (iid, obs_q) in &applied_ids {
             if let Some(entry) = self.stash_sync_observed.get_mut(iid) {
@@ -3825,36 +3858,67 @@ impl NativeStore {
             self.bump_revision();
         }
 
+        let applied_cnt = applied_ids.len();
+        let held_cnt = held_conflicts.len();
         Ok(json!({
             "ok": true,
             "batch": batch_id,
             "place": place,
-            "applied_count": applied_ids.len(),
-            "held_count": held_conflicts.len(),
+            "applied_count": applied_cnt,
+            "held_count": held_cnt,
             "held_conflicts": held_conflicts,
+            "db_revision": self.current_db_revision(),
+            "message": if held_cnt > 0 {
+                format!("창고 스캔 {applied_cnt}종 반영 완료 · 수동 수정 보호 {held_cnt}종 보류")
+            } else {
+                format!("창고 스캔 {applied_cnt}종 반영 완료")
+            },
             "preview": self.build_stash_sync_preview_json(),
         }))
     }
 
-    pub fn undo_stash_sync(&mut self) -> Result<Value, String> {
-        let pid = self.active_profile().profile_id;
+    pub fn commit_stash_sync(&mut self) -> Result<Value, String> {
+        self.commit_stash_sync_checked(&json!({}))
+            .map_err(|e| e.to_string())
+    }
+
+    pub fn undo_stash_sync_checked(&mut self, body: &Value) -> Result<Value, ApiMutationError> {
+        let pid = self.validate_mutation_context(body)?;
+        let expected_batch = body
+            .get("expected_batch")
+            .or_else(|| body.get("batch"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+
         let latest_batch: Option<String> = self
             .conn
             .query_row(
-                "SELECT batch FROM HA_InventoryChange WHERE profile_id=?1 AND undone=0 ORDER BY seen DESC, rowid DESC LIMIT 1",
+                "SELECT batch FROM HA_InventoryChange
+                 WHERE profile_id=?1 AND undone=0 AND source='screen'
+                 ORDER BY seen DESC, rowid DESC LIMIT 1",
                 params![pid],
                 |r| r.get(0),
             )
             .optional()
-            .ok()
-            .flatten();
+            .map_err(|e| ApiMutationError::Internal(format!("스캔 이력 조회 실패: {e}")))?;
         let Some(batch_id) = latest_batch else {
-            return Err("되돌릴 최근 재고 동기화 이력이 없습니다.".into());
+            return Err(ApiMutationError::BadRequest(
+                "되돌릴 최근 창고·가방 스캔 이력이 없습니다. (원정 정산 취소는 [직전 정산 되돌리기]를 사용하세요.)".into(),
+            ));
         };
+        if let Some(exp_b) = expected_batch {
+            if exp_b != batch_id {
+                return Err(ApiMutationError::Conflict(format!(
+                    "취소 대상 스캔 배치가 일치하지 않습니다 (요청: '{exp_b}', 최신: '{batch_id}')."
+                )));
+            }
+        }
 
         let mut rows_to_revert: Vec<(String, String, Option<i64>, i64)> = Vec::new();
         if let Ok(mut stmt) = self.conn.prepare(
-            "SELECT place, item_id, before_qty, after_qty FROM HA_InventoryChange WHERE batch=?1 AND profile_id=?2 AND undone=0",
+            "SELECT place, item_id, before_qty, after_qty FROM HA_InventoryChange
+             WHERE batch=?1 AND profile_id=?2 AND undone=0 AND source='screen'",
         ) {
             if let Ok(rows) = stmt.query_map(params![batch_id, pid], |r| {
                 Ok((
@@ -3870,7 +3934,7 @@ impl NativeStore {
         let tx = self
             .conn
             .transaction()
-            .map_err(|e| format!("되돌리기 트랜잭션 실패: {e}"))?;
+            .map_err(|e| ApiMutationError::Internal(format!("되돌리기 트랜잭션 실패: {e}")))?;
         let mut reverted = 0usize;
         let mut held_conflicts: Vec<Value> = Vec::new();
         let mut reverted_items: Vec<(String, Option<i64>)> = Vec::new();
@@ -3883,7 +3947,7 @@ impl NativeStore {
                     |r| r.get(0),
                 )
                 .optional()
-                .map_err(|e| format!("되돌리기 현재 수량 확인 실패: {e}"))?;
+                .map_err(|e| ApiMutationError::Internal(format!("되돌리기 현재 수량 확인 실패: {e}")))?;
             if cur_live != Some(aq) {
                 held_conflicts.push(json!({
                     "item_id": iid,
@@ -3901,14 +3965,14 @@ impl NativeStore {
                          VALUES(?1, ?2, ?3, ?4, 'undo', datetime('now'))",
                         params![pid, iid, pl, q],
                     )
-                    .map_err(|e| format!("되돌리기 재고 복원 실패: {e}"))?;
+                    .map_err(|e| ApiMutationError::Internal(format!("되돌리기 재고 복원 실패: {e}")))?;
                 }
                 None => {
                     tx.execute(
                         "DELETE FROM HA_StashInventory WHERE profile_id=?1 AND item_id=?2 AND location=?3",
                         params![pid, iid, pl],
                     )
-                    .map_err(|e| format!("되돌리기 재고 초기화 실패: {e}"))?;
+                    .map_err(|e| ApiMutationError::Internal(format!("되돌리기 재고 초기화 실패: {e}")))?;
                 }
             }
             reverted += 1;
@@ -3918,8 +3982,9 @@ impl NativeStore {
             "UPDATE HA_InventoryChange SET undone=1 WHERE batch=?1 AND profile_id=?2",
             params![batch_id, pid],
         )
-        .map_err(|e| format!("되돌리기 이력 상태 갱신 실패: {e}"))?;
-        tx.commit().map_err(|e| format!("되돌리기 반영 실패: {e}"))?;
+        .map_err(|e| ApiMutationError::Internal(format!("되돌리기 이력 상태 갱신 실패: {e}")))?;
+        tx.commit()
+            .map_err(|e| ApiMutationError::Internal(format!("되돌리기 반영 실패: {e}")))?;
 
         if self.stash_sync_profile_id == pid {
             for (iid, bq) in &reverted_items {
@@ -3930,14 +3995,26 @@ impl NativeStore {
         }
         self.bump_revision();
 
+        let held_cnt = held_conflicts.len();
         Ok(json!({
             "ok": true,
             "undone_batch": batch_id,
             "reverted_count": reverted,
-            "held_count": held_conflicts.len(),
+            "held_count": held_cnt,
             "held_conflicts": held_conflicts,
+            "db_revision": self.current_db_revision(),
+            "message": if held_cnt > 0 {
+                format!("창고 스캔 {reverted}종 되돌리기 완료 · 수동 수정 보호 {held_cnt}종 유지")
+            } else {
+                format!("창고 스캔 {reverted}종 되돌리기 완료")
+            },
             "preview": self.build_stash_sync_preview_json(),
         }))
+    }
+
+    pub fn undo_stash_sync(&mut self) -> Result<Value, String> {
+        self.undo_stash_sync_checked(&json!({}))
+            .map_err(|e| e.to_string())
     }
 
     /// Return `canonical_id -> Vec<alias>` from `HA_CanonicalDictionary` for a given `entity_type`.

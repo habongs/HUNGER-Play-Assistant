@@ -1,5 +1,29 @@
 # 변경 이력
 
+## v4.3.2-native (`4.3.1` Audit Full P0·P1·P2 Counterexample Resolution: Cross-Profile/Revision Undo Isolation + Atomic Raid Undo + `price=0` Preservation + Per-Raid `settlement_id` + Strict Backup/Mixed-DB Guards + Map/Compass Edge Cases + `shift4` `64/64` + Unified Capability Gate) — 2026-12-26
+
+### `HUNGER-4.3.1-review` 재평가 반례 전수 해결 (P0 5건 · P1 5건 · P2 3건)
+- **1. [P0 `#01`] 프로필·게임·기준 버전(`expected_revision`) 검증 확대 및 원자적 원정 정산 취소(`POST /api/triage/undo`) 분리 (`pa-db/src/store.rs`, `pa-db/src/logistics_extra.rs`, `pa-app/src/http_api.rs`, `web_ui/api.js`, `web_ui/views/stash_view.js`)**:
+  - `validate_mutation_context`에 `expected_revision` 대조(`current_db_revision()`)를 추가해 `PATCH /api/items/:id/stock`·`/pref`, `POST /api/stash/sync-commit`·`/sync-undo`, `POST /api/triage/deposit`·`/settle`·`/undo` 전 쓰기·취소 경로에서 불일치 시 `409 Conflict`로 차단합니다.
+  - `undo_stash_sync_checked`는 `source = 'screen'`(`F4` 창고 스캔)으로만 제한하여 원정 정산의 창고만 절반 되돌리고 가방을 유실하던 버그를 제거했고, 탈출·사망·반출 전용 LIFO 스냅샷(`stash.raid_undo_log.p{pid}.v1`) 기반 `POST /api/triage/undo`(`↩ 원정 정산 되돌리기`)가 창고·가방·금고·`HA_raids` 레코드를 단일 트랜잭션으로 동시 복구합니다(웹 버튼 이름도 `스캔 반영`/`스캔 되돌리기`와 `↩ 원정 정산 되돌리기`로 분리).
+- **2. [P0 `#02`] 의도적 수동 `price = 0` 보존 (`pa-db/src/store.rs`)**:
+  - `seed_starter_items_if_empty`에 1회성 치유 플래그(`starter_catalog.repaired_v43.v1`)와 구버전 미초기화 시그니처(`price=0 AND stack<=1 AND tier=''`) 조건을 도입해 `v4.0~4.2.1` 누락 DB는 자동 복구하면서도 사용자가 의도적으로 지정한 `price=0`(예: `stack=5, tier='custom'`)은 재개방 시 절대 덮어쓰지 않습니다.
+- **3. [P0 `#05`] 원정별 고유 `settlement_id` 발급 및 `deposit_keep_only` 잉여 수량 보호 (`pa-db/src/logistics_extra.rs`, `web_ui/views/stash_view.js`)**:
+  - 웹 `stash_view.js`의 가방 서명 기반 결정론적 `settlement_id`를 원정 클릭당 고유 UUID/난수(`acquireSettlementId`, 일시 네트워크 오류 재시도 시에만 재사용)로 교체해 같은 가방 구성으로 치른 두 번째 원정이 중복 처리로 사라지던 버그를 해결했고, `settle_raid_outcome_checked` 첫 응답에도 `raid_id` 및 `raid` 객체를 반환합니다.
+  - `deposit_keep_only: true` 시 `clear_surplus_as_sold`가 명시되지 않으면 보관 수량만 창고로 옮기고 판매 가능 잉여는 가방에 그대로 유지(`remaining_in_bag_units` 반환)하여 앱 재고에서 임의 소실되지 않도록 개선했습니다.
+- **4. [P0 `#07, #08`] 불완전 `replace` 백업 차단 · `HA_UserObjectiveProgress` 왕복 복원 · 미소유 혼합 게임 DB 거부 (`pa-db/src/logistics_extra.rs`, `pa-db/src/store.rs`)**:
+  - `replace` 백업은 필수 섹션(`profiles` 비어있지 않음 + `stash_inventory` + `profile_preferences` + `quest_progress`)이 하나라도 누락되면 사전 백업이나 삭제 전에 `400`으로 거부합니다.
+  - 개인 백업 내보내기/복원에 `HA_UserObjectiveProgress`, `HA_EquipmentChecklist`, `HA_CustomItem`, `HA_CosmeticSchema`/`HA_CosmeticRequirement`를 포함해 전 항목 무손실 왕복 복원을 보장합니다.
+  - `verify_db_game_ownership`에서 `db.owner_game_id`가 없는 DB가 타 게임 시드 품목을 하나라도 포함하면(`mixed421.sqlite3`처럼 양 게임 혼재 포함) 쓰기 개방을 즉시 거부합니다.
+- **5. [P1 `#10, #11, #12, #14, #15`] 지도·나침반·진단·아이콘 매처·단일 팩 스모크·스킬 정합 (`pa-vision`, `pa-app`, `.agents/skills/*`)**:
+  - **지도 감지·자동 닫힘 (`#11`)**: `parchment_roi_warmth_ratio`·`central_parchment_warmth_ratio`에 세피아 채도 조건(`r - b >= 8 && g >= b + 2`)을 적용해 무채색 회색(`101/102/128/245`)을 `0.00`으로 기각하고, 지도 열림 중 `warmth < 0.16` 또는 `map_miss_streak > 0`이면 정적 화면 스킵을 우회해 어두운 비지도 화면에서 3회 만에 정상 자동 닫힘되도록 수정했습니다. `map_hover` 영역 마스킹, `2.5s` 저빈도 외곽 확인, 마스킹 과다 패치 안정화, 업로드 성공 확인 후 시그니처/카운터 커밋, 전 닫기 경로 공통 초기화 및 `map_session_gen` 지연 응답 폐기를 적용했습니다.
+  - **나침반 포커스 복귀·만료 페이드·위치 TTL·진단 모드 (`#10, #11, #12`)**: 포커스 이탈/지도 진입 시 `last_compass_visual_key = None` 및 `compass_layer_shown = false` 이중 초기화로 같은 각도 복귀 시 숨김 잔존 위험을 제거했고, `0.9s~1.8s` 만료 직전 투명도 페이드(`148`) 및 DB 무변경 시간 경과 위치 TTL 만료(`expire_player_pos_if_stale`)를 추가했습니다. `render_only`는 `24°/s` 연속 회전 시퀀스를 재생하고, `capture_only`/`compass_only`/`render_only`는 지도 탐색을 격리·종료하며 `/api/diagnostics/hud` `reset_counters`가 모든 신규 지도·매처 카운터를 초기화합니다.
+  - **아이콘 매처 `shift4` `64/64` (`#14`) & 스킬/스모크 (`#15`)**: `matcher.rs`에 신뢰 마진 기반 3차 `(±4, 0)/(0, ±4)` 시프트 보정과 `0.92` 동일 실루엣 색차 조기차단을 적용해 64도형 `shift4` **`64/64`**(`novel_fa=0/64`, `tint_fa=0/64`)을 달성했습니다. `--smoke-test`의 팩 수 하한을 `>= 3`에서 `>= 1`로 일반화하고, `compass.rs` 주석(`~1.55 ms`)과 `hunger-vision-and-perf-bench`·`hunger-data-and-seed-sync` 스킬 2종을 현행 코드에 맞췄습니다.
+- **6. [P2 `#16, #17, #18`] 멀티게임 지원 기능 단일 게이트 · 비캐릭터/비금고 문구 정리 · `tarkov` 자동화 완주 E2E (`pa-db/src/game_pack.rs`, `pa-app/src/http_api.rs`, `web_ui/*`)**:
+  - `GameSpec::supports`로 `/api/briefing`, `/api/growth*`, `/api/maps/*`, `/api/professions*`, `/api/cosmetics*` 미지원 요청을 서버에서 `403`(`supported: false`)으로 차단하고, 비금고 게임의 0 초과 `safe_pocket` 입력을 `400`으로 거부합니다.
+  - `web_ui/app.js`의 사이드바, `switchView`, 숫자키 `1–4`를 `visibleNavItems()`/`isViewAllowed()` 단일 게이트로 통합해 `tarkov`에서 `1`/`4` 키로 숨겨진 브리핑·성장 탭이 열리던 문제를 차단했고, 비캐릭터/비금고 게임의 드롭다운·금고 문구·고정 통화/지역명을 제거했습니다.
+  - `tarkov` 격리 자동화 완주 시나리오(팩 기동 → 획득 → 사망 `keep_in_pocket` → 정산 취소 → 탈출 → 백업/교체 복원 → `403` 게이트)를 Rust/HTTP 회귀 테스트에 고정했습니다.
+
 ## v4.3.1-native (Map HUD Frame-Drop Root-Cause Fix: Zero-`WDA_EXCLUDE` 3-Layer Tight BBox + `0.10MB` Static Motion Gate + Zero-Upload Drag `MoveLayer`) — 2026-12-26
 
 ### 실게임 지도 HUD(`M`/`]`) 활성화 시 프레임 저하 4대 근본 원인 해결 (`pa-app/src/overlay_runtime.rs`, `pa-vision/src/map_detect.rs`)

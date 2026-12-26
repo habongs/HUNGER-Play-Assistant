@@ -27,16 +27,19 @@ description: >-
   ```powershell
   .\.venv\Scripts\python.exe tools\sync_companion_item_locations.py --write-seed --item "위석"
   ```
-- **오프라인 저장 HTML 반영 (네트워크 요청 0회)**:
-  `Import\아이템위치\` 폴더에 페이지 HTML을 저장한 뒤 `--from-dir "Import\아이템위치" --write-seed`로 파싱합니다.
+- **오프라인 저장 HTML 반영 (네트워크 요청 0회 명시)**:
+  `Import\아이템위치\` 폴더에 페이지 HTML을 저장한 뒤 아래처럼 `--from-dir` 오프라인 플래그로만 파싱합니다:
+  ```powershell
+  .\.venv\Scripts\python.exe tools\sync_companion_item_locations.py --from-dir "Import\아이템위치" --write-seed
+  ```
 
 ## 2. 외형(스킨) 도안 및 직업 제작 재료 동기화
 
-- **자동 또는 `Import\companion_html\` 오프라인 HTML 반영 (`games/hunger/data/profession_and_cosmetics.json`)**:
+- **오프라인 `Import\companion_html\` HTML 우선 반영 (`games/hunger/data/profession_and_cosmetics.json`, 외부 요청 차단 시 `--offline-only` / 로컬 캐시 사용)**:
   ```powershell
-  .\.venv\Scripts\python.exe tools\sync_companion_cosmetics.py
+  .\.venv\Scripts\python.exe tools\sync_companion_cosmetics.py --offline-only
   ```
-  (또는 `SYNC_COSMETICS.bat` 실행)
+  (라이브 웹 갱신이 필요할 때만 `SYNC_COSMETICS.bat` 수동 실행)
 
 ## 3. MetaForge 저부하 수집 및 합의 빌드 분석
 

@@ -841,3 +841,36 @@ PASS: Release Compilation, Masked Map/Arrow Unit Tests & E2E Verification (`0` w
 - `test_native_sidecar_engine` (4/4 PASS) + `test_phase_c_pure_native_engine` (5/5 PASS including new `/api/diagnostics/hud` telemetry keys `map_patch_probes`, `map_pins_uploads`, `map_pins_render_us`, `map_pins_submit_us`, `map_drag_moves`): **9/9 PASS in `8.904s`**.
 NOT YET LIVE-VERIFIED IN REAL GAMEPLAY:
 - Live in-game FPS / frame-time confirmation with HUNGER Map (`M`/`]`) open after hot-deploying `v4.3.1-native` (user can verify live via `GET http://127.0.0.1:4173/api/diagnostics/hud` that `map_full_captures` stays near `1` while viewing a static map and `compass_capture_us` drops sharply).
+
+
+v4.3.2-native — `HUNGER 4.3.1` Independent Audit Follow-Up (P0·P1·P2 Counterexample Resolution) Verification (2026-12-26 KST)
+Environment: Windows 11 Pro 24H2 Build 26300 x64 (Ryzen 5 5600X + Radeon RX 9060 XT), rustc 1.101.0 + cargo 1.101.0 + MSVC 2022 BuildTools x64, Python 3.13.17 (all tests executed on isolated temp DBs; live personal `%LOCALAPPDATA%\HungerLocalAssistant\hunger.sqlite3` untouched).
+PASS: 7-Crate Workspace Release Tests, Standalone Packaging & 4-Pack CLI Smoke Gate (`0` errors, `0` forbidden domain words):
+- `cargo test --release --manifest-path native_engine/Cargo.toml -- --test-threads=1`: **21/21 Rust release tests & benchmarks PASS** (`pa-app` 2/2, `pa-compositor` 1/1, `pa-db` 7/7, `pa-vision` 11/11).
+  * `pa-app`: `test_player_pos_time_expiry_and_four_cardinal_bearings` (time-based TTL expiry with 0 DB mutations + N/E/S/W 4-cardinal bearings & meters), `test_static_dark_auto_close_never_stalls_and_masked_patch_stable` (static dark screen 3-miss auto-close progression + heavily masked patch stability).
+  * `pa-db` (`v430_audit_regression.rs` 6/6):
+    - `#01`: cross-profile `undo_stash_sync_checked` & `undo_last_raid_settlement_checked` -> `409 Conflict`, stale `expected_revision` -> `409 Conflict`, `undo_stash_sync_checked` rejects partial undo of raid settlements (`400`), dedicated `undo_last_raid_settlement_checked` atomically restores `stash`, `bag`, `safe_pocket`, and deletes exact `HA_raids` row.
+    - `#02`: intentional manual `price=0` (`stack=5, tier='custom'` AND plain `price=0` on initialized DB) preserved as `0` across reopen, while legacy uninitialized `v4.0-4.2.1` zero-price DB still auto-heals 24/24.
+    - `#05`: initial `settle_raid_outcome_checked` returns non-null `raid_id` matching replay `raid_id`; `deposit_keep_only` with `target=1, bag=3` deposits `1` to stash and keeps `2` surplus in bag (`remaining_in_bag_units = 2`).
+    - `#07`: empty metadata-only `replace` backup rejected (`400`) leaving existing `stash=18` intact; full export -> `replace` import round-trips `HA_UserObjectiveProgress` (`submitted_qty = 3`) & `HA_EquipmentChecklist` (`1 -> 1`).
+    - `#08`: unowned mixed-game DB (`hunger` + `tarkov` items, no `db.owner_game_id`) rejected on write-open under BOTH `tarkov` and `hunger`.
+    - `#09`: `build_items_paged_json(N=900, limit=180, offset=0)` **`p50 = 2.301 ms` (`p95 = 2.671 ms`)**; `N=5001` **`p50 = 2.422 ms` (`p95 = 2.937 ms`)**.
+    - `#18`: isolated `tarkov` full lifecycle (`acquire -> die keep_in_pocket -> atomic undo -> extract -> export/replace backup restore`).
+  * `pa-compositor` (`v430_glyph_cache_bench.rs`): cached compass HUD `860x60` 5-marker `p50 = 125.3 us` (`0.125 ms`), 1-marker `p50 = 176.5 us` (`0.176 ms`), `0` mismatched pixels vs direct GDI.
+  * `pa-vision` (`v430_hud_vision_bench.rs` + 8 lib tests):
+    - `#11`: `parchment_roi_warmth_ratio` returns `0.000` for uniform neutral grays `101, 102, 128, 245` and `1.000` for warm sepia parchment (`19.4 us`).
+    - `#10`: `CompassPanoramaDetector` 288 synthetic strips `288/288` matched (`max_err = 0.50 deg`, `p50 = 1.617 ~ 2.045 ms`).
+    - `#14`: 64-shape `NativeIconLibrary` suite (512 queries): **`base=64/64, corner=64/64, shift2=64/64, shift4=64/64, dark=64/64, light=64/64, novel_fa=0/64, tint_fa=0/64`** (`Pass-3 ±4px` + `0.92` chroma early-reject).
+- `build_tools/build_native_exe.py`:
+  * `dist/PlayAssistant.exe`: **6.77 MB** (`7,094,272 bytes`, SHA-256 `7CD7C2C7429235B4859E0121B03CB3D737FAE67639DCD596214C9106D882E42B`, `version = "4.3.2-native"`).
+  * `dist/PlayAssistant_Native_Setup.exe`: **3.31 MB**.
+- Isolated CLI Smoke Tests (`Start-Process -Wait` with temp `--db`):
+  * `hunger` (`ExitCode=0`, `catalog_items=24`), `tarkov` (`ExitCode=0`, `catalog_items=3`), `tactical_fps` (`ExitCode=0`, `catalog_items=2`, `overlay_permitted=false`), `absent_game_pack` (`ExitCode=1`, `dbExists=False`).
+PASS: Python Compileall, Native HTTP E2E, Schema, Bilingual Dictionary & User Archive Verification:
+- `python -m compileall -q -l .`: PASS.
+- `test_native_sidecar_engine` (4/4 PASS), `test_phase_c_pure_native_engine` (5/5 PASS including `expected_revision` `409`, cross-profile `/api/stash/sync-undo` & `/api/triage/undo` `409`, atomic `/api/triage/undo` `200`, empty `replace` backup `400`, `/api/diagnostics/hud` `reset_counters`, `tarkov` `403` capability gates on `/api/briefing`・`/api/growth`・`/api/maps/*/pins`, `tarkov` full HTTP E2E lifecycle, and `web_ui` static guards), `test_schema` (2/2 PASS), `test_canonical_dictionary_and_bilingual` (4/4 PASS).
+- `verify.py` (`907/907` mapped, `0` held) & `verify_planner.py` (`65` quests, `136` requirements): PASS.
+- Legacy full `unittest discover` (465 tests): 453 PASS / 7 skipped / 9 legacy-suite failures & 3 legacy-suite errors unrelated to native `v4.3.2` (pre-existing legacy Tkinter/OCR/old-snapshot drift & `web_ui/app.js` 708 vs 650 line-count check).
+NOT YET MEASURED / LIVE-VERIFIED IN REAL GAMEPLAY:
+- Live in-game `PresentMon` / `CapFrameX` FPS & `1% Low` comparison across `/api/diagnostics/hud` modes (`off` / `compass_only` / `capture_only` / `render_only` / `full`) and open-map pan/zoom on real HUNGER gameplay.
+- Real live Escape from Tarkov gameplay session (automated `tarkov` lifecycle was verified against isolated HTTP/DB harness, not a live BattlEye game client).

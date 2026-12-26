@@ -142,7 +142,7 @@ fn run_smoke_test(cli: &CliArgs) -> i32 {
         || (get_embedded_asset("web_ui/index.html").is_some()
             && get_embedded_asset("web_ui/app.js").is_some());
 
-    let ok = pack_ids.len() >= 3 && web_ui_ok && winrt_ocr_ok;
+    let ok = !pack_ids.is_empty() && web_ui_ok && winrt_ocr_ok;
     let report = json!({
         "ok": ok,
         "engine_version": ENGINE_VERSION,

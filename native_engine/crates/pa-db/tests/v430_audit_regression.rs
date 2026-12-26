@@ -111,12 +111,16 @@ fn starter_catalog_prices_auto_heal_nullable_tier_and_game_rules() {
         }
     }
 
-    // 3. Legacy v4.0-4.2.1 zeroed starter rows auto-heal on reopen while preserving custom user prices
+    // 3. Legacy v4.0-4.2.1 zeroed starter rows (lacking starter_catalog.repaired_v43.v1) auto-heal
+    //    on reopen while preserving custom user prices AND intentional manual price=0 edits (#02)!
     let heal_db = tmp.db_path("heal_legacy.sqlite3");
     let custom_item_id: String;
     {
         let st = NativeStore::open_for_game(&root, "hunger", Some(&heal_db)).unwrap();
         custom_item_id = st.cached_items[0].id.clone();
+        st.conn
+            .execute("DELETE FROM settings WHERE k='starter_catalog.repaired_v43.v1'", [])
+            .unwrap();
         st.conn
             .execute("UPDATE items SET price = 0, stack = 1, tier = ''", [])
             .unwrap();
@@ -138,6 +142,41 @@ fn starter_catalog_prices_auto_heal_nullable_tier_and_game_rules() {
         assert_eq!(
             preserved.price, 9876,
             "user custom price must not be overwritten during starter auto-heal"
+        );
+    }
+
+    // 3b. 4.3.1 audit counterexample (#02): intentional manual price=0 edit must NEVER be reverted on reopen!
+    let zero_edit_db = tmp.db_path("intentional_zero.sqlite3");
+    let zero_item_a: String;
+    let zero_item_b: String;
+    {
+        let st = NativeStore::open_for_game(&root, "hunger", Some(&zero_edit_db)).unwrap();
+        zero_item_a = st.cached_items[0].id.clone();
+        zero_item_b = st.cached_items[1].id.clone();
+        st.conn
+            .execute(
+                "UPDATE items SET price = 0, stack = 5, tier = 'custom' WHERE id = ?1",
+                params![zero_item_a],
+            )
+            .unwrap();
+        st.conn
+            .execute(
+                "UPDATE items SET price = 0 WHERE id = ?1",
+                params![zero_item_b],
+            )
+            .unwrap();
+    }
+    {
+        let st = NativeStore::open_for_game(&root, "hunger", Some(&zero_edit_db)).unwrap();
+        assert_eq!(
+            st.get_item_by_id(&zero_item_a).unwrap().price,
+            0,
+            "intentional price=0 (stack=5, tier='custom') must survive reopen"
+        );
+        assert_eq!(
+            st.get_item_by_id(&zero_item_b).unwrap().price,
+            0,
+            "intentional price=0 on initialized DB must survive reopen"
         );
     }
 
@@ -256,6 +295,26 @@ fn cross_game_db_ownership_and_ddl_constraint_parity() {
     assert!(
         cross_legacy.is_err(),
         "legacy hunger DB without db.owner_game_id must still block tarkov cross-mount"
+    );
+
+    // 4.3.1 audit counterexample (#08): mixed-game unowned DB (both hunger & tarkov starter items,
+    // no db.owner_game_id) MUST be rejected under BOTH tarkov and hunger!
+    {
+        let conn = rusqlite::Connection::open(&hunger_db).unwrap();
+        conn.execute(
+            "INSERT OR IGNORE INTO items(id, en, ko, category, rarity, price, stack, tier, quests, active)
+             VALUES('eft_bolts', 'Bolts', '볼트', 'Barter', 'Common', 28000, 1, 'B', '[]', 1)",
+            [],
+        )
+        .unwrap();
+    }
+    assert!(
+        NativeStore::open_for_game(&root, "tarkov", Some(&hunger_db)).is_err(),
+        "unowned mixed-game DB must be rejected under tarkov"
+    );
+    assert!(
+        NativeStore::open_for_game(&root, "hunger", Some(&hunger_db)).is_err(),
+        "unowned mixed-game DB must be rejected under hunger"
     );
 }
 
@@ -549,6 +608,31 @@ fn triage_protection_stale_profile_409_and_raid_settlement_idempotency() {
         }))
         .expect("first extraction");
     assert_eq!(r1["idempotent_replay"].as_bool(), Some(false));
+    assert!(r1["raid_id"].as_i64().is_some(), "initial settle response must include raid_id");
+
+    // 4.3.1 audit counterexample (#01): cross-profile undo from Profile A while Profile B is active
+    // MUST return 409 Conflict and leave Profile B's stash=9, bag=0 completely intact!
+    let cross_sync_undo = st.undo_stash_sync_checked(&json!({
+        "expected_profile_id": pid_a,
+        "expected_game_id": "hunger"
+    }));
+    assert!(matches!(cross_sync_undo, Err(ApiMutationError::Conflict(_))));
+    let cross_raid_undo = st.undo_last_raid_settlement_checked(&json!({
+        "expected_profile_id": pid_a,
+        "expected_game_id": "hunger"
+    }));
+    assert!(matches!(cross_raid_undo, Err(ApiMutationError::Conflict(_))));
+    // Also stale expected_revision must return 409 Conflict
+    let bad_rev_undo = st.undo_last_raid_settlement_checked(&json!({
+        "expected_profile_id": pid_b,
+        "expected_revision": "stale-bad-rev"
+    }));
+    assert!(matches!(bad_rev_undo, Err(ApiMutationError::Conflict(_))));
+    // Stash-sync undo MUST NOT partially revert a raid settlement!
+    let wrong_undo_kind = st.undo_stash_sync_checked(&json!({
+        "expected_profile_id": pid_b
+    }));
+    assert!(matches!(wrong_undo_kind, Err(ApiMutationError::BadRequest(_))));
 
     // Put 5 new items in bag, then replay the EXACT SAME `settlement_id` -> must NOT deposit again or add a 2nd raid!
     st.update_item_stock(&item_x, None, Some(Some(5)), None)
@@ -562,6 +646,7 @@ fn triage_protection_stale_profile_409_and_raid_settlement_idempotency() {
         }))
         .expect("duplicate extraction replay");
     assert_eq!(r1_dup["idempotent_replay"].as_bool(), Some(true));
+    assert_eq!(r1["raid_id"], r1_dup["raid_id"]);
     assert_eq!(r1["raid"]["raid_id"], r1_dup["raid"]["raid_id"]);
 
     let raid_cnt_1: i64 = st
@@ -574,7 +659,7 @@ fn triage_protection_stale_profile_409_and_raid_settlement_idempotency() {
         .unwrap();
     assert_eq!(raid_cnt_1, 1, "duplicate settlement_id must not create 2nd raid");
 
-    // Distinct `settlement_id` creates 2nd raid normally
+    // Distinct `settlement_id` creates 2nd raid normally, then full atomic raid undo reverts stash + bag + HA_raids!
     let r2 = st
         .settle_raid_outcome_checked(&json!({
             "expected_profile_id": pid_b,
@@ -584,6 +669,7 @@ fn triage_protection_stale_profile_409_and_raid_settlement_idempotency() {
         }))
         .expect("second distinct extraction");
     assert_eq!(r2["idempotent_replay"].as_bool(), Some(false));
+    let r2_id = r2["raid_id"].as_i64().expect("r2 raid_id");
     let raid_cnt_2: i64 = st
         .conn
         .query_row(
@@ -594,7 +680,79 @@ fn triage_protection_stale_profile_409_and_raid_settlement_idempotency() {
         .unwrap();
     assert_eq!(raid_cnt_2, 2);
 
-    // Declarative Tarkov `keep_safe_pocket` death behavior check (#17)
+    let rev_now = st.current_db_revision();
+    let undone_r2 = st
+        .undo_last_raid_settlement_checked(&json!({
+            "expected_profile_id": pid_b,
+            "expected_game_id": "hunger",
+            "expected_revision": rev_now,
+            "expected_raid_id": r2_id
+        }))
+        .expect("atomic undo of 2nd raid settlement");
+    assert_eq!(undone_r2["deleted_raids"].as_u64(), Some(1));
+    let b_after_undo_bag: i64 = st
+        .conn
+        .query_row(
+            "SELECT owned_qty FROM HA_StashInventory WHERE profile_id=?1 AND item_id=?2 AND location='bag'",
+            params![pid_b, item_x],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(b_after_undo_bag, 5, "atomic raid undo must restore bag=5");
+    let raid_cnt_after_undo: i64 = st
+        .conn
+        .query_row(
+            "SELECT COUNT(*) FROM HA_raids WHERE profile_id=?1",
+            params![pid_b],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(raid_cnt_after_undo, 1, "atomic raid undo must delete exact HA_raids row");
+
+    // 4.3.1 audit counterexample (#05): deposit_keep_only with target=1, bag=3 must deposit 1 and KEEP 2 in bag!
+    st.update_item_stock(&item_x, None, Some(Some(0)), None)
+        .unwrap();
+    let item_keep = st.cached_items[1].id.clone();
+    st.update_item_stock_and_pref_checked(
+        Some(pid_b),
+        Some("hunger"),
+        &item_keep,
+        Some(Some(0)),
+        Some(Some(3)),
+        Some(Some(0)),
+        Some(false),
+        Some(Some(1)),
+        None,
+    )
+    .unwrap();
+    let keep_res = st
+        .settle_raid_outcome_checked(&json!({
+            "expected_profile_id": pid_b,
+            "outcome": "extracted",
+            "deposit_keep_only": true,
+            "settlement_id": "keep-only-surplus-01"
+        }))
+        .unwrap();
+    assert_eq!(keep_res["remaining_in_bag_units"].as_i64(), Some(2));
+    let k_stash: i64 = st
+        .conn
+        .query_row(
+            "SELECT owned_qty FROM HA_StashInventory WHERE profile_id=?1 AND item_id=?2 AND location='stash'",
+            params![pid_b, item_keep],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let k_bag: i64 = st
+        .conn
+        .query_row(
+            "SELECT owned_qty FROM HA_StashInventory WHERE profile_id=?1 AND item_id=?2 AND location='bag'",
+            params![pid_b, item_keep],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!((k_stash, k_bag), (1, 2), "deposit_keep_only must not silently vanish 2 surplus units");
+
+    // Declarative Tarkov full isolated lifecycle (#17 & #18): acquire -> die (keep_in_pocket) -> undo -> extract -> backup/restore!
     let tk_db = tmp.db_path("tarkov_death.sqlite3");
     let mut tk = NativeStore::open_for_game(&root, "tarkov", Some(&tk_db)).unwrap();
     let tk_item = tk.cached_items[0].id.clone();
@@ -616,6 +774,38 @@ fn triage_protection_stale_profile_409_and_raid_settlement_idempotency() {
         Some(2),
         "tarkov keep_in_pocket rule must preserve secure container on death"
     );
+    // Undo tarkov death -> bag=4 restored & raid deleted
+    let tk_undo = tk
+        .undo_last_raid_settlement_checked(&json!({
+            "expected_game_id": "tarkov",
+            "expected_settlement_id": "tk-death-01"
+        }))
+        .unwrap();
+    assert_eq!(tk_undo["deleted_raids"].as_u64(), Some(1));
+    assert_eq!(tk_undo["triage"]["bag_total_units"].as_i64(), Some(4));
+    // Extract -> stash=5, bag=0, safe_pocket=2 -> backup export & replace restore round-trip
+    let tk_ext = tk
+        .settle_raid_outcome_checked(&json!({
+            "outcome": "extracted",
+            "settlement_id": "tk-extract-01"
+        }))
+        .unwrap();
+    assert_eq!(tk_ext["saved_to_stash_units"].as_i64(), Some(4));
+    let tk_bak = tk.export_personal_backup_json();
+    tk.update_item_stock(&tk_item, Some(Some(99)), Some(Some(0)), Some(0))
+        .unwrap();
+    tk.import_personal_backup_json(&json!({"mode": "replace", "backup": tk_bak}))
+        .unwrap();
+    let tk_restored_stash: i64 = tk
+        .conn
+        .query_row(
+            "SELECT owned_qty FROM HA_StashInventory WHERE profile_id=1 AND item_id=?1 AND location='stash'",
+            params![tk_item],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(tk_restored_stash, 5);
+    assert_eq!(tk.build_triage_json()["safe_pocket_total_units"].as_i64(), Some(2));
 }
 
 #[test]
@@ -642,11 +832,51 @@ fn personal_backup_safe_pocket_legacy_schema_foreign_block_and_online_prebackup(
             Some(true),
         )
         .unwrap();
+        // 4.3.1 audit counterexample (#07): HA_UserObjectiveProgress + HA_EquipmentChecklist must survive replace restore!
+        src.conn
+            .execute(
+                "INSERT INTO HA_UserObjectiveProgress(profile_id, objective_id, quest_id, submitted_qty)
+                 VALUES(1, 'obj_audit_01', 'q_audit_01', 3)",
+                [],
+            )
+            .unwrap();
+        src.conn
+            .execute(
+                "INSERT INTO HA_EquipmentChecklist(profile_id, item_id, owned_count, is_wishlist)
+                 VALUES(1, ?1, 2, 1)",
+                params![item_id],
+            )
+            .unwrap();
         exported = src.export_personal_backup_json();
         assert_eq!(exported["game_id"].as_str(), Some("hunger"));
+        assert_eq!(exported["objective_progress"].as_array().map(Vec::len), Some(1));
     }
 
     let mut dst = NativeStore::open_for_game(&root, "hunger", Some(&dst_db)).unwrap();
+    // 4.3.1 audit counterexample (#07): incomplete metadata-only backup with mode=replace MUST be rejected
+    // BEFORE wiping existing stock!
+    dst.update_item_stock(&item_id, Some(Some(18)), None, None)
+        .unwrap();
+    let empty_rep = dst.import_personal_backup_json(&json!({
+        "mode": "replace",
+        "backup": {"format": "play_assistant.personal_backup.v1", "game_id": "hunger"}
+    }));
+    assert!(
+        empty_rep.is_err(),
+        "empty metadata-only backup must be rejected in replace mode"
+    );
+    let intact_18: i64 = dst
+        .conn
+        .query_row(
+            "SELECT owned_qty FROM HA_StashInventory WHERE profile_id=1 AND item_id=?1 AND location='stash'",
+            params![item_id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        intact_18, 18,
+        "rejected empty replace backup must leave existing stock=18 untouched"
+    );
 
     // 1. Foreign-game backup MUST be rejected in BOTH `merge` and `replace` modes!
     let mut foreign = exported.clone();
@@ -691,6 +921,24 @@ fn personal_backup_safe_pocket_legacy_schema_foreign_block_and_online_prebackup(
         Some(2),
         "safe_pocket units must survive backup export -> replace import round-trip"
     );
+    let obj_sub: i64 = dst
+        .conn
+        .query_row(
+            "SELECT submitted_qty FROM HA_UserObjectiveProgress WHERE profile_id=1 AND objective_id='obj_audit_01'",
+            [],
+            |r| r.get(0),
+        )
+        .expect("HA_UserObjectiveProgress row must survive backup export -> replace import");
+    assert_eq!(obj_sub, 3);
+    let eq_cnt: i64 = dst
+        .conn
+        .query_row(
+            "SELECT COUNT(*) FROM HA_EquipmentChecklist WHERE profile_id=1",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(eq_cnt, 1);
 
     // 3. Legacy Python v3.5.3 `schema: "play_assistant.personal_backup.v1"` + `tables` payload compatibility
     let legacy_payload = json!({

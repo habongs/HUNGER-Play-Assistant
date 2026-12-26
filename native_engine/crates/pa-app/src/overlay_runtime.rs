@@ -496,6 +496,33 @@ fn map_patch_thumb_from_full(
     out
 }
 
+const PLAYER_POS_TTL_SECS: u64 = 600;
+
+/// Returns whether a previously observed player map arrow position is still within the valid TTL window.
+#[inline]
+pub fn is_player_pos_fresh(updated_epoch_sec: u64, now_epoch_sec: u64, ttl_secs: u64) -> bool {
+    updated_epoch_sec > 0 && now_epoch_sec.saturating_sub(updated_epoch_sec) <= ttl_secs
+}
+
+/// Decides whether an open-map full-screen probe should proceed to full map/warmth evaluation.
+/// Never skips when `map_miss_streak > 0` or `warmth < 0.16`, preventing static dark-screen auto-close stalls!
+#[inline]
+fn should_evaluate_full_map_frame(
+    force_full: bool,
+    cur_map_vis: bool,
+    has_prev_cam: bool,
+    map_miss_streak: u8,
+    warmth: f32,
+    thumb_changed: bool,
+) -> bool {
+    force_full
+        || !cur_map_vis
+        || !has_prev_cam
+        || map_miss_streak > 0
+        || warmth < 0.16
+        || thumb_changed
+}
+
 fn map_patch_changed(cur: &[u8; 160], prev: &[u8; 160]) -> bool {
     let mut valid = 0u32;
     let mut changed = 0u32;
@@ -511,8 +538,10 @@ fn map_patch_changed(cur: &[u8; 160], prev: &[u8; 160]) -> bool {
             changed += 1;
         }
     }
-    if valid < 20 {
-        return true;
+    if valid < 12 {
+        // Heavily masked by pins/hover card: avoid perpetual false-positive full captures
+        // while the periodic low-frequency wide check handles outer changes safely.
+        return cur != prev;
     }
     changed * 100 >= valid * 7 || (sum_diff as f32 / (valid as f32)) >= 2.2
 }
@@ -1599,6 +1628,7 @@ struct CachedOverlayConfig {
     pins_val: Value,
     compass_show_quests: bool,
     player_pos_known: bool,
+    player_pos_observed_epoch: Option<u64>,
     has_any_map_targets: bool,
     compass_markers: Vec<(String, f32, i32, String)>,
     declared_maps: Vec<DeclaredMapDef>,
@@ -1628,17 +1658,37 @@ impl CachedOverlayConfig {
             pins_val: json!({"pins": [], "bookmarks": [], "temp_bookmarks": []}),
             compass_show_quests: true,
             player_pos_known: false,
+            player_pos_observed_epoch: None,
             has_any_map_targets: false,
             compass_markers: Vec::new(),
             declared_maps: Vec::new(),
         }
     }
 
+    /// Time-based expiry check that runs even when zero DB mutations occur:
+    /// transitions `player_pos_known` back to `false` once `PLAYER_POS_TTL_SECS` elapses.
+    fn expire_player_pos_if_stale(&mut self, now_epoch_sec: u64, ttl_secs: u64) -> bool {
+        if !self.player_pos_known {
+            return false;
+        }
+        let fresh = self
+            .player_pos_observed_epoch
+            .is_some_and(|ts| is_player_pos_fresh(ts, now_epoch_sec, ttl_secs));
+        if !fresh {
+            self.player_pos_known = false;
+            self.player_pos_observed_epoch = None;
+            self.compass_markers.clear();
+            return true;
+        }
+        false
+    }
+
     fn refresh_compass_markers_only(&mut self, st: &NativeStore, show_quests: bool) {
         self.compass_show_quests = show_quests;
-        let (known, has_targets, markers) =
+        let (known, obs_ts, has_targets, markers) =
             build_compass_markers_snapshot(st, &self.active_map_id, &self.pins_val, show_quests);
         self.player_pos_known = known;
+        self.player_pos_observed_epoch = obs_ts;
         self.has_any_map_targets = has_targets;
         self.compass_markers = markers;
     }
@@ -1704,7 +1754,7 @@ fn build_compass_markers_snapshot(
     mid: &str,
     pins_j: &Value,
     show_q: bool,
-) -> (bool, bool, Vec<(String, f32, i32, String)>) {
+) -> (bool, Option<u64>, bool, Vec<(String, f32, i32, String)>) {
     let temp_cnt = st.temp_waypoints.iter().filter(|w| w.map_id == mid).count();
     let bm_cnt = pins_j
         .get("bookmarks")
@@ -1726,11 +1776,12 @@ fn build_compass_markers_snapshot(
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0);
-    // Treat observed player arrow position as valid when observed within the current raid window (<= 600s)
-    let Some(origin) = st.player_positions.get(mid).and_then(|p| {
-        (now_sec.saturating_sub(p.updated_epoch_sec) <= 600).then_some((p.nx, p.ny))
+    // Treat observed player arrow position as valid only within the TTL window (`PLAYER_POS_TTL_SECS`)
+    let Some((origin, obs_ts)) = st.player_positions.get(mid).and_then(|p| {
+        is_player_pos_fresh(p.updated_epoch_sec, now_sec, PLAYER_POS_TTL_SECS)
+            .then_some(((p.nx, p.ny), p.updated_epoch_sec))
     }) else {
-        return (false, has_targets, Vec::new());
+        return (false, None, has_targets, Vec::new());
     };
 
     let scale_m = st.spec.rules.map_scale_meters;
@@ -1790,7 +1841,7 @@ fn build_compass_markers_snapshot(
             }
         }
     }
-    (true, has_targets, list)
+    (true, Some(obs_ts), has_targets, list)
 }
 
 #[derive(Default)]
@@ -1819,6 +1870,7 @@ enum ActionJob {
         prev_cam: Option<MapViewCamera>,
         map_specs: Vec<DeclaredMapDef>,
         overlay_mask_rects: Vec<ScreenRect>,
+        session_gen: u64,
     },
 }
 
@@ -1839,6 +1891,9 @@ enum ProbeJob {
         cur_map_vis: bool,
         m_probe_active: bool,
         force_full: bool,
+        periodic_wide_check: bool,
+        map_miss_streak: u8,
+        session_gen: u64,
         prev_cam: Option<MapViewCamera>,
         prev_thumb: Option<[u8; 48 * 27]>,
         prev_patch_thumb: Option<[u8; 160]>,
@@ -1879,6 +1934,7 @@ enum VisionEvent {
         patch_thumb: [u8; 160],
         warmth: f32,
         manual_lock: bool,
+        session_gen: u64,
     },
     FullSlotScanned {
         thumb: [u8; 32 * 18],
@@ -2094,6 +2150,7 @@ fn spawn_vision_worker_thread(
                                 prev_cam,
                                 map_specs,
                                 overlay_mask_rects,
+                                session_gen,
                             } => {
                                 if full_cap.capture_bgr_into(bounds, &mut full_buf) {
                                     if let Ok(mut tel) = shared.telemetry.lock() {
@@ -2128,6 +2185,7 @@ fn spawn_vision_worker_thread(
                                         patch_thumb: pth,
                                         warmth,
                                         manual_lock: true,
+                                        session_gen,
                                     });
                                 } else {
                                     busy.map_probe.store(false, Ordering::Release);
@@ -2151,6 +2209,9 @@ fn spawn_vision_worker_thread(
                             cur_map_vis,
                             m_probe_active,
                             force_full,
+                            periodic_wide_check,
+                            map_miss_streak,
+                            session_gen,
                             prev_cam,
                             prev_thumb,
                             prev_patch_thumb,
@@ -2188,10 +2249,14 @@ fn spawn_vision_worker_thread(
                                     busy.map_probe.store(false, Ordering::Release);
                                     continue;
                                 }
-                            } else if prev_cam.is_some() && !force_full {
+                            } else if prev_cam.is_some()
+                                && !force_full
+                                && !periodic_wide_check
+                                && map_miss_streak == 0
+                            {
                                 // Stage B (Map already open & locked): capture ONLY a tiny `~240x140` (`0.10 MB`,
                                 // 62x smaller than 1080p!) interior patch. While reading a static map this skips
-                                // 100% of `1920x1080` captures and 2D FFT work, waking immediately on wheel zoom or close!
+                                // full `1920x1080` captures, while periodic wide check (`~2.5s`) catches outer changes!
                                 let patch_abs = ScreenRect {
                                     x: bounds.x + patch_rel.x,
                                     y: bounds.y + patch_rel.y,
@@ -2237,16 +2302,21 @@ fn spawn_vision_worker_thread(
                                     patch_rel,
                                     &overlay_mask_rects,
                                 );
-                                let frame_moved = force_full
-                                    || !cur_map_vis
-                                    || prev_cam.is_none()
-                                    || prev_thumb
-                                        .is_none_or(|pt| map_thumb_changed(&cur_mthumb, &pt));
+                                let warmth = central_parchment_warmth_ratio(&full_buf, fw, fh);
+                                let t_changed = prev_thumb
+                                    .is_none_or(|pt| map_thumb_changed(&cur_mthumb, &pt));
+                                let frame_moved = should_evaluate_full_map_frame(
+                                    force_full,
+                                    cur_map_vis,
+                                    prev_cam.is_some(),
+                                    map_miss_streak,
+                                    warmth,
+                                    t_changed,
+                                );
                                 if !frame_moved {
                                     busy.map_probe.store(false, Ordering::Release);
                                     continue;
                                 }
-                                let warmth = central_parchment_warmth_ratio(&full_buf, fw, fh);
                                 map_detector.ensure_loaded_specs(&game_id, &map_specs);
                                 let detected_mv = map_detector.detect_map_view_tracked_masked(
                                     &full_buf,
@@ -2264,6 +2334,7 @@ fn spawn_vision_worker_thread(
                                     patch_thumb: cur_pth,
                                     warmth,
                                     manual_lock: false,
+                                    session_gen,
                                 });
                             } else {
                                 busy.map_probe.store(false, Ordering::Release);
@@ -2605,6 +2676,9 @@ pub fn spawn_native_overlay_thread(
             let mut glyph_cache = GlyphMaskCache::new(512);
             let mut compass_canvas = NativeCanvas::new(512, 44);
             let mut last_compass_visual_key: Option<String> = None;
+            let mut compass_layer_shown = false;
+            let mut render_only_started_at = Instant::now();
+            let mut prev_diag_mode = String::from("full");
             let mut keys = RisingKeyTracker::new();
             let mut seq_gen: u64 = 1;
             let mut last_ext_sync_check = Instant::now();
@@ -2647,8 +2721,11 @@ pub fn spawn_native_overlay_thread(
             let mut force_full_map_sync = false;
             let mut last_map_cam_moved_at = Instant::now() - Duration::from_secs(5);
             let mut map_miss_streak: u8 = 0;
+            let mut map_session_gen: u64 = 1;
+            let mut last_map_wide_check = Instant::now();
             let mut map_drag_prev_cursor: Option<(i32, i32)> = None;
             let mut map_pins_screen_rect: Option<ScreenRect> = None;
+            let mut map_hover_rel_rect: Option<ScreenRect> = None;
             let mut map_drag_base_rect: Option<ScreenRect> = None;
             let mut map_drag_accum: (i32, i32) = (0, 0);
             let mut map_drawn_mask_rects: Vec<ScreenRect> = Vec::new();
@@ -2724,6 +2801,8 @@ pub fn spawn_native_overlay_thread(
 
                 if !cfg.spec.overlay_permitted() {
                     compositor.hide_all();
+                    compass_layer_shown = false;
+                    last_compass_visual_key = None;
                     thread::sleep(Duration::from_millis(180));
                     continue;
                 }
@@ -2737,6 +2816,8 @@ pub fn spawn_native_overlay_thread(
                     if was_overlay_active {
                         compositor.hide_all();
                         was_overlay_active = false;
+                        compass_layer_shown = false;
+                        last_compass_visual_key = None;
                         last_hud_sig = 0;
                         last_full_draw_sig = 0;
                         last_map_draw_sig = 0;
@@ -2745,6 +2826,9 @@ pub fn spawn_native_overlay_thread(
                         cached_map_layout_sig = 0;
                         map_drag_prev_cursor = None;
                         map_drag_base_rect = None;
+                        map_drag_accum = (0, 0);
+                        map_hover_rel_rect = None;
+                        map_session_gen = map_session_gen.wrapping_add(1);
                         hover_shown_until = None;
                         hover_card_screen = None;
                         radial_center = None;
@@ -2806,13 +2890,19 @@ pub fn spawn_native_overlay_thread(
                             patch_thumb,
                             warmth,
                             manual_lock,
+                            session_gen,
                         } => {
+                            // Discard stale in-flight map probes completed after a close/reset!
+                            if session_gen != map_session_gen {
+                                continue;
+                            }
                             let auto_map_on = shared.map_auto_open.load(Ordering::Relaxed);
                             let cur_map_vis = shared.map_visible.load(Ordering::Relaxed);
                             last_map_thumb = thumb;
                             has_map_thumb = true;
                             last_map_patch_thumb = Some(patch_thumb);
                             force_full_map_sync = false;
+                            last_map_wide_check = now;
                             if let Some(mv) = mv {
                                 map_miss_streak = 0;
                                 m_key_probe_until = None;
@@ -2891,12 +2981,19 @@ pub fn spawn_native_overlay_thread(
                                         if cur_map_vis && map_opened_by_auto {
                                             shared.map_visible.store(false, Ordering::Relaxed);
                                             map_opened_by_auto = false;
+                                            map_drag_prev_cursor = None;
+                                            map_drag_base_rect = None;
+                                            map_drag_accum = (0, 0);
+                                            map_pins_screen_rect = None;
+                                            map_hover_rel_rect = None;
+                                            map_session_gen = map_session_gen.wrapping_add(1);
                                             let _ = compositor.set_visible("map_pins", false);
                                             let _ = compositor.set_visible("map_status", false);
                                             let _ = compositor.set_visible("map_hover", false);
                                             last_map_draw_sig = 0;
                                             last_map_status_sig = 0;
                                             last_map_hover_sig = 0;
+                                            cached_map_layout_sig = 0;
                                             map_drawn_mask_rects.clear();
                                             last_hud_sig = 0;
                                         }
@@ -3411,8 +3508,17 @@ pub fn spawn_native_overlay_thread(
                             cached_map_layout_sig = 0;
                             if !next_map {
                                 manual_map_muted = true;
+                                active_map_cam = None;
                                 has_map_thumb = false;
                                 last_map_patch_thumb = None;
+                                force_full_map_sync = false;
+                                map_miss_streak = 0;
+                                map_drag_prev_cursor = None;
+                                map_drag_base_rect = None;
+                                map_drag_accum = (0, 0);
+                                map_pins_screen_rect = None;
+                                map_hover_rel_rect = None;
+                                map_session_gen = map_session_gen.wrapping_add(1);
                                 map_drawn_mask_rects.clear();
                                 let _ = compositor.set_visible("map_pins", false);
                                 let _ = compositor.set_visible("map_status", false);
@@ -3422,6 +3528,7 @@ pub fn spawn_native_overlay_thread(
                                 has_map_thumb = false;
                                 last_map_patch_thumb = None;
                                 map_miss_streak = 0;
+                                map_session_gen = map_session_gen.wrapping_add(1);
                                 if !busy.map_probe.swap(true, Ordering::AcqRel) {
                                     let _ = action_tx.send(ActionJob::ManualMapLock {
                                         bounds,
@@ -3430,6 +3537,7 @@ pub fn spawn_native_overlay_thread(
                                         prev_cam: active_map_cam,
                                         map_specs: cfg.declared_maps.clone(),
                                         overlay_mask_rects: map_drawn_mask_rects.clone(),
+                                        session_gen: map_session_gen,
                                     });
                                     let _ = notify_tx.send(());
                                 }
@@ -3668,6 +3776,7 @@ pub fn spawn_native_overlay_thread(
                     // <10ms instant dismiss on Esc / M / Tab
                     if keys.pressed(VK_ESCAPE) {
                         shared.map_visible.store(false, Ordering::Relaxed);
+                        map_opened_by_auto = false;
                         manual_map_muted = false;
                         active_map_cam = None;
                         has_map_thumb = false;
@@ -3677,6 +3786,9 @@ pub fn spawn_native_overlay_thread(
                         map_drag_prev_cursor = None;
                         map_drag_base_rect = None;
                         map_drag_accum = (0, 0);
+                        map_pins_screen_rect = None;
+                        map_hover_rel_rect = None;
+                        map_session_gen = map_session_gen.wrapping_add(1);
                         map_drawn_mask_rects.clear();
                         active_growth_scan = None;
                         growth_shown_until = None;
@@ -3706,6 +3818,7 @@ pub fn spawn_native_overlay_thread(
                         manual_map_muted = false;
                         if shared.map_visible.load(Ordering::Relaxed) {
                             shared.map_visible.store(false, Ordering::Relaxed);
+                            map_opened_by_auto = false;
                             active_map_cam = None;
                             has_map_thumb = false;
                             last_map_patch_thumb = None;
@@ -3714,6 +3827,9 @@ pub fn spawn_native_overlay_thread(
                             map_drag_prev_cursor = None;
                             map_drag_base_rect = None;
                             map_drag_accum = (0, 0);
+                            map_pins_screen_rect = None;
+                            map_hover_rel_rect = None;
+                            map_session_gen = map_session_gen.wrapping_add(1);
                             map_drawn_mask_rects.clear();
                             last_map_draw_sig = 0;
                             last_map_status_sig = 0;
@@ -3755,10 +3871,45 @@ pub fn spawn_native_overlay_thread(
                     .lock()
                     .map(|m| m.clone())
                     .unwrap_or_else(|_| "full".into());
+                if diag_mode != prev_diag_mode {
+                    if diag_mode == "render_only" {
+                        render_only_started_at = now;
+                    }
+                    // Isolate A/B diagnostic modes cleanly: close any open map overlay when entering
+                    // `capture_only`, `compass_only`, or `render_only`!
+                    if matches!(
+                        diag_mode.as_str(),
+                        "capture_only" | "compass_only" | "render_only"
+                    ) {
+                        shared.map_visible.store(false, Ordering::Relaxed);
+                        map_opened_by_auto = false;
+                        active_map_cam = None;
+                        has_map_thumb = false;
+                        last_map_patch_thumb = None;
+                        force_full_map_sync = false;
+                        map_miss_streak = 0;
+                        map_drag_prev_cursor = None;
+                        map_drag_base_rect = None;
+                        map_drag_accum = (0, 0);
+                        map_pins_screen_rect = None;
+                        map_hover_rel_rect = None;
+                        map_drawn_mask_rects.clear();
+                        map_session_gen = map_session_gen.wrapping_add(1);
+                        last_map_draw_sig = 0;
+                        last_map_status_sig = 0;
+                        last_map_hover_sig = 0;
+                        cached_map_layout_sig = 0;
+                        let _ = compositor.set_visible("map_pins", false);
+                        let _ = compositor.set_visible("map_status", false);
+                        let _ = compositor.set_visible("map_hover", false);
+                    }
+                    prev_diag_mode = diag_mode.clone();
+                }
                 let master_on =
                     shared.master_enabled.load(Ordering::Relaxed) && diag_mode != "off";
                 if !master_on {
                     compositor.hide_all();
+                    compass_layer_shown = false;
                     last_hud_sig = 0;
                     last_full_draw_sig = 0;
                     last_map_draw_sig = 0;
@@ -3767,6 +3918,10 @@ pub fn spawn_native_overlay_thread(
                     cached_map_layout_sig = 0;
                     map_drag_prev_cursor = None;
                     map_drag_base_rect = None;
+                    map_drag_accum = (0, 0);
+                    map_pins_screen_rect = None;
+                    map_hover_rel_rect = None;
+                    map_session_gen = map_session_gen.wrapping_add(1);
                     last_compass_visual_key = None;
                     hover_shown_until = None;
                     if let Ok(mut tel) = shared.telemetry.lock() {
@@ -3829,6 +3984,7 @@ pub fn spawn_native_overlay_thread(
                 if (auto_map_on || cur_map_vis)
                     && diag_mode != "compass_only"
                     && diag_mode != "render_only"
+                    && diag_mode != "capture_only"
                     && map_drag_prev_cursor.is_none()
                     && now.duration_since(last_auto_map_probe) >= probe_interval
                     && !busy.map_probe.swap(true, Ordering::AcqRel)
@@ -3836,6 +3992,18 @@ pub fn spawn_native_overlay_thread(
                     last_auto_map_probe = now;
                     let send_force = force_full_map_sync;
                     force_full_map_sync = false;
+                    let periodic_wide =
+                        cur_map_vis && now.duration_since(last_map_wide_check) >= Duration::from_millis(2500);
+                    let mut mask_rects = if cur_map_vis {
+                        map_drawn_mask_rects.clone()
+                    } else {
+                        Vec::new()
+                    };
+                    if cur_map_vis {
+                        if let Some(hrc) = map_hover_rel_rect {
+                            mask_rects.push(hrc);
+                        }
+                    }
                     let _ = probe_tx.send(ProbeJob::AutoMap {
                         bounds,
                         game_id: cfg.spec.game_id.clone(),
@@ -3843,15 +4011,14 @@ pub fn spawn_native_overlay_thread(
                         cur_map_vis,
                         m_probe_active,
                         force_full: send_force,
+                        periodic_wide_check: periodic_wide,
+                        map_miss_streak,
+                        session_gen: map_session_gen,
                         prev_cam: active_map_cam,
                         prev_thumb: has_map_thumb.then_some(last_map_thumb),
                         prev_patch_thumb: last_map_patch_thumb,
                         map_specs: cfg.declared_maps.clone(),
-                        overlay_mask_rects: if cur_map_vis {
-                            map_drawn_mask_rects.clone()
-                        } else {
-                            Vec::new()
-                        },
+                        overlay_mask_rects: mask_rects,
                     });
                     let _ = notify_tx.send(());
                 }
@@ -4004,6 +4171,8 @@ pub fn spawn_native_overlay_thread(
                     // Keep `hotkey_hud` at `WDA_NONE(0)` too: zero protected surfaces on Monitor 1!
                     compositor.set_capture_rois(Vec::new());
                     let _ = compositor.set_visible("compass_hud", false);
+                    compass_layer_shown = false;
+                    last_compass_visual_key = None;
                     let _ = compositor.set_visible("growth_scan", false);
                     let _ = compositor.set_visible("full_slot", false);
                     let _ = compositor.set_visible("hover_border", false);
@@ -4264,7 +4433,6 @@ pub fn spawn_native_overlay_thread(
                     // Layer 2B: Tight-Bounding-Box Map Pins Layer (`WDA_NONE(0)` + `GlyphMaskCache` + reusable canvas!)
                     // Never redrawn on pin hover or LMB drag!
                     if layout_sig != last_map_draw_sig {
-                        last_map_draw_sig = layout_sig;
                         let t_map_r = Instant::now();
 
                         struct DrawnBm {
@@ -4582,7 +4750,7 @@ pub fn spawn_native_overlay_thread(
                             map_pins_screen_rect = Some(dest_rect);
                             seq_gen += 1;
                             let t_sub = Instant::now();
-                            let _ = compositor.upsert_bgra_bytes(
+                            let up_res = compositor.upsert_bgra_bytes(
                                 "map_pins",
                                 dest_rect,
                                 248,
@@ -4592,12 +4760,16 @@ pub fn spawn_native_overlay_thread(
                                 seq_gen,
                             );
                             let submit_us = t_sub.elapsed().as_micros() as u64;
-                            if let Ok(mut tel) = shared.telemetry.lock() {
-                                tel.map_pins_uploads += 1;
-                                tel.map_pins_render_us = render_us;
-                                tel.map_pins_submit_us = submit_us;
+                            if up_res.is_ok() {
+                                last_map_draw_sig = layout_sig;
+                                if let Ok(mut tel) = shared.telemetry.lock() {
+                                    tel.map_pins_uploads += 1;
+                                    tel.map_pins_render_us = render_us;
+                                    tel.map_pins_submit_us = submit_us;
+                                }
                             }
                         } else {
+                            last_map_draw_sig = layout_sig;
                             map_pins_screen_rect = None;
                             let _ = compositor.set_visible("map_pins", false);
                         }
@@ -4706,7 +4878,7 @@ pub fn spawn_native_overlay_thread(
                                     );
                                 }
                                 seq_gen += 1;
-                                let _ = compositor.upsert_bgra_bytes(
+                                let h_res = compositor.upsert_bgra_bytes(
                                     "map_hover",
                                     ScreenRect {
                                         x: bounds.x + cx0,
@@ -4720,10 +4892,19 @@ pub fn spawn_native_overlay_thread(
                                     &map_hover_canvas.bgra,
                                     seq_gen,
                                 );
+                                if h_res.is_ok() {
+                                    map_hover_rel_rect = Some(ScreenRect {
+                                        x: cx0,
+                                        y: cy0,
+                                        w: cw,
+                                        h: ch,
+                                    });
+                                }
                             }
                         }
                     } else if last_map_hover_sig != 0 {
                         last_map_hover_sig = 0;
+                        map_hover_rel_rect = None;
                         let _ = compositor.set_visible("map_hover", false);
                     }
 
@@ -4738,6 +4919,7 @@ pub fn spawn_native_overlay_thread(
                     last_map_hover_sig = 0;
                     cached_map_layout_sig = 0;
                     map_pins_screen_rect = None;
+                    map_hover_rel_rect = None;
                     map_drawn_mask_rects.clear();
                 }
 
@@ -4745,8 +4927,16 @@ pub fn spawn_native_overlay_thread(
                 // 3. 3D Gameplay Top Compass 360° Direction HUD (Disjoint `WDA_NONE = 0`!)
                 // ------------------------------------------------------------------
                 if !cursor_vis {
+                    let now_epoch_s = SystemTime::now()
+                        .duration_since(UNIX_EPOCH)
+                        .map(|d| d.as_secs())
+                        .unwrap_or(0);
+                    if cfg.expire_player_pos_if_stale(now_epoch_s, PLAYER_POS_TTL_SECS) {
+                        last_compass_visual_key = None;
+                    }
                     if !cfg.compass_enabled {
                         let _ = compositor.set_visible("compass_hud", false);
+                        compass_layer_shown = false;
                         last_compass_visual_key = None;
                         thread::sleep(Duration::from_millis(20));
                         continue;
@@ -4804,21 +4994,32 @@ pub fn spawn_native_overlay_thread(
 
                     if diag_mode == "capture_only" {
                         let _ = compositor.set_visible("compass_hud", false);
+                        compass_layer_shown = false;
                         last_compass_visual_key = None;
                         thread::sleep(Duration::from_millis(12));
                         continue;
                     }
 
-                    let eff_target = if diag_mode == "render_only" {
-                        Some(target_heading.unwrap_or(180.0))
-                    } else if last_heading_seen_at
-                        .is_some_and(|t| now.duration_since(t) < Duration::from_millis(1800))
-                    {
-                        target_heading
+                    // In `render_only`, replay a deterministic rotating heading sequence (`24°/s`)
+                    // so moving-compass render & upload cost is genuinely exercised (never frozen!).
+                    let (eff_target, is_stale_heading) = if diag_mode == "render_only" {
+                        let seq_deg =
+                            (now.duration_since(render_only_started_at).as_secs_f32() * 24.0)
+                                .rem_euclid(360.0);
+                        (Some(seq_deg), false)
+                    } else if let Some(seen_t) = last_heading_seen_at {
+                        let age = now.duration_since(seen_t);
+                        if age < Duration::from_millis(1800) {
+                            (target_heading, age >= Duration::from_millis(900))
+                        } else {
+                            target_heading = None;
+                            display_heading = None;
+                            (None, false)
+                        }
                     } else {
                         target_heading = None;
                         display_heading = None;
-                        None
+                        (None, false)
                     };
 
                     if let Some(tgt_deg) = eff_target {
@@ -4890,6 +5091,7 @@ pub fn spawn_native_overlay_thread(
                         // hide the compass layer ONCE instead of uploading an empty `883x44` DIB every 12ms!
                         if center_pill_text.is_none() && visible_pills.is_empty() {
                             let _ = compositor.set_visible("compass_hud", false);
+                            compass_layer_shown = false;
                             last_compass_visual_key = None;
                             if let Ok(mut tel) = shared.telemetry.lock() {
                                 tel.compass_visible = false;
@@ -4901,8 +5103,10 @@ pub fn spawn_native_overlay_thread(
                             continue;
                         }
 
-                        let mut visual_key =
-                            format!("{strip_x}:{hud_y}:{hud_w}:{hud_h}:");
+                        let compass_alpha: u8 = if is_stale_heading { 148 } else { 245 };
+                        let mut visual_key = format!(
+                            "{strip_x}:{hud_y}:{hud_w}:{hud_h}:{compass_alpha}:"
+                        );
                         if let Some(ref ctxt) = center_pill_text {
                             visual_key.push_str(ctxt);
                         } else {
@@ -4911,7 +5115,9 @@ pub fn spawn_native_overlay_thread(
                             }
                         }
 
-                        if last_compass_visual_key.as_deref() == Some(visual_key.as_str()) {
+                        if compass_layer_shown
+                            && last_compass_visual_key.as_deref() == Some(visual_key.as_str())
+                        {
                             if let Ok(mut tel) = shared.telemetry.lock() {
                                 tel.compass_visible = true;
                                 tel.display_heading = Some(cur_deg);
@@ -5005,7 +5211,7 @@ pub fn spawn_native_overlay_thread(
                                 w: hud_w,
                                 h: hud_h,
                             },
-                            245,
+                            compass_alpha,
                             true,
                             AffinityPolicy::AutoDisjoint,
                             &compass_canvas.bgra,
@@ -5019,16 +5225,19 @@ pub fn spawn_native_overlay_thread(
                             tel.compass_render_us = render_us;
                             tel.compass_submit_us = submit_us;
                             if sub_res.is_ok() {
+                                compass_layer_shown = true;
                                 tel.compass_visible = true;
                                 tel.display_heading = Some(cur_deg);
                                 tel.compass_frames += 1;
                                 last_compass_visual_key = Some(visual_key);
                             } else {
+                                compass_layer_shown = false;
                                 tel.compass_submit_failures += 1;
                             }
                         }
                     } else {
                         let _ = compositor.set_visible("compass_hud", false);
+                        compass_layer_shown = false;
                         last_compass_visual_key = None;
                         if let Ok(mut tel) = shared.telemetry.lock() {
                             tel.compass_visible = false;
@@ -5043,6 +5252,7 @@ pub fn spawn_native_overlay_thread(
                 // 4. Cursor-Visible 2D Menu / Inventory / Mastery Mode:
                 // ------------------------------------------------------------------
                 let _ = compositor.set_visible("compass_hud", false);
+                compass_layer_shown = false;
                 last_compass_visual_key = None;
 
                 if growth_shown_until.is_some_and(|u| now >= u) {
@@ -5246,4 +5456,61 @@ pub fn spawn_native_overlay_thread(
             compositor.destroy_all();
         })
         .expect("Failed to spawn Phase C native overlay thread")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_player_pos_time_expiry_and_four_cardinal_bearings() {
+        let test_spec: GameSpec =
+            serde_json::from_value(json!({"game_id": "test_game", "display_name": "Test"}))
+                .expect("minimal test GameSpec");
+        let mut cfg = CachedOverlayConfig::empty(test_spec);
+        cfg.player_pos_known = true;
+        cfg.player_pos_observed_epoch = Some(1000);
+        cfg.compass_markers
+            .push(("Target".into(), 90.0, 250, "#FF4757".into()));
+
+        // Fresh at +599s -> remains known
+        assert!(!cfg.expire_player_pos_if_stale(1599, PLAYER_POS_TTL_SECS));
+        assert!(cfg.player_pos_known);
+        assert_eq!(cfg.compass_markers.len(), 1);
+
+        // Stale at +601s with ZERO DB writes -> automatically expires & clears markers
+        assert!(cfg.expire_player_pos_if_stale(1601, PLAYER_POS_TTL_SECS));
+        assert!(!cfg.player_pos_known);
+        assert!(cfg.compass_markers.is_empty());
+
+        // Verify all 4 cardinal bearings (N=0, E=90, S=180, W=270) and map_scale_meters scaling
+        let (bn, dn) = compute_bearing_and_meters((0.5, 0.5), (0.5, 0.25), 1000.0);
+        let (be, de) = compute_bearing_and_meters((0.5, 0.5), (0.75, 0.5), 1000.0);
+        let (bs, ds) = compute_bearing_and_meters((0.5, 0.5), (0.5, 0.75), 1000.0);
+        let (bw, dw) = compute_bearing_and_meters((0.5, 0.5), (0.25, 0.5), 1000.0);
+        assert!((bn - 0.0).abs() < 0.5 && (dn - 250).abs() <= 1);
+        assert!((be - 90.0).abs() < 0.5 && (de - 250).abs() <= 1);
+        assert!((bs - 180.0).abs() < 0.5 && (ds - 250).abs() <= 1);
+        assert!((bw - 270.0).abs() < 0.5 && (dw - 250).abs() <= 1);
+    }
+
+    #[test]
+    fn test_static_dark_auto_close_never_stalls_and_masked_patch_stable() {
+        // Static dark screen (`warmth = 0.0`, `thumb_changed = false`) while map is open MUST still
+        // evaluate on every poll so `map_miss_streak` reaches 3 and auto-closes!
+        for streak in 0..3u8 {
+            assert!(
+                should_evaluate_full_map_frame(false, true, true, streak, 0.0, false),
+                "static dark screen must not stall auto-close at streak={streak}"
+            );
+        }
+        // Stationary parchment map (`warmth = 0.75`, `streak = 0`, `thumb_changed = false`) skips cleanly
+        assert!(!should_evaluate_full_map_frame(
+            false, true, true, 0, 0.75, false
+        ));
+
+        // Heavily masked `16x10` patch (`valid < 12`) must not perpetually return `true` when identical
+        let masked = [0xFFu8; 160];
+        assert!(!map_patch_changed(&masked, &masked));
+    }
 }

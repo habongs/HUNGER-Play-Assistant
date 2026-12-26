@@ -68,6 +68,10 @@ function visibleNavItems() {
   });
 }
 
+function isViewAllowed(viewId) {
+  return visibleNavItems().some((item) => item.id === viewId);
+}
+
 function renderNav() {
   const nav = document.getElementById("nav-list");
   const s = state.summary;
@@ -109,9 +113,15 @@ function renderProfiles() {
 }
 
 function renderHeader() {
-  const meta = NAV_ITEMS.find((x) => x.id === state.view) || NAV_ITEMS[0];
-  document.getElementById("page-title").textContent = meta.label;
-  document.getElementById("page-subtitle").textContent = meta.subtitle;
+  const meta = NAV_ITEMS.find((x) => x.id === state.view) || visibleNavItems()[0] || NAV_ITEMS[0];
+  const hasMaps = state.health?.game?.capabilities?.maps !== false;
+  const label = meta.id === "quests" && !hasMaps ? "퀘스트 · 목표" : meta.label;
+  const subtitle =
+    meta.id === "quests" && !hasMaps
+      ? "진행 중 퀘스트 · 납품/해금 목표 상태 관리"
+      : meta.subtitle;
+  document.getElementById("page-title").textContent = label;
+  document.getElementById("page-subtitle").textContent = subtitle;
 }
 
 function renderStatus() {
@@ -141,14 +151,15 @@ function renderStatus() {
 }
 
 async function loadCoreState() {
-  const [health, summary, profData, catData, briefData, ovSet] = await Promise.all([
+  const [health, summary, profData, catData, ovSet] = await Promise.all([
     api.health(),
     api.summary(),
     api.profiles(),
     api.categories(),
-    api.briefing(),
     api.overlaySettings(),
   ]);
+  const supportsMaps = health?.game?.capabilities?.maps !== false;
+  const briefData = supportsMaps ? await api.briefing().catch(() => null) : null;
   state.health = health;
   state.lastDbRevision = health.db_revision ?? health.runtime?.db_revision ?? null;
   state.activeProfileId =
@@ -158,8 +169,8 @@ async function loadCoreState() {
   state.categories = catData.categories || [];
   state.briefing = briefData;
   state.overlaySettings = ovSet;
-  if (!state.selectedBriefingMap) {
-    state.selectedBriefingMap = briefData.recommended_map_id || "jacques_bridge";
+  if (supportsMaps && !state.selectedBriefingMap) {
+    state.selectedBriefingMap = briefData?.recommended_map_id || "jacques_bridge";
   }
   const visNav = visibleNavItems();
   if (visNav.length > 0 && !visNav.some((x) => x.id === state.view)) {
@@ -245,6 +256,12 @@ async function loadCurrentViewData() {
 }
 
 async function switchView(viewId) {
+  const allowed = visibleNavItems();
+  if (!allowed.some((item) => item.id === viewId)) {
+    const fallback = allowed[0]?.id || "stash";
+    if (state.view === fallback) return;
+    viewId = fallback;
+  }
   state.view = viewId;
   state.calibratingPin = null;
   renderNav();
@@ -335,12 +352,15 @@ async function openItemDrawer(itemId) {
     const origLocked = Boolean(item.locked);
     const origRecipe = Boolean(item.recipe_known);
     let explicitClearTarget = false;
+    const hasSafePocket = state.health?.game?.rules?.has_safe_pocket !== false;
+    const hasCharacters = state.health?.game?.rules?.has_characters !== false;
+    const currencySym = state.health?.game?.currency_symbol || "단위";
     const d = item.decision;
     const itTmpl = tmplStats?.item || { square_templates: 0, wide_templates: 0, tooltip_75: 0 };
     document.getElementById("drawer-title").textContent = item.ko;
     document.getElementById("drawer-body").innerHTML = `
       <div id="dr-profile-warn" class="hidden" style="padding:8px 10px; border-radius:8px; background:rgba(255,96,104,0.14); border:1px solid rgba(255,96,104,0.45); color:var(--red); font-size:12px">
-        ⚠ 다른 화면에서 활성 캐릭터가 변경되었습니다. 오기록 방지를 위해 다시 불러온 뒤 저장하세요.
+        ⚠ 다른 화면에서 활성 ${hasCharacters ? "캐릭터" : "프로필"}가 변경되었습니다. 오기록 방지를 위해 다시 불러온 뒤 저장하세요.
       </div>
       <div class="settings-section">
         <div class="chip-row" style="gap:6px; margin-bottom:8px; flex-wrap:wrap">
@@ -357,7 +377,7 @@ async function openItemDrawer(itemId) {
         <div style="margin-top:10px; padding:8px 10px; border-radius:8px; background:var(--bg-1); border:1px solid var(--border); font-size:12px">
           <div style="font-weight:700; margin-bottom:4px">원정 위험 분리 상태</div>
           <div class="muted mono">
-            창고 확정 ${item.stash_qty ?? "미등록"} · 금고 보호 ${item.safe_pocket_qty ?? 0} · 가방 위험 ${item.bag_qty ?? "미등록"} · 예약 ${d.reserved_qty ?? 0}
+            창고 확정 ${item.stash_qty ?? "미등록"}${hasSafePocket ? ` · 금고 보호 ${item.safe_pocket_qty ?? 0}` : ""} · 가방 위험 ${item.bag_qty ?? "미등록"} · 예약 ${d.reserved_qty ?? 0}
           </div>
           <div class="muted" style="margin-top:2px">
             탈출 성공 시 총 <strong class="mono" style="color:var(--green)">${d.total_if_extracted ?? "?"}</strong>개 확보 · 사망 시 가방 <strong class="mono" style="color:var(--red)">${d.at_risk_if_died ?? 0}</strong>개 손실${d.shortage_if_died > 0 ? ` (부족 ${d.shortage_if_died}개)` : ""}
@@ -375,8 +395,8 @@ async function openItemDrawer(itemId) {
             : `<div class="muted" style="font-size:12px; margin-bottom:8px">기록된 상인 매입가가 없습니다.</div>`
         }
         <div style="display:grid; grid-template-columns:1fr 96px auto; gap:6px">
-          <input id="dr-q-trader" class="text-input" placeholder="상인명 (예: 루이)" />
-          <input id="dr-q-price" class="text-input mono" type="number" min="0" placeholder="동" />
+          <input id="dr-q-trader" class="text-input" placeholder="상인/거래처명" />
+          <input id="dr-q-price" class="text-input mono" type="number" min="0" placeholder="${esc(currencySym)}" />
           <button type="button" class="btn btn-ghost btn-sm" id="btn-dr-quote">기록</button>
         </div>
       </div>
@@ -422,9 +442,9 @@ async function openItemDrawer(itemId) {
       try {
         const trader = document.getElementById("dr-q-trader").value.trim();
         const priceRaw = document.getElementById("dr-q-price").value.trim();
-        if (!trader || priceRaw === "") throw new Error("상인명과 금액(동)을 입력하세요.");
+        if (!trader || priceRaw === "") throw new Error(`상인명과 금액(${currencySym})을 입력하세요.`);
         await api.recordQuote({ item_id: item.id, trader, price: Number(priceRaw) });
-        toast(`${trader} 매입가 ${Number(priceRaw).toLocaleString()}동을 기록했습니다.`);
+        toast(`${trader} 매입가 ${Number(priceRaw).toLocaleString()}${currencySym}을 기록했습니다.`);
         await loadCoreState();
         await loadCurrentViewData();
         renderView();
@@ -459,7 +479,7 @@ async function openItemDrawer(itemId) {
           payload.bag = curBagRaw === "" ? null : Number(curBagRaw);
           hasChange = true;
         }
-        if (curSafeRaw !== origSafeStr) {
+        if (hasSafePocket && curSafeRaw !== origSafeStr) {
           payload.safe_pocket = curSafeRaw === "" ? 0 : Number(curSafeRaw);
           hasChange = true;
         }
@@ -639,8 +659,9 @@ document.addEventListener("DOMContentLoaded", async () => {
       e.preventDefault();
       openSettingsDrawer();
     } else if (["1", "2", "3", "4"].includes(e.key)) {
-      const target = NAV_ITEMS[Number(e.key) - 1];
-      if (target) switchView(target.id);
+      const allowed = visibleNavItems();
+      const target = allowed[Number(e.key) - 1];
+      if (target && isViewAllowed(target.id)) switchView(target.id);
     }
   });
 
