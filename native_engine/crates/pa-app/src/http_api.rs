@@ -19,7 +19,8 @@ use serde_json::{json, Value};
 use tiny_http::{Header, Method, Request, Response, Server, StatusCode};
 
 use crate::overlay_runtime::{
-    execute_live_quest_auto_sync, execute_live_stash_scan, SharedOverlayState,
+    execute_live_quest_auto_sync, execute_live_stash_scan, teach_unknown_mirror_patch,
+    SharedOverlayState,
 };
 
 fn parse_query(raw_query: Option<&str>) -> HashMap<String, String> {
@@ -802,6 +803,16 @@ fn dispatch_api(
             drop(st);
             dispatch_api(&Method::Get, "/api/growth", q, body, store, overlay, on_quit)
         }
+        (&Method::Post, "/api/growth/custom-build") => {
+            let mut st = store.lock().unwrap();
+            if !st.spec.supports("growth") {
+                return (403, json!({"error": "현재 게임 팩은 커스텀 숙련 빌드를 지원하지 않습니다.", "supported": false, "capability": "growth"}));
+            }
+            match st.save_custom_mastery_build(body) {
+                Ok(val) => (200, val),
+                Err(e) => (400, json!({"error": e})),
+            }
+        }
         (&Method::Post, "/api/growth/weapon-pref") => {
             let st = store.lock().unwrap();
             if !st.spec.supports("growth") {
@@ -1016,11 +1027,49 @@ fn dispatch_api(
             (200, st.mirror_board.clone())
         }
         (&Method::Post, "/api/mirror/config") => {
+            if let Some(en) = body.get("enabled").and_then(Value::as_bool) {
+                let mut st = store.lock().unwrap();
+                st.mirror_enabled = en;
+                if let Some(obj) = st.mirror_board.as_object_mut() {
+                    obj.insert("enabled".into(), json!(en));
+                }
+            }
+            if body.get("clear_mirror").and_then(Value::as_bool) == Some(true) {
+                let mut st = store.lock().unwrap();
+                let cleared = st.clear_stitched_mirror();
+                return (200, cleared);
+            }
+            let mut scan_msg: Option<String> = None;
+            let mut scan_err: Option<String> = None;
             if body.get("scan_now").and_then(Value::as_bool) == Some(true) {
-                let _ = execute_live_stash_scan(store, None, false);
+                let reset_pages = body
+                    .get("reset_pages")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                let place_ov = body.get("place").and_then(Value::as_str);
+                match execute_live_stash_scan(store, place_ov, reset_pages) {
+                    Ok((_, msg)) => scan_msg = Some(msg),
+                    Err(e) => scan_err = Some(e),
+                }
             }
             let st = store.lock().unwrap();
-            (200, st.mirror_board.clone())
+            let mut out = st.mirror_board.clone();
+            if let Some(obj) = out.as_object_mut() {
+                if let Some(m) = scan_msg {
+                    obj.insert("message".into(), json!(m));
+                } else if let Some(e) = scan_err {
+                    obj.insert("message".into(), json!(e));
+                }
+            }
+            (200, out)
+        }
+        (&Method::Post, "/api/vision/teach-unknown") => {
+            let pk = body.get("patch_key").and_then(Value::as_str).unwrap_or("");
+            let iid = body.get("item_id").and_then(Value::as_str).unwrap_or("");
+            match teach_unknown_mirror_patch(store, overlay, pk, iid) {
+                Ok(val) => (200, val),
+                Err(e) => (400, json!({"error": e})),
+            }
         }
         (&Method::Get, "/api/triage") => {
             let st = store.lock().unwrap();
@@ -1322,6 +1371,15 @@ fn dispatch_api(
             let st = store.lock().unwrap();
             let prompt = body.get("prompt").and_then(Value::as_str).unwrap_or("");
             (200, st.build_ai_bridge_prompt(prompt))
+        }
+        (&Method::Post, "/api/ai/context-pack") => {
+            let st = store.lock().unwrap();
+            let goal = body
+                .get("prompt")
+                .or_else(|| body.get("goal"))
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            (200, st.build_zero_cost_context_pack(goal))
         }
         (&Method::Post, "/api/ai/parse-json") => {
             let st = store.lock().unwrap();
@@ -1874,6 +1932,16 @@ fn dispatch_api(
         // Dynamic Parameterized Routes
         // ---------------------------------------------------------------------
         _ => {
+            if let Some(bid_enc) = path.strip_prefix("/api/growth/custom-build/") {
+                if method == &Method::Delete {
+                    let bid = url_decode(bid_enc);
+                    let mut st = store.lock().unwrap();
+                    return match st.delete_custom_mastery_build(&bid) {
+                        Ok(val) => (200, val),
+                        Err(e) => (400, json!({"error": e})),
+                    };
+                }
+            }
             if let Some(pid_str) = path.strip_prefix("/api/profiles/") {
                 if method == &Method::Delete {
                     if let Ok(pid) = url_decode(pid_str).parse::<i64>() {

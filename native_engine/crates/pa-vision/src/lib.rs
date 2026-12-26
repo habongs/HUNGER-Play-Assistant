@@ -21,7 +21,10 @@ pub use map_detect::{
     central_parchment_warmth_ratio, parchment_roi_warmth_ratio,
     solve_camera_from_ocr_landmarks_boxes, DetectedMapView, MapAutoDetector, MapViewCamera,
 };
-pub use matcher::{IconMatchResult, MatcherTelemetrySnapshot, NativeIconLibrary};
+pub use matcher::{
+    compute_slot_visual_sig64, encode_bgr_bmp_data_url, IconMatchResult, MatcherTelemetrySnapshot,
+    NativeIconLibrary,
+};
 pub use ocr::{
     decode_image_file_gray_resized, recognize_bgr_winrt_boxes, recognize_bgr_winrt_lines,
     OcrTextBox,

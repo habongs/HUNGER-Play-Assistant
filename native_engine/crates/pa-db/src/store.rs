@@ -16,7 +16,7 @@ use crate::game_pack::{
 };
 use crate::recommend::{evaluate_item, EvalInput, ItemEvaluation, QuestNeedDetail};
 
-pub const ENGINE_VERSION: &str = "4.5.1-native";
+pub const ENGINE_VERSION: &str = "4.6.0-native";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ApiMutationError {
@@ -265,6 +265,38 @@ pub struct PlayerMapPos {
     pub updated_epoch_sec: u64,
 }
 
+#[derive(Clone, Debug)]
+pub struct StitchedMirrorCell {
+    pub state: String, // "empty" | "occluded" | "item" | "scroll" | "unknown"
+    pub is_wide: bool,
+    pub item_id: Option<String>,
+    pub qty: i64,
+    pub score: f32,
+    pub visual_sig64: u64,
+    pub patch_key: Option<String>,
+    pub thumb_url: Option<String>,
+    pub detail_override: Option<String>,
+}
+
+#[derive(Clone, Debug)]
+pub struct StitchedMirrorGrid {
+    pub region: String,
+    pub region_ko: String,
+    pub cols: usize,
+    pub is_wide: bool,
+    pub rows: Vec<Vec<StitchedMirrorCell>>,
+    pub stitched_pages: usize,
+    pub last_overlap_rows: usize,
+}
+
+#[derive(Clone, Debug)]
+pub struct UnknownPatchCacheEntry {
+    pub bgr: Vec<u8>,
+    pub w: usize,
+    pub h: usize,
+    pub is_wide: bool,
+}
+
 pub struct NativeStore {
     pub conn: Connection,
     pub db_path: PathBuf,
@@ -286,6 +318,13 @@ pub struct NativeStore {
     pub stash_sync_pages: usize,
     pub stash_sync_profile_id: i64,
     pub stash_sync_observed: HashMap<String, (i64, usize, f32, Option<i64>)>,
+    pub stitched_mirror_grids: Vec<StitchedMirrorGrid>,
+    pub mirror_meta_screen_type: String,
+    pub mirror_meta_screen_ko: String,
+    pub mirror_meta_source_ko: String,
+    pub mirror_meta_elapsed_ms: u64,
+    pub mirror_enabled: bool,
+    pub unknown_patch_cache: HashMap<String, UnknownPatchCacheEntry>,
     pub mirror_board: Value,
 }
 
@@ -467,6 +506,13 @@ impl NativeStore {
             stash_sync_pages: 0,
             stash_sync_profile_id: 0,
             stash_sync_observed: HashMap::new(),
+            stitched_mirror_grids: Vec::new(),
+            mirror_meta_screen_type: String::new(),
+            mirror_meta_screen_ko: String::new(),
+            mirror_meta_source_ko: String::new(),
+            mirror_meta_elapsed_ms: 0,
+            mirror_enabled: true,
+            unknown_patch_cache: HashMap::new(),
             mirror_board: json!({"enabled": true, "has_snapshot": false, "grids": []}),
         };
         store.seed_starter_items_if_empty();
@@ -1320,6 +1366,17 @@ impl NativeStore {
     }
 
     pub fn match_ocr_title_to_item(&self, ocr_line: &str) -> Option<&CatalogItem> {
+        self.match_ocr_title_to_item_with_rarity(ocr_line, None)
+    }
+
+    /// Match an OCR tooltip title line to a catalog item, using an optional rarity hint
+    /// (`common` / `uncommon` / `rare` / `epic` / `legendary`) to cleanly disambiguate
+    /// duplicate-name items that differ only by rarity!
+    pub fn match_ocr_title_to_item_with_rarity(
+        &self,
+        ocr_line: &str,
+        rarity_hint: Option<&str>,
+    ) -> Option<&CatalogItem> {
         let trimmed = ocr_line
             .trim()
             .trim_start_matches(|c: char| c == '|' || c == '!' || c == '¡' || c.is_whitespace())
@@ -1329,8 +1386,56 @@ impl NativeStore {
             return None;
         }
 
-        // 1. Exact lookup on full normalized string (including `한글 (English)`)
+        let rarity_matches = |it: &CatalogItem, r_norm: &str| -> bool {
+            let ir = it.rarity.trim().to_ascii_lowercase();
+            if ir == r_norm {
+                return true;
+            }
+            let id_low = it.id.to_ascii_lowercase();
+            match r_norm {
+                "common" => id_low.contains("_common"),
+                "uncommon" => id_low.contains("_uncommon"),
+                "rare" => id_low.contains("_rare"),
+                "epic" => id_low.contains("_epic"),
+                "legendary" => id_low.contains("_legendary"),
+                _ => false,
+            }
+        };
+
+        // 0. If a rarity hint is available, check exact KO / EN candidates with matching rarity FIRST
+        //    so duplicate-name items (e.g. Rare vs Epic same title) always resolve unambiguously!
+        let (local_part, en_part, is_closed) = split_bilingual_smart_rust(main_title);
+        let local_clean = local_part
+            .trim_matches(|c: char| c == '[' || c == ']' || c == '|' || c == '!')
+            .trim();
         let nk_full = normalize_lookup_key(main_title);
+        let nk_local = normalize_lookup_key(local_clean);
+        let nk_en = en_part
+            .as_deref()
+            .filter(|_| is_closed)
+            .map(normalize_lookup_key)
+            .unwrap_or_default();
+
+        if let Some(r_norm) = rarity_hint.map(|s| s.trim().to_ascii_lowercase()).filter(|s| !s.is_empty()) {
+            let mut r_hits: Vec<usize> = Vec::new();
+            for (idx, it) in self.cached_items.iter().enumerate() {
+                if it.id.starts_with("Tutorial_") {
+                    continue;
+                }
+                let en_ok = !nk_en.is_empty() && normalize_lookup_key(&it.en) == nk_en;
+                let ko_ok = (!nk_local.is_empty() && normalize_lookup_key(&it.ko) == nk_local)
+                    || (!nk_full.is_empty() && normalize_lookup_key(&it.ko) == nk_full)
+                    || (!nk_full.is_empty() && normalize_lookup_key(&it.en) == nk_full);
+                if (en_ok || ko_ok) && rarity_matches(it, &r_norm) {
+                    r_hits.push(idx);
+                }
+            }
+            if r_hits.len() == 1 {
+                return self.cached_items.get(r_hits[0]);
+            }
+        }
+
+        // 1. Exact lookup on full normalized string (including `한글 (English)`)
         if !nk_full.is_empty() {
             if let Some(id) = self.alias_to_id.get(&nk_full) {
                 if let Some(&idx) = self.item_by_id.get(id) {
@@ -1340,24 +1445,14 @@ impl NativeStore {
         }
 
         // 2. Bilingual decomposition: closed `(English)` canonical anchor first, then stripped local prefix
-        let (local_part, en_part, is_closed) = split_bilingual_smart_rust(main_title);
-        if is_closed {
-            if let Some(ref en_str) = en_part {
-                let enk = normalize_lookup_key(en_str);
-                if !enk.is_empty() {
-                    if let Some(Some(id)) = self.en_to_id.get(&enk) {
-                        if let Some(&idx) = self.item_by_id.get(id) {
-                            return self.cached_items.get(idx);
-                        }
-                    }
+        if !nk_en.is_empty() {
+            if let Some(Some(id)) = self.en_to_id.get(&nk_en) {
+                if let Some(&idx) = self.item_by_id.get(id) {
+                    return self.cached_items.get(idx);
                 }
             }
         }
 
-        let local_clean = local_part
-            .trim_matches(|c: char| c == '[' || c == ']' || c == '|' || c == '!')
-            .trim();
-        let nk_local = normalize_lookup_key(local_clean);
         if !nk_local.is_empty() && nk_local != nk_full {
             if let Some(id) = self.alias_to_id.get(&nk_local) {
                 if let Some(&idx) = self.item_by_id.get(id) {
@@ -1625,6 +1720,9 @@ impl NativeStore {
             self.stash_sync_profile_id = 0;
             self.stash_sync_pages = 0;
             self.stash_sync_observed.clear();
+            self.stitched_mirror_grids.clear();
+            self.unknown_patch_cache.clear();
+            self.mirror_board = json!({"enabled": self.mirror_enabled, "has_snapshot": false, "grids": []});
         }
         self.profile_epoch += 1;
         self.bump_revision();
@@ -3592,7 +3690,7 @@ impl NativeStore {
         self.set_setting(&key, clean);
     }
 
-    fn adapt_steps_for_weapon_preference(
+    pub(crate) fn adapt_steps_for_weapon_preference(
         &self,
         raw_steps: &[Value],
         weapon_pref: &str,
@@ -3882,6 +3980,504 @@ impl NativeStore {
         self.mirror_board = mirror_board;
         self.bump_revision();
         self.build_stash_sync_preview_json()
+    }
+
+    fn mirror_cell_similarity(a: &StitchedMirrorCell, b: &StitchedMirrorCell) -> f32 {
+        if a.state == "occluded" || b.state == "occluded" {
+            return 0.5;
+        }
+        if a.state == "empty" && b.state == "empty" {
+            return 1.0;
+        }
+        if a.state == "empty" || b.state == "empty" {
+            return -2.2;
+        }
+        if let (Some(ia), Some(ib)) = (&a.item_id, &b.item_id) {
+            if ia == ib {
+                return if a.qty == b.qty { 2.0 } else { 1.25 };
+            }
+            return -2.0;
+        }
+        // Visual dHash fallback for unidentified `?` cells across scrolled pages!
+        if a.visual_sig64 != 0 && b.visual_sig64 != 0 {
+            let hd = (a.visual_sig64 ^ b.visual_sig64).count_ones();
+            if hd <= 8 {
+                return 1.8;
+            }
+            if hd <= 14 {
+                return 1.1;
+            }
+            if hd >= 24 {
+                return -1.8;
+            }
+        }
+        -0.5
+    }
+
+    fn merge_overlapping_cell(prev: &StitchedMirrorCell, next: &StitchedMirrorCell) -> StitchedMirrorCell {
+        // Prefer identified & non-occluded cell with higher score
+        let rank = |c: &StitchedMirrorCell| -> (u8, i32) {
+            let tier = match c.state.as_str() {
+                "item" => 4,
+                "scroll" => 3,
+                "unknown" => 2,
+                "empty" => 1,
+                _ => 0, // occluded
+            };
+            (tier, (c.score * 1000.0) as i32)
+        };
+        if rank(next) >= rank(prev) {
+            next.clone()
+        } else {
+            prev.clone()
+        }
+    }
+
+    fn stitch_scrollable_rows(
+        prev: &mut StitchedMirrorGrid,
+        new_rows: Vec<Vec<StitchedMirrorCell>>,
+    ) -> (usize, usize) {
+        if prev.rows.is_empty() || new_rows.is_empty() {
+            let added = new_rows.len();
+            prev.rows = new_rows;
+            prev.stitched_pages = 1;
+            prev.last_overlap_rows = 0;
+            return (0, added);
+        }
+        let pr = prev.rows.len();
+        let nr = new_rows.len();
+        let max_ov = pr.min(nr);
+        let cols = prev.cols.max(1);
+
+        let score_pair = |a_slice: &[Vec<StitchedMirrorCell>], b_slice: &[Vec<StitchedMirrorCell>]| -> (f32, usize) {
+            let mut total = 0.0f32;
+            let mut occ_pairs = 0usize;
+            for (ra, rb) in a_slice.iter().zip(b_slice.iter()) {
+                for (ca, cb) in ra.iter().zip(rb.iter()) {
+                    total += Self::mirror_cell_similarity(ca, cb);
+                    if ca.state != "empty" || cb.state != "empty" {
+                        occ_pairs += 1;
+                    }
+                }
+            }
+            let avg = total / ((a_slice.len() * cols).max(1) as f32);
+            (avg, occ_pairs)
+        };
+
+        // 1. Check exact bottom overlap (user scrolled DOWN, or re-scanned same viewport when ov == nr!)
+        let mut best_down: Option<(usize, f32)> = None;
+        for ov in (1..=max_ov).rev() {
+            let (avg, occ_p) = score_pair(&prev.rows[pr - ov..pr], &new_rows[0..ov]);
+            let min_avg = if ov == 1 { 1.15 } else { 0.72 };
+            if avg >= min_avg && (occ_p >= 2 || ov >= 2) {
+                let weighted = avg + (ov as f32) * 0.04;
+                if best_down.is_none_or(|(_, bw)| weighted > bw) {
+                    best_down = Some((ov, weighted));
+                }
+            }
+        }
+
+        if let Some((ov, _)) = best_down {
+            // Merge overlapping tail rows in place, then append strictly new bottom rows!
+            for i in 0..ov {
+                let pi = pr - ov + i;
+                for c in 0..cols.min(prev.rows[pi].len()).min(new_rows[i].len()) {
+                    prev.rows[pi][c] = Self::merge_overlapping_cell(&prev.rows[pi][c], &new_rows[i][c]);
+                }
+            }
+            let added = nr.saturating_sub(ov);
+            for row in new_rows.into_iter().skip(ov) {
+                prev.rows.push(row);
+            }
+            if added > 0 {
+                prev.stitched_pages = prev.stitched_pages.saturating_add(1);
+            }
+            prev.last_overlap_rows = ov;
+            return (ov, added);
+        }
+
+        // 2. Check top overlap (user scrolled UP!)
+        let mut best_up: Option<(usize, f32)> = None;
+        for ov in (1..=max_ov).rev() {
+            let (avg, occ_p) = score_pair(&new_rows[nr - ov..nr], &prev.rows[0..ov]);
+            let min_avg = if ov == 1 { 1.15 } else { 0.72 };
+            if avg >= min_avg && (occ_p >= 2 || ov >= 2) {
+                let weighted = avg + (ov as f32) * 0.04;
+                if best_up.is_none_or(|(_, bw)| weighted > bw) {
+                    best_up = Some((ov, weighted));
+                }
+            }
+        }
+
+        if let Some((ov, _)) = best_up {
+            let added = nr.saturating_sub(ov);
+            let mut prefix: Vec<Vec<StitchedMirrorCell>> = new_rows[0..added].to_vec();
+            for i in 0..ov {
+                for c in 0..cols.min(prev.rows[i].len()).min(new_rows[added + i].len()) {
+                    prev.rows[i][c] =
+                        Self::merge_overlapping_cell(&prev.rows[i][c], &new_rows[added + i][c]);
+                }
+            }
+            prefix.append(&mut prev.rows);
+            prev.rows = prefix;
+            if added > 0 {
+                prev.stitched_pages = prev.stitched_pages.saturating_add(1);
+            }
+            prev.last_overlap_rows = ov;
+            return (ov, added);
+        }
+
+        // 3. Zero-overlap scroll jump -> append cleanly below (capped at 40 rows to stay sane)
+        let added = new_rows.len();
+        if prev.rows.len() + added <= 40 {
+            prev.rows.extend(new_rows);
+            prev.stitched_pages = prev.stitched_pages.saturating_add(1);
+        } else {
+            prev.rows = new_rows;
+            prev.stitched_pages = 1;
+        }
+        prev.last_overlap_rows = 0;
+        (0, added)
+    }
+
+    /// Record a full 2D scanned inventory snapshot with automatic Row-Overlap Scroll-Stitching
+    /// across multiple stash/weapon-locker pages (ZERO double-counting on overlapping rows!)
+    /// and unknown `?` patch caching for 1-click teaching!
+    pub fn record_stitched_inventory_scan(
+        &mut self,
+        place: &str,
+        reset_pages: bool,
+        screen_type: &str,
+        screen_ko: &str,
+        source_ko: &str,
+        elapsed_ms: u64,
+        incoming_grids: Vec<StitchedMirrorGrid>,
+        new_unknown_patches: Vec<(String, UnknownPatchCacheEntry)>,
+    ) -> (Value, usize, usize) {
+        let pid = self.active_profile().profile_id;
+        let norm_place = if place == "bag" { "bag" } else { "stash" };
+        let must_reset = reset_pages
+            || self.stash_sync_profile_id != pid
+            || self.stash_sync_place != norm_place
+            || self.stitched_mirror_grids.is_empty();
+
+        if must_reset {
+            self.stash_sync_profile_id = pid;
+            self.stash_sync_place = norm_place.to_string();
+            self.stash_sync_pages = 1;
+            self.stitched_mirror_grids.clear();
+            self.unknown_patch_cache.clear();
+        }
+
+        // Store raw patches for `?` slots (capped at 200 in RAM)
+        for (pk, entry) in new_unknown_patches {
+            if self.unknown_patch_cache.len() >= 200 && !self.unknown_patch_cache.contains_key(&pk) {
+                if let Some(first_k) = self.unknown_patch_cache.keys().next().cloned() {
+                    self.unknown_patch_cache.remove(&first_k);
+                }
+            }
+            self.unknown_patch_cache.insert(pk, entry);
+        }
+
+        let mut last_overlap = 0usize;
+        let mut last_added_rows = 0usize;
+
+        if must_reset {
+            for mut g in incoming_grids {
+                g.stitched_pages = 1;
+                g.last_overlap_rows = 0;
+                last_added_rows += g.rows.len();
+                self.stitched_mirror_grids.push(g);
+            }
+        } else {
+            for inc in incoming_grids {
+                let is_scrollable = inc.region == "stash" || inc.region == "weapon_locker";
+                if let Some(existing) = self
+                    .stitched_mirror_grids
+                    .iter_mut()
+                    .find(|g| g.region == inc.region && g.cols == inc.cols)
+                {
+                    if is_scrollable {
+                        let (ov, added) = Self::stitch_scrollable_rows(existing, inc.rows);
+                        last_overlap = last_overlap.max(ov);
+                        last_added_rows += added;
+                    } else {
+                        existing.rows = inc.rows;
+                    }
+                } else {
+                    last_added_rows += inc.rows.len();
+                    self.stitched_mirror_grids.push(inc);
+                }
+            }
+            self.stash_sync_pages = self
+                .stitched_mirror_grids
+                .iter()
+                .map(|g| g.stitched_pages)
+                .max()
+                .unwrap_or(1);
+        }
+
+        self.mirror_meta_screen_type = screen_type.to_string();
+        self.mirror_meta_screen_ko = screen_ko.to_string();
+        self.mirror_meta_source_ko = source_ko.to_string();
+        self.mirror_meta_elapsed_ms = elapsed_ms;
+
+        self.rebuild_mirror_and_observed_from_stitched();
+        self.bump_revision();
+        (self.build_stash_sync_preview_json(), last_overlap, last_added_rows)
+    }
+
+    pub fn clear_stitched_mirror(&mut self) -> Value {
+        self.stitched_mirror_grids.clear();
+        self.stash_sync_observed.clear();
+        self.stash_sync_pages = 0;
+        self.unknown_patch_cache.clear();
+        self.mirror_board = json!({
+            "enabled": self.mirror_enabled,
+            "has_snapshot": false,
+            "stitched_pages": 0,
+            "grids": [],
+        });
+        self.bump_revision();
+        self.mirror_board.clone()
+    }
+
+    /// Re-label EVERY stitched `?` cell matching `patch_key` (or matching `extra_matching_keys`)
+    /// immediately after a 1-click user teach, updating Mirror Board & deduplicated sync totals live!
+    pub fn apply_taught_unknown_patch(
+        &mut self,
+        patch_key: &str,
+        item_id: &str,
+        extra_matching_keys: &HashSet<String>,
+    ) -> usize {
+        let mut updated = 0usize;
+        for g in &mut self.stitched_mirror_grids {
+            for row in &mut g.rows {
+                for cell in row.iter_mut() {
+                    if cell.state == "unknown" {
+                        let matches_key = cell.patch_key.as_deref().is_some_and(|pk| {
+                            pk == patch_key || extra_matching_keys.contains(pk)
+                        });
+                        if matches_key {
+                            cell.state = "item".into();
+                            cell.item_id = Some(item_id.to_string());
+                            cell.score = 0.99;
+                            cell.patch_key = None;
+                            cell.thumb_url = None;
+                            updated += 1;
+                        }
+                    }
+                }
+            }
+        }
+        self.unknown_patch_cache.remove(patch_key);
+        for k in extra_matching_keys {
+            self.unknown_patch_cache.remove(k);
+        }
+        self.rebuild_mirror_and_observed_from_stitched();
+        self.bump_revision();
+        updated
+    }
+
+    /// Recompute BOTH `self.stash_sync_observed` (100% overlap-deduplicated!) AND `self.mirror_board` JSON
+    /// directly from `self.stitched_mirror_grids`.
+    pub fn rebuild_mirror_and_observed_from_stitched(&mut self) {
+        if self.stitched_mirror_grids.is_empty() {
+            self.mirror_board = json!({
+                "enabled": self.mirror_enabled,
+                "has_snapshot": false,
+                "stitched_pages": 0,
+                "grids": [],
+            });
+            return;
+        }
+        let pid = self.active_profile().profile_id;
+        let norm_place = if self.stash_sync_place == "bag" { "bag" } else { "stash" };
+        let target_regions: &[&str] = if norm_place == "stash" {
+            &["stash", "weapon_locker"]
+        } else {
+            &["bag"]
+        };
+
+        let mut live_db_qty: HashMap<String, i64> = HashMap::new();
+        if let Ok(mut stmt) = self.conn.prepare(
+            "SELECT item_id, owned_qty FROM HA_StashInventory WHERE profile_id=?1 AND location=?2",
+        ) {
+            if let Ok(rows) = stmt.query_map(params![pid, norm_place], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))
+            }) {
+                for (iid, q) in rows.flatten() {
+                    live_db_qty.insert(iid, q);
+                }
+            }
+        }
+
+        let evals = self.evaluate_all_items();
+        let mut next_observed: HashMap<String, (i64, usize, f32, Option<i64>)> = HashMap::new();
+        let mut grids_json = Vec::with_capacity(self.stitched_mirror_grids.len());
+        let mut cnt_urgent = 0usize;
+        let mut cnt_locked = 0usize;
+        let mut cnt_future = 0usize;
+        let mut cnt_valuable = 0usize;
+        let mut cnt_cosmetic = 0usize;
+        let mut cnt_profession = 0usize;
+        let mut cnt_unknown = 0usize;
+
+        for g in &self.stitched_mirror_grids {
+            let mut occupied_cnt = 0usize;
+            let mut identified_cnt = 0usize;
+            let mut cells_json = Vec::with_capacity(g.rows.len() * g.cols);
+            for row in &g.rows {
+                for cell in row {
+                    match cell.state.as_str() {
+                        "occluded" => {
+                            cells_json.push(json!({
+                                "state": "occluded",
+                                "is_wide": cell.is_wide,
+                                "short_ko": "가림",
+                                "detail_line": "툴팁에 가려진 슬롯 (기존 재고 보존)",
+                            }));
+                        }
+                        "empty" => {
+                            cells_json.push(json!({
+                                "state": "empty",
+                                "is_wide": cell.is_wide,
+                            }));
+                        }
+                        "scroll" => {
+                            occupied_cnt += 1;
+                            identified_cnt += 1;
+                            cells_json.push(json!({
+                                "state": "item",
+                                "is_wide": cell.is_wide,
+                                "item_id": cell.item_id.clone().unwrap_or_default(),
+                                "name_ko": "제작법 · 도안 두루마리",
+                                "short_ko": "📜도안",
+                                "qty": cell.qty.max(1),
+                                "tag": "도안",
+                                "color": "#C084FC",
+                                "detail_line": "공용 양피지 도안 아이콘 (인게임 마우스 호버 시 정확한 도안명을 OCR로 판별합니다)",
+                            }));
+                        }
+                        "item" => {
+                            occupied_cnt += 1;
+                            identified_cnt += 1;
+                            let iid = cell.item_id.clone().unwrap_or_default();
+                            let qty = cell.qty.max(1);
+                            if target_regions.contains(&g.region.as_str()) && cell.score >= 0.785 && !iid.is_empty() {
+                                let base_q = live_db_qty.get(&iid).copied();
+                                let entry = next_observed
+                                    .entry(iid.clone())
+                                    .or_insert((0, 0, cell.score, base_q));
+                                entry.0 += qty;
+                                entry.1 += 1;
+                                entry.2 = entry.2.min(cell.score);
+                            }
+                            let name_ko = self
+                                .get_item_by_id(&iid)
+                                .map(|it| if it.ko.is_empty() { it.en.clone() } else { it.ko.clone() })
+                                .unwrap_or_else(|| iid.clone());
+                            let short_ko: String = name_ko.chars().take(6).collect();
+                            if let Some(ev) = evals.get(&iid) {
+                                if ev.locked {
+                                    cnt_locked += 1;
+                                }
+                                match ev.badge_short.as_str() {
+                                    "Q!" | "Q?" => cnt_urgent += 1,
+                                    "미" => cnt_future += 1,
+                                    "₩" => cnt_valuable += 1,
+                                    "스" => cnt_cosmetic += 1,
+                                    "직" => cnt_profession += 1,
+                                    _ => {}
+                                }
+                                cells_json.push(json!({
+                                    "state": "item",
+                                    "is_wide": cell.is_wide,
+                                    "item_id": iid,
+                                    "name_ko": name_ko,
+                                    "short_ko": short_ko,
+                                    "qty": qty,
+                                    "tag": ev.badge_short,
+                                    "color": ev.color_hex,
+                                    "locked": ev.locked,
+                                    "detail_line": format!("{} · {}", ev.headline, self.spec.format_currency(ev.unit_price)),
+                                }));
+                            } else {
+                                cells_json.push(json!({
+                                    "state": "item",
+                                    "is_wide": cell.is_wide,
+                                    "item_id": iid,
+                                    "name_ko": name_ko,
+                                    "short_ko": short_ko,
+                                    "qty": qty,
+                                }));
+                            }
+                        }
+                        _ => {
+                            occupied_cnt += 1;
+                            cnt_unknown += 1;
+                            cells_json.push(json!({
+                                "state": "unknown",
+                                "is_wide": cell.is_wide,
+                                "short_ko": "?",
+                                "qty": cell.qty.max(1),
+                                "patch_key": cell.patch_key.clone().unwrap_or_default(),
+                                "thumb_url": cell.thumb_url.clone().unwrap_or_default(),
+                                "detail_line": cell.detail_override.clone().unwrap_or_else(|| {
+                                    "미학습 아이콘 — 클릭해 아이템을 선택하면 1클릭 영구 학습됩니다!".into()
+                                }),
+                            }));
+                        }
+                    }
+                }
+            }
+            grids_json.push(json!({
+                "region": g.region,
+                "region_ko": g.region_ko,
+                "rows": g.rows.len(),
+                "cols": g.cols,
+                "is_wide": g.is_wide,
+                "stitched_pages": g.stitched_pages,
+                "last_overlap_rows": g.last_overlap_rows,
+                "occupied_count": occupied_cnt,
+                "identified_count": identified_cnt,
+                "cells": cells_json,
+            }));
+        }
+
+        self.stash_sync_observed = next_observed;
+        let max_pages = self
+            .stitched_mirror_grids
+            .iter()
+            .map(|g| g.stitched_pages)
+            .max()
+            .unwrap_or(1);
+        let max_rows = self
+            .stitched_mirror_grids
+            .iter()
+            .filter(|g| g.region == "stash" || g.region == "weapon_locker")
+            .map(|g| g.rows.len())
+            .sum::<usize>();
+        self.mirror_board = json!({
+            "enabled": self.mirror_enabled,
+            "has_snapshot": true,
+            "screen_type": self.mirror_meta_screen_type,
+            "screen_label_ko": self.mirror_meta_screen_ko,
+            "source_label_ko": self.mirror_meta_source_ko,
+            "elapsed_ms": self.mirror_meta_elapsed_ms,
+            "stitched_pages": max_pages,
+            "stitched_stash_rows": max_rows,
+            "summary_counts": {
+                "urgent_quest": cnt_urgent,
+                "locked": cnt_locked,
+                "future": cnt_future,
+                "valuable": cnt_valuable,
+                "cosmetic": cnt_cosmetic,
+                "profession": cnt_profession,
+                "unknown": cnt_unknown,
+            },
+            "grids": grids_json,
+        });
     }
 
     pub fn build_stash_sync_preview_json(&self) -> Value {
@@ -4287,6 +4883,326 @@ impl NativeStore {
         self.bump_revision();
     }
 
+    pub fn ensure_custom_build_tables(&self) {
+        let _ = self.conn.execute_batch(
+            "CREATE TABLE IF NOT EXISTS HA_Build(
+                build_id TEXT PRIMARY KEY,
+                profile_id INTEGER NOT NULL DEFAULT 0,
+                name TEXT NOT NULL,
+                role_kind TEXT NOT NULL DEFAULT 'farming',
+                color_hex TEXT NOT NULL DEFAULT '#14B8A6',
+                character_type TEXT NOT NULL DEFAULT '',
+                description TEXT NOT NULL DEFAULT '',
+                is_preset INTEGER NOT NULL DEFAULT 0 CHECK(is_preset IN (0,1)),
+                source_url TEXT NOT NULL DEFAULT '',
+                verified_date TEXT NOT NULL DEFAULT '',
+                game_build TEXT NOT NULL DEFAULT '',
+                verification_status TEXT NOT NULL DEFAULT 'custom' CHECK(verification_status IN ('verified','candidate','custom')),
+                updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+            );
+            CREATE TABLE IF NOT EXISTS HA_BuildStep(
+                build_id TEXT NOT NULL,
+                step_order INTEGER NOT NULL CHECK(step_order >= 1),
+                skill_id TEXT NOT NULL,
+                target_rank INTEGER NOT NULL DEFAULT 1 CHECK(target_rank >= 1),
+                reason TEXT NOT NULL DEFAULT '',
+                PRIMARY KEY(build_id, step_order)
+            );",
+        );
+    }
+
+    fn load_custom_builds_for_profile(
+        &self,
+        profile_id: i64,
+        skill_meta: &HashMap<String, Value>,
+    ) -> Vec<Value> {
+        self.ensure_custom_build_tables();
+        let mut out = Vec::new();
+        let mut stmt = match self.conn.prepare(
+            "SELECT build_id, name, role_kind, color_hex, description
+             FROM HA_Build
+             WHERE is_preset=0 AND (profile_id=?1 OR profile_id=0)
+             ORDER BY updated_at DESC, build_id ASC",
+        ) {
+            Ok(s) => s,
+            Err(_) => return out,
+        };
+        let rows: Vec<(String, String, String, String, String)> = stmt
+            .query_map(params![profile_id], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+            })
+            .map(|it| it.flatten().collect())
+            .unwrap_or_default();
+
+        for (bid, name, role_kind, color_hex, desc) in rows {
+            let mut st_rows: Vec<(i64, String, i64, String)> = Vec::new();
+            if let Ok(mut s2) = self.conn.prepare(
+                "SELECT step_order, skill_id, target_rank, reason
+                 FROM HA_BuildStep WHERE build_id=?1 ORDER BY step_order ASC",
+            ) {
+                if let Ok(mapped) = s2.query_map(params![&bid], |r| {
+                    Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+                }) {
+                    st_rows = mapped.flatten().collect();
+                }
+            }
+            let mut max_rank_by_skill: HashMap<String, i64> = HashMap::new();
+            let mut steps_json = Vec::with_capacity(st_rows.len());
+            for (ord, sid, tgt, rsn) in &st_rows {
+                let entry = max_rank_by_skill.entry(sid.clone()).or_insert(0);
+                if *tgt > *entry {
+                    *entry = *tgt;
+                }
+                steps_json.push(json!([ord, sid, tgt, rsn]));
+            }
+            let mut tree_pts: HashMap<String, i64> = HashMap::new();
+            let mut total_pts = 0i64;
+            for (sid, pts) in &max_rank_by_skill {
+                total_pts += *pts;
+                let br = skill_meta
+                    .get(sid)
+                    .and_then(|v| v.get("branch"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("cunning");
+                *tree_pts.entry(br.to_string()).or_insert(0) += *pts;
+            }
+            out.push(json!({
+                "build_id": bid,
+                "name": name,
+                "archetype_kind": role_kind,
+                "role_kind": role_kind,
+                "color_hex": color_hex,
+                "description": desc,
+                "is_custom": true,
+                "total_points": total_pts,
+                "tree_points": tree_pts,
+                "recommended_characters": [],
+                "steps": steps_json,
+            }));
+        }
+        out
+    }
+
+    /// Create or update a user-customized ordered mastery build (`HA_Build` + `HA_BuildStep`)
+    /// so custom planner builds immediately drive the in-game `[` mastery overlay!
+    pub fn save_custom_mastery_build(&mut self, body: &Value) -> Result<Value, String> {
+        self.ensure_custom_build_tables();
+        let prof = self.active_profile();
+        let pid = prof.profile_id;
+
+        let name = body
+            .get("name")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or("커스텀 빌드 이름을 입력해 주세요.")?
+            .to_string();
+        let role_kind = body
+            .get("role_kind")
+            .or_else(|| body.get("archetype_kind"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("hybrid")
+            .to_string();
+        let color_hex = body
+            .get("color_hex")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| s.starts_with('#') && s.len() == 7)
+            .unwrap_or("#38BDF8")
+            .to_string();
+        let desc = body
+            .get("description")
+            .and_then(Value::as_str)
+            .unwrap_or("직접 설계한 커스텀 숙련 빌드")
+            .trim()
+            .to_string();
+        let activate = body
+            .get("activate")
+            .and_then(Value::as_bool)
+            .unwrap_or(true);
+
+        // Build skill lookup from growth_seed
+        let mut valid_skills: HashMap<String, i64> = HashMap::new();
+        for key in ["seed_skills", "all_tree_skills"] {
+            if let Some(arr) = self.bundle.growth_seed.get(key).and_then(Value::as_array) {
+                for sk in arr {
+                    if let Some(sid) = sk.get("skill_id").and_then(Value::as_str) {
+                        let mr = sk.get("max_rank").and_then(Value::as_i64).unwrap_or(5).max(1);
+                        valid_skills.insert(sid.to_string(), mr);
+                    }
+                }
+            }
+        }
+
+        let raw_steps = body
+            .get("steps")
+            .and_then(Value::as_array)
+            .ok_or("빌드 단계(steps) 목록이 비어 있습니다.")?;
+        if raw_steps.is_empty() {
+            return Err("최소 1개 이상의 스킬을 찍은 뒤 저장해 주세요.".into());
+        }
+
+        let mut clean_steps: Vec<(i64, String, i64, String)> = Vec::new();
+        let mut alloc_by_skill: HashMap<String, i64> = HashMap::new();
+        for item in raw_steps {
+            let (sid, tgt_raw, rsn) = if let Some(obj) = item.as_object() {
+                (
+                    obj.get("skill_id").and_then(Value::as_str).unwrap_or("").trim(),
+                    obj.get("target_rank").and_then(Value::as_i64).unwrap_or(1),
+                    obj.get("reason").and_then(Value::as_str).unwrap_or("").trim(),
+                )
+            } else if let Some(arr) = item.as_array() {
+                if arr.len() >= 3 {
+                    (
+                        arr[1].as_str().unwrap_or("").trim(),
+                        arr[2].as_i64().unwrap_or(1),
+                        arr.get(3).and_then(Value::as_str).unwrap_or("").trim(),
+                    )
+                } else {
+                    continue;
+                }
+            } else {
+                continue;
+            };
+            let Some(&max_r) = valid_skills.get(sid) else {
+                continue;
+            };
+            let tgt = tgt_raw.clamp(1, max_r);
+            let prev_r = alloc_by_skill.get(sid).copied().unwrap_or(0);
+            if tgt <= prev_r {
+                continue;
+            }
+            alloc_by_skill.insert(sid.to_string(), tgt);
+            let ord = (clean_steps.len() as i64) + 1;
+            let rsn_final = if rsn.is_empty() {
+                format!("커스텀 #{ord}단계 ({tgt}/{max_r})")
+            } else {
+                rsn.to_string()
+            };
+            clean_steps.push((ord, sid.to_string(), tgt, rsn_final));
+        }
+        if clean_steps.is_empty() {
+            return Err("유효한 숙련 스킬 단계가 없습니다.".into());
+        }
+        let total_pts: i64 = alloc_by_skill.values().sum();
+        if total_pts > 91 {
+            return Err(format!(
+                "총 투자 포인트({total_pts}pt)가 Lv.10~100 최대 한도(91pt)를 초과했습니다."
+            ));
+        }
+
+        let bid_req = body
+            .get("build_id")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .unwrap_or("");
+        let build_id = if bid_req.starts_with("custom_") && bid_req.len() <= 64 {
+            bid_req.to_string()
+        } else {
+            let now_ms = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_millis())
+                .unwrap_or(0);
+            format!("custom_p{pid}_{now_ms}")
+        };
+
+        let tx = self
+            .conn
+            .transaction()
+            .map_err(|e| format!("커스텀 빌드 트랜잭션 시작 실패: {e}"))?;
+        tx.execute(
+            "INSERT INTO HA_Build(build_id, profile_id, name, role_kind, color_hex, character_type, description, is_preset, verification_status, updated_at)
+             VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, 0, 'custom', datetime('now'))
+             ON CONFLICT(build_id) DO UPDATE SET
+               name=excluded.name,
+               role_kind=excluded.role_kind,
+               color_hex=excluded.color_hex,
+               description=excluded.description,
+               updated_at=datetime('now')",
+            params![&build_id, pid, &name, &role_kind, &color_hex, &prof.character_key, &desc],
+        )
+        .map_err(|e| format!("커스텀 빌드 저장 실패: {e}"))?;
+        tx.execute("DELETE FROM HA_BuildStep WHERE build_id=?1", params![&build_id])
+            .map_err(|e| format!("기존 빌드 단계 정리 실패: {e}"))?;
+        for (ord, sid, tgt, rsn) in &clean_steps {
+            tx.execute(
+                "INSERT INTO HA_BuildStep(build_id, step_order, skill_id, target_rank, reason)
+                 VALUES(?1, ?2, ?3, ?4, ?5)",
+                params![&build_id, ord, sid, tgt, rsn],
+            )
+            .map_err(|e| format!("빌드 단계 저장 실패: {e}"))?;
+        }
+        if activate {
+            tx.execute(
+                "UPDATE HA_UserProfile SET active_build_id=?1, updated_at=datetime('now') WHERE profile_id=?2",
+                params![&build_id, pid],
+            )
+            .map_err(|e| format!("활성 빌드 전환 실패: {e}"))?;
+        }
+        tx.commit().map_err(|e| format!("커스텀 빌드 커밋 실패: {e}"))?;
+        self.bump_revision();
+
+        let growth = self.build_full_growth_json();
+        Ok(json!({
+            "ok": true,
+            "build_id": build_id,
+            "name": name,
+            "total_points": total_pts,
+            "step_count": clean_steps.len(),
+            "message": format!("커스텀 숙련 빌드 '{name}' ({total_pts}/91pt · {}단계) 저장{} 완료!", clean_steps.len(), if activate { " 및 인게임 [ 오버레이 적용" } else { "" }),
+            "growth": growth,
+        }))
+    }
+
+    pub fn delete_custom_mastery_build(&mut self, build_id: &str) -> Result<Value, String> {
+        self.ensure_custom_build_tables();
+        let bid = build_id.trim();
+        if !bid.starts_with("custom_") {
+            return Err("기본 내장 프리셋 빌드는 삭제할 수 없습니다.".into());
+        }
+        let prof = self.active_profile();
+        let pid = prof.profile_id;
+        let tx = self
+            .conn
+            .transaction()
+            .map_err(|e| format!("빌드 삭제 트랜잭션 실패: {e}"))?;
+        let deleted = tx
+            .execute(
+                "DELETE FROM HA_Build WHERE build_id=?1 AND is_preset=0 AND (profile_id=?2 OR profile_id=0)",
+                params![bid, pid],
+            )
+            .map_err(|e| format!("빌드 삭제 실패: {e}"))?;
+        if deleted == 0 {
+            return Err("삭제할 커스텀 빌드를 찾지 못했습니다.".into());
+        }
+        let _ = tx.execute("DELETE FROM HA_BuildStep WHERE build_id=?1", params![bid]);
+        if prof.active_build_id == bid {
+            let fallback = self
+                .bundle
+                .growth_seed
+                .get("metaforge_archetypes")
+                .and_then(Value::as_array)
+                .and_then(|a| a.first())
+                .and_then(|b| b.get("build_id"))
+                .and_then(Value::as_str)
+                .unwrap_or("mf_archetype_survival_medic");
+            let _ = tx.execute(
+                "UPDATE HA_UserProfile SET active_build_id=?1, updated_at=datetime('now') WHERE profile_id=?2",
+                params![fallback, pid],
+            );
+        }
+        tx.commit().map_err(|e| format!("빌드 삭제 커밋 실패: {e}"))?;
+        self.bump_revision();
+        Ok(json!({
+            "ok": true,
+            "deleted_build_id": bid,
+            "message": "커스텀 숙련 빌드를 삭제했습니다.",
+            "growth": self.build_full_growth_json(),
+        }))
+    }
+
     pub fn set_active_build_for_profile(&self, build_id: &str) {
         let pid = self.active_profile().profile_id;
         let _ = self.conn.execute(
@@ -4571,27 +5487,32 @@ impl NativeStore {
             }
         }
 
-        // 3. Collect selectable builds: 5 MetaForge+Reddit Archetypes FIRST, then legacy presets
-        let mut all_builds_raw: Vec<(Value, bool)> = Vec::new();
+        // 3. Collect selectable builds: User Custom Builds FIRST, then MetaForge Archetypes, then legacy presets
+        let mut all_builds_raw: Vec<(Value, bool, bool)> = Vec::new();
+        for cb in self.load_custom_builds_for_profile(pid, &skill_meta) {
+            all_builds_raw.push((cb, false, true));
+        }
         if let Some(archs) = self.bundle.growth_seed.get("metaforge_archetypes").and_then(Value::as_array) {
             for a in archs {
-                all_builds_raw.push((a.clone(), true));
+                all_builds_raw.push((a.clone(), true, false));
             }
         }
         if let Some(presets) = self.bundle.growth_seed.get("seed_builds").and_then(Value::as_array) {
             for p in presets {
-                all_builds_raw.push((p.clone(), false));
+                all_builds_raw.push((p.clone(), false, false));
             }
         }
 
         let default_bid = all_builds_raw
-            .first()
-            .and_then(|(b, _)| b.get("build_id").and_then(Value::as_str))
+            .iter()
+            .find(|(_, is_arch, _)| *is_arch)
+            .or_else(|| all_builds_raw.first())
+            .and_then(|(b, _, _)| b.get("build_id").and_then(Value::as_str))
             .unwrap_or("mf_archetype_farming_stealth")
             .to_string();
         let has_saved_bid = all_builds_raw
             .iter()
-            .any(|(b, _)| b.get("build_id").and_then(Value::as_str) == Some(prof.active_build_id.as_str()));
+            .any(|(b, _, _)| b.get("build_id").and_then(Value::as_str) == Some(prof.active_build_id.as_str()));
         let act_bid = if has_saved_bid {
             prof.active_build_id.clone()
         } else {
@@ -4600,7 +5521,7 @@ impl NativeStore {
 
         let mut builds_out = Vec::new();
         let mut active_build_val: Option<Value> = None;
-        for (b, is_arch) in &all_builds_raw {
+        for (b, is_arch, is_custom) in &all_builds_raw {
             let bid = b.get("build_id").and_then(Value::as_str).unwrap_or("");
             let is_act = bid == act_bid;
             if is_act {
@@ -4616,12 +5537,14 @@ impl NativeStore {
                 "name": b.get("name").and_then(Value::as_str).unwrap_or(bid),
                 "archetype_kind": kind,
                 "is_archetype": *is_arch,
+                "is_custom": *is_custom,
                 "color_hex": b.get("color_hex").and_then(Value::as_str).unwrap_or("#14B8A6"),
                 "description": b.get("description").and_then(Value::as_str).unwrap_or(""),
                 "source_note": b.get("source_note").and_then(Value::as_str).unwrap_or(""),
                 "total_points": b.get("total_points").and_then(Value::as_i64),
                 "tree_points": b.get("tree_points").cloned().unwrap_or_else(|| json!({})),
                 "recommended_characters": b.get("recommended_characters").cloned().unwrap_or_else(|| json!([])),
+                "steps": b.get("steps").cloned().unwrap_or_else(|| json!([])),
                 "is_active": is_act,
             }));
         }
@@ -5151,6 +6074,38 @@ impl NativeStore {
             }
         }
 
+        // Enrich full 5-branch skill tree catalog for Interactive Square-Tile Custom Mastery Planner
+        let planner_skills: Vec<Value> = skill_meta
+            .iter()
+            .map(|(sid, v)| {
+                let mut obj = v.clone();
+                if let Some(m) = obj.as_object_mut() {
+                    m.insert(
+                        "current_rank".into(),
+                        json!(rank_map.get(sid).copied().unwrap_or(0)),
+                    );
+                }
+                obj
+            })
+            .collect();
+        let planner_branches: Vec<Value> = branch_order
+            .iter()
+            .map(|(bk, bko, ben, _)| {
+                json!({
+                    "branch": bk,
+                    "name_ko": bko,
+                    "name_en": ben,
+                    "invested_points": branch_invested.get(bk).copied().unwrap_or(0),
+                })
+            })
+            .collect();
+        let tier_row_slots = self
+            .bundle
+            .growth_seed
+            .get("tier_row_slots")
+            .cloned()
+            .unwrap_or_else(|| json!({}));
+
         json!({
             "profile": prof,
             "universal_must_picks": must_picks_out,
@@ -5158,7 +6113,13 @@ impl NativeStore {
             "active_weapon_pref": active_weapon_pref,
             "meta_guidance_banner": meta_banner,
             "builds": builds_out,
-            "skills": skill_meta.values().cloned().collect::<Vec<Value>>(),
+            "skills": planner_skills,
+            "planner_catalog": {
+                "branches": planner_branches,
+                "tier_row_slots": tier_row_slots,
+                "max_budget_points": 91,
+                "user_skill_ranks": rank_map,
+            },
             "steps": steps_out,
             "professions": profs_out,
             "profession_materials": self.build_profession_materials_json(),

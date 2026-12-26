@@ -568,6 +568,147 @@ impl NativeStore {
             preview_lines.push(format!("선호 무기 스킬 트리 맞춤 설정: {wlabel}"));
         }
 
+        // 5b. Auto-Synthesize Custom Mastery Build into Interactive Planner (`커스텀` / `플래너` / `트리 짜` / `트리 조립`)
+        let wants_custom_tree = (low.contains("커스텀") || low.contains("플래너") || low.contains("조립") || low.contains("트리"))
+            && (low.contains("숙련") || low.contains("스킬") || low.contains("트리") || low.contains("빌드"));
+        if wants_custom_tree {
+            let base_bid = detected_build
+                .map(|x| x.0)
+                .unwrap_or("mf_archetype_survival_medic");
+            let wpref = detected_wpref.map(|x| x.0).unwrap_or("auto");
+            let target_lvl = Regex::new(r"(?i)(?:lv\.?|레벨)\s*(\d{1,3})")
+                .ok()
+                .and_then(|re| re.captures(prompt))
+                .and_then(|c| c[1].parse::<i64>().ok())
+                .map(|v| v.clamp(10, 100));
+            let point_cap = target_lvl.map(|lv| (lv - 9).clamp(1, 91)).unwrap_or(91);
+
+            let mut skill_meta: std::collections::HashMap<String, Value> =
+                std::collections::HashMap::new();
+            for key in ["seed_skills", "all_tree_skills"] {
+                if let Some(arr) = self.bundle.growth_seed.get(key).and_then(Value::as_array) {
+                    for sk in arr {
+                        if let Some(sid) = sk.get("skill_id").and_then(Value::as_str) {
+                            skill_meta.insert(sid.to_string(), sk.clone());
+                        }
+                    }
+                }
+            }
+            let base_arch = self
+                .bundle
+                .growth_seed
+                .get("metaforge_archetypes")
+                .and_then(Value::as_array)
+                .and_then(|arr| {
+                    arr.iter()
+                        .find(|b| b.get("build_id").and_then(Value::as_str) == Some(base_bid))
+                        .or_else(|| arr.first())
+                });
+            if let Some(arch) = base_arch {
+                if let Some(raw_steps) = arch.get("steps").and_then(Value::as_array) {
+                    let adapted = self.adapt_steps_for_weapon_preference(raw_steps, wpref, &skill_meta);
+                    let mut synth_steps: Vec<Value> = Vec::new();
+                    let mut alloc: std::collections::HashMap<String, i64> =
+                        std::collections::HashMap::new();
+                    let mut used_pts = 0i64;
+                    for s in &adapted {
+                        let Some(arr) = s.as_array() else { continue };
+                        if arr.len() < 4 || used_pts >= point_cap {
+                            continue;
+                        }
+                        let sid = arr[1].as_str().unwrap_or("");
+                        let tgt = arr[2].as_i64().unwrap_or(1);
+                        let rsn = arr[3].as_str().unwrap_or("");
+                        let prev = alloc.get(sid).copied().unwrap_or(0);
+                        let need = (tgt - prev).max(0);
+                        if need <= 0 {
+                            continue;
+                        }
+                        let add = need.min(point_cap - used_pts);
+                        if add <= 0 {
+                            continue;
+                        }
+                        let next_r = prev + add;
+                        alloc.insert(sid.to_string(), next_r);
+                        used_pts += add;
+                        synth_steps.push(json!({
+                            "skill_id": sid,
+                            "target_rank": next_r,
+                            "reason": rsn,
+                        }));
+                    }
+                    if !synth_steps.is_empty() {
+                        let prof = self.active_profile();
+                        let bname = format!(
+                            "AI 맞춤 {} (Lv.{} · {}pt)",
+                            if wpref != "auto" { wpref } else { "생존+파밍" },
+                            target_lvl.unwrap_or((9 + used_pts).min(100)),
+                            used_pts
+                        );
+                        actions.push(json!({
+                            "type": "save_custom_mastery_build",
+                            "name": bname,
+                            "role_kind": arch.get("archetype_kind").and_then(Value::as_str).unwrap_or("hybrid"),
+                            "color_hex": "#38BDF8",
+                            "description": format!("{} 기준 AI 자동 조립 커스텀 숙련 트리", prof.display_tag),
+                            "activate": true,
+                            "steps": synth_steps,
+                        }));
+                        preview_lines.push(format!(
+                            "커스텀 숙련 플래너 자동 조립 & 인게임 [ 오버레이 적용: '{bname}' ({used_pts}pt · {}단계)",
+                            synth_steps.len()
+                        ));
+                    }
+                }
+            }
+        }
+
+        // 5c. Auto-Assemble & Apply Floor-Aware Shortest Raid Route to In-Game Compass HUD (`동선` / `루트`)
+        let wants_raid_route = (low.contains("동선") || low.contains("루트") || low.contains("경로"))
+            && (low.contains("세팅")
+                || low.contains("짜")
+                || low.contains("추천")
+                || low.contains("꽂")
+                || low.contains("hud")
+                || low.contains("적용"));
+        if wants_raid_route && self.spec.supports("maps") {
+            let mut target_mid = String::new();
+            let mut target_mko = String::new();
+            for (mid, mko, men) in self.declared_maps() {
+                if (!mko.is_empty() && prompt.contains(&mko))
+                    || (!men.is_empty() && low.contains(&men.to_lowercase()))
+                    || low.contains(&mid.to_lowercase())
+                {
+                    target_mid = mid;
+                    target_mko = mko;
+                    break;
+                }
+            }
+            if target_mid.is_empty() {
+                let br = self.build_briefing_json();
+                target_mid = br["recommended_map_id"]
+                    .as_str()
+                    .filter(|s| !s.is_empty())
+                    .map(String::from)
+                    .unwrap_or_else(|| self.active_map_id.clone());
+                target_mko = br["recommended_map_name"]
+                    .as_str()
+                    .unwrap_or(&target_mid)
+                    .to_string();
+            }
+            let include_keys = low.contains("열쇠") || low.contains("던전") || low.contains("금고");
+            actions.push(json!({
+                "type": "optimize_and_apply_raid_route",
+                "map_id": target_mid,
+                "include_keys": include_keys,
+                "max_nodes": 6,
+            }));
+            preview_lines.push(format!(
+                "[{target_mko}] 진행 퀘스트{} 최단 동선(Floor-Aware TSP + 탈출구) 자동 계산 → 인게임 상단 HUD 경유지 즉시 세팅",
+                if include_keys { " + 던전 열쇠 스폰" } else { "" }
+            ));
+        }
+
         // 6. Professions Setup (driven by `bundle.profession_and_cosmetics.professions`)
         if let Some(pobj) = self.bundle.profession_and_cosmetics.get("professions").and_then(Value::as_object) {
             let mut matched_profs: Vec<(String, String)> = Vec::new();
@@ -657,16 +798,84 @@ impl NativeStore {
         })
     }
 
+    /// Build a token-compact (~25-line) full-state snapshot for 1-click pasting into FREE Web AI
+    /// (ChatGPT / Gemini / Claude — $0 API cost!) with strict JSON patch output schema.
+    pub fn build_zero_cost_context_pack(&self, user_goal: &str) -> Value {
+        let prof = self.active_profile();
+        let (_, adv_lines) = self.build_tactical_advisory_lines(user_goal);
+        let growth = self.build_full_growth_json();
+        let live_ranks: Vec<String> = growth["skills"]
+            .as_array()
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|sk| {
+                        let rk = sk.get("current_rank").and_then(Value::as_i64).unwrap_or(0);
+                        if rk <= 0 {
+                            return None;
+                        }
+                        let nm = sk.get("name_ko").and_then(Value::as_str).unwrap_or("");
+                        let sid = sk.get("skill_id").and_then(Value::as_str).unwrap_or("");
+                        Some(format!("{nm}({sid}):{rk}"))
+                    })
+                    .take(25)
+                    .collect()
+            })
+            .unwrap_or_default();
+        let active_quests: Vec<String> = self
+            .build_briefing_json()["maps"]
+            .as_array()
+            .map(|ms| {
+                ms.iter()
+                    .flat_map(|m| {
+                        let mko = m.get("name_ko").and_then(Value::as_str).unwrap_or("");
+                        m.get("quests")
+                            .and_then(Value::as_array)
+                            .into_iter()
+                            .flatten()
+                            .take(4)
+                            .filter_map(move |q| {
+                                Some(format!(
+                                    "[{mko}] {}",
+                                    q.get("title_ko").and_then(Value::as_str)?
+                                ))
+                            })
+                    })
+                    .take(10)
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        let goal_line = if user_goal.trim().is_empty() {
+            "내 현재 캐릭터·퀘스트·창고 상태를 보고 오늘 최단 파밍 동선, 창고 정리, 숙련 투자 순서를 제안해 줘."
+        } else {
+            user_goal.trim()
+        };
+
+        let pack_text = format!(
+            "당신은 오프라인 익스트랙션 게임 전술 어시스턴트입니다. 비전투·비개입 원칙을 지키며 마지막에 반드시 적용 가능한 JSON 블록 1개를 포함하세요.\n\n[캐릭터]\n- 프로필: {} (Lv.{} · 잔여 숙련 {}pt · 활성 빌드 {})\n- 현재 찍힌 숙련: {}\n- 진행 중 주요 퀘스트: {}\n\n[실시간 요약]\n{}\n\n[요청]\n{}\n\n[선택적 앱 자동 반영 JSON 스키마]\n{{\"summary\":\"한 줄 요약\",\"advisory_lines\":[\"핵심 조언1\",\"조언2\"],\"actions\":[{{\"type\":\"optimize_and_apply_raid_route\",\"map_id\":\"{}\",\"include_keys\":true}},{{\"type\":\"save_custom_mastery_build\",\"name\":\"AI 추천 트리\",\"activate\":true,\"steps\":[{{\"skill_id\":\"...\",\"target_rank\":1}}]}}]}}\n허용 action: save_custom_mastery_build, optimize_and_apply_raid_route, set_active_build, set_weapon_preference, set_professions, upsert_custom_item, add_item_alias, set_item_target, set_item_lock, update_overlay_settings",
+            prof.display_tag,
+            prof.character_level,
+            prof.mastery_points,
+            prof.active_build_id,
+            if live_ranks.is_empty() { "없음/미스캔".into() } else { live_ranks.join(", ") },
+            if active_quests.is_empty() { "없음".into() } else { active_quests.join(" / ") },
+            adv_lines.join("\n"),
+            goal_line,
+            self.active_map_id,
+        );
+        json!({
+            "ok": true,
+            "context_pack": pack_text,
+            "char_count": pack_text.chars().count(),
+        })
+    }
+
     pub fn build_ai_bridge_prompt(&self, user_prompt: &str) -> Value {
         if let Some((reason_code, msg)) = check_domain_guardrail(user_prompt) {
             return json!({"ok": false, "blocked_reason": reason_code, "error": msg});
         }
-        let (_, adv_lines) = self.build_tactical_advisory_lines(user_prompt);
-        let ctx_block = adv_lines.join("\n");
-        let full_prompt = format!(
-            "당신은 익스트랙션 게임 전술 어시스턴트입니다. 실시간 교전 보조(데미지 계산·패링·매크로)와 코드 수정은 제외하고 아래 JSON 스키마로만 응답하세요.\n\n[현재 플레이어 상태]\n{ctx_block}\n\n[사용자 요청]\n{user_prompt}\n\n[응답 JSON 형식]\n{{\"summary\":\"한 줄 요약\",\"advisory_title\":\"조언 제목\",\"advisory_lines\":[\"조언1\",\"조언2\"],\"actions\":[{{\"type\":\"set_active_build\",\"build_id\":\"mf_archetype_survival_medic\"}},{{\"type\":\"set_weapon_preference\",\"weapon_pref\":\"2h_melee\"}}]}}\n허용 action type: switch_profile, create_profile, set_active_build, set_weapon_preference(auto|2h_melee|1h_melee|2h_ranged|1h_ranged|noncombat), set_professions, upsert_custom_item, add_item_alias, set_item_target, set_item_lock, update_overlay_settings"
-        );
-        json!({"ok": true, "prompt": full_prompt})
+        let pack = self.build_zero_cost_context_pack(user_prompt);
+        json!({"ok": true, "prompt": pack["context_pack"]})
     }
 
     pub fn parse_ai_bridge_json(&self, raw_text: &str) -> Value {
@@ -677,6 +886,8 @@ impl NativeStore {
             "switch_profile",
             "create_profile",
             "set_active_build",
+            "save_custom_mastery_build",
+            "optimize_and_apply_raid_route",
             "set_weapon_preference",
             "set_professions",
             "upsert_custom_item",
@@ -906,6 +1117,138 @@ impl NativeStore {
                     );
                     applied_lines.push(format!("활성 육성 빌드 적용 → {bid}"));
                 }
+                "save_custom_mastery_build" => {
+                    let prof = self.active_profile();
+                    let prev_bid = prof.active_build_id.clone();
+                    match self.save_custom_mastery_build(act) {
+                        Ok(res) => {
+                            let new_bid = res
+                                .get("build_id")
+                                .and_then(Value::as_str)
+                                .unwrap_or("")
+                                .to_string();
+                            let bname = res.get("name").and_then(Value::as_str).unwrap_or(&new_bid);
+                            let pts = res.get("total_points").and_then(Value::as_i64).unwrap_or(0);
+                            undo_ops.push(json!({
+                                "op": "delete_custom_build",
+                                "profile_id": prof.profile_id,
+                                "created_build_id": new_bid,
+                                "prev_build_id": prev_bid,
+                            }));
+                            applied_lines.push(format!(
+                                "커스텀 숙련 트리 저장 & 인게임 [ 오버레이 활성화 → '{bname}' ({pts}pt)"
+                            ));
+                        }
+                        Err(e) => {
+                            applied_lines.push(format!("커스텀 숙련 빌드 저장 건너뜀: {e}"));
+                        }
+                    }
+                }
+                "optimize_and_apply_raid_route" => {
+                    let mid = act
+                        .get("map_id")
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.is_empty())
+                        .map(String::from)
+                        .unwrap_or_else(|| self.active_map_id.clone());
+                    let include_keys = act
+                        .get("include_keys")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(true);
+                    let max_nodes = act
+                        .get("max_nodes")
+                        .and_then(Value::as_u64)
+                        .unwrap_or(6)
+                        .clamp(1, 10) as usize;
+                    let prev_wps: Vec<Value> = self
+                        .temp_waypoints
+                        .iter()
+                        .filter(|w| w.map_id == mid)
+                        .map(|w| json!({"nx": w.nx, "ny": w.ny, "label": w.label}))
+                        .collect();
+
+                    let mp = self.build_map_pins_json(&mid);
+                    let mut nodes: Vec<Value> = Vec::new();
+                    if let Some(qpins) = mp.get("pins").and_then(Value::as_array) {
+                        for p in qpins {
+                            if nodes.len() >= max_nodes {
+                                break;
+                            }
+                            if !p.get("is_active").and_then(Value::as_bool).unwrap_or(false) {
+                                continue;
+                            }
+                            if let (Some(nx), Some(ny)) = (
+                                p.get("nx").and_then(Value::as_f64),
+                                p.get("ny").and_then(Value::as_f64),
+                            ) {
+                                let lbl = p
+                                    .get("title_ko")
+                                    .and_then(Value::as_str)
+                                    .unwrap_or("의뢰")
+                                    .chars()
+                                    .take(14)
+                                    .collect::<String>();
+                                nodes.push(json!({"label": lbl, "nx": nx, "ny": ny, "floor_id": "surface"}));
+                            }
+                        }
+                    }
+                    if include_keys && nodes.len() < max_nodes {
+                        if let Some(dpins) = mp.get("dungeon_tactical_pins").and_then(Value::as_array) {
+                            for dp in dpins {
+                                if nodes.len() >= max_nodes {
+                                    break;
+                                }
+                                let kind = dp.get("kind").and_then(Value::as_str).unwrap_or("");
+                                if kind != "key_spawn" && kind != "entrance" {
+                                    continue;
+                                }
+                                if let (Some(nx), Some(ny)) = (
+                                    dp.get("nx").and_then(Value::as_f64),
+                                    dp.get("ny").and_then(Value::as_f64),
+                                ) {
+                                    let lbl = dp
+                                        .get("name_ko")
+                                        .and_then(Value::as_str)
+                                        .unwrap_or("던전 열쇠")
+                                        .chars()
+                                        .take(14)
+                                        .collect::<String>();
+                                    let fid = dp.get("floor_id").and_then(Value::as_str).unwrap_or("surface");
+                                    nodes.push(json!({"label": lbl, "nx": nx, "ny": ny, "floor_id": fid}));
+                                }
+                            }
+                        }
+                    }
+                    if nodes.is_empty() {
+                        applied_lines.push(format!("[{mid}] 자동 동선을 구성할 활성 의뢰·열쇠 핀이 없습니다."));
+                    } else {
+                        match self.optimize_map_route_json(
+                            &mid,
+                            &json!({
+                                "nodes": nodes,
+                                "include_extract": true,
+                                "apply_to_hud": true,
+                            }),
+                        ) {
+                            Ok(opt) => {
+                                undo_ops.push(json!({
+                                    "op": "restore_temp_waypoints",
+                                    "map_id": mid,
+                                    "waypoints": prev_wps,
+                                }));
+                                let dist = opt.get("total_distance_m").and_then(Value::as_i64).unwrap_or(0);
+                                let saved = opt.get("saved_meters").and_then(Value::as_i64).unwrap_or(0);
+                                let cnt = opt.get("applied_count").and_then(Value::as_u64).unwrap_or(0);
+                                applied_lines.push(format!(
+                                    "[{mid}] 최단 동선 {cnt}개 경유지(총 {dist}m · -{saved}m 단축 + 탈출구) → 인게임 HUD 즉시 세팅 완료"
+                                ));
+                            }
+                            Err(e) => {
+                                applied_lines.push(format!("동선 최적화 실패: {e}"));
+                            }
+                        }
+                    }
+                }
                 "set_weapon_preference" => {
                     let pid = self.active_profile().profile_id;
                     let prev_w = self.get_weapon_preference(pid);
@@ -1127,6 +1470,36 @@ impl NativeStore {
                     let p = op.get("profile_id").and_then(Value::as_i64).unwrap_or(pid);
                     let b = op.get("build_id").and_then(Value::as_str).unwrap_or("");
                     let _ = self.conn.execute("UPDATE HA_UserProfile SET active_build_id=?1 WHERE profile_id=?2", params![b, p]);
+                }
+                "delete_custom_build" => {
+                    if let Some(cbid) = op.get("created_build_id").and_then(Value::as_str) {
+                        let _ = self.delete_custom_mastery_build(cbid);
+                    }
+                    let p = op.get("profile_id").and_then(Value::as_i64).unwrap_or(pid);
+                    if let Some(pb) = op.get("prev_build_id").and_then(Value::as_str) {
+                        if !pb.is_empty() {
+                            let _ = self.conn.execute(
+                                "UPDATE HA_UserProfile SET active_build_id=?1 WHERE profile_id=?2",
+                                params![pb, p],
+                            );
+                        }
+                    }
+                }
+                "restore_temp_waypoints" => {
+                    if let Some(mid) = op.get("map_id").and_then(Value::as_str) {
+                        self.clear_temp_waypoints(Some(mid));
+                        if let Some(arr) = op.get("waypoints").and_then(Value::as_array) {
+                            for w in arr {
+                                if let (Some(nx), Some(ny)) = (
+                                    w.get("nx").and_then(Value::as_f64),
+                                    w.get("ny").and_then(Value::as_f64),
+                                ) {
+                                    let lbl = w.get("label").and_then(Value::as_str).unwrap_or("");
+                                    self.add_temp_waypoint(mid, nx, ny, lbl);
+                                }
+                            }
+                        }
+                    }
                 }
                 "set_weapon_pref" => {
                     let p = op.get("profile_id").and_then(Value::as_i64).unwrap_or(pid);

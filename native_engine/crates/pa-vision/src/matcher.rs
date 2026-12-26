@@ -29,7 +29,79 @@ const SQ_BGR: f32 = 0.7874008;  // sqrt(0.62)
 const SQ_EDGE: f32 = 0.47958315; // sqrt(0.23)
 const SQ_OPP: f32 = 0.38729835;  // sqrt(0.15)
 const LEGACY_MATCH_L1: i32 = 24;
-const MAX_COLOR_DIFF: f32 = 19.0;
+const MAX_COLOR_DIFF: f32 = 19.5;
+
+/// Compute a fast 64-bit interior perceptual difference hash (`dHash` on 9×8 interior luma)
+/// for scroll row-overlap stitching even across unidentified `?` slots.
+pub fn compute_slot_visual_sig64(bgr: &[u8], w: usize, h: usize) -> u64 {
+    if w < 8 || h < 8 || bgr.len() < w * h * 3 {
+        return 0;
+    }
+    let x0 = (w / 7).min(w - 1);
+    let y0 = (h / 7).min(h - 1);
+    let cw = (w.saturating_sub(x0 * 2)).max(4);
+    let ch = (h.saturating_sub(y0 * 2)).max(4);
+    let mut grid = [0u32; 9 * 8];
+    for gy in 0..8usize {
+        let sy = (y0 + (gy * ch) / 8).min(h - 1);
+        for gx in 0..9usize {
+            let sx = (x0 + (gx * cw) / 9).min(w - 1);
+            let o = (sy * w + sx) * 3;
+            let lum = (bgr[o] as u32 * 114 + bgr[o + 1] as u32 * 587 + bgr[o + 2] as u32 * 299) / 1000;
+            grid[gy * 9 + gx] = lum;
+        }
+    }
+    let mut sig = 0u64;
+    let mut bit = 0u32;
+    for gy in 0..8usize {
+        for gx in 0..8usize {
+            if grid[gy * 9 + gx] > grid[gy * 9 + gx + 1] {
+                sig |= 1u64 << bit;
+            }
+            bit += 1;
+        }
+    }
+    sig
+}
+
+/// Zero-dependency BMP data URL encoder (`data:image/bmp;base64,...`) for CSP-safe `?` cell icon thumbnails.
+pub fn encode_bgr_bmp_data_url(bgr: &[u8], w: usize, h: usize, out_w: usize, out_h: usize) -> String {
+    if w < 4 || h < 4 || out_w < 4 || out_h < 4 || bgr.len() < w * h * 3 {
+        return String::new();
+    }
+    let resized = resize_bgr_area(bgr, w, h, out_w, out_h);
+    let row_bytes = out_w * 3;
+    let pad = (4 - (row_bytes % 4)) % 4;
+    let stride = row_bytes + pad;
+    let pixel_bytes = stride * out_h;
+    let file_size = 54 + pixel_bytes;
+    let mut bmp = Vec::with_capacity(file_size);
+    // BITMAPFILEHEADER (14 bytes)
+    bmp.extend_from_slice(b"BM");
+    bmp.extend_from_slice(&(file_size as u32).to_le_bytes());
+    bmp.extend_from_slice(&0u32.to_le_bytes());
+    bmp.extend_from_slice(&54u32.to_le_bytes());
+    // BITMAPINFOHEADER (40 bytes, bottom-up 24-bit BGR)
+    bmp.extend_from_slice(&40u32.to_le_bytes());
+    bmp.extend_from_slice(&(out_w as i32).to_le_bytes());
+    bmp.extend_from_slice(&(out_h as i32).to_le_bytes());
+    bmp.extend_from_slice(&1u16.to_le_bytes());
+    bmp.extend_from_slice(&24u16.to_le_bytes());
+    bmp.extend_from_slice(&0u32.to_le_bytes());
+    bmp.extend_from_slice(&(pixel_bytes as u32).to_le_bytes());
+    bmp.extend_from_slice(&2835i32.to_le_bytes());
+    bmp.extend_from_slice(&2835i32.to_le_bytes());
+    bmp.extend_from_slice(&0u32.to_le_bytes());
+    bmp.extend_from_slice(&0u32.to_le_bytes());
+    for y in (0..out_h).rev() {
+        let off = y * out_w * 3;
+        bmp.extend_from_slice(&resized[off..off + row_bytes]);
+        for _ in 0..pad {
+            bmp.push(0);
+        }
+    }
+    format!("data:image/bmp;base64,{}", B64.encode(&bmp))
+}
 
 #[derive(Clone, Debug)]
 pub struct IconMatchResult {
@@ -644,7 +716,8 @@ impl NativeIconLibrary {
         q_unit: &[f32],
         is_hover: bool,
         shift_penalty: f32,
-        scores_by_id: &mut HashMap<&'a str, f32>,
+        scores_by_id: &mut HashMap<&'a str, (f32, f32)>,
+        raw_dots_by_id: &mut HashMap<&'a str, f32>,
     ) -> (f32, bool) {
         let mut max_raw_dot = -1.0f32;
         let mut high_dot_chroma_rejected = false;
@@ -657,6 +730,14 @@ impl NativeIconLibrary {
             if dot > max_raw_dot {
                 max_raw_dot = dot;
             }
+            if dot >= 0.55 {
+                let rd = raw_dots_by_id
+                    .entry(tmpl.item_id.as_str())
+                    .or_insert(-1.0);
+                if dot > *rd {
+                    *rd = dot;
+                }
+            }
             if dot < 0.72 {
                 continue;
             }
@@ -668,9 +749,11 @@ impl NativeIconLibrary {
                 continue;
             }
             let combined = dot - (cdiff - 8.0).max(0.0) * 0.008 - shift_penalty;
-            let entry = scores_by_id.entry(tmpl.item_id.as_str()).or_insert(-1.0);
-            if combined > *entry {
-                *entry = combined;
+            let entry = scores_by_id
+                .entry(tmpl.item_id.as_str())
+                .or_insert((-1.0, 999.0));
+            if combined > entry.0 {
+                *entry = (combined, cdiff);
             }
         }
         (max_raw_dot, high_dot_chroma_rejected)
@@ -693,13 +776,21 @@ impl NativeIconLibrary {
             let resized = resize_bgr_area(bgr, w, h, self.wide_w, self.wide_h);
             let (q_raw, q_unit) =
                 extract_fused_features(&resized, self.wide_w, self.wide_h, &self.wide_mask)?;
-            let mut scores: HashMap<&str, f32> = HashMap::new();
-            let (_, chroma_rej) =
-                Self::score_bank(&self.wide_templates, &q_raw, &q_unit, is_hover, 0.0, &mut scores);
+            let mut scores: HashMap<&str, (f32, f32)> = HashMap::new();
+            let mut raw_dots: HashMap<&str, f32> = HashMap::new();
+            let (_, chroma_rej) = Self::score_bank(
+                &self.wide_templates,
+                &q_raw,
+                &q_unit,
+                is_hover,
+                0.0,
+                &mut scores,
+                &mut raw_dots,
+            );
             if chroma_rej {
                 self.stat_chroma_rejects.fetch_add(1, AtomicOrdering::Relaxed);
             }
-            return self.finalize_ranked_scores(scores);
+            return self.finalize_ranked_scores(scores, &raw_dots);
         }
 
         // Canonical 80x80 normalization (matches Python `normalize_slot`)
@@ -738,7 +829,8 @@ impl NativeIconLibrary {
             if let Some((q_raw, q_unit)) =
                 extract_fused_features(&tmpl36, self.sq_size, self.sq_size, &self.sq_mask)
             {
-                let mut scores: HashMap<&str, f32> = HashMap::new();
+                let mut scores: HashMap<&str, (f32, f32)> = HashMap::new();
+                let mut raw_dots: HashMap<&str, f32> = HashMap::new();
                 let (center_raw_dot, center_chroma_rej) = Self::score_bank(
                     &self.sq_templates,
                     &q_raw,
@@ -746,12 +838,13 @@ impl NativeIconLibrary {
                     is_hover,
                     0.0,
                     &mut scores,
+                    &mut raw_dots,
                 );
                 if center_chroma_rej {
                     self.stat_chroma_rejects.fetch_add(1, AtomicOrdering::Relaxed);
                 }
 
-                let best_unshifted = scores.values().copied().fold(0.0f32, f32::max);
+                let best_unshifted = scores.values().map(|v| v.0).fold(0.0f32, f32::max);
                 if best_unshifted >= 0.88 {
                     self.stat_center_hits.fetch_add(1, AtomicOrdering::Relaxed);
                 } else if center_raw_dot >= 0.25 && !(best_unshifted < 0.72 && center_chroma_rej) {
@@ -770,13 +863,14 @@ impl NativeIconLibrary {
                                 is_hover,
                                 0.010,
                                 &mut scores,
+                                &mut raw_dots,
                             );
                         }
                     }
-                    let is_confident = |m: &HashMap<&str, f32>, min_sc: f32, min_mg: f32| -> bool {
+                    let is_confident = |m: &HashMap<&str, (f32, f32)>, min_sc: f32, min_mg: f32| -> bool {
                         let mut top1 = 0.0f32;
                         let mut top2 = 0.0f32;
-                        for &sc in m.values() {
+                        for &(sc, _) in m.values() {
                             if sc > top1 {
                                 top2 = top1;
                                 top1 = sc;
@@ -812,6 +906,7 @@ impl NativeIconLibrary {
                                     is_hover,
                                     0.010,
                                     &mut scores,
+                                    &mut raw_dots,
                                 );
                             }
                         }
@@ -833,13 +928,14 @@ impl NativeIconLibrary {
                                     is_hover,
                                     0.012,
                                     &mut scores,
+                                    &mut raw_dots,
                                 );
                             }
                         }
                     }
                 }
 
-                if let Some(res) = self.finalize_ranked_scores(scores) {
+                if let Some(res) = self.finalize_ranked_scores(scores, &raw_dots) {
                     if !res.uncertain {
                         return Some(res);
                     }
@@ -877,23 +973,43 @@ impl NativeIconLibrary {
         best_ambiguous
     }
 
-    fn finalize_ranked_scores(&self, scores: HashMap<&str, f32>) -> Option<IconMatchResult> {
+    fn finalize_ranked_scores(
+        &self,
+        scores: HashMap<&str, (f32, f32)>,
+        raw_dots: &HashMap<&str, f32>,
+    ) -> Option<IconMatchResult> {
         if scores.is_empty() {
             return None;
         }
-        let mut ranked: Vec<(&str, f32)> = scores.into_iter().collect();
+        let mut ranked: Vec<(&str, f32, f32)> =
+            scores.into_iter().map(|(id, (sc, cd))| (id, sc, cd)).collect();
         ranked.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
-        let (top_id, top_score) = ranked[0];
+        let (top_id, top_score, top_cdiff) = ranked[0];
         if top_score < 0.72 {
             return None;
         }
         let second_score = ranked.get(1).map(|x| x.1).unwrap_or(0.0);
+        let second_raw_dot = raw_dots
+            .iter()
+            .filter(|&(&id, _)| id != top_id)
+            .map(|(_, &d)| d)
+            .fold(0.0f32, f32::max);
         let margin = (top_score - second_score).max(0.0);
-        let uncertain = top_score < self.min_ncc || margin < self.min_margin;
+        let true_margin = (top_score - second_raw_dot.max(second_score)).max(0.0);
+        // Primary gate: standard min_ncc + min_margin.
+        // Secondary gate: sole unambiguous hover-vs-unhover glow recovery using true runner-up
+        // separation (`raw_dots` down to 0.55) so novel unseen shapes never false-accept (`0/64`)
+        // while hover-learned real templates viewed unhovered in stash cleanly recover.
+        let standard_ok = top_score >= self.min_ncc && margin >= self.min_margin;
+        let sole_unambiguous_ok = top_score >= 0.795
+            && true_margin >= 0.135
+            && top_cdiff <= 15.0
+            && !is_scroll_item_id(top_id);
+        let uncertain = !(standard_ok || sole_unambiguous_ok);
         let ambiguous_scroll = uncertain
             && top_score >= 0.86
             && is_scroll_item_id(top_id)
-            && ranked.get(1).is_some_and(|(sid, _)| is_scroll_item_id(sid));
+            && ranked.get(1).is_some_and(|(sid, _, _)| is_scroll_item_id(sid));
         Some(IconMatchResult {
             item_id: top_id.to_string(),
             score: top_score,

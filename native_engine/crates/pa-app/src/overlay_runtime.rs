@@ -20,13 +20,17 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use pa_capture::{DxgiCaptureStatus, DxgiRoiCapturer};
 use pa_compositor::canvas::{GlyphMaskCache, NativeCanvas, Rgba};
 use pa_compositor::{CompositorBackendMode, NativeCompositor};
-use pa_db::{DeclaredMapDef, GameSpec, ItemEvaluation, NativeStore, PlayerMapPos};
+use pa_db::{
+    DeclaredMapDef, GameSpec, ItemEvaluation, NativeStore, PlayerMapPos, StitchedMirrorCell,
+    StitchedMirrorGrid, UnknownPatchCacheEntry,
+};
 use pa_protocol::{AffinityPolicy, CaptureRoiSpec, ScreenRect};
 use pa_vision::{
-    central_parchment_warmth_ratio, detect_inventory_grids, finalize_quest_sync_into_store,
-    find_highlighted_slot_and_tooltip, find_visible_game_window_bounds, get_cursor_screen_pos,
-    get_game_window_visibility_state, heading_to_cardinal_ko, is_system_cursor_showing,
-    parchment_roi_warmth_ratio, recognize_bgr_winrt_boxes, recognize_bgr_winrt_lines,
+    central_parchment_warmth_ratio, compute_slot_visual_sig64, detect_inventory_grids,
+    encode_bgr_bmp_data_url, finalize_quest_sync_into_store, find_highlighted_slot_and_tooltip,
+    find_visible_game_window_bounds, get_cursor_screen_pos, get_game_window_visibility_state,
+    heading_to_cardinal_ko, is_system_cursor_showing, parchment_roi_warmth_ratio,
+    recognize_bgr_winrt_boxes, recognize_bgr_winrt_lines,
     scan_and_persist_growth_screen_with_boxes, scan_quests_frame_with_catalog,
     CompassPanoramaDetector, DetectedMapView, MapAutoDetector, MapViewCamera,
     NativeGrowthScanResult, NativeIconLibrary, NativeQuestSyncResult, QuestScanCatalog,
@@ -746,11 +750,6 @@ pub fn execute_live_stash_scan(
         _ => "bag",
     };
     let place = place_override.unwrap_or(auto_place);
-    let target_regions: &[&str] = if place == "stash" {
-        &["stash", "weapon_locker"]
-    } else {
-        &["bag"]
-    };
 
     let mut st = store.lock().unwrap();
     let pid = st.active_profile().profile_id;
@@ -759,18 +758,10 @@ pub fn execute_live_stash_scan(
             st.set_setting(&format!("bag.capacity.p{pid}.v1"), &bc.to_string());
         }
     }
-    let evals = st.evaluate_all_items();
 
-    // Match every grid cell for BOTH staging stock sync AND 2D Mirror Board
-    let mut agg_items: HashMap<String, (i64, usize, f32)> = HashMap::new();
-    let mut mirror_grids = Vec::new();
-    let mut cnt_urgent = 0usize;
-    let mut cnt_locked = 0usize;
-    let mut cnt_future = 0usize;
-    let mut cnt_valuable = 0usize;
-    let mut cnt_cosmetic = 0usize;
-    let mut cnt_profession = 0usize;
-    let mut cnt_unknown = 0usize;
+    // Build 2D stitched mirror grids (for multi-page scroll deduplication & 1-click `?` thumbnail teaching)
+    let mut incoming_grids: Vec<StitchedMirrorGrid> = Vec::with_capacity(scan.grids.len());
+    let mut new_unknown_patches: Vec<(String, UnknownPatchCacheEntry)> = Vec::new();
 
     for g in &scan.grids {
         let region_ko = match g.region.as_str() {
@@ -781,120 +772,136 @@ pub fn execute_live_stash_scan(
             "field_container" => "필드 상자 · 상점",
             _ => &g.region,
         };
-        let mut occupied_cnt = 0usize;
-        let mut identified_cnt = 0usize;
-        let mut cells_json = Vec::with_capacity(g.cells.len());
-
-        for cell in &g.cells {
-            if cell.occluded {
-                cells_json.push(json!({
-                    "state": "occluded",
-                    "is_wide": cell.is_wide,
-                    "short_ko": "가림",
-                    "detail_line": "툴팁에 가려진 슬롯 (기존 재고 보존)",
-                }));
-                continue;
-            }
-            if cell.empty {
-                cells_json.push(json!({
-                    "state": "empty",
-                    "is_wide": cell.is_wide,
-                }));
-                continue;
-            }
-            occupied_cnt += 1;
-            let matched = crop_bgr_subrect(&frame_bgr, fw, fh, cell.rect)
-                .and_then(|patch| lib.match_patch(&patch, cell.rect.w as usize, cell.rect.h as usize));
-
-            if let Some(ref m_sc) = matched {
-                if m_sc.ambiguous_scroll {
-                    identified_cnt += 1;
-                    cells_json.push(json!({
-                        "state": "item",
-                        "is_wide": cell.is_wide,
-                        "item_id": m_sc.item_id,
-                        "name_ko": "제작법 · 도안 두루마리",
-                        "short_ko": "📜도안",
-                        "qty": cell.qty.unwrap_or(1).max(1),
-                        "tag": "도안",
-                        "color": "#C084FC",
-                        "detail_line": "공용 양피지 도안 아이콘 (인게임 마우스 호버 시 정확한 도안명을 OCR로 판별합니다)",
-                    }));
+        let cols = g.cols.max(1);
+        let rows_cnt = g.rows.max(1);
+        let mut grid_rows: Vec<Vec<StitchedMirrorCell>> = Vec::with_capacity(rows_cnt);
+        for r_idx in 0..rows_cnt {
+            let mut row_cells: Vec<StitchedMirrorCell> = Vec::with_capacity(cols);
+            for c_idx in 0..cols {
+                let Some(cell) = g.cells.get(r_idx * cols + c_idx) else {
+                    row_cells.push(StitchedMirrorCell {
+                        state: "empty".into(),
+                        is_wide: g.is_wide,
+                        item_id: None,
+                        qty: 0,
+                        score: 0.0,
+                        visual_sig64: 0,
+                        patch_key: None,
+                        thumb_url: None,
+                        detail_override: None,
+                    });
+                    continue;
+                };
+                if cell.occluded {
+                    row_cells.push(StitchedMirrorCell {
+                        state: "occluded".into(),
+                        is_wide: cell.is_wide,
+                        item_id: None,
+                        qty: 0,
+                        score: 0.0,
+                        visual_sig64: 0,
+                        patch_key: None,
+                        thumb_url: None,
+                        detail_override: None,
+                    });
                     continue;
                 }
-            }
+                if cell.empty {
+                    row_cells.push(StitchedMirrorCell {
+                        state: "empty".into(),
+                        is_wide: cell.is_wide,
+                        item_id: None,
+                        qty: 0,
+                        score: 0.0,
+                        visual_sig64: 0,
+                        patch_key: None,
+                        thumb_url: None,
+                        detail_override: None,
+                    });
+                    continue;
+                }
+                let patch_opt = crop_bgr_subrect(&frame_bgr, fw, fh, cell.rect);
+                let vsig = patch_opt
+                    .as_deref()
+                    .map(|p| compute_slot_visual_sig64(p, cell.rect.w as usize, cell.rect.h as usize))
+                    .unwrap_or(0);
+                let matched = patch_opt
+                    .as_deref()
+                    .and_then(|p| lib.match_patch(p, cell.rect.w as usize, cell.rect.h as usize));
 
-            if let Some(m) = matched.filter(|m| !m.uncertain && m.score >= 0.84) {
-                identified_cnt += 1;
-                let qty = cell.qty.unwrap_or(1).max(1);
-                if target_regions.contains(&g.region.as_str()) && m.score >= 0.86 {
-                    let entry = agg_items.entry(m.item_id.clone()).or_insert((0, 0, m.score));
-                    entry.0 += qty;
-                    entry.1 += 1;
-                    entry.2 = entry.2.min(m.score);
+                if let Some(ref m_sc) = matched {
+                    if m_sc.ambiguous_scroll {
+                        row_cells.push(StitchedMirrorCell {
+                            state: "scroll".into(),
+                            is_wide: cell.is_wide,
+                            item_id: Some(m_sc.item_id.clone()),
+                            qty: cell.qty.unwrap_or(1).max(1),
+                            score: m_sc.score,
+                            visual_sig64: vsig,
+                            patch_key: None,
+                            thumb_url: None,
+                            detail_override: None,
+                        });
+                        continue;
+                    }
                 }
 
-                let name_ko = st
-                    .get_item_by_id(&m.item_id)
-                    .map(|it| if it.ko.is_empty() { it.en.clone() } else { it.ko.clone() })
-                    .unwrap_or_else(|| m.item_id.clone());
-                let short_ko: String = name_ko.chars().take(6).collect();
-                if let Some(ev) = evals.get(&m.item_id) {
-                    if ev.locked {
-                        cnt_locked += 1;
-                    }
-                    match ev.badge_short.as_str() {
-                        "Q!" | "Q?" => cnt_urgent += 1,
-                        "미" => cnt_future += 1,
-                        "₩" => cnt_valuable += 1,
-                        "스" => cnt_cosmetic += 1,
-                        "직" => cnt_profession += 1,
-                        _ => {}
-                    }
-                    cells_json.push(json!({
-                        "state": "item",
-                        "is_wide": cell.is_wide,
-                        "item_id": m.item_id,
-                        "name_ko": name_ko,
-                        "short_ko": short_ko,
-                        "qty": qty,
-                        "tag": ev.badge_short,
-                        "color": ev.color_hex,
-                        "locked": ev.locked,
-                        "detail_line": format!("{} · {}", ev.headline, st.spec.format_currency(ev.unit_price)),
-                    }));
+                if let Some(m) = matched.filter(|m| !m.uncertain && m.score >= 0.785) {
+                    row_cells.push(StitchedMirrorCell {
+                        state: "item".into(),
+                        is_wide: cell.is_wide,
+                        item_id: Some(m.item_id),
+                        qty: cell.qty.unwrap_or(1).max(1),
+                        score: m.score,
+                        visual_sig64: vsig,
+                        patch_key: None,
+                        thumb_url: None,
+                        detail_override: None,
+                    });
                 } else {
-                    cells_json.push(json!({
-                        "state": "item",
-                        "is_wide": cell.is_wide,
-                        "item_id": m.item_id,
-                        "name_ko": name_ko,
-                        "short_ko": short_ko,
-                        "qty": qty,
-                    }));
+                    let pkey = format!("unk_{vsig:016x}_{}x{}", cell.rect.w, cell.rect.h);
+                    let thumb = patch_opt.as_deref().map(|p| {
+                        let (tw, th) = if cell.is_wide { (60, 30) } else { (34, 34) };
+                        encode_bgr_bmp_data_url(p, cell.rect.w as usize, cell.rect.h as usize, tw, th)
+                    });
+                    if let Some(raw_p) = patch_opt {
+                        new_unknown_patches.push((
+                            pkey.clone(),
+                            UnknownPatchCacheEntry {
+                                bgr: raw_p,
+                                w: cell.rect.w as usize,
+                                h: cell.rect.h as usize,
+                                is_wide: cell.is_wide,
+                            },
+                        ));
+                    }
+                    row_cells.push(StitchedMirrorCell {
+                        state: "unknown".into(),
+                        is_wide: cell.is_wide,
+                        item_id: None,
+                        qty: cell.qty.unwrap_or(1).max(1),
+                        score: 0.0,
+                        visual_sig64: vsig,
+                        patch_key: Some(pkey),
+                        thumb_url: thumb,
+                        detail_override: Some(
+                            "미학습 아이콘 — 클릭해 아이템을 선택하면 1클릭 영구 학습됩니다!".into(),
+                        ),
+                    });
                 }
-            } else {
-                cnt_unknown += 1;
-                cells_json.push(json!({
-                    "state": "unknown",
-                    "is_wide": cell.is_wide,
-                    "short_ko": "?",
-                    "qty": cell.qty.unwrap_or(1),
-                    "detail_line": "미학습 아이콘 (인게임에서 마우스를 한 번 올리면 자동 학습됩니다)",
-                }));
             }
+            grid_rows.push(row_cells);
         }
 
-        mirror_grids.push(json!({
-            "region": g.region,
-            "region_ko": region_ko,
-            "rows": g.rows,
-            "cols": g.cols,
-            "is_wide": g.is_wide,
-            "occupied_count": occupied_cnt,
-            "identified_count": identified_cnt,
-            "cells": cells_json,
-        }));
+        incoming_grids.push(StitchedMirrorGrid {
+            region: g.region.clone(),
+            region_ko: region_ko.into(),
+            cols,
+            is_wide: g.is_wide,
+            rows: grid_rows,
+            stitched_pages: 1,
+            last_overlap_rows: 0,
+        });
     }
 
     let elapsed_ms = t0.elapsed().as_millis() as u64;
@@ -905,30 +912,17 @@ pub fn execute_live_stash_scan(
         "standalone_inventory" => "단독 소지품 화면",
         _ => "인벤토리 화면",
     };
-    let mirror_board = json!({
-        "enabled": true,
-        "has_snapshot": true,
-        "screen_type": scan.screen_type,
-        "screen_label_ko": screen_ko,
-        "source_label_ko": "네이티브 F4/웹 실시간 스캔",
-        "elapsed_ms": elapsed_ms,
-        "summary_counts": {
-            "urgent_quest": cnt_urgent,
-            "locked": cnt_locked,
-            "future": cnt_future,
-            "valuable": cnt_valuable,
-            "cosmetic": cnt_cosmetic,
-            "profession": cnt_profession,
-            "unknown": cnt_unknown,
-        },
-        "grids": mirror_grids,
-    });
 
-    let obs_vec: Vec<(String, i64, usize, f32)> = agg_items
-        .into_iter()
-        .map(|(k, (q, sc_n, min_s))| (k, q, sc_n, min_s))
-        .collect();
-    let preview = st.record_scanned_inventory(place, reset_pages, obs_vec, mirror_board);
+    let (preview, overlap_rows, added_rows) = st.record_stitched_inventory_scan(
+        place,
+        reset_pages,
+        &scan.screen_type,
+        screen_ko,
+        "네이티브 F4/웹 스크롤 이어붙이기 스캔",
+        elapsed_ms,
+        incoming_grids,
+        new_unknown_patches,
+    );
     let cand_cnt = preview
         .get("candidates")
         .and_then(Value::as_array)
@@ -938,15 +932,126 @@ pub fn execute_live_stash_scan(
         .get("changed_count")
         .and_then(Value::as_u64)
         .unwrap_or(0);
+    let pages_n = preview
+        .get("pages_merged")
+        .and_then(Value::as_u64)
+        .unwrap_or(1);
     let place_ko = if place == "bag" { "가방" } else { "창고" };
     let msg = if cand_cnt > 0 {
-        format!(
-            "[F4] {place_ko} 스캔 완료: {cand_cnt}종 인식 (변경 {chg_cnt}종) · Shift+F4 즉시 반영 / 웹 [반영]"
-        )
+        if pages_n > 1 {
+            format!(
+                "[F4] {place_ko} {pages_n}페이지 이어붙이기 완료 (겹침 {overlap_rows}줄 제거 · +{added_rows}줄 추가 · 총 {cand_cnt}종 / 변경 {chg_cnt}종) · Shift+F4 반영"
+            )
+        } else {
+            format!(
+                "[F4] {place_ko} 스캔 완료: {cand_cnt}종 인식 (변경 {chg_cnt}종 · 스크롤 후 F4로 아래 줄 이어붙이기 가능)"
+            )
+        }
     } else {
         format!("[F4] {screen_ko} 미러 스캔 완료 (학습된 대상 품목 0종 · 미학습 슬롯 마우스 호버 시 자동 학습)")
     };
     Ok((preview, msg))
+}
+
+/// 1-click user teach of an unidentified `?` Mirror Board icon patch (`POST /api/vision/teach-unknown`).
+/// Encodes the clean unhovered slot patch into SQLite, reloads the live overlay matcher, and immediately
+/// updates ALL matching `?` cells across the stitched Mirror Board!
+pub fn teach_unknown_mirror_patch(
+    store: &Arc<Mutex<NativeStore>>,
+    overlay: &Arc<SharedOverlayState>,
+    patch_key: &str,
+    item_id: &str,
+) -> Result<Value, String> {
+    let pk = patch_key.trim();
+    let iid = item_id.trim();
+    if pk.is_empty() || iid.is_empty() {
+        return Err("patch_key와 item_id가 모두 필요합니다.".into());
+    }
+    let (vspec, sq_b, wide_b, entry, other_entries, item_name_ko) = {
+        let st = store.lock().unwrap();
+        let Some(cat) = st.get_item_by_id(iid) else {
+            return Err(format!("카탈로그에서 아이템을 찾을 수 없습니다: {iid}"));
+        };
+        let Some(e) = st.unknown_patch_cache.get(pk).cloned() else {
+            return Err("해당 미학습 슬롯 캐시가 만료되었습니다. 미러 스캔 후 다시 시도해 주세요.".into());
+        };
+        let others: Vec<(String, UnknownPatchCacheEntry)> = st
+            .unknown_patch_cache
+            .iter()
+            .filter(|(k, _)| k.as_str() != pk)
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
+        let (sq, wide, _, _) = st.load_all_learned_vision_blobs();
+        let nm = if cat.ko.is_empty() {
+            cat.en.clone()
+        } else {
+            cat.ko.clone()
+        };
+        (st.spec.vision.clone(), sq, wide, e, others, nm)
+    };
+
+    let lib = NativeIconLibrary::from_spec_and_blobs(&vspec, &sq_b, &wide_b);
+    let Some((enc_t, is_w)) = lib.encode_patch_template(&entry.bgr, entry.w, entry.h) else {
+        return Err("선택한 슬롯 패치의 대비가 너무 낮아 템플릿을 생성할 수 없습니다.".into());
+    };
+
+    {
+        let st = store.lock().unwrap();
+        st.learn_hover_template(iid, &enc_t, is_w);
+    }
+    overlay.reload_templates.store(true, Ordering::Release);
+
+    // Re-test other cached `?` patches using the freshly taught template so identical icons auto-resolve too!
+    let (sq2, wide2) = {
+        let st = store.lock().unwrap();
+        let (sq, wide, _, _) = st.load_all_learned_vision_blobs();
+        (sq, wide)
+    };
+    let lib2 = NativeIconLibrary::from_spec_and_blobs(&vspec, &sq2, &wide2);
+    let mut matched_others: std::collections::HashSet<String> = std::collections::HashSet::new();
+    for (ok, oe) in &other_entries {
+        if oe.is_wide == entry.is_wide {
+            if let Some(m) = lib2.match_patch(&oe.bgr, oe.w, oe.h) {
+                if !m.uncertain && m.item_id == iid {
+                    matched_others.insert(ok.clone());
+                }
+            }
+        }
+    }
+
+    let mut st = store.lock().unwrap();
+    let updated_cells = st.apply_taught_unknown_patch(pk, iid, &matched_others);
+    Ok(json!({
+        "ok": true,
+        "item_id": iid,
+        "item_name_ko": item_name_ko,
+        "updated_cells": updated_cells,
+        "message": format!("'{item_name_ko}' 아이콘 학습 완료! 미러 보드 {updated_cells}칸 및 인게임 오버레이에 즉시 반영되었습니다."),
+        "mirror_board": st.mirror_board.clone(),
+        "preview": st.build_stash_sync_preview_json(),
+    }))
+}
+
+fn extract_tooltip_rarity_hint(lines: &[String]) -> Option<&'static str> {
+    for ln in lines.iter().take(2) {
+        let low = ln.to_lowercase();
+        if low.contains("전설") || low.contains("legendary") {
+            return Some("legendary");
+        }
+        if low.contains("영웅") || low.contains("epic") {
+            return Some("epic");
+        }
+        if low.contains("희귀") || low.contains("rare") {
+            return Some("rare");
+        }
+        if low.contains("고급") || low.contains("uncommon") {
+            return Some("uncommon");
+        }
+        if low.contains("일반") || low.contains("common") {
+            return Some("common");
+        }
+    }
+    None
 }
 
 /// Live Journal (`일지`) / Field Right-Side Tracker (`우측 추적기`) OCR Auto-Sync shared by `F5` and `/api/quests/auto-sync`!
@@ -2582,10 +2687,11 @@ fn spawn_vision_worker_thread(
                                     let mut matched_id: Option<String> = None;
                                     let mut from_ocr = false;
                                     if let (Some(ref lib), Some(ref sp)) = (&icon_lib, &slot_patch) {
-                                        if let Some(m) = lib.match_patch(
+                                        if let Some(m) = lib.match_patch_ex(
                                             sp,
                                             det.slot_rect.w as usize,
                                             det.slot_rect.h as usize,
+                                            true,
                                         ) {
                                             if !m.uncertain {
                                                 let is_scroll_cat = {
@@ -2617,10 +2723,15 @@ fn spawn_vision_worker_thread(
                                                 det.title_crop.h as usize,
                                                 "ko",
                                             ) {
+                                                let rarity_hint =
+                                                    extract_tooltip_rarity_hint(&lines);
                                                 let st = store.lock().unwrap();
                                                 for line in &lines {
-                                                    if let Some(cat_item) =
-                                                        st.match_ocr_title_to_item(line)
+                                                    if let Some(cat_item) = st
+                                                        .match_ocr_title_to_item_with_rarity(
+                                                            line,
+                                                            rarity_hint,
+                                                        )
                                                     {
                                                         matched_id = Some(cat_item.id.clone());
                                                         from_ocr = true;
@@ -2631,8 +2742,11 @@ fn spawn_vision_worker_thread(
                                                     for win in lines.windows(2) {
                                                         let joined =
                                                             format!("{} {}", win[0], win[1]);
-                                                        if let Some(cat_item) =
-                                                            st.match_ocr_title_to_item(&joined)
+                                                        if let Some(cat_item) = st
+                                                            .match_ocr_title_to_item_with_rarity(
+                                                                &joined,
+                                                                rarity_hint,
+                                                            )
                                                         {
                                                             matched_id = Some(cat_item.id.clone());
                                                             from_ocr = true;

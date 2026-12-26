@@ -137,6 +137,11 @@ export const api = {
     request("GET", `/api/vision/templates${item_id ? `?item_id=${encodeURIComponent(item_id)}` : ""}`),
   forgetTemplates: (payload) => request("POST", "/api/vision/forget", payload),
   reassignTemplates: (payload) => request("POST", "/api/vision/reassign", payload),
+  teachUnknownMirrorIcon: (payload) => request("POST", "/api/vision/teach-unknown", payload),
+  saveCustomMasteryBuild: (payload) => request("POST", "/api/growth/custom-build", payload),
+  deleteCustomMasteryBuild: (build_id) =>
+    request("DELETE", `/api/growth/custom-build/${encodeURIComponent(build_id)}`),
+  aiContextPack: (payload = {}) => request("POST", "/api/ai/context-pack", payload),
   translationHistory: () => request("GET", "/api/translations/history"),
   rollbackTranslations: (payload) => request("POST", "/api/translations/rollback", payload),
   aiConfig: () => request("GET", "/api/ai/config"),

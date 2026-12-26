@@ -23,49 +23,108 @@ export function renderStashView(root, ctx) {
   const mb = state.mirrorBoard;
   const mbEnabled = mb?.enabled !== false;
   const mbCounts = mb?.summary_counts || {};
+  const mbCompact = state.mirrorCompact !== false; // default 70% compact so 1 full viewport fits without scrolling!
+  const mbStitchedPages = Number(mb?.stitched_pages || (mb?.has_snapshot ? 1 : 0));
+  const mbStitchedRows = Number(mb?.stitched_stash_rows || 0);
+  const teachTarget = state.mirrorTeachTarget || null;
+
+  const teachDrawerHtml =
+    mbEnabled && teachTarget
+      ? `
+        <div class="mirror-teach-drawer" id="mirror-teach-drawer">
+          <div class="row-between" style="gap:8px; flex-wrap:wrap">
+            <div style="display:flex; align-items:center; gap:9px">
+              ${
+                teachTarget.thumb_url
+                  ? `<img src="${esc(teachTarget.thumb_url)}" alt="?" style="width:40px; height:40px; border-radius:6px; border:1.5px solid #FBBF24; object-fit:cover" />`
+                  : ""
+              }
+              <div>
+                <strong style="font-size:12.5px; color:#FDE68A">🧩 미학습(?) 아이콘 1클릭 영구 학습</strong>
+                <div class="muted" style="font-size:11px">아이템을 검색해 선택하면 같은 아이콘 전체와 인게임 오버레이가 즉시 인식됩니다.</div>
+              </div>
+            </div>
+            <button type="button" class="btn btn-ghost btn-sm" id="btn-mirror-teach-close">닫기</button>
+          </div>
+          <div style="display:flex; gap:6px; align-items:center">
+            <input id="inp-mirror-teach-q" class="text-input" placeholder="아이템 한글/영문명 검색 (예: 아편, 묵주, 주머니, 열쇠...)" value="${esc(state.mirrorTeachQuery || "")}" style="flex:1; font-size:12px" />
+          </div>
+          <div id="mirror-teach-results" class="chip-row" style="gap:5px; flex-wrap:wrap">
+            ${(state.mirrorTeachMatches || [])
+              .map(
+                (it) => `<button type="button" class="btn btn-ghost btn-sm" data-teach-pick-id="${esc(it.id)}" style="border-color:rgba(83,242,145,0.45); font-size:11.5px; padding:3px 8px">
+                  <strong>${esc(it.ko || it.en)}</strong> <span class="muted" style="font-size:10.5px">(${esc(it.en)} · ${esc(it.rarity || "")})</span>
+                </button>`
+              )
+              .join("") || `<span class="muted" style="font-size:11px">2글자 이상 입력하면 일치하는 카탈로그 아이템 후보가 표시됩니다.</span>`}
+          </div>
+        </div>
+      `
+      : "";
 
   const mirrorPanel = `
-    <div class="panel mirror-board-panel" style="margin-bottom:14px">
-      <div class="panel-header" style="margin-bottom:${mbEnabled ? "10px" : "0"}">
+    <div class="panel mirror-board-panel ${mbCompact ? "mirror-size-compact" : "mirror-size-normal"}" style="margin-bottom:14px">
+      <div class="panel-header" style="margin-bottom:${mbEnabled ? "8px" : "0"}; gap:8px; flex-wrap:wrap">
         <div>
-          <div class="row-between" style="justify-content:flex-start; gap:8px; flex-wrap:wrap">
-            <h2 class="panel-title" style="margin:0">보조 모니터 실시간 인벤토리 격자 미러 보드</h2>
+          <div class="row-between" style="justify-content:flex-start; gap:7px; flex-wrap:wrap">
+            <h2 class="panel-title" style="margin:0">보조 모니터 전체 창고 격자 미러 보드</h2>
             <span class="badge ${mbEnabled ? "badge-essential" : "badge-neutral"}">
-              ${mbEnabled ? "미러 보드 ON · 인게임 오버레이 OFF 상태에서도 F4/웹 스캔 공존 작동" : "미러 보드 OFF"}
+              ${
+                mbEnabled
+                  ? mb?.has_snapshot
+                    ? `누적 ${mbStitchedPages}페이지${mbStitchedRows > 0 ? ` · 창고 ${mbStitchedRows}줄 기억 중` : ""}`
+                    : "미러 보드 ON"
+                  : "미러 보드 OFF"
+              }
             </span>
           </div>
-          <div class="muted" style="margin-top:3px">
+          <div class="muted" style="margin-top:2px; font-size:11.5px">
             ${
               mbEnabled
                 ? mb?.has_snapshot
-                  ? `${esc(mb.screen_label_ko)} · ${esc(mb.source_label_ko)} · 분석 ${mb.elapsed_ms}ms · 셀 클릭: 상세 / 우측 🔒 클릭: 즉시 보관 잠금`
-                  : "게임에서 창고·무기함·가방·상자를 열거나(F6 ON 시 자동) F4 / [지금 미러 스캔]을 누르면 2D 격자가 그대로 미러링됩니다."
-                : "보조 모니터 2D 슬롯 격자 미러링이 꺼져 있습니다. 우측 [미러 보드 켜기]로 언제든 활성화할 수 있습니다."
+                  ? `${esc(mb.screen_label_ko)} · 분석 ${mb.elapsed_ms}ms · 스크롤 내린 뒤 <strong>[+ 아래 스크롤 이어붙이기]</strong> 또는 <kbd>F4</kbd>로 겹친 줄 자동 중복 제거! · <strong>? 아이콘 클릭 = 1초 영구 학습</strong>`
+                  : "게임에서 창고를 열고 <strong>[1페이지 새로 스캔]</strong> → 아래로 스크롤 → <strong>[+ 이어붙이기(F4)]</strong>를 반복하면 전체 창고가 한 화면에 이어집니다."
+                : "보조 모니터 2D 슬롯 격자 미러링이 꺼져 있습니다."
             }
           </div>
         </div>
-        <div class="chip-row" style="gap:6px">
+        <div class="chip-row" style="gap:5px; flex-wrap:wrap">
           ${
             mbEnabled
-              ? `<button type="button" class="btn btn-primary btn-sm" id="btn-mirror-scan-now" ${state.mirrorBusy ? "disabled" : ""}>지금 미러 스캔</button>`
+              ? `
+                <button type="button" class="btn btn-primary btn-sm" id="btn-mirror-scan-reset" ${state.mirrorBusy ? "disabled" : ""} title="현재 창고 상단을 1페이지로 새로 스캔">1페이지 새로 스캔</button>
+                <button type="button" class="btn btn-ghost btn-sm" id="btn-mirror-scan-append" ${state.mirrorBusy ? "disabled" : ""} style="border-color:rgba(83,242,145,0.55); color:#53F291" title="창고를 아래로 스크롤한 뒤 눌러 겹친 행을 자동 제거하고 이어붙이기">+ 스크롤 이어붙이기 (F4)</button>
+                ${
+                  sp?.can_commit
+                    ? `<button type="button" class="btn btn-primary btn-sm" id="btn-mirror-commit-db" style="background:rgba(83,242,145,0.2); border-color:#53F291; color:#53F291">✔ 창고 DB 반영 (${sp.changed_count ?? 0}종)</button>`
+                    : ""
+                }
+                ${
+                  mb?.has_snapshot
+                    ? `<button type="button" class="btn btn-ghost btn-sm" id="btn-mirror-clear" title="누적된 미러 보드 비우기">초기화</button>`
+                    : ""
+                }
+                <button type="button" class="btn btn-ghost btn-sm" id="btn-mirror-size-toggle" title="격자 셀 크기 70% 축소 / 100% 전환">${mbCompact ? "크기: 70%" : "크기: 100%"}</button>
+              `
               : ""
           }
           <button type="button" class="btn btn-ghost btn-sm" id="btn-mirror-toggle">
-            ${mbEnabled ? "미러 보드 끄기" : "미러 보드 켜기"}
+            ${mbEnabled ? "끄기" : "켜기"}
           </button>
         </div>
       </div>
       ${
         mbEnabled && mb?.has_snapshot
           ? `
-            <div class="chip-row" style="gap:6px; flex-wrap:wrap; margin-bottom:10px">
-              <span class="badge badge-essential">Q!/Q? 현행 퀘스트 ${mbCounts.urgent_quest ?? 0}</span>
-              <span class="badge badge-ready">🔒 보관 잠금 ${mbCounts.locked ?? 0}</span>
-              <span class="badge" style="background:rgba(251,191,36,0.16); color:#FBBF24">미 미래 퀘스트 ${mbCounts.future ?? 0}</span>
+            <div class="chip-row" style="gap:5px; flex-wrap:wrap; margin-bottom:8px">
+              <span class="badge badge-essential">Q!/Q? 퀘스트 ${mbCounts.urgent_quest ?? 0}</span>
+              <span class="badge badge-ready">🔒 잠금 ${mbCounts.locked ?? 0}</span>
+              <span class="badge" style="background:rgba(251,191,36,0.16); color:#FBBF24">미 미래 ${mbCounts.future ?? 0}</span>
               <span class="badge badge-valuable">₩ 고가 ${mbCounts.valuable ?? 0}</span>
-              <span class="badge" style="background:rgba(192,132,252,0.16); color:#C084FC">스 외형 재료 ${mbCounts.cosmetic ?? 0}</span>
-              <span class="badge" style="background:rgba(45,212,191,0.16); color:#2DD4BF">직 직업 재료 ${mbCounts.profession ?? 0}</span>
-              ${(mbCounts.unknown ?? 0) > 0 ? `<span class="badge badge-neutral">? 미학습 ${mbCounts.unknown}</span>` : ""}
+              <span class="badge" style="background:rgba(192,132,252,0.16); color:#C084FC">스 외형 ${mbCounts.cosmetic ?? 0}</span>
+              <span class="badge" style="background:rgba(45,212,191,0.16); color:#2DD4BF">직 직업 ${mbCounts.profession ?? 0}</span>
+              ${(mbCounts.unknown ?? 0) > 0 ? `<span class="badge" style="background:rgba(251,191,36,0.22); color:#FDE68A; border:1px solid rgba(251,191,36,0.45)">? 미학습 ${mbCounts.unknown} (클릭해 학습)</span>` : ""}
+              <button type="button" class="btn btn-ghost btn-sm" id="btn-stash-ai-cleanup" style="margin-left:auto; padding:2px 8px; font-size:11px; border-color:rgba(56,189,248,0.45); color:var(--accent)">✦ AI 창고 정리 추천</button>
             </div>
             <div class="mirror-grids-layout">
               ${(mb.grids || [])
@@ -73,10 +132,13 @@ export function renderStashView(root, ctx) {
                   const cols = Math.max(1, Number(g.cols || 6));
                   const cellsHtml = (g.cells || [])
                     .map((cell, ci) => {
+                      const isUnk = cell.state === "unknown";
+                      const isTeachSel = isUnk && teachTarget && teachTarget.patch_key && teachTarget.patch_key === cell.patch_key;
                       const cls = [
                         "mirror-slot-cell",
                         cell.is_wide ? "wide-cell" : "",
                         `cell-${cell.state || "empty"}`,
+                        isTeachSel ? "is-selected" : "",
                       ]
                         .filter(Boolean)
                         .join(" ");
@@ -84,24 +146,35 @@ export function renderStashView(root, ctx) {
                       const dataAttrs =
                         cell.state === "item" && cell.item_id
                           ? `data-mirror-item="${esc(cell.item_id)}" data-mirror-name="${esc(cell.name_ko)}" data-mirror-detail="${esc(cell.detail_line || cell.badge)}" data-mirror-locked="${cell.locked ? "1" : "0"}" data-mirror-qty="${cell.qty ?? 1}"`
-                          : cell.detail_line
-                            ? `data-mirror-name="${esc(cell.short_ko || cell.state)}" data-mirror-detail="${esc(cell.detail_line)}"`
-                            : "";
-                      return `
-                        <div class="${cls}" ${styleCol} ${dataAttrs} data-cell-key="${gi}-${ci}">
-                          ${cell.tag ? `<span class="mirror-slot-tag">${esc(cell.tag)}</span>` : ""}
-                          ${cell.locked ? `<span class="mirror-slot-lock" title="보관 잠금됨">🔒</span>` : ""}
-                          ${cell.short_ko ? `<span class="mirror-slot-label">${esc(cell.short_ko)}</span>` : ""}
-                          ${cell.qty && cell.qty > 1 ? `<span class="mirror-slot-qty mono">×${cell.qty}</span>` : ""}
-                        </div>
-                      `;
+                          : isUnk
+                            ? `data-mirror-unknown="1" data-mirror-patch-key="${esc(cell.patch_key || "")}" data-mirror-thumb="${esc(cell.thumb_url || "")}" data-mirror-name="미학습 아이콘 (?)" data-mirror-detail="${esc(cell.detail_line || "클릭해 아이템을 지정하면 영구 학습됩니다")}"`
+                            : cell.detail_line
+                              ? `data-mirror-name="${esc(cell.short_ko || cell.state)}" data-mirror-detail="${esc(cell.detail_line)}"`
+                              : "";
+                      const innerHtml = isUnk
+                        ? `
+                            ${cell.thumb_url ? `<img class="mirror-unknown-thumb" src="${esc(cell.thumb_url)}" alt="?" draggable="false" />` : `<span class="mirror-slot-label">?</span>`}
+                            <span class="mirror-unknown-qbadge">?</span>
+                            ${cell.qty && cell.qty > 1 ? `<span class="mirror-slot-qty mono">×${cell.qty}</span>` : ""}
+                          `
+                        : `
+                            ${cell.tag ? `<span class="mirror-slot-tag">${esc(cell.tag)}</span>` : ""}
+                            ${cell.locked ? `<span class="mirror-slot-lock" title="보관 잠금됨">🔒</span>` : ""}
+                            ${cell.short_ko ? `<span class="mirror-slot-label">${esc(cell.short_ko)}</span>` : ""}
+                            ${cell.qty && cell.qty > 1 ? `<span class="mirror-slot-qty mono">×${cell.qty}</span>` : ""}
+                          `;
+                      return `<div class="${cls}" ${styleCol} ${dataAttrs} data-cell-key="${gi}-${ci}">${innerHtml}</div>`;
                     })
                     .join("");
+                  const pageMeta =
+                    g.stitched_pages > 1
+                      ? ` · ${g.stitched_pages}P 누적${g.last_overlap_rows > 0 ? `(겹침 ${g.last_overlap_rows}줄 제거)` : ""}`
+                      : "";
                   return `
                     <div class="mirror-grid-card">
-                      <div class="row-between">
-                        <strong style="font-size:12.5px">${esc(g.region_ko)} (${g.cols}×${g.rows})</strong>
-                        <span class="muted mono" style="font-size:11.5px">점유 ${g.occupied_count}칸 · 식별 ${g.identified_count}칸</span>
+                      <div class="row-between" style="gap:6px">
+                        <strong style="font-size:12px">${esc(g.region_ko)} (${g.cols}×${g.rows}${pageMeta})</strong>
+                        <span class="muted mono" style="font-size:11px">점유 ${g.occupied_count} · 식별 ${g.identified_count}</span>
                       </div>
                       <div class="mirror-slot-grid" style="grid-template-columns: repeat(${cols}, minmax(0, 1fr))">
                         ${cellsHtml}
@@ -111,9 +184,10 @@ export function renderStashView(root, ctx) {
                 })
                 .join("")}
             </div>
+            ${teachDrawerHtml}
             <div class="mirror-inspector-bar" id="mirror-inspector-bar">
-              <div class="muted" id="mirror-inspector-text" style="font-size:12px">
-                격자 슬롯에 마우스를 올리면 판정 사유와 단가를 표시하고, 클릭하면 아이템 상세 서랍을 엽니다.
+              <div class="muted" id="mirror-inspector-text" style="font-size:11.5px">
+                아이템 셀 클릭: 상세 서랍 · <strong>? 썸네일 셀 클릭: 1클릭 영구 학습</strong> · 호버: 판정/단가/보관잠금
               </div>
               <div class="chip-row" id="mirror-inspector-actions" style="gap:6px"></div>
             </div>
@@ -567,31 +641,119 @@ export function renderStashView(root, ctx) {
       toast(err.message, "err");
     }
   });
-  root.querySelector("#btn-mirror-scan-now")?.addEventListener("click", async () => {
+  const runMirrorScan = async (resetPages) => {
     state.mirrorBusy = true;
     renderView();
     try {
-      const board = await api.configureMirrorBoard({ scan_now: true });
+      const board = await api.configureMirrorBoard({ scan_now: true, reset_pages: resetPages });
       state.mirrorBoard = board;
       state.lastMirrorSeq = board?.seq ?? state.lastMirrorSeq;
-      toast(board?.message || "인벤토리 격자 미러 보드를 갱신했습니다.", board?.has_snapshot ? "ok" : "err");
+      state.stashSyncPreview = await api.stashSyncPreview().catch(() => state.stashSyncPreview);
+      toast(board?.message || (resetPages ? "1페이지 새로 스캔 완료" : "스크롤 이어붙이기 완료"), board?.has_snapshot ? "ok" : "err");
     } catch (err) {
       toast(err.message, "err");
     } finally {
       state.mirrorBusy = false;
       renderView();
     }
+  };
+  root.querySelector("#btn-mirror-scan-reset")?.addEventListener("click", () => runMirrorScan(true));
+  root.querySelector("#btn-mirror-scan-append")?.addEventListener("click", () => runMirrorScan(false));
+  root.querySelector("#btn-mirror-clear")?.addEventListener("click", async () => {
+    try {
+      state.mirrorTeachTarget = null;
+      state.mirrorBoard = await api.configureMirrorBoard({ clear_mirror: true });
+      state.stashSyncPreview = await api.stashSyncPreview().catch(() => null);
+      toast("미러 보드 누적 스캔을 초기화했습니다.");
+      renderView();
+    } catch (err) {
+      toast(err.message, "err");
+    }
+  });
+  root.querySelector("#btn-mirror-size-toggle")?.addEventListener("click", () => {
+    state.mirrorCompact = !(state.mirrorCompact !== false);
+    renderView();
+  });
+  root.querySelector("#btn-mirror-commit-db")?.addEventListener("click", async () => {
+    try {
+      const res = await api.commitStashSync({
+        expected_profile_id: state.activeProfileId,
+        expected_game_id: state.health?.game?.game_id || "",
+        expected_revision: state.health?.db_revision || "",
+      });
+      toast(res.message || "누적 창고 스캔 수량을 DB에 반영했습니다.");
+      await loadCoreState();
+      await loadCurrentViewData();
+      renderView();
+    } catch (err) {
+      toast(err.message, "err");
+    }
+  });
+  root.querySelector("#btn-stash-ai-cleanup")?.addEventListener("click", () => {
+    if (openAICopilot) {
+      openAICopilot("창고 여유 칸 확보하려면 퀘스트·직업·스킨 재료 빼고 제일 손해 적은 품목부터 정리표 추천해줘");
+    }
+  });
+  root.querySelector("#btn-mirror-teach-close")?.addEventListener("click", () => {
+    state.mirrorTeachTarget = null;
+    renderView();
+  });
+  let teachSearchTimer = null;
+  root.querySelector("#inp-mirror-teach-q")?.addEventListener("input", (e) => {
+    const q = e.target.value || "";
+    state.mirrorTeachQuery = q;
+    clearTimeout(teachSearchTimer);
+    if (q.trim().length < 1) {
+      state.mirrorTeachMatches = [];
+      const box = root.querySelector("#mirror-teach-results");
+      if (box) box.innerHTML = `<span class="muted" style="font-size:11px">2글자 이상 입력하면 일치하는 카탈로그 아이템 후보가 표시됩니다.</span>`;
+      return;
+    }
+    teachSearchTimer = setTimeout(async () => {
+      try {
+        const res = await api.items({ q: q.trim(), limit: 12, offset: 0 });
+        state.mirrorTeachMatches = res?.items || [];
+        renderView();
+        const inp = root.querySelector("#inp-mirror-teach-q");
+        if (inp) {
+          inp.focus();
+          inp.setSelectionRange(inp.value.length, inp.value.length);
+        }
+      } catch (_) {}
+    }, 180);
+  });
+  root.querySelectorAll("[data-teach-pick-id]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const iid = btn.dataset.teachPickId;
+      const pk = state.mirrorTeachTarget?.patch_key;
+      if (!iid || !pk) return;
+      try {
+        const res = await api.teachUnknownMirrorIcon({ patch_key: pk, item_id: iid });
+        state.mirrorBoard = res.mirror_board || state.mirrorBoard;
+        state.stashSyncPreview = res.preview || state.stashSyncPreview;
+        state.mirrorTeachTarget = null;
+        state.mirrorTeachQuery = "";
+        state.mirrorTeachMatches = [];
+        toast(res.message || "아이콘을 영구 학습했습니다!");
+        renderView();
+      } catch (err) {
+        toast(err.message, "err");
+      }
+    });
   });
 
   const inspectorText = root.querySelector("#mirror-inspector-text");
   const inspectorActions = root.querySelector("#mirror-inspector-actions");
   root.querySelectorAll(".mirror-slot-cell").forEach((cellEl) => {
     const iid = cellEl.getAttribute("data-mirror-item") || "";
+    const isUnk = cellEl.getAttribute("data-mirror-unknown") === "1";
+    const pkey = cellEl.getAttribute("data-mirror-patch-key") || "";
+    const thumb = cellEl.getAttribute("data-mirror-thumb") || "";
     const nm = cellEl.getAttribute("data-mirror-name") || "";
     const det = cellEl.getAttribute("data-mirror-detail") || "";
     const lck = cellEl.getAttribute("data-mirror-locked") === "1";
     const qty = Number(cellEl.getAttribute("data-mirror-qty") || "1");
-    if (!nm && !iid) return;
+    if (!nm && !iid && !isUnk) return;
 
     cellEl.addEventListener("mouseenter", () => {
       if (!inspectorText) return;
@@ -605,8 +767,15 @@ export function renderStashView(root, ctx) {
             </button>
             <button type="button" class="btn btn-primary btn-sm" id="btn-mirror-ins-open">상세 열기</button>
           `
-          : "";
+          : isUnk && pkey
+            ? `<button type="button" class="btn btn-primary btn-sm" id="btn-mirror-ins-teach">🧩 이 아이콘 학습하기</button>`
+            : "";
         inspectorActions.querySelector("#btn-mirror-ins-open")?.addEventListener("click", () => openItemDrawer(iid));
+        inspectorActions.querySelector("#btn-mirror-ins-teach")?.addEventListener("click", () => {
+          state.mirrorTeachTarget = { patch_key: pkey, thumb_url: thumb };
+          renderView();
+          root.querySelector("#inp-mirror-teach-q")?.focus();
+        });
         inspectorActions.querySelector("#btn-mirror-ins-lock")?.addEventListener("click", async () => {
           try {
             await api.updatePref(iid, { locked: !lck });
@@ -622,6 +791,12 @@ export function renderStashView(root, ctx) {
     });
     if (iid) {
       cellEl.addEventListener("click", () => openItemDrawer(iid));
+    } else if (isUnk && pkey) {
+      cellEl.addEventListener("click", () => {
+        state.mirrorTeachTarget = { patch_key: pkey, thumb_url: thumb };
+        renderView();
+        root.querySelector("#inp-mirror-teach-q")?.focus();
+      });
     }
   });
 

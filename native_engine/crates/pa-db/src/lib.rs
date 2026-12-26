@@ -16,7 +16,7 @@ pub use recommend::{evaluate_item, EvalInput, ItemEvaluation, QuestNeedDetail};
 pub use store::{
     build_item_decision_json, normalize_lookup_key, parse_expected_profile_id,
     parse_nullable_qty_field, split_bilingual_smart_rust, ApiMutationError, CatalogItem,
-    DeclaredMapDef, MapLandmarkDef, NativeStore, PlayerMapPos, TempWaypoint, UserProfile,
-    ENGINE_VERSION,
+    DeclaredMapDef, MapLandmarkDef, NativeStore, PlayerMapPos, StitchedMirrorCell,
+    StitchedMirrorGrid, TempWaypoint, UnknownPatchCacheEntry, UserProfile, ENGINE_VERSION,
 };
 pub use winhttp_client::winhttp_get_bytes;

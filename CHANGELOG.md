@@ -1,5 +1,32 @@
 # 변경 이력
 
+## v4.6.0-native (70% 컴팩트 다중 스크롤 이어붙이기 미러 보드 & `?` 실제 아이콘 1클릭 영구 학습 + 매처 정밀 튜닝 + 5계열 사각 타일 인터랙티브 커스텀 숙련 플래너 + 게이머 실전형 AI 전술 코파일럿 고도화) — 2026-12-26
+
+### 0. 스팀 실사 스크린샷 18장 정밀 분석 및 `?` 미인식 3대 원인 규명
+- 실제 창고(`244/257`, 26행)·가방 스팀 스크린샷(`20261226235341_1.jpg`..`235457_1.jpg`)과 라이브 SQLite 학습 템플릿(`282` 정사각 · `17` 와이드 · `299` 75B)을 읽기 전용 진단해 `?` 미인식의 3대 원인을 확인했습니다:
+  1. **호버 광원 vs 언호버 어두운 슬롯 차이**: 마우스 호버 시 밝은 광원/테두리 쉬머 상태에서 학습된 아이템(`묵주`, `약용 버섯`, `폴룩스의 카메오`, `고운 줄`, `상아`, `캐시미어 숄`, `청동 열쇠`, `힘줄 끈`, `은 접시`, `코치닐` 등)이 언호버 창고에서 2위 후보 없이 단독 `0.78~0.84`로 떨어져 `min_ncc=0.85`에 걸림.
+  2. **동명 이희귀도 아이템 충돌**: `아편 (Opium)`이 영웅(`ID_Med_Epic02`)과 희귀(`ID_Rare_Opium`) 2종으로 공존해 영문 단독 매핑이 누락됨.
+  3. **최초 미학습 아이템**: 한 번도 호버 학습되지 않은 품목(예: 2페이지 분홍 동전 주머니류)은 기존에 `?` 문자만 표시되어 사용자가 어떤 품목인지 알기 어려웠음.
+
+### 1. 패키지 A — 70% 컴팩트 다중 스크롤 이어붙이기 미러 보드 · `?` 1클릭 영구 학습 · 매처 튜닝 (`pa-vision/src/matcher.rs`, `pa-db/src/store.rs`, `pa-app/src/overlay_runtime.rs`, `pa-app/src/http_api.rs`, `web_ui/views/stash_view.js`, `web_ui/styles.css`, `web_ui/api.js`)
+- **미러 보드 셀 ~70% 컴팩트 기본화 (`[크기: 70%/100%]` 토글)**: 창고 1스크롤(`10×9`)이 세로 스크롤 없이 한눈에 들어오도록 `max-width: 445px`, `min-height: 36px`, `gap: 2.5px` 컴팩트 격자를 기본값으로 전환하고 1클릭 `70%/100%` 전환을 제공합니다.
+- **다중 스크롤 자동 행 겹침 이어붙이기 (`stitch_scrollable_rows`)**: `[1페이지 새로 스캔]` 후 창고를 내리며 **`[+ 스크롤 이어붙이기 (F4)]`**를 누르면 이전·신규 페이지의 겹치는 행을 품목 ID 및 미인식 슬롯 64-bit 시각 dHash(`compute_slot_visual_sig64`)로 자동 정렬·병합해 중복 집계 없이 전체 창고(26행+)를 하나의 미러 보드로 누적 복원합니다(아래/위 양방향 스크롤 및 겹침 없는 연속 페이지 지원, `POST /api/mirror/config` `reset_pages`/`clear_mirror`).
+- **`?` 슬롯 실제 게임 아이콘 BMP 썸네일 & 1클릭 영구 학습 (`POST /api/vision/teach-unknown`)**: 미인식 `?` 슬롯을 무의존 34×34 BMP 데이터 URL(`encode_bgr_bmp_data_url`, 100% CSP `img-src 'self' data:` 안전)로 미러 보드에 직접 표시합니다. 클릭하면 인라인 검색 서랍이 열리며 품목 1회 선택으로 **깨끗한 언호버 정본 템플릿**을 SQLite에 영구 학습하고, 동일 아이콘을 가진 미러 보드 `?` 칸 전체와 라이브 인게임 오버레이 템플릿을 즉시 갱신합니다.
+- **매처 정밀 튜닝 & 동명 이희귀도 호버 분별**: `score_bank`에서 0.55 이상 전 후보의 진성 2위 점수를 추적하는 `sole_unambiguous_ok`(`top_score >= 0.795 && true_margin >= 0.135 && top_cdiff <= 15.0`, 64-shape `novel_fa = 0/64 · tint_fa = 0/64` 완벽 유지)와 `MAX_COLOR_DIFF = 19.5`를 적용했고, 호버 툴팁 상단 희귀도 힌트(`extract_tooltip_rarity_hint` + `match_ocr_title_to_item_with_rarity`)로 `아편` 희귀/영웅 등 동명 이희귀도 아이템을 정확히 분리 학습합니다.
+
+### 2. 패키지 B — 5계열 사각 타일 인터랙티브 커스텀 숙련 플래너 (`web_ui/mastery_planner_ui.js`, `web_ui/views/growth_view.js`, `web_ui/styles.css`, `pa-db/src/store.rs`, `pa-app/src/http_api.rs`)
+- **가상 스킬 투자 사각 타일 UI (`mastery_planner_ui.js`)**: 인게임 `tier_row_slots` 배치와 일치하는 5계열(`기교`/`신체`/`생존`/`근접 전투`/`총기술`) × `I–VIII` 티어 사각 타일 그리드를 제공합니다.
+  - **좌클릭 `+1` / 우클릭 `-1`**: 클릭 모션 애니메이션과 함께 Lv.10→Lv.100 투자 순서(`#1, #2...`)를 실시간 기록하며, 티어 해금 조건(`(tier-1)*5`), 선행 스킬, 최대 랭크 및 `91pt` 예산 상한을 즉시 검증합니다.
+  - **프리셋 복제 · `[` 인게임 스캔 랭크 불러오기 · `PA-BUILD:v1:...` 코드 공유**: 기존 추천 트리를 불러와 수정하거나 현재 캐릭터의 실제 스캔 랭크에서 이어 찍을 수 있으며, 서버 없이 1줄 공유 코드로 지인과 커스텀 트리를 주고받을 수 있습니다.
+- **SQLite 영구 저장 및 인게임 `[` 오버레이 직결 (`POST /api/growth/custom-build`, `DELETE /api/growth/custom-build/<id>`)**: 기존 스키마(`HA_Build` · `HA_BuildStep`)를 그대로 재사용해 커스텀 트리를 저장·활성화하며, 활성화 즉시 인게임 `[` 숙련 오버레이가 내가 설계한 순서대로 안내합니다(기본 내장 프리셋 삭제 방지 보호 포함).
+
+### 3. 패키지 C — 게이머 실전형 AI 전술 코파일럿 고도화 (`pa-db/src/ai_copilot.rs`, `pa-app/src/http_api.rs`, `web_ui/ai_command_modal.js`, `web_ui/views/briefing_view.js`, `web_ui/views/stash_view.js`, `web_ui/views/growth_view.js`)
+- **2대 신규 실행 액션 + 1클릭 되돌리기 (`save_custom_mastery_build`, `optimize_and_apply_raid_route`)**:
+  - `"생존 메타 Lv.45 양손 근접 커스텀 숙련 트리 조립해줘"` 같은 자연어로 레벨·아키타입·선호 무기 맞춤 커스텀 숙련 트리를 자동 생성·저장·활성화합니다(1클릭 되돌리기 시 생성 빌드 삭제 및 직전 빌드 복원).
+  - `"사를라 농장 최적 동선 HUD에 세팅해줘"`로 해당 맵의 진행 중 퀘스트 + 던전 열쇠 스폰을 자동 수집해 다층 TSP 최단 경로 + 최단 탈출구를 인게임 나침반 HUD 경유지(`①→②→③→🏁탈출`)에 즉시 적용합니다(1클릭 되돌리기 시 직전 임시 핑 완전 복원).
+- **토큰 비용 0원 무료 웹 AI 1클릭 컨텍스트 팩 (`POST /api/ai/context-pack`) & 제로 타이핑 `✦ AI` 버튼**:
+  - 현재 캐릭터·실제 스캔 숙련·진행 중 퀘스트·창고 정리 추천·발견 외형·직업 진행도를 구조화 프롬프트로 1클릭 복사해 무료 ChatGPT/Gemini에 바로 질문할 수 있으며, 출격 브리핑(`✦ AI 최적 동선 → HUD 세팅`)·창고(`✦ AI 창고 정리 추천`)·성장(`✦ AI 맞춤 트리 자동 조립`) 각 화면에 컨텍스트 자동 연결 버튼을 추가했습니다.
+
 ## v4.5.1-native (DirectComposition 창고 스크롤·커서 통과 수정 + CSP-안전 오프라인 캐싱 `z=4` 고해상도 다층 지하 던전 지도 전면 개편 + 독점 전체화면 자동 경고) — 2026-12-26
 
 ### 1. DirectComposition 오버레이 창고 마우스 휠 스크롤 먹통 · 윈도우 화살표 커서 노출 근본 수정 (`pa-compositor/src/dcomp.rs`, `pa-compositor/tests/v430_glyph_cache_bench.rs`, `test_native_sidecar_engine.py`)

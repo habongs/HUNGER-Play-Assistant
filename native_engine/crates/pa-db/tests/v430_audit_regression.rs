@@ -1301,3 +1301,181 @@ fn v451_dungeon_tile_proxy_allowlist_and_z4_highres() {
     }
     assert!(checked_floors >= 6, "expected >=6 dungeon floors verified, got {checked_floors}");
 }
+
+#[test]
+fn v460_scroll_stitch_mirror_custom_mastery_planner_and_ai_copilot() {
+    use pa_db::{StitchedMirrorCell, StitchedMirrorGrid};
+    use std::collections::HashSet;
+
+    let root = repo_root();
+    let tmp = TempWorkspace::new("v460_abc");
+    let db = tmp.db_path("v460.sqlite3");
+    let mut st = NativeStore::open_for_game(&root, "hunger", Some(&db)).unwrap();
+
+    // --- Package A: Multi-page scroll-stitching deduplicates overlapping rows & 1-click unknown teach ---
+    let id0 = st.cached_items[0].id.clone();
+    let id1 = st.cached_items[1].id.clone();
+    let id2 = st.cached_items[2].id.clone();
+    let mk_item = |id: &str, q: i64| StitchedMirrorCell {
+        state: "item".into(),
+        is_wide: false,
+        item_id: Some(id.to_string()),
+        qty: q,
+        score: 0.96,
+        visual_sig64: 0x1111,
+        patch_key: None,
+        thumb_url: None,
+        detail_override: None,
+    };
+    let mk_unk = |pk: &str, sig: u64, q: i64| StitchedMirrorCell {
+        state: "unknown".into(),
+        is_wide: false,
+        item_id: None,
+        qty: q,
+        score: 0.0,
+        visual_sig64: sig,
+        patch_key: Some(pk.to_string()),
+        thumb_url: Some("data:image/bmp;base64,Qk0=".into()),
+        detail_override: None,
+    };
+
+    // Page 1: 3 rows x 2 cols ([id0, id1], [id1, unk_a], [id0, id2])
+    let g_p1 = StitchedMirrorGrid {
+        region: "stash".into(),
+        region_ko: "일반 보관함".into(),
+        cols: 2,
+        is_wide: false,
+        rows: vec![
+            vec![mk_item(&id0, 3), mk_item(&id1, 2)],
+            vec![mk_item(&id1, 4), mk_unk("unk_a", 0xAAAA, 5)],
+            vec![mk_item(&id0, 1), mk_item(&id2, 7)],
+        ],
+        stitched_pages: 1,
+        last_overlap_rows: 0,
+    };
+    let (_, ov1, add1) = st.record_stitched_inventory_scan(
+        "stash",
+        true,
+        "stash_split",
+        "창고",
+        "test",
+        5,
+        vec![g_p1],
+        vec![],
+    );
+    assert_eq!((ov1, add1), (0, 3));
+
+    // Page 2 (scrolled down by 1 row): rows [id1, unk_a], [id0, id2], [id2, unk_a] -> 2 rows overlap!
+    let g_p2 = StitchedMirrorGrid {
+        region: "stash".into(),
+        region_ko: "일반 보관함".into(),
+        cols: 2,
+        is_wide: false,
+        rows: vec![
+            vec![mk_item(&id1, 4), mk_unk("unk_a", 0xAAAA, 5)],
+            vec![mk_item(&id0, 1), mk_item(&id2, 7)],
+            vec![mk_item(&id2, 3), mk_unk("unk_a", 0xAAAA, 2)],
+        ],
+        stitched_pages: 1,
+        last_overlap_rows: 0,
+    };
+    let (_, ov2, add2) = st.record_stitched_inventory_scan(
+        "stash",
+        false,
+        "stash_split",
+        "창고",
+        "test",
+        5,
+        vec![g_p2],
+        vec![],
+    );
+    assert_eq!(ov2, 2, "must detect exact 2-row scroll overlap");
+    assert_eq!(add2, 1, "must append strictly 1 new bottom row");
+    assert_eq!(st.stitched_mirror_grids[0].rows.len(), 4, "total stitched rows must be 4 (not 6!)");
+    // Deduplicated totals: id0 = 3 + 1 = 4 (NOT double-counted!), id1 = 2 + 4 = 6, id2 = 7 + 3 = 10
+    assert_eq!(st.stash_sync_observed.get(&id0).map(|x| x.0), Some(4));
+    assert_eq!(st.stash_sync_observed.get(&id1).map(|x| x.0), Some(6));
+    assert_eq!(st.stash_sync_observed.get(&id2).map(|x| x.0), Some(10));
+
+    // 1-click teach unk_a -> id0 updates BOTH unk_a cells (qty 5 + 2 = 7 -> id0 becomes 4 + 7 = 11!)
+    let taught = st.apply_taught_unknown_patch("unk_a", &id0, &HashSet::new());
+    assert_eq!(taught, 2, "teaching unk_a must resolve both matching `?` cells immediately");
+    assert_eq!(st.stash_sync_observed.get(&id0).map(|x| x.0), Some(11));
+    assert_eq!(st.mirror_board["summary_counts"]["unknown"].as_u64(), Some(0));
+
+    // --- Package B: Interactive Custom Mastery Build persistence & planner_catalog ---
+    let g0 = st.build_full_growth_json();
+    let skills_arr = g0["skills"].as_array().expect("skills array");
+    assert!(skills_arr.len() >= 100, "planner must expose full mastery tree catalog");
+    assert!(g0["planner_catalog"]["tier_row_slots"].is_object());
+    let sk_t1 = skills_arr
+        .iter()
+        .find(|s| s["tier"].as_i64() == Some(1))
+        .and_then(|s| s["skill_id"].as_str())
+        .unwrap()
+        .to_string();
+    let saved = st
+        .save_custom_mastery_build(&json!({
+            "name": "테스트 커스텀 트리",
+            "role_kind": "hybrid",
+            "color_hex": "#38BDF8",
+            "activate": true,
+            "steps": [{"skill_id": sk_t1, "target_rank": 1, "reason": "1단계 테스트"}]
+        }))
+        .expect("custom build save must succeed");
+    let custom_bid = saved["build_id"].as_str().unwrap().to_string();
+    assert!(custom_bid.starts_with("custom_"));
+    assert_eq!(saved["growth"]["mastery_plan"]["build_id"].as_str(), Some(custom_bid.as_str()));
+    assert!(
+        saved["growth"]["builds"]
+            .as_array()
+            .is_some_and(|a| a.iter().any(|b| b["build_id"].as_str() == Some(custom_bid.as_str()) && b["is_custom"].as_bool() == Some(true))),
+        "custom build must appear in builds list"
+    );
+    // Reject deleting built-in preset, allow deleting custom build
+    assert!(st.delete_custom_mastery_build("mf_archetype_survival_medic").is_err());
+    let del_res = st.delete_custom_mastery_build(&custom_bid).expect("delete custom build");
+    assert_eq!(del_res["ok"].as_bool(), Some(true));
+
+    // --- Package C: AI Copilot Custom Mastery Synthesis, Auto-Route HUD & Zero-Cost Context Pack ---
+    let plan_tree = st.plan_ai_command("생존 메타 + 파밍 균형 Lv.30 기준 커스텀 숙련 트리 조립해줘", "local");
+    assert_eq!(plan_tree["ok"].as_bool(), Some(true));
+    assert!(
+        plan_tree["actions"]
+            .as_array()
+            .is_some_and(|a| a.iter().any(|x| x["type"].as_str() == Some("save_custom_mastery_build"))),
+        "AI must synthesize save_custom_mastery_build action"
+    );
+    let app_tree = st.apply_ai_actions(&json!({
+        "actions": plan_tree["actions"],
+        "prompt": "test tree",
+        "tier": "local",
+        "summary": "AI custom tree"
+    })).expect("apply AI custom tree");
+    assert_eq!(app_tree["ok"].as_bool(), Some(true));
+    assert!(st.active_profile().active_build_id.starts_with("custom_"));
+    let undo_tree = st.undo_ai_action(app_tree["log_id"].as_i64()).expect("undo AI custom tree");
+    assert_eq!(undo_tree["ok"].as_bool(), Some(true));
+    assert!(!st.active_profile().active_build_id.starts_with("custom_"));
+
+    let plan_route = st.plan_ai_command("이번 판 던전 열쇠 위주로 최단 동선 짜서 HUD에 세팅해줘", "local");
+    assert_eq!(plan_route["ok"].as_bool(), Some(true));
+    assert!(
+        plan_route["actions"]
+            .as_array()
+            .is_some_and(|a| a.iter().any(|x| x["type"].as_str() == Some("optimize_and_apply_raid_route"))),
+        "AI must synthesize optimize_and_apply_raid_route action"
+    );
+    let app_route = st.apply_ai_actions(&json!({
+        "actions": plan_route["actions"],
+        "prompt": "test route",
+        "tier": "local",
+        "summary": "AI raid route"
+    })).expect("apply AI route");
+    assert_eq!(app_route["ok"].as_bool(), Some(true));
+    let _ = st.undo_ai_action(app_route["log_id"].as_i64()).expect("undo AI route");
+
+    let ctx_pack = st.build_zero_cost_context_pack("오늘 파밍 계획");
+    assert_eq!(ctx_pack["ok"].as_bool(), Some(true));
+    assert!(ctx_pack["context_pack"].as_str().unwrap_or("").contains("save_custom_mastery_build"));
+}

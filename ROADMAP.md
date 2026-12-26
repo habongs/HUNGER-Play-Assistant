@@ -333,11 +333,16 @@
 - [x] **탈출 vs 사망 리스크 시뮬레이터 (`scenario_forecast`) & 순수 Rust 금고(`safe_pocket`) 격자 분리 (`pa-db/src/logistics_extra.rs`, `pa-vision/src/grid.rs`, `web_ui/views/stash_view.js`)**: `GET /api/triage` 탈출 충족 의뢰·사망 가방 손실·금고 보존·금고 이동 최우선 추천 5종 실시간 표시 및 `detect_inventory_grids` 하단 `safe_pocket` 슬롯 분리 검출 완료
 - [x] **비난독화 투명 배포 매니페스트 (`build_tools/build_native_exe.py`)**: 매 빌드 시 SHA-256·비개입·비전투·백엔드 선언을 기록한 `dist/BUILD_TRUST_MANIFEST.json` 자동 생성
 
+### v4.6.0-native (현재 릴리즈 · 완료 · 패키지 A·B·C 통합) · 70% 컴팩트 다중 스크롤 이어붙이기 미러 보드 & `?` 1클릭 영구 학습 + 매처 정밀 튜닝 · 5계열 사각 타일 인터랙티브 커스텀 숙련 플래너 · 게이머 실전형 AI 전술 코파일럿 고도화
+- [x] **패키지 A — 70% 컴팩트 다중 스크롤 이어붙이기 미러 보드 · `?` 실제 아이콘 1클릭 학습 · 매처 튜닝 (`pa-vision/src/matcher.rs`, `pa-db/src/store.rs`, `pa-app/src/overlay_runtime.rs`, `pa-app/src/http_api.rs`, `web_ui/views/stash_view.js`, `web_ui/styles.css`)**: 창고 1페이지(`10×9`) 한눈에 보기 70% 축소 기본화(`[크기: 70%/100%]`), `F4` 스크롤 페이지 행 겹침 자동 정렬·중복 제거(`stitch_scrollable_rows` · 품목 ID + 64-bit dHash), `?` 슬롯 34×34 BMP 썸네일 1클릭 검색·영구 학습(`POST /api/vision/teach-unknown` · 동일 `?` 일괄 갱신 + 라이브 오버레이 즉시 리로드), 진성 2위 마진 호버-언호버 광원 회복(`true_margin >= 0.135, cdiff <= 15.0` · 64-shape `novel_fa = 0/64`) 및 동명 이희귀도(`아편` 희귀/영웅) 분별 완료
+- [x] **패키지 B — 5계열 사각 타일 인터랙티브 커스텀 숙련 플래너 (`web_ui/mastery_planner_ui.js`, `web_ui/views/growth_view.js`, `pa-db/src/store.rs`, `pa-app/src/http_api.rs`)**: `tier_row_slots` 일치 5계열 × `I–VIII` 사각 타일 UI(좌클릭 `+1`/우클릭 `-1`, Lv.10→100 순서 기록, 티어·선행·`91pt` 실시간 검증, 프리셋 복제·`[` 스캔 랭크 불러오기·`PA-BUILD:v1:...` 공유 코드) 및 SQLite `HA_Build`/`HA_BuildStep` 저장(`POST /api/growth/custom-build`, `DELETE /api/growth/custom-build/<id>`) 즉시 인게임 `[` 숙련 오버레이 직결 완료
+- [x] **패키지 C — 게이머 실전형 AI 전술 코파일럿 확장 (`pa-db/src/ai_copilot.rs`, `pa-app/src/http_api.rs`, `web_ui/ai_command_modal.js`, `web_ui/views/briefing_view.js`, `web_ui/views/stash_view.js`, `web_ui/views/growth_view.js`)**: 자연어 커스텀 숙련 트리 자동 조립(`save_custom_mastery_build`)·원정 맵 다층 TSP 최적 동선 HUD 자동 세팅(`optimize_and_apply_raid_route` · 1클릭 되돌리기 포함), 무료 웹 AI 1클릭 컨텍스트 팩(`POST /api/ai/context-pack`) 및 브리핑·창고·성장 제로 타이핑 `✦ AI` 버튼 통합 완료
+
 ### v5.0.0-native (차기 핵심 마일스톤 · 전략 청사진 Phase 2) · 실게임 PresentMon A/B 확정 · Pure GPU Zero-Readback Compute HUD · 3단 `InputAdapter` & 제2 실게임 풀스택 실증
 - [ ] **실게임 `PresentMon` / `CapFrameX` A/B 프레임타임 실측 확정**: 실제 HUNGER UE5 DX12 환경에서 `DirectComposition + DXGI` vs `GDI` 및 `always` / `peek` / `off` / `capture_only` / `render_only` 모드별 평균 FPS·`1% Low`·`p99` 실측
 - [ ] **Pure GPU Zero-Readback Compute HUD (`pa-capture`, `pa-compositor`)**: DXGI/WGC 텍스처를 CPU Readback 없이 GPU 내부 D3D11 Compute Shader로 4바이트 각도만 산출하고 `IDCompositionVisual::SetOffsetX`로 텍스처 업로드 `0 byte` 회전 합성 구현
 - [ ] **3단 무-API `InputAdapter` 아키텍처 분리 (`pa-input`: `FileWatchAdapter` / `ClipboardAdapter` / `VisionAdapter`) & 제2 실게임 풀스택 완주**: `Escape from Tarkov`(스크린샷 파일명 좌표 감시 = 0% FPS 손실) 또는 최신 익스트랙션 타이틀 1종을 코어 Rust 수정 `0줄`로 실게임 완주 검증
-- [ ] **상점(`pitch_y=114`) 패시브 시세·입고 타이머 & 스크롤 `vhash` 다중 페이지 창고 병합 & 레거시 Python 런타임 정리**
+- [ ] **상점(`pitch_y=114`) 패시브 시세·입고 타이머 & 레거시 Python 런타임 정리** (스크롤 다중 페이지 창고 이어붙이기는 `v4.6.0-native` 완료)
 
 ### v6.0.0-native (장기 북극성 · 전략 청사진 Phase 3) · 오프라인 Extraction OS 커뮤니티 생태계
 - [ ] **No-Code `GamePack Studio` (시각적 캘리브레이션 마법사) & `pa-pack-cli` 검증기**: 새 게임 스크린샷 3장만으로 슬롯 격자·툴팁 규칙·지도 축척 `.papack`을 코딩 없이 생성·검증·공유

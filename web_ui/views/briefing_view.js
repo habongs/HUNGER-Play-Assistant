@@ -1,7 +1,7 @@
 /* ==================== TAB 1: 출격 브리핑 (Pre-Raid Tactical Home) ==================== */
 
 export function renderBriefingView(root, ctx) {
-  const { state, api, esc, toast, badgeClass, renderView, switchView, openItemDrawer } = ctx;
+  const { state, api, esc, toast, badgeClass, renderView, switchView, openItemDrawer, openAICopilot } = ctx;
   const b = state.briefing;
   const cl = state.stashCleanup;
   if (!b) return;
@@ -178,6 +178,7 @@ export function renderBriefingView(root, ctx) {
         <div class="muted" style="color:var(--text-1)">${esc(b.recommended_reason)}</div>
       </div>
       <div class="chip-row" style="gap:8px; flex-shrink:0; flex-wrap:wrap">
+        <button type="button" class="btn btn-ghost" id="btn-briefing-ai-route" style="border-color:rgba(56,189,248,0.55); color:#7DD3FC" title="진행 퀘스트와 던전 열쇠를 조합해 최단 동선(Floor-Aware TSP)을 인게임 상단 HUD에 즉시 세팅">✦ AI 최적 동선 → HUD 세팅</button>
         ${
           (b.active_daily_count || 0) > 0
             ? `<button type="button" class="btn btn-ghost" id="btn-briefing-reset-daily" style="border-color:rgba(251,113,133,0.55); color:#FB7185" title="못 깨고 지나간 일일 퀘스트를 모두 리셋합니다 (되돌리기 가능)">🔄 일퀘 리셋 (${b.active_daily_count})</button>`
@@ -214,6 +215,12 @@ export function renderBriefingView(root, ctx) {
     </div>
   `;
 
+  root.querySelector("#btn-briefing-ai-route")?.addEventListener("click", () => {
+    const mapName = curMap?.name_ko || b.recommended_map_name || "";
+    if (openAICopilot) {
+      openAICopilot(`${mapName} 진행 퀘스트랑 던전 열쇠 위주로 최단 동선 짜서 인게임 HUD에 자동 세팅해줘`);
+    }
+  });
   root.querySelector("#btn-dismiss-onboarding")?.addEventListener("click", async () => {
     try {
       const res = await api.updateOverlaySettings({ onboarding_dismissed: true });

@@ -1,4 +1,8 @@
 /* ==================== TAB 4: 캐릭터 & 성장 ==================== */
+import {
+  bindMasteryPlannerEvents,
+  renderMasteryPlannerSection,
+} from "../mastery_planner_ui.js";
 
 export function renderGrowthView(root, ctx) {
   const { state, api, esc, toast, loadCoreState, renderView } = ctx;
@@ -673,7 +677,10 @@ export function renderGrowthView(root, ctx) {
     `;
   }
 
+  const masteryPlannerHtml = renderMasteryPlannerSection(state, g, esc);
+
   root.innerHTML = `
+    ${masteryPlannerHtml}
     <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(340px, 1fr)); gap:12px; margin-bottom:14px">
       <div class="panel">
         <div class="panel-header">
@@ -819,6 +826,8 @@ export function renderGrowthView(root, ctx) {
       </details>
     </div>
   `;
+
+  bindMasteryPlannerEvents(root, ctx);
 
   root.querySelector("#btn-mf-sync")?.addEventListener("click", async (ev) => {
     const btn = ev.currentTarget;

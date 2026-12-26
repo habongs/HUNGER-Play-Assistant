@@ -934,3 +934,26 @@ PASS: Live Deployed Instance (`%LOCALAPPDATA%\Programs\PlayAssistant\PlayAssista
 NOT YET LIVE-VERIFIED IN REAL GAMEPLAY:
 - Live in-game stash wheel scroll & game cursor verification over active HUNGER client (empirically proven via Win32 `WindowFromPoint` + desktop readback on Windows 11 24H2 above; awaits user live check in stash).
 - Quantitative `PresentMon` / `CapFrameX` FPS & `1% Low` log capture in Borderless Windowed vs Exclusive Fullscreen.
+
+v4.6.0-native — 70% Compact Scroll-Stitching Mirror Board, ? 1-Click Teach & Matcher Tuning, Interactive 5-Branch Square-Tile Custom Mastery Planner & Gamer AI Copilot Upgrade Verification (2026-12-26 KST)
+Environment: Windows 11 Pro 24H2 Build 26300 x64 (Ryzen 5 5600X + Radeon RX 9060 XT), rustc 1.101.0 + cargo 1.101.0 + MSVC 2022 BuildTools x64, Python 3.13.17 (all tests executed on isolated temp DBs; live personal `%LOCALAPPDATA%\HungerLocalAssistant\hunger.sqlite3` untouched and read-only audited).
+STEAM SCREENSHOT DIAGNOSTIC AUDIT (READ-ONLY):
+- Audited 18 live Steam screenshots (`20261226235341_1.jpg`..`235457_1.jpg`, stash `244/257` across 26 rows; Page 1 row 8 == Page 2 row 0) against live SQLite templates (`282` square / `17` wide / `299` legacy 75B) -> isolated 3 root causes of `?` cells: (1) bright hover-learned templates vs darker unhovered stash slots (`s1=0.78..0.84` with zero runner-up), (2) duplicate English name across rarities (`Opium` Rare vs Epic), (3) genuinely unlearned items (now surfaced as 34x34 BMP thumbnails for 1-click teach).
+PASS: 7-Crate Pure-Rust Release Tests (`0` errors, `0` warnings, `0` forbidden domain words):
+- `cargo test --release --manifest-path native_engine/Cargo.toml`: **29/29 Rust release tests & benchmarks PASS** (`pa-app` 3/3, `pa-capture` 1/1, `pa-compositor` 2/2, `pa-db` 11/11, `pa-vision` 12/12).
+  * `pa-db` (`v460_scroll_stitch_mirror_custom_mastery_planner_and_ai_copilot`): verified scroll-stitching row overlap dedup (Page 1 + Page 2 overlapping rows merged with 0 double-counting), `?` `apply_taught_unknown_patch` bulk relabeling across all matching cells, `HA_Build`/`HA_BuildStep` custom mastery build save + activation + built-in preset delete guard, and AI Copilot `save_custom_mastery_build` + `optimize_and_apply_raid_route` + `build_zero_cost_context_pack` + 1-click undo.
+  * `pa-vision` (`v430_hud_vision_bench.rs`): verified true-runner-up `sole_unambiguous_ok` (`top_score >= 0.795, true_margin >= 0.135, top_cdiff <= 15.0`) preserves **`base=64/64, corner=64/64, shift2=64/64, shift4=64/64, dark=64/64, light=64/64, novel_fa=0/64, tint_fa=0/64`** (`840.12ms` total, `1640.9 us/query`), plus `CompassPanoramaDetector` `288/288` (`max_err=0.50 deg`, `p50=1.712ms`) and `parchment_roi_warmth_ratio` `17.80 us`.
+PASS: Standalone Packaging, Build Trust Manifest & 4-Pack CLI Smoke Gate (`build_tools/build_native_exe.py`):
+- `dist/PlayAssistant.exe`: **7.13 MB** (`7,471,616 bytes`, `< 10 MB` budget, SHA-256 `76A835F7C4024B759855060EB57B38713C451EFE70AC953DD1D53322D91B5C5B`, `version = "4.6.0-native"`).
+- `dist/PlayAssistant_Native_Setup.exe`: **3.49 MB** (`3,657,728 bytes`, SHA-256 `3312A8CDDDEAE062F5F3B4E76366EBDA517BDCCB2CB625A0673F6936A1007809`).
+- Isolated CLI Smoke Tests (`Start-Process -Wait` with temp `--db`): `hunger` (`ExitCode=0`), `tarkov` (`ExitCode=0`), `tactical_fps` (`ExitCode=0`), `absent_game_pack` (`ExitCode=1`, `dbExists=False`).
+PASS: Python Compileall, Game-Agnostic Audit, Live & Isolated HTTP E2E, Schema Parity & Original Archive Regression:
+- `python -m compileall -q -l .`: PASS.
+- `test_native_sidecar_engine` (4/4 PASS — `0` forbidden game-domain words across all `.rs` files), `test_schema` (2/2 PASS), `test_canonical_dictionary_and_bilingual` (4/4 PASS), `test_phase_c_pure_native_engine` (5/5 PASS in `11.473 s`).
+- Live deployed `%LOCALAPPDATA%\Programs\PlayAssistant\PlayAssistant.exe` (`127.0.0.1:4173`, read-only checks): `/api/health` `4.6.0-native`, embedded `/mastery_planner_ui.js` (`29,642 B`) & updated `stash_view.js`/`growth_view.js`/`briefing_view.js`/`ai_command_modal.js`/`api.js`/`styles.css` all `200`, `/api/growth` (`branches=5, skills=132, tier_row_slots=42`), `/api/ai/context-pack` (`ok=True, chars=1,776`), `/api/ai/plan` synthesizing both `save_custom_mastery_build` and `optimize_and_apply_raid_route`.
+- Isolated temp-DB HTTP E2E (`127.0.0.1:4189`): `POST /api/growth/custom-build` -> active in `mastery_plan` & `builds` -> `DELETE /api/growth/custom-build/<id>` PASS; `POST /api/ai/apply` + `POST /api/ai/undo` for both `save_custom_mastery_build` and `optimize_and_apply_raid_route` PASS; `POST /api/mirror/config` (`reset_pages`) & `POST /api/vision/teach-unknown` 400/404 guard PASS.
+- `verify.py` (`907/907` mapped, `0` held) & `verify_planner.py` (`65` quests, `136` requirements): PASS.
+NOT YET LIVE-VERIFIED IN REAL GAMEPLAY:
+- Live multi-page `F4` stash scroll-stitching across 3+ scrolled pages inside running HUNGER client and clicking `?` BMP thumbnails on live Mirror Board to permanently teach unlearned coin pouches.
+- Saving a custom mastery build in the web planner and verifying the live in-game `[` mastery overlay highlights those exact custom-ordered tiles.
+- Quantitative `PresentMon` / `CapFrameX` FPS & `1% Low` log capture.

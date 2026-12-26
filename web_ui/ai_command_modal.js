@@ -21,19 +21,15 @@ let _modalState = {
 
 const QUICK_PRESETS = [
   {
-    label: "➕ 미등록 아이템 등록",
-    prompt: "미등록 아이템 '은도금 성배' 영문 Silver Chalice 기준가 1800동 1스택 귀중품 목표 2개 보호 추가해줘",
+    label: "🧭 최단 동선 → HUD 자동 세팅",
+    prompt: "이번 판 추천 맵 진행 퀘스트랑 던전 열쇠 위주로 최단 동선 짜서 인게임 HUD에 자동 세팅해줘",
   },
   {
-    label: "🔗 OCR 별칭 연결",
-    prompt: "OCR '0법풀' 뜨면 '조잡한 앰풀' 별칭으로 연결해줘",
+    label: "🎮 커스텀 숙련 트리 자동 조립",
+    prompt: "생존 메타 + 파밍 균형으로 Lv.50 기준 커스텀 숙련 트리 조립해서 플래너에 저장해줘",
   },
   {
-    label: "🧭 이번 판 출격·파밍 추천",
-    prompt: "지금 내 창고랑 퀘스트 보고 이번 판 어디 맵 가서 뭐부터 파밍할지 추천해줘",
-  },
-  {
-    label: "🧹 창고 정리·판매 추천",
+    label: "🧹 창고 안전 정리·판매 추천",
     prompt: "창고 여유 칸 확보하려면 손해 안 보고 뭐부터 처분할지 추천해줘",
   },
   {
@@ -41,8 +37,12 @@ const QUICK_PRESETS = [
     prompt: "내 직업 다음 등급이랑 발견 스킨 만들려면 부족한 재료 추천해줘",
   },
   {
-    label: "⚡ 돈벌이 런 세팅 제안",
-    prompt: "솔로 돈벌이 세팅 추천해줘",
+    label: "➕ 미등록 아이템 등록",
+    prompt: "미등록 아이템 '은도금 성배' 영문 Silver Chalice 기준가 1800동 1스택 귀중품 목표 2개 보호 추가해줘",
+  },
+  {
+    label: "🔗 OCR 별칭 연결",
+    prompt: "OCR '0법풀' 뜨면 '조잡한 앰풀' 별칭으로 연결해줘",
   },
 ];
 
@@ -248,8 +248,9 @@ function renderModal({ esc, toast, onApplied }) {
       </div>
       <textarea id="ai-prompt-input" class="text-input" rows="2" style="width:100%; resize:vertical" placeholder="복잡한 파밍 전략·미등록 패치 아이템 정리·맞춤 빌드 요청 입력">${esc(_modalState.promptText)}</textarea>
       ${presetChipsHtml}
-      <div class="chip-row" style="gap:6px; margin:6px 0">
-        <button type="button" class="btn btn-primary btn-sm" id="btn-ai-make-bridge">1. 실시간 상태 포함 프롬프트 복사</button>
+      <div class="chip-row" style="gap:6px; margin:6px 0; flex-wrap:wrap">
+        <button type="button" class="btn btn-primary btn-sm" id="btn-ai-make-bridge">1. 무료 웹 AI용 전체 상태 팩 복사 (토큰 0원)</button>
+        <button type="button" class="btn btn-ghost btn-sm" id="btn-ai-copy-ctx-only">📋 내 캐릭터·창고·퀘스트 요약만 복사</button>
       </div>
       ${
         _modalState.bridgePrompt
@@ -400,6 +401,21 @@ function renderModal({ esc, toast, onApplied }) {
       e.preventDefault();
       if (_modalState.tab === "local") runMode("local");
       else if (_modalState.tab === "byok") runMode("byok");
+    }
+  });
+
+  host.querySelector("#btn-ai-copy-ctx-only")?.addEventListener("click", async () => {
+    try {
+      const q = (host.querySelector("#ai-prompt-input")?.value || _modalState.promptText || "").trim();
+      const res = await api.aiContextPack({ prompt: q });
+      _modalState.bridgePrompt = res.context_pack || "";
+      if (navigator.clipboard && _modalState.bridgePrompt) {
+        await navigator.clipboard.writeText(_modalState.bridgePrompt).catch(() => {});
+        toast(`내 캐릭터·숙련·창고·퀘스트 상태 팩(${res.char_count || 0}자)을 복사했습니다! 무료 ChatGPT/Gemini에 바로 붙여넣으세요.`);
+      }
+      renderModal({ esc, toast, onApplied });
+    } catch (err) {
+      toast(err.message, "err");
     }
   });
 
