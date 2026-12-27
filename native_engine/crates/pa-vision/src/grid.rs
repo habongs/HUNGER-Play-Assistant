@@ -198,20 +198,26 @@ fn find_highlighted_slot_only(
     let edge_off: usize = if scale >= 1.45 { 3 } else { 2 };
     let mut best: Option<(f32, ScreenRect)> = None;
 
-    let mut sizes: Vec<(i32, i32)> = vec![
-        (sq, sq),
-        (sq - 1, sq - 1),
-        (sq + 1, sq + 1),
-        (wide, sq),
-        (wide - 1, sq),
-        (wide + 1, sq),
-    ];
-    if scale >= 1.20 {
+    let full_frame_scan = cursor_x < 0 || cursor_y < 0;
+    let mut sizes: Vec<(i32, i32)> = if full_frame_scan && scale >= 1.20 {
+        vec![(sq, sq), (wide, sq)]
+    } else {
+        vec![
+            (sq, sq),
+            (sq - 1, sq - 1),
+            (sq + 1, sq + 1),
+            (wide, sq),
+            (wide - 1, sq),
+            (wide + 1, sq),
+        ]
+    };
+    if !full_frame_scan && scale >= 1.20 {
         sizes.push((sq - 2, sq - 2));
         sizes.push((sq + 2, sq + 2));
         sizes.push((wide - 2, sq - 1));
         sizes.push((wide + 2, sq + 1));
     }
+    let scan_step: usize = if full_frame_scan && scale >= 1.20 { 2 } else { 1 };
 
     for &(cw, ch) in &sizes {
         if cw < 24 || ch < 24 || cw as usize + edge_off + 2 >= w || ch as usize + edge_off + 2 >= h {
@@ -238,12 +244,12 @@ fn find_highlighted_slot_only(
         let min_hx = ((span_x as f32) * hit_ratio) as u16;
         let min_hy = ((span_y as f32) * hit_ratio) as u16;
 
-        for sy in min_y..=max_y {
+        for sy in (min_y..=max_y).step_by(scan_step) {
             let syu = sy as usize;
             let bot_y = syu + (ch as usize).saturating_sub(edge_off);
             let top_row = syu * (w + 1);
             let bot_row = bot_y * (w + 1);
-            for sx in min_x..=max_x {
+            for sx in (min_x..=max_x).step_by(scan_step) {
                 let sxu = sx as usize;
                 let top_hits = h_psum[top_row + sxu + mx + span_x] - h_psum[top_row + sxu + mx];
                 if top_hits < min_hx {
@@ -889,10 +895,10 @@ fn find_bag_landmark(gray: &[u8], w: usize, h: usize, scale: f32, lm: &LandmarkS
         return None;
     }
 
-    // Coarse stride-2 search -> top-4 candidates -> 1px fine NCC
+    // Coarse stride-2 search (max ±1px phase error on 3x3 mosaic at any resolution!) -> top-8 -> 1px fine NCC
     let mut coarse_peaks: Vec<(f32, usize, usize)> = Vec::new();
-    for y in (y0..=y1.saturating_sub(sz_h * 2)).step_by(4) {
-        for x in (8..=x1.saturating_sub(sz_h * 2)).step_by(4) {
+    for y in (y0..=y1.saturating_sub(sz_h * 2)).step_by(2) {
+        for x in (8..=x1.saturating_sub(sz_h * 2)).step_by(2) {
             let mut sum = 0.0f32;
             for ty in 0..sz_h {
                 let row = (y + ty * 2) * w + x;
@@ -911,11 +917,11 @@ fn find_bag_landmark(gray: &[u8], w: usize, h: usize, scale: f32, lm: &LandmarkS
                     dot += d * tmpl_half[ty * sz_h + tx];
                 }
             }
-            if nsq < 400.0 {
+            if nsq < 320.0 {
                 continue;
             }
             let ncc = dot / nsq.sqrt();
-            if ncc >= 0.46 {
+            if ncc >= 0.36 {
                 coarse_peaks.push((ncc, x, y));
             }
         }
@@ -925,7 +931,7 @@ fn find_bag_landmark(gray: &[u8], w: usize, h: usize, scale: f32, lm: &LandmarkS
     let mut best: Option<(f32, usize, usize)> = None;
     let mut checked = 0usize;
     for &(_, cx, cy) in &coarse_peaks {
-        if checked >= 6 {
+        if checked >= 8 {
             break;
         }
         if best.as_ref().is_some_and(|b| {
@@ -1855,5 +1861,83 @@ mod tests {
         assert_eq!(scan.safe_pocket_used, Some(1));
         assert!(scan.grids.iter().any(|g| g.region == "bag"));
         assert!(scan.grids.iter().any(|g| g.region == "safe_pocket"));
+    }
+
+    #[test]
+    fn test_detect_inventory_grids_at_qhd_2560x1440() {
+        let w = 2560usize;
+        let h = 1440usize;
+        let mut bgr = vec![14u8; w * h * 3];
+        let vspec = VisionSpec::default();
+        let sc = compute_ui_scale(w as i32, h as i32, &vspec);
+        let sw = (vspec.reference_slot_size as f32 * sc).round() as usize; // 107
+        let pitch = (vspec.reference_pitch as f32 * sc).round() as usize; // 112
+
+        let lm_x = (1000.0 * sc).round() as usize;
+        let lm_y = (480.0 * sc).round() as usize;
+        let tw = ((vspec.landmark.base_size as f32) * sc).round() as usize;
+        let (tmpl, sz) = synthesize_landmark_template(&vspec.landmark, tw);
+        let t_min = tmpl.iter().copied().fold(f32::INFINITY, f32::min);
+        let t_max = tmpl.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+        let t_span = (t_max - t_min).max(1e-5);
+        for ty in 0..sz {
+            for tx in 0..sz {
+                let norm = (tmpl[ty * sz + tx] - t_min) / t_span;
+                let v = (24.0 + norm * 206.0).round().clamp(0.0, 255.0) as u8;
+                let o = ((lm_y + ty) * w + (lm_x + tx)) * 3;
+                bgr[o] = v;
+                bgr[o + 1] = v;
+                bgr[o + 2] = v;
+            }
+        }
+
+        let draw_qhd_slot = |buf: &mut [u8], sx: usize, sy: usize, s: usize, fill_icon: bool| {
+            for t in 0..2usize {
+                for x in sx..(sx + s) {
+                    for &y in &[sy + t, sy + s - 1 - t] {
+                        let o = (y * w + x) * 3;
+                        buf[o] = 110;
+                        buf[o + 1] = 128;
+                        buf[o + 2] = 115;
+                    }
+                }
+                for y in sy..(sy + s) {
+                    for &x in &[sx + t, sx + s - 1 - t] {
+                        let o = (y * w + x) * 3;
+                        buf[o] = 110;
+                        buf[o + 1] = 128;
+                        buf[o + 2] = 115;
+                    }
+                }
+            }
+            if fill_icon {
+                for y in (sy + 26)..(sy + s - 26) {
+                    for x in (sx + 26)..(sx + s - 26) {
+                        let o = (y * w + x) * 3;
+                        buf[o] = 40;
+                        buf[o + 1] = 175;
+                        buf[o + 2] = 220;
+                    }
+                }
+            }
+        };
+
+        let bx0 = lm_x + sz / 2;
+        let by0 = lm_y + sz / 2 + ((29.0 * sc).round() as usize);
+        for r in 0..2usize {
+            for c in 0..6usize {
+                draw_qhd_slot(&mut bgr, bx0 + c * pitch, by0 + r * pitch, sw, r == 0 && c < 3);
+            }
+        }
+        let sp_y = by0 + 2 * pitch + ((112.0 * sc).round() as usize);
+        for c in 0..3usize {
+            draw_qhd_slot(&mut bgr, bx0 + c * pitch, sp_y, sw, c == 0);
+        }
+
+        let scan = detect_inventory_grids(&bgr, w, h, &vspec, false);
+        assert_eq!(scan.bag_capacity, Some(12), "QHD bag must detect all 12 slots");
+        assert_eq!(scan.bag_used, Some(3), "QHD bag must count 3 occupied slots");
+        assert_eq!(scan.safe_pocket_capacity, Some(3), "QHD safe_pocket must detect 3 slots");
+        assert_eq!(scan.safe_pocket_used, Some(1));
     }
 }

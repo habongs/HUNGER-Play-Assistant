@@ -1165,8 +1165,9 @@ fn is_radial_key_held(keys: &RisingKeyTracker, code: &str, alt_down: bool) -> bo
     }
 }
 
-fn render_radial_wheel_canvas(selected_sector: Option<usize>) -> NativeCanvas {
-    let size = 276i32;
+fn render_radial_wheel_canvas(selected_sector: Option<usize>, ui_scale: f32) -> NativeCanvas {
+    let sc = ui_scale.clamp(1.0, 1.65);
+    let size = (276.0 * sc).round() as i32;
     let mut cv = NativeCanvas::new(size, size);
     let c = size / 2;
     let items: [(&str, &str); 6] = [
@@ -1177,10 +1178,11 @@ fn render_radial_wheel_canvas(selected_sector: Option<usize>) -> NativeCanvas {
         ("[ 숙련·외형", "#C084FC"),
         ("Shift+F4 반영", "#34D399"),
     ];
+    let center_r = (32.0 * sc).round() as i32;
     cv.fill_circle(
         c,
         c,
-        32,
+        center_r,
         Rgba::from_hex("#081217", 232),
         Some(Rgba::from_hex("#53F291", 210)),
     );
@@ -1188,42 +1190,46 @@ fn render_radial_wheel_canvas(selected_sector: Option<usize>) -> NativeCanvas {
         Some(idx) => items[idx].0,
         None => "취소",
     };
-    let (ctw, _) = NativeCanvas::measure_text(center_lbl, 10, true);
+    let cf = (10.0 * sc).round() as i32;
+    let (ctw, cth) = NativeCanvas::measure_text(center_lbl, cf, true);
     cv.draw_text(
         (c - ctw / 2).max(4),
-        c - 6,
+        c - cth / 2,
         center_lbl,
-        10,
+        cf,
         true,
         Rgba::from_hex("#E2E8F0", 245),
     );
 
-    let rad = 92.0f32;
+    let rad = 92.0f32 * sc;
+    let lf = (11.0 * sc).round() as i32;
+    let ph = (26.0 * sc).round() as i32;
+    let min_pw = (74.0 * sc).round() as i32;
+    let pad_x = (16.0 * sc).round() as i32;
     for (idx, &(lbl, col)) in items.iter().enumerate() {
         let ang = (idx as f32) * (std::f32::consts::TAU / 6.0) - std::f32::consts::FRAC_PI_2;
         let nx = c + (ang.cos() * rad).round() as i32;
         let ny = c + (ang.sin() * rad).round() as i32;
         let is_sel = selected_sector == Some(idx);
-        let (tw, _) = NativeCanvas::measure_text(lbl, 11, true);
-        let pw = (tw + 16).max(74);
-        let ph = 26;
+        let (tw, th) = NativeCanvas::measure_text(lbl, lf, true);
+        let pw = (tw + pad_x).max(min_pw);
         cv.rounded_panel(
             (nx - pw / 2).clamp(2, size - pw - 2),
             (ny - ph / 2).clamp(2, size - ph - 2),
             pw,
             ph,
-            6,
+            (6.0 * sc).round() as i32,
             Rgba::from_hex(if is_sel { "#112830" } else { "#081217" }, if is_sel { 248 } else { 224 }),
             Some((
                 Rgba::from_hex(if is_sel { col } else { "#475569" }, 245),
-                if is_sel { 2 } else { 1 },
+                if is_sel { (2.0 * sc).round() as i32 } else { 1 },
             )),
         );
         cv.draw_text(
             (nx - tw / 2).clamp(6, size - tw - 6),
-            ny - 7,
+            ny - th / 2,
             lbl,
-            11,
+            lf,
             true,
             Rgba::from_hex(if is_sel { col } else { "#E2E8F0" }, 250),
         );
@@ -2448,8 +2454,8 @@ fn spawn_vision_worker_thread(
                             // Stage A (Map closed): ALWAYS check tiny central-right parchment ROI (`0.10-0.17 MB`)
                             // before ever touching a `6.22 MB` full-screen capture!
                             if !cur_map_vis {
-                                let ind_w = (bounds.w / 6).clamp(160, 380);
-                                let ind_h = (bounds.h / 6).clamp(100, 220);
+                                let ind_w = (bounds.w / 6).clamp(160, 640);
+                                let ind_h = (bounds.h / 6).clamp(100, 380);
                                 let ind_rect = ScreenRect {
                                     x: bounds.x + (bounds.w * 56 / 100) - ind_w / 2,
                                     y: bounds.y + (bounds.h / 2) - ind_h / 2,
@@ -3425,9 +3431,13 @@ pub fn spawn_native_overlay_thread(
                                     );
 
                                     let _ = cfg.compact_verdict;
+                                    let c_sc = ui_sc.clamp(1.0, 1.75);
                                     let has_swap = h.swap_line.is_some();
-                                    let cw = if has_swap { 408 } else { 376 };
-                                    let ch = if has_swap { 112 } else { 92 };
+                                    let cw = ((if has_swap { 408.0 } else { 376.0 }) * c_sc).round() as i32;
+                                    let ch = ((if has_swap { 112.0 } else { 92.0 }) * c_sc).round() as i32;
+                                    let pad = (10.0 * c_sc).round() as i32;
+                                    let f_head = (13.0 * c_sc).round() as i32;
+                                    let f_body = (11.0 * c_sc).round() as i32;
                                     let panel_bg = match cfg.hover_skin.as_str() {
                                         "glass" => Rgba::from_hex("#0D1B22", 214),
                                         "parchment" => Rgba::from_hex("#1E1A14", 244),
@@ -3439,9 +3449,12 @@ pub fn spawn_native_overlay_thread(
                                         0,
                                         cw,
                                         ch,
-                                        7,
+                                        (7.0 * c_sc).round() as i32,
                                         panel_bg,
-                                        Some((Rgba::from_hex(&h.ev.color_hex, 245), 2)),
+                                        Some((
+                                            Rgba::from_hex(&h.ev.color_hex, 245),
+                                            (2.0 * c_sc).round().clamp(2.0, 4.0) as i32,
+                                        )),
                                     );
                                     let head_prefix = if !h.ev.badge_short.is_empty() {
                                         format!("[{}] {}", h.ev.badge_short, h.ev.headline)
@@ -3449,10 +3462,10 @@ pub fn spawn_native_overlay_thread(
                                         h.ev.headline.clone()
                                     };
                                     c_cv.draw_text(
-                                        10,
-                                        7,
+                                        pad,
+                                        (7.0 * c_sc).round() as i32,
                                         &head_prefix,
-                                        13,
+                                        f_head,
                                         true,
                                         Rgba::from_hex(&h.ev.color_hex, 255),
                                     );
@@ -3481,13 +3494,13 @@ pub fn spawn_native_overlay_thread(
                                         format!(" · {}", tags_extra.join(" "))
                                     };
                                     c_cv.draw_text(
-                                        10,
-                                        28,
+                                        pad,
+                                        (28.0 * c_sc).round() as i32,
                                         &format!(
                                             "단가 {}{}{}{}",
                                             h.price_str, trader_part, h.slot_val_str, extra_str
                                         ),
-                                        11,
+                                        f_body,
                                         true,
                                         Rgba::from_hex("#7DD3FC", 245),
                                     );
@@ -3508,10 +3521,10 @@ pub fn spawn_native_overlay_thread(
                                         String::new()
                                     };
                                     c_cv.draw_text(
-                                        10,
-                                        48,
+                                        pad,
+                                        (48.0 * c_sc).round() as i32,
                                         &format!("창고 {stash_txt} · 가방 {bag_txt}{safe_txt}"),
-                                        11,
+                                        f_body,
                                         false,
                                         Rgba::from_hex("#D8E8EC", 238),
                                     );
@@ -3541,27 +3554,27 @@ pub fn spawn_native_overlay_thread(
                                         );
                                     }
                                     c_cv.draw_text(
-                                        10,
-                                        68,
+                                        pad,
+                                        (68.0 * c_sc).round() as i32,
                                         &detail_line,
-                                        11,
+                                        f_body,
                                         true,
                                         Rgba::from_hex("#FFFFFF", 248),
                                     );
                                     if let Some((ref sw_txt, ref sw_col)) = h.swap_line {
                                         c_cv.fill_rect(
-                                            10,
-                                            85,
-                                            cw - 20,
+                                            pad,
+                                            (85.0 * c_sc).round() as i32,
+                                            cw - pad * 2,
                                             1,
                                             Rgba::from_hex("#334155", 170),
                                         );
                                         let short_sw: String = sw_txt.chars().take(46).collect();
                                         c_cv.draw_text(
-                                            10,
-                                            90,
+                                            pad,
+                                            (90.0 * c_sc).round() as i32,
                                             &short_sw,
-                                            11,
+                                            f_body,
                                             true,
                                             Rgba::from_hex(sw_col, 250),
                                         );
@@ -3718,7 +3731,10 @@ pub fn spawn_native_overlay_thread(
                         {
                             let dx = (cx - rcx) as f32;
                             let dy = (cy - rcy) as f32;
-                            if dx * dx + dy * dy >= 34.0 * 34.0 {
+                            let r_sc =
+                                compute_ui_scale(bounds.w, bounds.h, &cfg.spec.vision).clamp(1.0, 1.65);
+                            let dead_r = 34.0 * r_sc;
+                            if dx * dx + dy * dy >= dead_r * dead_r {
                                 let ang = (dy.atan2(dx)
                                     + std::f32::consts::FRAC_PI_2
                                     + std::f32::consts::TAU)
@@ -3734,15 +3750,17 @@ pub fn spawn_native_overlay_thread(
                             let rsig = radial_selected.map(|s| s as u64 + 1).unwrap_or(0);
                             if rsig != last_radial_sig {
                                 last_radial_sig = rsig;
-                                let rcv = render_radial_wheel_canvas(radial_selected);
+                                let rcv = render_radial_wheel_canvas(radial_selected, r_sc);
+                                let rsz = rcv.width;
+                                let rhalf = rsz / 2;
                                 seq_gen += 1;
                                 let _ = compositor.upsert_bgra_bytes(
                                     "radial_wheel",
                                     ScreenRect {
-                                        x: rcx - 138,
-                                        y: rcy - 138,
-                                        w: 276,
-                                        h: 276,
+                                        x: rcx - rhalf,
+                                        y: rcy - rhalf,
+                                        w: rsz,
+                                        h: rsz,
                                     },
                                     248,
                                     true,
@@ -5419,12 +5437,13 @@ pub fn spawn_native_overlay_thread(
                     empty_grid_streak = 0;
                     last_full_draw_sig = 0;
 
-                    let s_factor: f32 = (bounds.h as f32 / 1080.0).clamp(0.55_f32, 2.2_f32);
+                    let s_factor: f32 =
+                        compute_ui_scale(bounds.w, bounds.h, &cfg.spec.vision).clamp(0.55_f32, 2.2_f32);
                     let strip_w =
                         ((bounds.w as f32 * 0.46).round() as i32).clamp(260, bounds.w - 20);
                     let strip_x = bounds.x + (bounds.w - strip_w) / 2;
                     let strip_y_off = ((bounds.h as f32 * 0.012).round() as i32).max(4);
-                    let strip_h = ((bounds.h as f32 * 0.080).round() as i32).clamp(36, 120);
+                    let strip_h = ((bounds.h as f32 * 0.085).round() as i32).clamp(36, 260);
                     let cap_rect = ScreenRect {
                         x: strip_x,
                         y: bounds.y + strip_y_off,
@@ -5646,10 +5665,17 @@ pub fn spawn_native_overlay_thread(
                         }
 
                         let t_render = Instant::now();
+                        let c_sc = s_factor.clamp(1.0, 1.75);
+                        let f_pill = (11.0 * c_sc).round() as i32;
+                        let f_edge = (10.0 * c_sc).round() as i32;
+                        let chev_h = (7.0 * c_sc).round() as i32;
+                        let pill_y = chev_h + 1;
+                        let pill_h = (21.0 * c_sc).round() as i32;
+                        let edge_h = (19.0 * c_sc).round() as i32;
                         compass_canvas.resize_or_clear(hud_w, hud_h);
                         if let Some(ref txt) = center_pill_text {
-                            let (tw, _) = glyph_cache.measure(txt, 11, true);
-                            let pw = (tw + 16).min(hud_w - 4);
+                            let (tw, th) = glyph_cache.measure(txt, f_pill, true);
+                            let pw = (tw + (16.0 * c_sc).round() as i32).min(hud_w - 4);
                             let x0 = (cx - pw / 2).clamp(2, (hud_w - pw - 2).max(2));
                             let bcol = if !cfg.player_pos_known && cfg.has_any_map_targets {
                                 "#FBBF24"
@@ -5658,86 +5684,86 @@ pub fn spawn_native_overlay_thread(
                             };
                             compass_canvas.rounded_panel(
                                 x0,
-                                8,
+                                pill_y,
                                 pw,
-                                20,
-                                5,
+                                pill_h,
+                                (5.0 * c_sc).round() as i32,
                                 Rgba::from_hex("#091217", 182),
                                 Some((Rgba::from_hex(bcol, 175), 1)),
                             );
                             glyph_cache.draw(
                                 &mut compass_canvas,
-                                x0 + 8,
-                                10,
+                                x0 + (pw - tw) / 2,
+                                pill_y + (pill_h - th) / 2,
                                 txt,
-                                11,
+                                f_pill,
                                 true,
                                 Rgba::from_hex("#E6F3F7", 238),
                             );
                         } else {
                             // Draw compact off-screen edge arrows first (under in-FOV pills)
                             if let Some((_, ref lp, ref lcol)) = left_edge_pill {
-                                let (tw, _) = glyph_cache.measure(lp, 10, true);
-                                let pw = (tw + 10).min(hud_w / 3);
+                                let (tw, th) = glyph_cache.measure(lp, f_edge, true);
+                                let pw = (tw + (10.0 * c_sc).round() as i32).min(hud_w / 3);
                                 compass_canvas.rounded_panel(
                                     4,
-                                    9,
+                                    pill_y + 1,
                                     pw,
-                                    19,
-                                    4,
+                                    edge_h,
+                                    (4.0 * c_sc).round() as i32,
                                     Rgba::from_hex("#091217", 188),
                                     Some((Rgba::from_hex(lcol, 200), 1)),
                                 );
                                 glyph_cache.draw(
                                     &mut compass_canvas,
-                                    9,
-                                    11,
+                                    4 + (pw - tw) / 2,
+                                    pill_y + 1 + (edge_h - th) / 2,
                                     lp,
-                                    10,
+                                    f_edge,
                                     true,
                                     Rgba::from_hex(lcol, 240),
                                 );
                             }
                             if let Some((_, ref rp, ref rcol)) = right_edge_pill {
-                                let (tw, _) = glyph_cache.measure(rp, 10, true);
-                                let pw = (tw + 10).min(hud_w / 3);
+                                let (tw, th) = glyph_cache.measure(rp, f_edge, true);
+                                let pw = (tw + (10.0 * c_sc).round() as i32).min(hud_w / 3);
                                 let rx0 = (hud_w - pw - 4).max(4);
                                 compass_canvas.rounded_panel(
                                     rx0,
-                                    9,
+                                    pill_y + 1,
                                     pw,
-                                    19,
-                                    4,
+                                    edge_h,
+                                    (4.0 * c_sc).round() as i32,
                                     Rgba::from_hex("#091217", 188),
                                     Some((Rgba::from_hex(rcol, 200), 1)),
                                 );
                                 glyph_cache.draw(
                                     &mut compass_canvas,
-                                    rx0 + 5,
-                                    11,
+                                    rx0 + (pw - tw) / 2,
+                                    pill_y + 1 + (edge_h - th) / 2,
                                     rp,
-                                    10,
+                                    f_edge,
                                     true,
                                     Rgba::from_hex(rcol, 240),
                                 );
                             }
                             for (px, aligned, pill, col_hex) in &visible_pills {
-                                let (tw, _) = glyph_cache.measure(pill, 11, *aligned);
-                                let pw = tw + 12;
+                                let (tw, th) = glyph_cache.measure(pill, f_pill, *aligned);
+                                let pw = tw + (12.0 * c_sc).round() as i32;
                                 let x0 = (*px - pw / 2).clamp(2, (hud_w - pw - 2).max(2));
                                 compass_canvas.draw_up_chevron(
                                     (*px).clamp(4, hud_w - 5),
                                     1,
-                                    7,
+                                    chev_h,
                                     Rgba::from_hex(col_hex, 240),
                                     *aligned,
                                 );
                                 compass_canvas.rounded_panel(
                                     x0,
-                                    8,
+                                    pill_y,
                                     pw,
-                                    21,
-                                    5,
+                                    pill_h,
+                                    (5.0 * c_sc).round() as i32,
                                     Rgba::from_hex(
                                         if *aligned { "#0D1F18" } else { "#091217" },
                                         205,
@@ -5752,10 +5778,10 @@ pub fn spawn_native_overlay_thread(
                                 );
                                 glyph_cache.draw(
                                     &mut compass_canvas,
-                                    x0 + 6,
-                                    11,
+                                    x0 + (pw - tw) / 2,
+                                    pill_y + (pill_h - th) / 2,
                                     pill,
-                                    11,
+                                    f_pill,
                                     *aligned,
                                     Rgba::from_hex("#FFFFFF", 245),
                                 );
@@ -5924,6 +5950,12 @@ pub fn spawn_native_overlay_thread(
                     }
                 } else if full_sig != last_full_draw_sig {
                     last_full_draw_sig = full_sig;
+                    let fs_sc =
+                        compute_ui_scale(bounds.w, bounds.h, &cfg.spec.vision).clamp(1.0, 1.75);
+                    let stroke_w = (2.0 * fs_sc).round().clamp(2.0, 4.0) as i32;
+                    let tag_font = (10.0 * fs_sc).round() as i32;
+                    let tag_ph = (16.0 * fs_sc).round() as i32;
+                    let tag_pad = (3.0 * fs_sc).round() as i32;
                     let mut cv = NativeCanvas::new(bounds.w, bounds.h);
                     for mk in &cached_slot_marks {
                         let abs_rc = ScreenRect {
@@ -5944,27 +5976,27 @@ pub fn spawn_native_overlay_thread(
                             mk.rect.y + 1,
                             mk.rect.w - 2,
                             mk.rect.h - 2,
-                            2,
+                            stroke_w,
                             col,
                         );
-                        let (tw, _) = NativeCanvas::measure_text(&mk.tag, 10, true);
-                        let pw = (tw + 8).max(18);
-                        let ph = 16;
+                        let (tw, th) = NativeCanvas::measure_text(&mk.tag, tag_font, true);
+                        let pw = (tw + (8.0 * fs_sc).round() as i32)
+                            .max((18.0 * fs_sc).round() as i32);
                         let bg_a = ((mk.alpha as u16 * 225) / 255).clamp(70, 232) as u8;
                         cv.rounded_panel(
-                            mk.rect.x + 3,
-                            mk.rect.y + 3,
+                            mk.rect.x + tag_pad,
+                            mk.rect.y + tag_pad,
                             pw,
-                            ph,
-                            3,
+                            tag_ph,
+                            (3.0 * fs_sc).round() as i32,
                             Rgba::from_hex("#0C161B", bg_a),
                             Some((col, 1)),
                         );
                         cv.draw_text(
-                            mk.rect.x + 3 + (pw - tw) / 2,
-                            mk.rect.y + 4,
+                            mk.rect.x + tag_pad + (pw - tw) / 2,
+                            mk.rect.y + tag_pad + (tag_ph - th) / 2,
                             &mk.tag,
-                            10,
+                            tag_font,
                             true,
                             col,
                         );

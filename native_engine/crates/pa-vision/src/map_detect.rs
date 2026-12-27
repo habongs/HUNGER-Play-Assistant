@@ -1859,13 +1859,15 @@ fn detect_crimson_player_arrow(
     if gw < 10 || gh < 10 {
         return None;
     }
+    let ui_s = ((w as f32 / 1920.0).min(h as f32 / 1080.0)).clamp(0.65, 2.5);
+    let mask_pad = (3.0 * ui_s).round() as i32;
     let has_masks = !overlay_mask_rects.is_empty();
     let mut red_mask = vec![0u8; gw * gh];
     for gy in 0..gh {
         let yy = y0 + gy * 2;
         for gx in 0..gw {
             let xx = x0 + gx * 2;
-            if has_masks && point_in_any_rect_pad(xx as i32, yy as i32, overlay_mask_rects, 3) {
+            if has_masks && point_in_any_rect_pad(xx as i32, yy as i32, overlay_mask_rects, mask_pad) {
                 continue;
             }
             let o = (yy * w + xx) * 3;
@@ -1915,9 +1917,11 @@ fn detect_crimson_player_arrow(
             }
             let bw = rx - lx + 1;
             let bh = by - ty + 1;
-            if (5..=220).contains(&cnt)
-                && bw <= 32
-                && bh <= 32
+            let max_cnt = ((220.0 * ui_s * ui_s).round() as usize).max(220);
+            let max_box = ((32.0 * ui_s).round() as usize).max(32);
+            if (5..=max_cnt).contains(&cnt)
+                && bw <= max_box
+                && bh <= max_box
                 && best_cluster.as_ref().map_or(true, |b| cnt > b.0)
             {
                 best_cluster = Some((cnt, sx_acc / (cnt as f64), sy_acc / (cnt as f64)));
@@ -2294,5 +2298,44 @@ mod tests {
             "expected player arrow near (0.30, 0.40), got {:?}",
             found
         );
+
+        // Verify large zoomed player arrow on QHD (2560x1440) and 4K (3840x2160) is NOT rejected by FHD pixel caps!
+        for (rw, rh, arrow_half) in [(2560usize, 1440usize, 18usize), (3840usize, 2160usize, 24usize)] {
+            let mut buf = vec![0u8; rw * rh * 3];
+            for i in 0..(rw * rh) {
+                buf[i * 3] = 128;
+                buf[i * 3 + 1] = 148;
+                buf[i * 3 + 2] = 164;
+            }
+            let pr = ScreenRect {
+                x: (rw / 5) as i32,
+                y: 60,
+                w: (rw * 3 / 5) as i32,
+                h: (rh - 120) as i32,
+            };
+            let qcam = MapViewCamera {
+                tx: pr.x as f64,
+                ty: pr.y as f64,
+                sx: pr.w as f64,
+                sy: pr.h as f64,
+                score: 0.9,
+            };
+            let (qax, qay) = qcam.project(0.42, 0.58);
+            for y in (qay as usize - arrow_half)..=(qay as usize + arrow_half) {
+                for x in (qax as usize - arrow_half)..=(qax as usize + arrow_half) {
+                    let o = (y * rw + x) * 3;
+                    buf[o] = 40;
+                    buf[o + 1] = 35;
+                    buf[o + 2] = 178;
+                }
+            }
+            let qfound = detect_crimson_player_arrow(&buf, rw, rh, pr, &qcam, &[])
+                .unwrap_or_else(|| panic!("Must detect zoomed crimson arrow at {rw}x{rh}"));
+            assert!(
+                (qfound.0 - 0.42).abs() <= 0.03 && (qfound.1 - 0.58).abs() <= 0.03,
+                "arrow mismatch at {rw}x{rh}: {:?}",
+                qfound
+            );
+        }
     }
 }

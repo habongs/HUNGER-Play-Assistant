@@ -853,9 +853,10 @@ fn detect_mastery_tile_rows(bgr: &[u8], w: usize, h: usize) -> Vec<Vec<ScreenRec
         }
     }
 
-    // BFS connected components
-    let min_s = ((h as f32 * 0.072).round() as i32).max(36);
-    let max_s = (h as f32 * 0.125).round() as i32;
+    // BFS connected components (shortest-side UI height handles 16:9, 16:10, and 21:9 cleanly)
+    let ui_h = (h as f32).min(w as f32 * 9.0 / 16.0);
+    let min_s = ((ui_h * 0.072).round() as i32).max(36);
+    let max_s = (ui_h * 0.125).round() as i32;
     let max_tile_bot = (h * 885 / 1000) as i32;
     let mut vis = vec![false; rw * rh];
     let mut stack = Vec::with_capacity(512);

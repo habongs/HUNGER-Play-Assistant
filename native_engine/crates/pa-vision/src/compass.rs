@@ -13,6 +13,7 @@ const FULL_360_CANON: f32 = STEP_45_CANON * 8.0; // 498.88 px
 const GLYPH_H: usize = 20;
 const GLYPH_W: usize = 28;
 const CARDINALS_KO: [&str; 8] = ["북", "북동", "동", "남동", "남", "남서", "서", "북서"];
+const CARDINALS_EN: [&str; 8] = ["N", "NE", "E", "SE", "S", "SW", "W", "NW"];
 
 #[derive(Clone, Debug)]
 pub struct NativeCompassReading {
@@ -29,9 +30,145 @@ pub fn heading_to_cardinal_ko(deg: f32) -> &'static str {
     CARDINALS_KO[idx]
 }
 
+fn build_packed_glyph_bank(labels: [&str; 8]) -> Vec<[f32; 8]> {
+    let mut glyphs = Vec::with_capacity(8);
+    for lbl in labels {
+        let mut cv = NativeCanvas::new(GLYPH_W as i32, GLYPH_H as i32);
+        let font_px = if lbl.chars().count() == 1 { 13 } else { 11 };
+        let (tw, th) = NativeCanvas::measure_text(lbl, font_px, true);
+        let tx = ((GLYPH_W as i32 - tw) / 2).max(1);
+        let ty = ((GLYPH_H as i32 - th) / 2).max(1);
+        cv.draw_text(tx, ty, lbl, font_px, true, Rgba::new(255, 255, 255, 255));
+
+        let mut v = Vec::with_capacity(GLYPH_W * GLYPH_H);
+        for i in 0..(GLYPH_W * GLYPH_H) {
+            v.push(cv.bgra[i * 4 + 3] as f32);
+        }
+        let mean = v.iter().sum::<f32>() / (v.len() as f32);
+        let mut sq = 0.0f32;
+        for x in &mut v {
+            *x -= mean;
+            sq += (*x) * (*x);
+        }
+        let inv = 1.0 / sq.sqrt().max(1e-3);
+        for x in &mut v {
+            *x *= inv;
+        }
+        glyphs.push(v);
+    }
+    let mut packed = vec![[0.0f32; 8]; GLYPH_W * GLYPH_H];
+    for (px_i, slot) in packed.iter_mut().enumerate() {
+        for k in 0..8 {
+            slot[k] = glyphs[k][px_i];
+        }
+    }
+    packed
+}
+
+fn vote_glyph_bank(
+    ridge_img: &[f32],
+    target_w: usize,
+    target_h: usize,
+    packed_glyphs: &[[f32; 8]],
+    prev_heading: Option<f32>,
+) -> (usize, f32) {
+    let nx = target_w - GLYPH_W;
+    let ny = (target_h - GLYPH_H).max(1);
+    let cx_c = target_w as f32 * 0.5;
+    let px_per_deg_c = FULL_360_CANON / 360.0;
+    let max_off = (cx_c - GLYPH_W as f32 * 0.5).min(86.0 * px_per_deg_c);
+    let x_lo = ((cx_c - max_off - GLYPH_W as f32 * 0.5).floor() as isize - 1).max(0) as usize;
+    let x_hi = (((cx_c + max_off - GLYPH_W as f32 * 0.5).ceil() as isize + 2).max(0) as usize)
+        .min(nx);
+    let mut ncc_x = vec![[0.0f32; 8]; nx];
+
+    for xi in x_lo..x_hi {
+        let mut max_k = [-0.1f32; 8];
+        for yi in 0..ny {
+            let mut win = [0.0f32; GLYPH_W * GLYPH_H];
+            let mut sum = 0.0f32;
+            for gy in 0..GLYPH_H {
+                let row_off = (yi + gy) * target_w + xi;
+                let win_off = gy * GLYPH_W;
+                for gx in 0..GLYPH_W {
+                    let val = ridge_img[row_off + gx];
+                    win[win_off + gx] = val;
+                    sum += val;
+                }
+            }
+            let mean = sum / ((GLYPH_W * GLYPH_H) as f32);
+            let mut sq = 0.0f32;
+            for v in &mut win {
+                *v -= mean;
+                sq += (*v) * (*v);
+            }
+            let std = sq.sqrt();
+            if std < 12.0 {
+                continue;
+            }
+            let inv = 1.0 / std;
+            let mut dots = [0.0f32; 8];
+            for (&w_val, g8) in win.iter().zip(packed_glyphs.iter()) {
+                for k in 0..8 {
+                    dots[k] += w_val * g8[k];
+                }
+            }
+            for k in 0..8 {
+                let dot = dots[k] * inv;
+                if dot > max_k[k] {
+                    max_k[k] = dot;
+                }
+            }
+        }
+        ncc_x[xi] = max_k;
+    }
+
+    let mut best_bi = 0usize;
+    let mut best_score = -1.0f32;
+    let mut best_raw = -1.0f32;
+
+    for bi in 0..720usize {
+        let cand_deg = bi as f32 * 0.5;
+        let mut w_sum = 0.0f32;
+        let mut v_sum = 0.0f32;
+        for k in 0..8 {
+            let k_deg = k as f32 * 45.0;
+            let d_ang = ((k_deg - cand_deg + 180.0).rem_euclid(360.0)) - 180.0;
+            let gx = cx_c + d_ang * px_per_deg_c;
+            if (gx - cx_c).abs() <= max_off {
+                let xi = (gx - GLYPH_W as f32 * 0.5).round() as isize;
+                if xi >= 0 && (xi as usize) < nx {
+                    let w = (((gx - cx_c) / max_off.max(1.0)).clamp(-1.0, 1.0)
+                        * (std::f32::consts::PI * 0.40))
+                        .cos();
+                    v_sum += ncc_x[xi as usize][k] * w;
+                    w_sum += w;
+                }
+            }
+        }
+        if w_sum > 1e-3 {
+            let raw = v_sum / w_sum;
+            let prior = if let Some(prev) = prev_heading {
+                let d = ((cand_deg - prev + 180.0).rem_euclid(360.0)) - 180.0;
+                0.06 * (-((d / 28.0).powi(2))).exp()
+            } else {
+                0.0
+            };
+            let sc = raw + prior;
+            if sc > best_score {
+                best_score = sc;
+                best_raw = raw;
+                best_bi = bi;
+            }
+        }
+    }
+    (best_bi, best_raw)
+}
+
 pub struct CompassPanoramaDetector {
-    /// 8 zero-mean unit-norm `20 x 28` glyph templates packed per pixel `[f32; 8]` for cache-local SIMD dot product
-    packed_glyphs: Vec<[f32; 8]>,
+    /// Korean (`북..북서`) & English (`N..NW`) zero-mean unit-norm `20 x 28` glyph banks packed per pixel `[f32; 8]`
+    packed_ko: Vec<[f32; 8]>,
+    packed_en: Vec<[f32; 8]>,
 }
 
 impl Default for CompassPanoramaDetector {
@@ -42,38 +179,10 @@ impl Default for CompassPanoramaDetector {
 
 impl CompassPanoramaDetector {
     pub fn new() -> Self {
-        let mut ko_glyphs = Vec::with_capacity(8);
-        for lbl in CARDINALS_KO {
-            let mut cv = NativeCanvas::new(GLYPH_W as i32, GLYPH_H as i32);
-            let font_px = if lbl.chars().count() == 1 { 13 } else { 11 };
-            let (tw, th) = NativeCanvas::measure_text(lbl, font_px, true);
-            let tx = ((GLYPH_W as i32 - tw) / 2).max(1);
-            let ty = ((GLYPH_H as i32 - th) / 2).max(1);
-            cv.draw_text(tx, ty, lbl, font_px, true, Rgba::new(255, 255, 255, 255));
-
-            let mut v = Vec::with_capacity(GLYPH_W * GLYPH_H);
-            for i in 0..(GLYPH_W * GLYPH_H) {
-                v.push(cv.bgra[i * 4 + 3] as f32);
-            }
-            let mean = v.iter().sum::<f32>() / (v.len() as f32);
-            let mut sq = 0.0f32;
-            for x in &mut v {
-                *x -= mean;
-                sq += (*x) * (*x);
-            }
-            let inv = 1.0 / sq.sqrt().max(1e-3);
-            for x in &mut v {
-                *x *= inv;
-            }
-            ko_glyphs.push(v);
+        Self {
+            packed_ko: build_packed_glyph_bank(CARDINALS_KO),
+            packed_en: build_packed_glyph_bank(CARDINALS_EN),
         }
-        let mut packed_glyphs = vec![[0.0f32; 8]; GLYPH_W * GLYPH_H];
-        for (px_i, slot) in packed_glyphs.iter_mut().enumerate() {
-            for k in 0..8 {
-                slot[k] = ko_glyphs[k][px_i];
-            }
-        }
-        Self { packed_glyphs }
     }
 
     pub fn detect_heading(
@@ -89,14 +198,19 @@ impl CompassPanoramaDetector {
         if sw < 160 || sh < 24 || strip_bgr.len() < sw * sh * 3 {
             return None;
         }
-        let s_factor = (full_h as f32 / 1080.0).clamp(0.55, 2.2);
+        // Shortest-side UI scale matches 16:9 (FHD/QHD/4K), 16:10 (2560x1600), and 21:9 (3440x1440)
+        let s_factor = ((full_w as f32 / 1920.0).min(full_h as f32 / 1080.0)).clamp(0.55, 2.2);
 
-        // 1. Bilateral vertical-ridge horizontal compass line detector
+        // 1. Scale-adaptive bilateral vertical-ridge horizontal compass line detector
+        //    (`off = 2` at FHD, `3` at QHD, `4` at 4K so 2-4px thick hairlines never cancel themselves!)
+        let off = (2.0 * s_factor).round().clamp(2.0, 5.0) as usize;
         let y0 = ((full_h as f32 * 0.055).round() as i32 - strip_y_offset).max(0) as usize;
-        let y1 = (((full_h as f32 * 0.089).round() as i32 - strip_y_offset).max(y0 as i32 + 8) as usize).min(sh);
+        let y1 = (((full_h as f32 * 0.092).round() as i32 - strip_y_offset)
+            .max(y0 as i32 + (off as i32) * 2 + 4) as usize)
+            .min(sh);
         let lx0 = (sw * 15) / 100;
         let lx1 = ((sw * 85) / 100).max(lx0 + 40).min(sw);
-        if y1.saturating_sub(y0) < 6 || lx1.saturating_sub(lx0) < 40 {
+        if y1 <= y0 + off * 2 || lx1.saturating_sub(lx0) < 40 {
             return None;
         }
 
@@ -104,13 +218,13 @@ impl CompassPanoramaDetector {
         let mut peak_line = -1.0f32;
         let mut best_cov = 0.0f32;
         let span_w = lx1 - lx0;
-        for r in (y0 + 2)..(y1 - 2) {
+        for r in (y0 + off)..(y1 - off) {
             let mut sum = 0.0f32;
             let mut hits = 0usize;
             for x in lx0..lx1 {
                 let g_c = strip_bgr[(r * sw + x) * 3 + 1] as f32;
-                let g_up = strip_bgr[((r - 2) * sw + x) * 3 + 1] as f32;
-                let g_dn = strip_bgr[((r + 2) * sw + x) * 3 + 1] as f32;
+                let g_up = strip_bgr[((r - off) * sw + x) * 3 + 1] as f32;
+                let g_dn = strip_bgr[((r + off) * sw + x) * 3 + 1] as f32;
                 let ridge = (g_c - g_up).min(g_c - g_dn);
                 sum += ridge;
                 if ridge > 4.5 {
@@ -156,99 +270,15 @@ impl CompassPanoramaDetector {
             }
         }
 
-        // Precompute sliding `(GLYPH_H x GLYPH_W)` NCC strictly within the voting reach (`x_lo..x_hi`)
-        let nx = target_w - GLYPH_W;
-        let ny = (target_h - GLYPH_H).max(1);
-        let cx_c = target_w as f32 * 0.5;
-        let px_per_deg_c = FULL_360_CANON / 360.0;
-        let max_off = (cx_c - GLYPH_W as f32 * 0.5).min(86.0 * px_per_deg_c);
-        let x_lo = ((cx_c - max_off - GLYPH_W as f32 * 0.5).floor() as isize - 1).max(0) as usize;
-        let x_hi = (((cx_c + max_off - GLYPH_W as f32 * 0.5).ceil() as isize + 2).max(0) as usize)
-            .min(nx);
-        let mut ncc_x = vec![[0.0f32; 8]; nx];
-
-        for xi in x_lo..x_hi {
-            let mut max_k = [-0.1f32; 8];
-            for yi in 0..ny {
-                let mut win = [0.0f32; GLYPH_W * GLYPH_H];
-                let mut sum = 0.0f32;
-                for gy in 0..GLYPH_H {
-                    let row_off = (yi + gy) * target_w + xi;
-                    let win_off = gy * GLYPH_W;
-                    for gx in 0..GLYPH_W {
-                        let val = ridge_img[row_off + gx];
-                        win[win_off + gx] = val;
-                        sum += val;
-                    }
-                }
-                let mean = sum / ((GLYPH_W * GLYPH_H) as f32);
-                let mut sq = 0.0f32;
-                for v in &mut win {
-                    *v -= mean;
-                    sq += (*v) * (*v);
-                }
-                let std = sq.sqrt();
-                if std < 12.0 {
-                    continue;
-                }
-                let inv = 1.0 / std;
-                let mut dots = [0.0f32; 8];
-                for (&w_val, g8) in win.iter().zip(self.packed_glyphs.iter()) {
-                    for k in 0..8 {
-                        dots[k] += w_val * g8[k];
-                    }
-                }
-                for k in 0..8 {
-                    let dot = dots[k] * inv;
-                    if dot > max_k[k] {
-                        max_k[k] = dot;
-                    }
-                }
-            }
-            ncc_x[xi] = max_k;
-        }
-
-        // 720-candidate (0.5° step) lattice vote
-
-        let mut best_bi = 0usize;
-        let mut best_score = -1.0f32;
-        let mut best_raw = -1.0f32;
-
-        for bi in 0..720usize {
-            let cand_deg = bi as f32 * 0.5;
-            let mut w_sum = 0.0f32;
-            let mut v_sum = 0.0f32;
-            for k in 0..8 {
-                let k_deg = k as f32 * 45.0;
-                let d_ang = ((k_deg - cand_deg + 180.0).rem_euclid(360.0)) - 180.0;
-                let gx = cx_c + d_ang * px_per_deg_c;
-                if (gx - cx_c).abs() <= max_off {
-                    let xi = (gx - GLYPH_W as f32 * 0.5).round() as isize;
-                    if xi >= 0 && (xi as usize) < nx {
-                        let w = (((gx - cx_c) / max_off.max(1.0)).clamp(-1.0, 1.0)
-                            * (std::f32::consts::PI * 0.40))
-                            .cos();
-                        v_sum += ncc_x[xi as usize][k] * w;
-                        w_sum += w;
-                    }
-                }
-            }
-            if w_sum > 1e-3 {
-                let raw = v_sum / w_sum;
-                if raw > best_raw {
-                    best_raw = raw;
-                }
-                let prior = if let Some(prev) = prev_heading {
-                    let d = ((cand_deg - prev + 180.0).rem_euclid(360.0)) - 180.0;
-                    0.06 * (-((d / 28.0).powi(2))).exp()
-                } else {
-                    0.0
-                };
-                let sc = raw + prior;
-                if sc > best_score {
-                    best_score = sc;
-                    best_bi = bi;
-                }
+        // Primary Korean bank vote; automatically fall back to English (`N..NW`) when confidence < 0.45
+        let (mut best_bi, mut best_raw) =
+            vote_glyph_bank(&ridge_img, target_w, target_h, &self.packed_ko, prev_heading);
+        if best_raw < 0.45 {
+            let (en_bi, en_raw) =
+                vote_glyph_bank(&ridge_img, target_w, target_h, &self.packed_en, prev_heading);
+            if en_raw > best_raw + 0.03 {
+                best_bi = en_bi;
+                best_raw = en_raw;
             }
         }
 
@@ -256,7 +286,6 @@ impl CompassPanoramaDetector {
             return None;
         }
         let heading = (best_bi as f32 * 0.5).rem_euclid(360.0);
-        let _ = full_w;
         Some(NativeCompassReading {
             heading_deg: heading,
             cardinal_ko: heading_to_cardinal_ko(heading),
@@ -264,5 +293,82 @@ impl CompassPanoramaDetector {
             baseline_y,
             px_per_deg: 2.7718 * s_factor,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn synth_compass_strip(
+        full_w: i32,
+        full_h: i32,
+        true_deg: f32,
+        english: bool,
+    ) -> (Vec<u8>, usize, usize, i32) {
+        let s_factor = ((full_w as f32 / 1920.0).min(full_h as f32 / 1080.0)).clamp(0.55, 2.2);
+        let sw = ((full_w as f32 * 0.46).round() as usize).max(260);
+        let strip_y_off = ((full_h as f32 * 0.012).round() as i32).max(4);
+        let sh = ((full_h as f32 * 0.085).round() as usize).clamp(36, 260);
+        let mut cv = NativeCanvas::new(sw as i32, sh as i32);
+        cv.fill_rect(0, 0, sw as i32, sh as i32, Rgba::new(22, 26, 28, 255));
+        let base_r = ((full_h as f32 * 0.074).round() as i32 - strip_y_off).clamp(24, sh as i32 - 6);
+        let line_h = (s_factor.round() as i32).clamp(1, 3);
+        cv.fill_rect(
+            (sw * 12 / 100) as i32,
+            base_r,
+            (sw * 76 / 100) as i32,
+            line_h,
+            Rgba::new(220, 224, 226, 255),
+        );
+        let labels = if english { CARDINALS_EN } else { CARDINALS_KO };
+        let px_per_deg = 2.7718 * s_factor;
+        let cx = sw as f32 * 0.5;
+        let band_h = (38.0 * s_factor).round() as i32;
+        for (k, &lbl) in labels.iter().enumerate() {
+            let d_ang = ((k as f32 * 45.0 - true_deg + 180.0).rem_euclid(360.0)) - 180.0;
+            if d_ang.abs() <= 80.0 {
+                let gx = (cx + d_ang * px_per_deg).round() as i32;
+                let base_f = if lbl.chars().count() == 1 { 26.0 } else { 22.0 };
+                let fpx = (base_f * s_factor).round() as i32;
+                let (tw, th) = NativeCanvas::measure_text(lbl, fpx, true);
+                cv.draw_text(
+                    gx - tw / 2,
+                    (base_r - band_h / 2 - th / 2).max(2),
+                    lbl,
+                    fpx,
+                    true,
+                    Rgba::new(245, 245, 245, 255),
+                );
+            }
+        }
+        let mut bgr = Vec::with_capacity(sw * sh * 3);
+        for px in cv.bgra.chunks_exact(4).take(sw * sh) {
+            bgr.push(px[0]);
+            bgr.push(px[1]);
+            bgr.push(px[2]);
+        }
+        (bgr, sw, sh, strip_y_off)
+    }
+
+    #[test]
+    fn test_compass_detects_qhd_korean_and_4k_english_thick_hairlines() {
+        let det = CompassPanoramaDetector::new();
+        for (fw, fh, deg, en) in [
+            (2560, 1440, 135.0, false),
+            (3440, 1440, 270.0, false),
+            (3840, 2160, 45.0, true),
+        ] {
+            let (bgr, sw, sh, yoff) = synth_compass_strip(fw, fh, deg, en);
+            let r = det
+                .detect_heading(&bgr, sw, sh, fw, fh, yoff, None)
+                .unwrap_or_else(|| panic!("Compass failed at {fw}x{fh} en={en} deg={deg}"));
+            let err = ((r.heading_deg - deg + 180.0).rem_euclid(360.0) - 180.0).abs();
+            assert!(
+                err <= 4.0,
+                "Compass error too large at {fw}x{fh} en={en}: got {} vs {deg} (err={err})",
+                r.heading_deg
+            );
+        }
     }
 }

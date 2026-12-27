@@ -1,5 +1,20 @@
 # 변경 이력
 
+## v4.7.2-native (QHD·울트라와이드·4K·16:10 9개 서브시스템 전수 감사 & 추가 6대 버그 완결: 나침반 4K 높이/두꺼운 가로선/영문 `N..NW` · 지도 QHD/4K 빨간 화살표 · 가방 랜드마크 `step_by(2)` 위상 누락 수정 · 호버 카드/슬롯 태그/나침반/라디얼 휠 비례 스케일링 · `F5`/`[` QHD·4K 최적화) — 2026-12-28
+
+- **상단 나침반 QHD/4K/16:10 & 영문(`N..NW`) 전면 보강 (`pa-vision/src/compass.rs`, `pa-app/src/overlay_runtime.rs`)**:
+  - `strip_h` 상한을 `120 → 260px`로 확장해 4K(`2160p`)에서 나침반 바가 캡처 하단 밖으로 잘리던 치명 버그를 해소했습니다.
+  - 가로선 검출 간격을 고정 `±2px`에서 스케일 비례 `off = (2·s).clamp(2, 5)`로 변경해 QHD(`3px`)/4K(`4px`) 두꺼운 나침반 선에서도 안정적으로 감지됩니다.
+  - UE5 `ShortestSide` 스케일과 영문 8방위(`N, NE, E, SE, S, SW, W, NW`) 자동 폴백 뱅크를 추가했습니다(`test_compass_detects_qhd_korean_and_4k_english_thick_hairlines` 통과).
+- **원정 지도 QHD/4K 빨간 플레이어 화살표 거부 버그 수정 (`pa-vision/src/map_detect.rs`, `overlay_runtime.rs`)**:
+  - `detect_crimson_player_arrow`의 FHD 고정 픽셀 면적(`<= 220`)·박스 폭(`<= 32`) 상한을 `ui_s²`/`ui_s` 비례로 확장해 QHD/4K 확대 지도에서도 내 위치 화살표를 놓치지 않도록 수정했고, 지도 인디케이터 ROI 상한도 `(640×380)`으로 확장했습니다.
+- **QHD/임의 좌표 가방 랜드마크 `step_by(4)` 위상 누락 수정 & QHD/4K 풀스캔 가속 (`pa-vision/src/grid.rs`)**:
+  - `find_bag_landmark` 1차 탐색 보폭을 `step_by(4) → step_by(2)`(최대 오차 `±1px`)로 정밀화해 QHD(`2560×1440`) 및 임의 좌표에서 가방 격자(`F4`/전체 슬롯)를 놓치던 버그를 해결했고(`test_detect_inventory_grids_at_qhd_2560x1440` 통과), 전체 화면 툴팁 탐색(`cursor_x < 0`)의 QHD/4K CPU 부하도 8배 경량화했습니다.
+- **QHD/4K 인게임 오버레이 가독성 전면 스케일링 (`pa-app/src/overlay_runtime.rs`)**:
+  - 호버 카드(`cw`/`ch`/폰트/줄간격), 전체 슬롯 테두리·코너 태그(`Q!`/`미`/`스`/`직`/`₩`), 상단 나침반 알약/화살표, 6방향 라디얼 휠(데드존 포함)이 QHD/4K 모니터에서도 FHD와 동일한 체감 크기로 선명하게 렌더링됩니다.
+- **`F5` 퀘스트 OCR QHD/4K 상한 최적화 & 16:10 숙련 타일 보정 (`pa-vision/src/quest_scan.rs`, `growth_scan.rs`)**:
+  - `ocr_white_hud_text_lines` / `ocr_crop_lines`에 `<= 2200px` 업스케일 상한을 두어 QHD/4K `F5` 스캔 메모리·속도를 보호했고, `growth_scan` 타일 크기 기준을 `ShortestSide` 높이로 보정했습니다.
+
 ## v4.7.1-native (긴급 핫픽스: 신규 설치 908종 전체 마스터 카탈로그 즉시 내장 & v4.7.0 자동 업그레이드 · QHD/울트라와이드/4K UI 스케일링 및 호버 ROI/테두리 보정 · 3단계 호버 OCR 폴백 · OBS/녹화 오버레이 표시 토글 실배선) — 2026-12-28
 
 - **신규 설치 PC 24종 제한 → 908종 전체 카탈로그 즉시 내장 & v4.7.0 무파괴 자동 업그레이드 (`games/hunger/data/starter_items.json`, `native_engine/crates/pa-db/src/store.rs`, `v430_audit_regression.rs`)**:

@@ -566,9 +566,15 @@ fn ocr_white_hud_text_lines(crop: &[u8], cw: usize, ch: usize, scale: usize) -> 
     if cw < 8 || ch < 8 || crop.len() < cw * ch * 3 {
         return Vec::new();
     }
-    let uw = cw * scale.max(1);
-    let uh = ch * scale.max(1);
-    let up = if scale > 1 {
+    // Cap effective upscale on QHD/4K crops so WinRT OCR stays fast (<2200px) and sharp
+    let max_dim = cw.max(ch);
+    let mut eff_scale = scale.max(1);
+    while eff_scale > 1 && max_dim * eff_scale > 2200 {
+        eff_scale -= 1;
+    }
+    let uw = cw * eff_scale;
+    let uh = ch * eff_scale;
+    let up = if eff_scale > 1 {
         upscale_bgr_bilinear(crop, cw, ch, uw, uh)
     } else {
         crop.to_vec()
@@ -596,7 +602,7 @@ fn ocr_white_hud_text_lines(crop: &[u8], cw: usize, ch: usize, scale: usize) -> 
         }
     }
 
-    let rad = (4 * scale.max(1)).max(6);
+    let rad = (4 * eff_scale).max(6);
     let mut clean = vec![255u8; n * 3];
     for y in 0..uh {
         let y0 = y.saturating_sub(rad);
@@ -646,9 +652,14 @@ fn ocr_crop_lines(crop: &[u8], cw: usize, ch: usize, scale: usize, invert_light_
     if cw < 4 || ch < 4 || crop.len() < cw * ch * 3 {
         return Vec::new();
     }
-    let uw = cw * scale.max(1);
-    let uh = ch * scale.max(1);
-    let mut up = if scale > 1 {
+    let max_dim = cw.max(ch);
+    let mut eff_scale = scale.max(1);
+    while eff_scale > 1 && max_dim * eff_scale > 2200 {
+        eff_scale -= 1;
+    }
+    let uw = cw * eff_scale;
+    let uh = ch * eff_scale;
+    let mut up = if eff_scale > 1 {
         resize_bgr_area(crop, cw, ch, uw, uh)
     } else {
         crop.to_vec()
