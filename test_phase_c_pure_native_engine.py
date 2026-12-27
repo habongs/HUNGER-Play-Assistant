@@ -849,18 +849,25 @@ class PhaseB2AndPhaseCNativeEngineTests(unittest.TestCase):
                 expected_ver = (repo_root / "VERSION").read_text(encoding="utf-8").strip() + "-native"
                 self.assertEqual(health["version"], expected_ver)
 
-                # 1) Fresh starter catalog prices > 0 & offset pagination works
+                # 1) Fresh full catalog (>= 900 items, priced items loaded) & offset pagination works
                 code_p0, page0 = _req(f"{base}/api/items?limit=10&offset=0")
                 code_p1, page1 = _req(f"{base}/api/items?limit=10&offset=10")
                 self.assertEqual((code_p0, code_p1), (200, 200))
+                self.assertGreaterEqual(page0["total"], 900)
                 self.assertEqual(len(page0["items"]), 10)
                 self.assertEqual(len(page1["items"]), 10)
                 ids0 = {it["item_id"] for it in page0["items"]}
                 ids1 = {it["item_id"] for it in page1["items"]}
                 self.assertTrue(ids0.isdisjoint(ids1), "offset=0 and offset=10 pages must not overlap")
-                self.assertTrue(all(it["price"] > 0 for it in page0["items"]))
+                self.assertGreaterEqual(
+                    sum(1 for it in (page0["items"] + page1["items"]) if it["price"] > 0),
+                    15,
+                )
 
-                first_iid = page0["items"][0]["item_id"]
+                first_iid = next(
+                    (it["item_id"] for it in page0["items"] if it["price"] > 0),
+                    page0["items"][0]["item_id"],
+                )
                 _, profs0 = _req(f"{base}/api/profiles")
                 pid_a = profs0["active_profile_id"]
 

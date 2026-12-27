@@ -10,8 +10,9 @@ pub mod quest_scan;
 
 pub use compass::{heading_to_cardinal_ko, CompassPanoramaDetector, NativeCompassReading};
 pub use grid::{
-    detect_inventory_grids, find_highlighted_slot_and_tooltip, read_slot_quantity,
-    DetectedSlotCell, DetectedSlotGrid, HoveredTooltipRegion, InventoryGridScan,
+    compute_ui_scale, detect_inventory_grids, find_highlighted_slot_and_tooltip,
+    read_slot_quantity, DetectedSlotCell, DetectedSlotGrid, HoveredTooltipRegion,
+    InventoryGridScan,
 };
 pub use growth_scan::{
     scan_and_persist_growth_screen, scan_and_persist_growth_screen_with_boxes,
@@ -32,7 +33,8 @@ pub use ocr::{
 pub use ops::{
     compute_75byte_signature, find_visible_game_window_bounds, get_active_game_window_bounds,
     get_cursor_screen_pos, get_game_window_visibility_state, is_os_cursor_visible,
-    is_system_cursor_showing, matches_game_window, resize_bgr_area, GameWindowState,
+    is_system_cursor_showing, matches_game_window, resize_bgr_area, upscale_bgr_2x,
+    GameWindowState,
 };
 pub use quest_scan::{
     finalize_quest_sync_into_store, scan_and_sync_quests_screen, scan_quests_frame_with_catalog,

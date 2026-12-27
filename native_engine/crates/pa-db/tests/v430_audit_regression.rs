@@ -65,21 +65,21 @@ fn starter_catalog_prices_auto_heal_nullable_tier_and_game_rules() {
         "unknown game pack must not create an empty/hunger DB file"
     );
 
-    // 2. All 3 registered game packs load 100% positive starter prices + declarative rules
+    // 2. All 3 registered game packs load full starter catalogs + positive prices + declarative rules
     let cases = [
-        ("hunger", 24usize, 21usize, true, true),
-        ("tarkov", 3usize, 0usize, false, true),
-        ("tactical_fps", 2usize, 0usize, false, false),
+        ("hunger", 908usize, 860usize, 300usize, true, true),
+        ("tarkov", 3usize, 3usize, 0usize, false, true),
+        ("tactical_fps", 2usize, 2usize, 0usize, false, false),
     ];
-    for (gid, exp_count, min_multi_stack, exp_has_chars, exp_has_safe_pocket) in cases {
+    for (gid, exp_count, min_pos_prices, min_multi_stack, exp_has_chars, exp_has_safe_pocket) in cases {
         let dbp = tmp.db_path(&format!("{gid}.sqlite3"));
         let store = NativeStore::open_for_game(&root, gid, Some(&dbp))
             .unwrap_or_else(|e| panic!("open {gid} failed: {e}"));
         assert_eq!(store.cached_items.len(), exp_count, "{gid} starter count");
         let pos_prices = store.cached_items.iter().filter(|it| it.price > 0).count();
-        assert_eq!(
-            pos_prices, exp_count,
-            "{gid} every starter item must have price > 0"
+        assert!(
+            pos_prices >= min_pos_prices,
+            "{gid} expected >= {min_pos_prices} positive starter prices, got {pos_prices}"
         );
         let non_empty_tiers = store
             .cached_items
@@ -111,13 +111,78 @@ fn starter_catalog_prices_auto_heal_nullable_tier_and_game_rules() {
         }
     }
 
+    // 2b. Upgrading an earlier compact 2-item DB seamlessly expands to all 908 items + aliases
+    //     while preserving existing stock and manual custom prices!
+    let upg_db = tmp.db_path("upgrade_v470_compact_to_full.sqlite3");
+    let keep_a: String;
+    let keep_b: String;
+    let sample_alias: String;
+    let sample_later_ko: String;
+    {
+        let st = NativeStore::open_for_game(&root, "hunger", Some(&upg_db)).unwrap();
+        keep_a = st.cached_items[0].id.clone();
+        keep_b = st.cached_items[1].id.clone();
+        sample_later_ko = st.cached_items[50].ko.clone();
+        sample_alias = st
+            .conn
+            .query_row(
+                "SELECT name FROM aliases WHERE id = ?1 LIMIT 1",
+                params![keep_a],
+                |r| r.get(0),
+            )
+            .unwrap_or_else(|_| st.cached_items[0].ko.clone());
+        st.conn
+            .execute(
+                "DELETE FROM items WHERE id NOT IN (?1, ?2)",
+                params![keep_a, keep_b],
+            )
+            .unwrap();
+        st.conn.execute("DELETE FROM aliases", []).unwrap();
+        st.conn
+            .execute("DELETE FROM settings WHERE k='starter_catalog.full_seed_v471.v1'", [])
+            .unwrap();
+        st.conn
+            .execute(
+                "UPDATE items SET price = 777 WHERE id = ?1",
+                params![keep_a],
+            )
+            .unwrap();
+    }
+    {
+        let st = NativeStore::open_for_game(&root, "hunger", Some(&upg_db)).unwrap();
+        assert_eq!(
+            st.cached_items.len(),
+            908,
+            "compact v4.7.0 DB must auto-upgrade to full 908-item catalog"
+        );
+        assert_eq!(
+            st.get_item_by_id(&keep_a).unwrap().price,
+            777,
+            "existing user item price must be preserved during catalog expansion"
+        );
+        assert!(
+            st.match_ocr_title_to_item(&sample_alias).is_some(),
+            "seeded alias must resolve after automatic catalog expansion"
+        );
+        assert!(
+            st.match_ocr_title_to_item(&sample_later_ko).is_some(),
+            "previously missing catalog items must now match immediately on hover"
+        );
+    }
+
     // 3. Legacy v4.0-4.2.1 zeroed starter rows (lacking starter_catalog.repaired_v43.v1) auto-heal
     //    on reopen while preserving custom user prices AND intentional manual price=0 edits (#02)!
     let heal_db = tmp.db_path("heal_legacy.sqlite3");
     let custom_item_id: String;
     {
         let st = NativeStore::open_for_game(&root, "hunger", Some(&heal_db)).unwrap();
-        custom_item_id = st.cached_items[0].id.clone();
+        custom_item_id = st
+            .cached_items
+            .iter()
+            .find(|it| it.price > 0)
+            .unwrap()
+            .id
+            .clone();
         st.conn
             .execute("DELETE FROM settings WHERE k='starter_catalog.repaired_v43.v1'", [])
             .unwrap();
@@ -133,9 +198,9 @@ fn starter_catalog_prices_auto_heal_nullable_tier_and_game_rules() {
     }
     {
         let st = NativeStore::open_for_game(&root, "hunger", Some(&heal_db)).unwrap();
-        assert_eq!(st.cached_items.len(), 24);
+        assert_eq!(st.cached_items.len(), 908);
         assert!(
-            st.cached_items.iter().all(|it| it.price > 0),
+            st.cached_items.iter().filter(|it| it.price > 0).count() >= 860,
             "zeroed starter prices must be healed on reopen"
         );
         let preserved = st.get_item_by_id(&custom_item_id).unwrap();
@@ -712,7 +777,32 @@ fn triage_protection_stale_profile_409_and_raid_settlement_idempotency() {
     // 4.3.1 audit counterexample (#05): deposit_keep_only with target=1, bag=3 must deposit 1 and KEEP 2 in bag!
     st.update_item_stock(&item_x, None, Some(Some(0)), None)
         .unwrap();
-    let item_keep = st.cached_items[1].id.clone();
+    let base_evals = st.evaluate_all_items();
+    let item_keep = st
+        .cached_items
+        .iter()
+        .find(|it| {
+            it.id != item_x
+                && it.price > 0
+                && it.price < 500
+                && !it.category.eq_ignore_ascii_case("Keys")
+                && !it.category.eq_ignore_ascii_case("Maps")
+                && !it.category.eq_ignore_ascii_case("Recipes")
+                && base_evals.get(&it.id).is_some_and(|e| {
+                    e.protected_qty == 0
+                        && e.tier == "neutral"
+                        && e.active_quest_missing == 0
+                        && !e.active_quest_unknown
+                        && e.future_quest_missing == 0
+                        && !e.is_profession_needed
+                        && !e.is_cosmetic_needed
+                        && !e.locked
+                        && e.personal_target.is_none()
+                })
+        })
+        .expect("need a neutral item for deposit_keep_only surplus test")
+        .id
+        .clone();
     st.update_item_stock_and_pref_checked(
         Some(pid_b),
         Some("hunger"),
@@ -969,12 +1059,13 @@ fn personal_backup_safe_pocket_legacy_schema_foreign_block_and_online_prebackup(
 fn paged_items_offset_correctness_and_5001_item_latency_benchmark() {
     let root = repo_root();
     let tmp = TempWorkspace::new("perf_page");
-    let db450 = tmp.db_path("page450.sqlite3");
+    let db_page = tmp.db_path("page_multi.sqlite3");
     {
-        let mut st = NativeStore::open_for_game(&root, "hunger", Some(&db450)).unwrap();
+        let mut st = NativeStore::open_for_game(&root, "hunger", Some(&db_page)).unwrap();
         let existing = st.cached_items.len();
+        let target_total = existing.max(950);
         let tx = st.conn.unchecked_transaction().unwrap();
-        for idx in existing..450 {
+        for idx in existing..target_total {
             tx.execute(
                 "INSERT INTO items(id, en, ko, category, tier, price, stack, active)
                  VALUES(?1, ?2, ?3, '재료', '일반', ?4, 20, 1)",
@@ -989,27 +1080,27 @@ fn paged_items_offset_correctness_and_5001_item_latency_benchmark() {
         }
         tx.commit().unwrap();
         st.refresh_catalog_cache();
-        assert_eq!(st.cached_items.len(), 450);
-
-        let p0 = st.build_items_paged_json("", "", "", 180, 0);
-        let p1 = st.build_items_paged_json("", "", "", 180, 180);
-        let p2 = st.build_items_paged_json("", "", "", 180, 360);
-        let a0 = p0["items"].as_array().unwrap();
-        let a1 = p1["items"].as_array().unwrap();
-        let a2 = p2["items"].as_array().unwrap();
-        assert_eq!(p0["total"].as_u64(), Some(450));
-        assert_eq!((a0.len(), a1.len(), a2.len()), (180, 180, 90));
+        assert_eq!(st.cached_items.len(), target_total);
 
         let mut seen = HashSet::new();
-        for row in a0.iter().chain(a1.iter()).chain(a2.iter()) {
-            let iid = row["item_id"].as_str().unwrap().to_string();
-            assert!(seen.insert(iid), "duplicate item across offset pages");
+        let mut offset = 0usize;
+        while offset < target_total {
+            let page = st.build_items_paged_json("", "", "", 180, offset);
+            assert_eq!(page["total"].as_u64(), Some(target_total as u64));
+            let arr = page["items"].as_array().unwrap();
+            let expected_len = (target_total - offset).min(180);
+            assert_eq!(arr.len(), expected_len);
+            for row in arr {
+                let iid = row["item_id"].as_str().unwrap().to_string();
+                assert!(seen.insert(iid), "duplicate item across offset pages");
+            }
+            offset += 180;
         }
-        assert_eq!(seen.len(), 450);
+        assert_eq!(seen.len(), target_total);
     }
 
-    // Benchmark 900 items and 5,001 items (`limit=180, offset=0`)
-    for target_n in [900usize, 5001usize] {
+    // Benchmark ~908 items and 5,001 items (`limit=180, offset=0`)
+    for target_n in [908usize, 5001usize] {
         let dbn = tmp.db_path(&format!("bench_{target_n}.sqlite3"));
         let mut st = NativeStore::open_for_game(&root, "hunger", Some(&dbn)).unwrap();
         let existing = st.cached_items.len();

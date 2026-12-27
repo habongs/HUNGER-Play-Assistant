@@ -993,3 +993,17 @@ NOT YET LIVE-VERIFIED IN REAL GAMEPLAY:
 - Live 3D HUNGER gameplay visual feel of 60 FPS compass HUD smoothness & off-screen `◀/▶` arrows when turning >72° away or looking at bright sky.
 - Live in-game hover swap verdict line while carrying a full bag over loot containers, and user visual check of drag-to-resize handles across all 5 web tabs (`Ctrl+F5`).
 - Quantitative `PresentMon` / `CapFrameX` FPS & `1% Low` comparison at 60Hz compass pacing vs 30Hz/Peek mode.
+
+v4.7.1-native — Hotfix: Full 908-Item Bundled Catalog + Non-Destructive v4.7.0 Upgrade, QHD/Ultrawide/4K Vision Scaling, 3-Pass Resilient Hover OCR & Capture-Visible Toggle Verification (2026-12-28 KST)
+PASS: 7-Crate Pure-Rust Release Tests (`0` errors, `0` warnings, `0` forbidden game-domain words):
+- `cargo test --release --manifest-path native_engine/Cargo.toml`: **31/31 Rust release tests & benchmarks PASS** (`pa-app` 3/3, `pa-capture` 1/1, `pa-compositor` 2/2, `pa-db` 12/12, `pa-vision` 13/13).
+  * `pa-vision` (`test_hover_slot_and_tooltip_at_qhd_ultrawide_and_4k`): verified UE5 `ShortestSide` scale (`2560x1440 -> 1.333`, `3440x1440 -> 1.333`, `2560x1080 -> 1.0`, `3840x2160 -> 2.0`) and highlighted slot + tooltip + title crop detection across QHD (`105px` rounded / `2px` border), Ultrawide QHD (`107px`), and 4K UHD (`160px`).
+  * `pa-db` (`starter_catalog_prices_auto_heal_nullable_tier_and_game_rules`): verified brand-new DB seeds **908 items** (`>=860` positive prices, `>=300` multi-stack, `907` alias sets) AND upgrading a compact v4.7.0 DB seamlessly expands to **908 items** + aliases while preserving existing user custom prices and intentional manual `price=0` edits.
+PASS: Standalone Packaging, Privacy-Audited Public Release ZIP, 4-Pack CLI Smoke & Python Suite:
+- `dist/PlayAssistant.exe`: **7.22 MB** (`7,566,848 bytes`, `< 10 MB` budget, SHA-256 `3178BED3BF5BAFFF9727605FCF879211F135299B7BEF41F4F725D8E2AA45E9BA`, `version = "4.7.1-native"`).
+- `dist/PlayAssistant_Native_Setup.exe`: **3.56 MB** (`3,729,920 bytes`, SHA-256 `9E827C3509635AB16CDB0BB78B45C28E06B8C1FF7425DF7DAD79FD22BC2A8AE8`).
+- `dist/PlayAssistant_v4.7.1_Release.zip`: **7.06 MB** (`7,406,726 bytes`, SHA-256 `C9777DEF976231C69357CEB3D55051BF866A09925BEF5A0FEC0224B322953112`).
+- Isolated CLI Smoke Tests: `hunger` (`ExitCode=0`), `tarkov` (`ExitCode=0`), `tactical_fps` (`ExitCode=0`), `absent_game_pack` (`ExitCode=1`).
+- `python -m compileall -q -l .`: PASS; `test_native_sidecar_engine` + `test_schema` + `test_canonical_dictionary_and_bilingual` (`10/10` PASS); `test_phase_c_pure_native_engine` (`5/5` PASS, verifying fresh isolated DB serves `total >= 900` items with priced catalog over HTTP).
+NOT YET LIVE-VERIFIED ON PHYSICAL QHD/4K MONITOR:
+- Live physical 32-inch QHD (`2560x1440`) and 4K (`3840x2160`) in-game hover verification by community user after upgrading to `v4.7.1-native`.

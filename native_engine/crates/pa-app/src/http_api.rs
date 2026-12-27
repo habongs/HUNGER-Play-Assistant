@@ -1518,8 +1518,8 @@ fn dispatch_api(
                     {"key": "parchment", "label": "다크 양피지"},
                 ],
                 "mastery_alpha_pct": mas,
-                "capture_visible": false,
-                "protect_prof_mats": st.get_setting("overlay.protect_prof_mats.v1", "0") == "1",
+                "capture_visible": st.get_setting("overlay.capture_visible.v1", "0") == "1",
+                "protect_prof_mats": st.get_setting("overlay.protect_prof_mats.v1", "1") != "0",
                 "radial_key": st.get_setting("overlay.radial_key.v1", "backslash"),
                 "radial_key_options": [
                     {"key": "backslash", "label": "\\ (역슬래시 · 권장 · 기본키 무충돌)"},
@@ -1624,6 +1624,9 @@ fn dispatch_api(
             }
             if let Some(hs) = body.get("hover_skin").and_then(Value::as_str) {
                 st.set_setting("overlay.hover_skin.v1", hs.trim());
+            }
+            if let Some(cv) = body.get("capture_visible").and_then(Value::as_bool) {
+                st.set_setting("overlay.capture_visible.v1", if cv { "1" } else { "0" });
             }
             if let Some(pp) = body.get("protect_prof_mats").and_then(Value::as_bool) {
                 st.set_setting("overlay.protect_prof_mats.v1", if pp { "1" } else { "0" });

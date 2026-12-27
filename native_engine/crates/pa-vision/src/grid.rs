@@ -66,16 +66,38 @@ fn bgr_to_luma(b: u8, g: u8, r: u8) -> u8 {
     ((b as u32 * 29 + g as u32 * 150 + r as u32 * 77 + 128) >> 8) as u8
 }
 
+/// Compute engine-standard shortest-side UI scale factor relative to `vspec.reference_width` (16:9 baseline).
+/// Matches FHD (`1920x1080` -> `1.0`), QHD (`2560x1440` -> `1.333`), Ultrawide QHD (`3440x1440` -> `1.333`),
+/// 16:10 (`2560x1600` -> `1.333`), and 4K UHD (`3840x2160` -> `2.0`).
+#[inline]
+pub fn compute_ui_scale(viewport_w: i32, viewport_h: i32, vspec: &VisionSpec) -> f32 {
+    let ref_w = vspec.reference_width.max(640) as f32;
+    let ref_h = (ref_w * 9.0 / 16.0).max(360.0);
+    let sw = if viewport_w > 400 {
+        viewport_w as f32 / ref_w
+    } else {
+        1.0
+    };
+    let s = if viewport_h > 240 {
+        sw.min(viewport_h as f32 / ref_h)
+    } else {
+        sw
+    };
+    s.clamp(0.55, 2.5)
+}
+
 /// Detect the highlighted item slot containing `(cursor_x, cursor_y)` (or anywhere if `cursor_x < 0`)
 /// and its adjacent left/right dark tooltip panel & header crop.
 ///
-/// Crucially uses `viewport_w` (full game client width, e.g. 1920) rather than cropped ROI width `w`,
-/// so slot dimensions (`80x80` / `164x80` at FHD) are exact even inside a cursor-centered ROI!
+/// Uses full game client `(viewport_w, viewport_h)` rather than cropped ROI dimensions so slot dimensions
+/// (`80x80` FHD -> `107x107` QHD -> `160x160` 4K) remain exact on every aspect ratio (16:9, 16:10, 21:9)!
+#[allow(clippy::too_many_arguments)]
 pub fn find_highlighted_slot_and_tooltip(
     bgr: &[u8],
     w: usize,
     h: usize,
     viewport_w: i32,
+    viewport_h: i32,
     cursor_x: i32,
     cursor_y: i32,
     vspec: &VisionSpec,
@@ -83,17 +105,21 @@ pub fn find_highlighted_slot_and_tooltip(
     if w < 140 || h < 100 || bgr.len() < w * h * 3 {
         return None;
     }
-    let ref_w = vspec.reference_width.max(640) as f32;
     let eff_vw = if viewport_w > 400 {
-        viewport_w as f32
+        viewport_w
     } else {
-        w as f32
+        w as i32
     };
-    let scale = (eff_vw / ref_w).clamp(0.55, 2.5);
-    let pitch = ((vspec.reference_pitch as f32 * scale).round() as i32).clamp(38, 220);
-    let sq = ((vspec.reference_slot_size as f32 * scale).round() as i32).clamp(36, 200);
+    let eff_vh = if viewport_h > 240 {
+        viewport_h
+    } else {
+        0
+    };
+    let scale = compute_ui_scale(eff_vw, eff_vh, vspec);
+    let pitch = ((vspec.reference_pitch as f32 * scale).round() as i32).clamp(38, 260);
+    let sq = ((vspec.reference_slot_size as f32 * scale).round() as i32).clamp(36, 240);
     let gutter = (pitch - sq).max(1);
-    let wide = (sq * (vspec.wide_slot_multiplier.max(2) as i32) + gutter).clamp(72, 420);
+    let wide = (sq * (vspec.wide_slot_multiplier.max(2) as i32) + gutter).clamp(72, 500);
 
     let slot = find_highlighted_slot_only(bgr, w, h, scale, sq, wide, cursor_x, cursor_y, vspec)?;
 
@@ -139,36 +165,40 @@ fn find_highlighted_slot_only(
         return None;
     }
 
-    // `h_psum[y * (w + 1) + x + 1]` = prefix sum along row `y` of `max(raw[y, x], raw[y+1, x])`
+    // `h_psum[y * (w + 1) + x + 1]` = prefix sum along row `y` of 2px (FHD) or 3px (QHD/4K) dilated border mask
+    let dilate3 = scale >= 1.20;
     let mut h_psum = vec![0u16; h * (w + 1)];
     for y in 0..h {
         let yn = (y + 1).min(h - 1);
+        let yn2 = if dilate3 { (y + 2).min(h - 1) } else { yn };
         let row_base = y * (w + 1);
         let mut acc = 0u16;
         for x in 0..w {
-            let v = raw[y * w + x] | raw[yn * w + x];
+            let v = raw[y * w + x] | raw[yn * w + x] | raw[yn2 * w + x];
             acc += v as u16;
             h_psum[row_base + x + 1] = acc;
         }
     }
-    // `v_psum[x * (h + 1) + y + 1]` = prefix sum along col `x` of `max(raw[y, x], raw[y, x+1])`
+    // `v_psum[x * (h + 1) + y + 1]` = prefix sum along col `x` of 2px (FHD) or 3px (QHD/4K) dilated border mask
     let mut v_psum = vec![0u16; w * (h + 1)];
     for x in 0..w {
         let xn = (x + 1).min(w - 1);
+        let xn2 = if dilate3 { (x + 2).min(w - 1) } else { xn };
         let col_base = x * (h + 1);
         let mut acc = 0u16;
         for y in 0..h {
-            let v = raw[y * w + x] | raw[y * w + xn];
+            let v = raw[y * w + x] | raw[y * w + xn] | raw[y * w + xn2];
             acc += v as u16;
             v_psum[col_base + y + 1] = acc;
         }
     }
 
     let hit_ratio = (vspec.highlight.side_hit_ratio * 0.88).clamp(0.42, 0.85);
-    let inward = ((sq as f32 * 0.06).round() as usize).clamp(3, 10);
+    let inward = ((sq as f32 * 0.06).round() as usize).clamp(3, 14);
+    let edge_off: usize = if scale >= 1.45 { 3 } else { 2 };
     let mut best: Option<(f32, ScreenRect)> = None;
 
-    let sizes = [
+    let mut sizes: Vec<(i32, i32)> = vec![
         (sq, sq),
         (sq - 1, sq - 1),
         (sq + 1, sq + 1),
@@ -176,9 +206,15 @@ fn find_highlighted_slot_only(
         (wide - 1, sq),
         (wide + 1, sq),
     ];
+    if scale >= 1.20 {
+        sizes.push((sq - 2, sq - 2));
+        sizes.push((sq + 2, sq + 2));
+        sizes.push((wide - 2, sq - 1));
+        sizes.push((wide + 2, sq + 1));
+    }
 
     for &(cw, ch) in &sizes {
-        if cw < 24 || ch < 24 || cw as usize + 4 >= w || ch as usize + 4 >= h {
+        if cw < 24 || ch < 24 || cw as usize + edge_off + 2 >= w || ch as usize + edge_off + 2 >= h {
             continue;
         }
         let (min_x, max_x, min_y, max_y) = if cursor_x >= 0 && cursor_y >= 0 {
@@ -204,7 +240,7 @@ fn find_highlighted_slot_only(
 
         for sy in min_y..=max_y {
             let syu = sy as usize;
-            let bot_y = syu + (ch as usize) - 2;
+            let bot_y = syu + (ch as usize).saturating_sub(edge_off);
             let top_row = syu * (w + 1);
             let bot_row = bot_y * (w + 1);
             for sx in min_x..=max_x {
@@ -222,7 +258,7 @@ fn find_highlighted_slot_only(
                 if l_hits < min_hy {
                     continue;
                 }
-                let r_col = (sxu + (cw as usize) - 2) * (h + 1);
+                let r_col = (sxu + (cw as usize).saturating_sub(edge_off)) * (h + 1);
                 let r_hits = v_psum[r_col + syu + my + span_y] - v_psum[r_col + syu + my];
                 if r_hits < min_hy {
                     continue;
@@ -277,15 +313,17 @@ fn locate_tooltip_beside_slot(
     slot: ScreenRect,
     scale: f32,
 ) -> Option<(ScreenRect, ScreenRect)> {
-    let min_pw = ((230.0 * scale).round() as i32).clamp(130, 520) as usize;
+    let min_pw = ((230.0 * scale).round() as i32).clamp(130, 620) as usize;
     let max_pw = ((760.0 * scale).round() as i32).clamp(240, (w.saturating_sub(4)) as i32) as usize;
-    let header_h = ((84.0 * scale).round() as i32).clamp(44, 200) as usize;
+    let header_h = ((84.0 * scale).round() as i32).clamp(44, 240) as usize;
     if h <= header_h + 6 || w <= min_pw + 6 {
         return None;
     }
 
-    let bg12 = ((12.0 * scale).round() as usize).clamp(5, 26);
-    let tol_x = ((18.0 * scale).round() as i32).clamp(6, 40);
+    let bg12 = ((12.0 * scale).round() as usize).clamp(5, 30);
+    let tol_x = ((18.0 * scale).round() as i32).clamp(6, 48);
+    let anchor_pad = ((8.0 * scale).round() as i32).max(6);
+    let max_gaps = ((12.0 * scale).round() as usize).clamp(12, 32);
     let y_start = (slot.y - ((480.0 * scale).round() as i32)).max(2) as usize;
     let y_end = ((slot.y + ((48.0 * scale).round() as i32)).max(2) as usize).min(h - header_h - 2);
 
@@ -297,7 +335,7 @@ fn locate_tooltip_beside_slot(
             if (x_anchor as usize) + min_pw >= w {
                 continue;
             }
-            let s_lo = (slot.x + slot.w).max(x_anchor - 8) as usize;
+            let s_lo = (slot.x + slot.w).max(x_anchor - anchor_pad) as usize;
             let s_hi = ((x_anchor + tol_x).max(s_lo as i32) as usize).min(w - min_pw - 1);
             if s_lo > s_hi {
                 continue;
@@ -331,7 +369,7 @@ fn locate_tooltip_beside_slot(
                     let ok = (20..=165).contains(&g) && (b < 26 || (b < 46 && g - b >= 9));
                     if ok {
                         right += 1;
-                    } else if gaps < 12 && b < 42 {
+                    } else if gaps < max_gaps && b < 42 {
                         gaps += 1;
                         right += 1;
                     } else {
@@ -354,7 +392,7 @@ fn locate_tooltip_beside_slot(
                 continue;
             }
             let e_lo = (x_anchor - tol_x).max(min_pw as i32) as usize;
-            let e_hi = ((slot.x - 1).min(x_anchor + 8)).max(e_lo as i32) as usize;
+            let e_hi = ((slot.x - 1).min(x_anchor + anchor_pad)).max(e_lo as i32) as usize;
             if e_lo > e_hi || e_hi >= w {
                 continue;
             }
@@ -387,7 +425,7 @@ fn locate_tooltip_beside_slot(
                     let ok = (20..=165).contains(&g) && (b < 26 || (b < 46 && g - b >= 9));
                     if ok {
                         x -= 1;
-                    } else if gaps < 12 && b < 42 {
+                    } else if gaps < max_gaps && b < 42 {
                         gaps += 1;
                         x -= 1;
                     } else {
@@ -412,8 +450,8 @@ fn locate_tooltip_beside_slot(
     let panel = if let Some((_, p)) = best_panel {
         p
     } else {
-        let def_pw = ((380.0 * scale).round() as i32).clamp(220, 560);
-        let def_ph = ((175.0 * scale).round() as i32).clamp(96, 300);
+        let def_pw = ((380.0 * scale).round() as i32).clamp(220, 920);
+        let def_ph = ((175.0 * scale).round() as i32).clamp(96, 440);
         let rx = slot.x + slot.w + ((8.0 * scale).round() as i32);
         let px = if rx + def_pw <= w as i32 - 4 {
             rx
@@ -656,6 +694,7 @@ pub fn read_slot_quantity(patch_bgr: &[u8], w: usize, h: usize) -> (Option<i64>,
 struct BorderPrefixMaps {
     w: usize,
     h: usize,
+    scale: f32,
     top_p: Vec<u16>,
     bot_p: Vec<u16>,
     left_p: Vec<u16>,
@@ -663,19 +702,21 @@ struct BorderPrefixMaps {
 }
 
 impl BorderPrefixMaps {
-    fn build(gray: &[u8], w: usize, h: usize, inward: usize) -> Self {
-        let inw = inward.clamp(2, 8);
+    fn build(gray: &[u8], w: usize, h: usize, inward: usize, scale: f32) -> Self {
+        let inw = inward.clamp(2, 12);
+        let dilate3 = scale >= 1.25;
         let mut top_p = vec![0u16; h * (w + 1)];
         let mut bot_p = vec![0u16; h * (w + 1)];
         for y in 0..h {
             let yn = (y + 1).min(h - 1);
+            let yn2 = if dilate3 { (y + 2).min(h - 1) } else { yn };
             let yd = (y + inw).min(h - 1);
             let yu = y.saturating_sub(inw);
             let base = y * (w + 1);
             let mut at = 0u16;
             let mut ab = 0u16;
             for x in 0..w {
-                let b = gray[y * w + x].max(gray[yn * w + x]);
+                let b = gray[y * w + x].max(gray[yn * w + x]).max(gray[yn2 * w + x]);
                 let idn = gray[yd * w + x];
                 let iup = gray[yu * w + x];
                 if (b >= 22 && idn <= 64 && b as i32 - idn as i32 >= 8) || b >= 140 {
@@ -693,13 +734,14 @@ impl BorderPrefixMaps {
         let mut right_p = vec![0u16; w * (h + 1)];
         for x in 0..w {
             let xn = (x + 1).min(w - 1);
+            let xn2 = if dilate3 { (x + 2).min(w - 1) } else { xn };
             let xr = (x + inw).min(w - 1);
             let xl = x.saturating_sub(inw);
             let base = x * (h + 1);
             let mut al = 0u16;
             let mut ar = 0u16;
             for y in 0..h {
-                let b = gray[y * w + x].max(gray[y * w + xn]);
+                let b = gray[y * w + x].max(gray[y * w + xn]).max(gray[y * w + xn2]);
                 let irt = gray[y * w + xr];
                 let ilt = gray[y * w + xl];
                 if (b >= 22 && irt <= 64 && b as i32 - irt as i32 >= 8) || b >= 140 {
@@ -716,6 +758,7 @@ impl BorderPrefixMaps {
         Self {
             w,
             h,
+            scale,
             top_p,
             bot_p,
             left_p,
@@ -773,7 +816,16 @@ impl BorderPrefixMaps {
             return Some((sx, sy, sc));
         }
         let mut best: Option<(i32, i32, f32)> = None;
-        for (dx, dy) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
+        let offsets: &[(i32, i32)] = if self.scale >= 1.20 {
+            &[
+                (1, 0), (-1, 0), (0, 1), (0, -1),
+                (2, 0), (-2, 0), (0, 2), (0, -2),
+                (1, 1), (-1, -1), (1, -1), (-1, 1),
+            ]
+        } else {
+            &[(1, 0), (-1, 0), (0, 1), (0, -1)]
+        };
+        for &(dx, dy) in offsets {
             let (ok2, sc2) = self.cell_ok(sx + dx, sy + dy, cw, ch);
             if ok2 && best.as_ref().map_or(true, |b| sc2 > b.2) {
                 best = Some((sx + dx, sy + dy, sc2));
@@ -1020,11 +1072,11 @@ pub fn detect_inventory_grids(
         return empty_res;
     }
 
-    let scale = (w as f32 / vspec.reference_width.max(640) as f32).clamp(0.55, 2.5);
-    let pitch = ((vspec.reference_pitch as f32 * scale).round() as i32).clamp(38, 220);
-    let sw = ((vspec.reference_slot_size as f32 * scale).round() as i32).clamp(36, 200);
+    let scale = compute_ui_scale(w as i32, h as i32, vspec);
+    let pitch = ((vspec.reference_pitch as f32 * scale).round() as i32).clamp(38, 260);
+    let sw = ((vspec.reference_slot_size as f32 * scale).round() as i32).clamp(36, 240);
     let gutter = (pitch - sw).max(1);
-    let wide_w = (sw * (vspec.wide_slot_multiplier.max(2) as i32) + gutter).clamp(72, 420);
+    let wide_w = (sw * (vspec.wide_slot_multiplier.max(2) as i32) + gutter).clamp(72, 500);
 
     let mut gray = vec![0u8; w * h];
     for i in 0..(w * h) {
@@ -1040,8 +1092,8 @@ pub fn detect_inventory_grids(
     }
     let tip_rect = empty_res.tooltip_rect;
 
-    let inward = ((sw as f32 * 0.045).round() as usize).clamp(2, 7);
-    let maps = BorderPrefixMaps::build(&gray, w, h, inward);
+    let inward = ((sw as f32 * 0.045).round() as usize).clamp(2, 10);
+    let maps = BorderPrefixMaps::build(&gray, w, h, inward, scale);
 
     let mut grids = Vec::new();
     let mut bag_is_left = false;
@@ -1055,8 +1107,10 @@ pub fn detect_inventory_grids(
         let mut bx0 = lm_x;
         let mut by0 = anchor_y;
         let mut best_hits = 0usize;
-        for dy in -6..=6 {
-            for dx in -16..=16 {
+        let dy_lim = ((7.0 * scale).round() as i32).clamp(6, 18);
+        let dx_lim = ((16.0 * scale).round() as i32).clamp(16, 36);
+        for dy in -dy_lim..=dy_lim {
+            for dx in -dx_lim..=dx_lim {
                 let tx = lm_x + dx;
                 let ty = anchor_y + dy;
                 let mut hits = 0usize;
@@ -1625,6 +1679,7 @@ mod tests {
             rw,
             rh,
             1920, // full FHD client width!
+            1080,
             (sx + 40) as i32,
             (sy + 40) as i32,
             &vspec,
@@ -1638,6 +1693,91 @@ mod tests {
         // Title crop must cover the title line at py + 48..64
         assert!(det.title_crop.y <= (py + 48) as i32);
         assert!(det.title_crop.y + det.title_crop.h >= (py + 64) as i32);
+    }
+
+    #[test]
+    fn test_hover_slot_and_tooltip_at_qhd_ultrawide_and_4k() {
+        let vspec = VisionSpec::default();
+        assert!((compute_ui_scale(2560, 1440, &vspec) - 4.0 / 3.0).abs() < 0.005);
+        assert!((compute_ui_scale(3440, 1440, &vspec) - 4.0 / 3.0).abs() < 0.005);
+        assert!((compute_ui_scale(2560, 1080, &vspec) - 1.0).abs() < 0.005);
+        assert!((compute_ui_scale(3840, 2160, &vspec) - 2.0).abs() < 0.005);
+
+        for (vw, vh, sw, bthick, pw) in [
+            (2560i32, 1440i32, 105usize, 2usize, 500usize),
+            (3440i32, 1440i32, 107usize, 2usize, 510usize),
+            (3840i32, 2160i32, 160usize, 2usize, 740usize),
+        ] {
+            let sc = compute_ui_scale(vw, vh, &vspec);
+            let rw = ((1100.0 * sc).round() as usize).min(2400);
+            let rh = ((700.0 * sc).round() as usize).min(1500);
+            let mut bgr = vec![18u8; rw * rh * 3];
+            let sx = (120.0 * sc).round() as usize;
+            let sy = (140.0 * sc).round() as usize;
+            for t in 0..bthick {
+                for x in sx..(sx + sw) {
+                    for &y in &[sy + t, sy + sw - 1 - t] {
+                        let o = (y * rw + x) * 3;
+                        bgr[o] = 180;
+                        bgr[o + 1] = 232;
+                        bgr[o + 2] = 222;
+                    }
+                }
+                for y in sy..(sy + sw) {
+                    for &x in &[sx + t, sx + sw - 1 - t] {
+                        let o = (y * rw + x) * 3;
+                        bgr[o] = 180;
+                        bgr[o + 1] = 232;
+                        bgr[o + 2] = 222;
+                    }
+                }
+            }
+            let px = sx + sw + ((8.0 * sc).round() as usize);
+            let py = sy.saturating_sub(4);
+            let ph = (200.0 * sc).round() as usize;
+            for y in (py + 1)..(py + ph) {
+                for x in px..(px + pw) {
+                    let o = (y * rw + x) * 3;
+                    bgr[o] = 10;
+                    bgr[o + 1] = 10;
+                    bgr[o + 2] = 10;
+                }
+            }
+            for x in px..(px + pw) {
+                for &y in &[py, py + ph - 1] {
+                    let o = (y * rw + x) * 3;
+                    bgr[o] = 88;
+                    bgr[o + 1] = 88;
+                    bgr[o + 2] = 88;
+                }
+            }
+            let ink_y0 = py + ((48.0 * sc).round() as usize);
+            let ink_y1 = py + ((64.0 * sc).round() as usize);
+            for y in ink_y0..ink_y1 {
+                for x in (px + 20)..(px + 200) {
+                    if (x + y) % 3 == 0 {
+                        let o = (y * rw + x) * 3;
+                        bgr[o] = 235;
+                        bgr[o + 1] = 235;
+                        bgr[o + 2] = 235;
+                    }
+                }
+            }
+            let det = find_highlighted_slot_and_tooltip(
+                &bgr,
+                rw,
+                rh,
+                vw,
+                vh,
+                (sx + sw / 2) as i32,
+                (sy + sw / 2) as i32,
+                &vspec,
+            )
+            .unwrap_or_else(|| panic!("Must detect slot+tooltip at {vw}x{vh} (sw={sw})"));
+            assert!((det.slot_rect.w - sw as i32).abs() <= 2);
+            assert!(det.title_crop.y <= ink_y0 as i32);
+            assert!(det.title_crop.y + det.title_crop.h >= ink_y1 as i32);
+        }
     }
 
     #[test]

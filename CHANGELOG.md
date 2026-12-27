@@ -1,5 +1,18 @@
 # 변경 이력
 
+## v4.7.1-native (긴급 핫픽스: 신규 설치 908종 전체 마스터 카탈로그 즉시 내장 & v4.7.0 자동 업그레이드 · QHD/울트라와이드/4K UI 스케일링 및 호버 ROI/테두리 보정 · 3단계 호버 OCR 폴백 · OBS/녹화 오버레이 표시 토글 실배선) — 2026-12-28
+
+- **신규 설치 PC 24종 제한 → 908종 전체 카탈로그 즉시 내장 & v4.7.0 무파괴 자동 업그레이드 (`games/hunger/data/starter_items.json`, `native_engine/crates/pa-db/src/store.rs`, `v430_audit_regression.rs`)**:
+  - 공개 배포 직후 제보된 *"조잡한 앰풀·천 방어판만 뜨고 나머지 대부분 아이템이 안 뜬다"* 현상의 주원인이 신규 설치 기본 카탈로그가 24종 스텁뿐이었던 점임을 확인하고, **908종 전체 아이템(시세 863종 · 다중 스택 320종 · 퀘스트 연결 127종 · 한/영/구번역/병기 별칭 907종)**을 선언적 `starter_items.json`에 완전 내장했습니다.
+  - 이미 `v4.7.0`을 설치해 24종만 들어 있는 사용자 DB도 `v4.7.1` 첫 실행 시 `starter_catalog.full_seed_v471.v1` 게이트가 기존 개인 재고·사용자 수정 가격·수동 `price=0` 편집을 1바이트도 건드리지 않고 누락된 ~884종 + 별칭만 자동 보강(`INSERT OR IGNORE`)합니다.
+- **QHD(`2560×1440`) · 울트라와이드(`3440×1440`) · 4K(`3840×2160`) 비전·호버 스케일링 전면 보강 (`native_engine/crates/pa-vision/src/grid.rs`, `pa-vision/src/lib.rs`, `pa-app/src/overlay_runtime.rs`)**:
+  - **UE5 표준 `ShortestSide` 스케일 (`compute_ui_scale`)**: 기존 `w / 1920` 대신 `min(w / 1920, h / 1080)`을 적용해 16:9 QHD(`1.333`), 21:9 울트라와이드 QHD(`3440×1440 → 1.333`), 16:10(`2560×1600 → 1.333`), 4K(`2.0`) 전 비율에서 정확한 슬롯 크기를 계산합니다.
+  - **해상도 비례 호버 캡처 ROI**: 고정 `±620 × (-420..+300)` ROI를 `(±680·s × -500·s..+340·s)`로 확장해 QHD/4K에서 넓은 툴팁이나 화면 하단 툴팁이 잘려 나가던 현상을 제거했습니다.
+  - **QHD/4K 3px 테두리 팽창 & `±2px` 슬롯 허용치**: `scale >= 1.20`에서 강조 테두리/격자 프레임을 3px로 팽창하고 `sq ± 2px`/`wide ± 2px`, 툴팁 갭(`12·s`), 폴백 패널 상한(`920×440`), 가방 랜드마크 탐색 반경 및 `cell_ok_near` `±2px` 지터를 확장했습니다(합성 FHD/QHD/울트라와이드/4K 단위 테스트 `test_hover_slot_and_tooltip_at_qhd_ultrawide_and_4k` 통과).
+  - **3단계 강건 호버 OCR 폴백**: 1배 `"ko"` 미일치 시 **2배 확대 `"ko"`** 재시도 → 그래도 미일치 시 **2배 `"en-US"`** 폴백을 자동 실행해 얇은 글꼴·한영 병기(`한글 (English)`)·영문 클라이언트·한국어 OCR 팩 미설치 PC에서도 인식률을 끌어올렸습니다.
+- **녹화·화면공유(OBS/Windows 녹화) 오버레이 표시 토글 실배선 (`pa-app/src/http_api.rs`, `pa-app/src/overlay_runtime.rs`)**:
+  - 기존 스텁이던 `overlay.capture_visible.v1`을 호버 테두리/카드·전체 슬롯·숙련·라디얼 휠에 실제 연동했고, `protect_prof_mats` GET 기본값을 `store.rs`와 일치(`!= "0"`)시켰습니다.
+
 ## v4.7.0-native (전 화면 엑셀식 테두리 드래그 리사이징 · 상단 나침반 HUD 60 FPS 업그레이드 & 중간 사라짐 해소 · 일반 사용자 깔끔 설정 + 숨겨진 개발자 모드 · 기억된 창고 재고 기반 교체/폐기 판정 & 외형/직업 재료 감사 버그 4건 수정 · 개인정보 무유출 공개 배포팩) — 2026-12-27
 
 ### 1. 전 화면 엑셀식 테두리 드래그 레이아웃 리사이징 (`web_ui/layout_resizer.js`, `web_ui/styles.css`, `web_ui/app.js`, `web_ui/views/*.js`, `web_ui/mastery_planner_ui.js`)

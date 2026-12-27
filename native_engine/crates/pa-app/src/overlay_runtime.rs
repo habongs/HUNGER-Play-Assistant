@@ -26,12 +26,12 @@ use pa_db::{
 };
 use pa_protocol::{AffinityPolicy, CaptureRoiSpec, ScreenRect};
 use pa_vision::{
-    central_parchment_warmth_ratio, compute_slot_visual_sig64, detect_inventory_grids,
-    encode_bgr_bmp_data_url, finalize_quest_sync_into_store, find_highlighted_slot_and_tooltip,
-    find_visible_game_window_bounds, get_cursor_screen_pos, get_game_window_visibility_state,
-    heading_to_cardinal_ko, is_system_cursor_showing, parchment_roi_warmth_ratio,
-    recognize_bgr_winrt_boxes, recognize_bgr_winrt_lines,
-    scan_and_persist_growth_screen_with_boxes, scan_quests_frame_with_catalog,
+    central_parchment_warmth_ratio, compute_slot_visual_sig64, compute_ui_scale,
+    detect_inventory_grids, encode_bgr_bmp_data_url, finalize_quest_sync_into_store,
+    find_highlighted_slot_and_tooltip, find_visible_game_window_bounds, get_cursor_screen_pos,
+    get_game_window_visibility_state, heading_to_cardinal_ko, is_system_cursor_showing,
+    parchment_roi_warmth_ratio, recognize_bgr_winrt_boxes, recognize_bgr_winrt_lines,
+    scan_and_persist_growth_screen_with_boxes, scan_quests_frame_with_catalog, upscale_bgr_2x,
     CompassPanoramaDetector, DetectedMapView, MapAutoDetector, MapViewCamera,
     NativeGrowthScanResult, NativeIconLibrary, NativeQuestSyncResult, QuestScanCatalog,
 };
@@ -1777,6 +1777,7 @@ struct CachedOverlayConfig {
     profile_tag: String,
     future_alpha: u8,
     mastery_alpha: u8,
+    capture_visible: bool,
     hud_corner: String,
     hud_alpha: u8,
     hud_collapse_sec: u64,
@@ -1812,6 +1813,7 @@ impl CachedOverlayConfig {
             profile_tag: String::new(),
             future_alpha: 179,
             mastery_alpha: 242,
+            capture_visible: false,
             hud_corner: "top_left".into(),
             hud_alpha: 184,
             hud_collapse_sec: 8,
@@ -1891,6 +1893,7 @@ impl CachedOverlayConfig {
             .unwrap_or(95)
             .clamp(35, 100);
         self.mastery_alpha = ((mas_pct * 255) / 100).clamp(90, 255) as u8;
+        self.capture_visible = st.get_setting("overlay.capture_visible.v1", "0") == "1";
         let h_enabled = st.get_setting("overlay.hotkey_hud_enabled.v1", "1") != "0";
         self.hud_corner = if !h_enabled {
             "off".to_string()
@@ -2658,10 +2661,14 @@ fn spawn_vision_worker_thread(
                             spec,
                         } => {
                             let (cx, cy) = cursor;
-                            let roi_x0 = (cx - 620).max(bounds.x);
-                            let roi_y0 = (cy - 420).max(bounds.y);
-                            let roi_x1 = (cx + 620).min(bounds.x + bounds.w);
-                            let roi_y1 = (cy + 300).min(bounds.y + bounds.h);
+                            let ui_sc = compute_ui_scale(bounds.w, bounds.h, &spec.vision);
+                            let roi_dx = (680.0 * ui_sc).round() as i32;
+                            let roi_dy_up = (500.0 * ui_sc).round() as i32;
+                            let roi_dy_dn = (340.0 * ui_sc).round() as i32;
+                            let roi_x0 = (cx - roi_dx).max(bounds.x);
+                            let roi_y0 = (cy - roi_dy_up).max(bounds.y);
+                            let roi_x1 = (cx + roi_dx).min(bounds.x + bounds.w);
+                            let roi_y1 = (cy + roi_dy_dn).min(bounds.y + bounds.h);
                             let roi = ScreenRect {
                                 x: roi_x0,
                                 y: roi_y0,
@@ -2675,6 +2682,7 @@ fn spawn_vision_worker_thread(
                                     roi.w as usize,
                                     roi.h as usize,
                                     bounds.w,
+                                    bounds.h,
                                     cx - roi.x,
                                     cy - roi.y,
                                     &spec.vision,
@@ -2710,7 +2718,9 @@ fn spawn_vision_worker_thread(
                                         }
                                     }
 
-                                    // Stage-2 WinRT OCR runs completely lock-free outside `store.lock()`!
+                                    // Stage-2 Resilient 3-Pass WinRT OCR runs completely lock-free outside `store.lock()`!
+                                    // Pass 1: 1x Korean -> Pass 2: 2x upscaled Korean (thin/short glyphs on FHD/QHD) ->
+                                    // Pass 3: English fallback (English client, bilingual `(English)`, or PCs without ko OCR).
                                     if matched_id.is_none() {
                                         if let Some(title_bgr) = crop_bgr_subrect(
                                             &roi_bgr,
@@ -2718,40 +2728,66 @@ fn spawn_vision_worker_thread(
                                             roi.h as usize,
                                             det.title_crop,
                                         ) {
-                                            if let Ok(lines) = recognize_bgr_winrt_lines(
-                                                &title_bgr,
-                                                det.title_crop.w as usize,
-                                                det.title_crop.h as usize,
-                                                "ko",
-                                            ) {
-                                                let rarity_hint =
-                                                    extract_tooltip_rarity_hint(&lines);
+                                            let tw = det.title_crop.w as usize;
+                                            let th = det.title_crop.h as usize;
+                                            let try_match_lines = |lines: &[String]| -> Option<String> {
+                                                if lines.is_empty() {
+                                                    return None;
+                                                }
+                                                let rarity_hint = extract_tooltip_rarity_hint(lines);
                                                 let st = store.lock().unwrap();
-                                                for line in &lines {
+                                                for line in lines {
                                                     if let Some(cat_item) = st
                                                         .match_ocr_title_to_item_with_rarity(
                                                             line,
                                                             rarity_hint,
                                                         )
                                                     {
-                                                        matched_id = Some(cat_item.id.clone());
-                                                        from_ocr = true;
-                                                        break;
+                                                        return Some(cat_item.id.clone());
                                                     }
                                                 }
-                                                if matched_id.is_none() && lines.len() >= 2 {
+                                                if lines.len() >= 2 {
                                                     for win in lines.windows(2) {
-                                                        let joined =
-                                                            format!("{} {}", win[0], win[1]);
+                                                        let joined = format!("{} {}", win[0], win[1]);
                                                         if let Some(cat_item) = st
                                                             .match_ocr_title_to_item_with_rarity(
                                                                 &joined,
                                                                 rarity_hint,
                                                             )
                                                         {
-                                                            matched_id = Some(cat_item.id.clone());
+                                                            return Some(cat_item.id.clone());
+                                                        }
+                                                    }
+                                                }
+                                                None
+                                            };
+
+                                            if let Ok(lines) =
+                                                recognize_bgr_winrt_lines(&title_bgr, tw, th, "ko")
+                                            {
+                                                if let Some(id) = try_match_lines(&lines) {
+                                                    matched_id = Some(id);
+                                                    from_ocr = true;
+                                                }
+                                            }
+                                            if matched_id.is_none() {
+                                                let (up_bgr, uw, uh) =
+                                                    upscale_bgr_2x(&title_bgr, tw, th);
+                                                if let Ok(lines) =
+                                                    recognize_bgr_winrt_lines(&up_bgr, uw, uh, "ko")
+                                                {
+                                                    if let Some(id) = try_match_lines(&lines) {
+                                                        matched_id = Some(id);
+                                                        from_ocr = true;
+                                                    }
+                                                }
+                                                if matched_id.is_none() {
+                                                    if let Ok(lines) = recognize_bgr_winrt_lines(
+                                                        &up_bgr, uw, uh, "en-US",
+                                                    ) {
+                                                        if let Some(id) = try_match_lines(&lines) {
+                                                            matched_id = Some(id);
                                                             from_ocr = true;
-                                                            break;
                                                         }
                                                     }
                                                 }
@@ -3354,11 +3390,19 @@ pub fn spawn_native_overlay_thread(
                             }
                         }
                         VisionEvent::HoverResolved { cursor, hit } => {
+                            let ui_sc = compute_ui_scale(bounds.w, bounds.h, &cfg.spec.vision);
+                            let near_tol = ((14.0 * ui_sc).round() as i32).clamp(14, 32);
                             let still_near = get_cursor_screen_pos().is_some_and(|(cx, cy)| {
-                                (cx - cursor.0).abs() <= 14 && (cy - cursor.1).abs() <= 14
+                                (cx - cursor.0).abs() <= near_tol && (cy - cursor.1).abs() <= near_tol
                             });
+                            let ov_aff = if cfg.capture_visible {
+                                AffinityPolicy::None
+                            } else {
+                                AffinityPolicy::Exclude
+                            };
                             if still_near && is_system_cursor_showing() {
                                 if let Some(h) = hit {
+                                    let stroke_px = ((3.0 * ui_sc).round() as i32).clamp(3, 6);
                                     let mut b_cv =
                                         NativeCanvas::new(h.abs_slot.w, h.abs_slot.h);
                                     b_cv.stroke_rect(
@@ -3366,7 +3410,7 @@ pub fn spawn_native_overlay_thread(
                                         0,
                                         h.abs_slot.w,
                                         h.abs_slot.h,
-                                        3,
+                                        stroke_px,
                                         Rgba::from_hex(&h.ev.color_hex, 248),
                                     );
                                     seq_gen += 1;
@@ -3375,7 +3419,7 @@ pub fn spawn_native_overlay_thread(
                                         h.abs_slot,
                                         252,
                                         true,
-                                        AffinityPolicy::Exclude,
+                                        ov_aff,
                                         &b_cv.bgra,
                                         seq_gen,
                                     );
@@ -3546,7 +3590,7 @@ pub fn spawn_native_overlay_thread(
                                         card_rc,
                                         250,
                                         true,
-                                        AffinityPolicy::Exclude,
+                                        ov_aff,
                                         &c_cv.bgra,
                                         seq_gen,
                                     );
@@ -3702,7 +3746,11 @@ pub fn spawn_native_overlay_thread(
                                     },
                                     248,
                                     true,
-                                    AffinityPolicy::Exclude,
+                                    if cfg.capture_visible {
+                                        AffinityPolicy::None
+                                    } else {
+                                        AffinityPolicy::Exclude
+                                    },
                                     &rcv.bgra,
                                     seq_gen,
                                 );
@@ -5833,7 +5881,11 @@ pub fn spawn_native_overlay_thread(
                             bounds,
                             cfg.mastery_alpha,
                             true,
-                            AffinityPolicy::Exclude,
+                            if cfg.capture_visible {
+                                AffinityPolicy::None
+                            } else {
+                                AffinityPolicy::Exclude
+                            },
                             &cv.bgra,
                             seq_gen,
                         );
@@ -5923,7 +5975,11 @@ pub fn spawn_native_overlay_thread(
                         bounds,
                         255,
                         true,
-                        AffinityPolicy::Exclude,
+                        if cfg.capture_visible {
+                            AffinityPolicy::None
+                        } else {
+                            AffinityPolicy::Exclude
+                        },
                         &cv.bgra,
                         seq_gen,
                     );

@@ -16,7 +16,7 @@ use crate::game_pack::{
 };
 use crate::recommend::{evaluate_item, EvalInput, ItemEvaluation, QuestNeedDetail};
 
-pub const ENGINE_VERSION: &str = "4.7.0-native";
+pub const ENGINE_VERSION: &str = "4.7.1-native";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ApiMutationError {
@@ -1082,8 +1082,19 @@ impl NativeStore {
             .query_row("SELECT COUNT(*) FROM items WHERE active=1", [], |r| r.get(0))
             .unwrap_or(0);
         let already_repaired = self.get_setting("starter_catalog.repaired_v43.v1", "0") == "1";
-        if count > 0 && already_repaired {
+        let full_seeded = self.get_setting("starter_catalog.full_seed_v471.v1", "0") == "1";
+        if count > 0 && already_repaired && full_seeded {
             return;
+        }
+        let mut existing_aliases: HashSet<(String, String)> = HashSet::new();
+        if let Ok(mut astmt) = self.conn.prepare("SELECT id, normalized FROM aliases") {
+            if let Ok(rows) = astmt.query_map([], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+            }) {
+                for pair in rows.flatten() {
+                    existing_aliases.insert(pair);
+                }
+            }
         }
         if let Ok(tx) = self.conn.transaction() {
             for row in arr {
@@ -1092,6 +1103,7 @@ impl NativeStore {
                 };
                 let en = row.get("en").and_then(|v| v.as_str()).unwrap_or(id);
                 let ko = row.get("ko").and_then(|v| v.as_str()).unwrap_or(en);
+                let base_ko = row.get("base_ko").and_then(|v| v.as_str()).unwrap_or(ko);
                 let cat = row.get("category").and_then(|v| v.as_str()).unwrap_or("Misc");
                 let rar = row.get("rarity").and_then(|v| v.as_str()).unwrap_or("Common");
                 let price = row
@@ -1111,13 +1123,17 @@ impl NativeStore {
                     .get("quests")
                     .map(|q| q.to_string())
                     .unwrap_or_else(|| "[]".into());
-                if count == 0 {
+                if count == 0 || !full_seeded {
+                    // Non-destructive insert: populates brand-new DBs AND upgrades earlier
+                    // compact starter DBs to the full bundled catalog without touching any
+                    // existing item rows, manual price=0 edits, or personal tables!
                     let _ = tx.execute(
                         "INSERT OR IGNORE INTO items(id, en, ko, base_ko, category, rarity, price, stack, tier, quests, active)
-                         VALUES(?1, ?2, ?3, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 1)",
-                        params![id, en, ko, cat, rar, price, stack, tier, quests],
+                         VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 1)",
+                        params![id, en, ko, base_ko, cat, rar, price, stack, tier, quests],
                     );
-                } else if !already_repaired && (price > 0 || stack > 1 || !tier.is_empty()) {
+                }
+                if count > 0 && !already_repaired && (price > 0 || stack > 1 || !tier.is_empty()) {
                     // One-time repair strictly for legacy v4.0-4.2.1 uninitialized starter rows
                     // (`price=0 AND stack=1 AND tier=''`) so intentional manual price=0 edits stay untouched.
                     let _ = tx.execute(
@@ -1132,9 +1148,30 @@ impl NativeStore {
                         params![id, price, stack, tier],
                     );
                 }
+                if count == 0 || !full_seeded {
+                    if let Some(als) = row.get("aliases").and_then(|v| v.as_array()) {
+                        for al_v in als {
+                            if let Some(al) = al_v.as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                                let norm = normalize_lookup_key(al);
+                                if !norm.is_empty()
+                                    && existing_aliases.insert((id.to_string(), norm.clone()))
+                                {
+                                    let _ = tx.execute(
+                                        "INSERT INTO aliases(id, name, normalized) VALUES(?1, ?2, ?3)",
+                                        params![id, al, norm],
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
             }
             let _ = tx.execute(
                 "INSERT OR REPLACE INTO settings(k, v) VALUES('starter_catalog.repaired_v43.v1', '1')",
+                [],
+            );
+            let _ = tx.execute(
+                "INSERT OR REPLACE INTO settings(k, v) VALUES('starter_catalog.full_seed_v471.v1', '1')",
                 [],
             );
             let _ = tx.commit();
