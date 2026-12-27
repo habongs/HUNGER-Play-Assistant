@@ -1,5 +1,36 @@
 # 변경 이력
 
+## v4.7.0-native (전 화면 엑셀식 테두리 드래그 리사이징 · 상단 나침반 HUD 60 FPS 업그레이드 & 중간 사라짐 해소 · 일반 사용자 깔끔 설정 + 숨겨진 개발자 모드 · 기억된 창고 재고 기반 교체/폐기 판정 & 외형/직업 재료 감사 버그 4건 수정 · 개인정보 무유출 공개 배포팩) — 2026-12-27
+
+### 1. 전 화면 엑셀식 테두리 드래그 레이아웃 리사이징 (`web_ui/layout_resizer.js`, `web_ui/styles.css`, `web_ui/app.js`, `web_ui/views/*.js`, `web_ui/mastery_planner_ui.js`)
+- **경계선 드래그 자유 조절 (`layout_resizer.js`)**: 좌측 사이드바(`180~400px`), `출격 브리핑` 2단 카드, `창고 & 루팅` 미러 보드 카드(우측 경계 드래그로 셀 크기 `380~960px` 실시간 비례 확대/축소), `퀘스트 & 지도` 분할 패널, `캐릭터 & 성장` 상단 2단, `숙련 플래너` 좌우 패널의 경계선을 엑셀 셀처럼 드래그해 조절할 수 있습니다.
+- **영구 저장 & 1클릭 복구**: 드래그 중 실시간 픽셀/비율 툴팁이 표시되며 `localStorage("pa_layout_sizes.v1")`에 자동 저장됩니다. 경계선 **더블클릭**으로 개별 패널을, `⚙ 설정`의 **`↺ 화면 크기 초기화`**로 전체 레이아웃을 원복할 수 있습니다.
+
+### 2. 상단 나침반 HUD 60 FPS 업그레이드 & 중간 사라짐 근본 해소 (`native_engine/crates/pa-app/src/overlay_runtime.rs`)
+- **30Hz 뚝뚝 끊김 → 진성 60 FPS 부드러운 추적**:
+  - `CompassPerfGovernor` 기본(`nominal`) 주기를 `85ms 폴링 / 33ms 프레젠트(30Hz)`에서 **`32ms 폴링 / 16ms 프레젠트(60 FPS)`**로 상향했습니다(`throttled_l1 = 80ms/33ms`, `throttled_l2 = 160ms/50ms`).
+  - 3D 나침반 루프의 대기 시간을 `16ms → 8ms`로 단축해 Windows 기본 15.6ms 타이머 반올림으로 실제 31ms(32Hz)로 떨어지던 현상을 차단했고, 가로 `2px` 스냅을 제거(`1px` 정밀 이동)하며 각도 보간을 `gain 18→26`, 수렴 임계 `0.35°→0.15°`로 다듬었습니다.
+- **중간중간 HUD가 사라지던 2가지 원인 해결**:
+  1. 시야 각도(`±72°`) 밖으로 시선을 돌렸을 때 `visible_pills.is_empty()`가 곧바로 `SW_HIDE`로 창을 숨기던 로직을 제거하고, 화면 밖 북마크·퀘스트를 **좌/우 끝 방향 화살표(`◀ 라벨 거리m` / `라벨 거리m ▶`)**로 상시 안내하도록 변경했습니다.
+  2. 밝은 하늘/역광 프레임에서 각도 인식이 일시 끊길 때의 유지 시간을 `1.8초 → 3.8초`(2초 경과 후 은은한 반투명 유지)로 늘려 시야 전환 중 깜빡 사라지는 현상을 해소했습니다.
+
+### 3. 일반 사용자 중심 깔끔한 설정 & 숨겨진 개발자 모드 (`web_ui/settings_drawer.js`, `web_ui/layout_resizer.js`, `web_ui/app.js`, `web_ui/api.js`, `native_engine/crates/pa-app/src/http_api.rs`)
+- **일반 사용자 화면 정돈**: 그래픽 합성기(`DirectComposition/GDI`), 캡처 백엔드(`DXGI/BitBlt`), Performance Governor, `µs` 자가 성능 프로파일러, 5종 A/B 모드, 비전 엔진 선택, 기술 프리플라이트, `F3` 표본 수집기, 원시 `item_id` 템플릿 이전 UI를 기본 화면에서 완전히 숨기고 쉬운 한국어 설정(오버레이·단축키·화면 크기 초기화·최신 버전 확인·바탕화면 아이콘·개인 백업/복원·게임 데이터 불러오기)만 남겼습니다.
+- **개발자 모드 비밀 해제**: `⚙ 설정` 맨 아래 버전 문자열을 **5회 연속 클릭**하거나 **`Ctrl + Shift + D`**를 누르면 개발자 패널이 즉시 열리며, 패널 상단 `개발자 모드 끄기`로 언제든 일반 모드로 복귀할 수 있습니다.
+- **선택형 온라인 최신 버전 확인 (`GET /api/system/check-update?repo=<owner>/<repo>`)**: 게임 비종속 화이트리스트 저장소 검증(`..`/경로 역참조 `400` 차단)을 통해 사용자가 버튼을 클릭할 때만 GitHub Releases 최신 태그를 확인합니다(평소 오프라인 0요청).
+- **잠재 버그 수정**: `settings_drawer.js` 내 `openSettingsDrawer(ctx)` 미정의 참조(`ReferenceError`)를 `reopenSelf()`로 수정했습니다.
+
+### 4. 기억된 창고 재고 기반 가방 교체·폐기 판정 및 외형·직업 재료 감사 버그 4건 수정 (`pa-db/src/recommend.rs`, `cosmetics_prof.rs`, `store.rs`, `logistics_extra.rs`, `pa-app/src/overlay_runtime.rs`, `http_api.rs`, `pa-db/tests/v430_audit_regression.rs`)
+- **기억된 창고 재고 기반 가방 꽉 참 교체·유지·패스 판정 (`FullBagSwapVerdict`, `evaluate_full_bag_swap`)**: 창고·가방·금고 보유 수량과 우선순위 등급(`Q! > Q? > 잠금/개인목표 > 미래퀘 > 외형 > 직업 > 고가 > 일반`)을 종합해, 가방에 아이템이 있을 때 **무엇을 버리고 먹을지 / 획득 추천 / 창고 충분(패스)** 1줄 판정을 인게임 호버 카드(`92→112px` 확장)와 웹 아이템 상세 서랍에 실시간 표시합니다.
+- **감사에서 발견·수정한 4건의 버그**:
+  1. **미래 퀘스트 ↔ 외형 재료 창고 수량 중복 차감 버그**: 기존에는 둘 다 `remaining_after_active`에서 따로 차감해 창고 1개로 두 요구를 동시에 충족한 것처럼 오판 → `현재 퀘스트 → 미래 퀘스트 → 외형(스킨)` 순차 차감으로 교정.
+  2. **외형/직업 보유 수량 계산에서 금고(`safe_pocket`) 누락 버그**: `profile_owned_totals_map()`이 `HA_StashInventory`만 읽어 금고 보관분이 빠져 있던 문제 수정.
+  3. **장착 직업 재료 보호(`protected_qty`) 미반영 버그**: `EvalInput.protect_prof_mats` + `overlay.protect_prof_mats.v1`(기본 `"1"`)를 평가기·창고 정리·귀환 정산에 통일 연동하고, 외형 필요 품목도 `move_to_safe_pocket_recommendations`에 가중치(`+35,000`) 반영.
+  4. **웹 아이템 상세 API(`GET /api/items/<id>`) 필드 누락**: `profession_material`, `profession_note`, `is_cosmetic_needed`, `cosmetic_need_qty`, `cosmetic_note`, `swap_verdict`를 응답 JSON에 완비.
+
+### 5. 개인정보 자동 감사 공개 배포팩 빌더 (`build_tools/build_native_exe.py`)
+- 빌드 파이프라인 `[4/4]` 단계에 **`dist/PlayAssistant_v4.7.0_Release.zip` (`6.96 MB`)** 자동 패키징을 추가했습니다. `PlayAssistant_Native_Setup.exe`, `PlayAssistant.exe`, `BUILD_TRUST_MANIFEST.json`, 일반 사용자용 `사용설명서.txt` 4개 파일만 엄선해 담고 `.db`/`.sqlite3`/`.locres`/`.pak`/`.env`/`.log`/이미지 혼입 시 빌드를 즉시 차단합니다.
+
 ## v4.6.1-native (실사용 UX 정돈: 창고 미러 보드 1.25× 확대 · `숙련 플래너` 왼쪽 사이드바 독립 메뉴 분리 · 지도 핀/노드/핫스팟 50% 축소 & 보조 레이어 접이식 정돈) — 2026-12-27
 
 - **창고 미러 보드 크기 1.25× 상향 (`web_ui/styles.css`, `web_ui/views/stash_view.js`)**: `v4.6.0`의 70% 축소 격자가 너무 작게 느껴지던 피드백을 반영해 기본 폭·셀 크기를 정확히 1.25배(`max-width: 445px → 558px`, `min-height: 36px → 45px`, 무기 칸 `34px → 43px`, 라벨 `9px → 10.5px`, 배지/수량 `8~8.5px → 9~10px`)로 조정하고 토글 표기를 `크기: 기본 / 크게`로 정리했습니다.

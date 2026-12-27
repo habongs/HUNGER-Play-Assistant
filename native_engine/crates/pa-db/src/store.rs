@@ -16,7 +16,7 @@ use crate::game_pack::{
 };
 use crate::recommend::{evaluate_item, EvalInput, ItemEvaluation, QuestNeedDetail};
 
-pub const ENGINE_VERSION: &str = "4.6.1-native";
+pub const ENGINE_VERSION: &str = "4.7.0-native";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ApiMutationError {
@@ -125,6 +125,7 @@ pub(crate) struct EvalSharedContext {
     pub prof_recipe_prefixes: Vec<(String, String, String, Vec<String>)>,
     pub prof_material_notes: HashMap<String, String>,
     pub cosmetic_need: HashMap<String, (i64, String)>,
+    pub protect_prof_mats: bool,
     pub high_price: i64,
 }
 
@@ -1782,9 +1783,11 @@ impl NativeStore {
 
     /// Load per-profile evaluation context once per request/batch (O(1) queries).
     pub(crate) fn load_eval_context(&self) -> EvalSharedContext {
+        self.ensure_and_seed_professions_cosmetics();
         let prof = self.active_profile();
         let pid = prof.profile_id;
         let high_price = self.high_price_threshold();
+        let protect_prof_mats = self.get_setting("overlay.protect_prof_mats.v1", "1") != "0";
 
         // 1. Stock map (`stash`, `bag`) + safe_pocket JSON
         let mut stock_map: HashMap<(String, String), i64> = HashMap::new();
@@ -2176,6 +2179,7 @@ impl NativeStore {
             prof_recipe_prefixes,
             prof_material_notes,
             cosmetic_need,
+            protect_prof_mats,
             high_price,
         }
     }
@@ -2293,6 +2297,7 @@ impl NativeStore {
             cosmetic_note: cos_note,
             profession_need: item_prof_need,
             profession_note: item_prof_note,
+            protect_prof_mats: ctx.protect_prof_mats,
             high_price: ctx.high_price,
         })
     }

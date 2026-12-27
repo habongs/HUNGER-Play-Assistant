@@ -3,6 +3,7 @@ import { api } from "./api.js";
 import { openGameHubModal } from "./hub.js";
 import { ICONS } from "./icons.js";
 import { bindItemLocationsDrawerEvents, renderItemLocationsDrawerSection } from "./item_locations_ui.js";
+import { initSidebarResizer, isDeveloperMode, setDeveloperMode } from "./layout_resizer.js";
 import { renderMasteryPlannerView } from "./mastery_planner_ui.js";
 import { renderSettingsDrawer } from "./settings_drawer.js";
 import { renderBriefingView } from "./views/briefing_view.js";
@@ -177,7 +178,8 @@ async function loadCoreState() {
   const visNav = visibleNavItems();
   if (visNav.length > 0 && !visNav.some((x) => x.id === state.view)) {
     state.view = visNav[0].id;
-    renderHeader();
+    initSidebarResizer();
+  renderHeader();
   }
   renderStatus();
   renderProfiles();
@@ -277,6 +279,7 @@ async function switchView(viewId) {
   state.view = viewId;
   state.calibratingPin = null;
   renderNav();
+  initSidebarResizer();
   renderHeader();
   const root = document.getElementById("view-root");
   root.innerHTML = `<div class="empty-state">불러오는 중...</div>`;
@@ -387,6 +390,13 @@ async function openItemDrawer(itemId) {
         </div>
         <div class="muted" style="font-size:12px; margin-bottom:6px">${esc(item.en)} · ${esc(item.id)}</div>
         <div style="white-space:pre-line; font-size:13px">${esc(d.card_detail)}</div>
+        ${
+          item.swap_verdict?.label_ko
+            ? `<div style="margin-top:8px; padding:7px 10px; border-radius:7px; background:rgba(8,18,24,0.88); border:1px solid ${esc(item.swap_verdict.color_hex || "#53F291")}66; color:${esc(item.swap_verdict.color_hex || "#53F291")}; font-size:12px; font-weight:700">
+                 🎒 ${esc(item.swap_verdict.label_ko)}
+               </div>`
+            : ""
+        }
         <div style="margin-top:10px; padding:8px 10px; border-radius:8px; background:var(--bg-1); border:1px solid var(--border); font-size:12px">
           <div style="font-weight:700; margin-bottom:4px">원정 위험 분리 상태</div>
           <div class="muted mono">
@@ -438,17 +448,21 @@ async function openItemDrawer(itemId) {
 
       <div class="settings-section">
         <div class="row-between" style="margin-bottom:6px">
-          <h3 style="margin:0; font-size:13px">인식 아이콘 교정 (1클릭 재학습)</h3>
-          <span class="muted mono" style="font-size:11px">일반 ${itTmpl.square_templates} · 무기 ${itTmpl.wide_templates} · 75B ${itTmpl.tooltip_75}</span>
+          <h3 style="margin:0; font-size:13px">인식 아이콘 교정</h3>
+          ${isDeveloperMode() ? `<span class="muted mono" style="font-size:11px">일반 ${itTmpl.square_templates} · 무기 ${itTmpl.wide_templates} · 75B ${itTmpl.tooltip_75}</span>` : ""}
         </div>
-        <div class="muted" style="font-size:11.5px; margin-bottom:8px">다른 아이템과 아이콘이 섞였을 때 기억을 초기화하거나 올바른 아이템 ID로 즉시 이전합니다.</div>
-        <div style="display:flex; gap:6px; margin-bottom:8px">
-          <button type="button" class="btn btn-ghost btn-sm" id="btn-dr-forget" style="flex:1">이 아이템 아이콘 기억 지우기</button>
+        <div class="muted" style="font-size:11.5px; margin-bottom:8px">아이콘이 잘못 인식될 때 기억을 초기화하면 다음 마우스 호버 시 새로 학습합니다.</div>
+        <div style="display:flex; gap:6px; margin-bottom:${isDeveloperMode() ? "8px" : "0"}">
+          <button type="button" class="btn btn-ghost btn-sm" id="btn-dr-forget" style="flex:1">이 아이템 아이콘 다시 학습</button>
         </div>
-        <div style="display:flex; gap:6px">
-          <input id="dr-reassign-to" class="text-input mono" placeholder="이전할 대상 item_id (예: ID_...)" style="flex:1" />
-          <button type="button" class="btn btn-ghost btn-sm" id="btn-dr-reassign">오인식 이동</button>
-        </div>
+        ${
+          isDeveloperMode()
+            ? `<div style="display:flex; gap:6px">
+                 <input id="dr-reassign-to" class="text-input mono" placeholder="이전할 대상 item_id (예: ID_...)" style="flex:1" />
+                 <button type="button" class="btn btn-ghost btn-sm" id="btn-dr-reassign">오인식 이동</button>
+               </div>`
+            : ""
+        }
       </div>
     `;
     document.getElementById("btn-dr-quote")?.addEventListener("click", async () => {
@@ -641,6 +655,19 @@ document.addEventListener("DOMContentLoaded", async () => {
   document.getElementById("drawer-backdrop").addEventListener("click", closeDrawer);
 
   document.addEventListener("keydown", (e) => {
+    if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === "d") {
+      e.preventDefault();
+      const next = !isDeveloperMode();
+      setDeveloperMode(next);
+      toast(
+        next
+          ? "🛠 개발자 모드가 켜졌습니다 (그래픽 엔진 · HUD 프로파일러 · 진단 도구 표시)."
+          : "일반 사용자 모드로 전환했습니다 (개발자 도구 숨김)."
+      );
+      if (state.drawerMode === "settings") openSettingsDrawer();
+      else if (state.drawerMode === "item" && state.selectedItemId) openItemDrawer(state.selectedItemId);
+      return;
+    }
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
       e.preventDefault();
       if (isAICommandModalOpen()) closeAICommandModal();
@@ -678,6 +705,7 @@ document.addEventListener("DOMContentLoaded", async () => {
     }
   });
 
+  initSidebarResizer();
   renderHeader();
   await refreshAll(true);
   await triggerGameHub(false);

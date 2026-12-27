@@ -18,6 +18,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
+import zipfile
 
 ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
@@ -189,6 +190,74 @@ def build_pure_native_executables(*, build_setup: bool = True) -> dict:
     (dist_dir / "BUILD_TRUST_MANIFEST.json").write_text(
         json.dumps(trust_manifest, ensure_ascii=False, indent=2), encoding="utf-8"
     )
+
+    # [4/4] Clean Public Distribution Bundle (`dist/PlayAssistant_Public_vX.Y.Z/` + Release ZIP)
+    # Strictly contains ONLY public binaries, transparency manifest, and consumer Quick-Start guide
+    # (0 personal DB, 0 third-party `.locres`/`.zip`, 0 logs, 0 screenshots).
+    pub_dir = dist_dir / f"PlayAssistant_Public_v{base_ver}"
+    if pub_dir.exists():
+        shutil.rmtree(pub_dir)
+    pub_dir.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(portable_exe, pub_dir / "PlayAssistant.exe")
+    if setup_exe_path and setup_exe_path.is_file():
+        shutil.copy2(setup_exe_path, pub_dir / "PlayAssistant_Native_Setup.exe")
+    shutil.copy2(dist_dir / "BUILD_TRUST_MANIFEST.json", pub_dir / "BUILD_TRUST_MANIFEST.json")
+
+    user_guide = f"""======================================================================
+ Play Assistant v{base_ver}-native (공개 배포판 · 오프라인 로컬 어시스턴트)
+======================================================================
+
+[1] 설치 및 실행 방법 (택 1)
+  - 권장 (설치형): PlayAssistant_Native_Setup.exe 실행
+      → Windows 한국어/영어 OCR 자동 점검 · 바탕화면 아이콘 생성 · 제거기 지원
+  - 무설치 (휴대용): PlayAssistant.exe 를 원하는 폴더에 두고 바로 더블클릭
+
+[2] 게임 디스플레이 권장 설정 (프레임 저하 0%)
+  - 게임 그래픽 설정 → 화면 모드를 반드시 [전체 창 화면 (Borderless Windowed)]으로 설정하세요.
+  - 독점 전체화면(Fullscreen)에서는 Windows DWM 정책상 오버레이 시 프레임 저하가 발생할 수 있습니다.
+
+[3] 핵심 단축키
+  - F4          : 창고·가방 스캔 (스크롤 내리며 반복 누르면 중복 없이 자동 이어붙이기)
+  - Shift + F4  : 스캔한 창고 재고를 내 DB에 반영
+  - F5          : 일지 / 우측 퀘스트 추적기 자동 동기화 (게임 F9/F10 무충돌)
+  - F6          : 모든 인게임 오버레이 즉시 완전 숨김 / 다시 켜기
+  - M / ]       : 지도 열면 퀘스트·북마크 핀 자동 표시 (Alt+] 자동/수동 전환)
+  - 휠클릭 / Alt+T : 지도 위 이번 판 임시 핑 찍기/해제 (상단 60fps 나침반 연동)
+  - Alt + B     : 영구 북마크 저장 · Delete / Alt+X : 커서 위 핀 삭제
+  - [           : 능력·숙련·경험치·직업·외형·샤토 제작 통합 스캔
+  - \\ (역슬래시): 클릭 없는 6방향 빠른 액션 휠 (설정에서 마우스 측면 버튼 변경 가능)
+  - Alt + V     : 상단 나침반 잠깐 보기 모드(Peek) 즉시 깨우기
+
+[4] 화면 크기 조절 팁 (대시보드 http://127.0.0.1:4173)
+  - 모든 화면의 좌우 경계선과 창고 미러 보드 우측 테두리를 엑셀 칸처럼 드래그해 크기를 바꿀 수 있습니다.
+  - 경계선을 더블클릭하면 기본 크기로 즉시 복원됩니다.
+
+[5] 안전 및 개인정보 안내
+  - 본 프로그램은 게임 메모리 읽기/쓰기, DLL 인젝션, 패킷 분석, 자동 조작(매크로), 전투 보조 기능을 일절 포함하지 않습니다.
+  - 모든 재고·퀘스트·프로필 데이터는 사용자 PC 로컬(%LOCALAPPDATA%)에만 저장됩니다.
+  - 파일 무결성(SHA-256) 및 비개입 증명서는 함께 동봉된 BUILD_TRUST_MANIFEST.json에서 확인할 수 있습니다.
+"""
+    (pub_dir / "사용설명서.txt").write_text(user_guide, encoding="utf-8")
+
+    release_zip = dist_dir / f"PlayAssistant_v{base_ver}_Release.zip"
+    if release_zip.exists():
+        release_zip.unlink()
+    forbidden_exts = {".db", ".sqlite", ".sqlite3", ".locres", ".pak", ".env", ".log", ".png", ".jpg", ".mp4"}
+    with zipfile.ZipFile(release_zip, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
+        for item in sorted(pub_dir.iterdir()):
+            if item.suffix.lower() in forbidden_exts:
+                raise RuntimeError(f"Blocked forbidden file in public release: {item.name}")
+            zf.write(item, arcname=item.name)
+    zip_mb = round(release_zip.stat().st_size / (1024 * 1024), 2)
+    zip_sha = _sha256(release_zip)
+    summary["public_release_dir"] = str(pub_dir)
+    summary["public_release_zip"] = str(release_zip)
+    summary["public_release_zip_mb"] = zip_mb
+    summary["public_release_zip_sha256"] = zip_sha
+    (dist_dir / "NATIVE_BUILD_MANIFEST.json").write_text(
+        json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8"
+    )
+    print(f"[4/4] Public Distribution Release ZIP ready: {release_zip} ({zip_mb} MB)")
     return summary
 
 

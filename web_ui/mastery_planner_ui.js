@@ -2,6 +2,7 @@
  * Left-click a square skill tile to invest +1 rank (records exact Lv.10->Lv.100 order & enforces tier gates).
  * Right-click a tile to refund -1 rank. Saves directly to SQLite HA_Build/HA_BuildStep & drives in-game `[` overlay!
  */
+import { attachGridSplitResizer } from "./layout_resizer.js";
 
 const ROMAN_TIERS = ["", "I", "II", "III", "IV", "V", "VI", "VII", "VIII"];
 const BRANCH_COLORS = {
@@ -467,6 +468,14 @@ export function bindMasteryPlannerEvents(root, ctx) {
   });
 
   if (!mp.open) return;
+
+  attachGridSplitResizer(root.querySelector(".mp-workspace"), {
+    key: "planner_split",
+    defaultPct: 60,
+    minPct: 40,
+    maxPct: 76,
+    breakpointPx: 980,
+  });
 
   root.querySelector("#mp-build-name")?.addEventListener("input", (e) => {
     mp.name = e.target.value;

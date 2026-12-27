@@ -2,6 +2,7 @@
 // Extracted from `web_ui/app.js` for clean domain modularization.
 
 import { api } from "./api.js";
+import { isDeveloperMode, resetAllSavedLayouts, setDeveloperMode } from "./layout_resizer.js";
 
 export async function renderSettingsDrawer({
   state,
@@ -13,11 +14,12 @@ export async function renderSettingsDrawer({
   renderView,
   openGameHub,
 }) {
+  const devMode = isDeveloperMode();
   state.drawerMode = "settings";
   document.getElementById("drawer-backdrop").classList.remove("hidden");
   document.getElementById("item-drawer").classList.remove("hidden");
-  document.getElementById("drawer-kicker").textContent = "SETTINGS · ADVANCED";
-  document.getElementById("drawer-title").textContent = "설정 · 고급";
+  document.getElementById("drawer-kicker").textContent = devMode ? "SETTINGS · DEVELOPER MODE" : "SETTINGS";
+  document.getElementById("drawer-title").textContent = devMode ? "설정 · 개발자 모드" : "설정";
   document.getElementById("drawer-body").innerHTML = `<div class="empty-state">설정을 불러오는 중...</div>`;
 
   const reopenSelf = () =>
@@ -210,13 +212,13 @@ export async function renderSettingsDrawer({
         </label>
 
         <label class="field-label" style="display:block; margin-bottom:10px; padding-left:18px">
-          3D 전투 중 상단 HUD 표시 정책 (Zero-3D-Plane 피크 모드 지원)
+          3D 전투 중 상단 나침반 표시 방식
           <select id="set-compass-display-mode" class="select-input" style="margin-top:4px; width:100%">
-            ${(ov.compass_display_mode_options || [
-              { key: "always", label: "상시 표시 (GPU DirectComposition + DXGI)" },
-              { key: "peek", label: "3D 피크(Peek) 모드 (Alt+V 4초 표시 · 평소 평면 0개 = 0.00% 손실)" },
-              { key: "menu_only", label: "2D 메뉴·지도 전용 (3D 전투 중 캡처·HUD 완전 0회)" },
-            ])
+            ${[
+              { key: "always", label: "항상 표시 (부드러운 60fps 권장)" },
+              { key: "peek", label: "필요할 때만 잠깐 보기 (Alt+V · 평소 자동 숨김)" },
+              { key: "menu_only", label: "메뉴·지도에서만 사용 (전투 중 나침반 끔)" },
+            ]
               .map(
                 (opt) =>
                   `<option value="${esc(opt.key)}" ${(ov.compass_display_mode || "always") === opt.key ? "selected" : ""}>${esc(opt.label)}</option>`
@@ -227,90 +229,16 @@ export async function renderSettingsDrawer({
 
         <div style="margin:0 0 10px 18px">
           <div class="row-between">
-            <span class="field-label">3D 피크(Peek) 유지 시간 (<kbd>Alt+V</kbd> 누른 뒤 자동 완전 숨김)</span>
+            <span class="field-label">잠깐 보기(<kbd>Alt+V</kbd>) 유지 시간</span>
             <span class="mono" id="set-peek-sec-val" style="color:var(--green); font-weight:700">${ov.compass_peek_sec ?? 4}초</span>
           </div>
           <div class="range-row" style="margin-top:4px">
             <input id="set-peek-sec" type="range" min="2" max="15" step="1" value="${ov.compass_peek_sec ?? 4}" />
           </div>
         </div>
-
-        <label style="display:flex; align-items:center; gap:8px; cursor:pointer; margin-bottom:10px; padding-left:18px">
-          <input id="set-perf-governor" type="checkbox" ${ov.perf_governor_enabled !== false ? "checked" : ""} />
-          <span><strong>Adaptive Performance Governor (자동 프레임 보호)</strong> <span class="muted" style="font-size:11px">(지연 스파이크 감지 시 3D 폴링 자동 절전 → 정상화 시 복구)</span></span>
-        </label>
-
-        <label class="field-label" style="display:block; margin-bottom:10px; padding-left:18px">
-          상단 방향 HUD 합성 엔진 (GPU MPO 프레임 무손실)
-          <select id="set-compositor-backend" class="select-input" style="margin-top:4px; width:100%">
-            ${(ov.compositor_backend_options || [
-              { key: "auto", label: "GPU DirectComposition + D3D11 (권장 · MPO 프레임 무손실)" },
-              { key: "dcomp_d3d11", label: "GPU DirectComposition 강제" },
-              { key: "gdi_layered", label: "GDI Layered 호환 모드 (A/B 비교용)" },
-            ])
-              .map(
-                (opt) =>
-                  `<option value="${esc(opt.key)}" ${(ov.compositor_backend || "auto") === opt.key ? "selected" : ""}>${esc(opt.label)}</option>`
-              )
-              .join("")}
-          </select>
-        </label>
-
-        <label class="field-label" style="display:block; margin-bottom:10px; padding-left:18px">
-          상단 나침반 캡처 백엔드 (DX12 BitBlt 스톨 제거)
-          <select id="set-capture-backend" class="select-input" style="margin-top:4px; width:100%">
-            ${(ov.capture_backend_options || [
-              { key: "auto", label: "GPU DXGI Desktop Duplication (권장 · BitBlt 제거)" },
-              { key: "dxgi_duplication", label: "DXGI Duplication 우선" },
-              { key: "gdi_bitblt", label: "GDI BitBlt 호환 모드 (A/B 비교용)" },
-            ])
-              .map(
-                (opt) =>
-                  `<option value="${esc(opt.key)}" ${(ov.capture_backend || "auto") === opt.key ? "selected" : ""}>${esc(opt.label)}</option>`
-              )
-              .join("")}
-          </select>
-        </label>
         ${
-          hudDiag?.telemetry
-            ? `<div id="hud-self-profiler-box" style="padding:8px 10px; margin:0 0 12px 18px; border-radius:8px; background:var(--bg-1); border:1px solid var(--border)">
-                <div class="row-between" style="margin-bottom:5px; gap:6px; flex-wrap:wrap">
-                  <strong style="font-size:11.5px; color:var(--text-0)">📊 HUD 자가 성능 투명성 프로파일러 (PresentMon A/B 대조)</strong>
-                  <span class="mono" style="font-size:10.5px; color:var(--green)">상태: ${esc(hudDiag.telemetry.governor_state || "nominal")} (${hudDiag.telemetry.compass_poll_ms ?? 85}ms)</span>
-                </div>
-                <div class="muted mono" id="hud-prof-stats" style="font-size:11px; line-height:1.5; margin-bottom:7px">
-                  합성: <strong style="color:var(--green)">${esc(hudDiag.telemetry.compositor_backend || "dcomp_d3d11")}</strong> ·
-                  캡처: <strong style="color:var(--accent)">${esc(hudDiag.telemetry.capture_backend || "dxgi_duplication")}</strong> ·
-                  화면: <strong style="color:${hudDiag.telemetry.exclusive_fullscreen_warning ? "#FBBF24" : "var(--green)"}">${
-                    hudDiag.telemetry.target_display_mode === "borderless"
-                      ? "전체 창 화면 (최적)"
-                      : hudDiag.telemetry.target_display_mode === "windowed"
-                        ? "창 모드"
-                        : hudDiag.telemetry.exclusive_fullscreen_warning
-                          ? "⚠ 독점 전체화면 (전체 창 화면 권장!)"
-                          : "대기 중"
-                  }</strong> ·
-                  모드: <strong>${esc(hudDiag.hud_diag_mode || "full")}</strong><br/>
-                  캡처 ${hudDiag.telemetry.compass_capture_us ?? 0}µs · 검출 ${hudDiag.telemetry.compass_detect_us ?? 0}µs · 렌더 ${hudDiag.telemetry.compass_render_us ?? 0}µs · 제출 ${hudDiag.telemetry.compass_submit_us ?? 0}µs (EMA ${hudDiag.telemetry.compass_ema_total_us ?? 0}µs)<br/>
-                  DXGI 생략 ${hudDiag.telemetry.compass_dxgi_unchanged_skips ?? 0}회 · 페이스 생략 ${hudDiag.telemetry.compass_rate_limited_skips ?? 0}회 · 가버너 절전 ${hudDiag.telemetry.governor_throttle_count ?? 0}회
-                </div>
-                ${
-                  hudDiag.telemetry.exclusive_fullscreen_warning
-                    ? `<div style="font-size:11px; padding:5px 8px; margin-bottom:6px; border-radius:6px; background:rgba(251,191,36,0.12); border:1px solid rgba(251,191,36,0.45); color:#FDE68A">⚠ 독점 전체화면(Exclusive Fullscreen)이 감지되었습니다. 게임 디스플레이 설정을 <strong>[전체 창 화면]</strong>으로 변경하면 프레임 저하 없이 오버레이가 작동합니다.</div>`
-                    : ""
-                }
-                <div class="chip-row" style="gap:4px; flex-wrap:wrap">
-                  ${["full", "off", "capture_only", "render_only", "compass_only"]
-                    .map(
-                      (m) =>
-                        `<button type="button" class="btn ${(hudDiag.hud_diag_mode || "full") === m ? "btn-primary" : "btn-ghost"} btn-sm" data-hud-diag-mode="${m}" style="font-size:10.5px; padding:2px 7px">${m}</button>`
-                    )
-                    .join("")}
-                  <button type="button" class="btn btn-ghost btn-sm" id="btn-hud-trigger-peek" style="font-size:10.5px; padding:2px 7px; color:var(--green)">⚡ 피크 깨우기</button>
-                  <button type="button" class="btn btn-ghost btn-sm" id="btn-hud-reset-cnt" style="font-size:10.5px; padding:2px 7px">🔄 카운터 초기화</button>
-                  <button type="button" class="btn btn-ghost btn-sm" id="btn-hud-copy-json" style="font-size:10.5px; padding:2px 7px">📋 JSON 복사</button>
-                </div>
-              </div>`
+          hudDiag?.telemetry?.exclusive_fullscreen_warning
+            ? `<div style="font-size:11.5px; padding:7px 9px; margin:0 0 10px 18px; border-radius:6px; background:rgba(251,191,36,0.12); border:1px solid rgba(251,191,36,0.45); color:#FDE68A">⚠ 게임이 <strong>독점 전체화면</strong>으로 실행 중입니다. 게임 설정에서 <strong>[전체 창 화면]</strong>으로 변경하면 프레임 저하 없이 부드럽게 작동합니다.</div>`
             : ""
         }
 
@@ -411,14 +339,6 @@ export async function renderSettingsDrawer({
           </div>
         </div>
 
-        <label class="field-label" style="display:block; margin-bottom:12px">
-          비전 인식 엔진 (Zero-OpenCV 자체 SIMD)
-          <select id="set-engine" class="select-input" style="margin-top:4px; width:100%">
-            <option value="opencv_v2" ${ov.vision_engine === "opencv_v2" ? "selected" : ""}>자체 경량 비전 엔진 (Native SIMD · 권장)</option>
-            <option value="legacy" ${ov.vision_engine === "legacy" ? "selected" : ""}>기본 레거시 엔진 (표준)</option>
-          </select>
-        </label>
-
         <button type="button" class="btn btn-primary" id="btn-save-overlay-set" style="width:100%">오버레이 설정 적용</button>
       </div>
 
@@ -485,14 +405,16 @@ export async function renderSettingsDrawer({
       </div>
 
       <div class="settings-section">
-        <div class="row-between" style="margin-bottom:6px">
-          <h3 style="margin:0">환경 자가진단 · 게임 팩 · 안전 허브</h3>
-          <div class="chip-row" style="gap:6px">
-            <button type="button" class="btn btn-ghost btn-sm" id="btn-create-desktop-shortcut">바탕화면 아이콘</button>
-            <button type="button" class="btn btn-ghost btn-sm" id="btn-open-hub-from-set">안전 허브 열기</button>
-          </div>
+        <div class="row-between" style="margin-bottom:8px; gap:6px; flex-wrap:wrap">
+          <h3 style="margin:0">앱 관리 · 화면 레이아웃 · 업데이트</h3>
         </div>
-        <div style="display:flex; flex-direction:column; gap:6px; margin-bottom:10px">${pfRows || '<div class="muted">진단 정보 없음</div>'}</div>
+        <div class="chip-row" style="gap:6px; flex-wrap:wrap; margin-bottom:10px">
+          <button type="button" class="btn btn-ghost btn-sm" id="btn-create-desktop-shortcut">🖥 바탕화면 아이콘</button>
+          <button type="button" class="btn btn-ghost btn-sm" id="btn-reset-layout-sizes" title="엑셀처럼 드래그해 조절한 모든 창·창고 크기를 기본값으로 복원">↺ 화면 크기 초기화</button>
+          <button type="button" class="btn btn-ghost btn-sm" id="btn-check-online-update">🌐 최신 버전 확인</button>
+          <button type="button" class="btn btn-ghost btn-sm" id="btn-open-hub-from-set">🎮 게임 전환 · 안전 고지</button>
+        </div>
+        <div id="update-check-result" class="muted" style="font-size:11.5px; margin-bottom:8px; display:none"></div>
         <div style="display:flex; flex-direction:column; gap:4px; margin-bottom:10px">${packRows}</div>
         <label style="display:flex; align-items:center; gap:8px; cursor:pointer; font-size:12px; margin-bottom:6px">
           <input id="set-skip-hub" type="checkbox" ${launcherCfg.skip_hub_on_startup ? "checked" : ""} />
@@ -500,7 +422,7 @@ export async function renderSettingsDrawer({
         </label>
         <label style="display:flex; align-items:center; gap:8px; cursor:pointer; font-size:12px">
           <input id="set-min-tray" type="checkbox" ${launcherCfg.start_minimized_to_tray ? "checked" : ""} />
-          <span><strong>PlayAssistant.exe 실행 시 시스템 트레이로 조용히 시작</strong></span>
+          <span><strong>실행 시 시스템 트레이로 조용히 시작</strong></span>
         </label>
       </div>
 
@@ -565,19 +487,102 @@ export async function renderSettingsDrawer({
         <div style="display:flex; flex-direction:column; gap:6px">${transRows}</div>
       </div>
 
-      <details class="settings-section">
-        <summary style="cursor:pointer; font-weight:700; color:var(--text-1)">고급 · 개발자 도구 (표본 수집 ${sampleCount}장 · 시스템)</summary>
-        <div style="margin-top:10px; display:flex; flex-direction:column; gap:8px">
-          <div class="muted mono" style="font-size:11.5px">
-            버전: v${esc(state.health?.version || "-")} · 비전: ${esc(state.health?.runtime?.vision_backend || "native_simd")} · 오버레이: ${esc(state.health?.runtime?.overlay_engine || "native_argb_layered")} · DB: ${esc(state.health?.runtime?.db_revision || "-")}
+      ${
+        devMode
+          ? `
+        <div class="settings-section" style="border-color:rgba(251,191,36,0.5); background:rgba(251,191,36,0.04)">
+          <div class="row-between" style="margin-bottom:8px">
+            <h3 style="margin:0; color:#FDE68A">🛠 개발자 전용 (일반 사용자 화면 숨김)</h3>
+            <button type="button" class="btn btn-ghost btn-sm" id="btn-dev-mode-off" style="font-size:11px; color:#FB7185">개발자 모드 끄기</button>
+          </div>
+          <label style="display:flex; align-items:center; gap:8px; cursor:pointer; margin-bottom:10px; font-size:12px">
+            <input id="set-perf-governor" type="checkbox" ${ov.perf_governor_enabled !== false ? "checked" : ""} />
+            <span><strong>Adaptive Performance Governor</strong> (지연 스파이크 시 폴링 자동 절전)</span>
+          </label>
+          <label class="field-label" style="display:block; margin-bottom:8px">
+            상단 방향 HUD 합성 엔진
+            <select id="set-compositor-backend" class="select-input" style="margin-top:4px; width:100%">
+              ${(ov.compositor_backend_options || [
+                { key: "auto", label: "GPU DirectComposition + D3D11 (권장)" },
+                { key: "dcomp_d3d11", label: "GPU DirectComposition 강제" },
+                { key: "gdi_layered", label: "GDI Layered 호환 모드 (A/B 비교용)" },
+              ])
+                .map(
+                  (opt) =>
+                    `<option value="${esc(opt.key)}" ${(ov.compositor_backend || "auto") === opt.key ? "selected" : ""}>${esc(opt.label)}</option>`
+                )
+                .join("")}
+            </select>
+          </label>
+          <label class="field-label" style="display:block; margin-bottom:8px">
+            상단 나침반 캡처 백엔드
+            <select id="set-capture-backend" class="select-input" style="margin-top:4px; width:100%">
+              ${(ov.capture_backend_options || [
+                { key: "auto", label: "GPU DXGI Desktop Duplication (권장)" },
+                { key: "dxgi_duplication", label: "DXGI Duplication 우선" },
+                { key: "gdi_bitblt", label: "GDI BitBlt 호환 모드 (A/B 비교용)" },
+              ])
+                .map(
+                  (opt) =>
+                    `<option value="${esc(opt.key)}" ${(ov.capture_backend || "auto") === opt.key ? "selected" : ""}>${esc(opt.label)}</option>`
+                )
+                .join("")}
+            </select>
+          </label>
+          <label class="field-label" style="display:block; margin-bottom:10px">
+            비전 인식 엔진
+            <select id="set-engine" class="select-input" style="margin-top:4px; width:100%">
+              <option value="opencv_v2" ${ov.vision_engine === "opencv_v2" ? "selected" : ""}>자체 경량 비전 엔진 (Native SIMD · 권장)</option>
+              <option value="legacy" ${ov.vision_engine === "legacy" ? "selected" : ""}>기본 레거시 엔진 (표준)</option>
+            </select>
+          </label>
+          <button type="button" class="btn btn-primary btn-sm" id="btn-dev-save-engines" style="width:100%; margin-bottom:10px">개발자 엔진 설정 적용</button>
+          ${
+            hudDiag?.telemetry
+              ? `<div id="hud-self-profiler-box" style="padding:8px 10px; margin-bottom:10px; border-radius:8px; background:var(--bg-1); border:1px solid var(--border)">
+                  <div class="row-between" style="margin-bottom:5px; gap:6px; flex-wrap:wrap">
+                    <strong style="font-size:11.5px; color:var(--text-0)">📊 HUD 자가 성능 프로파일러</strong>
+                    <span class="mono" style="font-size:10.5px; color:var(--green)">${esc(hudDiag.telemetry.governor_state || "nominal")} (${hudDiag.telemetry.compass_poll_ms ?? 32}ms)</span>
+                  </div>
+                  <div class="muted mono" id="hud-prof-stats" style="font-size:11px; line-height:1.5; margin-bottom:7px">
+                    합성: <strong style="color:var(--green)">${esc(hudDiag.telemetry.compositor_backend || "dcomp_d3d11")}</strong> ·
+                    캡처: <strong style="color:var(--accent)">${esc(hudDiag.telemetry.capture_backend || "dxgi_duplication")}</strong> ·
+                    모드: <strong>${esc(hudDiag.hud_diag_mode || "full")}</strong><br/>
+                    캡처 ${hudDiag.telemetry.compass_capture_us ?? 0}µs · 검출 ${hudDiag.telemetry.compass_detect_us ?? 0}µs · 렌더 ${hudDiag.telemetry.compass_render_us ?? 0}µs · 제출 ${hudDiag.telemetry.compass_submit_us ?? 0}µs (EMA ${hudDiag.telemetry.compass_ema_total_us ?? 0}µs)<br/>
+                    DXGI 생략 ${hudDiag.telemetry.compass_dxgi_unchanged_skips ?? 0}회 · 페이스 생략 ${hudDiag.telemetry.compass_rate_limited_skips ?? 0}회 · 가버너 절전 ${hudDiag.telemetry.governor_throttle_count ?? 0}회
+                  </div>
+                  <div class="chip-row" style="gap:4px; flex-wrap:wrap">
+                    ${["full", "off", "capture_only", "render_only", "compass_only"]
+                      .map(
+                        (m) =>
+                          `<button type="button" class="btn ${(hudDiag.hud_diag_mode || "full") === m ? "btn-primary" : "btn-ghost"} btn-sm" data-hud-diag-mode="${m}" style="font-size:10.5px; padding:2px 7px">${m}</button>`
+                      )
+                      .join("")}
+                    <button type="button" class="btn btn-ghost btn-sm" id="btn-hud-trigger-peek" style="font-size:10.5px; padding:2px 7px; color:var(--green)">⚡ 피크 깨우기</button>
+                    <button type="button" class="btn btn-ghost btn-sm" id="btn-hud-reset-cnt" style="font-size:10.5px; padding:2px 7px">🔄 초기화</button>
+                    <button type="button" class="btn btn-ghost btn-sm" id="btn-hud-copy-json" style="font-size:10.5px; padding:2px 7px">📋 JSON 복사</button>
+                  </div>
+                </div>`
+              : ""
+          }
+          <div style="display:flex; flex-direction:column; gap:5px; margin-bottom:8px">${pfRows || ""}</div>
+          <div class="muted mono" style="font-size:11px; margin-bottom:6px">
+            버전: v${esc(state.health?.version || "-")} · 비전: ${esc(state.health?.runtime?.vision_backend || "native")} · DB: ${esc(state.health?.runtime?.db_revision || "-")} · 표본 ${sampleCount}장
           </div>
           <div class="chip-row" style="gap:6px">
             <button type="button" class="btn btn-ghost btn-sm" id="btn-samp-hk-on">F3 표본 수집 켜기</button>
             <button type="button" class="btn btn-ghost btn-sm" id="btn-samp-hk-off">끄기</button>
           </div>
-          <div class="muted" style="font-size:11.5px">한글패치·ZIP 가져오기 및 진단 창은 미니 컨트롤 바의 [⚙ 고급] 버튼에서 열 수 있습니다.</div>
         </div>
-      </details>
+      `
+          : ""
+      }
+
+      <div style="text-align:center; padding:6px 0 2px">
+        <span id="pa-version-secret-trigger" class="muted mono" style="font-size:11px; cursor:default; user-select:none">
+          Play Assistant v${esc(state.health?.version || "4.7.0-native")}
+        </span>
+      </div>
     `;
 
     const rng = document.getElementById("set-alpha");
@@ -604,13 +609,62 @@ export async function renderSettingsDrawer({
       if (el) el.textContent = `${peekRng.value}초`;
     });
 
+    let secretClicks = 0;
+    let secretTimer = null;
+    document.getElementById("pa-version-secret-trigger")?.addEventListener("click", async () => {
+      secretClicks += 1;
+      clearTimeout(secretTimer);
+      secretTimer = setTimeout(() => {
+        secretClicks = 0;
+      }, 2000);
+      if (secretClicks >= 5) {
+        secretClicks = 0;
+        const next = !isDeveloperMode();
+        setDeveloperMode(next);
+        toast(next ? "🛠 개발자 모드가 잠금 해제되었습니다." : "일반 사용자 모드로 복귀했습니다.");
+        await reopenSelf();
+      }
+    });
+
+    document.getElementById("btn-dev-mode-off")?.addEventListener("click", async () => {
+      setDeveloperMode(false);
+      toast("개발자 모드를 껐습니다 (일반 사용자 화면 복귀).");
+      await reopenSelf();
+    });
+
+    document.getElementById("btn-reset-layout-sizes")?.addEventListener("click", () => {
+      resetAllSavedLayouts();
+      toast("모든 화면 및 창고 레이아웃 크기를 기본값으로 복원했습니다.");
+      renderView();
+    });
+
+    document.getElementById("btn-check-online-update")?.addEventListener("click", async (ev) => {
+      const btn = ev.currentTarget;
+      const box = document.getElementById("update-check-result");
+      btn.disabled = true;
+      try {
+        const res = await api.checkUpdate("habongs/HUNGER-Play-Assistant");
+        if (box) {
+          box.style.display = "block";
+          box.innerHTML = res.update_available && res.release_url
+            ? `<strong style="color:var(--green)">${esc(res.message)}</strong> · <a href="${esc(res.release_url)}" target="_blank" rel="noopener noreferrer" style="color:var(--accent)">다운로드 페이지 열기 →</a>`
+            : esc(res.message || "업데이트 확인 완료");
+        }
+        toast(res.message || "업데이트 확인 완료", res.ok ? "ok" : "err");
+      } catch (err) {
+        toast(err.message, "err");
+      } finally {
+        btn.disabled = false;
+      }
+    });
+
     document.querySelectorAll("[data-hud-diag-mode]").forEach((btn) => {
       btn.addEventListener("click", async () => {
         const m = btn.getAttribute("data-hud-diag-mode");
         try {
           await api.setHudDiagnostics({ mode: m, reset_counters: true });
           toast(`HUD 진단 모드를 '${m}'로 전환하고 카운터를 초기화했습니다.`);
-          await openSettingsDrawer(ctx);
+          await reopenSelf();
         } catch (err) {
           toast(err.message, "err");
         }
@@ -628,7 +682,7 @@ export async function renderSettingsDrawer({
       try {
         await api.setHudDiagnostics({ reset_counters: true });
         toast("HUD 성능 카운터를 0으로 초기화했습니다.");
-        await openSettingsDrawer(ctx);
+        await reopenSelf();
       } catch (err) {
         toast(err.message, "err");
       }
@@ -644,9 +698,13 @@ export async function renderSettingsDrawer({
       }
     });
 
-    document.getElementById("btn-save-overlay-set").addEventListener("click", async () => {
+    const saveAllOverlaySettings = async () => {
       try {
         const chosenSkin = document.getElementById("set-hover-skin").value;
+        const devGovEl = document.getElementById("set-perf-governor");
+        const devCompEl = document.getElementById("set-compositor-backend");
+        const devCapEl = document.getElementById("set-capture-backend");
+        const devEngEl = document.getElementById("set-engine");
         const res = await api.updateOverlaySettings({
           high_price: Number(document.getElementById("set-high-price").value),
           future_alpha_pct: Number(rng.value),
@@ -664,21 +722,23 @@ export async function renderSettingsDrawer({
           compass_show_quests: document.getElementById("set-compass-quests").checked,
           compass_display_mode: document.getElementById("set-compass-display-mode")?.value || "always",
           compass_peek_sec: Number(peekRng?.value || 4),
-          perf_governor_enabled: document.getElementById("set-perf-governor")?.checked !== false,
-          compositor_backend: document.getElementById("set-compositor-backend")?.value || "auto",
-          capture_backend: document.getElementById("set-capture-backend")?.value || "auto",
+          perf_governor_enabled: devGovEl ? devGovEl.checked : ov.perf_governor_enabled !== false,
+          compositor_backend: devCompEl ? devCompEl.value : ov.compositor_backend || "auto",
+          capture_backend: devCapEl ? devCapEl.value : ov.capture_backend || "auto",
           hotkey_hud_enabled: document.getElementById("set-hotkey-hud").checked,
           hotkey_hud_corner: document.getElementById("set-hud-corner").value,
           hotkey_hud_alpha_pct: Number(hudRng.value),
           hotkey_hud_auto_collapse_sec: Number(hudColRng.value),
-          vision_engine: document.getElementById("set-engine").value,
+          vision_engine: devEngEl ? devEngEl.value : ov.vision_engine || "opencv_v2",
         });
         state.overlaySettings = res.settings;
         toast("오버레이 설정을 저장했습니다 (수 초 내 게임 오버레이에 자동 반영).");
       } catch (err) {
         toast(err.message, "err");
       }
-    });
+    };
+    document.getElementById("btn-save-overlay-set").addEventListener("click", saveAllOverlaySettings);
+    document.getElementById("btn-dev-save-engines")?.addEventListener("click", saveAllOverlaySettings);
 
     document.querySelectorAll("[data-switch-prof]").forEach((btn) => {
       btn.addEventListener("click", async () => {

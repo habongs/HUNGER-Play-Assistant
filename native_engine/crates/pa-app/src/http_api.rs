@@ -10,9 +10,9 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 
 use pa_db::{
-    build_item_decision_json, discover_game_packs, get_embedded_asset, load_launcher_config,
-    parse_expected_profile_id, parse_nullable_qty_field, save_launcher_config, winhttp_get_bytes,
-    NativeStore, ENGINE_VERSION,
+    build_item_decision_json, discover_game_packs, evaluate_full_bag_swap, get_embedded_asset,
+    load_launcher_config, parse_expected_profile_id, parse_nullable_qty_field,
+    save_launcher_config, winhttp_get_bytes, NativeStore, ENGINE_VERSION,
 };
 use rusqlite::params;
 use serde_json::{json, Value};
@@ -1927,6 +1927,103 @@ fn dispatch_api(
             on_quit();
             (200, json!({"ok": true, "shutting_down": true}))
         }
+        (&Method::Get, "/api/system/check-update") => {
+            let repo_raw = q.get("repo").map(String::as_str).unwrap_or("").trim();
+            let valid_repo = repo_raw.split_once('/').is_some_and(|(o, r)| {
+                !o.is_empty()
+                    && !r.is_empty()
+                    && o.len() <= 39
+                    && r.len() <= 100
+                    && !r.contains('/')
+                    && !o.contains("..")
+                    && !r.contains("..")
+                    && o != "."
+                    && r != "."
+                    && o.bytes().next().is_some_and(|b| b.is_ascii_alphanumeric())
+                    && r.bytes().next().is_some_and(|b| b.is_ascii_alphanumeric())
+                    && o.chars()
+                        .all(|c| c.is_ascii_alphanumeric() || c == '-')
+                    && r.chars()
+                        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+            });
+            if !valid_repo {
+                return (
+                    400,
+                    json!({"ok": false, "error": "유효한 저장소(owner/repo) 파라미터가 필요합니다."}),
+                );
+            }
+            let api_url = format!("https://api.github.com/repos/{repo_raw}/releases/latest");
+            match winhttp_get_bytes(&api_url, "PlayAssistant-UpdateCheck/1.0", 6_000) {
+                Ok((200, body_bytes)) => {
+                    let parsed: Value =
+                        serde_json::from_slice(&body_bytes).unwrap_or_else(|_| json!({}));
+                    let tag = parsed
+                        .get("tag_name")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .trim()
+                        .to_string();
+                    let html_url = parsed
+                        .get("html_url")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_string();
+                    let norm_cur = ENGINE_VERSION
+                        .trim_start_matches('v')
+                        .split('-')
+                        .next()
+                        .unwrap_or(ENGINE_VERSION);
+                    let norm_tag = tag
+                        .trim_start_matches('v')
+                        .split('-')
+                        .next()
+                        .unwrap_or(&tag);
+                    let update_avail = !norm_tag.is_empty() && norm_tag != norm_cur;
+                    (
+                        200,
+                        json!({
+                            "ok": true,
+                            "current_version": ENGINE_VERSION,
+                            "latest_tag": tag,
+                            "update_available": update_avail,
+                            "release_url": html_url,
+                            "message": if update_avail {
+                                format!("새 배포 버전({tag})이 있습니다! (현재 v{ENGINE_VERSION})")
+                            } else {
+                                format!("현재 최신 버전(v{ENGINE_VERSION})을 사용 중입니다.")
+                            }
+                        }),
+                    )
+                }
+                Ok((404, _)) => (
+                    200,
+                    json!({
+                        "ok": true,
+                        "current_version": ENGINE_VERSION,
+                        "latest_tag": "",
+                        "update_available": false,
+                        "release_url": format!("https://github.com/{repo_raw}/releases"),
+                        "message": format!("아직 공개된 온라인 릴리즈가 없습니다 (현재 v{ENGINE_VERSION})."),
+                    }),
+                ),
+                Ok((status_code, _)) => (
+                    200,
+                    json!({
+                        "ok": false,
+                        "current_version": ENGINE_VERSION,
+                        "message": format!("업데이트 확인 실패 (HTTP {status_code})"),
+                    }),
+                ),
+                Err(e) => (
+                    200,
+                    json!({
+                        "ok": false,
+                        "current_version": ENGINE_VERSION,
+                        "message": format!("오프라인 상태이거나 업데이트 서버에 연결할 수 없습니다 ({e})"),
+                    }),
+                ),
+            }
+        }
 
         // ---------------------------------------------------------------------
         // Dynamic Parameterized Routes
@@ -2196,6 +2293,23 @@ fn dispatch_api(
                     let evals = st.evaluate_all_items();
                     if let (Some(it), Some(ev)) = (st.get_item_by_id(&iid), evals.get(&iid)) {
                         let decision = build_item_decision_json(ev);
+                        let names_map: HashMap<String, String> = st
+                            .cached_items
+                            .iter()
+                            .map(|c| {
+                                (
+                                    c.id.clone(),
+                                    if c.ko.is_empty() {
+                                        c.en.clone()
+                                    } else {
+                                        c.ko.clone()
+                                    },
+                                )
+                            })
+                            .collect();
+                        let swap_verdict = evaluate_full_bag_swap(ev, &evals, &names_map, |v| {
+                            st.spec.format_currency(v)
+                        });
                         let vps = ev.unit_price.saturating_mul(it.stack.max(1));
                         let recipe_known: bool = st
                             .conn
@@ -2245,6 +2359,12 @@ fn dispatch_api(
                                     "locked": ev.locked,
                                     "personal_target": ev.personal_target,
                                     "recipe_known": recipe_known,
+                                    "profession_material": ev.is_profession_needed,
+                                    "profession_note": ev.profession_note,
+                                    "is_cosmetic_needed": ev.is_cosmetic_needed,
+                                    "cosmetic_need_qty": ev.cosmetic_need_qty,
+                                    "cosmetic_note": ev.cosmetic_note,
+                                    "swap_verdict": swap_verdict,
                                     "quotes": quotes,
                                     "decision": decision,
                                 },

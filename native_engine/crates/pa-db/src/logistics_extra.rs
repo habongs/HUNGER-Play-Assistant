@@ -589,7 +589,7 @@ impl NativeStore {
         let protect_high = protect_high_opt.unwrap_or(true);
         let use_footprint = use_footprint_opt.unwrap_or(true);
         let full_stacks_only = full_stacks_opt.unwrap_or(false);
-        let protect_prof = self.get_setting("overlay.protect_prof_mats.v1", "0") == "1";
+        let protect_prof = self.get_setting("overlay.protect_prof_mats.v1", "1") != "0";
 
         let evals = self.evaluate_all_items();
         let mut reg_used_slots = 0i64;
@@ -881,6 +881,9 @@ impl NativeStore {
                 } else if ev.future_quest_required > 0 {
                     score += 50_000;
                     sp_reason = "미래 스토리 의뢰 재료 사전 보호".into();
+                } else if ev.is_cosmetic_needed {
+                    score += 35_000;
+                    sp_reason = "외형(스킨) 해금 재료 사망 손실 방지".into();
                 }
                 if score > 0 {
                     move_to_sp_cands.push((
@@ -925,8 +928,9 @@ impl NativeStore {
                 continue;
             }
 
-            // Profession-needed items are kept for crafting; otherwise strictly obey `ev.safe_dispose_qty`!
-            let sell_q = if ev.is_profession_needed {
+            let protect_prof_triage = self.get_setting("overlay.protect_prof_mats.v1", "1") != "0";
+            // Strictly obey `ev.safe_dispose_qty` (which already honors locked, quests, cosmetics, and `protect_prof_mats`)!
+            let sell_q = if protect_prof_triage && ev.is_profession_needed {
                 0
             } else {
                 ev.safe_dispose_qty.clamp(0, bag)

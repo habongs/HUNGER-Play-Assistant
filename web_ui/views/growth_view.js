@@ -1,4 +1,5 @@
 /* ==================== TAB 4: 캐릭터 & 성장 ==================== */
+import { attachGridSplitResizer } from "../layout_resizer.js";
 
 export function renderGrowthView(root, ctx) {
   const { state, api, esc, toast, loadCoreState, renderView, switchView } = ctx;
@@ -674,7 +675,7 @@ export function renderGrowthView(root, ctx) {
   }
 
   root.innerHTML = `
-    <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(340px, 1fr)); gap:12px; margin-bottom:14px">
+    <div class="growth-top-grid" style="display:grid; grid-template-columns:repeat(auto-fit, minmax(340px, 1fr)); gap:12px; margin-bottom:14px">
       <div class="panel">
         <div class="panel-header">
           <div>
@@ -820,6 +821,14 @@ export function renderGrowthView(root, ctx) {
       </details>
     </div>
   `;
+
+  attachGridSplitResizer(root.querySelector(".growth-top-grid"), {
+    key: "growth_top_split",
+    defaultPct: 50,
+    minPct: 30,
+    maxPct: 70,
+    breakpointPx: 980,
+  });
 
   root.querySelector("#btn-go-mastery-planner")?.addEventListener("click", () => {
     if (switchView) switchView("planner");

@@ -212,6 +212,17 @@ impl NativeStore {
                 }
             }
         }
+        // Also merge safe_pocket quantities persisted in `settings['stash.safe_pocket.p{pid}.v1']`
+        let sp_json = self.get_setting(&format!("stash.safe_pocket.p{profile_id}.v1"), "{}");
+        if let Ok(sp_map) = serde_json::from_str::<HashMap<String, i64>>(&sp_json) {
+            for (iid, qty) in sp_map {
+                let q = qty.max(0);
+                if q > 0 {
+                    let entry = map.entry(iid).or_insert((0, 0, 0));
+                    entry.2 = entry.2.max(q);
+                }
+            }
+        }
         map
     }
 

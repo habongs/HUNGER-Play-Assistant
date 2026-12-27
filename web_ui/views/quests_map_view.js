@@ -7,6 +7,7 @@ import {
   renderMapLootSearchBar,
   toggleSelectedMapNode,
 } from "../item_locations_ui.js";
+import { attachGridSplitResizer } from "../layout_resizer.js";
 
 export function renderQuestsAndMapView(root, ctx) {
   const {
@@ -886,6 +887,13 @@ export function renderQuestsAndMapView(root, ctx) {
     }
   `;
 
+  attachGridSplitResizer(root.querySelector(".quest-map-split"), {
+    key: "quests_map_split",
+    defaultPct: 43,
+    minPct: 22,
+    maxPct: 65,
+    breakpointPx: 1080,
+  });
   root.querySelector("#map-controls-fold")?.addEventListener("toggle", (e) => {
     state.mapFiltersFoldOpen = Boolean(e.currentTarget?.open);
   });

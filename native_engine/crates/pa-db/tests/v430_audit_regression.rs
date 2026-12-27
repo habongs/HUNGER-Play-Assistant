@@ -1479,3 +1479,126 @@ fn v460_scroll_stitch_mirror_custom_mastery_planner_and_ai_copilot() {
     assert_eq!(ctx_pack["ok"].as_bool(), Some(true));
     assert!(ctx_pack["context_pack"].as_str().unwrap_or("").contains("save_custom_mastery_build"));
 }
+
+#[test]
+fn v470_stash_swap_cosmetic_dedup_and_prof_protection() {
+    use pa_db::{evaluate_full_bag_swap, evaluate_item, EvalInput};
+    let root = repo_root();
+    let tmp = TempWorkspace::new("v470_audit");
+    let db = tmp.db_path("v470.sqlite3");
+    let mut st = NativeStore::open_for_game(&root, "hunger", Some(&db)).unwrap();
+
+    // 1. Sequential deduction: 3 stash units must NOT be double-counted across BOTH future quest (3) & cosmetic (3)!
+    let ev_double = evaluate_item(EvalInput {
+        item_id: "ID_Test_Leather",
+        name_ko: "무두질한 가죽",
+        category: "재료",
+        base_price: 100,
+        best_trader_price: None,
+        stash_qty: Some(3),
+        bag_qty: Some(0),
+        safe_pocket_qty: 0,
+        locked: false,
+        personal_target: None,
+        recipe_known: false,
+        active_quests: vec![],
+        active_unknown: false,
+        future_quests: vec![("[메인] 미래의뢰".into(), 3)],
+        cosmetic_need_qty: 3,
+        cosmetic_blueprint: false,
+        cosmetic_note: "외형 '영리한 여행자' 재료".into(),
+        profession_need: false,
+        profession_note: String::new(),
+        protect_prof_mats: true,
+        high_price: 500,
+    });
+    assert_eq!(ev_double.future_quest_missing, 0);
+    assert_eq!(
+        ev_double.cosmetic_need_qty, 3,
+        "cosmetic must still report 3 missing when 3 stash units are already reserved by future quest!"
+    );
+    assert!(ev_double.is_cosmetic_needed);
+    assert_eq!(ev_double.safe_dispose_qty, 0);
+
+    // 2. Profession material protection honors `protect_prof_mats = true`
+    let ev_prof = evaluate_item(EvalInput {
+        item_id: "ID_Test_ProfMat",
+        name_ko: "철광석",
+        category: "재료",
+        base_price: 50,
+        best_trader_price: None,
+        stash_qty: Some(5),
+        bag_qty: Some(2),
+        safe_pocket_qty: 0,
+        locked: false,
+        personal_target: None,
+        recipe_known: false,
+        active_quests: vec![],
+        active_unknown: false,
+        future_quests: vec![],
+        cosmetic_need_qty: 0,
+        cosmetic_blueprint: false,
+        cosmetic_note: String::new(),
+        profession_need: true,
+        profession_note: "장인 현재 티어 재료".into(),
+        protect_prof_mats: true,
+        high_price: 500,
+    });
+    assert_eq!(ev_prof.safe_dispose_qty, 0, "equipped profession material must be protected when protect_prof_mats=true");
+
+    // 3. Full-bag swap recommendation: cosmetic/quest shortage beats higher-priced ordinary bag item!
+    let ev_bag_junk = evaluate_item(EvalInput {
+        item_id: "ID_Test_BagJunk",
+        name_ko: "비싼 잡동사니",
+        category: "잡화",
+        base_price: 300,
+        best_trader_price: None,
+        stash_qty: Some(4),
+        bag_qty: Some(2),
+        safe_pocket_qty: 0,
+        locked: false,
+        personal_target: None,
+        recipe_known: false,
+        active_quests: vec![],
+        active_unknown: false,
+        future_quests: vec![],
+        cosmetic_need_qty: 0,
+        cosmetic_blueprint: false,
+        cosmetic_note: String::new(),
+        profession_need: false,
+        profession_note: String::new(),
+        protect_prof_mats: true,
+        high_price: 500,
+    });
+    let mut all_map = std::collections::HashMap::new();
+    all_map.insert(ev_double.item_id.clone(), ev_double.clone());
+    all_map.insert(ev_bag_junk.item_id.clone(), ev_bag_junk.clone());
+    let mut names = std::collections::HashMap::new();
+    names.insert("ID_Test_Leather".into(), "무두질한 가죽".into());
+    names.insert("ID_Test_BagJunk".into(), "비싼 잡동사니".into());
+
+    let sw = evaluate_full_bag_swap(&ev_double, &all_map, &names, |v| format!("{v}동"))
+        .expect("should recommend swapping ordinary bag item for needed cosmetic material");
+    assert_eq!(sw.action, "swap");
+    assert_eq!(sw.replace_item_id.as_deref(), Some("ID_Test_BagJunk"));
+    assert!(sw.label_ko.contains("외형 재료 우선"));
+
+    // 4. Safe-pocket qty must be counted in `profile_owned_totals_map` for cosmetics/professions!
+    let first_id = st.cached_items[0].id.clone();
+    st.update_item_stock_and_pref_checked(
+        None,
+        None,
+        &first_id,
+        Some(Some(1)),
+        Some(Some(0)),
+        Some(Some(4)),
+        None,
+        None,
+        None,
+    )
+    .expect("update safe_pocket");
+    let owned = st.profile_owned_totals_map(st.active_profile().profile_id);
+    let (sq, _bq, spq) = owned.get(&first_id).copied().unwrap_or((0, 0, 0));
+    assert_eq!(sq, 1);
+    assert_eq!(spq, 4, "safe_pocket from settings must be included in cosmetic/profession owned totals!");
+}

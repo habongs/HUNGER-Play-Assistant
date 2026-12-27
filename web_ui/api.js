@@ -153,6 +153,8 @@ export const api = {
   aiHistory: (limit = 10) => request("GET", `/api/ai/history?limit=${encodeURIComponent(limit)}`),
   aiUndo: (payload = {}) => request("POST", "/api/ai/undo", payload),
   createDesktopShortcut: (payload = {}) => request("POST", "/api/system/desktop-shortcut", payload),
+  checkUpdate: (repo = "habongs/HUNGER-Play-Assistant") =>
+    request("GET", `/api/system/check-update?repo=${encodeURIComponent(repo)}`),
   exportPersonalBackup: () => request("GET", "/api/backup/export"),
   importPersonalBackup: (payload) => request("POST", "/api/backup/import", payload),
   itemLocations: (id, map_id = "") =>

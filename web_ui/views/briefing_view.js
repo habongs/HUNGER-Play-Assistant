@@ -1,4 +1,5 @@
 /* ==================== TAB 1: 출격 브리핑 (Pre-Raid Tactical Home) ==================== */
+import { attachGridSplitResizer } from "../layout_resizer.js";
 
 export function renderBriefingView(root, ctx) {
   const { state, api, esc, toast, badgeClass, renderView, switchView, openItemDrawer, openAICopilot } = ctx;
@@ -214,6 +215,14 @@ export function renderBriefingView(root, ctx) {
       </div>
     </div>
   `;
+
+  attachGridSplitResizer(root.querySelector(".briefing-grid"), {
+    key: "briefing_split",
+    defaultPct: 57,
+    minPct: 34,
+    maxPct: 74,
+    breakpointPx: 1080,
+  });
 
   root.querySelector("#btn-briefing-ai-route")?.addEventListener("click", () => {
     const mapName = curMap?.name_ko || b.recommended_map_name || "";

@@ -967,3 +967,29 @@ PASS: 7-Crate Pure-Rust Release Tests (`29/29` PASS), Python Compileall, Sidecar
 - Deployed live `%LOCALAPPDATA%\Programs\PlayAssistant\PlayAssistant.exe` (`4.6.1-native`) verified serving updated embedded `/app.js` (`id: "planner"`), `/styles.css` (`max-width: 558px`, `width: 14px`), `/mastery_planner_ui.js` (`renderMasteryPlannerView`), `/views/growth_view.js` (detached planner), `/views/quests_map_view.js` (`map-controls-fold`), `/views/stash_view.js` (`크기: 기본`), and `/item_locations_ui.js` (50% spawn/hotspot sizing).
 NOT YET VISUALLY CONFIRMED BY USER ON MONITOR:
 - User visual confirmation of the 1.25x Mirror Board size, standalone `숙련 플래너` sidebar tab, and 50%-sized map pins/nodes in their browser (`Ctrl+F5` refresh).
+
+v4.7.0-native — Excel-Like Border Drag Layout Resizing, 60 FPS Top Compass HUD & Off-Screen Arrow Persistence, Consumer-Clean Settings + Hidden Dev Mode, Stash-Aware Swap & Cosmetic/Profession Audit Fixes & Public Release ZIP Verification (2026-12-27 KST)
+Environment: Windows 11 Pro 24H2 Build 26300 x64 (Ryzen 5 5600X + Radeon RX 9060 XT), rustc 1.101.0 + cargo 1.101.0 + MSVC 2022 BuildTools x64, Python 3.13.17 (all tests executed on isolated temp DBs; live personal `%LOCALAPPDATA%\HungerLocalAssistant\hunger.sqlite3` untouched).
+PASS: 7-Crate Pure-Rust Release Tests (`0` errors, `0` warnings, `0` forbidden game-domain words):
+- `cargo test --release --manifest-path native_engine/Cargo.toml`: **30/30 Rust release tests & benchmarks PASS** (`pa-app` 3/3, `pa-capture` 1/1, `pa-compositor` 2/2, `pa-db` 12/12, `pa-vision` 12/12).
+  * `pa-app`: `test_compass_perf_governor_throttles_and_recovers` verified 60Hz nominal pacing (`32ms poll / 16ms present -> throttled_l1 80ms/33ms -> throttled_l2 160ms/50ms -> clean recovery`).
+  * `pa-db`: NEW `v470_stash_swap_cosmetic_dedup_and_prof_protection` verified (1) sequential `active -> future -> cosmetic` stash allocation preventing double-counting, (2) `safe_pocket` inclusion in `profile_owned_totals_map`, (3) `protect_prof_mats` genuinely protecting equipped profession materials in `protected_qty`/`safe_dispose_qty`, and (4) `evaluate_full_bag_swap` returning accurate swap/keep/pass verdicts based on remembered stash + bag priorities.
+PASS: Standalone Packaging, Privacy-Audited Public Release ZIP & 4-Pack CLI Smoke Gate (`build_tools/build_native_exe.py`):
+- `dist/PlayAssistant.exe`: **7.16 MB** (`7,507,456 bytes`, `< 10 MB` budget, SHA-256 `D31D84990CBE8777474FDEE99174144E7B748F158C32513D553070F8F3CA3FD7`, `version = "4.7.0-native"`).
+- `dist/PlayAssistant_Native_Setup.exe`: **3.50 MB** (`3,674,624 bytes`, SHA-256 `B40E9540BB0D64CD0BB906DD26DF44FACA10EF89A9FFB6B83C00A265B904BC47`).
+- `dist/PlayAssistant_v4.7.0_Release.zip`: **6.96 MB** (`7,295,791 bytes`, SHA-256 `F5527140E5446155D113AB1B97AC91EBBF09CB64024B9C4FDCC53E8891680CB5`); audited contents contain ONLY `BUILD_TRUST_MANIFEST.json`, `PlayAssistant.exe`, `PlayAssistant_Native_Setup.exe`, and `사용설명서.txt` (`0` personal DBs, `.locres`, `.env`, `.log`, or screenshots).
+- Isolated CLI Smoke Tests (`Start-Process -Wait` with temp `--db`): `hunger` (`ExitCode=0`), `tarkov` (`ExitCode=0`), `tactical_fps` (`ExitCode=0`), `absent_game_pack` (`ExitCode=1`, `dbExists=False`).
+PASS: Python Compileall, Game-Agnostic Audit, Schema/Bilingual, Phase C Live HTTP E2E & Original Archive Regression:
+- `python -m compileall -q -l .`: PASS.
+- `test_native_sidecar_engine` (4/4 PASS — `0` forbidden game-domain words across all `.rs` files), `test_schema` (2/2 PASS), `test_canonical_dictionary_and_bilingual` (4/4 PASS), `test_phase_c_pure_native_engine` (5/5 PASS).
+- `verify.py` (`907/907` mapped, `0` held) & `verify_planner.py` (`65` quests, `136` requirements): PASS.
+- Live Deployed Endpoint Audit (`%LOCALAPPDATA%\Programs\PlayAssistant\PlayAssistant.exe`, `4.7.0-native`):
+  * `/api/health`: `version=4.7.0-native, status=ok`.
+  * `/layout_resizer.js`: `200 application/javascript` (`9,748 B`).
+  * `/settings_drawer.js`: verified `pa-version-secret-trigger`, `btn-dev-mode-off`, `btn-reset-layout-sizes`, `btn-check-online-update` present and broken `openSettingsDrawer(ctx)` removed.
+  * `/api/items/<id>`: verified `profession_material`, `profession_note`, `is_cosmetic_needed`, `cosmetic_need_qty`, `cosmetic_note`, `swap_verdict` present in `item` payload.
+  * `/api/system/check-update?repo=habongs/HUNGER-Play-Assistant`: `200` valid JSON; path-traversal input `?repo=../bad` blocked with HTTP `400`.
+NOT YET LIVE-VERIFIED IN REAL GAMEPLAY:
+- Live 3D HUNGER gameplay visual feel of 60 FPS compass HUD smoothness & off-screen `◀/▶` arrows when turning >72° away or looking at bright sky.
+- Live in-game hover swap verdict line while carrying a full bag over loot containers, and user visual check of drag-to-resize handles across all 5 web tabs (`Ctrl+F5`).
+- Quantitative `PresentMon` / `CapFrameX` FPS & `1% Low` comparison at 60Hz compass pacing vs 30Hz/Peek mode.

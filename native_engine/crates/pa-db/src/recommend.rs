@@ -54,6 +54,16 @@ pub struct ItemEvaluation {
     pub future_quests: Vec<String>,
 }
 
+#[derive(Clone, Debug, Serialize)]
+pub struct FullBagSwapVerdict {
+    pub action: String, // "swap" | "drop_pass" | "no_safe_swap"
+    pub replace_item_id: Option<String>,
+    pub replace_name_ko: Option<String>,
+    pub net_value_delta: i64,
+    pub label_ko: String,
+    pub color_hex: String,
+}
+
 pub struct EvalInput<'a> {
     pub item_id: &'a str,
     pub name_ko: &'a str,
@@ -74,6 +84,7 @@ pub struct EvalInput<'a> {
     pub cosmetic_note: String,
     pub profession_need: bool,
     pub profession_note: String,
+    pub protect_prof_mats: bool,
     pub high_price: i64,
 }
 
@@ -115,20 +126,31 @@ pub fn evaluate_item(inp: EvalInput<'_>) -> ItemEvaluation {
     let is_unlearned_special = (inp.cosmetic_blueprint || inp.profession_need)
         && inp.category.eq_ignore_ascii_case("Recipes")
         && !inp.recipe_known;
+    // Deduct sequentially (active quest -> future quest -> cosmetic skin) so the same stash units
+    // are NEVER double-counted across both a future quest and a cosmetic skin requirement!
+    let remaining_after_future = (remaining_after_active - future_req).max(0);
     let cosmetic_rem = if inp.cosmetic_need_qty > 0 {
-        (inp.cosmetic_need_qty - remaining_after_active).max(0)
+        (inp.cosmetic_need_qty - remaining_after_future).max(0)
     } else {
         0
     };
     let is_cosmetic = cosmetic_rem > 0 || (inp.cosmetic_blueprint && !inp.recipe_known);
     let is_prof = inp.profession_need && !(inp.category.eq_ignore_ascii_case("Recipes") && inp.recipe_known);
 
-    let protected_qty = if inp.locked || stock_uncertain || is_unlearned_special {
+    let protected_qty = if inp.locked
+        || stock_uncertain
+        || is_unlearned_special
+        || (inp.protect_prof_mats && is_prof)
+    {
         total_owned.max(1)
     } else {
         active_req.max(personal_req) + future_req + inp.cosmetic_need_qty.max(0)
     };
-    let safe_dispose_qty = if inp.locked || stock_uncertain {
+    let safe_dispose_qty = if inp.locked
+        || stock_uncertain
+        || is_unlearned_special
+        || (inp.protect_prof_mats && is_prof)
+    {
         0
     } else {
         (total_owned - protected_qty).max(0)
@@ -201,8 +223,12 @@ pub fn evaluate_item(inp: EvalInput<'_>) -> ItemEvaluation {
             "획득 추천 (상인 매각 고수익)".to_string(),
         )
     } else if is_cosmetic {
-        let act = if !inp.cosmetic_note.is_empty() {
+        let act = if cosmetic_rem > 0 && !inp.cosmetic_note.is_empty() {
+            format!("{} (+{}개 부족)", inp.cosmetic_note, cosmetic_rem)
+        } else if !inp.cosmetic_note.is_empty() {
             inp.cosmetic_note.clone()
+        } else if cosmetic_rem > 0 {
+            format!("외형 해금 재료 (+{}개 부족)", cosmetic_rem)
         } else {
             "외형 해금 재료·도안 보관".to_string()
         };
@@ -210,7 +236,11 @@ pub fn evaluate_item(inp: EvalInput<'_>) -> ItemEvaluation {
             "cosmetic",
             "스",
             "#C084FC",
-            format!("{} · 외형(스킨)", inp.name_ko),
+            if cosmetic_rem > 0 {
+                format!("{} · 외형 재료 (+{}개 부족)", inp.name_ko, cosmetic_rem)
+            } else {
+                format!("{} · 외형(스킨)", inp.name_ko)
+            },
             act,
         )
     } else if is_prof {
@@ -265,4 +295,163 @@ pub fn evaluate_item(inp: EvalInput<'_>) -> ItemEvaluation {
         active_quests: inp.active_quests,
         future_quests: inp.future_quests.into_iter().map(|(t, _)| t).collect(),
     }
+}
+
+fn priority_rank_for_swap(ev: &ItemEvaluation) -> i32 {
+    if ev.active_quest_missing > 0 {
+        100
+    } else if ev.active_quest_unknown {
+        92
+    } else if ev.locked || (ev.personal_target.unwrap_or(0) > 0 && ev.safe_dispose_qty == 0) {
+        80
+    } else if ev.future_quest_missing > 0 {
+        70
+    } else if ev.is_cosmetic_needed {
+        65
+    } else if ev.is_profession_needed {
+        58
+    } else if ev.tier == "valuable" {
+        48
+    } else {
+        10
+    }
+}
+
+/// Evaluate whether a hovered/found item should be picked up by swapping out a lower-priority
+/// or cheaper safely-disposable item currently in the player's bag (using remembered stash data).
+pub fn evaluate_full_bag_swap<F>(
+    hovered: &ItemEvaluation,
+    all_evals: &std::collections::HashMap<String, ItemEvaluation>,
+    name_lookup: &std::collections::HashMap<String, String>,
+    format_currency: F,
+) -> Option<FullBagSwapVerdict>
+where
+    F: Fn(i64) -> String,
+{
+    let h_rank = priority_rank_for_swap(hovered);
+    let h_stash = hovered.stash_qty.unwrap_or(0);
+
+    // Find lowest-priority, lowest-price safely swappable item currently in bag
+    let mut bag_has_any = false;
+    let mut worst_cand: Option<(&ItemEvaluation, i32)> = None;
+    for ev in all_evals.values() {
+        let bq = ev.bag_qty.unwrap_or(0);
+        if bq <= 0 || ev.item_id == hovered.item_id {
+            continue;
+        }
+        bag_has_any = true;
+        if ev.locked || ev.active_quest_unknown || ev.safe_dispose_qty <= 0 {
+            continue;
+        }
+        let rk = priority_rank_for_swap(ev);
+        let replace_better = match worst_cand {
+            None => true,
+            Some((prev, prev_rk)) => rk < prev_rk || (rk == prev_rk && ev.unit_price < prev.unit_price),
+        };
+        if replace_better {
+            worst_cand = Some((ev, rk));
+        }
+    }
+
+    if let Some((cand, c_rank)) = worst_cand {
+        let cand_name = name_lookup
+            .get(&cand.item_id)
+            .cloned()
+            .unwrap_or_else(|| cand.item_id.clone());
+        let delta = hovered.unit_price - cand.unit_price;
+        if h_rank > c_rank && h_rank >= 58 {
+            let reason_tag = if hovered.active_quest_missing > 0 {
+                "퀘스트 우선"
+            } else if hovered.is_cosmetic_needed {
+                "외형 재료 우선"
+            } else if hovered.future_quest_missing > 0 {
+                "미래 의뢰 우선"
+            } else if hovered.is_profession_needed {
+                "직업 재료 우선"
+            } else {
+                "보호/목표 우선"
+            };
+            let delta_txt = if delta >= 0 {
+                format!("+{}", format_currency(delta))
+            } else {
+                format!("-{}", format_currency(-delta))
+            };
+            return Some(FullBagSwapVerdict {
+                action: "swap".into(),
+                replace_item_id: Some(cand.item_id.clone()),
+                replace_name_ko: Some(cand_name.clone()),
+                net_value_delta: delta,
+                label_ko: format!("교체 추천: 가방 '{cand_name}' 비우고 획득 ({reason_tag} · {delta_txt})"),
+                color_hex: "#53F291".into(),
+            });
+        }
+        if h_rank >= c_rank && delta > 0 {
+            return Some(FullBagSwapVerdict {
+                action: "swap".into(),
+                replace_item_id: Some(cand.item_id.clone()),
+                replace_name_ko: Some(cand_name.clone()),
+                net_value_delta: delta,
+                label_ko: format!(
+                    "교체 추천: 가방 '{cand_name}' 교체 (+{} 순이익)",
+                    format_currency(delta)
+                ),
+                color_hex: "#53B4FF".into(),
+            });
+        }
+        // Not worth swapping out anything in bag!
+        let stash_msg = if h_stash > 0 && hovered.safe_dispose_qty > 0 {
+            format!("창고 {h_stash}개 보유(충분) · 교체 불필요 (패스/처분 가능)")
+        } else {
+            format!("가방 최저가 '{cand_name}'보다 가치 낮음 · 패스/처분 권장")
+        };
+        return Some(FullBagSwapVerdict {
+            action: "drop_pass".into(),
+            replace_item_id: None,
+            replace_name_ko: None,
+            net_value_delta: delta,
+            label_ko: stash_msg,
+            color_hex: "#94A3B8".into(),
+        });
+    }
+
+    if bag_has_any {
+        if h_rank >= 58 {
+            return Some(FullBagSwapVerdict {
+                action: "no_safe_swap".into(),
+                replace_item_id: None,
+                replace_name_ko: None,
+                net_value_delta: 0,
+                label_ko: "가방에 보호·필수품만 있어 자동 교체 보류 (직접 판단)".into(),
+                color_hex: "#FBBF24".into(),
+            });
+        }
+        return Some(FullBagSwapVerdict {
+            action: "drop_pass".into(),
+            replace_item_id: None,
+            replace_name_ko: None,
+            net_value_delta: 0,
+            label_ko: if h_stash > 0 {
+                format!("창고 {h_stash}개 보유 · 가방 보호품 유지(패스 권장)")
+            } else {
+                "가방 보호품 유지 · 여유 칸 있을 때만 획득".into()
+            },
+            color_hex: "#94A3B8".into(),
+        });
+    }
+
+    // Even when bag is empty/unscanned, give a crystal-clear remembered-stash verdict!
+    if h_stash > 0 && hovered.active_quest_missing == 0 && hovered.future_quest_missing == 0 && !hovered.is_cosmetic_needed && !hovered.is_profession_needed && !hovered.locked && hovered.safe_dispose_qty > 0 {
+        return Some(FullBagSwapVerdict {
+            action: "drop_pass".into(),
+            replace_item_id: None,
+            replace_name_ko: None,
+            net_value_delta: 0,
+            label_ko: format!(
+                "창고 {h_stash}개 기억 중 · 필요분 충족 (잉여 {}개 판매/정리 가능)",
+                hovered.safe_dispose_qty
+            ),
+            color_hex: "#94A3B8".into(),
+        });
+    }
+    None
 }

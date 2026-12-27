@@ -1,4 +1,5 @@
 /* ==================== TAB 2: 창고 & 루팅 (Unified Stash + Cleanup + Sync + Equipment) ==================== */
+import { attachCardWidthResizer } from "../layout_resizer.js";
 
 let searchTimer = null;
 
@@ -171,7 +172,7 @@ export function renderStashView(root, ctx) {
                       ? ` · ${g.stitched_pages}P 누적${g.last_overlap_rows > 0 ? `(겹침 ${g.last_overlap_rows}줄 제거)` : ""}`
                       : "";
                   return `
-                    <div class="mirror-grid-card">
+                    <div class="mirror-grid-card" data-grid-cols="${cols}" data-grid-region="${esc(g.region || `grid_${gi}`)}">
                       <div class="row-between" style="gap:6px">
                         <strong style="font-size:12px">${esc(g.region_ko)} (${g.cols}×${g.rows}${pageMeta})</strong>
                         <span class="muted mono" style="font-size:11px">점유 ${g.occupied_count} · 식별 ${g.identified_count}</span>
@@ -629,6 +630,16 @@ export function renderStashView(root, ctx) {
       </div>
     </div>
   `;
+
+  root.querySelectorAll(".mirror-grid-card").forEach((card) => {
+    const regionKey = card.dataset.gridRegion || "stash";
+    attachCardWidthResizer(card, {
+      key: `mirror_card_${regionKey}`,
+      defaultPx: 558,
+      minPx: 320,
+      maxPx: 980,
+    });
+  });
 
   root.querySelector("#btn-mirror-toggle")?.addEventListener("click", async () => {
     try {

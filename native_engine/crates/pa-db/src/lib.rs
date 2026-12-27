@@ -12,7 +12,10 @@ pub use game_pack::{
     register_embedded_assets, save_launcher_config, GameDataBundle, GameSpec, LauncherConfig,
     PackRulesSpec,
 };
-pub use recommend::{evaluate_item, EvalInput, ItemEvaluation, QuestNeedDetail};
+pub use recommend::{
+    evaluate_full_bag_swap, evaluate_item, EvalInput, FullBagSwapVerdict, ItemEvaluation,
+    QuestNeedDetail,
+};
 pub use store::{
     build_item_decision_json, normalize_lookup_key, parse_expected_profile_id,
     parse_nullable_qty_field, split_bilingual_smart_rust, ApiMutationError, CatalogItem,

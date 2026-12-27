@@ -21,8 +21,8 @@ use pa_capture::{DxgiCaptureStatus, DxgiRoiCapturer};
 use pa_compositor::canvas::{GlyphMaskCache, NativeCanvas, Rgba};
 use pa_compositor::{CompositorBackendMode, NativeCompositor};
 use pa_db::{
-    DeclaredMapDef, GameSpec, ItemEvaluation, NativeStore, PlayerMapPos, StitchedMirrorCell,
-    StitchedMirrorGrid, UnknownPatchCacheEntry,
+    evaluate_full_bag_swap, DeclaredMapDef, GameSpec, ItemEvaluation, NativeStore, PlayerMapPos,
+    StitchedMirrorCell, StitchedMirrorGrid, UnknownPatchCacheEntry,
 };
 use pa_protocol::{AffinityPolicy, CaptureRoiSpec, ScreenRect};
 use pa_vision::{
@@ -202,7 +202,7 @@ impl Default for SharedOverlayState {
                 compass_display_mode: "always".into(),
                 perf_governor_enabled: true,
                 governor_state: "nominal".into(),
-                compass_poll_ms: 85,
+                compass_poll_ms: 32,
                 target_display_mode: "unknown".into(),
                 ..Default::default()
             }),
@@ -2108,6 +2108,7 @@ struct HoverHitPayload {
     ev: ItemEvaluation,
     price_str: String,
     slot_val_str: String,
+    swap_line: Option<(String, String)>,
 }
 
 enum VisionEvent {
@@ -2794,7 +2795,12 @@ fn spawn_vision_worker_thread(
                                     }
 
                                     if let Some(iid) = matched_id {
-                                        let eval_opt: Option<(ItemEvaluation, String, String)> = {
+                                        let eval_opt: Option<(
+                                            ItemEvaluation,
+                                            String,
+                                            String,
+                                            Option<(String, String)>,
+                                        )> = {
                                             let st = store.lock().unwrap();
                                             let evals = st.evaluate_all_items();
                                             evals.get(&iid).cloned().map(|ev| {
@@ -2812,10 +2818,33 @@ fn spawn_vision_worker_thread(
                                                 } else {
                                                     String::new()
                                                 };
-                                                (ev, p_str, slot_str)
+                                                let names: HashMap<String, String> = st
+                                                    .cached_items
+                                                    .iter()
+                                                    .map(|it| {
+                                                        (
+                                                            it.id.clone(),
+                                                            if it.ko.is_empty() {
+                                                                it.en.clone()
+                                                            } else {
+                                                                it.ko.clone()
+                                                            },
+                                                        )
+                                                    })
+                                                    .collect();
+                                                let swap_ln = evaluate_full_bag_swap(
+                                                    &ev,
+                                                    &evals,
+                                                    &names,
+                                                    |v| st.spec.format_currency(v),
+                                                )
+                                                .map(|sv| (sv.label_ko, sv.color_hex));
+                                                (ev, p_str, slot_str, swap_ln)
                                             })
                                         };
-                                        if let Some((ev, price_str, slot_val_str)) = eval_opt {
+                                        if let Some((ev, price_str, slot_val_str, swap_line)) =
+                                            eval_opt
+                                        {
                                             hit_out = Some(HoverHitPayload {
                                                 abs_slot: ScreenRect {
                                                     x: roi.x + det.slot_rect.x,
@@ -2832,6 +2861,7 @@ fn spawn_vision_worker_thread(
                                                 ev,
                                                 price_str,
                                                 slot_val_str,
+                                                swap_line,
                                             });
                                         }
                                     }
@@ -3175,7 +3205,7 @@ pub fn spawn_native_overlay_thread(
                                 last_heading_seen_at = Some(now);
                             } else if !dxgi_unchanged
                                 && last_heading_seen_at.is_none_or(|t| {
-                                    now.duration_since(t) >= Duration::from_millis(1800)
+                                    now.duration_since(t) >= Duration::from_millis(3800)
                                 })
                             {
                                 target_heading = None;
@@ -3351,8 +3381,9 @@ pub fn spawn_native_overlay_thread(
                                     );
 
                                     let _ = cfg.compact_verdict;
-                                    let cw = 376;
-                                    let ch = 92;
+                                    let has_swap = h.swap_line.is_some();
+                                    let cw = if has_swap { 408 } else { 376 };
+                                    let ch = if has_swap { 112 } else { 92 };
                                     let panel_bg = match cfg.hover_skin.as_str() {
                                         "glass" => Rgba::from_hex("#0D1B22", 214),
                                         "parchment" => Rgba::from_hex("#1E1A14", 244),
@@ -3473,6 +3504,24 @@ pub fn spawn_native_overlay_thread(
                                         true,
                                         Rgba::from_hex("#FFFFFF", 248),
                                     );
+                                    if let Some((ref sw_txt, ref sw_col)) = h.swap_line {
+                                        c_cv.fill_rect(
+                                            10,
+                                            85,
+                                            cw - 20,
+                                            1,
+                                            Rgba::from_hex("#334155", 170),
+                                        );
+                                        let short_sw: String = sw_txt.chars().take(46).collect();
+                                        c_cv.draw_text(
+                                            10,
+                                            90,
+                                            &short_sw,
+                                            11,
+                                            true,
+                                            Rgba::from_hex(sw_col, 250),
+                                        );
+                                    }
 
                                     let card_x = h.panel_rect_abs.x.clamp(
                                         bounds.x + 6,
@@ -5297,11 +5346,11 @@ pub fn spawn_native_overlay_thread(
                     }
 
                     let use_gov = cfg.perf_governor_enabled && diag_mode == "full";
-                    let poll_ms = if use_gov { perf_gov.poll_ms() } else { 85 };
+                    let poll_ms = if use_gov { perf_gov.poll_ms() } else { 32 };
                     let present_cap_ms = if use_gov {
                         perf_gov.present_cap_ms()
                     } else {
-                        33
+                        16
                     };
                     let gov_state_str = if use_gov {
                         perf_gov.state_label()
@@ -5377,8 +5426,8 @@ pub fn spawn_native_overlay_thread(
                         (Some(seq_deg), false)
                     } else if let Some(seen_t) = last_heading_seen_at {
                         let age = now.duration_since(seen_t);
-                        if age < Duration::from_millis(1800) {
-                            (target_heading, age >= Duration::from_millis(900))
+                        if age < Duration::from_millis(3800) {
+                            (target_heading, age >= Duration::from_millis(2000))
                         } else {
                             target_heading = None;
                             display_heading = None;
@@ -5396,11 +5445,11 @@ pub fn spawn_native_overlay_thread(
                             .as_secs_f32()
                             .clamp(0.001, 0.25);
                         last_compass_step_at = now;
-                        let smooth_alpha = 1.0 - (-dt * 18.0).exp();
+                        let smooth_alpha = 1.0 - (-dt * 26.0).exp();
                         let cur_deg = match display_heading {
                             Some(d) => {
                                 let delta = shortest_angle_delta(tgt_deg, d);
-                                if delta.abs() <= 0.35 {
+                                if delta.abs() <= 0.15 {
                                     tgt_deg
                                 } else {
                                     (d + delta * smooth_alpha + 360.0).rem_euclid(360.0)
@@ -5417,10 +5466,14 @@ pub fn spawn_native_overlay_thread(
                         let px_per_deg = 2.7718 * s_factor;
                         let cx = hud_w / 2;
 
-                        // Pre-evaluate visible pills & quantized pixel positions BEFORE touching canvas/GDI!
+                        // Pre-evaluate visible pills & off-screen directional edge arrows BEFORE touching canvas/GDI!
                         // `#12`: When player position has NOT been observed on `active_map_id`, never fabricate
                         // bearings/meters from `(0.5, 0.5)`; show an honest `"위치 미확인(M 지도)"` indicator!
+                        // v4.7.0: When markers exist outside `±72°` FOV, keep crisp left/right edge arrows
+                        // (`◀ 목표 145m` / `목표 145m ▶`) so the top HUD NEVER disappears when turning away!
                         let mut visible_pills: Vec<(i32, bool, String, String)> = Vec::new();
+                        let mut left_edge_pill: Option<(f32, String, String)> = None;
+                        let mut right_edge_pill: Option<(f32, String, String)> = None;
                         let mut center_pill_text: Option<String> = None;
 
                         if !cfg.player_pos_known {
@@ -5447,19 +5500,38 @@ pub fn spawn_native_overlay_thread(
                             {
                                 let delta = shortest_angle_delta(*b_deg, cur_deg);
                                 if delta.abs() <= 72.0 {
-                                    // Quantize to 2px horizontal steps to prevent 1px jitter uploads while keeping turning silky
-                                    let raw_px = (cx as f32 + delta * px_per_deg).round() as i32;
-                                    let px = (raw_px / 2) * 2;
+                                    // Smooth 1px horizontal resolution for silky 60 FPS GPU DirectComposition motion
+                                    let px = (cx as f32 + delta * px_per_deg).round() as i32;
                                     let aligned = delta.abs() <= 6.0;
                                     let pill = format!("{lbl} {meters}m");
                                     visible_pills.push((px, aligned, pill, col_hex.clone()));
+                                } else if delta < -72.0 {
+                                    let abs_d = delta.abs();
+                                    if left_edge_pill.as_ref().is_none_or(|(prev_d, _, _)| abs_d < *prev_d) {
+                                        left_edge_pill = Some((
+                                            abs_d,
+                                            format!("◀ {lbl} {meters}m"),
+                                            col_hex.clone(),
+                                        ));
+                                    }
+                                } else {
+                                    let abs_d = delta.abs();
+                                    if right_edge_pill.as_ref().is_none_or(|(prev_d, _, _)| abs_d < *prev_d) {
+                                        right_edge_pill = Some((
+                                            abs_d,
+                                            format!("{lbl} {meters}m ▶"),
+                                            col_hex.clone(),
+                                        ));
+                                    }
                                 }
                             }
                         }
 
-                        // When markers exist and player position is known, but 0 markers lie inside `±72°` FOV,
-                        // hide the compass layer ONCE instead of uploading an empty `883x44` DIB every 12ms!
-                        if center_pill_text.is_none() && visible_pills.is_empty() {
+                        if center_pill_text.is_none()
+                            && visible_pills.is_empty()
+                            && left_edge_pill.is_none()
+                            && right_edge_pill.is_none()
+                        {
                             let _ = compositor.set_visible("compass_hud", false);
                             compass_layer_shown = false;
                             last_compass_visual_key = None;
@@ -5469,11 +5541,11 @@ pub fn spawn_native_overlay_thread(
                                 tel.player_position_known = cfg.player_pos_known;
                                 tel.compass_hidden_empty_fov += 1;
                             }
-                            thread::sleep(Duration::from_millis(12));
+                            thread::sleep(Duration::from_millis(8));
                             continue;
                         }
 
-                        let compass_alpha: u8 = if is_stale_heading { 148 } else { 245 };
+                        let compass_alpha: u8 = if is_stale_heading { 172 } else { 246 };
                         let mut visual_key = format!(
                             "{strip_x}:{hud_y}:{hud_w}:{hud_h}:{compass_alpha}:"
                         );
@@ -5482,6 +5554,12 @@ pub fn spawn_native_overlay_thread(
                         } else {
                             for (px, al, pill, col) in &visible_pills {
                                 visual_key.push_str(&format!("|{px}:{}:{pill}:{col}", u8::from(*al)));
+                            }
+                            if let Some((_, ref lp, ref lc)) = left_edge_pill {
+                                visual_key.push_str(&format!("|L:{lp}:{lc}"));
+                            }
+                            if let Some((_, ref rp, ref rc)) = right_edge_pill {
+                                visual_key.push_str(&format!("|R:{rp}:{rc}"));
                             }
                         }
 
@@ -5495,12 +5573,11 @@ pub fn spawn_native_overlay_thread(
                                 tel.hud_diag_mode = diag_mode;
                                 tel.compass_skipped_unchanged += 1;
                             }
-                            thread::sleep(Duration::from_millis(16));
+                            thread::sleep(Duration::from_millis(8));
                             continue;
                         }
 
-                        // Clean 30 Hz (or Governor-adapted) presentation pacing cap eliminates
-                        // 83 Hz exponential-decay upload spam while keeping GPU DirectComposition crisp!
+                        // True 60 Hz (16ms) presentation pacing cap keeps GPU DirectComposition silky smooth!
                         if compass_layer_shown
                             && now.duration_since(last_compass_present_at)
                                 < Duration::from_millis(present_cap_ms)
@@ -5516,7 +5593,7 @@ pub fn spawn_native_overlay_thread(
                                 tel.compass_poll_ms = poll_ms;
                                 tel.compass_rate_limited_skips += 1;
                             }
-                            thread::sleep(Duration::from_millis(16));
+                            thread::sleep(Duration::from_millis(8));
                             continue;
                         }
 
@@ -5550,6 +5627,52 @@ pub fn spawn_native_overlay_thread(
                                 Rgba::from_hex("#E6F3F7", 238),
                             );
                         } else {
+                            // Draw compact off-screen edge arrows first (under in-FOV pills)
+                            if let Some((_, ref lp, ref lcol)) = left_edge_pill {
+                                let (tw, _) = glyph_cache.measure(lp, 10, true);
+                                let pw = (tw + 10).min(hud_w / 3);
+                                compass_canvas.rounded_panel(
+                                    4,
+                                    9,
+                                    pw,
+                                    19,
+                                    4,
+                                    Rgba::from_hex("#091217", 188),
+                                    Some((Rgba::from_hex(lcol, 200), 1)),
+                                );
+                                glyph_cache.draw(
+                                    &mut compass_canvas,
+                                    9,
+                                    11,
+                                    lp,
+                                    10,
+                                    true,
+                                    Rgba::from_hex(lcol, 240),
+                                );
+                            }
+                            if let Some((_, ref rp, ref rcol)) = right_edge_pill {
+                                let (tw, _) = glyph_cache.measure(rp, 10, true);
+                                let pw = (tw + 10).min(hud_w / 3);
+                                let rx0 = (hud_w - pw - 4).max(4);
+                                compass_canvas.rounded_panel(
+                                    rx0,
+                                    9,
+                                    pw,
+                                    19,
+                                    4,
+                                    Rgba::from_hex("#091217", 188),
+                                    Some((Rgba::from_hex(rcol, 200), 1)),
+                                );
+                                glyph_cache.draw(
+                                    &mut compass_canvas,
+                                    rx0 + 5,
+                                    11,
+                                    rp,
+                                    10,
+                                    true,
+                                    Rgba::from_hex(rcol, 240),
+                                );
+                            }
                             for (px, aligned, pill, col_hex) in &visible_pills {
                                 let (tw, _) = glyph_cache.measure(pill, 11, *aligned);
                                 let pw = tw + 12;
@@ -5629,7 +5752,7 @@ pub fn spawn_native_overlay_thread(
                                 "nominal".into()
                             };
                             tel.governor_throttle_count = perf_gov.throttle_count;
-                            tel.compass_poll_ms = if use_gov { perf_gov.poll_ms() } else { 85 };
+                            tel.compass_poll_ms = if use_gov { perf_gov.poll_ms() } else { 32 };
                             tel.compass_ema_total_us = perf_gov.ema_total_us;
                             tel.player_position_known = cfg.player_pos_known;
                             tel.compass_render_us = render_us;
@@ -5655,7 +5778,7 @@ pub fn spawn_native_overlay_thread(
                             tel.player_position_known = cfg.player_pos_known;
                         }
                     }
-                    thread::sleep(Duration::from_millis(16));
+                    thread::sleep(Duration::from_millis(8));
                     continue;
                 }
 
@@ -5874,7 +5997,7 @@ pub fn spawn_native_overlay_thread(
 /// Automatically steps down polling & presentation rate during GPU/DWM spikes and recovers smoothly.
 #[derive(Clone, Debug)]
 struct CompassPerfGovernor {
-    level: u8, // 0=nominal (85ms/33ms), 1=throttled_l1 (200ms/66ms), 2=throttled_l2 (350ms/100ms)
+    level: u8, // 0=nominal (32ms/16ms 60fps), 1=throttled_l1 (80ms/33ms 30fps), 2=throttled_l2 (160ms/50ms 20fps)
     slow_streak: u8,
     healthy_streak: u8,
     pub ema_total_us: u64,
@@ -5894,17 +6017,17 @@ impl CompassPerfGovernor {
 
     fn poll_ms(&self) -> u64 {
         match self.level {
-            0 => 85,
-            1 => 200,
-            _ => 350,
+            0 => 32,
+            1 => 80,
+            _ => 160,
         }
     }
 
     fn present_cap_ms(&self) -> u64 {
         match self.level {
-            0 => 33,
-            1 => 66,
-            _ => 100,
+            0 => 16,
+            1 => 33,
+            _ => 50,
         }
     }
 
@@ -5954,15 +6077,16 @@ mod tests {
     fn test_compass_perf_governor_throttles_and_recovers() {
         let mut gov = CompassPerfGovernor::new();
         assert_eq!(gov.state_label(), "nominal");
-        assert_eq!(gov.poll_ms(), 85);
-        assert_eq!(gov.present_cap_ms(), 33);
+        assert_eq!(gov.poll_ms(), 32);
+        assert_eq!(gov.present_cap_ms(), 16);
 
         // 3 consecutive slow cycles (>12ms) -> step down to throttled_l1
         for _ in 0..3 {
             gov.observe_cycle(16_000, true);
         }
         assert_eq!(gov.state_label(), "throttled_l1");
-        assert_eq!(gov.poll_ms(), 200);
+        assert_eq!(gov.poll_ms(), 80);
+        assert_eq!(gov.present_cap_ms(), 33);
         assert_eq!(gov.throttle_count, 1);
 
         // 3 submit failures -> step down to throttled_l2
@@ -5970,16 +6094,17 @@ mod tests {
             gov.observe_cycle(1_000, false);
         }
         assert_eq!(gov.state_label(), "throttled_l2");
-        assert_eq!(gov.poll_ms(), 350);
+        assert_eq!(gov.poll_ms(), 160);
+        assert_eq!(gov.present_cap_ms(), 50);
         assert_eq!(gov.throttle_count, 2);
 
-        // 8 consecutive healthy cycles (<6ms) -> recover all the way back to nominal
+        // 8 consecutive healthy cycles (<6ms) -> recover all the way back to nominal (60fps)
         for _ in 0..8 {
             gov.observe_cycle(1_500, true);
         }
         assert_eq!(gov.state_label(), "nominal");
-        assert_eq!(gov.poll_ms(), 85);
-        assert_eq!(gov.present_cap_ms(), 33);
+        assert_eq!(gov.poll_ms(), 32);
+        assert_eq!(gov.present_cap_ms(), 16);
     }
 
     #[test]
