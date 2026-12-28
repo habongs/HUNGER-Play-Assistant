@@ -19,10 +19,11 @@ pub use recommend::{
     LiveBagContext, LiveBagSlotInput, QuestNeedDetail,
 };
 pub use store::{
-    build_item_decision_json, normalize_lookup_key, parse_expected_profile_id,
-    parse_nullable_qty_field, split_bilingual_smart_rust, ApiMutationError, CatalogItem,
-    DeclaredMapDef, MapLandmarkDef, NativeStore, PlayerMapPos, StitchedMirrorCell,
-    StitchedMirrorGrid, TempWaypoint, UnknownPatchCacheEntry, UserProfile, ENGINE_VERSION,
+    build_item_decision_json, is_valid_raster_image_bytes, normalize_lookup_key,
+    parse_expected_profile_id, parse_nullable_qty_field, split_bilingual_smart_rust,
+    ApiMutationError, CatalogItem, DeclaredMapDef, MapLandmarkDef, NativeStore, PlayerMapPos,
+    ProfessionObs, ProfessionSaveOutcome, StitchedMirrorCell, StitchedMirrorGrid,
+    TeachTemplateOutcome, TempWaypoint, UnknownPatchCacheEntry, UserProfile, ENGINE_VERSION,
     FEEDBACK_DISCORD, FEEDBACK_EMAIL,
 };
 pub use winhttp_client::winhttp_get_bytes;

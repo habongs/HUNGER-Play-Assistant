@@ -1,4 +1,4 @@
-// Native Win32/.NET Single-File Dark Tactical Setup & Prerequisite Bootstrapper (v4.8.8)
+// Native Win32/.NET Single-File Dark Tactical Setup & Prerequisite Bootstrapper (v4.8.9)
 // Multi-language (KO / EN / ZH-CN / JA), Port 39421 (with legacy 4173 upgrade handoff).
 // Compiles directly with built-in Windows .NET Framework 4.x csc.exe (C# 5 compatible, zero external SDKs).
 
@@ -22,8 +22,8 @@ using Microsoft.Win32;
 [assembly: AssemblyDescription("Play Assistant Single-File Installer & Prerequisite Bootstrapper")]
 [assembly: AssemblyCompany("Play Assistant Local Project")]
 [assembly: AssemblyProduct("Play Assistant")]
-[assembly: AssemblyVersion("4.8.8.0")]
-[assembly: AssemblyFileVersion("4.8.8.0")]
+[assembly: AssemblyVersion("4.8.9.0")]
+[assembly: AssemblyFileVersion("4.8.9.0")]
 
 namespace PlayAssistantInstaller
 {
@@ -36,8 +36,9 @@ namespace PlayAssistantInstaller
         public bool CreateStartMenuAndRegistry = true;
         public bool AutoInstallOcr = true;
         public bool LaunchAfterInstall = true;
+        public bool UninstallDryRun = false;
         public string InstallDir = "";
-        public string AppVersion = "4.8.8";
+        public string AppVersion = "4.8.9";
         public int Port = 39421;
         public int LegacyPort = 4173;
         public string UiLanguage = "";
@@ -308,6 +309,16 @@ namespace PlayAssistantInstaller
         public const string PayloadResourceName = "PlayAssistantPayload.zip";
         public const string VersionResourceName = "PlayAssistantVersion.txt";
         public const string UninstallRegSubKey = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\PlayAssistant";
+        public const string InstallManifestFileName = "INSTALL_MANIFEST.json";
+        public static readonly string[] KnownManagedFileNames = new string[]
+        {
+            "PlayAssistant.exe",
+            "Uninstall_PlayAssistant.exe",
+            "PlayAssistant.ico",
+            "VERSION.txt",
+            "BUILD_TRUST_MANIFEST.json",
+            "INSTALL_MANIFEST.json"
+        };
 
         [DllImport("user32.dll")]
         public static extern bool SetProcessDPIAware();
@@ -319,17 +330,17 @@ namespace PlayAssistantInstaller
                 Assembly asm = Assembly.GetExecutingAssembly();
                 using (Stream s = asm.GetManifestResourceStream(VersionResourceName))
                 {
-                    if (s == null) return "4.8.8";
+                    if (s == null) return "4.8.9";
                     using (StreamReader sr = new StreamReader(s, Encoding.UTF8))
                     {
                         string v = sr.ReadToEnd().Trim();
-                        return string.IsNullOrEmpty(v) ? "4.8.8" : v;
+                        return string.IsNullOrEmpty(v) ? "4.8.9" : v;
                     }
                 }
             }
             catch
             {
-                return "4.8.8";
+                return "4.8.9";
             }
         }
 
@@ -406,7 +417,18 @@ namespace PlayAssistantInstaller
                 req.ReadWriteTimeout = 550;
                 using (HttpWebResponse resp = (HttpWebResponse)req.GetResponse())
                 {
-                    return resp.StatusCode == HttpStatusCode.OK;
+                    if (resp.StatusCode != HttpStatusCode.OK) return false;
+                    using (Stream s = resp.GetResponseStream())
+                    {
+                        if (s == null) return false;
+                        using (StreamReader sr = new StreamReader(s, Encoding.UTF8))
+                        {
+                            string body = sr.ReadToEnd();
+                            return body.IndexOf("\"game\"", StringComparison.OrdinalIgnoreCase) >= 0
+                                || body.IndexOf("\"architecture\"", StringComparison.OrdinalIgnoreCase) >= 0
+                                || body.IndexOf("\"overlay\"", StringComparison.OrdinalIgnoreCase) >= 0;
+                        }
+                    }
                 }
             }
             catch
@@ -711,6 +733,7 @@ namespace PlayAssistantInstaller
 
             Assembly asm = Assembly.GetExecutingAssembly();
             long totalExtractedBytes = 0;
+            List<string> installedRelFiles = new List<string>();
             using (Stream payloadStream = asm.GetManifestResourceStream(PayloadResourceName))
             {
                 if (payloadStream == null)
@@ -743,6 +766,7 @@ namespace PlayAssistantInstaller
                         {
                             inStream.CopyTo(outStream);
                         }
+                        installedRelFiles.Add(rel.Replace(Path.DirectorySeparatorChar, '/'));
                         totalExtractedBytes += entry.Length;
 
                         if (progress != null && (idx % 12 == 0 || idx == totalEntries))
@@ -753,6 +777,8 @@ namespace PlayAssistantInstaller
                     }
                 }
             }
+
+            WriteInstallManifest(installDir, opts.AppVersion, installedRelFiles);
 
             if (progress != null) progress(87, I18n.T(lang, "st_config"));
             SaveLauncherLanguageAndPort(lang, opts.Port);
@@ -796,34 +822,289 @@ namespace PlayAssistantInstaller
             }
         }
 
-        public static int PerformUninstall(InstallerOptions opts)
+        public static void WriteInstallManifest(string installDir, string appVersion, List<string> relFiles)
         {
-            string lang = I18n.NormalizeLang(string.IsNullOrEmpty(opts.UiLanguage) ? I18n.DetectSystemLanguage() : opts.UiLanguage);
-            string installDir = opts.InstallDir;
-            if (string.IsNullOrEmpty(installDir))
+            try
             {
-                string selfDir = Path.GetDirectoryName(Path.GetFullPath(Application.ExecutablePath));
-                if (File.Exists(Path.Combine(selfDir, "PlayAssistant.exe")))
+                List<string> unique = new List<string>();
+                foreach (string f in relFiles)
                 {
-                    installDir = selfDir;
+                    string clean = (f ?? "").Trim().Replace('\\', '/');
+                    if (!string.IsNullOrEmpty(clean) && !unique.Contains(clean)) unique.Add(clean);
+                }
+                if (!unique.Contains(InstallManifestFileName)) unique.Add(InstallManifestFileName);
+                StringBuilder sb = new StringBuilder();
+                sb.Append("{\r\n");
+                sb.Append("  \"managed_by\": \"PlayAssistant_Native_Setup\",\r\n");
+                sb.Append("  \"version\": \"").Append((appVersion ?? "").Replace("\"", "")).Append("\",\r\n");
+                sb.Append("  \"install_dir\": \"").Append(Path.GetFullPath(installDir).Replace("\\", "\\\\")).Append("\",\r\n");
+                sb.Append("  \"owned_files\": [");
+                for (int i = 0; i < unique.Count; i++)
+                {
+                    if (i > 0) sb.Append(", ");
+                    sb.Append("\"").Append(unique[i].Replace("\"", "")).Append("\"");
+                }
+                sb.Append("]\r\n}\r\n");
+                File.WriteAllText(Path.Combine(installDir, InstallManifestFileName), sb.ToString(), new UTF8Encoding(false));
+            }
+            catch { }
+        }
+
+        public static bool IsProtectedUserOrSystemDir(string dir)
+        {
+            if (string.IsNullOrEmpty(dir)) return true;
+            string full;
+            try { full = Path.GetFullPath(dir).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar); }
+            catch { return true; }
+            if (full.Length <= 3) return true; // Drive root like C:\
+
+            string root = Path.GetPathRoot(full);
+            if (!string.IsNullOrEmpty(root) && string.Equals(full, root.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar), StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+
+            List<string> forbiddenExact = new List<string>();
+            string userProf = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+            if (!string.IsNullOrEmpty(userProf))
+            {
+                forbiddenExact.Add(userProf);
+                forbiddenExact.Add(Path.Combine(userProf, "Downloads"));
+                forbiddenExact.Add(Path.Combine(userProf, "Desktop"));
+                forbiddenExact.Add(Path.Combine(userProf, "Documents"));
+                forbiddenExact.Add(Path.Combine(userProf, "OneDrive"));
+                forbiddenExact.Add(Path.Combine(userProf, "OneDrive", "Desktop"));
+                forbiddenExact.Add(Path.Combine(userProf, "OneDrive", "Documents"));
+            }
+            Environment.SpecialFolder[] sfs = new Environment.SpecialFolder[]
+            {
+                Environment.SpecialFolder.DesktopDirectory,
+                Environment.SpecialFolder.MyDocuments,
+                Environment.SpecialFolder.MyPictures,
+                Environment.SpecialFolder.MyVideos,
+                Environment.SpecialFolder.MyMusic,
+                Environment.SpecialFolder.ApplicationData,
+                Environment.SpecialFolder.LocalApplicationData,
+                Environment.SpecialFolder.ProgramFiles,
+                Environment.SpecialFolder.ProgramFilesX86,
+                Environment.SpecialFolder.Windows,
+                Environment.SpecialFolder.System,
+                Environment.SpecialFolder.Programs
+            };
+            foreach (Environment.SpecialFolder sf in sfs)
+            {
+                try
+                {
+                    string p = Environment.GetFolderPath(sf);
+                    if (!string.IsNullOrEmpty(p)) forbiddenExact.Add(p);
+                }
+                catch { }
+            }
+            try
+            {
+                string tmp = Path.GetTempPath();
+                if (!string.IsNullOrEmpty(tmp)) forbiddenExact.Add(tmp);
+            }
+            catch { }
+
+            foreach (string fb in forbiddenExact)
+            {
+                try
+                {
+                    string fbNorm = Path.GetFullPath(fb).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+                    if (string.Equals(full, fbNorm, StringComparison.OrdinalIgnoreCase)) return true;
+                }
+                catch { }
+            }
+            return false;
+        }
+
+        public static bool TryReadValidInstallManifest(string dir, out List<string> ownedRelFiles)
+        {
+            ownedRelFiles = new List<string>();
+            try
+            {
+                string mfPath = Path.Combine(dir, InstallManifestFileName);
+                if (!File.Exists(mfPath)) return false;
+                string raw = File.ReadAllText(mfPath, Encoding.UTF8);
+                if (raw.IndexOf("\"PlayAssistant_Native_Setup\"", StringComparison.Ordinal) < 0) return false;
+                Match mArr = Regex.Match(raw, "\"owned_files\"\\s*:\\s*\\[(.*?)\\]", RegexOptions.Singleline);
+                if (mArr.Success)
+                {
+                    MatchCollection items = Regex.Matches(mArr.Groups[1].Value, "\"([^\"]+)\"");
+                    foreach (Match it in items)
+                    {
+                        string rel = it.Groups[1].Value.Trim().Replace('\\', '/');
+                        if (!string.IsNullOrEmpty(rel) && rel.IndexOf("..", StringComparison.Ordinal) < 0)
+                        {
+                            if (!ownedRelFiles.Contains(rel)) ownedRelFiles.Add(rel);
+                        }
+                    }
+                }
+                if (!ownedRelFiles.Contains(InstallManifestFileName)) ownedRelFiles.Add(InstallManifestFileName);
+                return ownedRelFiles.Count > 0;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        public static string ReadRegisteredInstallLocation()
+        {
+            try
+            {
+                using (RegistryKey key = Registry.CurrentUser.OpenSubKey(UninstallRegSubKey))
+                {
+                    if (key != null)
+                    {
+                        string v = Convert.ToString(key.GetValue("InstallLocation") ?? "").Trim();
+                        if (!string.IsNullOrEmpty(v)) return Path.GetFullPath(v);
+                    }
+                }
+            }
+            catch { }
+            return "";
+        }
+
+        /// Resolve verified managed installation directory & strictly bounded installer-owned file deletion list.
+        /// NEVER falls back to an unverified portable ZIP folder just because PlayAssistant.exe sits next to it!
+        public static bool PlanSafeUninstall(InstallerOptions opts, out string resolvedDir, out List<string> filesToDelete, out string rejectReason)
+        {
+            resolvedDir = "";
+            filesToDelete = new List<string>();
+            rejectReason = "";
+
+            string regLoc = ReadRegisteredInstallLocation();
+            string selfDir = "";
+            try { selfDir = Path.GetDirectoryName(Path.GetFullPath(Application.ExecutablePath)); } catch { }
+
+            List<string> manifestFiles = new List<string>();
+            bool verified = false;
+
+            if (!string.IsNullOrEmpty(opts.InstallDir))
+            {
+                string cand = Path.GetFullPath(opts.InstallDir);
+                bool matchesReg = !string.IsNullOrEmpty(regLoc) &&
+                    string.Equals(NormalizeDirPrefix(cand), NormalizeDirPrefix(regLoc), StringComparison.OrdinalIgnoreCase);
+                bool hasManifest = TryReadValidInstallManifest(cand, out manifestFiles);
+                if (matchesReg || hasManifest)
+                {
+                    resolvedDir = cand;
+                    verified = true;
                 }
                 else
                 {
-                    try
-                    {
-                        using (RegistryKey key = Registry.CurrentUser.OpenSubKey(UninstallRegSubKey))
-                        {
-                            if (key != null)
-                            {
-                                installDir = Convert.ToString(key.GetValue("InstallLocation") ?? "");
-                            }
-                        }
-                    }
-                    catch { }
+                    resolvedDir = cand;
+                    rejectReason = "unverified_install_dir_missing_manifest_and_registry";
+                    return false;
                 }
             }
-            if (string.IsNullOrEmpty(installDir)) installDir = DefaultInstallDir();
-            installDir = Path.GetFullPath(installDir);
+            else
+            {
+                // 1) If selfDir itself has a valid INSTALL_MANIFEST.json written by Setup, use selfDir
+                if (!string.IsNullOrEmpty(selfDir) && TryReadValidInstallManifest(selfDir, out manifestFiles))
+                {
+                    resolvedDir = selfDir;
+                    verified = true;
+                }
+                // 2) Otherwise check Windows Registry InstallLocation (registered by Setup)
+                else if (!string.IsNullOrEmpty(regLoc) && Directory.Exists(regLoc))
+                {
+                    TryReadValidInstallManifest(regLoc, out manifestFiles);
+                    resolvedDir = regLoc;
+                    verified = true;
+                }
+                // 3) Legacy pre-4.8.9 default install path ONLY (`%LOCALAPPDATA%\Programs\PlayAssistant`)
+                else
+                {
+                    string defDir = Path.GetFullPath(DefaultInstallDir());
+                    if (Directory.Exists(defDir) && File.Exists(Path.Combine(defDir, "Uninstall_PlayAssistant.exe")))
+                    {
+                        TryReadValidInstallManifest(defDir, out manifestFiles);
+                        resolvedDir = defDir;
+                        verified = true;
+                    }
+                }
+            }
+
+            if (!verified || string.IsNullOrEmpty(resolvedDir))
+            {
+                rejectReason = "no_verified_installation_found";
+                return false;
+            }
+            if (IsProtectedUserOrSystemDir(resolvedDir))
+            {
+                rejectReason = "blocked_protected_user_or_system_directory";
+                return false;
+            }
+            if (!Directory.Exists(resolvedDir))
+            {
+                rejectReason = "install_dir_does_not_exist";
+                return false;
+            }
+
+            string prefix = NormalizeDirPrefix(resolvedDir);
+            List<string> allowedRel = new List<string>(manifestFiles);
+            foreach (string km in KnownManagedFileNames)
+            {
+                if (!allowedRel.Contains(km)) allowedRel.Add(km);
+            }
+            foreach (string rel in allowedRel)
+            {
+                string cleanRel = rel.Replace('/', Path.DirectorySeparatorChar);
+                string fullFile = Path.GetFullPath(Path.Combine(resolvedDir, cleanRel));
+                if (fullFile.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) && File.Exists(fullFile))
+                {
+                    bool exists = false;
+                    foreach (string ef in filesToDelete)
+                    {
+                        if (string.Equals(ef, fullFile, StringComparison.OrdinalIgnoreCase)) { exists = true; break; }
+                    }
+                    if (!exists) filesToDelete.Add(fullFile);
+                }
+            }
+            return true;
+        }
+
+        public static int PerformUninstall(InstallerOptions opts)
+        {
+            string lang = I18n.NormalizeLang(string.IsNullOrEmpty(opts.UiLanguage) ? I18n.DetectSystemLanguage() : opts.UiLanguage);
+            string installDir;
+            List<string> filesToDelete;
+            string rejectReason;
+            bool planOk = PlanSafeUninstall(opts, out installDir, out filesToDelete, out rejectReason);
+
+            if (opts.UninstallDryRun)
+            {
+                StringBuilder sb = new StringBuilder();
+                sb.Append("{\"ok\":").Append(planOk ? "true" : "false");
+                sb.Append(",\"resolved_dir\":\"").Append((installDir ?? "").Replace("\\", "\\\\")).Append("\"");
+                sb.Append(",\"reject_reason\":\"").Append((rejectReason ?? "").Replace("\"", "'")).Append("\"");
+                sb.Append(",\"files_to_delete\":[");
+                for (int i = 0; i < filesToDelete.Count; i++)
+                {
+                    if (i > 0) sb.Append(",");
+                    sb.Append("\"").Append(filesToDelete[i].Replace("\\", "\\\\")).Append("\"");
+                }
+                sb.Append("]}");
+                Console.WriteLine(sb.ToString());
+                return planOk ? 0 : 2;
+            }
+
+            if (!planOk)
+            {
+                string msg = "검증된 설치 경로를 찾지 못해 제거를 중단했습니다 (무설치 휴대용 버전은 풀어 둔 PlayAssistant.exe 파일만 직접 삭제해 주세요). [" + rejectReason + "]";
+                if (!opts.Silent)
+                {
+                    MessageBox.Show(msg, I18n.T(lang, "uninst_title"), MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                }
+                else
+                {
+                    Console.WriteLine("{\"ok\":false,\"error\":\"" + rejectReason + "\"}");
+                }
+                return 2;
+            }
 
             if (!opts.Silent)
             {
@@ -852,7 +1133,7 @@ namespace PlayAssistantInstaller
                     if (key != null)
                     {
                         string regLoc = Convert.ToString(key.GetValue("InstallLocation") ?? "");
-                        if (string.IsNullOrEmpty(regLoc) ||
+                        if (!string.IsNullOrEmpty(regLoc) &&
                             string.Equals(NormalizeDirPrefix(regLoc), NormalizeDirPrefix(installDir), StringComparison.OrdinalIgnoreCase))
                         {
                             Registry.CurrentUser.DeleteSubKeyTree(UninstallRegSubKey, false);
@@ -863,25 +1144,32 @@ namespace PlayAssistantInstaller
             catch { }
 
             string selfExe = Path.GetFullPath(Application.ExecutablePath);
-            bool runningInsideInstallDir = selfExe.StartsWith(NormalizeDirPrefix(installDir), StringComparison.OrdinalIgnoreCase);
-
-            if (Directory.Exists(installDir))
+            List<string> delayedFiles = new List<string>();
+            foreach (string f in filesToDelete)
             {
-                if (!runningInsideInstallDir)
+                if (string.Equals(f, selfExe, StringComparison.OrdinalIgnoreCase))
                 {
-                    try
-                    {
-                        Directory.Delete(installDir, true);
-                    }
-                    catch
-                    {
-                        ScheduleDelayedDirCleanup(installDir);
-                    }
+                    delayedFiles.Add(f);
+                    continue;
                 }
-                else
+                try
                 {
-                    ScheduleDelayedDirCleanup(installDir);
+                    if (File.Exists(f)) File.Delete(f);
                 }
+                catch
+                {
+                    delayedFiles.Add(f);
+                }
+            }
+
+            // ONLY remove installDir if it is completely empty (NEVER recursive delete — preserves 100% of any user files!)
+            if (delayedFiles.Count == 0)
+            {
+                TryRemoveDirIfEmpty(installDir);
+            }
+            else
+            {
+                ScheduleDelayedOwnedFileAndEmptyDirCleanup(delayedFiles, installDir);
             }
 
             if (!opts.Silent)
@@ -890,17 +1178,38 @@ namespace PlayAssistantInstaller
             }
             else
             {
-                Console.WriteLine(string.Format("{{\"ok\":true,\"uninstalled_dir\":\"{0}\"}}", installDir.Replace("\\", "\\\\")));
+                Console.WriteLine(string.Format("{{\"ok\":true,\"uninstalled_dir\":\"{0}\",\"deleted_files\":{1}}}",
+                    installDir.Replace("\\", "\\\\"), filesToDelete.Count));
             }
             return 0;
         }
 
-        private static void ScheduleDelayedDirCleanup(string dir)
+        private static void TryRemoveDirIfEmpty(string dir)
         {
             try
             {
-                ProcessStartInfo psi = new ProcessStartInfo("cmd.exe",
-                    "/c ping 127.0.0.1 -n 2 >nul & rmdir /s /q \"" + dir + "\"");
+                if (Directory.Exists(dir) &&
+                    Directory.GetFiles(dir).Length == 0 &&
+                    Directory.GetDirectories(dir).Length == 0)
+                {
+                    Directory.Delete(dir, false);
+                }
+            }
+            catch { }
+        }
+
+        private static void ScheduleDelayedOwnedFileAndEmptyDirCleanup(List<string> ownedFiles, string dir)
+        {
+            try
+            {
+                StringBuilder cmd = new StringBuilder("/c ping 127.0.0.1 -n 2 >nul");
+                foreach (string f in ownedFiles)
+                {
+                    cmd.Append(" & del /f /q \"").Append(f).Append("\" 2>nul");
+                }
+                // `rmdir` WITHOUT `/s` strictly refuses to delete non-empty directories!
+                cmd.Append(" & rmdir \"").Append(dir).Append("\" 2>nul");
+                ProcessStartInfo psi = new ProcessStartInfo("cmd.exe", cmd.ToString());
                 psi.CreateNoWindow = true;
                 psi.UseShellExecute = false;
                 psi.WindowStyle = ProcessWindowStyle.Hidden;
@@ -1403,6 +1712,12 @@ namespace PlayAssistantInstaller
                 else if (low == "--uninstall" || low == "/uninstall")
                 {
                     opts.Uninstall = true;
+                }
+                else if (low == "--uninstall-dry-run")
+                {
+                    opts.Uninstall = true;
+                    opts.UninstallDryRun = true;
+                    opts.Silent = true;
                 }
                 else if (low == "--no-desktop-shortcut")
                 {

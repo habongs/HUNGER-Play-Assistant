@@ -1271,10 +1271,10 @@ pub fn teach_unknown_mirror_patch(
         return Err("선택한 슬롯 패치의 대비가 너무 낮아 템플릿을 생성할 수 없습니다.".into());
     };
 
-    {
+    let teach_outcome = {
         let st = store.lock().unwrap();
-        st.learn_hover_template(iid, &enc_t, is_w);
-    }
+        st.learn_hover_template_outcome(iid, &enc_t, is_w)
+    };
     overlay.reload_templates.store(true, Ordering::Release);
 
     // Re-test other cached `?` patches using the freshly taught template so identical icons auto-resolve too!
@@ -1297,12 +1297,28 @@ pub fn teach_unknown_mirror_patch(
 
     let mut st = store.lock().unwrap();
     let updated_cells = st.apply_taught_unknown_patch(pk, iid, &matched_others);
+    let (teach_status, teach_msg) = match teach_outcome {
+        pa_db::TeachTemplateOutcome::Saved => (
+            "saved",
+            format!("'{item_name_ko}' 아이콘 영구 학습 및 저장 완료! 미러 보드 {updated_cells}칸 및 인게임 오버레이에 반영되었습니다."),
+        ),
+        pa_db::TeachTemplateOutcome::AlreadyLearned => (
+            "already_learned",
+            format!("'{item_name_ko}'은(는) 이미 학습된 아이콘입니다. 현재 미러 보드 {updated_cells}칸에 즉시 반영했습니다."),
+        ),
+        pa_db::TeachTemplateOutcome::LimitReached | pa_db::TeachTemplateOutcome::Invalid => (
+            "applied_screen_only",
+            format!("'{item_name_ko}' 학습 한도(4종)에 도달해 이번 화면({updated_cells}칸)에만 반영했습니다. 재학습이 필요하면 아이템 상세에서 아이콘 기억을 초기화하세요."),
+        ),
+    };
     Ok(json!({
         "ok": true,
         "item_id": iid,
         "item_name_ko": item_name_ko,
+        "teach_status": teach_status,
+        "persisted": matches!(teach_outcome, pa_db::TeachTemplateOutcome::Saved),
         "updated_cells": updated_cells,
-        "message": format!("'{item_name_ko}' 아이콘 학습 완료! 미러 보드 {updated_cells}칸 및 인게임 오버레이에 즉시 반영되었습니다."),
+        "message": teach_msg,
         "mirror_board": st.mirror_board.clone(),
         "preview": st.build_stash_sync_preview_json(),
     }))
@@ -3662,6 +3678,8 @@ pub fn spawn_native_overlay_thread(
             let mut last_cursor: (i32, i32) = (-1, -1);
             let mut cursor_still_since = Instant::now();
             let mut hover_resolved_for_pos = false;
+            let mut hover_miss_retries: u8 = 0;
+            let mut hover_next_retry_at: Option<Instant> = None;
             let mut hover_shown_until: Option<Instant> = None;
             let mut hover_slot_screen: Option<ScreenRect> = None;
             let mut hover_card_screen: Option<ScreenRect> = None;
@@ -4300,12 +4318,21 @@ pub fn spawn_native_overlay_thread(
                                     hover_slot_screen = Some(h.abs_slot);
                                     hover_card_screen = Some(card_rc);
                                     hover_shown_until = Some(now + Duration::from_secs(10));
+                                    hover_miss_retries = 0;
+                                    hover_next_retry_at = None;
                                     last_full_draw_sig = 0;
                                     if let Ok(mut tel) = shared.telemetry.lock() {
                                         tel.hover_visible = true;
                                         tel.hover_hits += 1;
                                     }
+                                } else if hover_miss_retries < 2 {
+                                    // Bounded late-appearing tooltip retry (+180ms, max 2 retries while stationary)
+                                    hover_miss_retries += 1;
+                                    hover_next_retry_at = Some(now + Duration::from_millis(180));
                                 }
+                            } else {
+                                hover_miss_retries = 0;
+                                hover_next_retry_at = None;
                             }
                         }
                         VisionEvent::QuestSyncDone(res) => match res {
@@ -6395,15 +6422,28 @@ pub fn spawn_native_overlay_thread(
                             // Zero markers -> hide cleanly rather than repainting live degrees at 60Hz
                             center_pill_text = None;
                         } else {
+                            let pos_age_min = cfg
+                                .player_pos_observed_epoch
+                                .map(|ts| now_epoch_s.saturating_sub(ts) / 60)
+                                .unwrap_or(0);
+                            let age_sfx = if pos_age_min >= 2 {
+                                format!(
+                                    "·{}{}",
+                                    pos_age_min,
+                                    tr_hud(&cfg.ui_language, "분전", "m", "分前", "分前")
+                                )
+                            } else {
+                                String::new()
+                            };
                             for (item, lane_idx) in
                                 cfg.compass_markers.iter().zip(marker_lanes.iter().copied())
                             {
                                 let li = (lane_idx as usize).min(1);
                                 let delta = shortest_angle_delta(item.bearing_deg, cur_deg);
                                 let dist_str = if item.is_farm_zone {
-                                    format!("~{}m", item.meters)
+                                    format!("~{}m{age_sfx}", item.meters)
                                 } else {
-                                    format!("{}m", item.meters)
+                                    format!("{}m{age_sfx}", item.meters)
                                 };
                                 if delta.abs() <= 72.0 {
                                     // Smooth 1px horizontal resolution driven by zero-upload DComp `SetOffsetX2`!
@@ -7084,14 +7124,18 @@ pub fn spawn_native_overlay_thread(
                         last_cursor = (cx, cy);
                         cursor_still_since = now;
                         hover_resolved_for_pos = false;
+                        hover_miss_retries = 0;
+                        hover_next_retry_at = None;
                     } else if cursor_in_bounds
                         && win_state.game_foreground
-                        && !hover_resolved_for_pos
                         && hover_shown_until.is_none()
-                        && now.duration_since(cursor_still_since) >= Duration::from_millis(220)
+                        && ((!hover_resolved_for_pos
+                            && now.duration_since(cursor_still_since) >= Duration::from_millis(220))
+                            || hover_next_retry_at.is_some_and(|rt| now >= rt))
                         && !busy.hover.swap(true, Ordering::AcqRel)
                     {
                         hover_resolved_for_pos = true;
+                        hover_next_retry_at = None;
                         let _ = probe_tx.send(ProbeJob::Hover {
                             bounds,
                             cursor: (cx, cy),

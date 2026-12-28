@@ -884,6 +884,67 @@ fn strip_win_verbatim_prefix(p: &Path) -> String {
     s.strip_prefix(r"\\?\").unwrap_or(&s).to_string()
 }
 
+/// Bounded recursive + fast-probe scan of an unpacked localization patch folder (up to depth 8).
+pub(crate) fn scan_unpacked_patch_dir(root_dir: &Path, locres_rel_paths: &[String]) -> Vec<Value> {
+    let mut found = Vec::new();
+    if !root_dir.is_dir() {
+        return found;
+    }
+    let mut seen_cand_files = HashSet::new();
+    let mut stack = vec![(root_dir.to_path_buf(), 0usize)];
+    while let Some((cur, depth)) = stack.pop() {
+        if depth <= 3 {
+            for rel in locres_rel_paths {
+                let direct = cur.join(rel.replace('/', "\\"));
+                if direct.is_file() {
+                    let k = strip_win_verbatim_prefix(&direct).to_ascii_lowercase();
+                    if seen_cand_files.insert(k) {
+                        if let Some(meta) = inspect_locres_file_meta(&direct) {
+                            found.push(meta);
+                        }
+                    }
+                }
+            }
+        }
+        if depth >= 8 {
+            continue;
+        }
+        if let Ok(sub_rd) = fs::read_dir(&cur) {
+            for sub_e in sub_rd.flatten() {
+                let sp = sub_e.path();
+                if sp.is_dir() {
+                    let dn = sp
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .unwrap_or_default()
+                        .to_ascii_lowercase();
+                    if dn.starts_with('.')
+                        || matches!(
+                            dn.as_str(),
+                            "node_modules" | "target" | "__pycache__" | "binaries"
+                        )
+                    {
+                        continue;
+                    }
+                    stack.push((sp, depth + 1));
+                } else if sp
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n.eq_ignore_ascii_case("game.locres"))
+                {
+                    let k = strip_win_verbatim_prefix(&sp).to_ascii_lowercase();
+                    if seen_cand_files.insert(k) {
+                        if let Some(meta) = inspect_locres_file_meta(&sp) {
+                            found.push(meta);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    found
+}
+
 fn inspect_locres_file_meta(path: &Path) -> Option<Value> {
     let meta = fs::metadata(path).ok()?;
     if !meta.is_file() || meta.len() == 0 || meta.len() > MAX_LOCRES_BYTES as u64 {
@@ -1041,28 +1102,8 @@ impl NativeStore {
                         }
                     }
                 } else if p.is_dir() && hints_low.iter().any(|h| fname_low.contains(h)) {
-                    // Check 1~5 levels deep inside an extracted patch folder in Downloads/Desktop
-                    let mut stack = vec![(p, 0usize)];
-                    while let Some((cur, depth)) = stack.pop() {
-                        if depth > 5 {
-                            continue;
-                        }
-                        if let Ok(sub_rd) = fs::read_dir(&cur) {
-                            for sub_e in sub_rd.flatten() {
-                                let sp = sub_e.path();
-                                if sp.is_dir() {
-                                    stack.push((sp, depth + 1));
-                                } else if sp
-                                    .file_name()
-                                    .and_then(|n| n.to_str())
-                                    .is_some_and(|n| n.eq_ignore_ascii_case("game.locres"))
-                                {
-                                    if let Some(meta) = inspect_locres_file_meta(&sp) {
-                                        patch_candidates.push((mtime, meta));
-                                    }
-                                }
-                            }
-                        }
+                    for meta in scan_unpacked_patch_dir(&p, &loc_spec.locres_rel_paths) {
+                        patch_candidates.push((mtime, meta));
                     }
                 }
             }
@@ -1630,6 +1671,28 @@ impl NativeStore {
 
         if let Some(p_str) = prefer_path {
             let p = PathBuf::from(p_str);
+            if p.is_dir() {
+                let cands = scan_unpacked_patch_dir(&p, &self.spec.localization.locres_rel_paths);
+                if cands.is_empty() {
+                    return Err(format!("선택한 폴더 안에서 Game.locres를 찾지 못했습니다: {p_str}"));
+                }
+                let want_var = if mode == "korean" { "korean" } else { "bilingual" };
+                let chosen = cands
+                    .iter()
+                    .find(|c| c.get("variant").and_then(Value::as_str) == Some(want_var))
+                    .unwrap_or(&cands[0]);
+                let chosen_path = chosen
+                    .get("path")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| "패치 경로 오류".to_string())?;
+                let bi_bytes = cands
+                    .iter()
+                    .find(|c| c.get("variant").and_then(Value::as_str) == Some("bilingual"))
+                    .and_then(|c| c.get("path").and_then(Value::as_str))
+                    .and_then(|bp| fs::read(bp).ok());
+                let raw = fs::read(chosen_path).map_err(|e| format!("파일 읽기 실패: {e}"))?;
+                return self.apply_locres_bytes(&raw, bi_bytes.as_deref(), &mode, chosen_path);
+            }
             if !p.is_file() {
                 return Err(format!("선택한 파일을 찾을 수 없습니다: {p_str}"));
             }
@@ -1668,14 +1731,33 @@ impl NativeStore {
             }
         }
 
-        // 2. Otherwise pick the newest Downloads/Desktop patch ZIP or `.locres`
-        if let Some(pc) = patch_list.first() {
+        // 2. Otherwise pick the best Downloads/Desktop patch ZIP or `.locres` matching `mode`
+        let want_var = if mode == "korean" { "korean" } else { "bilingual" };
+        let picked_cand = patch_list
+            .iter()
+            .find(|pc| {
+                pc.get("variant").and_then(Value::as_str) == Some(want_var)
+                    || pc
+                        .get("variants")
+                        .and_then(Value::as_array)
+                        .is_some_and(|arr| arr.iter().any(|v| v.as_str() == Some(want_var)))
+            })
+            .or_else(|| patch_list.first());
+        if let Some(pc) = picked_cand {
             if let Some(p_str) = pc.get("path").and_then(Value::as_str) {
                 let fname = pc
                     .get("name")
                     .and_then(Value::as_str)
                     .unwrap_or("patch.zip");
                 let raw = fs::read(p_str).map_err(|e| format!("패치 파일 읽기 실패: {e}"))?;
+                if fname.to_ascii_lowercase().ends_with(".locres") {
+                    let bi_sibling = patch_list
+                        .iter()
+                        .find(|c| c.get("variant").and_then(Value::as_str) == Some("bilingual"))
+                        .and_then(|c| c.get("path").and_then(Value::as_str))
+                        .and_then(|bp| fs::read(bp).ok());
+                    return self.apply_locres_bytes(&raw, bi_sibling.as_deref(), &mode, p_str);
+                }
                 return self.import_uploaded_bytes(fname, &raw, "auto", &mode);
             }
         }
@@ -1893,5 +1975,57 @@ mod tests {
         assert_eq!(cands.len(), 2);
         assert!(cands.iter().any(|c| c.variant == "korean"));
         assert!(cands.iter().any(|c| c.variant == "bilingual"));
+    }
+
+    #[test]
+    fn discovers_depth7_unpacked_dual_variant_patch_dir() {
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "pa_v489_unpacked_locres_test_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&tmp_dir);
+        let patch_root = tmp_dir.join("Sample 한글패치 - 12.23");
+        let ko_file = patch_root
+            .join("한글")
+            .join("SampleApp")
+            .join("Content")
+            .join("Localization")
+            .join("Game")
+            .join("en")
+            .join("Game.locres");
+        let bi_file = patch_root
+            .join("한영 병기")
+            .join("SampleApp")
+            .join("Content")
+            .join("Localization")
+            .join("Game")
+            .join("en")
+            .join("Game.locres");
+        fs::create_dir_all(ko_file.parent().unwrap()).unwrap();
+        fs::create_dir_all(bi_file.parent().unwrap()).unwrap();
+
+        let h1 = ue_str_crc32("Iron Flask");
+        let h2 = ue_str_crc32("Silver Leaf");
+        fs::write(
+            &ko_file,
+            build_compact_v1_locres(&[("", "K1", h1, "철 물병"), ("", "K2", h2, "은 잎")]),
+        )
+        .unwrap();
+        fs::write(
+            &bi_file,
+            build_compact_v1_locres(&[
+                ("", "K1", h1, "철 물병 (Iron Flask)"),
+                ("", "K2", h2, "은 잎 (Silver Leaf)"),
+            ]),
+        )
+        .unwrap();
+
+        let rels = vec!["Content/Localization/Game/en/Game.locres".to_string()];
+        let found = scan_unpacked_patch_dir(&patch_root, &rels);
+        assert_eq!(found.len(), 2, "both depth-7 unpacked variants must be discovered");
+        assert!(found.iter().any(|v| v["variant"].as_str() == Some("korean")));
+        assert!(found.iter().any(|v| v["variant"].as_str() == Some("bilingual")));
+
+        let _ = fs::remove_dir_all(&tmp_dir);
     }
 }

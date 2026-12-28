@@ -189,6 +189,7 @@ export function ensureMasteryPlannerState(state, growth) {
     state.masteryPlanner = {
       profileId: curPid,
       open: false,
+      editMode: "plan", // "plan" (목표 트리 계획) | "live" (내 현재 인게임 보유 스킬 1포인트씩 +/− 보정)
       branch: "cunning",
       editingBuildId: activeCustom ? activeCustom.build_id : "",
       name: activeCustom ? activeCustom.name : `${growth?.profile?.profile_name || "내 캐릭터"} 숙련 트리`,
@@ -200,6 +201,7 @@ export function ensureMasteryPlannerState(state, growth) {
       lastPulseSkillId: null,
     };
   }
+  if (!state.masteryPlanner.editMode) state.masteryPlanner.editMode = "plan";
   return state.masteryPlanner;
 }
 
@@ -274,16 +276,27 @@ export function renderMasteryPlannerSection(state, growth, esc, { standalone = f
     return `<div class="panel" style="margin-bottom:14px; border-color:rgba(56,189,248,0.42); background:linear-gradient(180deg, rgba(56,189,248,0.07), rgba(10,18,26,0.9))">${headerBar}${customChipsHtml}</div>`;
   }
 
+  const isLiveEdit = mp.editMode === "live";
+  const liveBranchPts = new Map();
+  let totalLivePts = 0;
+  for (const sk of skillMap.values()) {
+    const lr = Number(sk.current_rank || 0);
+    if (lr > 0) {
+      liveBranchPts.set(sk.branch, (liveBranchPts.get(sk.branch) || 0) + lr);
+      totalLivePts += lr;
+    }
+  }
+
   const branchTabsHtml = branches
     .map((b) => {
-      const pts = branchPts.get(b.branch) || 0;
+      const pts = isLiveEdit ? (liveBranchPts.get(b.branch) || 0) : (branchPts.get(b.branch) || 0);
       const alloc = b.allocated_points;
       const col = BRANCH_COLORS[b.branch] || "#38BDF8";
       const isAct = b.branch === activeBranch;
       return `
         <button type="button" class="mp-branch-tab ${isAct ? "active" : ""}" data-mp-branch="${esc(b.branch)}" style="--br-col:${col}">
           <span>${esc(b.name_ko)}</span>
-          <span class="mono mp-branch-pts">${pts}pt${alloc != null ? ` · 할당${alloc}` : ""}</span>
+          <span class="mono mp-branch-pts">${isLiveEdit ? `보유 ${pts}pt` : `${pts}pt`}${alloc != null ? ` · 할당${alloc}` : ""}</span>
         </button>
       `;
     })
@@ -292,15 +305,16 @@ export function renderMasteryPlannerSection(state, growth, esc, { standalone = f
   const gridRowsHtml = rows
     .map(({ tier, skills }) => {
       const needBp = (tier - 1) * 5;
-      const tierUnlocked = curBranchPts >= needBp;
+      const tierUnlocked = isLiveEdit ? true : curBranchPts >= needBp;
       const tilesHtml = skills
         .map((sk) => {
           const sid = sk.skill_id;
           const isPrestKept = prestigeKeptSet.has(sid);
           const rk = (rankBySkill.get(sid) || 0) + (isPrestKept ? 1 : 0);
           const maxR = Number(sk.max_rank || 5);
-          const effRk = Math.min(maxR, rk);
+          const planRk = Math.min(maxR, rk);
           const liveRk = Number(sk.current_rank || 0);
+          const dispRk = isLiveEdit ? liveRk : planRk;
           const ord = firstOrderBySkill.get(sid);
           const prNeed = sk.prereq_skill_id ? Number(sk.prereq_rank || 1) : 0;
           const prHave = Math.max(
@@ -308,12 +322,12 @@ export function renderMasteryPlannerSection(state, growth, esc, { standalone = f
             prestigeKeptSet.has(sk.prereq_skill_id) ? 1 : 0
           );
           const prOk = isPrestKept || !sk.prereq_skill_id || prHave >= prNeed;
-          const effUnlocked = isPrestKept || (tierUnlocked && prOk);
-          const canAdd = effUnlocked && effRk < maxR && remPts > 0;
-          const isMax = effRk >= maxR;
-          const isInvested = effRk > 0;
+          const effUnlocked = isLiveEdit ? true : isPrestKept || (tierUnlocked && prOk);
+          const canAdd = isLiveEdit ? dispRk < maxR : effUnlocked && dispRk < maxR && remPts > 0;
+          const isMax = dispRk >= maxR;
+          const isInvested = dispRk > 0;
           const isPulse = mp.lastPulseSkillId === sid;
-          const pips = Array.from({ length: maxR }, (_, i) => `<span class="mp-pip ${i < effRk ? "filled" : ""}"></span>`).join("");
+          const pips = Array.from({ length: maxR }, (_, i) => `<span class="mp-pip ${i < dispRk ? "filled" : ""}"></span>`).join("");
           const shortKo = String(sk.name_ko || sid).split("(")[0].trim();
           const adopt = Number(sk.adoption_pct || 0);
           const isTier7 = tier === 7;
@@ -323,18 +337,27 @@ export function renderMasteryPlannerSection(state, growth, esc, { standalone = f
                 type="button"
                 class="mp-skill-tile ${isMax ? "is-max" : isInvested ? "is-invested" : ""} ${!effUnlocked ? "is-locked" : ""} ${canAdd ? "can-add" : ""} ${isPulse ? "is-pulse" : ""}"
                 data-mp-tile="${esc(sid)}"
-                style="--br-col:${isPrestKept ? "#FBBF24" : branchColor}${isPrestKept ? "; border-color:#FBBF24; box-shadow:0 0 0 1px rgba(251,191,36,0.45)" : ""}"
-                title="${esc(shortKo)} (${esc(sk.name_en || "")}) · T${tier} · ${effRk}/${maxR}${isPrestKept ? " · ★프레스티지 영구 계승 (0pt)" : ""}${liveRk > 0 ? ` · 현재 인게임 ${liveRk}/${maxR}` : ""}&#10;${esc(sk.summary_en || "")}&#10;[좌클릭: +1 투자 / 우클릭: −1 회수]"
+                style="--br-col:${isPrestKept ? "#FBBF24" : isLiveEdit ? "#53F291" : branchColor}${isPrestKept ? "; border-color:#FBBF24; box-shadow:0 0 0 1px rgba(251,191,36,0.45)" : ""}"
+                title="${esc(shortKo)} (${esc(sk.name_en || "")}) · T${tier} · ${isLiveEdit ? `현재 보유 ${liveRk}/${maxR}` : `목표 ${planRk}/${maxR}`}${isPrestKept ? " · ★프레스티지 영구 계승 (0pt)" : ""}${!isLiveEdit && liveRk > 0 ? ` · 현재 인게임 ${liveRk}/${maxR}` : ""}&#10;${esc(sk.summary_en || "")}&#10;[좌클릭: +1 증가 / 우클릭: −1 감소]"
               >
-                ${isPrestKept ? `<span class="mp-tile-ord mono" style="background:rgba(251,191,36,0.22); color:#FDE68A; border-color:#FBBF24">★P</span>` : ord ? `<span class="mp-tile-ord mono">#${ord}</span>` : ""}
-                ${liveRk > 0 ? `<span class="mp-tile-live mono" title="인게임 현재 랭크">현${liveRk}</span>` : ""}
+                ${isPrestKept ? `<span class="mp-tile-ord mono" style="background:rgba(251,191,36,0.22); color:#FDE68A; border-color:#FBBF24">★P</span>` : !isLiveEdit && ord ? `<span class="mp-tile-ord mono">#${ord}</span>` : ""}
+                ${liveRk > 0 ? `<span class="mp-tile-live mono" title="인게임 현재 보유 랭크">현${liveRk}</span>` : ""}
                 <span class="mp-tile-name">${esc(shortKo)}</span>
                 <span class="mp-tile-pips">${pips}</span>
                 <span class="mp-tile-foot mono">
-                  <strong>${effRk}/${maxR}</strong>
+                  <strong>${isLiveEdit ? `현 ${liveRk}/${maxR}` : `${planRk}/${maxR}`}</strong>
                   ${isPrestKept ? `<span style="color:#FDE68A">0pt</span>` : adopt > 0 ? `<span class="muted">${Math.round(adopt)}%</span>` : ""}
                 </span>
               </button>
+              ${
+                isLiveEdit
+                  ? `<div class="stepper" style="justify-content:space-between; width:100%">
+                       <button type="button" data-mp-live-skill="${esc(sid)}" data-mp-live-rank="${Math.max(0, liveRk - 1)}" ${liveRk <= 0 ? "disabled" : ""} style="flex:1" title="인게임 보유 랭크 −1">−</button>
+                       <span class="mono" style="font-size:10.5px; padding:0 4px; color:${liveRk > 0 ? "#53F291" : "var(--text-2)"}">${liveRk}/${maxR}</span>
+                       <button type="button" data-mp-live-skill="${esc(sid)}" data-mp-live-rank="${Math.min(maxR, liveRk + 1)}" ${liveRk >= maxR ? "disabled" : ""} style="flex:1" title="인게임 보유 랭크 +1">+</button>
+                     </div>`
+                  : ""
+              }
               ${
                 isTier7
                   ? `<button type="button" class="btn btn-ghost btn-sm" data-mp-toggle-prestige="${esc(sid)}" style="padding:1px 4px; font-size:10px; border-color:${isPrestKept ? "#FBBF24" : "rgba(255,255,255,0.12)"}; color:${isPrestKept ? "#FDE68A" : "var(--text-2)"}" title="Lv.100 프레스티지 시 7티어 스킬 1개를 영구 계승(0pt · Lv.1부터 활성)">${isPrestKept ? "★계승 해제" : "☆프레스티지 계승"}</button>`
@@ -392,6 +415,13 @@ export function renderMasteryPlannerSection(state, growth, esc, { standalone = f
       ${headerBar}
       ${customChipsHtml}
 
+      <div class="toolbar" style="gap:6px; flex-wrap:wrap; margin-bottom:8px; padding:7px 9px; border-radius:8px; border:1px solid ${isLiveEdit ? "rgba(83,242,145,0.45)" : "rgba(56,189,248,0.35)"}; background:${isLiveEdit ? "rgba(83,242,145,0.07)" : "rgba(56,189,248,0.05)"}">
+        <span class="muted" style="font-size:11.5px; font-weight:700">클릭 동작 모드:</span>
+        <button type="button" class="btn ${!isLiveEdit ? "btn-primary" : "btn-ghost"} btn-sm" data-mp-edit-mode="plan">🎯 목표 트리 계획 (좌클릭 +1 / 우클릭 −1)</button>
+        <button type="button" class="btn ${isLiveEdit ? "btn-primary" : "btn-ghost"} btn-sm" data-mp-edit-mode="live" style="${isLiveEdit ? "background:#16A34A; border-color:#53F291" : "border-color:rgba(83,242,145,0.4); color:#53F291"}">🎮 내 현재 인게임 보유 스킬 조절 (보유 ${totalLivePts}pt · −/+ · 좌클릭+1/우클릭−1)</button>
+        <span class="muted" style="font-size:11px; margin-left:auto">${isLiveEdit ? "타일을 좌클릭(+1)·우클릭(−1)하거나 아래 −/+ 버튼을 누르면 내 인게임 보유 스킬에 1포인트씩 즉시 반영됩니다." : "순서대로 타일을 클릭해 Lv.10→100 육성 순서를 계획합니다."}</span>
+      </div>
+
       <div class="toolbar" style="gap:6px; flex-wrap:wrap; margin-bottom:10px">
         <input id="mp-build-name" class="text-input" placeholder="커스텀 빌드 이름 (예: 내 생존+파밍 트리)" value="${esc(mp.name)}" style="min-width:190px; flex:1; font-size:12px" />
         <select id="mp-role-kind" class="select-input" style="font-size:12px; width:130px">
@@ -403,7 +433,6 @@ export function renderMasteryPlannerSection(state, growth, esc, { standalone = f
         </select>
         <input id="mp-color-hex" type="color" value="${esc(mp.colorHex || "#38BDF8")}" title="오버레이 강조 색상" style="width:34px; height:30px; padding:2px; border-radius:6px; border:1px solid var(--border); background:var(--bg-0); cursor:pointer" />
         <button type="button" class="btn btn-ghost btn-sm" id="btn-mp-from-live" title="현재 내 캐릭터가 인게임에서 찍어둔 스킬 상태에서 이어서 계획">📥 인게임 스캔 스킬 불러오기</button>
-        <button type="button" class="btn btn-ghost btn-sm" id="btn-mp-reset-live" style="color:var(--red)" title="잘못 스캔된 인게임 스킬 기록(현N)을 모두 0으로 초기화합니다">🧹 스캔 스킬 초기화</button>
         <select id="sel-mp-load-preset" class="select-input" style="font-size:11.5px; width:auto; max-width:210px" title="참고용 추천 프리셋이 필요할 때만 선택해 불러옵니다">
           <option value="">참고 프리셋 불러오기 (선택)...</option>
           ${presetBuilds
@@ -578,12 +607,55 @@ export function bindMasteryPlannerEvents(root, ctx) {
     });
   });
 
+  root.querySelectorAll("[data-mp-edit-mode]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      mp.editMode = btn.dataset.mpEditMode === "live" ? "live" : "plan";
+      renderView();
+    });
+  });
+
+  const adjustLiveSkillRank = async (sid, nextRank) => {
+    const sk = skillMap.get(sid);
+    if (!sk) return;
+    const maxR = Number(sk.max_rank || 5);
+    const clamped = Math.max(0, Math.min(maxR, Number(nextRank || 0)));
+    try {
+      mp.lastPulseSkillId = sid;
+      state.growth = await api.setSkillRank(sid, clamped);
+      renderView();
+    } catch (err) {
+      toast(err.message, "err");
+    }
+  };
+
+  root.querySelectorAll("[data-mp-live-skill]").forEach((btn) => {
+    btn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      adjustLiveSkillRank(btn.dataset.mpLiveSkill, Number(btn.dataset.mpLiveRank || 0));
+    });
+  });
+
   root.querySelectorAll("[data-mp-tile]").forEach((tile) => {
     const sid = tile.dataset.mpTile;
-    tile.addEventListener("click", () => tryAddPoint(sid));
+    tile.addEventListener("click", () => {
+      if (mp.editMode === "live") {
+        const sk = skillMap.get(sid);
+        const cur = Number(sk?.current_rank || 0);
+        const maxR = Number(sk?.max_rank || 5);
+        if (cur < maxR) adjustLiveSkillRank(sid, cur + 1);
+      } else {
+        tryAddPoint(sid);
+      }
+    });
     tile.addEventListener("contextmenu", (e) => {
       e.preventDefault();
-      tryRemovePoint(sid);
+      if (mp.editMode === "live") {
+        const sk = skillMap.get(sid);
+        const cur = Number(sk?.current_rank || 0);
+        if (cur > 0) adjustLiveSkillRank(sid, cur - 1);
+      } else {
+        tryRemovePoint(sid);
+      }
     });
     tile.addEventListener("mouseenter", () => {
       if (mp.hoveredSkillId !== sid) {
@@ -641,18 +713,9 @@ export function bindMasteryPlannerEvents(root, ctx) {
     mp.editingBuildId = "";
     mp.name = `${g.profile?.profile_name || "내 캐릭터"} 현재 트리 (확장 계획)`;
     mp.seq = seq;
+    mp.editMode = "plan";
     toast(`현재 인게임 보유 스킬 ${seq.length}pt를 불러왔습니다. 이어서 다음 포인트를 찍어 보세요!`);
     renderView();
-  });
-  root.querySelector("#btn-mp-reset-live")?.addEventListener("click", async () => {
-    try {
-      const res = await api.resetScannedSkills("");
-      state.growth = res.growth;
-      toast(`스캔된 인게임 스킬 기록 ${res.cleared_count ?? 0}건을 0으로 초기화했습니다.`);
-      renderView();
-    } catch (err) {
-      toast(err.message, "err");
-    }
   });
   root.querySelector("#btn-mp-copy-code")?.addEventListener("click", async () => {
     const { steps } = evaluatePlannerSequence(mp.seq, skillMap);

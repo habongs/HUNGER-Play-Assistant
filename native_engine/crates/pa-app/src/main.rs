@@ -98,8 +98,35 @@ fn parse_cli() -> CliArgs {
     out
 }
 
-/// Gracefully hand off port `39421` (or legacy `4173`) if an older Python or Native instance is currently running.
+/// Verify via `GET /api/health` that the process listening on `port` is actually Play Assistant
+/// BEFORE sending `POST /api/system/shutdown` (never shut down unrelated local dev servers!).
+fn is_play_assistant_listening(port: u16) -> bool {
+    let addr = SocketAddr::from(([127, 0, 0, 1], port));
+    let Ok(mut stream) = TcpStream::connect_timeout(&addr, Duration::from_millis(220)) else {
+        return false;
+    };
+    let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
+    let _ = stream.set_write_timeout(Some(Duration::from_millis(350)));
+    let req = format!(
+        "GET /api/health HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n"
+    );
+    if stream.write_all(req.as_bytes()).is_err() {
+        return false;
+    }
+    let mut resp = String::new();
+    if stream.read_to_string(&mut resp).is_err() {
+        return false;
+    }
+    resp.contains("200 OK")
+        && (resp.contains("\"architecture\"")
+            || (resp.contains("\"game\"") && resp.contains("\"version\"")))
+}
+
+/// Gracefully hand off port `39421` (or legacy `4173`) ONLY if a verified Play Assistant instance is listening.
 fn request_existing_instance_shutdown(port: u16) {
+    if !is_play_assistant_listening(port) {
+        return;
+    }
     let addr = SocketAddr::from(([127, 0, 0, 1], port));
     if let Ok(mut stream) = TcpStream::connect_timeout(&addr, Duration::from_millis(250)) {
         let _ = stream.set_read_timeout(Some(Duration::from_millis(800)));
@@ -217,7 +244,7 @@ fn main() {
 
     if cli.headless {
         let overlay_quit = Arc::clone(&overlay_state);
-        let (_bound_port, http_handle) = spawn_http_server(
+        let (bound_port, http_handle) = spawn_http_server(
             desired_port,
             Arc::clone(&store),
             Arc::clone(&overlay_state),
@@ -226,6 +253,7 @@ fn main() {
             }),
         )
         .expect("Failed to start headless HTTP server");
+        println!("http://127.0.0.1:{bound_port}/");
         let _ = http_handle.join();
         overlay_state.stop.store(true, Ordering::Release);
         return;
@@ -248,8 +276,13 @@ fn main() {
 
     let title = {
         let st = store.lock().unwrap();
+        let port_suffix = if bound_port != desired_port {
+            format!(" [127.0.0.1:{bound_port}]")
+        } else {
+            String::new()
+        };
         format!(
-            "{} · Pure Native Engine ({ENGINE_VERSION})",
+            "{} · Pure Native Engine ({ENGINE_VERSION}){port_suffix}",
             if st.spec.app_title_prefix.is_empty() {
                 &st.spec.display_name
             } else {

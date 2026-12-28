@@ -1229,3 +1229,24 @@ PASS: Standalone Packaging, 4-Pack CLI Smoke & Live Deployed Port 39421 Verifica
 - Live Installed Port `39421`: `GET /api/health` -> `version=4.8.8-native, port=39421, game=hunger`.
 NOT YET LIVE-VERIFIED IN REAL GAMEPLAY ON EXTERNAL USER PC:
 - Live in-game `[` scan on QHD/HDR Mastery sub-tree tabs and Profession tab across old/new Korean patch variants.
+
+v4.8.9-native — `PlayAssistant-4.8.8` Audit Fixes (P0 Uninstaller Manifest Guard, P0 Partial Profession Atomic Preservation, Depth-8 Unpacked Patch Discovery, Corrupt Map Cache Raster Fallback, Late Hover Retry, `/api/health` Shutdown Check, Honest XP/Teach/Compass Status) & Per-Skill `+1`/`-1` Mastery Controls Verification (2026-12-28 KST)
+PASS: 7-Crate Pure-Rust Release Tests (`0` errors, `0` warnings, `0` forbidden game-domain words):
+- `cargo test --release --manifest-path native_engine/Cargo.toml`: **46/46 Rust release tests & benchmarks PASS** (`pa-app` 4/4, `pa-capture` 1/1, `pa-compositor` 3/3, `pa-db` 19/19 [8 unit + 11 integration], `pa-vision` 19/19 [16 unit + 3 bench]).
+  * `pa-db` NEW `store::tests::test_v489_partial_profession_preserve_corrupt_map_and_single_skill_step`: verified `is_valid_raster_image_bytes(b"BROKEN") == false`, atomic `HA_UserProfile` + `HA_professions` 2-slot preservation on partial scan (`level: None` keeps existing level `72`, `level: Some(1)` updates only slot 2 without duplicating into slot 1, 3rd profession returns `HeldThirdProfession`, duplicate explicit replace returns `Err`), `set_skill_rank_single("sk_step", 0)` deletes 0-rank row cleanly, and `learn_hover_template_outcome` distinguishes `Saved` vs `AlreadyLearned`.
+  * `pa-db` NEW `locres_native::tests::discovers_depth7_unpacked_dual_variant_patch_dir`: verified depth-7 unpacked dual-variant patch folder (`<patch>/한글/<App>/Content/Localization/Game/en/Game.locres` & `한영 병기/...`) discovers both `korean` and `bilingual` variants.
+PASS: Python, Installer Uninstaller Dry-Run Safety & Phase C Clean-PC Binary Suites (`17/17 PASS`):
+- `python -m compileall -q -l .`: PASS.
+- `test_v480_i18n_port_and_feedback` (`6/6 PASS`): C# installer `4.8.9` `--self-test` PASS + `--uninstall-dry-run` P0 safety regression verified (unverified folder containing `PlayAssistant.exe` + `user_notes.txt` exits non-zero with `files_to_delete=[]`; verified `INSTALL_MANIFEST.json` folder targets ONLY installer-owned files and never `user_notes.txt`).
+- `test_native_sidecar_engine` (`4/4 PASS` — 0 forbidden game-domain words across all `.rs` files), `test_schema` (`2/2 PASS`): **12/12 unit tests PASS** (`7.399 s`).
+- `test_phase_c_pure_native_engine` against freshly built `dist/PlayAssistant.exe`: **5/5 PASS** (`10.718 s`):
+  * `test_4` verified clean-PC empty-dir 3-map embedded JPEG serving, corrupt `<appdata>/HungerLocalAssistant/maps/sarlat_farm.png = b"BROKEN"` automatic fallback to valid `> 100 KB` embedded JPEG (`200 OK`, `\xff\xd8`), and confirmed `PlayAssistant_v4.8.9_Release.zip` contains ZERO `Uninstall_PlayAssistant.exe` in the ZIP root.
+PASS: Standalone Packaging, 4-Pack CLI Smoke & Live Deployed Port 39421 Verification:
+- `dist/PlayAssistant.exe`: **10.00 MB** (`10,481,664 bytes` < `10,485,760 bytes` 10 MiB budget, SHA-256 `0AB2BD211B8D0D20ED5659748D7D983E8D4C5A57CD3C19C4D5DDB460A3505A47`, `version = "4.8.9-native"`).
+- `dist/PlayAssistant_Native_Setup.exe`: **6.13 MB** (`6,424,576 bytes`, SHA-256 `561039C0BE1A32A27E0946ECCB4877A0C0EC2B9B0604DA6BB3073A77D7AF4A5C`).
+- `dist/Uninstall_PlayAssistant.exe`: **0.05 MB** (`50,688 bytes`, SHA-256 `59974F75165C8E47E110B5E94321B483F805764B75753E4BE9375B5238B5CC33` — embedded inside Setup payload only; excluded from Release ZIP root).
+- `dist/PlayAssistant_v4.8.9_Release.zip`: **12.16 MB** (`12,748,135 bytes`, SHA-256 `86E7D604DB204B4DF0B33ABAC3C6A8D6DB8917BD8B22843EF67B47ED6F6F5D84`; 4 audited public files: `PlayAssistant.exe`, `PlayAssistant_Native_Setup.exe`, `BUILD_TRUST_MANIFEST.json`, `사용설명서.txt`).
+- Isolated 4-Pack CLI Smoke Tests: `hunger(0)`, `tarkov(0)`, `tactical_fps(0)`, `absent_game_pack(1)`.
+- Live Installed Port `39421`: `PlayAssistant_Native_Setup.exe --silent --skip-ocr-install --no-launch --lang ko` (`ExitCode=0`), `INSTALL_MANIFEST.json` written to `%LOCALAPPDATA%\Programs\PlayAssistant\INSTALL_MANIFEST.json`, `GET /api/health` -> `version=4.8.9-native, port=39421, game=hunger, total_active_items=908`.
+NOT YET MEASURED / LIVE-VERIFIED IN REAL GAMEPLAY:
+- Live PresentMon / CapFrameX A/B frame-time (`1% Low` / `p99`) comparison during HUNGER DX12 gameplay, and physical QHD (`2560x1440`) monitor live gameplay verification.

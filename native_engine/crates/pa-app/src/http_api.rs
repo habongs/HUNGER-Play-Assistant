@@ -355,15 +355,17 @@ pub fn spawn_http_server(
                         .unwrap();
                         if let Some(img_path) = img_opt {
                             if let Ok(bytes) = fs::read(&img_path) {
-                                let ct = Header::from_bytes(
-                                    &b"Content-Type"[..],
-                                    mime_for_path(&img_path),
-                                )
-                                .unwrap();
-                                let _ = req.respond(
-                                    Response::from_data(bytes).with_header(ct).with_header(cc),
-                                );
-                                continue;
+                                if pa_db::is_valid_raster_image_bytes(&bytes) {
+                                    let ct = Header::from_bytes(
+                                        &b"Content-Type"[..],
+                                        mime_for_path(&img_path),
+                                    )
+                                    .unwrap();
+                                    let _ = req.respond(
+                                        Response::from_data(bytes).with_header(ct).with_header(cc),
+                                    );
+                                    continue;
+                                }
                             }
                         }
                         if let Some((bytes, mime)) = emb_opt {
@@ -933,48 +935,97 @@ fn dispatch_api(
         }
         (&Method::Post, "/api/professions") => {
             let st = store.lock().unwrap();
+            let replace_slots = body
+                .get("replace_slots")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
             if let Some(arr) = body.get("professions").and_then(Value::as_array) {
-                let mut pairs: Vec<(String, i64)> = Vec::new();
+                let mut obs: Vec<pa_db::ProfessionObs> = Vec::new();
+                let mut seen_names = std::collections::HashSet::new();
                 for p in arr.iter().take(2) {
                     let nm = p
                         .get("name")
                         .and_then(Value::as_str)
                         .unwrap_or("")
                         .trim()
-                        .to_string();
-                    let lv = p.get("level").and_then(Value::as_i64).unwrap_or(1).clamp(1, 300);
-                    if !nm.is_empty() {
-                        pairs.push((nm, lv));
+                        .to_lowercase();
+                    if nm.is_empty() {
+                        continue;
+                    }
+                    if !seen_names.insert(nm.clone()) {
+                        return (
+                            400,
+                            json!({"ok": false, "error": "동일한 직업을 2개 슬롯에 중복 지정할 수 없습니다."}),
+                        );
+                    }
+                    let lv_opt = p
+                        .get("level")
+                        .and_then(Value::as_i64)
+                        .map(|v| v.clamp(1, 300));
+                    obs.push(pa_db::ProfessionObs {
+                        name: nm,
+                        level: lv_opt,
+                    });
+                }
+                if obs.is_empty() {
+                    if let Err(e) = st.apply_profession_observations(&[], true) {
+                        return (500, json!({"ok": false, "error": e}));
+                    }
+                } else {
+                    match st.apply_profession_observations(&obs, replace_slots) {
+                        Ok(pa_db::ProfessionSaveOutcome::Updated(_)) => {}
+                        Ok(pa_db::ProfessionSaveOutcome::HeldThirdProfession {
+                            observed,
+                            existing,
+                        }) => {
+                            return (
+                                409,
+                                json!({
+                                    "ok": false,
+                                    "held": true,
+                                    "error": format!(
+                                        "이미 2개 직업({} · {})이 장착되어 있어 단일 직업 '{}' 요청으로 덮어쓰지 않았습니다. 교체 시 replace_slots=true로 전송하세요.",
+                                        existing.0, existing.1, observed
+                                    ),
+                                    "profile": st.active_profile(),
+                                    "growth": st.build_full_growth_json(),
+                                }),
+                            );
+                        }
+                        Err(e) => return (400, json!({"ok": false, "error": e})),
                     }
                 }
-                if pairs.is_empty() {
-                    let pid = st.active_profile().profile_id;
-                    let _ = st.conn.execute(
-                        "UPDATE HA_UserProfile SET primary_profession='', secondary_profession='', updated_at=datetime('now') WHERE profile_id=?1",
-                        params![pid],
-                    );
-                    let _ = st
-                        .conn
-                        .execute("DELETE FROM HA_professions WHERE profile_id=?1", params![pid]);
-                    st.bump_revision();
-                } else {
-                    st.set_equipped_professions_list(&pairs);
-                }
             } else {
-                let pid = st.active_profile().profile_id;
-                let p1 = body.get("primary_profession").and_then(Value::as_str).unwrap_or("");
-                let l1 = body.get("primary_prof_level").and_then(Value::as_i64).unwrap_or(1).max(1);
-                let p2 = body.get("secondary_profession").and_then(Value::as_str).unwrap_or("");
-                let l2 = body.get("secondary_prof_level").and_then(Value::as_i64).unwrap_or(1).max(1);
-                let _ = st.conn.execute(
-                    "UPDATE HA_UserProfile
-                     SET primary_profession=?1, primary_prof_level=?2,
-                         secondary_profession=?3, secondary_prof_level=?4,
-                         updated_at=datetime('now')
-                     WHERE profile_id=?5",
-                    params![p1, l1, p2, l2, pid],
-                );
-                st.bump_revision();
+                let p1 = body
+                    .get("primary_profession")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .trim()
+                    .to_lowercase();
+                let l1 = body.get("primary_prof_level").and_then(Value::as_i64);
+                let p2 = body
+                    .get("secondary_profession")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .trim()
+                    .to_lowercase();
+                let l2 = body.get("secondary_prof_level").and_then(Value::as_i64);
+                if !p1.is_empty() && p1 == p2 {
+                    return (
+                        400,
+                        json!({"ok": false, "error": "동일한 직업을 2개 슬롯에 중복 지정할 수 없습니다."}),
+                    );
+                }
+                let mut obs = Vec::new();
+                if !p1.is_empty() {
+                    obs.push(pa_db::ProfessionObs { name: p1, level: l1 });
+                }
+                if !p2.is_empty() {
+                    obs.push(pa_db::ProfessionObs { name: p2, level: l2 });
+                }
+                if let Err(e) = st.apply_profession_observations(&obs, true) {
+                    return (400, json!({"ok": false, "error": e}));
+                }
             }
             (
                 200,

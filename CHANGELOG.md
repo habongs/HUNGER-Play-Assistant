@@ -1,5 +1,20 @@
 # 변경 이력
 
+## v4.8.9-native (`PlayAssistant-4.8.8` 정밀 감사 P0/P1 전수 해결: 안전 제거기 매니페스트 보호 · 직업 부분 관측 원자적 보존 · 숙련 보유 스킬 1포인트 개별 증감 `[− / +]` & 좌·우클릭 · 압축 해제 패치 폴더 깊이 8 탐색 · 손상 지도 캐시 폴백 · 지연 툴팁 재시도 & 정직한 상태 표기) — 2026-12-28
+
+- **[P0-1] 제거기 사용자 폴더 오삭제 위험 원천 봉쇄 (`build_tools/{installer_bootstrap.cs,build_native_exe.py}`)**:
+  - 배포용 `PlayAssistant_v4.8.9_Release.zip` 루트에서 단독 `Uninstall_PlayAssistant.exe`를 제거(설치 마법사 `PlayAssistant_Native_Setup.exe` 내부 페이로드로만 관리 설치 경로에 배포)해 `Downloads`·`Desktop` 등에서 압축 해제 직후 제거기를 실행하는 위험 경로를 제거했습니다.
+  - 설치 시 `INSTALL_MANIFEST.json`(`managed_by`, `install_dir`, `owned_files`)을 기록하고, 제거기는 매니페스트/레지스트리 일치 검증 및 보호 경로 차단(`Downloads`, `Desktop`, `Documents`, `USERPROFILE`, `APPDATA`, `LOCALAPPDATA`, `ProgramFiles`, `Windows`, 드라이브 루트 등)을 통과한 경우에만 설치 소유 파일만 개별 삭제(`del /f /q` + 빈 폴더 `rmdir`, 재귀 `rmdir /s /q` 및 `Directory.Delete(..., true)` 완전 제거)합니다(`--uninstall-dry-run` 회귀 테스트 추가).
+- **[P0-2] 2직업 부분 스캔/단건 갱신 시 타 슬롯·기존 레벨 원자적 보존 (`pa-db/src/store.rs`, `pa-vision/src/growth_scan.rs`, `pa-app/src/http_api.rs`)**:
+  - `NativeStore::apply_profession_observations`를 도입해 단일 SQLite 트랜잭션(`BEGIN IMMEDIATE`) 안에서 `HA_UserProfile`과 `HA_professions`를 동기 갱신합니다.
+  - `[` 직업 스캔이나 API에서 1개 직업만 관측되거나 레벨이 미판독(`None`)이어도 반대쪽 장착 슬롯과 기존 레벨을 덮어쓰거나 중복(`outfitter, outfitter`)시키지 않고 보존하며, 1개만 인식됐을 때도 `en-US` OCR 병합을 실행하고, 2슬롯이 이미 찬 상태에서 제3 직업 1개만 부분 관측되면 안전하게 보류(`HeldThirdProfession`)하며, 동일 직업 중복 지정은 `400`으로 거부합니다.
+- **[UX] 숙련 보유 스킬 일괄 초기화 제거 → 1포인트 개별 증감(`[− / +]` & 좌클릭 `+1` / 우클릭 `−1`) 전환 (`web_ui/{views/growth_view.js,mastery_planner_ui.js,i18n.js}`, `pa-db/src/store.rs`)**:
+  - 극단적인 전체 스캔 스킬 삭제 버튼 대신, `5. 숙련 플래너` 상단에 `🎯 목표 트리 계획` ↔ `🎮 내 현재 인게임 보유 스킬 조절` 모드 토글과 타일별 인라인 `[−]`/`[+]` 버튼(및 좌클릭 `+1` / 우클릭 `−1`)을 추가하고, `4. 캐릭터 & 성장`에도 보유 스킬 칩(좌·우클릭 + `−`/`+`)과 계열별 스킬 스테퍼를 추가했습니다(`set_skill_rank_single(sid, 0)` 시 `HA_UserSkill` `0`랭크 행 즉시 삭제).
+- **[P1] 압축 해제 패치 폴더 깊이 8 탐색 · 손상 지도 캐시 폴백 · 정직한 판독/포트 검증/툴팁 재시도 (`pa-db/src/{locres_native.rs,store.rs}`, `pa-vision/src/growth_scan.rs`, `pa-app/src/{http_api.rs,main.rs,overlay_runtime.rs}`, `docs/COMMUNITY_POSTS_v4.8.9.md`)**:
+  - `scan_unpacked_patch_dir`이 `Downloads`/`Desktop` 내 깊이 8까지 탐색 + 래퍼 깊이 `0..=3` `locres_rel_paths` 직탐을 수행해 압축 해제된 `12.23` 2폴더 패치(깊이 7)를 자동 감지하며, 한영 병기 형제 `.locres` 인덱스를 함께 연결합니다.
+  - `is_valid_raster_image_bytes`로 로컬 캐시 지도 파일(`PNG`/`JPEG`/`WebP` 헤더·해상도 `>=64×64`·종단 마커)을 검증해 손상된 파일(`b"BROKEN"`)이 있어도 깨진 HTTP 200 대신 내장 원정 지도 JPEG로 즉시 폴백합니다.
+  - 경험치 스캔 레벨 미판독 시 `scanned_level: None` + `"레벨 미판독 (기존 Lv 유지)"`로 정직하게 표기하고, `?` 수동 학습 결과를 `saved` / `already_learned` / `applied_screen_only`로 구분 반환하며, 지연 출현 호버 툴팁은 커서 정지 중 `+180ms` 간격으로 최대 2회 자동 재확인하고, 종료 요청 전 `/api/health`로 Play Assistant 프로세스 신원을 확인하며, 나침반 위치 경과 시간(`>=2분` 시 `·N분전`) 및 안내문 네트워크·프레임 고지를 정확하게 정리했습니다.
+
 ## v4.8.8-native (숙련 `0/M` 타일 오인식·가짜 만렙 제거 · `할당 0pt`/티어 잠금 가드 & `0/M` 자가치유 · 1클릭 스캔 스킬 초기화 & 직업 `[` 자동 저장 안내 명확화) — 2026-12-28
 
 - **안 찍은 `0/M` 숙련 타일 가짜 랭크(`1~5`/`5/5`) 원천 차단 (`native_engine/crates/pa-vision/src/growth_scan.rs`)**:

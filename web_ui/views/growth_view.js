@@ -77,17 +77,70 @@ export function renderGrowthView(root, ctx) {
     ["arms", "근접 전투"],
     ["martial", "총기술"],
   ];
+  const ownedLiveSkills = (g.skills || [])
+    .filter((sk) => Number(sk.current_rank || 0) > 0)
+    .sort(
+      (a, b) =>
+        String(a.branch || "").localeCompare(String(b.branch || "")) ||
+        Number(a.tier || 1) - Number(b.tier || 1) ||
+        String(a.name_ko || "").localeCompare(String(b.name_ko || ""))
+    );
+
+  const ownedLiveSkillsHtml = ownedLiveSkills.length
+    ? `
+      <div style="margin-top:10px; padding-top:10px; border-top:1px solid rgba(255,255,255,0.08)">
+        <div class="row-between" style="margin-bottom:6px; gap:8px; flex-wrap:wrap">
+          <strong style="font-size:12.5px; color:#7DD3FC">내 현재 인게임 보유 스킬 1포인트씩 조절 (${ownedLiveSkills.length}종 · −/+ 버튼 또는 이름 좌클릭 +1 / 우클릭 −1)</strong>
+          <span class="muted" style="font-size:11px">0으로 내리면 보유 목록에서 깔끔하게 제거됩니다</span>
+        </div>
+        <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(220px, 1fr)); gap:6px">
+          ${ownedLiveSkills
+            .map((sk) => {
+              const curR = Number(sk.current_rank || 0);
+              const maxR = Number(sk.max_rank || 5);
+              const brKo = TREE_KO_SHORT[sk.branch] || sk.branch;
+              const shortKo = String(sk.name_ko || sk.skill_id).split("(")[0].trim();
+              return `
+                <div class="row-between" style="padding:5px 8px; border:1px solid var(--border); border-radius:7px; background:rgba(255,255,255,0.02); gap:6px">
+                  <button
+                    type="button"
+                    class="btn btn-ghost btn-sm"
+                    data-live-skill-chip="${esc(sk.skill_id)}"
+                    data-cur-rank="${curR}"
+                    data-max-rank="${maxR}"
+                    title="좌클릭: +1 증가 / 우클릭: −1 감소 (0이 되면 해제)"
+                    style="border:none; padding:2px 4px; text-align:left; flex:1; min-width:0; justify-content:flex-start"
+                  >
+                    <span class="badge badge-neutral mono" style="font-size:10px; margin-right:5px">${esc(brKo)} T${sk.tier || 1}</span>
+                    <strong style="font-size:12px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap">${esc(shortKo)}</strong>
+                  </button>
+                  <div class="stepper" style="flex-shrink:0">
+                    <button type="button" data-skill="${esc(sk.skill_id)}" data-rank="${Math.max(0, curR - 1)}" title="1포인트 감소">−</button>
+                    <span class="mono" style="min-width:30px; text-align:center">${curR}/${maxR}</span>
+                    <button type="button" data-skill="${esc(sk.skill_id)}" data-rank="${Math.min(maxR, curR + 1)}" ${curR >= maxR ? "disabled" : ""} title="1포인트 증가">+</button>
+                  </div>
+                </div>
+              `;
+            })
+            .join("")}
+        </div>
+      </div>
+    `
+    : `<div class="muted" style="margin-top:8px; font-size:11.5px">아직 등록된 보유 스킬이 없습니다. 인게임 숙련 탭에서 <kbd>[</kbd> 키로 스캔하거나 우측 <strong>[🎮 타일에서 보유 스킬 +/− 찍기]</strong>로 원하는 스킬만 하나씩 올릴 수 있습니다.</div>`;
 
   const branchAllocBarHtml = `
     <div class="panel" style="margin-bottom:14px; border-color:rgba(56,189,248,0.35)">
-      <div class="panel-header" style="margin-bottom:8px">
+      <div class="panel-header" style="margin-bottom:8px; gap:8px; flex-wrap:wrap">
         <div>
-          <h2 class="panel-title">내 캐릭터 숙련 초기 세팅 · 5계열 할당된 포인트</h2>
+          <h2 class="panel-title">내 캐릭터 숙련 초기 세팅 · 5계열 할당 포인트 & 보유 스킬 개별 조절</h2>
           <div class="muted" style="font-size:12px">
-            이미 레벨이 오른 캐릭터라면 인게임 <strong>숙련(해골) 화면</strong>에서 각 계열(기교·신체·생존·근접 전투·총기술)에 마우스를 올린 채 <kbd>[</kbd> 키를 눌러 <code>할당된 포인트</code>를 스캔하거나 아래에 직접 입력해 두세요.
+            인게임 <strong>숙련(해골·세부)</strong> 화면에서 <kbd>[</kbd> 키로 스캔한 뒤, 잘못 읽혔거나 바뀐 스킬은 아래 <strong>− / + (또는 좌클릭 +1 · 우클릭 −1)</strong>으로 하나씩 편하게 조절하세요.
           </div>
         </div>
-        <button type="button" class="btn btn-primary btn-sm" id="btn-go-mastery-planner" style="flex-shrink:0">🧩 숙련 플래너에서 내 트리 만들기 →</button>
+        <div class="chip-row" style="gap:6px; flex-wrap:wrap">
+          <button type="button" class="btn btn-ghost btn-sm" id="btn-go-live-skill-tiles" style="border-color:rgba(83,242,145,0.45); color:#53F291">🎮 타일에서 보유 스킬 +/− 찍기 →</button>
+          <button type="button" class="btn btn-primary btn-sm" id="btn-go-mastery-planner">🧩 숙련 플래너 (목표 트리 설계) →</button>
+        </div>
       </div>
       <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(150px, 1fr)); gap:8px; margin-bottom:8px">
         ${BRANCH_ALLOC_DEFS.map(([bk, bko]) => {
@@ -99,21 +152,21 @@ export function renderGrowthView(root, ctx) {
             <div style="padding:8px 10px; border:1px solid ${needsScan ? "rgba(251,191,36,0.45)" : "var(--border)"}; border-radius:8px; background:var(--bg-1)">
               <div class="row-between" style="margin-bottom:4px">
                 <strong style="font-size:12.5px">${esc(bko)}</strong>
-                <span class="muted mono" style="font-size:11px">스캔 ${scanned}pt</span>
+                <span class="muted mono" style="font-size:11px">보유 ${scanned}pt</span>
               </div>
               <div style="display:flex; align-items:center; gap:6px">
                 <input type="number" min="0" max="91" class="text-input mono" data-branch-alloc-input="${bk}" value="${esc(alloc)}" placeholder="할당 pt" style="width:100%; font-size:12px; padding:4px 6px" />
               </div>
-              ${needsScan ? `<div style="font-size:10.5px; color:#FDE68A; margin-top:3px">▸ 세부 탭에서 [ 스캔 필요</div>` : ""}
+              ${needsScan ? `<div style="font-size:10.5px; color:#FDE68A; margin-top:3px">▸ 세부 탭 [ 스캔 또는 +/− 추가</div>` : ""}
             </div>
           `;
         }).join("")}
       </div>
       <div class="toolbar" style="gap:8px; flex-wrap:wrap">
         <button type="button" class="btn btn-ghost btn-sm" id="btn-save-branch-alloc">5계열 할당 포인트 저장</button>
-        <button type="button" class="btn btn-ghost btn-sm" id="btn-reset-scanned-skills" style="color:var(--red)" title="잘못 스캔된 인게임 스킬 랭크 기록(현N)을 모두 0으로 초기화합니다">🧹 스캔된 인게임 스킬 초기화</button>
-        <span class="muted" style="font-size:11.5px">세부 스킬은 각 계열 탭 안에서 <kbd>[</kbd> 키를 누르거나 <strong>5. 숙련 플래너</strong>에서 직접 입력할 수 있습니다.</span>
+        <span class="muted" style="font-size:11.5px">스킬을 한 번에 다 지우지 않고 개별 스킬마다 1포인트씩 올리거나 내릴 수 있습니다.</span>
       </div>
+      ${ownedLiveSkillsHtml}
     </div>
   `;
 
@@ -309,16 +362,27 @@ export function renderGrowthView(root, ctx) {
       const sym = circled[(br.rank || 1) - 1] || `#${br.rank}`;
       const subRows = (br.skills || [])
         .map(
-          (sk) => `
-          <div class="row-between" style="padding:4px 0; border-bottom:1px solid rgba(255,255,255,0.05); font-size:12.5px">
-            <div>
+          (sk) => {
+            const curR = Number(sk.current_rank || 0);
+            const maxR = Number(sk.max_rank || 5);
+            return `
+          <div class="row-between" style="padding:5px 0; border-bottom:1px solid rgba(255,255,255,0.05); font-size:12.5px; gap:6px">
+            <div style="min-width:0; flex:1">
               <span class="mono" style="color:${sk.completed ? "var(--text-2)" : mp.color_hex}; font-weight:700">${sk.completed ? "✔" : `${sk.sub_rank}.`}</span>
               <span style="margin-left:5px; ${sk.completed ? "text-decoration:line-through; color:var(--text-2)" : "font-weight:600"}">${esc(sk.name_ko)}</span>
-              <span class="muted mono" style="margin-left:4px">${sk.current_rank}→${sk.target_rank}</span>
+              <span class="muted mono" style="margin-left:4px">${curR}→${sk.target_rank}</span>
             </div>
-            <span class="badge ${sk.status_label === "즉시 투자" ? "badge-essential" : sk.status_label === "다음 포인트" ? "badge-valuable" : "badge-neutral"}" style="font-size:10.5px">${esc(sk.status_label)}</span>
+            <div class="chip-row" style="gap:5px; align-items:center; flex-shrink:0">
+              <div class="stepper">
+                <button type="button" data-skill="${esc(sk.skill_id)}" data-rank="${Math.max(0, curR - 1)}" title="보유 랭크 -1">−</button>
+                <span class="mono" style="font-size:11px; min-width:26px; text-align:center">${curR}/${maxR}</span>
+                <button type="button" data-skill="${esc(sk.skill_id)}" data-rank="${Math.min(maxR, curR + 1)}" ${curR >= maxR ? "disabled" : ""} title="보유 랭크 +1">+</button>
+              </div>
+              <span class="badge ${sk.status_label === "즉시 투자" ? "badge-essential" : sk.status_label === "다음 포인트" ? "badge-valuable" : "badge-neutral"}" style="font-size:10.5px">${esc(sk.status_label)}</span>
+            </div>
           </div>
-        `
+        `;
+          }
         )
         .join("");
       return `
@@ -918,6 +982,13 @@ export function renderGrowthView(root, ctx) {
   });
 
   root.querySelector("#btn-go-mastery-planner")?.addEventListener("click", () => {
+    if (state.masteryPlanner) state.masteryPlanner.editMode = "plan";
+    if (switchView) switchView("planner");
+  });
+
+  root.querySelector("#btn-go-live-skill-tiles")?.addEventListener("click", () => {
+    if (!state.masteryPlanner) state.masteryPlanner = { profileId: g?.profile?.profile_id ?? null, open: true, branch: "cunning", seq: [] };
+    state.masteryPlanner.editMode = "live";
     if (switchView) switchView("planner");
   });
 
@@ -937,15 +1008,29 @@ export function renderGrowthView(root, ctx) {
     }
   });
 
-  root.querySelector("#btn-reset-scanned-skills")?.addEventListener("click", async () => {
-    try {
-      const res = await api.resetScannedSkills("");
-      state.growth = res.growth;
-      toast(`스캔된 인게임 스킬 기록 ${res.cleared_count ?? 0}건을 0으로 초기화했습니다.`);
-      renderView();
-    } catch (err) {
-      toast(err.message, "err");
-    }
+  root.querySelectorAll("[data-live-skill-chip]").forEach((chip) => {
+    const sid = chip.dataset.liveSkillChip;
+    const curR = Number(chip.dataset.curRank || 0);
+    const maxR = Number(chip.dataset.maxRank || 5);
+    chip.addEventListener("click", async () => {
+      if (!sid || curR >= maxR) return;
+      try {
+        state.growth = await api.setSkillRank(sid, Math.min(maxR, curR + 1));
+        renderView();
+      } catch (err) {
+        toast(err.message, "err");
+      }
+    });
+    chip.addEventListener("contextmenu", async (e) => {
+      e.preventDefault();
+      if (!sid || curR <= 0) return;
+      try {
+        state.growth = await api.setSkillRank(sid, Math.max(0, curR - 1));
+        renderView();
+      } catch (err) {
+        toast(err.message, "err");
+      }
+    });
   });
 
   root.querySelector("#btn-save-prestige-t7")?.addEventListener("click", async () => {
@@ -1027,7 +1112,7 @@ export function renderGrowthView(root, ctx) {
       const professions = [];
       if (n1) professions.push({ name: n1, level: l1 });
       if (n2 && n2 !== n1) professions.push({ name: n2, level: l2 });
-      const res = await api.saveProfession({ professions });
+      const res = await api.saveProfession({ professions, replace_slots: true });
       state.growth = res.growth;
       toast(`직업 ${professions.length}개 저장 완료 · 재료 추천과 숙련 시너지에 즉시 반영됩니다.`);
       renderView();

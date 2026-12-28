@@ -278,19 +278,21 @@ def build_pure_native_executables(*, build_setup: bool = True) -> dict:
     shutil.copy2(portable_exe, pub_dir / "PlayAssistant.exe")
     if setup_exe_path and setup_exe_path.is_file():
         shutil.copy2(setup_exe_path, pub_dir / "PlayAssistant_Native_Setup.exe")
-    if uninstaller_exe_path and uninstaller_exe_path.is_file():
-        shutil.copy2(uninstaller_exe_path, pub_dir / "Uninstall_PlayAssistant.exe")
+    # P0 Safety: NEVER place Uninstall_PlayAssistant.exe in the portable Release ZIP root!
+    # The uninstaller belongs strictly inside the dedicated directory installed by PlayAssistant_Native_Setup.exe.
     shutil.copy2(dist_dir / "BUILD_TRUST_MANIFEST.json", pub_dir / "BUILD_TRUST_MANIFEST.json")
 
     user_guide = fr"""======================================================================
  Play Assistant v{base_ver}-native — 처음 쓰는 분을 위한 완벽 사용설명서
- (한국어 / English / 简体中文 / 日本語 지원 · 오프라인 로컬 어시스턴트)
+ (한국어 / English / 简体中文 / 日本語 지원 · 로컬 어시스턴트)
 ======================================================================
 
 [0] 이 프로그램은 무엇인가요?
   HUNGER 파밍 중 "이 템 퀘스트에 필요한가? 팔아도 되나? 스킨·직업 재료인가?
   지금 어디로 가야 하지?"를 알트탭 없이 게임 화면 위에 바로 알려주는 무료 보조 툴입니다.
-  - 게임 메모리·파일·패킷·전투 개입 ZERO (오직 화면 UI만 인식하는 100% 로컬 오프라인)
+  - 게임 메모리·파일·패킷·전투 개입 ZERO (오직 화면 UI만 인식하는 로컬 보조 도구)
+  - 계정·광고·개인 데이터 외부 전송 없음 (단, 지하 던전 지도 타일 최초 조회·MetaForge 수동 갱신·
+    최신 버전 확인 버튼을 누를 때만 공개 데이터를 받아 내 PC에 로컬 캐시합니다.)
   - 모든 개인 데이터(프로필·창고·퀘스트)는 내 PC(%LOCALAPPDATA%)에만 저장됩니다.
 
 ----------------------------------------------------------------------
@@ -301,9 +303,10 @@ def build_pure_native_executables(*, build_setup: bool = True) -> dict:
        → 설치 첫 화면에서 언어 선택 (한국어 / English / 简体中文 / 日本語)
        → Windows OCR 자동 점검 · 바탕화면 아이콘 생성 · 시작 메뉴 & Windows 제거기 등록
        → 기존 버전 덮어쓰기 설치 시 창고·퀘스트·프로필 100% 유지 (포트 4173→39421 자동 전환)
+       → 설치형 제거: Windows [설정 → 설치된 앱 → Play Assistant 제거] 또는
+         시작 메뉴 'Play Assistant Uninstall' 실행 (설치기가 만든 앱 파일만 안전 정리·개인 DB 보존)
      - 무설치(휴대용): PlayAssistant.exe 만 원하는 폴더에 두고 바로 더블클릭
-     - 프로그램 제거: 동봉된 Uninstall_PlayAssistant.exe 실행 또는 시작 메뉴 'Play Assistant Uninstall'
-       / Windows [설정 → 설치된 앱 → Play Assistant 제거] (개인 창고·퀘스트 데이터는 안전 보존)
+       → 무설치형 제거: 프로그램 종료 후 풀어 둔 PlayAssistant.exe 파일만 직접 삭제하면 끝!
      ※ 개인 무료 툴이라 Windows 파란 경고창(SmartScreen)이 뜨면 [추가 정보] → [실행] 클릭.
         (동봉된 BUILD_TRUST_MANIFEST.json 에서 SHA-256 해시 확인 가능)
 

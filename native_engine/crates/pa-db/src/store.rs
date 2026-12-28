@@ -19,9 +19,100 @@ use crate::recommend::{
     evaluate_item, localize_hover_verdict, EvalInput, ItemEvaluation, QuestNeedDetail,
 };
 
-pub const ENGINE_VERSION: &str = "4.8.8-native";
+pub const ENGINE_VERSION: &str = "4.8.9-native";
 pub const FEEDBACK_EMAIL: &str = "gasigogi14@gmail.com";
 pub const FEEDBACK_DISCORD: &str = "thirty30.";
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProfessionObs {
+    pub name: String,
+    pub level: Option<i64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ProfessionSaveOutcome {
+    Updated(Vec<(String, i64)>),
+    HeldThirdProfession {
+        observed: String,
+        existing: (String, String),
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TeachTemplateOutcome {
+    Saved,
+    AlreadyLearned,
+    LimitReached,
+    Invalid,
+}
+
+/// Fast pure-Rust raster header + dimension validator (`PNG` / `JPEG` / `WebP`, `>= 64x64`).
+/// Rejects truncated or corrupt cached map files (`b"BROKEN"`, HTML error pages, 0-byte files)
+/// so `/api/maps/<id>/image` and `resolve_map_image_path` safely fall back to embedded map JPEGs.
+pub fn is_valid_raster_image_bytes(bytes: &[u8]) -> bool {
+    if bytes.len() < 64 {
+        return false;
+    }
+    // 1) PNG: 8-byte signature + IHDR chunk width/height >= 64 + trailing IEND
+    if bytes.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]) {
+        if bytes.len() < 57 || &bytes[12..16] != b"IHDR" {
+            return false;
+        }
+        let w = u32::from_be_bytes([bytes[16], bytes[17], bytes[18], bytes[19]]);
+        let h = u32::from_be_bytes([bytes[20], bytes[21], bytes[22], bytes[23]]);
+        let tail_start = bytes.len().saturating_sub(24);
+        let has_iend = bytes[tail_start..].windows(4).any(|win| win == b"IEND");
+        return w >= 64 && h >= 64 && w <= 32768 && h <= 32768 && has_iend;
+    }
+    // 2) JPEG: SOI `FF D8 FF`, scan markers for SOF0/SOF1/SOF2 (`FF C0..C2`) w/h >= 64, and EOI `FF D9` near tail
+    if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        let tail_start = bytes.len().saturating_sub(16);
+        let has_eoi = bytes[tail_start..].windows(2).any(|w| w == [0xFF, 0xD9]);
+        if !has_eoi {
+            return false;
+        }
+        let mut i = 2usize;
+        while i + 9 < bytes.len() {
+            if bytes[i] != 0xFF {
+                i += 1;
+                continue;
+            }
+            while i < bytes.len() && bytes[i] == 0xFF {
+                i += 1;
+            }
+            if i >= bytes.len() {
+                break;
+            }
+            let marker = bytes[i];
+            i += 1;
+            if marker == 0xD9 || marker == 0xDA {
+                break;
+            }
+            if marker == 0x00 || (0xD0..=0xD8).contains(&marker) {
+                continue;
+            }
+            if i + 2 > bytes.len() {
+                break;
+            }
+            let seg_len = u16::from_be_bytes([bytes[i], bytes[i + 1]]) as usize;
+            if seg_len < 2 || i + seg_len > bytes.len() {
+                return false;
+            }
+            if matches!(marker, 0xC0 | 0xC1 | 0xC2) && seg_len >= 7 {
+                let h = u16::from_be_bytes([bytes[i + 3], bytes[i + 4]]) as u32;
+                let w = u16::from_be_bytes([bytes[i + 5], bytes[i + 6]]) as u32;
+                return w >= 64 && h >= 64;
+            }
+            i += seg_len;
+        }
+        return false;
+    }
+    // 3) WebP: `RIFF....WEBP`
+    if bytes.starts_with(b"RIFF") && bytes.len() >= 30 && &bytes[8..12] == b"WEBP" {
+        return true;
+    }
+    false
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ApiMutationError {
@@ -3609,13 +3700,17 @@ impl NativeStore {
                 }
             }
         }
-        if let Some(found) = candidates.into_iter().find(|p| p.is_file()) {
+        if let Some(found) = candidates.into_iter().find(|p| {
+            p.is_file()
+                && fs::read(p)
+                    .map(|b| is_valid_raster_image_bytes(&b))
+                    .unwrap_or(false)
+        }) {
             return Some(found);
         }
 
-        // Clean-PC Standalone Fallback: materialize embedded full-res map asset from EXE RAM once
-        // into `<db_dir>/maps/<mid>.<ext>` so BOTH Web UI `/api/maps/<id>/image` AND in-game
-        // `M` MapAutoDetector work 100% offline with zero external folders!
+        // Clean-PC / Corrupt-Cache Standalone Fallback: materialize embedded full-res map asset from EXE RAM
+        // into `<db_dir>/maps/<mid>.<ext>` (NEVER overwriting user-supplied files outside `<db_dir>/maps/`!)
         for ext in ["jpg", "png", "webp"] {
             let emb_key = format!("map_assets/{}/{mid}.{ext}", self.spec.game_id);
             if let Some(bytes) = crate::game_pack::get_embedded_asset(&emb_key) {
@@ -3627,8 +3722,8 @@ impl NativeStore {
                 let _ = fs::create_dir_all(&target_dir);
                 let out_path = target_dir.join(format!("{mid}.{ext}"));
                 if out_path.is_file()
-                    && fs::metadata(&out_path)
-                        .map(|m| m.len() == bytes.len() as u64)
+                    && fs::read(&out_path)
+                        .map(|b| b.len() == bytes.len() && is_valid_raster_image_bytes(&b))
                         .unwrap_or(false)
                 {
                     return Some(out_path);
@@ -4179,8 +4274,20 @@ impl NativeStore {
 
     /// Persist a newly OCR-confirmed hover icon template into SQLite (`vision_v2.templates.v1` / `wide_templates.v1`).
     pub fn learn_hover_template(&self, item_id: &str, encoded_t: &str, is_wide: bool) -> bool {
+        matches!(
+            self.learn_hover_template_outcome(item_id, encoded_t, is_wide),
+            TeachTemplateOutcome::Saved
+        )
+    }
+
+    pub fn learn_hover_template_outcome(
+        &self,
+        item_id: &str,
+        encoded_t: &str,
+        is_wide: bool,
+    ) -> TeachTemplateOutcome {
         if item_id.trim().is_empty() || encoded_t.trim().is_empty() {
-            return false;
+            return TeachTemplateOutcome::Invalid;
         }
         let key = if is_wide {
             "vision_v2.wide_templates.v1"
@@ -4192,21 +4299,21 @@ impl NativeStore {
         let mut same_id_cnt = 0usize;
         for row in &arr {
             if row.get("t").and_then(Value::as_str) == Some(encoded_t) {
-                return false; // exact duplicate already stored
+                return TeachTemplateOutcome::AlreadyLearned;
             }
             if row.get("id").and_then(Value::as_str) == Some(item_id) {
                 same_id_cnt += 1;
             }
         }
         if same_id_cnt >= 4 {
-            return false;
+            return TeachTemplateOutcome::LimitReached;
         }
         arr.push(json!({"id": item_id, "t": encoded_t}));
         if let Ok(serialized) = serde_json::to_string(&arr) {
             self.set_setting(key, &serialized);
-            return true;
+            return TeachTemplateOutcome::Saved;
         }
-        false
+        TeachTemplateOutcome::Invalid
     }
 
     /// Record a live stash/bag grid scan (`F4` or Web UI `[창고 스캔]`) into staging preview + 2D mirror board.
@@ -5623,11 +5730,18 @@ impl NativeStore {
             return;
         }
         let pid = self.active_profile().profile_id;
-        let _ = self.conn.execute(
-            "INSERT OR REPLACE INTO HA_UserSkill(profile_id, skill_id, current_rank, updated_at)
-             VALUES(?1, ?2, ?3, datetime('now'))",
-            params![pid, sid, rank.max(0)],
-        );
+        if rank <= 0 {
+            let _ = self.conn.execute(
+                "DELETE FROM HA_UserSkill WHERE profile_id=?1 AND skill_id=?2",
+                params![pid, sid],
+            );
+        } else {
+            let _ = self.conn.execute(
+                "INSERT OR REPLACE INTO HA_UserSkill(profile_id, skill_id, current_rank, updated_at)
+                 VALUES(?1, ?2, ?3, datetime('now'))",
+                params![pid, sid, rank],
+            );
+        }
         self.bump_revision();
     }
 
@@ -5737,37 +5851,142 @@ impl NativeStore {
     }
 
     pub fn set_equipped_professions_list(&self, profs: &[(String, i64)]) {
-        if profs.is_empty() {
-            return;
+        let obs: Vec<ProfessionObs> = profs
+            .iter()
+            .map(|(n, lv)| ProfessionObs {
+                name: n.clone(),
+                level: Some(*lv),
+            })
+            .collect();
+        let _ = self.apply_profession_observations(&obs, false);
+    }
+
+    /// Atomically update equipped 2-slot professions across `HA_UserProfile` and `HA_professions`.
+    /// - Preserves the un-observed slot when only 1 profession is observed (`allow_replace_when_full == false`).
+    /// - Preserves existing level when `obs.level.is_none()`.
+    /// - Rejects duplicate profession names (or deduplicates during scan).
+    /// - Holds safely without overwriting when a 3rd new profession is partially observed while 2 slots are full.
+    pub fn apply_profession_observations(
+        &self,
+        obs: &[ProfessionObs],
+        allow_replace_when_full: bool,
+    ) -> Result<ProfessionSaveOutcome, String> {
+        let mut deduped: Vec<(String, Option<i64>)> = Vec::new();
+        for item in obs {
+            let nm = item.name.trim().to_lowercase();
+            if nm.is_empty() {
+                continue;
+            }
+            let lv_opt = item.level.map(|v| v.clamp(1, 300));
+            if let Some(existing) = deduped.iter_mut().find(|(en, _)| en == &nm) {
+                if allow_replace_when_full {
+                    return Err("동일한 직업을 2개 슬롯에 중복 지정할 수 없습니다.".into());
+                }
+                if let Some(nlv) = lv_opt {
+                    existing.1 = Some(existing.1.map_or(nlv, |olv| olv.max(nlv)));
+                }
+                continue;
+            }
+            deduped.push((nm, lv_opt));
         }
+
         let prof = self.active_profile();
         let pid = prof.profile_id;
-        let (p1, l1) = (&profs[0].0, profs[0].1.clamp(1, 300));
-        let (p2, l2) = if profs.len() >= 2 {
-            (profs[1].0.clone(), profs[1].1.clamp(1, 300))
-        } else if !prof.secondary_profession.eq_ignore_ascii_case(p1) && !prof.primary_profession.eq_ignore_ascii_case(p1) && !prof.primary_profession.is_empty() {
-            (prof.primary_profession.clone(), prof.primary_prof_level.clamp(1, 300))
-        } else {
-            (prof.secondary_profession.clone(), prof.secondary_prof_level.clamp(1, 300))
+        let cur_p1 = prof.primary_profession.trim().to_lowercase();
+        let cur_l1 = prof.primary_prof_level.clamp(1, 300);
+        let cur_p2 = prof.secondary_profession.trim().to_lowercase();
+        let cur_l2 = prof.secondary_prof_level.clamp(1, 300);
+
+        let resolve_lv = |nm: &str, opt: Option<i64>| -> i64 {
+            if let Some(v) = opt {
+                v.clamp(1, 300)
+            } else if !cur_p1.is_empty() && cur_p1 == nm {
+                cur_l1
+            } else if !cur_p2.is_empty() && cur_p2 == nm {
+                cur_l2
+            } else {
+                1
+            }
         };
-        let _ = self.conn.execute(
-            "UPDATE HA_UserProfile
-             SET primary_profession=?1, primary_prof_level=?2,
-                 secondary_profession=?3, secondary_prof_level=?4,
-                 updated_at=datetime('now')
-             WHERE profile_id=?5",
-            params![p1, l1, p2, l2, pid],
-        );
-        let _ = self.conn.execute("DELETE FROM HA_professions WHERE profile_id=?1", params![pid]);
-        for (pn, pl) in [(p1.as_str(), l1), (p2.as_str(), l2)] {
-            if !pn.trim().is_empty() {
-                let _ = self.conn.execute(
-                    "INSERT OR REPLACE INTO HA_professions(profile_id, name, level) VALUES(?1, ?2, ?3)",
-                    params![pid, pn.trim().to_lowercase(), pl],
-                );
+
+        let (next_p1, next_l1, next_p2, next_l2) = if deduped.is_empty() {
+            if !allow_replace_when_full {
+                return Ok(ProfessionSaveOutcome::Updated(Vec::new()));
+            }
+            (String::new(), 1, String::new(), 1)
+        } else if deduped.len() == 1 {
+            let (ref n, opt_lv) = deduped[0];
+            let lv = resolve_lv(n, opt_lv);
+            if allow_replace_when_full {
+                (n.clone(), lv, String::new(), 1)
+            } else if !cur_p1.is_empty() && cur_p1 == *n {
+                let (sp2, sl2) = if cur_p2 == *n {
+                    (String::new(), 1)
+                } else {
+                    (cur_p2.clone(), cur_l2)
+                };
+                (cur_p1.clone(), lv, sp2, sl2)
+            } else if !cur_p2.is_empty() && cur_p2 == *n {
+                (cur_p1.clone(), cur_l1, cur_p2.clone(), lv)
+            } else if cur_p1.is_empty() {
+                (n.clone(), lv, cur_p2.clone(), cur_l2)
+            } else if cur_p2.is_empty() {
+                (cur_p1.clone(), cur_l1, n.clone(), lv)
+            } else {
+                return Ok(ProfessionSaveOutcome::HeldThirdProfession {
+                    observed: n.clone(),
+                    existing: (cur_p1, cur_p2),
+                });
+            }
+        } else {
+            let (ref n1, o1) = deduped[0];
+            let (ref n2, o2) = deduped[1];
+            (n1.clone(), resolve_lv(n1, o1), n2.clone(), resolve_lv(n2, o2))
+        };
+
+        self.conn
+            .execute_batch("BEGIN IMMEDIATE")
+            .map_err(|e| format!("직업 트랜잭션 시작 실패: {e}"))?;
+        let tx_res: Result<(), rusqlite::Error> = (|| {
+            self.conn.execute(
+                "UPDATE HA_UserProfile
+                 SET primary_profession=?1, primary_prof_level=?2,
+                     secondary_profession=?3, secondary_prof_level=?4,
+                     updated_at=datetime('now')
+                 WHERE profile_id=?5",
+                params![next_p1, next_l1, next_p2, next_l2, pid],
+            )?;
+            self.conn
+                .execute("DELETE FROM HA_professions WHERE profile_id=?1", params![pid])?;
+            for (pn, pl) in [(next_p1.as_str(), next_l1), (next_p2.as_str(), next_l2)] {
+                if !pn.trim().is_empty() {
+                    self.conn.execute(
+                        "INSERT OR REPLACE INTO HA_professions(profile_id, name, level) VALUES(?1, ?2, ?3)",
+                        params![pid, pn.trim().to_lowercase(), pl],
+                    )?;
+                }
+            }
+            Ok(())
+        })();
+
+        match tx_res {
+            Ok(()) => {
+                let _ = self.conn.execute_batch("COMMIT");
+                self.bump_revision();
+                let mut out = Vec::new();
+                if !next_p1.is_empty() {
+                    out.push((next_p1, next_l1));
+                }
+                if !next_p2.is_empty() {
+                    out.push((next_p2, next_l2));
+                }
+                Ok(ProfessionSaveOutcome::Updated(out))
+            }
+            Err(e) => {
+                let _ = self.conn.execute_batch("ROLLBACK");
+                Err(format!("직업 저장 실패: {e}"))
             }
         }
-        self.bump_revision();
     }
 
     pub fn get_xp_snapshot(&self) -> Value {
@@ -6872,6 +7091,172 @@ mod tests {
         let cleared = store.reset_user_skill_ranks(None);
         assert!(cleared >= 1);
         assert!(store.user_skill_ranks_map(pid).is_empty());
+
+        drop(store);
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn test_v489_partial_profession_preserve_corrupt_map_and_single_skill_step() {
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "pa_v489_audit_fixes_test_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        let spec_dir = tmp_dir.join("games").join("generic_test");
+        std::fs::create_dir_all(&spec_dir).expect("create spec dir");
+        std::fs::write(
+            spec_dir.join("game_spec.json"),
+            r#"{"game_id":"generic_test","display_name":"Generic Test"}"#,
+        )
+        .expect("write spec");
+        let db_path = tmp_dir.join("test_v489.sqlite3");
+
+        let store =
+            NativeStore::open_for_game(&tmp_dir, "generic_test", Some(&db_path)).expect("open store");
+
+        // 1. Corrupt raster image bytes (`b"BROKEN"`) must fail header/EOF validation
+        assert!(!is_valid_raster_image_bytes(b"BROKEN"));
+        assert!(!is_valid_raster_image_bytes(&[0xFF, 0xD8, 0xFF, 0x00]));
+
+        let read_profs = |st: &NativeStore| -> Vec<(String, i64)> {
+            let p = st.active_profile();
+            let mut out = Vec::new();
+            if !p.primary_profession.is_empty() {
+                out.push((p.primary_profession.clone(), p.primary_prof_level));
+            }
+            if !p.secondary_profession.is_empty() {
+                out.push((p.secondary_profession.clone(), p.secondary_prof_level));
+            }
+            let mut tbl: Vec<(String, i64)> = Vec::new();
+            let mut stmt = st
+                .conn
+                .prepare("SELECT name, level FROM HA_professions WHERE profile_id=?1 ORDER BY name ASC")
+                .unwrap();
+            let rows = stmt
+                .query_map(params![p.profile_id], |r| Ok((r.get(0)?, r.get(1)?)))
+                .unwrap();
+            for row in rows {
+                tbl.push(row.unwrap());
+            }
+            let mut sorted_out = out.clone();
+            sorted_out.sort_by(|a, b| a.0.cmp(&b.0));
+            assert_eq!(tbl, sorted_out, "HA_professions must match HA_UserProfile atomically");
+            out
+        };
+
+        // 2. Equip two professions `("craft_a", 40)` + `("craft_b", 72)`
+        let init_out = store
+            .apply_profession_observations(
+                &[
+                    ProfessionObs {
+                        name: "craft_a".into(),
+                        level: Some(40),
+                    },
+                    ProfessionObs {
+                        name: "craft_b".into(),
+                        level: Some(72),
+                    },
+                ],
+                true,
+            )
+            .expect("initial 2-slot save");
+        assert!(matches!(init_out, ProfessionSaveOutcome::Updated(_)));
+        assert_eq!(
+            read_profs(&store),
+            vec![("craft_a".into(), 40), ("craft_b".into(), 72)]
+        );
+
+        // 2a. Partial scan of secondary slot WITH UNREAD LEVEL (`None`) preserves slot 1 AND keeps level 72!
+        let part_none = store
+            .apply_profession_observations(
+                &[ProfessionObs {
+                    name: "craft_b".into(),
+                    level: None,
+                }],
+                false,
+            )
+            .expect("partial scan unread level");
+        assert!(matches!(part_none, ProfessionSaveOutcome::Updated(_)));
+        assert_eq!(
+            read_profs(&store),
+            vec![("craft_a".into(), 40), ("craft_b".into(), 72)]
+        );
+
+        // 2b. Partial scan of secondary slot WITH new level 1 updates ONLY slot 2 (never duplicates slot 2 into slot 1!)
+        let part_lvl = store
+            .apply_profession_observations(
+                &[ProfessionObs {
+                    name: "craft_b".into(),
+                    level: Some(1),
+                }],
+                false,
+            )
+            .expect("partial scan level 1");
+        assert!(matches!(part_lvl, ProfessionSaveOutcome::Updated(_)));
+        let prof_after = store.active_profile();
+        assert_eq!(prof_after.primary_profession, "craft_a");
+        assert_eq!(prof_after.primary_prof_level, 40);
+        assert_eq!(prof_after.secondary_profession, "craft_b");
+        assert_eq!(prof_after.secondary_prof_level, 1);
+        assert_eq!(
+            read_profs(&store),
+            vec![("craft_a".into(), 40), ("craft_b".into(), 1)]
+        );
+
+        // 2c. Partial scan observing a 3rd unknown profession while 2 slots are full holds safely
+        let held = store
+            .apply_profession_observations(
+                &[ProfessionObs {
+                    name: "craft_c".into(),
+                    level: Some(15),
+                }],
+                false,
+            )
+            .expect("3rd profession hold");
+        assert!(matches!(held, ProfessionSaveOutcome::HeldThirdProfession { .. }));
+        assert_eq!(
+            read_profs(&store),
+            vec![("craft_a".into(), 40), ("craft_b".into(), 1)]
+        );
+
+        // 2d. Explicit replace with duplicate profession names returns an error cleanly
+        let dup_err = store.apply_profession_observations(
+            &[
+                ProfessionObs {
+                    name: "craft_a".into(),
+                    level: Some(10),
+                },
+                ProfessionObs {
+                    name: "craft_a".into(),
+                    level: Some(10),
+                },
+            ],
+            true,
+        );
+        assert!(dup_err.is_err());
+
+        // 3. Per-skill `+1` / `-1` (`set_skill_rank_single`) increments and deletes 0-rank rows cleanly
+        let pid = store.active_profile().profile_id;
+        store.set_skill_rank_single("sk_step", 1);
+        assert_eq!(store.user_skill_ranks_map(pid).get("sk_step").copied(), Some(1));
+        store.set_skill_rank_single("sk_step", 2);
+        assert_eq!(store.user_skill_ranks_map(pid).get("sk_step").copied(), Some(2));
+        store.set_skill_rank_single("sk_step", 0);
+        assert!(!store.user_skill_ranks_map(pid).contains_key("sk_step"));
+
+        // 4. `learn_hover_template_outcome` distinguishes `Saved` vs `AlreadyLearned`
+        store
+            .conn
+            .execute(
+                "INSERT INTO items(id, en, ko, base_ko, active) VALUES('ID_Sample', 'Sample', '표본', '표본', 1)",
+                [],
+            )
+            .unwrap();
+        let o1 = store.learn_hover_template_outcome("ID_Sample", "AAAA11112222333344445555", false);
+        let o2 = store.learn_hover_template_outcome("ID_Sample", "AAAA11112222333344445555", false);
+        assert_eq!(o1, TeachTemplateOutcome::Saved);
+        assert_eq!(o2, TeachTemplateOutcome::AlreadyLearned);
 
         drop(store);
         let _ = std::fs::remove_dir_all(&tmp_dir);

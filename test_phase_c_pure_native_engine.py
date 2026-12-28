@@ -787,6 +787,27 @@ class PhaseB2AndPhaseCNativeEngineTests(unittest.TestCase):
                             im_bytes[:2] == b"\xff\xd8" or im_bytes[:4] == b"\x89PNG" or im_bytes[:4] == b"RIFF",
                             f"Map image {mid} invalid magic bytes",
                         )
+                # v4.8.9 regression guard: even if a corrupt/truncated file (`b"BROKEN"`) sits in
+                # `%LOCALAPPDATA%/HungerLocalAssistant/maps/sarlat_farm.png`, `/api/maps/sarlat_farm/image`
+                # MUST reject the invalid raster bytes and fall back to the valid embedded JPEG!
+                corrupt_dir = isolated_dir / "appdata" / "HungerLocalAssistant" / "maps"
+                corrupt_dir.mkdir(parents=True, exist_ok=True)
+                (corrupt_dir / "sarlat_farm.png").write_bytes(b"BROKEN")
+                with urllib.request.urlopen(f"{base}/api/maps/sarlat_farm/image", timeout=3) as r_cim:
+                    self.assertEqual(r_cim.status, 200)
+                    cim_bytes = r_cim.read()
+                    self.assertGreater(len(cim_bytes), 100_000, "Corrupt cache did not fall back to embedded JPEG")
+                    self.assertEqual(cim_bytes[:2], b"\xff\xd8")
+                ver_txt = (self.root / "VERSION").read_text(encoding="utf-8").strip()
+                rel_zip = self.root / "dist" / f"PlayAssistant_v{ver_txt}_Release.zip"
+                if rel_zip.is_file():
+                    import zipfile
+                    with zipfile.ZipFile(rel_zip, "r") as zf:
+                        self.assertNotIn(
+                            "Uninstall_PlayAssistant.exe",
+                            zf.namelist(),
+                            "Release ZIP root must NEVER expose raw Uninstall_PlayAssistant.exe!",
+                        )
                 req_quit = urllib.request.Request(f"{base}/api/system/shutdown", data=b"{}", method="POST")
                 with urllib.request.urlopen(req_quit, timeout=2):
                     pass

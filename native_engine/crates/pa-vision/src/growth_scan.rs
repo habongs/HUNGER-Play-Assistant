@@ -8,7 +8,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use pa_db::NativeStore;
+use pa_db::{NativeStore, ProfessionObs, ProfessionSaveOutcome};
 use pa_protocol::ScreenRect;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
@@ -1833,9 +1833,9 @@ pub fn scan_and_persist_growth_screen_with_boxes(
         // Match longest aliases first (`총기장인` before `장인`)
         prof_order.sort_by_key(|(_, als)| std::cmp::Reverse(als.iter().map(String::len).max().unwrap_or(0)));
 
-        let scan_prof_boxes = |search_boxes: &[OcrTextBox]| -> Vec<(String, i64, i32)> {
+        let scan_prof_boxes = |search_boxes: &[OcrTextBox]| -> Vec<(String, Option<i64>, i32)> {
             let min_y = (h as i32 * 68) / 1000;
-            let mut hits: Vec<(String, i64, i32)> = Vec::new();
+            let mut hits: Vec<(String, Option<i64>, i32)> = Vec::new();
             let mut used_bi = HashSet::new();
             for (pk, als) in &prof_order {
                 for (bi, b) in search_boxes.iter().enumerate() {
@@ -1855,17 +1855,16 @@ pub fn scan_and_persist_growth_screen_with_boxes(
                         continue;
                     }
                     if als.iter().any(|al| !al.is_empty() && cn.contains(al)) {
-                        let lvl = extract_nearby_int(
+                        let lvl_opt = extract_nearby_int(
                             b,
                             search_boxes,
                             1,
                             300,
                             (w as i32 * 28) / 100,
                             (h as i32 * 14) / 100,
-                        )
-                        .unwrap_or(1);
+                        );
                         used_bi.insert(bi);
-                        hits.push((pk.clone(), lvl, b.y));
+                        hits.push((pk.clone(), lvl_opt, b.y));
                         break;
                     }
                 }
@@ -1875,12 +1874,20 @@ pub fn scan_and_persist_growth_screen_with_boxes(
 
         let mut prof_hits = scan_prof_boxes(&boxes);
         let mut combined_body_low = body_text.to_lowercase();
-        if prof_hits.is_empty() {
-            // English/bilingual fallback OCR pass when `ko` missed Latin profession labels
+        if prof_hits.len() < 2 {
+            // Run `en-US` pass whenever fewer than 2 professions were found (or any level is missing)
             if let Ok(en_boxes) = recognize_bgr_winrt_boxes(bgr, w, h, "en-US") {
                 let en_hits = scan_prof_boxes(&en_boxes);
                 if !en_hits.is_empty() {
-                    prof_hits = en_hits;
+                    for (epk, elv, ey) in en_hits {
+                        if let Some(ex) = prof_hits.iter_mut().find(|(k, _, _)| k == &epk) {
+                            if ex.1.is_none() && elv.is_some() {
+                                ex.1 = elv;
+                            }
+                        } else {
+                            prof_hits.push((epk, elv, ey));
+                        }
+                    }
                     combined_body_low.push(' ');
                     combined_body_low.push_str(
                         &en_boxes
@@ -1904,8 +1911,12 @@ pub fn scan_and_persist_growth_screen_with_boxes(
                 .iter()
                 .any(|k| body_text.contains(k) || combined_body_low.contains(k)));
         if prof_ctx {
-            prof_hits.sort_by_key(|(_, lv, y)| (std::cmp::Reverse(*lv), *y));
-            let chosen: Vec<(String, i64)> = prof_hits.into_iter().take(2).map(|(k, l, _)| (k, l)).collect();
+            prof_hits.sort_by_key(|(_, lv, y)| (std::cmp::Reverse(lv.unwrap_or(0)), *y));
+            let obs_vec: Vec<ProfessionObs> = prof_hits
+                .into_iter()
+                .take(2)
+                .map(|(name, level, _)| ProfessionObs { name, level })
+                .collect();
             let prof_meta_map = store
                 .bundle
                 .profession_and_cosmetics
@@ -1919,19 +1930,61 @@ pub fn scan_and_persist_growth_screen_with_boxes(
                     .map(String::from)
                     .unwrap_or_else(|| k.to_string())
             };
+            let status_msg;
+            let mut saved_pairs: Vec<(String, i64)> = Vec::new();
             if persist {
-                store.set_equipped_professions_list(&chosen);
-                for (pk, lv) in &chosen {
-                    updates.push(format!("{} Lv.{lv} 자동 저장", prof_disp(pk)));
+                match store.apply_profession_observations(&obs_vec, false) {
+                    Ok(ProfessionSaveOutcome::Updated(final_slots)) => {
+                        saved_pairs = final_slots;
+                        for o in &obs_vec {
+                            let eff_lv = saved_pairs
+                                .iter()
+                                .find(|(k, _)| k == &o.name)
+                                .map(|(_, l)| *l)
+                                .or(o.level)
+                                .unwrap_or(1);
+                            let lv_note = if o.level.is_some() {
+                                format!("Lv.{eff_lv}")
+                            } else {
+                                format!("Lv.{eff_lv} 유지")
+                            };
+                            updates.push(format!("{} {lv_note} 자동 저장", prof_disp(&o.name)));
+                        }
+                        let desc = saved_pairs
+                            .iter()
+                            .map(|(k, l)| format!("{} Lv.{l}", prof_disp(k)))
+                            .collect::<Vec<_>>()
+                            .join(" + ");
+                        status_msg = format!(
+                            "직업 {}개 자동 저장 완료 (별도 저장 불필요): {desc}",
+                            saved_pairs.len()
+                        );
+                    }
+                    Ok(ProfessionSaveOutcome::HeldThirdProfession { observed, existing }) => {
+                        status_msg = format!(
+                            "기존 2직업({} · {}) 보호됨 — '{}' 1개만 인식되어 덮어쓰지 않음 (교체는 대시보드에서 선택)",
+                            prof_disp(&existing.0),
+                            prof_disp(&existing.1),
+                            prof_disp(&observed)
+                        );
+                    }
+                    Err(e) => {
+                        status_msg = format!("직업 스캔 저장 보류: {e}");
+                    }
                 }
+            } else {
+                saved_pairs = obs_vec
+                    .iter()
+                    .map(|o| (o.name.clone(), o.level.unwrap_or(1)))
+                    .collect();
+                let desc = saved_pairs
+                    .iter()
+                    .map(|(k, l)| format!("{} Lv.{l}", prof_disp(k)))
+                    .collect::<Vec<_>>()
+                    .join(" + ");
+                status_msg = format!("직업 인식 미리보기: {desc}");
             }
             let gstate = store.build_full_growth_json();
-            let desc = chosen
-                .iter()
-                .map(|(k, l)| format!("{} Lv.{l}", prof_disp(k)))
-                .collect::<Vec<_>>()
-                .join(" + ");
-            let n_chosen = chosen.len();
             return NativeGrowthScanResult {
                 screen_kind: "profession".into(),
                 detected_branch: None,
@@ -1943,10 +1996,10 @@ pub fn scan_and_persist_growth_screen_with_boxes(
                 scanned_xp: None,
                 scanned_xp_pct: None,
                 scanned_prestige: None,
-                scanned_professions: chosen,
+                scanned_professions: saved_pairs,
                 scanned_skill_ranks: HashMap::new(),
                 updates_applied: updates,
-                status_message: format!("직업 {n_chosen}개 자동 저장 완료 (별도 저장 불필요): {desc}"),
+                status_message: status_msg,
                 growth_state: gstate,
                 cosmetic_detail: None,
             };
@@ -2382,6 +2435,7 @@ pub fn scan_and_persist_growth_screen_with_boxes(
             || ["경험치", "경험처", "경험지"].iter().any(|k| all_text.contains(k)))
     {
         let eff_lvl = tl_lvl.or(scanned_lvl);
+        let old_lvl = store.active_profile().character_level;
         if persist {
             store.set_character_level_and_key(eff_lvl, scanned_char.as_deref());
             store.save_xp_snapshot(eff_lvl, tl_cur, tl_nxt, xp_pct_opt, prestige_opt, "native_hotkey_scan");
@@ -2393,7 +2447,13 @@ pub fn scan_and_persist_growth_screen_with_boxes(
             }
         }
         let gstate = store.build_full_growth_json();
-        let disp_lv = eff_lvl.unwrap_or_else(|| store.active_profile().character_level);
+        let xp_status = if let Some(lv) = eff_lvl {
+            format!("경험치 탭 스캔 완료 · Lv.{lv}")
+        } else if tl_cur.is_some() || xp_pct_opt.is_some() || prestige_opt.is_some() {
+            format!("경험치 수치 동기화 완료 · 레벨 미판독 (기존 Lv.{old_lvl} 유지)")
+        } else {
+            format!("경험치 탭 감지됨 · 레벨/수치 미판독 (기존 Lv.{old_lvl} 유지)")
+        };
         return NativeGrowthScanResult {
             screen_kind: "xp".into(),
             detected_branch: None,
@@ -2401,14 +2461,14 @@ pub fn scan_and_persist_growth_screen_with_boxes(
             node_boxes: HashMap::new(),
             hovered_skill_id: None,
             remaining_points: None,
-            scanned_level: Some(disp_lv),
+            scanned_level: eff_lvl,
             scanned_xp: tl_cur.zip(tl_nxt),
             scanned_xp_pct: xp_pct_opt,
             scanned_prestige: prestige_opt,
             scanned_professions: Vec::new(),
             scanned_skill_ranks: HashMap::new(),
             updates_applied: updates,
-            status_message: format!("경험치 탭 스캔 완료 · Lv.{disp_lv}"),
+            status_message: xp_status,
             growth_state: gstate,
             cosmetic_detail: None,
         };
