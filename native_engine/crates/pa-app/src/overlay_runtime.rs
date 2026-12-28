@@ -1165,18 +1165,41 @@ fn is_radial_key_held(keys: &RisingKeyTracker, code: &str, alt_down: bool) -> bo
     }
 }
 
-fn render_radial_wheel_canvas(selected_sector: Option<usize>, ui_scale: f32) -> NativeCanvas {
+fn tr_hud<'a>(lang: &str, ko: &'a str, en: &'a str, zh: &'a str, ja: &'a str) -> &'a str {
+    match lang {
+        "en" => en,
+        "zh" => zh,
+        "ja" => ja,
+        _ => ko,
+    }
+}
+
+fn heading_to_cardinal_i18n(deg: f32, lang: &str) -> &'static str {
+    let idx = ((((deg % 360.0) + 360.0) % 360.0 + 22.5) / 45.0).floor() as usize % 8;
+    match lang {
+        "en" => ["N", "NE", "E", "SE", "S", "SW", "W", "NW"][idx],
+        "zh" => ["北", "东北", "东", "东南", "南", "西南", "西", "西北"][idx],
+        "ja" => ["北", "北東", "東", "南東", "南", "南西", "西", "北西"][idx],
+        _ => heading_to_cardinal_ko(deg),
+    }
+}
+
+fn render_radial_wheel_canvas(
+    selected_sector: Option<usize>,
+    ui_scale: f32,
+    ui_lang: &str,
+) -> NativeCanvas {
     let sc = ui_scale.clamp(1.0, 1.65);
     let size = (276.0 * sc).round() as i32;
     let mut cv = NativeCanvas::new(size, size);
     let c = size / 2;
     let items: [(&str, &str); 6] = [
-        ("F6 숨김", "#F87171"),
-        ("F5 퀘스트", "#53F291"),
-        ("] 지도 핀", "#38BDF8"),
-        ("F4 창고스캔", "#FBBF24"),
-        ("[ 숙련·외형", "#C084FC"),
-        ("Shift+F4 반영", "#34D399"),
+        (tr_hud(ui_lang, "F6 숨김", "F6 Hide", "F6 隐藏", "F6 非表示"), "#F87171"),
+        (tr_hud(ui_lang, "F5 퀘스트", "F5 Quests", "F5 任务", "F5 クエスト"), "#53F291"),
+        (tr_hud(ui_lang, "] 지도 핀", "] Map Pins", "] 地图标记", "] 地図ピン"), "#38BDF8"),
+        (tr_hud(ui_lang, "F4 창고스캔", "F4 Stash Scan", "F4 扫描仓库", "F4 倉庫スキャン"), "#FBBF24"),
+        (tr_hud(ui_lang, "[ 숙련·외형", "[ Growth", "[ 熟练·外观", "[ 成長·外観"), "#C084FC"),
+        (tr_hud(ui_lang, "Shift+F4 반영", "Shift+F4 Save", "Shift+F4 保存", "Shift+F4 保存"), "#34D399"),
     ];
     let center_r = (32.0 * sc).round() as i32;
     cv.fill_circle(
@@ -1188,7 +1211,7 @@ fn render_radial_wheel_canvas(selected_sector: Option<usize>, ui_scale: f32) -> 
     );
     let center_lbl = match selected_sector {
         Some(idx) => items[idx].0,
-        None => "취소",
+        None => tr_hud(ui_lang, "취소", "Cancel", "取消", "取消"),
     };
     let cf = (10.0 * sc).round() as i32;
     let (ctw, cth) = NativeCanvas::measure_text(center_lbl, cf, true);
@@ -1780,6 +1803,7 @@ struct CachedOverlayConfig {
     mutation_count: u64,
     profile_epoch: u64,
     spec: GameSpec,
+    ui_language: String,
     profile_tag: String,
     future_alpha: u8,
     mastery_alpha: u8,
@@ -1816,6 +1840,7 @@ impl CachedOverlayConfig {
             mutation_count: 0,
             profile_epoch: u64::MAX,
             spec,
+            ui_language: "ko".into(),
             profile_tag: String::new(),
             future_alpha: 179,
             mastery_alpha: 242,
@@ -1886,6 +1911,7 @@ impl CachedOverlayConfig {
             self.spec = st.spec.clone();
         }
         let prof = st.active_profile();
+        self.ui_language = st.ui_language();
         self.profile_tag = format!("{} Lv.{}", prof.profile_name, prof.character_level);
         let fut_pct = st
             .get_setting("overlay.future_alpha.v1", "70")
@@ -3475,16 +3501,22 @@ pub fn spawn_native_overlay_thread(
                                     } else {
                                         String::new()
                                     };
+                                    let ul = cfg.ui_language.as_str();
                                     let mut tags_extra = Vec::new();
                                     if h.ev.is_profession_needed && h.ev.badge_short != "직" {
-                                        tags_extra.push("[직 직업]".to_string());
+                                        tags_extra.push(
+                                            tr_hud(ul, "[직 직업]", "[Prof]", "[职业]", "[職業]").to_string()
+                                        );
                                     }
                                     if h.ev.is_cosmetic_needed && h.ev.badge_short != "스" {
-                                        tags_extra.push("[스 외형]".to_string());
+                                        tags_extra.push(
+                                            tr_hud(ul, "[스 외형]", "[Skin]", "[外观]", "[外見]").to_string()
+                                        );
                                     }
                                     if h.ev.future_quest_missing > 0 && h.ev.badge_short != "미" {
                                         tags_extra.push(format!(
-                                            "[미 +{}]",
+                                            "[{} +{}]",
+                                            tr_hud(ul, "미", "Later", "后续", "今後"),
                                             h.ev.future_quest_missing
                                         ));
                                     }
@@ -3493,11 +3525,12 @@ pub fn spawn_native_overlay_thread(
                                     } else {
                                         format!(" · {}", tags_extra.join(" "))
                                     };
+                                    let price_lbl = tr_hud(ul, "단가", "Price", "单价", "単価");
                                     c_cv.draw_text(
                                         pad,
                                         (28.0 * c_sc).round() as i32,
                                         &format!(
-                                            "단가 {}{}{}{}",
+                                            "{price_lbl} {}{}{}{}",
                                             h.price_str, trader_part, h.slot_val_str, extra_str
                                         ),
                                         f_body,
@@ -3505,25 +3538,35 @@ pub fn spawn_native_overlay_thread(
                                         Rgba::from_hex("#7DD3FC", 245),
                                     );
 
+                                    let unk_txt = tr_hud(ul, "미등록", "?", "未登记", "未登録");
+                                    let unit_sfx = tr_hud(ul, "개", "", "", "個");
                                     let stash_txt = h
                                         .ev
                                         .stash_qty
-                                        .map(|v| format!("{v}개"))
-                                        .unwrap_or_else(|| "미등록".into());
+                                        .map(|v| format!("{v}{unit_sfx}"))
+                                        .unwrap_or_else(|| unk_txt.into());
                                     let bag_txt = h
                                         .ev
                                         .bag_qty
-                                        .map(|v| format!("{v}개"))
-                                        .unwrap_or_else(|| "미등록".into());
+                                        .map(|v| format!("{v}{unit_sfx}"))
+                                        .unwrap_or_else(|| unk_txt.into());
                                     let safe_txt = if h.ev.safe_pocket_qty > 0 {
-                                        format!(" · 금고 {}개", h.ev.safe_pocket_qty)
+                                        format!(
+                                            " · {} {}{unit_sfx}",
+                                            tr_hud(ul, "금고", "Safe", "安全箱", "金庫"),
+                                            h.ev.safe_pocket_qty
+                                        )
                                     } else {
                                         String::new()
                                     };
                                     c_cv.draw_text(
                                         pad,
                                         (48.0 * c_sc).round() as i32,
-                                        &format!("창고 {stash_txt} · 가방 {bag_txt}{safe_txt}"),
+                                        &format!(
+                                            "{} {stash_txt} · {} {bag_txt}{safe_txt}",
+                                            tr_hud(ul, "창고", "Stash", "仓库", "倉庫"),
+                                            tr_hud(ul, "가방", "Bag", "背包", "バッグ")
+                                        ),
                                         f_body,
                                         false,
                                         Rgba::from_hex("#D8E8EC", 238),
@@ -3750,7 +3793,7 @@ pub fn spawn_native_overlay_thread(
                             let rsig = radial_selected.map(|s| s as u64 + 1).unwrap_or(0);
                             if rsig != last_radial_sig {
                                 last_radial_sig = rsig;
-                                let rcv = render_radial_wheel_canvas(radial_selected, r_sc);
+                                let rcv = render_radial_wheel_canvas(radial_selected, r_sc, &cfg.ui_language);
                                 let rsz = rcv.width;
                                 let rhalf = rsz / 2;
                                 seq_gen += 1;
@@ -5545,23 +5588,23 @@ pub fn spawn_native_overlay_thread(
 
                         if !cfg.player_pos_known {
                             let deg_round = cur_deg.round() as i32 % 360;
+                            let card = heading_to_cardinal_i18n(cur_deg, &cfg.ui_language);
                             if cfg.has_any_map_targets {
-                                center_pill_text = Some(format!(
-                                    "{} {deg_round}° · 내 위치 미확인(M 지도)",
-                                    heading_to_cardinal_ko(cur_deg)
-                                ));
+                                let no_pos = tr_hud(
+                                    &cfg.ui_language,
+                                    "내 위치 미확인(M 지도)",
+                                    "Pos unknown (open M map)",
+                                    "未定位 (按M开地图)",
+                                    "位置未確認 (M地図)",
+                                );
+                                center_pill_text = Some(format!("{card} {deg_round}° · {no_pos}"));
                             } else {
-                                center_pill_text = Some(format!(
-                                    "{} {deg_round}°",
-                                    heading_to_cardinal_ko(cur_deg)
-                                ));
+                                center_pill_text = Some(format!("{card} {deg_round}°"));
                             }
                         } else if cfg.compass_markers.is_empty() {
                             let deg_round = cur_deg.round() as i32 % 360;
-                            center_pill_text = Some(format!(
-                                "{} {deg_round}°",
-                                heading_to_cardinal_ko(cur_deg)
-                            ));
+                            let card = heading_to_cardinal_i18n(cur_deg, &cfg.ui_language);
+                            center_pill_text = Some(format!("{card} {deg_round}°"));
                         } else {
                             for (lbl, b_deg, meters, col_hex) in cfg.compass_markers.iter().take(5)
                             {

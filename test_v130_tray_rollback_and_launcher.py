@@ -105,7 +105,7 @@ class LauncherConfigAndCliResolutionTests(unittest.TestCase):
             cfg_path = Path(tmp) / "launcher_config.json"
             default_cfg = load_launcher_config(cfg_path)
             self.assertEqual(default_cfg.active_game_id, "hunger")
-            self.assertEqual(default_cfg.port, 4173)
+            self.assertEqual(default_cfg.port, 39421)
             self.assertFalse(default_cfg.start_minimized_to_tray)
 
             saved = save_launcher_config(

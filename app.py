@@ -99,7 +99,7 @@ class App:
         self.tray = None
         self._enable_tray = bool(enable_tray)
         self._start_minimized_to_tray = bool(start_minimized_to_tray)
-        root.title(f"{self.game_spec.app_title_prefix} · v4.7.2")
+        root.title(f"{self.game_spec.app_title_prefix} · v4.8.0")
         root.geometry("1160x780")
         root.minsize(920, 640)
         style = ttk.Style(root)
@@ -342,7 +342,7 @@ class App:
         ov_on = bool(self.hover.session or self.hover.full_session)
         mb_vis = bool(self.mini_bar is not None and self.mini_bar.winfo_viewable())
         hud_on = bool(getattr(self.hover, "hotkey_hud", None) and self.hover.hotkey_hud.enabled)
-        url = self.companion.url if (self.companion and self.companion.url) else "http://127.0.0.1:4173"
+        url = self.companion.url if (self.companion and self.companion.url) else "http://127.0.0.1:39421"
         return TrayStateSnapshot(
             game_id=self.game_spec.game_id,
             game_name=self.game_spec.display_name,

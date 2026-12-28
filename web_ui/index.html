@@ -23,7 +23,7 @@
 
         <div class="profile-switcher">
           <div class="row-between" style="margin-bottom:4px">
-            <label for="profile-select" class="field-label" style="margin:0">활성 캐릭터 프로필</label>
+            <label for="profile-select" class="field-label" id="lbl-profile-select" style="margin:0">활성 캐릭터 프로필</label>
             <button
               type="button"
               class="btn btn-ghost btn-sm hidden"
@@ -40,23 +40,27 @@
         <nav class="nav-list" id="nav-list"></nav>
 
         <div class="sidebar-footer">
+          <button type="button" class="nav-item" id="btn-open-feedback" title="버그 제보 · 기능 피드백 (이메일·디스코드 1클릭 복사)">
+            <span>🐛</span>
+            <span id="lbl-btn-feedback">버그 제보 / 피드백</span>
+          </button>
           <button type="button" class="nav-item" id="btn-open-hub" title="적용 게임 전환 및 안티치트 안전 고지 허브">
             <span>🎮</span>
-            <span>게임 전환 · 안전 고지</span>
+            <span id="lbl-btn-hub">게임 전환 · 안전 고지</span>
           </button>
           <button type="button" class="nav-item" id="btn-open-settings" title="오버레이 설정 · 프로필 · 고급/표본">
             <span id="settings-icon-slot"></span>
-            <span>설정 · 고급</span>
+            <span id="lbl-btn-settings">설정 · 고급</span>
           </button>
           <div class="status-pill" id="engine-status-pill">
             <span class="dot dot-ok"></span>
             <span id="engine-status-text">127.0.0.1 연결 중...</span>
           </div>
           <div class="hotkey-hint">
-            <span><kbd>1</kbd>–<kbd>5</kbd> 화면</span>
-            <span><kbd>/</kbd> 검색</span>
+            <span><kbd>1</kbd>–<kbd>5</kbd> <span id="hint-views">화면</span></span>
+            <span><kbd>/</kbd> <span id="hint-search">검색</span></span>
             <span><kbd>Ctrl+K</kbd> AI</span>
-            <span><kbd>,</kbd> 설정</span>
+            <span><kbd>,</kbd> <span id="hint-settings">설정</span></span>
           </div>
         </div>
       </aside>
@@ -68,8 +72,14 @@
             <p class="page-subtitle" id="page-subtitle">원정 준비 · 루팅 판단 · 퀘스트 지도 통합 컴패니언</p>
           </div>
           <div class="topbar-actions">
+            <select id="topbar-lang-select" class="select-input" aria-label="Display Language" title="Display Language (KO / EN / ZH / JA)" style="width:auto; padding:4px 8px; font-size:12px; height:30px">
+              <option value="ko">🇰🇷 한국어</option>
+              <option value="en">🇺🇸 English</option>
+              <option value="zh">🇨🇳 简体中文</option>
+              <option value="ja">🇯🇵 日本語</option>
+            </select>
             <button type="button" class="btn btn-ghost btn-sm" id="btn-top-ai-cmd" title="AI 자연어 프로필·빌드·설정 명령 (Ctrl+K · 로컬 무료 / 무료 웹 브릿지 / API·Ollama)">
-              ✦ AI 명령 <kbd style="margin-left:3px">Ctrl+K</kbd>
+              <span id="lbl-top-ai">✦ AI 명령</span> <kbd style="margin-left:3px">Ctrl+K</kbd>
             </button>
             <button type="button" class="btn btn-primary btn-sm" id="btn-top-quest-sync" title="활성 HUNGER 일지/우측 추적기 즉시 읽기 (F5 · 게임 F9/F10 무충돌)">
               F5 퀘스트 동기화
@@ -103,6 +113,9 @@
 
     <div class="hub-backdrop hidden" id="ai-modal-backdrop"></div>
     <div class="hub-modal-wrap hidden" id="ai-modal-root"></div>
+
+    <div class="hub-backdrop hidden" id="feedback-modal-backdrop"></div>
+    <div class="hub-modal-wrap hidden" id="feedback-modal-root"></div>
 
     <div class="toast-stack" id="toast-stack" aria-live="polite"></div>
 

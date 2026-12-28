@@ -74,7 +74,7 @@ class TrayStateSnapshot:
     game_id: str = "hunger"
     game_name: str = "HUNGER"
     profile_tag: str = ""
-    dashboard_url: str = "http://127.0.0.1:4173"
+    dashboard_url: str = "http://127.0.0.1:39421"
     overlay_on: bool = False
     mini_bar_visible: bool = True
     hotkey_hud_on: bool = True
@@ -95,7 +95,7 @@ def build_tray_menu_spec(snap: TrayStateSnapshot) -> list[TrayMenuItem]:
         TrayMenuItem(
             cmd_id=1001,
             action="open_dashboard",
-            label=f"웹 대시보드 열기 ({snap.dashboard_url or '127.0.0.1:4173'})",
+            label=f"웹 대시보드 열기 ({snap.dashboard_url or '127.0.0.1:39421'})",
         ),
         TrayMenuItem(
             cmd_id=1000,

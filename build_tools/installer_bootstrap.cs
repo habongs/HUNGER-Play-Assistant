@@ -1,16 +1,19 @@
-// Native Win32/.NET Single-File Dark Tactical Setup & Prerequisite Bootstrapper (v3.0.0)
+// Native Win32/.NET Single-File Dark Tactical Setup & Prerequisite Bootstrapper (v4.8.0)
+// Multi-language (KO / EN / ZH-CN / JA), Port 39421 (with legacy 4173 upgrade handoff).
 // Compiles directly with built-in Windows .NET Framework 4.x csc.exe (C# 5 compatible, zero external SDKs).
 
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
+using System.Globalization;
 using System.IO;
 using System.IO.Compression;
 using System.Net;
 using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Text.RegularExpressions;
 using System.Threading;
 using System.Windows.Forms;
 using Microsoft.Win32;
@@ -19,8 +22,8 @@ using Microsoft.Win32;
 [assembly: AssemblyDescription("Play Assistant Single-File Installer & Prerequisite Bootstrapper")]
 [assembly: AssemblyCompany("Play Assistant Local Project")]
 [assembly: AssemblyProduct("Play Assistant")]
-[assembly: AssemblyVersion("3.3.0.0")]
-[assembly: AssemblyFileVersion("3.3.0.0")]
+[assembly: AssemblyVersion("4.8.0.0")]
+[assembly: AssemblyFileVersion("4.8.0.0")]
 
 namespace PlayAssistantInstaller
 {
@@ -34,8 +37,270 @@ namespace PlayAssistantInstaller
         public bool AutoInstallOcr = true;
         public bool LaunchAfterInstall = true;
         public string InstallDir = "";
-        public string AppVersion = "3.3.0";
-        public int Port = 4173;
+        public string AppVersion = "4.8.0";
+        public int Port = 39421;
+        public int LegacyPort = 4173;
+        public string UiLanguage = "";
+    }
+
+    internal static class I18n
+    {
+        public static string NormalizeLang(string raw)
+        {
+            string s = (raw ?? "").Trim().ToLowerInvariant();
+            if (s == "en" || s.StartsWith("en-") || s.StartsWith("en_")) return "en";
+            if (s == "zh" || s.StartsWith("zh-") || s.StartsWith("zh_")) return "zh";
+            if (s == "ja" || s == "jp" || s.StartsWith("ja-") || s.StartsWith("ja_")) return "ja";
+            if (s == "ko" || s.StartsWith("ko-") || s.StartsWith("ko_")) return "ko";
+            return "ko";
+        }
+
+        public static string DetectSystemLanguage()
+        {
+            try
+            {
+                string iso = CultureInfo.CurrentUICulture.TwoLetterISOLanguageName.ToLowerInvariant();
+                if (iso == "ko" || iso == "en" || iso == "zh" || iso == "ja") return iso;
+                return "en";
+            }
+            catch
+            {
+                return "ko";
+            }
+        }
+
+        public static string T(string lang, string key)
+        {
+            string l = NormalizeLang(lang);
+            if (l == "en") return En(key);
+            if (l == "zh") return Zh(key);
+            if (l == "ja") return Ja(key);
+            return Ko(key);
+        }
+
+        private static string Ko(string k)
+        {
+            switch (k)
+            {
+                case "win_title": return "Play Assistant v{0} 통합 설치 마법사";
+                case "kicker": return "SINGLE-EXE INSTALLER · PURE NATIVE · ZERO PYTHON";
+                case "header_title": return "Play Assistant v{0} 설치";
+                case "header_sub": return "Python·외부 설치 없이 네이티브 엔진, 인게임 오버레이, 웹 대시보드를 한 번에 구성합니다.";
+                case "lang_label": return "표시 언어 (Language)";
+                case "pre_title": return "필수 실행 환경 자동 점검";
+                case "pre_core": return "✔ 내장 런타임: 순수 네이티브 엔진 + GPU/Win32 오버레이 + 908종 기본 DB 포함";
+                case "pre_ocr_checking": return "⏳ Windows OCR 언어 기능 확인 중...";
+                case "pre_browser_checking": return "⏳ 웹 앱 창 호스트(Edge/Chrome) 확인 중...";
+                case "pre_upgrade_checking": return "⏳ 기존 설치 및 실행 상태 확인 중...";
+                case "dir_label": return "설치 폴더 (관리자 권한 불필요 · 개인 데이터는 별도 폴더에 안전 보존)";
+                case "btn_browse": return "변경...";
+                case "chk_desktop": return "바탕화면에 'Play Assistant' 실행 아이콘 만들기";
+                case "chk_start": return "시작 메뉴 및 Windows '설치된 앱(프로그램 제거)'에 등록";
+                case "chk_ocr": return "누락된 Windows OCR 언어 기능 자동 설치 (누락 시에만 실행)";
+                case "chk_launch": return "설치 완료 후 즉시 Play Assistant 실행";
+                case "prog_ready": return "[설치 및 시작]을 누르면 수 초 내로 설치가 완료됩니다.";
+                case "btn_install": return "설치 및 시작";
+                case "btn_cancel": return "취소";
+                case "browse_desc": return "Play Assistant를 설치할 폴더를 선택하세요.";
+                case "browser_edge": return "Microsoft Edge (--app 무테두리 창 지원)";
+                case "browser_chrome": return "Google Chrome (--app 무테두리 창 지원)";
+                case "browser_default": return "시스템 기본 브라우저 사용";
+                case "browser_prefix_ok": return "✔ 웹 대시보드: ";
+                case "browser_prefix_info": return "ℹ 웹 대시보드: ";
+                case "upg_running": return "ℹ 실행 중인 이전 버전 감지됨 — 안전 종료 후 무중단 업데이트 (개인 데이터 보존)";
+                case "upg_exists": return "ℹ 기존 설치 폴더 감지됨 — 최신 파일로 덮어쓰기 업데이트 (개인 DB 보존)";
+                case "upg_clean": return "✔ 신규 클린 설치 준비 완료";
+                case "ocr_skip": return "ℹ Windows OCR 사전 확인 생략 — 설치 후 설정에서 확인 가능";
+                case "ocr_ok": return "✔ Windows OCR 언어 기능: {0} 모두 준비됨";
+                case "ocr_missing": return "⚠ Windows OCR 미설치 감지: {0} (아래 자동 설치 체크 시 함께 설치)";
+                case "err_dir_title": return "설치 경로 오류";
+                case "err_dir_msg": return "설치할 폴더 경로를 입력하세요.";
+                case "done_title": return "설치 완료";
+                case "done_msg": return "Play Assistant 설치가 완료되었습니다!\n설치 경로: {0}";
+                case "err_title": return "설치 오류";
+                case "err_msg": return "설치 중 오류가 발생했습니다:\n\n{0}";
+                case "st_checking": return "실행 중인 기존 버전 확인 중...";
+                case "st_shutdown": return "실행 중인 이전 Play Assistant 인스턴스에 안전 종료를 요청하는 중...";
+                case "st_ocr_inst": return "누락된 Windows OCR 언어팩 설치 중...";
+                case "st_extracting": return "파일 설치 중 ({0}/{1}): {2}";
+                case "st_config": return "선택한 언어 및 기본 포트(39421) 설정 저장 중...";
+                case "st_desktop": return "바탕화면 'Play Assistant' 아이콘 생성 중...";
+                case "st_start": return "시작 메뉴 및 Windows 설치된 앱 등록 중...";
+                case "st_done": return "설치가 완료되었습니다!";
+                case "uninst_title": return "Play Assistant 제거";
+                case "uninst_confirm": return "Play Assistant 프로그램을 제거하시겠습니까?\n\n설치 폴더: {0}\n(개인 창고 재고·퀘스트 진행도 SQLite 데이터는 안전하게 보존됩니다.)";
+                case "uninst_done": return "Play Assistant 제거가 완료되었습니다.";
+                default: return k;
+            }
+        }
+
+        private static string En(string k)
+        {
+            switch (k)
+            {
+                case "win_title": return "Play Assistant v{0} Setup Wizard";
+                case "kicker": return "SINGLE-EXE INSTALLER · PURE NATIVE · ZERO PYTHON";
+                case "header_title": return "Install Play Assistant v{0}";
+                case "header_sub": return "Zero Python required — installs native engine, in-game HUD overlay, and local web dashboard.";
+                case "lang_label": return "Display Language";
+                case "pre_title": return "Prerequisite Self-Check";
+                case "pre_core": return "✔ Embedded Runtime: Pure-Rust Native Engine + GPU/Win32 Overlay + Full 908-Item Catalog";
+                case "pre_ocr_checking": return "⏳ Checking Windows OCR language packs...";
+                case "pre_browser_checking": return "⏳ Checking Web App host (Edge/Chrome)...";
+                case "pre_upgrade_checking": return "⏳ Checking existing installation & running instance...";
+                case "dir_label": return "Install Folder (No Admin needed · Personal SQLite data is safely preserved)";
+                case "btn_browse": return "Browse...";
+                case "chk_desktop": return "Create 'Play Assistant' Desktop shortcut";
+                case "chk_start": return "Register Start Menu shortcut & Windows 'Installed Apps' uninstaller";
+                case "chk_ocr": return "Auto-install missing Windows OCR language pack (only if missing)";
+                case "chk_launch": return "Launch Play Assistant immediately after installation";
+                case "prog_ready": return "Click [Install & Launch] to finish setup in a few seconds.";
+                case "btn_install": return "Install & Launch";
+                case "btn_cancel": return "Cancel";
+                case "browse_desc": return "Select a folder to install Play Assistant.";
+                case "browser_edge": return "Microsoft Edge (--app frameless window supported)";
+                case "browser_chrome": return "Google Chrome (--app frameless window supported)";
+                case "browser_default": return "System default web browser";
+                case "browser_prefix_ok": return "✔ Web Dashboard: ";
+                case "browser_prefix_info": return "ℹ Web Dashboard: ";
+                case "upg_running": return "ℹ Running instance detected — graceful shutdown & seamless upgrade (data preserved)";
+                case "upg_exists": return "ℹ Existing install detected — overwrite update (personal DB preserved)";
+                case "upg_clean": return "✔ Ready for clean installation";
+                case "ocr_skip": return "ℹ Windows OCR pre-check skipped — check in Settings after install";
+                case "ocr_ok": return "✔ Windows OCR Ready: {0}";
+                case "ocr_missing": return "⚠ Missing Windows OCR: {0} (check Auto-Install below to add automatically)";
+                case "err_dir_title": return "Invalid Folder";
+                case "err_dir_msg": return "Please enter an installation directory path.";
+                case "done_title": return "Installation Complete";
+                case "done_msg": return "Play Assistant installation is complete!\nInstall Path: {0}";
+                case "err_title": return "Installation Error";
+                case "err_msg": return "An error occurred during installation:\n\n{0}";
+                case "st_checking": return "Checking for running instances...";
+                case "st_shutdown": return "Requesting graceful shutdown of existing Play Assistant...";
+                case "st_ocr_inst": return "Installing missing Windows OCR language packs...";
+                case "st_extracting": return "Installing files ({0}/{1}): {2}";
+                case "st_config": return "Saving selected language & port (39421) configuration...";
+                case "st_desktop": return "Creating 'Play Assistant' Desktop shortcut...";
+                case "st_start": return "Registering Start Menu & Windows Uninstaller...";
+                case "st_done": return "Installation complete!";
+                case "uninst_title": return "Uninstall Play Assistant";
+                case "uninst_confirm": return "Do you want to uninstall Play Assistant?\n\nInstall Folder: {0}\n(Your personal stash/quest SQLite data will be preserved safely.)";
+                case "uninst_done": return "Play Assistant has been uninstalled.";
+                default: return k;
+            }
+        }
+
+        private static string Zh(string k)
+        {
+            switch (k)
+            {
+                case "win_title": return "Play Assistant v{0} 安装向导";
+                case "kicker": return "SINGLE-EXE INSTALLER · PURE NATIVE · ZERO PYTHON";
+                case "header_title": return "安装 Play Assistant v{0}";
+                case "header_sub": return "无需 Python 或额外环境，一键安装原生引擎、游戏内悬浮窗与本地仪表盘。";
+                case "lang_label": return "界面语言 (Language)";
+                case "pre_title": return "运行环境自动检测";
+                case "pre_core": return "✔ 内置运行时：Rust 纯原生引擎 + GPU/Win32 悬浮窗 + 908种完整物品库";
+                case "pre_ocr_checking": return "⏳ 正在检测 Windows OCR 语言包...";
+                case "pre_browser_checking": return "⏳ 正在检测网页窗口宿主 (Edge/Chrome)...";
+                case "pre_upgrade_checking": return "⏳ 正在检测已有安装及运行状态...";
+                case "dir_label": return "安装目录（无需管理员权限 · 个人仓库/任务数据将安全保留）";
+                case "btn_browse": return "浏览...";
+                case "chk_desktop": return "在桌面创建 'Play Assistant' 快捷方式";
+                case "chk_start": return "添加到开始菜单和 Windows 已安装应用（支持卸载）";
+                case "chk_ocr": return "自动安装缺失的 Windows OCR 语言包（仅缺失时运行）";
+                case "chk_launch": return "安装完成后立即启动 Play Assistant";
+                case "prog_ready": return "点击 [安装并启动]，几秒钟即可完成部署。";
+                case "btn_install": return "安装并启动";
+                case "btn_cancel": return "取消";
+                case "browse_desc": return "请选择 Play Assistant 的安装目录。";
+                case "browser_edge": return "Microsoft Edge（支持无边框 --app 窗口）";
+                case "browser_chrome": return "Google Chrome（支持无边框 --app 窗口）";
+                case "browser_default": return "使用系统默认浏览器";
+                case "browser_prefix_ok": return "✔ 本地仪表盘：";
+                case "browser_prefix_info": return "ℹ 本地仪表盘：";
+                case "upg_running": return "ℹ 检测到旧版本正在运行 — 将安全关闭并无损覆盖更新（数据保留）";
+                case "upg_exists": return "ℹ 检测到已有安装目录 — 将覆盖更新程序文件（个人数据保留）";
+                case "upg_clean": return "✔ 已就绪，可进行全新安装";
+                case "ocr_skip": return "ℹ 已跳过 OCR 预检 — 安装后可在设置中查看";
+                case "ocr_ok": return "✔ Windows OCR 已就绪：{0}";
+                case "ocr_missing": return "⚠ 未安装 Windows OCR：{0}（勾选下方自动安装可一并补齐）";
+                case "err_dir_title": return "路径错误";
+                case "err_dir_msg": return "请输入有效的安装目录路径。";
+                case "done_title": return "安装完成";
+                case "done_msg": return "Play Assistant 已安装完成！\n安装路径：{0}";
+                case "err_title": return "安装出错";
+                case "err_msg": return "安装过程中发生错误：\n\n{0}";
+                case "st_checking": return "正在检查运行中的实例...";
+                case "st_shutdown": return "正在请求安全关闭运行中的旧版本...";
+                case "st_ocr_inst": return "正在安装缺失的 Windows OCR 语言包...";
+                case "st_extracting": return "正在安装文件 ({0}/{1}): {2}";
+                case "st_config": return "正在保存语言偏好及默认端口 (39421)...";
+                case "st_desktop": return "正在创建桌面快捷方式...";
+                case "st_start": return "正在注册开始菜单与卸载程序...";
+                case "st_done": return "安装已完成！";
+                case "uninst_title": return "卸载 Play Assistant";
+                case "uninst_confirm": return "确定要卸载 Play Assistant 吗？\n\n安装目录：{0}\n（您的个人仓库库存与任务进度 SQLite 数据将被安全保留。）";
+                case "uninst_done": return "Play Assistant 已卸载完成。";
+                default: return k;
+            }
+        }
+
+        private static string Ja(string k)
+        {
+            switch (k)
+            {
+                case "win_title": return "Play Assistant v{0} セットアップウィザード";
+                case "kicker": return "SINGLE-EXE INSTALLER · PURE NATIVE · ZERO PYTHON";
+                case "header_title": return "Play Assistant v{0} をインストール";
+                case "header_sub": return "Python不要・単一ファイルでネイティブエンジン、ゲーム内HUD、Webダッシュボードを導入します。";
+                case "lang_label": return "表示言語 (Language)";
+                case "pre_title": return "必須環境の自動チェック";
+                case "pre_core": return "✔ 内蔵ランタイム: Rust ネイティブエンジン + GPU/Win32 オーバーレイ + 全908種DB";
+                case "pre_ocr_checking": return "⏳ Windows OCR 言語パックを確認中...";
+                case "pre_browser_checking": return "⏳ Webアプリホスト (Edge/Chrome) を確認中...";
+                case "pre_upgrade_checking": return "⏳ 既存インストール・起動状態を確認中...";
+                case "dir_label": return "インストール先フォルダ（管理者権限不要 · 個人DBは別フォルダに安全保存）";
+                case "btn_browse": return "変更...";
+                case "chk_desktop": return "デスクトップに 'Play Assistant' ショートカットを作成";
+                case "chk_start": return "スタートメニューおよび Windows「インストール済みアプリ」に登録";
+                case "chk_ocr": return "不足している Windows OCR 言語機能を自動インストール（不足時のみ）";
+                case "chk_launch": return "インストール完了後に Play Assistant を起動";
+                case "prog_ready": return "[インストールして開始] を押すと数秒でセットアップが完了します。";
+                case "btn_install": return "インストールして開始";
+                case "btn_cancel": return "キャンセル";
+                case "browse_desc": return "Play Assistant のインストール先フォルダを選択してください。";
+                case "browser_edge": return "Microsoft Edge (--app 枠なしウィンドウ対応)";
+                case "browser_chrome": return "Google Chrome (--app 枠なしウィンドウ対応)";
+                case "browser_default": return "既定のWebブラウザを使用";
+                case "browser_prefix_ok": return "✔ Webダッシュボード: ";
+                case "browser_prefix_info": return "ℹ Webダッシュボード: ";
+                case "upg_running": return "ℹ 起動中の旧バージョンを検出 — 安全終了後にシームレス更新（データ保持）";
+                case "upg_exists": return "ℹ 既存フォルダを検出 — 最新版へ上書き更新（個人DB保持）";
+                case "upg_clean": return "✔ 新規クリーンインストールの準備完了";
+                case "ocr_skip": return "ℹ Windows OCR 事前チェックを省略 — インストール後に設定から確認可能";
+                case "ocr_ok": return "✔ Windows OCR 準備完了: {0}";
+                case "ocr_missing": return "⚠ Windows OCR 未導入: {0}（下の自動インストールONで同時導入）";
+                case "err_dir_title": return "パスエラー";
+                case "err_dir_msg": return "インストール先フォルダを入力してください。";
+                case "done_title": return "インストール完了";
+                case "done_msg": return "Play Assistant のインストールが完了しました！\nインストール先: {0}";
+                case "err_title": return "インストールエラー";
+                case "err_msg": return "インストール中にエラーが発生しました:\n\n{0}";
+                case "st_checking": return "起動中の既存バージョンを確認中...";
+                case "st_shutdown": return "起動中の旧 Play Assistant に安全終了を要求中...";
+                case "st_ocr_inst": return "不足している Windows OCR 言語パックを導入中...";
+                case "st_extracting": return "ファイルを展開中 ({0}/{1}): {2}";
+                case "st_config": return "選択した言語とポート (39421) 設定を保存中...";
+                case "st_desktop": return "デスクトップショートカットを作成中...";
+                case "st_start": return "スタートメニューおよびアンインストーラーを登録中...";
+                case "st_done": return "インストールが完了しました！";
+                case "uninst_title": return "Play Assistant のアンインストール";
+                case "uninst_confirm": return "Play Assistant をアンインストールしますか？\n\nインストール先: {0}\n（個人の倉庫在庫・クエスト進捗SQLiteデータは安全に保持されます。）";
+                case "uninst_done": return "Play Assistant のアンインストールが完了しました。";
+                default: return k;
+            }
+        }
     }
 
     internal static class InstallerCore
@@ -54,17 +319,17 @@ namespace PlayAssistantInstaller
                 Assembly asm = Assembly.GetExecutingAssembly();
                 using (Stream s = asm.GetManifestResourceStream(VersionResourceName))
                 {
-                    if (s == null) return "3.0.0";
+                    if (s == null) return "4.8.0";
                     using (StreamReader sr = new StreamReader(s, Encoding.UTF8))
                     {
                         string v = sr.ReadToEnd().Trim();
-                        return string.IsNullOrEmpty(v) ? "3.0.0" : v;
+                        return string.IsNullOrEmpty(v) ? "4.8.0" : v;
                     }
                 }
             }
             catch
             {
-                return "3.0.0";
+                return "4.8.0";
             }
         }
 
@@ -78,14 +343,67 @@ namespace PlayAssistantInstaller
             return Path.Combine(localAppData, "Programs", "PlayAssistant");
         }
 
+        public static void SaveLauncherLanguageAndPort(string uiLang, int port)
+        {
+            try
+            {
+                string normLang = I18n.NormalizeLang(uiLang);
+                string localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+                if (string.IsNullOrEmpty(localAppData))
+                {
+                    localAppData = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "AppData", "Local");
+                }
+                string cfgDir = Path.Combine(localAppData, "PlayAssistant");
+                Directory.CreateDirectory(cfgDir);
+                string cfgPath = Path.Combine(cfgDir, "launcher_config.json");
+
+                if (File.Exists(cfgPath))
+                {
+                    string raw = File.ReadAllText(cfgPath, Encoding.UTF8);
+                    // Update or insert ui_language
+                    if (Regex.IsMatch(raw, "\"ui_language\"\\s*:\\s*\"[^\"]*\""))
+                    {
+                        raw = Regex.Replace(raw, "\"ui_language\"\\s*:\\s*\"[^\"]*\"", "\"ui_language\": \"" + normLang + "\"");
+                    }
+                    else
+                    {
+                        int brace = raw.LastIndexOf('}');
+                        if (brace > 0)
+                        {
+                            string before = raw.Substring(0, brace).TrimEnd();
+                            string comma = before.EndsWith("{") ? "" : ",";
+                            raw = before + comma + "\r\n  \"ui_language\": \"" + normLang + "\"\r\n}";
+                        }
+                    }
+                    // Upgrade legacy 4173 port to 39421 cleanly
+                    raw = Regex.Replace(raw, "\"port\"\\s*:\\s*4173\\b", "\"port\": " + port.ToString(CultureInfo.InvariantCulture));
+                    File.WriteAllText(cfgPath, raw, new UTF8Encoding(false));
+                }
+                else
+                {
+                    string fresh =
+                        "{\r\n" +
+                        "  \"active_game_id\": \"hunger\",\r\n" +
+                        "  \"port\": " + port.ToString(CultureInfo.InvariantCulture) + ",\r\n" +
+                        "  \"ui_language\": \"" + normLang + "\",\r\n" +
+                        "  \"skip_hub_on_startup\": true,\r\n" +
+                        "  \"start_minimized_to_tray\": false,\r\n" +
+                        "  \"acknowledged_policies\": {}\r\n" +
+                        "}\r\n";
+                    File.WriteAllText(cfgPath, fresh, new UTF8Encoding(false));
+                }
+            }
+            catch { }
+        }
+
         public static bool CheckRunningCompanion(int port)
         {
             try
             {
                 HttpWebRequest req = (HttpWebRequest)WebRequest.Create(string.Format("http://127.0.0.1:{0}/api/health", port));
                 req.Method = "GET";
-                req.Timeout = 650;
-                req.ReadWriteTimeout = 650;
+                req.Timeout = 550;
+                req.ReadWriteTimeout = 550;
                 using (HttpWebResponse resp = (HttpWebResponse)req.GetResponse())
                 {
                     return resp.StatusCode == HttpStatusCode.OK;
@@ -97,32 +415,39 @@ namespace PlayAssistantInstaller
             }
         }
 
-        public static void RequestGracefulShutdown(int port, string installDir, Action<string> log)
+        public static void RequestGracefulShutdown(int port, int legacyPort, string installDir, string lang, Action<string> log)
         {
-            if (CheckRunningCompanion(port))
-            {
-                if (log != null) log("실행 중인 이전 Play Assistant 인스턴스에 안전 종료를 요청하는 중...");
-                try
-                {
-                    byte[] body = Encoding.UTF8.GetBytes("{\"reason\":\"installer_upgrade\"}");
-                    HttpWebRequest req = (HttpWebRequest)WebRequest.Create(string.Format("http://127.0.0.1:{0}/api/system/shutdown", port));
-                    req.Method = "POST";
-                    req.ContentType = "application/json";
-                    req.ContentLength = body.Length;
-                    req.Timeout = 1000;
-                    using (Stream reqStream = req.GetRequestStream())
-                    {
-                        reqStream.Write(body, 0, body.Length);
-                    }
-                    using (WebResponse resp = req.GetResponse()) { }
-                }
-                catch { }
+            int[] portsToCheck = (legacyPort > 0 && legacyPort != port)
+                ? new int[] { port, legacyPort }
+                : new int[] { port };
 
-                DateTime deadline = DateTime.UtcNow.AddSeconds(4.0);
-                while (DateTime.UtcNow < deadline)
+            foreach (int pCheck in portsToCheck)
+            {
+                if (CheckRunningCompanion(pCheck))
                 {
-                    if (!CheckRunningCompanion(port)) break;
-                    Thread.Sleep(150);
+                    if (log != null) log(I18n.T(lang, "st_shutdown"));
+                    try
+                    {
+                        byte[] body = Encoding.UTF8.GetBytes("{\"reason\":\"installer_upgrade\"}");
+                        HttpWebRequest req = (HttpWebRequest)WebRequest.Create(string.Format("http://127.0.0.1:{0}/api/system/shutdown", pCheck));
+                        req.Method = "POST";
+                        req.ContentType = "application/json";
+                        req.ContentLength = body.Length;
+                        req.Timeout = 1000;
+                        using (Stream reqStream = req.GetRequestStream())
+                        {
+                            reqStream.Write(body, 0, body.Length);
+                        }
+                        using (WebResponse resp = req.GetResponse()) { }
+                    }
+                    catch { }
+
+                    DateTime deadline = DateTime.UtcNow.AddSeconds(4.0);
+                    while (DateTime.UtcNow < deadline)
+                    {
+                        if (!CheckRunningCompanion(pCheck)) break;
+                        Thread.Sleep(150);
+                    }
                 }
             }
 
@@ -142,7 +467,6 @@ namespace PlayAssistantInstaller
                         try { modPath = Path.GetFullPath(p.MainModule.FileName); } catch { }
                         if (!string.IsNullOrEmpty(modPath) && modPath.StartsWith(fullRoot, StringComparison.OrdinalIgnoreCase))
                         {
-                            if (log != null) log("잠긴 프로세스 정리 중: " + procName + " (PID " + p.Id + ")");
                             try { p.CloseMainWindow(); } catch { }
                             if (!p.WaitForExit(1500))
                             {
@@ -156,11 +480,13 @@ namespace PlayAssistantInstaller
             }
         }
 
-        public static void CheckWindowsOcr(out bool checkedOk, out bool hasKo, out bool hasEn, out string tagsSummary)
+        public static void CheckWindowsOcr(out bool checkedOk, out bool hasKo, out bool hasEn, out bool hasZh, out bool hasJa, out string tagsSummary)
         {
             checkedOk = false;
             hasKo = false;
             hasEn = false;
+            hasZh = false;
+            hasJa = false;
             tagsSummary = "";
             try
             {
@@ -188,6 +514,8 @@ namespace PlayAssistantInstaller
                             string t = raw.Trim().ToLowerInvariant();
                             if (t == "ko" || t.StartsWith("ko-")) hasKo = true;
                             if (t == "en" || t.StartsWith("en-")) hasEn = true;
+                            if (t == "zh" || t.StartsWith("zh-")) hasZh = true;
+                            if (t == "ja" || t.StartsWith("ja-")) hasJa = true;
                         }
                     }
                 }
@@ -195,7 +523,7 @@ namespace PlayAssistantInstaller
             catch { }
         }
 
-        public static bool DetectAppBrowser(out string browserLabel)
+        public static bool DetectAppBrowser(string lang, out string browserLabel)
         {
             string[] candidates = new string[]
             {
@@ -210,24 +538,26 @@ namespace PlayAssistantInstaller
                 if (!string.IsNullOrEmpty(c) && File.Exists(c))
                 {
                     browserLabel = c.IndexOf("msedge.exe", StringComparison.OrdinalIgnoreCase) >= 0
-                        ? "Microsoft Edge (--app 무테두리 창 지원)"
-                        : "Google Chrome (--app 무테두리 창 지원)";
+                        ? I18n.T(lang, "browser_edge")
+                        : I18n.T(lang, "browser_chrome");
                     return true;
                 }
             }
-            browserLabel = "시스템 기본 브라우저 사용";
+            browserLabel = I18n.T(lang, "browser_default");
             return false;
         }
 
-        public static void TryInstallMissingOcrCapabilities(bool needKo, bool needEn, Action<string> log)
+        public static void TryInstallMissingOcrCapabilities(bool needKo, bool needEn, bool needZh, bool needJa, string lang, Action<string> log)
         {
-            if (!needKo && !needEn) return;
             List<string> cmds = new List<string>();
             if (needKo) cmds.Add("Add-WindowsCapability -Online -Name 'Language.OCR~~~ko-KR~0.0.1.0' | Out-Null");
             if (needEn) cmds.Add("Add-WindowsCapability -Online -Name 'Language.OCR~~~en-US~0.0.1.0' | Out-Null");
-            string joined = string.Join("; ", cmds.ToArray());
+            if (needZh) cmds.Add("Add-WindowsCapability -Online -Name 'Language.OCR~~~zh-CN~0.0.1.0' | Out-Null");
+            if (needJa) cmds.Add("Add-WindowsCapability -Online -Name 'Language.OCR~~~ja-JP~0.0.1.0' | Out-Null");
+            if (cmds.Count == 0) return;
 
-            if (log != null) log("누락된 Windows OCR 언어 기능 설치 요청 중 (관리자 권한 승인 필요)...");
+            string joined = string.Join("; ", cmds.ToArray());
+            if (log != null) log(I18n.T(lang, "st_ocr_inst"));
             try
             {
                 ProcessStartInfo psi = new ProcessStartInfo("powershell.exe",
@@ -239,12 +569,8 @@ namespace PlayAssistantInstaller
                 {
                     if (p != null) p.WaitForExit(120000);
                 }
-                if (log != null) log("Windows OCR 언어 기능 설치 명령이 완료되었습니다.");
             }
-            catch (Exception ex)
-            {
-                if (log != null) log("Windows OCR 자동 설치 건너뜀 (" + ex.Message + ") — Windows 설정 > 언어에서 수동 추가 가능.");
-            }
+            catch { }
         }
 
         public static string NormalizeDirPrefix(string dir)
@@ -281,7 +607,7 @@ namespace PlayAssistantInstaller
                 }
                 bool ok = count >= 2 && hasMainExe && hasUninstaller;
                 Console.WriteLine(string.Format(
-                    "{{\"ok\":{0},\"version\":\"{1}\",\"payload_entries\":{2},\"has_main_exe\":{3},\"has_uninstaller\":{4},\"uncompressed_bytes\":{5}}}",
+                    "{{\"ok\":{0},\"version\":\"{1}\",\"port\":39421,\"languages\":[\"ko\",\"en\",\"zh\",\"ja\"],\"payload_entries\":{2},\"has_main_exe\":{3},\"has_uninstaller\":{4},\"uncompressed_bytes\":{5}}}",
                     ok ? "true" : "false",
                     version,
                     count,
@@ -301,7 +627,7 @@ namespace PlayAssistantInstaller
                 Directory.CreateDirectory(parent);
             }
             Type shellType = Type.GetTypeFromProgID("WScript.Shell");
-            if (shellType == null) throw new InvalidOperationException("WScript.Shell COM을 사용할 수 없습니다.");
+            if (shellType == null) throw new InvalidOperationException("WScript.Shell COM unavailable.");
             object shell = Activator.CreateInstance(shellType);
             object sc = shellType.InvokeMember("CreateShortcut", BindingFlags.InvokeMethod, null, shell, new object[] { lnkPath });
             Type scType = sc.GetType();
@@ -357,19 +683,26 @@ namespace PlayAssistantInstaller
 
         public static void PerformInstall(InstallerOptions opts, Action<int, string> progress)
         {
+            string lang = I18n.NormalizeLang(string.IsNullOrEmpty(opts.UiLanguage) ? I18n.DetectSystemLanguage() : opts.UiLanguage);
             string installDir = string.IsNullOrEmpty(opts.InstallDir) ? DefaultInstallDir() : Path.GetFullPath(opts.InstallDir);
-            if (progress != null) progress(4, "실행 중인 기존 버전 확인 중...");
-            RequestGracefulShutdown(opts.Port, installDir, delegate(string m) { if (progress != null) progress(8, m); });
+            if (progress != null) progress(4, I18n.T(lang, "st_checking"));
+            RequestGracefulShutdown(opts.Port, opts.LegacyPort, installDir, lang, delegate(string m) { if (progress != null) progress(8, m); });
 
             if (!opts.Silent && opts.AutoInstallOcr)
             {
-                bool ok, hasKo, hasEn;
+                bool ok, hasKo, hasEn, hasZh, hasJa;
                 string tags;
-                CheckWindowsOcr(out ok, out hasKo, out hasEn, out tags);
-                if (ok && (!hasKo || !hasEn))
+                CheckWindowsOcr(out ok, out hasKo, out hasEn, out hasZh, out hasJa, out tags);
+                if (ok)
                 {
-                    if (progress != null) progress(12, "누락된 Windows OCR 언어팩 설치 중...");
-                    TryInstallMissingOcrCapabilities(!hasKo, !hasEn, delegate(string m) { if (progress != null) progress(14, m); });
+                    bool needKo = (lang == "ko") && !hasKo;
+                    bool needEn = !hasEn;
+                    bool needZh = (lang == "zh") && !hasZh;
+                    bool needJa = (lang == "ja") && !hasJa;
+                    if (needKo || needEn || needZh || needJa)
+                    {
+                        TryInstallMissingOcrCapabilities(needKo, needEn, needZh, needJa, lang, delegate(string m) { if (progress != null) progress(14, m); });
+                    }
                 }
             }
 
@@ -382,7 +715,7 @@ namespace PlayAssistantInstaller
             {
                 if (payloadStream == null)
                 {
-                    throw new InvalidOperationException("설치 패키지 내장 데이터(PlayAssistantPayload.zip)를 찾을 수 없습니다.");
+                    throw new InvalidOperationException("Missing embedded PlayAssistantPayload.zip resource.");
                 }
                 using (ZipArchive archive = new ZipArchive(payloadStream, ZipArchiveMode.Read))
                 {
@@ -395,7 +728,7 @@ namespace PlayAssistantInstaller
                         string destPath = Path.GetFullPath(Path.Combine(installDir, rel));
                         if (!destPath.StartsWith(rootPrefix, StringComparison.OrdinalIgnoreCase))
                         {
-                            throw new InvalidOperationException("비정상 압축 경로 차단: " + entry.FullName);
+                            throw new InvalidOperationException("Blocked unsafe zip entry path: " + entry.FullName);
                         }
                         if (string.IsNullOrEmpty(entry.Name))
                         {
@@ -414,41 +747,44 @@ namespace PlayAssistantInstaller
 
                         if (progress != null && (idx % 12 == 0 || idx == totalEntries))
                         {
-                            int pct = 15 + (int)((idx * 72.0) / totalEntries);
-                            progress(pct, string.Format("파일 설치 중 ({0}/{1}): {2}", idx, totalEntries, entry.Name));
+                            int pct = 15 + (int)((idx * 70.0) / totalEntries);
+                            progress(pct, string.Format(I18n.T(lang, "st_extracting"), idx, totalEntries, entry.Name));
                         }
                     }
                 }
             }
 
+            if (progress != null) progress(87, I18n.T(lang, "st_config"));
+            SaveLauncherLanguageAndPort(lang, opts.Port);
+
             string mainExe = Path.Combine(installDir, "PlayAssistant.exe");
             string uninstallerExe = Path.Combine(installDir, "Uninstall_PlayAssistant.exe");
             if (!File.Exists(mainExe))
             {
-                throw new FileNotFoundException("설치 후 PlayAssistant.exe를 확인할 수 없습니다.", mainExe);
+                throw new FileNotFoundException("PlayAssistant.exe not found after extraction.", mainExe);
             }
 
             if (opts.CreateDesktopShortcut)
             {
-                if (progress != null) progress(90, "바탕화면 'Play Assistant' 아이콘 생성 중...");
+                if (progress != null) progress(91, I18n.T(lang, "st_desktop"));
                 string deskLnk = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), "Play Assistant.lnk");
                 CreateShortcut(deskLnk, mainExe, installDir, "HUNGER / Play Assistant — Local Companion");
             }
 
             if (opts.CreateStartMenuAndRegistry)
             {
-                if (progress != null) progress(95, "시작 메뉴 및 Windows 설치된 앱 등록 중...");
+                if (progress != null) progress(96, I18n.T(lang, "st_start"));
                 string programsDir = Environment.GetFolderPath(Environment.SpecialFolder.Programs);
                 string startLnk = Path.Combine(programsDir, "Play Assistant.lnk");
                 CreateShortcut(startLnk, mainExe, installDir, "HUNGER / Play Assistant — Local Companion");
                 RegisterUninstallerRegistry(installDir, mainExe, File.Exists(uninstallerExe) ? uninstallerExe : mainExe, opts.AppVersion, totalExtractedBytes);
             }
 
-            if (progress != null) progress(100, "설치가 완료되었습니다!");
+            if (progress != null) progress(100, I18n.T(lang, "st_done"));
 
             if (opts.LaunchAfterInstall)
             {
-                ProcessStartInfo launchPsi = new ProcessStartInfo(mainExe);
+                ProcessStartInfo launchPsi = new ProcessStartInfo(mainExe, "--lang " + lang);
                 launchPsi.WorkingDirectory = installDir;
                 launchPsi.UseShellExecute = true;
                 Process.Start(launchPsi);
@@ -457,10 +793,10 @@ namespace PlayAssistantInstaller
 
         public static int PerformUninstall(InstallerOptions opts)
         {
+            string lang = I18n.NormalizeLang(string.IsNullOrEmpty(opts.UiLanguage) ? I18n.DetectSystemLanguage() : opts.UiLanguage);
             string installDir = opts.InstallDir;
             if (string.IsNullOrEmpty(installDir))
             {
-                // If running directly from <installDir>\Uninstall_PlayAssistant.exe, use its directory; else check registry
                 string selfDir = Path.GetDirectoryName(Path.GetFullPath(Application.ExecutablePath));
                 if (File.Exists(Path.Combine(selfDir, "PlayAssistant.exe")))
                 {
@@ -487,25 +823,21 @@ namespace PlayAssistantInstaller
             if (!opts.Silent)
             {
                 DialogResult dr = MessageBox.Show(
-                    "Play Assistant 프로그램을 제거하시겠습니까?\n\n" +
-                    "설치 폴더: " + installDir + "\n" +
-                    "(개인 창고 재고·퀘스트 진행도 SQLite 데이터는 안전하게 보존됩니다.)",
-                    "Play Assistant 제거",
+                    string.Format(I18n.T(lang, "uninst_confirm"), installDir),
+                    I18n.T(lang, "uninst_title"),
                     MessageBoxButtons.YesNo,
                     MessageBoxIcon.Question
                 );
                 if (dr != DialogResult.Yes) return 0;
             }
 
-            RequestGracefulShutdown(opts.Port, installDir, null);
+            RequestGracefulShutdown(opts.Port, opts.LegacyPort, installDir, lang, null);
 
-            // Safely remove Desktop & Start Menu shortcuts ONLY if they target this installDir
             string deskLnk = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), "Play Assistant.lnk");
             string startLnk = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Programs), "Play Assistant.lnk");
             RemoveShortcutIfTargetingDir(deskLnk, installDir);
             RemoveShortcutIfTargetingDir(startLnk, installDir);
 
-            // Remove Uninstall registry key ONLY if InstallLocation matches this installDir
             try
             {
                 using (RegistryKey key = Registry.CurrentUser.OpenSubKey(UninstallRegSubKey))
@@ -547,7 +879,7 @@ namespace PlayAssistantInstaller
 
             if (!opts.Silent)
             {
-                MessageBox.Show("Play Assistant 제거가 완료되었습니다.", "Play Assistant 제거", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                MessageBox.Show(I18n.T(lang, "uninst_done"), I18n.T(lang, "uninst_title"), MessageBoxButtons.OK, MessageBoxIcon.Information);
             }
             else
             {
@@ -575,6 +907,13 @@ namespace PlayAssistantInstaller
     internal sealed class SetupWizardForm : Form
     {
         private readonly InstallerOptions _opts;
+        private readonly Label _lblKicker;
+        private readonly Label _lblTitle;
+        private readonly Label _lblSub;
+        private readonly Label _lblLangCaption;
+        private readonly Label _lblPreTitle;
+        private readonly Label _lblCore;
+        private readonly Label _lblDirCaption;
         private readonly TextBox _dirBox;
         private readonly CheckBox _chkDesktop;
         private readonly CheckBox _chkStartMenu;
@@ -588,26 +927,46 @@ namespace PlayAssistantInstaller
         private readonly Button _btnInstall;
         private readonly Button _btnCancel;
         private readonly Button _btnBrowse;
+        private readonly Dictionary<string, Button> _langButtons = new Dictionary<string, Button>();
         private bool _installing;
+
+        // Cached probe results so language switching re-renders prerequisite labels live!
+        private bool _probeDone;
+        private bool _probeHasBrowser;
+        private bool _probeRunning;
+        private bool _probeOcrChecked;
+        private bool _probeHasKo;
+        private bool _probeHasEn;
+        private bool _probeHasZh;
+        private bool _probeHasJa;
+
+        private readonly Color _panelBg = Color.FromArgb(21, 34, 41);
+        private readonly Color _borderCol = Color.FromArgb(40, 62, 74);
+        private readonly Color _fg = Color.FromArgb(234, 242, 246);
+        private readonly Color _muted = Color.FromArgb(152, 174, 186);
+        private readonly Color _accent = Color.FromArgb(83, 242, 145);
 
         public SetupWizardForm(InstallerOptions opts)
         {
             _opts = opts;
-            Color bg = Color.FromArgb(14, 22, 27);
-            Color panelBg = Color.FromArgb(21, 34, 41);
-            Color borderCol = Color.FromArgb(40, 62, 74);
-            Color fg = Color.FromArgb(234, 242, 246);
-            Color muted = Color.FromArgb(152, 174, 186);
-            Color accent = Color.FromArgb(83, 242, 145);
+            if (string.IsNullOrEmpty(_opts.UiLanguage))
+            {
+                _opts.UiLanguage = I18n.DetectSystemLanguage();
+            }
+            else
+            {
+                _opts.UiLanguage = I18n.NormalizeLang(_opts.UiLanguage);
+            }
 
-            Text = "Play Assistant v" + opts.AppVersion + " 통합 설치 마법사";
-            ClientSize = new Size(560, 490);
+            Color bg = Color.FromArgb(14, 22, 27);
+
+            ClientSize = new Size(580, 540);
             FormBorderStyle = FormBorderStyle.FixedDialog;
             MaximizeBox = false;
             StartPosition = FormStartPosition.CenterScreen;
             BackColor = bg;
-            ForeColor = fg;
-            Font = new Font("맑은 고딕", 9.25f, FontStyle.Regular);
+            ForeColor = _fg;
+            Font = new Font("Segoe UI", 9.0f, FontStyle.Regular);
 
             try
             {
@@ -616,165 +975,280 @@ namespace PlayAssistantInstaller
             }
             catch { }
 
-            Label kicker = new Label();
-            kicker.Text = "SINGLE-EXE INSTALLER · ZERO PYTHON REQUIRED";
-            kicker.ForeColor = accent;
-            kicker.Font = new Font("Consolas", 8.5f, FontStyle.Bold);
-            kicker.Location = new Point(22, 18);
-            kicker.AutoSize = true;
-            Controls.Add(kicker);
+            _lblKicker = new Label();
+            _lblKicker.ForeColor = _accent;
+            _lblKicker.Font = new Font("Consolas", 8.5f, FontStyle.Bold);
+            _lblKicker.Location = new Point(22, 16);
+            _lblKicker.AutoSize = true;
+            Controls.Add(_lblKicker);
 
-            Label title = new Label();
-            title.Text = "Play Assistant v" + opts.AppVersion + " 설치";
-            title.Font = new Font("맑은 고딕", 15f, FontStyle.Bold);
-            title.ForeColor = fg;
-            title.Location = new Point(20, 36);
-            title.AutoSize = true;
-            Controls.Add(title);
+            _lblTitle = new Label();
+            _lblTitle.Font = new Font("Segoe UI", 14.5f, FontStyle.Bold);
+            _lblTitle.ForeColor = _fg;
+            _lblTitle.Location = new Point(20, 34);
+            _lblTitle.AutoSize = true;
+            Controls.Add(_lblTitle);
 
-            Label sub = new Label();
-            sub.Text = "Python·외부 라이브러리 설치 없이 실행 엔진, 오버레이, 웹 대시보드를 한 번에 구성합니다.";
-            sub.ForeColor = muted;
-            sub.Location = new Point(22, 68);
-            sub.Size = new Size(516, 20);
-            Controls.Add(sub);
+            _lblSub = new Label();
+            _lblSub.ForeColor = _muted;
+            _lblSub.Location = new Point(22, 66);
+            _lblSub.Size = new Size(536, 20);
+            Controls.Add(_lblSub);
+
+            // 4-Language Selector Row (KO / EN / ZH-CN / JA)
+            _lblLangCaption = new Label();
+            _lblLangCaption.ForeColor = _muted;
+            _lblLangCaption.Location = new Point(22, 94);
+            _lblLangCaption.Size = new Size(140, 24);
+            _lblLangCaption.TextAlign = ContentAlignment.MiddleLeft;
+            Controls.Add(_lblLangCaption);
+
+            string[,] langDefs = new string[,]
+            {
+                { "ko", "한국어" },
+                { "en", "English" },
+                { "zh", "简体中文" },
+                { "ja", "日本語" }
+            };
+            int lx = 166;
+            for (int i = 0; i < 4; i++)
+            {
+                string code = langDefs[i, 0];
+                string lbl = langDefs[i, 1];
+                Button lb = new Button();
+                lb.Text = lbl;
+                lb.Tag = code;
+                lb.FlatStyle = FlatStyle.Flat;
+                lb.Location = new Point(lx, 92);
+                lb.Size = new Size(94, 26);
+                lb.Click += delegate(object s, EventArgs ev)
+                {
+                    if (_installing) return;
+                    _opts.UiLanguage = code;
+                    ApplyLanguage();
+                };
+                Controls.Add(lb);
+                _langButtons[code] = lb;
+                lx += 99;
+            }
 
             // Prerequisite panel
             Panel prePanel = new Panel();
-            prePanel.BackColor = panelBg;
-            prePanel.Location = new Point(22, 96);
-            prePanel.Size = new Size(516, 114);
+            prePanel.BackColor = _panelBg;
+            prePanel.Location = new Point(22, 128);
+            prePanel.Size = new Size(536, 114);
             prePanel.BorderStyle = BorderStyle.FixedSingle;
             Controls.Add(prePanel);
 
-            Label preTitle = new Label();
-            preTitle.Text = "필수 실행 환경 자동 점검";
-            preTitle.Font = new Font("맑은 고딕", 9.5f, FontStyle.Bold);
-            preTitle.ForeColor = fg;
-            preTitle.Location = new Point(12, 8);
-            preTitle.AutoSize = true;
-            prePanel.Controls.Add(preTitle);
+            _lblPreTitle = new Label();
+            _lblPreTitle.Font = new Font("Segoe UI", 9.25f, FontStyle.Bold);
+            _lblPreTitle.ForeColor = _fg;
+            _lblPreTitle.Location = new Point(12, 8);
+            _lblPreTitle.AutoSize = true;
+            prePanel.Controls.Add(_lblPreTitle);
 
-            Label lblCore = new Label();
-            lblCore.Text = "✔ 내장 런타임: Python + Tcl/Tk + Native SIMD 비전 + Win32 ARGB 오버레이 포함";
-            lblCore.ForeColor = accent;
-            lblCore.Location = new Point(12, 32);
-            lblCore.Size = new Size(492, 18);
-            prePanel.Controls.Add(lblCore);
+            _lblCore = new Label();
+            _lblCore.ForeColor = _accent;
+            _lblCore.Location = new Point(12, 32);
+            _lblCore.Size = new Size(512, 18);
+            prePanel.Controls.Add(_lblCore);
 
             _lblOcrStatus = new Label();
-            _lblOcrStatus.Text = "⏳ Windows OCR(한국어/영어) 언어 기능 확인 중...";
-            _lblOcrStatus.ForeColor = muted;
+            _lblOcrStatus.ForeColor = _muted;
             _lblOcrStatus.Location = new Point(12, 54);
-            _lblOcrStatus.Size = new Size(492, 18);
+            _lblOcrStatus.Size = new Size(512, 18);
             prePanel.Controls.Add(_lblOcrStatus);
 
             _lblBrowserStatus = new Label();
-            _lblBrowserStatus.Text = "⏳ 웹 앱 창 호스트(Edge/Chrome) 확인 중...";
-            _lblBrowserStatus.ForeColor = muted;
+            _lblBrowserStatus.ForeColor = _muted;
             _lblBrowserStatus.Location = new Point(12, 74);
-            _lblBrowserStatus.Size = new Size(492, 18);
+            _lblBrowserStatus.Size = new Size(512, 18);
             prePanel.Controls.Add(_lblBrowserStatus);
 
             _lblUpgradeStatus = new Label();
-            _lblUpgradeStatus.Text = "⏳ 기존 설치 및 실행 상태 확인 중...";
-            _lblUpgradeStatus.ForeColor = muted;
+            _lblUpgradeStatus.ForeColor = _muted;
             _lblUpgradeStatus.Location = new Point(12, 92);
-            _lblUpgradeStatus.Size = new Size(492, 18);
+            _lblUpgradeStatus.Size = new Size(512, 18);
             prePanel.Controls.Add(_lblUpgradeStatus);
 
             // Install Path
-            Label dirLbl = new Label();
-            dirLbl.Text = "설치 폴더 (관리자 권한 불필요 · 개인 데이터는 별도 폴더에 안전 보존)";
-            dirLbl.ForeColor = muted;
-            dirLbl.Location = new Point(22, 220);
-            dirLbl.AutoSize = true;
-            Controls.Add(dirLbl);
+            _lblDirCaption = new Label();
+            _lblDirCaption.ForeColor = _muted;
+            _lblDirCaption.Location = new Point(22, 254);
+            _lblDirCaption.Size = new Size(536, 18);
+            Controls.Add(_lblDirCaption);
 
             _dirBox = new TextBox();
             _dirBox.Text = string.IsNullOrEmpty(opts.InstallDir) ? InstallerCore.DefaultInstallDir() : opts.InstallDir;
-            _dirBox.BackColor = panelBg;
-            _dirBox.ForeColor = fg;
+            _dirBox.BackColor = _panelBg;
+            _dirBox.ForeColor = _fg;
             _dirBox.BorderStyle = BorderStyle.FixedSingle;
-            _dirBox.Location = new Point(22, 242);
-            _dirBox.Size = new Size(424, 25);
+            _dirBox.Location = new Point(22, 276);
+            _dirBox.Size = new Size(444, 25);
             Controls.Add(_dirBox);
 
             _btnBrowse = new Button();
-            _btnBrowse.Text = "변경...";
             _btnBrowse.FlatStyle = FlatStyle.Flat;
-            _btnBrowse.BackColor = panelBg;
-            _btnBrowse.ForeColor = fg;
-            _btnBrowse.FlatAppearance.BorderColor = borderCol;
-            _btnBrowse.Location = new Point(454, 240);
+            _btnBrowse.BackColor = _panelBg;
+            _btnBrowse.ForeColor = _fg;
+            _btnBrowse.FlatAppearance.BorderColor = _borderCol;
+            _btnBrowse.Location = new Point(474, 274);
             _btnBrowse.Size = new Size(84, 27);
             _btnBrowse.Click += OnBrowseClick;
             Controls.Add(_btnBrowse);
 
             // Options checkboxes
-            _chkDesktop = MakeCheck("바탕화면에 'Play Assistant' 실행 아이콘 만들기", opts.CreateDesktopShortcut, 278);
-            _chkStartMenu = MakeCheck("시작 메뉴 및 Windows '설치된 앱(프로그램 제거)'에 등록", opts.CreateStartMenuAndRegistry, 304);
-            _chkOcr = MakeCheck("누락된 Windows OCR(한국어/영어) 언어 기능 자동 설치 (누락 시에만 실행)", opts.AutoInstallOcr, 330);
-            _chkLaunch = MakeCheck("설치 완료 후 즉시 Play Assistant 실행", opts.LaunchAfterInstall, 356);
+            _chkDesktop = MakeCheck(opts.CreateDesktopShortcut, 314);
+            _chkStartMenu = MakeCheck(opts.CreateStartMenuAndRegistry, 340);
+            _chkOcr = MakeCheck(opts.AutoInstallOcr, 366);
+            _chkLaunch = MakeCheck(opts.LaunchAfterInstall, 392);
 
             _lblProgress = new Label();
-            _lblProgress.Text = "[설치 및 시작]을 누르면 수 초 내로 설치가 완료됩니다.";
-            _lblProgress.ForeColor = muted;
-            _lblProgress.Location = new Point(22, 390);
-            _lblProgress.Size = new Size(516, 18);
+            _lblProgress.ForeColor = _muted;
+            _lblProgress.Location = new Point(22, 428);
+            _lblProgress.Size = new Size(536, 18);
             Controls.Add(_lblProgress);
 
             _progressBar = new ProgressBar();
-            _progressBar.Location = new Point(22, 412);
-            _progressBar.Size = new Size(516, 16);
+            _progressBar.Location = new Point(22, 452);
+            _progressBar.Size = new Size(536, 16);
             _progressBar.Minimum = 0;
             _progressBar.Maximum = 100;
             _progressBar.Value = 0;
             Controls.Add(_progressBar);
 
             _btnInstall = new Button();
-            _btnInstall.Text = "설치 및 시작";
-            _btnInstall.Font = new Font("맑은 고딕", 9.75f, FontStyle.Bold);
+            _btnInstall.Font = new Font("Segoe UI", 9.5f, FontStyle.Bold);
             _btnInstall.FlatStyle = FlatStyle.Flat;
             _btnInstall.BackColor = Color.FromArgb(24, 128, 76);
             _btnInstall.ForeColor = Color.White;
-            _btnInstall.FlatAppearance.BorderColor = accent;
-            _btnInstall.Location = new Point(316, 440);
-            _btnInstall.Size = new Size(132, 34);
+            _btnInstall.FlatAppearance.BorderColor = _accent;
+            _btnInstall.Location = new Point(316, 484);
+            _btnInstall.Size = new Size(150, 34);
             _btnInstall.Click += OnInstallClick;
             Controls.Add(_btnInstall);
 
             _btnCancel = new Button();
-            _btnCancel.Text = "취소";
             _btnCancel.FlatStyle = FlatStyle.Flat;
-            _btnCancel.BackColor = panelBg;
-            _btnCancel.ForeColor = fg;
-            _btnCancel.FlatAppearance.BorderColor = borderCol;
-            _btnCancel.Location = new Point(456, 440);
-            _btnCancel.Size = new Size(82, 34);
+            _btnCancel.BackColor = _panelBg;
+            _btnCancel.ForeColor = _fg;
+            _btnCancel.FlatAppearance.BorderColor = _borderCol;
+            _btnCancel.Location = new Point(474, 484);
+            _btnCancel.Size = new Size(84, 34);
             _btnCancel.Click += delegate { if (!_installing) Close(); };
             Controls.Add(_btnCancel);
 
             AcceptButton = _btnInstall;
+            ApplyLanguage();
             Shown += delegate { BeginPrerequisiteProbe(); };
         }
 
-        private CheckBox MakeCheck(string label, bool isChecked, int y)
+        private CheckBox MakeCheck(bool isChecked, int y)
         {
             CheckBox cb = new CheckBox();
-            cb.Text = label;
             cb.Checked = isChecked;
             cb.Location = new Point(24, y);
-            cb.Size = new Size(512, 22);
+            cb.Size = new Size(532, 22);
             Controls.Add(cb);
             return cb;
+        }
+
+        private void ApplyLanguage()
+        {
+            string l = _opts.UiLanguage;
+            Text = string.Format(I18n.T(l, "win_title"), _opts.AppVersion);
+            _lblKicker.Text = I18n.T(l, "kicker");
+            _lblTitle.Text = string.Format(I18n.T(l, "header_title"), _opts.AppVersion);
+            _lblSub.Text = I18n.T(l, "header_sub");
+            _lblLangCaption.Text = I18n.T(l, "lang_label");
+            _lblPreTitle.Text = I18n.T(l, "pre_title");
+            _lblCore.Text = I18n.T(l, "pre_core");
+            _lblDirCaption.Text = I18n.T(l, "dir_label");
+            _btnBrowse.Text = I18n.T(l, "btn_browse");
+            _chkDesktop.Text = I18n.T(l, "chk_desktop");
+            _chkStartMenu.Text = I18n.T(l, "chk_start");
+            _chkOcr.Text = I18n.T(l, "chk_ocr");
+            _chkLaunch.Text = I18n.T(l, "chk_launch");
+            if (!_installing) _lblProgress.Text = I18n.T(l, "prog_ready");
+            _btnInstall.Text = I18n.T(l, "btn_install");
+            _btnCancel.Text = I18n.T(l, "btn_cancel");
+
+            foreach (KeyValuePair<string, Button> kv in _langButtons)
+            {
+                bool active = (kv.Key == l);
+                kv.Value.BackColor = active ? Color.FromArgb(20, 88, 56) : _panelBg;
+                kv.Value.ForeColor = active ? Color.White : _fg;
+                kv.Value.FlatAppearance.BorderColor = active ? _accent : _borderCol;
+            }
+
+            if (_probeDone)
+            {
+                RenderProbeStatus();
+            }
+            else
+            {
+                _lblOcrStatus.Text = I18n.T(l, "pre_ocr_checking");
+                _lblBrowserStatus.Text = I18n.T(l, "pre_browser_checking");
+                _lblUpgradeStatus.Text = I18n.T(l, "pre_upgrade_checking");
+            }
+        }
+
+        private void RenderProbeStatus()
+        {
+            string l = _opts.UiLanguage;
+            string bDesc;
+            InstallerCore.DetectAppBrowser(l, out bDesc);
+            _lblBrowserStatus.Text = (_probeHasBrowser ? I18n.T(l, "browser_prefix_ok") : I18n.T(l, "browser_prefix_info")) + bDesc;
+            _lblBrowserStatus.ForeColor = _probeHasBrowser ? _accent : _muted;
+
+            bool existsDir = Directory.Exists(_dirBox.Text) && File.Exists(Path.Combine(_dirBox.Text, "PlayAssistant.exe"));
+            if (_probeRunning)
+            {
+                _lblUpgradeStatus.Text = I18n.T(l, "upg_running");
+                _lblUpgradeStatus.ForeColor = Color.FromArgb(56, 189, 248);
+            }
+            else if (existsDir)
+            {
+                _lblUpgradeStatus.Text = I18n.T(l, "upg_exists");
+                _lblUpgradeStatus.ForeColor = Color.FromArgb(56, 189, 248);
+            }
+            else
+            {
+                _lblUpgradeStatus.Text = I18n.T(l, "upg_clean");
+                _lblUpgradeStatus.ForeColor = _accent;
+            }
+
+            if (!_probeOcrChecked)
+            {
+                _lblOcrStatus.Text = I18n.T(l, "ocr_skip");
+                _lblOcrStatus.ForeColor = _muted;
+                return;
+            }
+
+            List<string> missing = new List<string>();
+            List<string> ready = new List<string>();
+            if (_probeHasEn) ready.Add("en-US"); else missing.Add("en-US");
+            if (l == "ko") { if (_probeHasKo) ready.Add("ko-KR"); else missing.Add("ko-KR"); }
+            if (l == "zh") { if (_probeHasZh) ready.Add("zh-CN"); else missing.Add("zh-CN"); }
+            if (l == "ja") { if (_probeHasJa) ready.Add("ja-JP"); else missing.Add("ja-JP"); }
+
+            if (missing.Count == 0)
+            {
+                _lblOcrStatus.Text = string.Format(I18n.T(l, "ocr_ok"), string.Join(" · ", ready.ToArray()));
+                _lblOcrStatus.ForeColor = _accent;
+            }
+            else
+            {
+                _lblOcrStatus.Text = string.Format(I18n.T(l, "ocr_missing"), string.Join(", ", missing.ToArray()));
+                _lblOcrStatus.ForeColor = Color.FromArgb(251, 191, 36);
+            }
         }
 
         private void OnBrowseClick(object sender, EventArgs e)
         {
             using (FolderBrowserDialog fbd = new FolderBrowserDialog())
             {
-                fbd.Description = "Play Assistant를 설치할 폴더를 선택하세요.";
+                fbd.Description = I18n.T(_opts.UiLanguage, "browse_desc");
                 fbd.SelectedPath = _dirBox.Text;
                 if (fbd.ShowDialog(this) == DialogResult.OK && !string.IsNullOrEmpty(fbd.SelectedPath))
                 {
@@ -788,51 +1262,25 @@ namespace PlayAssistantInstaller
             ThreadPool.QueueUserWorkItem(delegate
             {
                 string browserDesc;
-                bool hasAppBrowser = InstallerCore.DetectAppBrowser(out browserDesc);
-                bool running = InstallerCore.CheckRunningCompanion(_opts.Port);
-                bool ocrChecked, hasKo, hasEn;
+                bool hasAppBrowser = InstallerCore.DetectAppBrowser(_opts.UiLanguage, out browserDesc);
+                bool running = InstallerCore.CheckRunningCompanion(_opts.Port) || InstallerCore.CheckRunningCompanion(_opts.LegacyPort);
+                bool ocrChecked, hasKo, hasEn, hasZh, hasJa;
                 string tags;
-                InstallerCore.CheckWindowsOcr(out ocrChecked, out hasKo, out hasEn, out tags);
+                InstallerCore.CheckWindowsOcr(out ocrChecked, out hasKo, out hasEn, out hasZh, out hasJa, out tags);
 
                 try
                 {
                     BeginInvoke((MethodInvoker)delegate
                     {
-                        _lblBrowserStatus.Text = (hasAppBrowser ? "✔ 웹 대시보드: " : "ℹ 웹 대시보드: ") + browserDesc;
-                        _lblBrowserStatus.ForeColor = hasAppBrowser ? Color.FromArgb(83, 242, 145) : Color.FromArgb(152, 174, 186);
-
-                        bool existsDir = Directory.Exists(_dirBox.Text) && File.Exists(Path.Combine(_dirBox.Text, "PlayAssistant.exe"));
-                        if (running)
-                        {
-                            _lblUpgradeStatus.Text = "ℹ 실행 중인 이전 버전 감지됨 — 설치 시 안전 종료 후 무중단 업데이트 (데이터 보존)";
-                            _lblUpgradeStatus.ForeColor = Color.FromArgb(56, 189, 248);
-                        }
-                        else if (existsDir)
-                        {
-                            _lblUpgradeStatus.Text = "ℹ 기존 설치 폴더 감지됨 — 최신 파일로 덮어쓰기 업데이트 (개인 DB 보존)";
-                            _lblUpgradeStatus.ForeColor = Color.FromArgb(56, 189, 248);
-                        }
-                        else
-                        {
-                            _lblUpgradeStatus.Text = "✔ 신규 클린 설치 준비 완료";
-                            _lblUpgradeStatus.ForeColor = Color.FromArgb(83, 242, 145);
-                        }
-
-                        if (!ocrChecked)
-                        {
-                            _lblOcrStatus.Text = "ℹ Windows OCR 사전 확인 생략 — 설치 후 환경 자가진단에서 확인 가능";
-                        }
-                        else if (hasKo && hasEn)
-                        {
-                            _lblOcrStatus.Text = "✔ Windows OCR 언어 기능: 한국어(ko) · 영어(en) 모두 준비됨";
-                            _lblOcrStatus.ForeColor = Color.FromArgb(83, 242, 145);
-                        }
-                        else
-                        {
-                            string missing = (!hasKo && !hasEn) ? "한국어·영어" : (!hasKo ? "한국어(ko-KR)" : "영어(en-US)");
-                            _lblOcrStatus.Text = "⚠ Windows OCR 미설치 감지: " + missing + " (아래 자동 설치 체크 시 함께 설치)";
-                            _lblOcrStatus.ForeColor = Color.FromArgb(251, 191, 36);
-                        }
+                        _probeDone = true;
+                        _probeHasBrowser = hasAppBrowser;
+                        _probeRunning = running;
+                        _probeOcrChecked = ocrChecked;
+                        _probeHasKo = hasKo;
+                        _probeHasEn = hasEn;
+                        _probeHasZh = hasZh;
+                        _probeHasJa = hasJa;
+                        RenderProbeStatus();
                     });
                 }
                 catch { }
@@ -842,10 +1290,11 @@ namespace PlayAssistantInstaller
         private void OnInstallClick(object sender, EventArgs e)
         {
             if (_installing) return;
+            string l = _opts.UiLanguage;
             string chosenDir = (_dirBox.Text ?? "").Trim();
             if (string.IsNullOrEmpty(chosenDir))
             {
-                MessageBox.Show(this, "설치할 폴더 경로를 입력하세요.", "설치 경로 오류", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                MessageBox.Show(this, I18n.T(l, "err_dir_msg"), I18n.T(l, "err_dir_title"), MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 return;
             }
 
@@ -858,6 +1307,7 @@ namespace PlayAssistantInstaller
             _chkStartMenu.Enabled = false;
             _chkOcr.Enabled = false;
             _chkLaunch.Enabled = false;
+            foreach (Button lb in _langButtons.Values) lb.Enabled = false;
 
             _opts.InstallDir = chosenDir;
             _opts.CreateDesktopShortcut = _chkDesktop.Checked;
@@ -887,7 +1337,7 @@ namespace PlayAssistantInstaller
                         {
                             if (!_opts.LaunchAfterInstall)
                             {
-                                MessageBox.Show(this, "Play Assistant 설치가 완료되었습니다!\n설치 경로: " + _opts.InstallDir, "설치 완료", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                                MessageBox.Show(this, string.Format(I18n.T(l, "done_msg"), _opts.InstallDir), I18n.T(l, "done_title"), MessageBoxButtons.OK, MessageBoxIcon.Information);
                             }
                             Close();
                         });
@@ -905,8 +1355,9 @@ namespace PlayAssistantInstaller
                             _btnCancel.Enabled = true;
                             _btnBrowse.Enabled = true;
                             _dirBox.ReadOnly = false;
-                            _lblProgress.Text = "설치 오류: " + ex.Message;
-                            MessageBox.Show(this, "설치 중 오류가 발생했습니다:\n\n" + ex.Message, "설치 오류", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                            foreach (Button lb in _langButtons.Values) lb.Enabled = true;
+                            _lblProgress.Text = I18n.T(l, "err_title") + ": " + ex.Message;
+                            MessageBox.Show(this, string.Format(I18n.T(l, "err_msg"), ex.Message), I18n.T(l, "err_title"), MessageBoxButtons.OK, MessageBoxIcon.Error);
                         });
                     }
                     catch { }
@@ -970,6 +1421,14 @@ namespace PlayAssistantInstaller
                 {
                     opts.InstallDir = a.Substring("--install-dir=".Length).Trim('"');
                 }
+                else if (low == "--lang" && i + 1 < args.Length)
+                {
+                    opts.UiLanguage = I18n.NormalizeLang(args[++i]);
+                }
+                else if (low.StartsWith("--lang="))
+                {
+                    opts.UiLanguage = I18n.NormalizeLang(a.Substring("--lang=".Length).Trim('"'));
+                }
             }
 
             if (opts.SelfTest)
@@ -991,8 +1450,11 @@ namespace PlayAssistantInstaller
                 {
                     InstallerCore.PerformInstall(opts, null);
                     string finalDir = string.IsNullOrEmpty(opts.InstallDir) ? InstallerCore.DefaultInstallDir() : Path.GetFullPath(opts.InstallDir);
-                    Console.WriteLine(string.Format("{{\"ok\":true,\"version\":\"{0}\",\"installed_dir\":\"{1}\"}}",
-                        opts.AppVersion, finalDir.Replace("\\", "\\\\")));
+                    Console.WriteLine(string.Format("{{\"ok\":true,\"version\":\"{0}\",\"lang\":\"{1}\",\"port\":{2},\"installed_dir\":\"{3}\"}}",
+                        opts.AppVersion,
+                        I18n.NormalizeLang(string.IsNullOrEmpty(opts.UiLanguage) ? I18n.DetectSystemLanguage() : opts.UiLanguage),
+                        opts.Port,
+                        finalDir.Replace("\\", "\\\\")));
                     return 0;
                 }
                 catch (Exception ex)

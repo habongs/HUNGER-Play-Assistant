@@ -2,6 +2,7 @@
 // Extracted from `web_ui/app.js` for clean domain modularization.
 
 import { api } from "./api.js";
+import { SUPPORTED_LANGS, getLang, t, translateDomTree } from "./i18n.js";
 import { isDeveloperMode, resetAllSavedLayouts, setDeveloperMode } from "./layout_resizer.js";
 
 export async function renderSettingsDrawer({
@@ -13,6 +14,8 @@ export async function renderSettingsDrawer({
   loadCurrentViewData,
   renderView,
   openGameHub,
+  switchUiLanguage,
+  openFeedback,
 }) {
   const devMode = isDeveloperMode();
   state.drawerMode = "settings";
@@ -32,6 +35,8 @@ export async function renderSettingsDrawer({
       loadCurrentViewData,
       renderView,
       openGameHub,
+      switchUiLanguage,
+      openFeedback,
     });
 
   try {
@@ -118,7 +123,22 @@ export async function renderSettingsDrawer({
           .join("")
       : `<div class="muted" style="font-size:11.5px">기록된 한글패치 변경 이력이 없습니다 (원본 카탈로그 명칭 사용 중).</div>`;
 
+    const curLang = getLang();
     document.getElementById("drawer-body").innerHTML = `
+      <div class="settings-section" style="border-color:rgba(83,242,145,0.3)">
+        <div class="row-between" style="margin-bottom:6px">
+          <h3 style="margin:0">🌐 ${esc(t("settings.lang_section"))}</h3>
+          <button type="button" class="btn btn-ghost btn-sm" id="btn-set-open-feedback" style="border-color:rgba(251,191,36,0.45); color:#FDE68A">${esc(t("brief.feedback_btn"))}</button>
+        </div>
+        <div class="muted" style="font-size:11.5px; margin-bottom:8px">${esc(t("settings.lang_desc"))}</div>
+        <div class="chip-row" style="gap:6px; flex-wrap:wrap">
+          ${SUPPORTED_LANGS.map((lg) => {
+            const act = curLang === lg.code;
+            return `<button type="button" class="chip ${act ? "active" : ""}" data-set-lang="${lg.code}" data-no-i18n="1" style="${act ? "border-color:var(--green); color:var(--green); font-weight:700" : ""}">${esc(lg.native)}</button>`;
+          }).join("")}
+        </div>
+      </div>
+
       <div class="settings-section">
         <div class="row-between">
           <h3 style="margin:0">인게임 오버레이 설정</h3>
@@ -996,6 +1016,19 @@ export async function renderSettingsDrawer({
         toast(err.message, "err");
       }
     });
+
+    document.querySelectorAll("[data-set-lang]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        if (switchUiLanguage) switchUiLanguage(btn.dataset.setLang);
+      });
+    });
+    document.getElementById("btn-set-open-feedback")?.addEventListener("click", () => {
+      closeDrawer();
+      if (openFeedback) openFeedback();
+    });
+    if (getLang() !== "ko") {
+      translateDomTree(document.getElementById("item-drawer"), getLang());
+    }
   } catch (err) {
     document.getElementById("drawer-body").innerHTML = `<div class="empty-state">${esc(err.message)}</div>`;
   }

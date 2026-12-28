@@ -1,0 +1,185 @@
+"""Regression tests for v4.8.0: 4-language UI/HUD/Installer (KO/EN/ZH/JA), Port 39421 & Feedback modal."""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import subprocess
+import tempfile
+import unittest
+import zipfile
+from pathlib import Path
+from unittest import mock
+
+import core.game_pack as game_pack
+from core.api_service import (
+    APP_VERSION,
+    AssistantAPIService,
+    FEEDBACK_DISCORD,
+    FEEDBACK_EMAIL,
+)
+from store import Store
+
+REPO_ROOT = Path(__file__).resolve().parent
+
+
+class V480I18nPortAndFeedbackTests(unittest.TestCase):
+    def test_version_and_default_port_39421(self) -> None:
+        self.assertEqual((REPO_ROOT / "VERSION").read_text(encoding="utf-8").strip(), "4.8.0")
+        self.assertEqual(APP_VERSION, "4.8.0")
+        self.assertEqual(game_pack.DEFAULT_PORT, 39421)
+        self.assertEqual(game_pack.LEGACY_DEFAULT_PORT, 4173)
+        self.assertEqual(FEEDBACK_EMAIL, "gasigogi14@gmail.com")
+        self.assertEqual(FEEDBACK_DISCORD, "thirty30.")
+
+        spec_txt = (REPO_ROOT / "games" / "hunger" / "game_spec.json").read_text(encoding="utf-8")
+        self.assertIn("39421", spec_txt)
+        self.assertNotIn("4173", spec_txt)
+
+        bat = (REPO_ROOT / "START_WEB.bat").read_text(encoding="utf-8")
+        self.assertIn("39421", bat)
+        self.assertNotIn("4173", bat)
+
+    def test_launcher_config_auto_migrates_legacy_4173_and_normalizes_language(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            cfg_path = Path(td) / "launcher_config.json"
+            cfg_path.write_text(
+                json.dumps(
+                    {
+                        "active_game_id": "hunger",
+                        "port": 4173,
+                        "ui_language": "zh-CN",
+                        "skip_hub_on_startup": True,
+                    }
+                ),
+                encoding="utf-8",
+            )
+            cfg = game_pack.load_launcher_config(cfg_path)
+            self.assertEqual(cfg.port, 39421)
+            self.assertEqual(cfg.ui_language, "zh")
+
+            saved = game_pack.save_launcher_config(ui_language="ja-JP", config_path=cfg_path)
+            self.assertEqual(saved.port, 39421)
+            self.assertEqual(saved.ui_language, "ja")
+            persisted = json.loads(cfg_path.read_text(encoding="utf-8"))
+            self.assertEqual(persisted["port"], 39421)
+            self.assertEqual(persisted["ui_language"], "ja")
+
+        self.assertEqual(game_pack.normalize_ui_language("en-US"), "en")
+        self.assertEqual(game_pack.normalize_ui_language("ja-JP"), "ja")
+        self.assertEqual(game_pack.normalize_ui_language("jp"), "ja")
+        self.assertEqual(game_pack.normalize_ui_language("zh-Hans"), "zh")
+        self.assertEqual(game_pack.normalize_ui_language("unknown"), "ko")
+
+    def test_service_health_and_overlay_language_roundtrip(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            db_path = Path(td) / "test_v480.sqlite3"
+            cfg_path = Path(td) / "launcher_config.json"
+            with mock.patch.object(game_pack, "default_launcher_config_path", return_value=cfg_path):
+                store = Store(str(db_path))
+                try:
+                    svc = AssistantAPIService(store, launcher_config_path=cfg_path)
+                    h = svc.health()
+                    self.assertEqual(h["version"], "4.8.0")
+                    self.assertEqual(h["port"], 39421)
+                    self.assertEqual(h["ui_language"], "ko")
+                    self.assertEqual(h["feedback"]["email"], "gasigogi14@gmail.com")
+                    self.assertEqual(h["feedback"]["discord"], "thirty30.")
+
+                    ov0 = svc.get_overlay_settings()
+                    self.assertEqual(ov0["ui_language"], "ko")
+                    self.assertEqual([x["key"] for x in ov0["ui_language_options"]], ["ko", "en", "zh", "ja"])
+
+                    for code in ("en", "zh", "ja", "ko"):
+                        ov = svc.update_overlay_settings({"ui_language": code})
+                        self.assertTrue(ov["ok"])
+                        self.assertEqual(ov["settings"]["ui_language"], code)
+                        self.assertEqual(svc.health()["ui_language"], code)
+                        persisted = json.loads(cfg_path.read_text(encoding="utf-8"))
+                        self.assertEqual(persisted["ui_language"], code)
+                finally:
+                    store.db.close()
+
+    def test_web_ui_i18n_feedback_and_briefing_assets(self) -> None:
+        i18n_js = (REPO_ROOT / "web_ui" / "i18n.js").read_text(encoding="utf-8")
+        fb_js = (REPO_ROOT / "web_ui" / "feedback_modal.js").read_text(encoding="utf-8")
+        brief_js = (REPO_ROOT / "web_ui" / "views" / "briefing_view.js").read_text(encoding="utf-8")
+        settings_js = (REPO_ROOT / "web_ui" / "settings_drawer.js").read_text(encoding="utf-8")
+        index_html = (REPO_ROOT / "web_ui" / "index.html").read_text(encoding="utf-8")
+
+        for lang in ('"ko"', '"en"', '"zh"', '"ja"'):
+            self.assertIn(lang, i18n_js)
+        self.assertIn("gasigogi14@gmail.com", fb_js)
+        self.assertIn("thirty30.", fb_js)
+        self.assertIn("data-brief-lang", brief_js)
+        self.assertIn("39421", brief_js)
+        self.assertIn("data-set-lang", settings_js)
+        self.assertIn("btn-set-open-feedback", settings_js)
+        self.assertIn("topbar-lang-select", index_html)
+        self.assertIn("btn-open-feedback", index_html)
+
+    def test_rust_sources_have_v480_constants_and_i18n_hud(self) -> None:
+        gp_rs = (REPO_ROOT / "native_engine" / "crates" / "pa-db" / "src" / "game_pack.rs").read_text(encoding="utf-8")
+        st_rs = (REPO_ROOT / "native_engine" / "crates" / "pa-db" / "src" / "store.rs").read_text(encoding="utf-8")
+        main_rs = (REPO_ROOT / "native_engine" / "crates" / "pa-app" / "src" / "main.rs").read_text(encoding="utf-8")
+        ov_rs = (REPO_ROOT / "native_engine" / "crates" / "pa-app" / "src" / "overlay_runtime.rs").read_text(encoding="utf-8")
+
+        self.assertIn("pub const DEFAULT_PORT: u16 = 39421;", gp_rs)
+        self.assertIn("pub const LEGACY_DEFAULT_PORT: u16 = 4173;", gp_rs)
+        self.assertIn("pub fn normalize_ui_language", gp_rs)
+        self.assertIn('pub const ENGINE_VERSION: &str = "4.8.0-native";', st_rs)
+        self.assertIn('pub const FEEDBACK_EMAIL: &str = "gasigogi14@gmail.com";', st_rs)
+        self.assertIn('pub const FEEDBACK_DISCORD: &str = "thirty30.";', st_rs)
+        self.assertIn('"--lang"', main_rs)
+        self.assertIn("fn tr_hud", ov_rs)
+        self.assertIn("fn heading_to_cardinal_i18n", ov_rs)
+
+    def test_csharp_installer_compiles_and_passes_self_test(self) -> None:
+        csc = Path(r"C:\WINDOWS\Microsoft.NET\Framework64\v4.0.30319\csc.exe")
+        if not csc.is_file():
+            self.skipTest("csc.exe not installed on this machine")
+
+        src = REPO_ROOT / "build_tools" / "installer_bootstrap.cs"
+        with tempfile.TemporaryDirectory() as td:
+            payload_zip = Path(td) / "PlayAssistantPayload.zip"
+            with zipfile.ZipFile(payload_zip, "w") as zf:
+                zf.writestr("PlayAssistant.exe", b"MZ_STUB_MAIN")
+                zf.writestr("Uninstall_PlayAssistant.exe", b"MZ_STUB_UNINST")
+            setup_exe = Path(td) / "SetupTest.exe"
+            uninst_exe = Path(td) / "UninstTest.exe"
+            for out_exe, extra_flags in (
+                (setup_exe, [f"/resource:{payload_zip},PlayAssistantPayload.zip"]),
+                (uninst_exe, ["/define:UNINSTALLER_ONLY"]),
+            ):
+                cmd = [
+                    str(csc),
+                    "/nologo",
+                    "/target:winexe",
+                    "/optimize+",
+                    "/r:System.dll",
+                    "/r:System.Drawing.dll",
+                    "/r:System.Windows.Forms.dll",
+                    "/r:System.IO.Compression.dll",
+                    "/r:System.IO.Compression.FileSystem.dll",
+                    *extra_flags,
+                    f"/out:{out_exe}",
+                    str(src),
+                ]
+                res = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
+                self.assertEqual(res.returncode, 0, f"csc failed: {res.stdout}\n{res.stderr}")
+                self.assertTrue(out_exe.is_file())
+
+            st_res = subprocess.run([str(setup_exe), "--self-test"], capture_output=True, text=True, timeout=20)
+            self.assertEqual(st_res.returncode, 0, f"stdout={st_res.stdout} stderr={st_res.stderr}")
+            payload = json.loads(st_res.stdout.strip())
+            self.assertTrue(payload["ok"])
+            self.assertEqual(payload["version"], "4.8.0")
+            self.assertEqual(payload["port"], 39421)
+            self.assertEqual(payload["languages"], ["ko", "en", "zh", "ja"])
+            self.assertTrue(payload["has_main_exe"])
+            self.assertTrue(payload["has_uninstaller"])
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -21,7 +21,7 @@ from store import Store
 
 _LOG = get_logger("companion")
 _HOST = "127.0.0.1"
-DEFAULT_PORT = 4173
+DEFAULT_PORT = 39421
 
 
 def running_url(port: int = DEFAULT_PORT) -> str | None:

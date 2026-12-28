@@ -1509,6 +1509,13 @@ fn dispatch_api(
             let payload = json!({
                 "high_price": hp,
                 "future_alpha_pct": fut,
+                "ui_language": st.ui_language(),
+                "ui_language_options": [
+                    {"key": "ko", "label": "한국어 (Korean)"},
+                    {"key": "en", "label": "English"},
+                    {"key": "zh", "label": "简体中文 (Chinese)"},
+                    {"key": "ja", "label": "日本語 (Japanese)"},
+                ],
                 "onboarding_dismissed": st.get_setting("onboarding.dismissed.v1", "1") == "1",
                 "hover_compact": st.get_setting("hover.compact_verdict.v1", "1") != "0",
                 "hover_skin": st.get_setting("overlay.hover_skin.v1", "tactical"),
@@ -1607,6 +1614,9 @@ fn dispatch_api(
         }
         (&Method::Post, "/api/settings/overlay") => {
             let st = store.lock().unwrap();
+            if let Some(lang) = body.get("ui_language").and_then(Value::as_str) {
+                let _ = st.set_ui_language(lang);
+            }
             if let Some(hp) = body.get("high_price").and_then(Value::as_i64) {
                 st.set_setting("hover.price.v1", &hp.max(1).to_string());
             }

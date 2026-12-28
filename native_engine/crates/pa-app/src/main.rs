@@ -26,7 +26,7 @@ use std::time::Duration;
 use flate2::read::ZlibDecoder;
 use pa_db::{
     discover_game_packs, get_embedded_asset, load_launcher_config, locate_workspace_root,
-    register_embedded_assets, NativeStore, ENGINE_VERSION,
+    register_embedded_assets, save_launcher_config, NativeStore, ENGINE_VERSION,
 };
 use pa_vision::{recognize_bgr_winrt_lines, NativeIconLibrary};
 use serde_json::json;
@@ -50,6 +50,7 @@ enum AppUserEvent {
 struct CliArgs {
     game_id: Option<String>,
     port: Option<u16>,
+    lang: Option<String>,
     db_path: Option<PathBuf>,
     smoke_test: bool,
     headless: bool,
@@ -74,6 +75,7 @@ fn parse_cli() -> CliArgs {
     let mut out = CliArgs {
         game_id: None,
         port: None,
+        lang: None,
         db_path: None,
         smoke_test: false,
         headless: false,
@@ -82,16 +84,20 @@ fn parse_cli() -> CliArgs {
         match a.as_str() {
             "--game" => out.game_id = args.next(),
             "--port" => out.port = args.next().and_then(|v| v.parse::<u16>().ok()),
+            "--lang" => out.lang = args.next(),
             "--db" => out.db_path = args.next().map(PathBuf::from),
             "--smoke-test" => out.smoke_test = true,
             "--headless" | "--no-window" => out.headless = true,
+            other if other.starts_with("--lang=") => {
+                out.lang = Some(other["--lang=".len()..].to_string());
+            }
             _ => {}
         }
     }
     out
 }
 
-/// Gracefully hand off port `4173` if an older Python or Native instance is currently running.
+/// Gracefully hand off port `39421` (or legacy `4173`) if an older Python or Native instance is currently running.
 fn request_existing_instance_shutdown(port: u16) {
     let addr = SocketAddr::from(([127, 0, 0, 1], port));
     if let Ok(mut stream) = TcpStream::connect_timeout(&addr, Duration::from_millis(250)) {
@@ -174,15 +180,32 @@ fn main() {
         std::process::exit(run_smoke_test(&cli));
     }
 
-    let cfg = load_launcher_config();
-    let game_id = cli.game_id.unwrap_or(cfg.active_game_id);
+    let mut cfg = load_launcher_config();
+    if let Some(ref lang_arg) = cli.lang {
+        let norm = pa_db::normalize_ui_language(lang_arg);
+        if cfg.ui_language != norm {
+            cfg.ui_language = norm.to_string();
+            save_launcher_config(&cfg);
+        }
+    }
+    let game_id = cli.game_id.unwrap_or(cfg.active_game_id.clone());
     let desired_port = cli.port.unwrap_or(cfg.port);
     let root = locate_workspace_root();
 
     request_existing_instance_shutdown(desired_port);
+    if desired_port != pa_db::LEGACY_DEFAULT_PORT {
+        request_existing_instance_shutdown(pa_db::LEGACY_DEFAULT_PORT);
+    }
 
     let store = match NativeStore::open_for_game(&root, &game_id, cli.db_path.as_deref()) {
-        Ok(s) => Arc::new(Mutex::new(s)),
+        Ok(s) => {
+            if let Some(ref lang_arg) = cli.lang {
+                let _ = s.set_ui_language(lang_arg);
+            } else if s.get_setting("ui.language.v1", "").trim().is_empty() {
+                s.set_setting("ui.language.v1", &cfg.ui_language);
+            }
+            Arc::new(Mutex::new(s))
+        }
         Err(err) => {
             eprintln!("[FATAL] {err}");
             std::process::exit(2);

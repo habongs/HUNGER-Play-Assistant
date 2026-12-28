@@ -1022,3 +1022,21 @@ PASS: Standalone Packaging, Privacy-Audited Public Release ZIP, 4-Pack CLI Smoke
 - `python -m compileall -q -l .`: PASS; `test_native_sidecar_engine` + `test_schema` + `test_canonical_dictionary_and_bilingual` (`10/10` PASS); `test_phase_c_pure_native_engine` (`5/5` PASS in `15.181 s`).
 NOT YET LIVE-VERIFIED ON PHYSICAL QHD/4K/ULTRAWIDE MONITOR:
 - Live physical 32-inch QHD (`2560x1440`), Ultrawide (`3440x1440`), and 4K (`3840x2160`) in-game verification of hover, `F4` stash/bag scan, `M` map arrow, and 60Hz compass HUD on actual user hardware.
+
+
+v4.8.0-native — 4-Language Support (KO / EN / ZH-CN / JA), Port 39421 Migration, In-App Feedback Modal & Community Showcase Guides Verification (2026-12-28 KST · Office PC)
+Environment: Windows x64 Office PC, Python 3.12 (DevTools), Node.js v24, .NET Framework 4.x csc.exe (NO Rust/cargo toolchain installed on this PC; Rust crates audited line-by-line and checked for zero game-domain words via test_native_sidecar_engine).
+PASS: JavaScript, Python, C# Installer & Regression Suite (37/37 PASS, 0 failures, 0 errors):
+- `node --check` on ALL 15 `web_ui/**/*.js` modules (including new `web_ui/i18n.js`, `web_ui/feedback_modal.js`, updated `web_ui/app.js`, `web_ui/settings_drawer.js`, `web_ui/views/briefing_view.js`): **15/15 PASS**.
+- `python -m compileall -q -l . core build_tools`: **PASS**.
+- `test_v480_i18n_port_and_feedback` (**6/6 PASS**):
+  * Verified `VERSION == "4.8.0"`, `DEFAULT_PORT == 39421`, `LEGACY_DEFAULT_PORT == 4173`, `FEEDBACK_EMAIL == "gasigogi14@gmail.com"`, `FEEDBACK_DISCORD == "thirty30."`, `games/hunger/game_spec.json` and `START_WEB.bat` migrated to `39421`.
+  * Verified `core/game_pack.py` `load_launcher_config()` auto-migrates legacy `port: 4173` -> `39421` and normalizes `en-US`/`zh-CN`/`ja-JP`/`jp` -> `en`/`zh`/`ja`/`ko`.
+  * Verified `AssistantAPIService` `health()`, `get_overlay_settings()`, and `update_overlay_settings({"ui_language": ...})` roundtrip across all 4 languages (`ko`/`en`/`zh`/`ja`) persisting to isolated `launcher_config.json`.
+  * Verified `web_ui/` assets (`i18n.js`, `feedback_modal.js`, `briefing_view.js`, `settings_drawer.js`, `index.html`) and Rust sources (`game_pack.rs`, `store.rs`, `main.rs`, `overlay_runtime.rs`) contain v4.8.0 constants, port 39421, `--lang`, `tr_hud`, and `heading_to_cardinal_i18n`.
+  * Compiled BOTH `build_tools/installer_bootstrap.cs` Setup (with embedded `PlayAssistantPayload.zip`) AND Uninstaller (`/define:UNINSTALLER_ONLY`) with `.NET csc.exe` (0 errors, 0 warnings) and verified `--self-test` outputs `{"ok":true,"version":"4.8.0","port":39421,"languages":["ko","en","zh","ja"],...}`.
+- Core regression suites (**31/31 PASS**): `test_native_sidecar_engine` (4/4 — confirms 0 forbidden game-domain words across all `.rs` files in `native_engine/`), `test_v130_tray_rollback_and_launcher` (4/4), `test_v200_multigame_hub_json_data_and_safety` (4/4), `test_v210_build_profiles_hub_footprint_and_raids` (4/4), `test_v290_ai_copilot_custom_items_advisory_and_undo` (4/4), `test_v300_installer_onboarding_and_shortcut` (3/3), `test_v310_hardened_build_and_vault` (3/3), `test_v330_metaforge_quests_maps_and_db_sync` (3/3), `test_schema` (2/2).
+NOT RUN ON OFFICE PC (PENDING HOME GAMING PC AFTER `git pull`):
+- `cargo test --release --manifest-path native_engine\Cargo.toml` (Rust toolchain not installed on office PC).
+- `.\.venv\Scripts\python.exe build_tools\build_native_exe.py` (builds `dist\PlayAssistant.exe`, `dist\PlayAssistant_Native_Setup.exe`, `dist\PlayAssistant_v4.8.0_Release.zip` + 4-pack CLI smoke tests).
+- Live in-game visual verification of 4-language HUD (radial wheel, hover card, 60fps compass cardinals), port 39421 handoff from existing v4.7.2 instance, and language-specific screenshot captures (`capture_visible` ON).

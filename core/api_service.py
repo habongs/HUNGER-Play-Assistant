@@ -136,9 +136,12 @@ from recommendation import DEFAULT_PRICE, evaluate_disposal_plan, evaluate_item
 from stash_planner import get_stash_config, plan_stash_cleanup, save_stash_config
 
 try:
-    APP_VERSION = (Path(__file__).resolve().parent.parent / "VERSION").read_text(encoding="utf-8").strip() or "4.7.2"
+    APP_VERSION = (Path(__file__).resolve().parent.parent / "VERSION").read_text(encoding="utf-8").strip() or "4.8.0"
 except OSError:
-    APP_VERSION = "4.7.2"
+    APP_VERSION = "4.8.0"
+
+FEEDBACK_EMAIL = "gasigogi14@gmail.com"
+FEEDBACK_DISCORD = "thirty30."
 
 
 class ProfileConflictError(RuntimeError):
@@ -334,10 +337,21 @@ class AssistantAPIService(PlatformAndSafetyAPIMixin):
             active_prof = self.store.profiles.active()
             total_items = int(self.store.db.execute("SELECT COUNT(*) FROM items WHERE active=1").fetchone()[0])
             rev = self.store.db_revision_token()
+            from core.game_pack import load_launcher_config, normalize_ui_language
+
+            lcfg = load_launcher_config()
+            raw_lang = str(self.store.get("ui.language.v1", "") or "").strip()
+            ui_lang = normalize_ui_language(raw_lang or lcfg.ui_language)
             return {
                 "status": "ok",
                 "version": APP_VERSION,
                 "db_revision": rev,
+                "ui_language": ui_lang,
+                "port": lcfg.port,
+                "feedback": {
+                    "email": FEEDBACK_EMAIL,
+                    "discord": FEEDBACK_DISCORD,
+                },
                 "active_profile_id": active_prof.profile_id,
                 "profile_epoch": int(getattr(self.store, "profile_epoch", 0)),
                 "game": {
@@ -1842,7 +1856,18 @@ class AssistantAPIService(PlatformAndSafetyAPIMixin):
                 self.store.get(HOTKEY_HUD_CORNER_KEY, DEFAULT_HOTKEY_HUD_CORNER)
             )
             engine = self.store.get("vision.engine.v1", "opencv_v2")
+            from core.game_pack import load_launcher_config, normalize_ui_language
+
+            raw_ui_lang = str(self.store.get("ui.language.v1", "") or "").strip()
+            ui_language = normalize_ui_language(raw_ui_lang or load_launcher_config().ui_language)
             return {
+                "ui_language": ui_language,
+                "ui_language_options": [
+                    {"key": "ko", "label": "한국어 (Korean)"},
+                    {"key": "en", "label": "English"},
+                    {"key": "zh", "label": "简体中文 (Chinese)"},
+                    {"key": "ja", "label": "日本語 (Japanese)"},
+                ],
                 "high_price": high_price,
                 "future_alpha_pct": future_alpha_pct,
                 "hover_compact": hover_compact,
@@ -1893,6 +1918,15 @@ class AssistantAPIService(PlatformAndSafetyAPIMixin):
         with self._lock:
             self._sync_external()
             with self.store.db:
+                if "ui_language" in body:
+                    from core.game_pack import normalize_ui_language, save_launcher_config
+
+                    norm_lang = normalize_ui_language(body["ui_language"])
+                    self.store.set("ui.language.v1", norm_lang)
+                    try:
+                        save_launcher_config(ui_language=norm_lang, config_path=self._launcher_config_path)
+                    except Exception:
+                        pass
                 if "high_price" in body:
                     val = body["high_price"]
                     if isinstance(val, bool) or not isinstance(val, int) or not 1 <= val <= 999_999_999:

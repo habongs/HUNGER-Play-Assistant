@@ -55,7 +55,9 @@ if ((Test-Path $z1) -and (Test-Path $z2)) {
 ```powershell
 $p = Get-Process PlayAssistant -ErrorAction SilentlyContinue
 if ($p) {
-    try { Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:4173/api/system/shutdown" -TimeoutSec 2 | Out-Null } catch {}
+    foreach ($pt in @(39421, 4173)) {
+        try { Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:$pt/api/system/shutdown" -TimeoutSec 2 | Out-Null } catch {}
+    }
     Start-Sleep -Seconds 2
 }
 ```

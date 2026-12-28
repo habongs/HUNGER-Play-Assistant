@@ -49,12 +49,29 @@ class PreflightCheckItem:
     action_hint: str = ""
 
 
+DEFAULT_PORT = 39421
+LEGACY_DEFAULT_PORT = 4173
+VALID_UI_LANGUAGES: tuple[str, ...] = ("ko", "en", "zh", "ja")
+
+
+def normalize_ui_language(raw: str | None) -> str:
+    low = str(raw or "").strip().lower()
+    if low == "en" or low.startswith(("en-", "en_")):
+        return "en"
+    if low == "zh" or low.startswith(("zh-", "zh_")):
+        return "zh"
+    if low in ("ja", "jp") or low.startswith(("ja-", "ja_")):
+        return "ja"
+    return "ko"
+
+
 @dataclass(frozen=True)
 class LauncherConfig:
     """Persistent user preferences for zero-arg `PlayAssistant.exe` startup & Safety Hub."""
 
     active_game_id: str = "hunger"
-    port: int = 4173
+    port: int = DEFAULT_PORT
+    ui_language: str = "ko"
     start_minimized_to_tray: bool = False
     skip_hub_on_startup: bool = False
     acknowledged_policies: dict[str, str] = field(default_factory=dict)
@@ -77,9 +94,11 @@ def load_launcher_config(config_path: str | Path | None = None) -> LauncherConfi
         registered = set(list_registered_games())
         if registered and gid not in registered:
             gid = "hunger" if "hunger" in registered else sorted(registered)[0]
-        port = int(raw.get("port") or 4173)
+        raw_port = int(raw.get("port") or DEFAULT_PORT)
+        port = DEFAULT_PORT if raw_port == LEGACY_DEFAULT_PORT else raw_port
         if not 1 <= port <= 65535:
-            port = 4173
+            port = DEFAULT_PORT
+        ui_lang = normalize_ui_language(raw.get("ui_language"))
         tray = bool(raw.get("start_minimized_to_tray", False))
         skip_hub = bool(raw.get("skip_hub_on_startup", False))
         raw_ack = raw.get("acknowledged_policies")
@@ -91,6 +110,7 @@ def load_launcher_config(config_path: str | Path | None = None) -> LauncherConfi
         return LauncherConfig(
             active_game_id=gid,
             port=port,
+            ui_language=ui_lang,
             start_minimized_to_tray=tray,
             skip_hub_on_startup=skip_hub,
             acknowledged_policies=ack,
@@ -103,6 +123,7 @@ def save_launcher_config(
     *,
     active_game_id: str | None = None,
     port: int | None = None,
+    ui_language: str | None = None,
     start_minimized_to_tray: bool | None = None,
     skip_hub_on_startup: bool | None = None,
     acknowledged_policies: dict[str, str] | None = None,
@@ -126,6 +147,7 @@ def save_launcher_config(
             raise ValueError("포트 번호는 1~65535 사이여야 합니다.")
         next_port = p_int
 
+    next_lang = cur.ui_language if ui_language is None else normalize_ui_language(ui_language)
     next_tray = cur.start_minimized_to_tray if start_minimized_to_tray is None else bool(start_minimized_to_tray)
     next_skip = cur.skip_hub_on_startup if skip_hub_on_startup is None else bool(skip_hub_on_startup)
     next_ack = dict(cur.acknowledged_policies)
@@ -138,6 +160,7 @@ def save_launcher_config(
     updated = LauncherConfig(
         active_game_id=next_gid,
         port=next_port,
+        ui_language=next_lang,
         start_minimized_to_tray=next_tray,
         skip_hub_on_startup=next_skip,
         acknowledged_policies=next_ack,

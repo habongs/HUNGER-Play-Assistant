@@ -69,7 +69,7 @@ def create_local_api_server(
     store_or_service: Store | AssistantAPIService,
     *,
     host: str = "127.0.0.1",
-    port: int = 4173,
+    port: int = 39421,
     spec: GameSpec | None = None,
     static_dir: str | Path | None = None,
     samples_dir: str | Path | None = None,
@@ -666,7 +666,7 @@ def main() -> None:
     setup_logging("web_api")
     parser = argparse.ArgumentParser(description="Run local 127.0.0.1 Assistant REST API server.")
     parser.add_argument("--host", default="127.0.0.1", help="Bind host (127.0.0.1 or localhost only)")
-    parser.add_argument("--port", type=int, default=4173, help="TCP port (default: 4173)")
+    parser.add_argument("--port", type=int, default=39421, help="TCP port (default: 39421)")
     parser.add_argument("--db", default="", help="Optional path to SQLite DB file")
     args = parser.parse_args()
 

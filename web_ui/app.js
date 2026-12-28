@@ -1,6 +1,15 @@
 import { closeAICommandModal, isAICommandModalOpen, openAICommandModal } from "./ai_command_modal.js";
 import { api } from "./api.js";
+import { closeFeedbackModal, isFeedbackModalOpen, openFeedbackModal } from "./feedback_modal.js";
 import { openGameHubModal } from "./hub.js";
+import {
+  getLang,
+  langDisplayName,
+  localizedQuestStatusOptions,
+  setLang,
+  t,
+  translateDomTree,
+} from "./i18n.js";
 import { ICONS } from "./icons.js";
 import { bindItemLocationsDrawerEvents, renderItemLocationsDrawerSection } from "./item_locations_ui.js";
 import { initSidebarResizer, isDeveloperMode, setDeveloperMode } from "./layout_resizer.js";
@@ -75,6 +84,51 @@ function isViewAllowed(viewId) {
   return visibleNavItems().some((item) => item.id === viewId);
 }
 
+function navLabelAndSub(item) {
+  return {
+    label: t(`nav.${item.id}`),
+    subtitle: t(`nav.${item.id}.sub`),
+  };
+}
+
+function applyStaticShellTranslations() {
+  const setText = (id, key) => {
+    const el = document.getElementById(id);
+    if (el) el.textContent = t(key);
+  };
+  setText("lbl-profile-select", "sidebar.profile_label");
+  setText("btn-delete-active-profile", "sidebar.delete");
+  setText("lbl-btn-feedback", "sidebar.feedback");
+  setText("lbl-btn-hub", "sidebar.hub");
+  setText("lbl-btn-settings", "sidebar.settings");
+  setText("hint-views", "sidebar.hint.views");
+  setText("hint-search", "sidebar.hint.search");
+  setText("hint-settings", "sidebar.hint.settings");
+  setText("lbl-top-ai", "topbar.ai");
+  setText("btn-top-quest-sync", "topbar.f5");
+  setText("btn-refresh", "topbar.refresh");
+  const langSel = document.getElementById("topbar-lang-select");
+  if (langSel) langSel.value = getLang();
+}
+
+async function switchUiLanguage(langCode) {
+  const norm = setLang(langCode);
+  applyStaticShellTranslations();
+  renderNav();
+  renderHeader();
+  renderStatus();
+  renderView();
+  try {
+    const res = await api.updateOverlaySettings({ ui_language: norm });
+    if (res?.settings) state.overlaySettings = res.settings;
+    else if (state.overlaySettings) state.overlaySettings.ui_language = norm;
+  } catch (_) {}
+  if (state.drawerMode === "settings") {
+    await openSettingsDrawer();
+  }
+  toast(t("brief.lang_saved", { lang: langDisplayName(norm) }));
+}
+
 function renderNav() {
   const nav = document.getElementById("nav-list");
   const s = state.summary;
@@ -86,6 +140,7 @@ function renderNav() {
   const items = visibleNavItems();
 
   nav.innerHTML = items.map((item) => {
+    const { label } = navLabelAndSub(item);
     let badge = "";
     if (item.badgeKey === "briefing" && mapQ > 0) badge = `<span class="nav-badge">${mapQ}</span>`;
     if (item.badgeKey === "needed" && neededQ > 0) badge = `<span class="nav-badge">${neededQ}</span>`;
@@ -93,7 +148,7 @@ function renderNav() {
     return `
       <button type="button" class="nav-item ${state.view === item.id ? "active" : ""}" data-view="${item.id}">
         ${ICONS[item.icon] || ""}
-        <span>${item.label}</span>
+        <span>${esc(label)}</span>
         ${badge}
       </button>
     `;
@@ -118,11 +173,9 @@ function renderProfiles() {
 function renderHeader() {
   const meta = NAV_ITEMS.find((x) => x.id === state.view) || visibleNavItems()[0] || NAV_ITEMS[0];
   const hasMaps = state.health?.game?.capabilities?.maps !== false;
-  const label = meta.id === "quests" && !hasMaps ? "퀘스트 · 목표" : meta.label;
-  const subtitle =
-    meta.id === "quests" && !hasMaps
-      ? "진행 중 퀘스트 · 납품/해금 목표 상태 관리"
-      : meta.subtitle;
+  const { label: defLabel, subtitle: defSub } = navLabelAndSub(meta);
+  const label = meta.id === "quests" && !hasMaps ? t("nav.quests.nomap") : defLabel;
+  const subtitle = meta.id === "quests" && !hasMaps ? t("nav.quests.nomap.sub") : defSub;
   document.getElementById("page-title").textContent = label;
   document.getElementById("page-subtitle").textContent = subtitle;
 }
@@ -132,11 +185,11 @@ function renderStatus() {
   const txt = document.getElementById("engine-status-text");
   if (!state.health) {
     pill.querySelector(".dot").className = "dot dot-err";
-    txt.textContent = "연결 끊김";
+    txt.textContent = t("sidebar.disconnected");
     return;
   }
   pill.querySelector(".dot").className = "dot dot-ok";
-  const modeTag = state.health.integrated ? "통합 실행" : "로컬 API";
+  const modeTag = state.health.integrated ? t("sidebar.mode.integrated") : t("sidebar.mode.api");
   txt.textContent = `v${state.health.version} · ${modeTag}`;
   const game = state.health.game;
   if (game) {
@@ -172,6 +225,12 @@ async function loadCoreState() {
   state.categories = catData.categories || [];
   state.briefing = briefData;
   state.overlaySettings = ovSet;
+  const serverLang = ovSet?.ui_language || health?.ui_language || health?.runtime?.ui_language;
+  if (serverLang && !state._langInitialized) {
+    setLang(serverLang);
+    state._langInitialized = true;
+  }
+  applyStaticShellTranslations();
   if (supportsMaps && !state.selectedBriefingMap) {
     state.selectedBriefingMap = briefData?.recommended_map_id || "jacques_bridge";
   }
@@ -300,7 +359,7 @@ function buildViewContext() {
     toast,
     badgeClass,
     ICONS,
-    QUEST_STATUS_OPTIONS,
+    QUEST_STATUS_OPTIONS: localizedQuestStatusOptions(),
     EQUIPMENT_CATS,
     MAP_IDS,
     loadCoreState,
@@ -309,6 +368,8 @@ function buildViewContext() {
     switchView,
     openItemDrawer,
     adjustStock,
+    switchUiLanguage,
+    openFeedback: () => openFeedbackModal({ state, esc, toast }),
     openAICopilot: (initialPrompt = "") =>
       openAICommandModal({ esc, toast, initialPrompt, onApplied: () => refreshAll(true) }),
   };
@@ -317,11 +378,14 @@ function buildViewContext() {
 function renderView() {
   const root = document.getElementById("view-root");
   const ctx = buildViewContext();
-  if (state.view === "briefing") return renderBriefingView(root, ctx);
-  if (state.view === "stash") return renderStashView(root, ctx);
-  if (state.view === "quests") return renderQuestsAndMapView(root, ctx);
-  if (state.view === "growth") return renderGrowthView(root, ctx);
-  if (state.view === "planner") return renderMasteryPlannerView(root, ctx);
+  if (state.view === "briefing") renderBriefingView(root, ctx);
+  else if (state.view === "stash") renderStashView(root, ctx);
+  else if (state.view === "quests") renderQuestsAndMapView(root, ctx);
+  else if (state.view === "growth") renderGrowthView(root, ctx);
+  else if (state.view === "planner") renderMasteryPlannerView(root, ctx);
+  if (getLang() !== "ko") {
+    translateDomTree(root, getLang());
+  }
 }
 
 /* ==================== DRAWERS: Item Detail & Settings/Advanced ==================== */
@@ -553,6 +617,9 @@ async function openItemDrawer(itemId) {
         await openItemDrawer(item.id);
       } catch (err) { toast(err.message, "err"); }
     });
+    if (getLang() !== "ko") {
+      translateDomTree(document.getElementById("item-drawer"), getLang());
+    }
   } catch (err) {
     document.getElementById("drawer-body").innerHTML = `<div class="empty-state">${esc(err.message)}</div>`;
   }
@@ -572,7 +639,18 @@ function triggerGameHub(forceManual = true) {
 }
 
 async function openSettingsDrawer() {
-  return renderSettingsDrawer({ state, esc, toast, closeDrawer, loadCoreState, loadCurrentViewData, renderView, openGameHub: triggerGameHub });
+  return renderSettingsDrawer({
+    state,
+    esc,
+    toast,
+    closeDrawer,
+    loadCoreState,
+    loadCurrentViewData,
+    renderView,
+    openGameHub: triggerGameHub,
+    switchUiLanguage,
+    openFeedback: () => openFeedbackModal({ state, esc, toast }),
+  });
 }
 
 function closeDrawer() {
@@ -634,6 +712,12 @@ document.addEventListener("DOMContentLoaded", async () => {
     }
   });
 
+  document.getElementById("btn-open-feedback")?.addEventListener("click", () =>
+    openFeedbackModal({ state, esc, toast })
+  );
+  document.getElementById("topbar-lang-select")?.addEventListener("change", (e) => {
+    switchUiLanguage(e.target.value);
+  });
   document.getElementById("btn-open-hub")?.addEventListener("click", () => triggerGameHub(true));
   document.getElementById("btn-open-settings").addEventListener("click", openSettingsDrawer);
   document.getElementById("btn-top-ai-cmd")?.addEventListener("click", () =>
@@ -677,7 +761,9 @@ document.addEventListener("DOMContentLoaded", async () => {
     const tag = (document.activeElement?.tagName || "").toLowerCase();
     const typing = tag === "input" || tag === "textarea" || tag === "select";
     if (e.key === "Escape") {
-      if (isAICommandModalOpen()) {
+      if (isFeedbackModalOpen()) {
+        closeFeedbackModal();
+      } else if (isAICommandModalOpen()) {
         closeAICommandModal();
       } else if (state.calibratingPin) {
         state.calibratingPin = null;

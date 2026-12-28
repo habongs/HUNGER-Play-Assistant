@@ -9,8 +9,8 @@ pub mod winhttp_client;
 
 pub use game_pack::{
     discover_game_packs, get_embedded_asset, load_launcher_config, locate_workspace_root,
-    register_embedded_assets, save_launcher_config, GameDataBundle, GameSpec, LauncherConfig,
-    PackRulesSpec,
+    normalize_ui_language, register_embedded_assets, save_launcher_config, GameDataBundle,
+    GameSpec, LauncherConfig, PackRulesSpec, DEFAULT_PORT, LEGACY_DEFAULT_PORT,
 };
 pub use recommend::{
     evaluate_full_bag_swap, evaluate_item, EvalInput, FullBagSwapVerdict, ItemEvaluation,
@@ -21,5 +21,6 @@ pub use store::{
     parse_nullable_qty_field, split_bilingual_smart_rust, ApiMutationError, CatalogItem,
     DeclaredMapDef, MapLandmarkDef, NativeStore, PlayerMapPos, StitchedMirrorCell,
     StitchedMirrorGrid, TempWaypoint, UnknownPatchCacheEntry, UserProfile, ENGINE_VERSION,
+    FEEDBACK_DISCORD, FEEDBACK_EMAIL,
 };
 pub use winhttp_client::winhttp_get_bytes;

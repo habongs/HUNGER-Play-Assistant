@@ -515,6 +515,8 @@ pub struct LauncherConfig {
     pub active_game_id: String,
     #[serde(default = "default_port")]
     pub port: u16,
+    #[serde(default = "default_ui_language")]
+    pub ui_language: String,
     #[serde(default)]
     pub skip_hub_on_startup: bool,
     #[serde(default)]
@@ -523,11 +525,30 @@ pub struct LauncherConfig {
     pub acknowledged_policies: HashMap<String, String>,
 }
 
+pub const DEFAULT_PORT: u16 = 39421;
+pub const LEGACY_DEFAULT_PORT: u16 = 4173;
+
+pub fn normalize_ui_language(raw: &str) -> &'static str {
+    let low = raw.trim().to_ascii_lowercase();
+    if low == "en" || low.starts_with("en-") || low.starts_with("en_") {
+        "en"
+    } else if low == "zh" || low.starts_with("zh-") || low.starts_with("zh_") {
+        "zh"
+    } else if low == "ja" || low == "jp" || low.starts_with("ja-") || low.starts_with("ja_") {
+        "ja"
+    } else {
+        "ko"
+    }
+}
+
 fn default_game_id() -> String {
     "hunger".into()
 }
 fn default_port() -> u16 {
-    4173
+    DEFAULT_PORT
+}
+fn default_ui_language() -> String {
+    "ko".into()
 }
 
 impl Default for LauncherConfig {
@@ -535,6 +556,7 @@ impl Default for LauncherConfig {
         Self {
             active_game_id: default_game_id(),
             port: default_port(),
+            ui_language: default_ui_language(),
             skip_hub_on_startup: true,
             start_minimized_to_tray: false,
             acknowledged_policies: HashMap::new(),
@@ -553,10 +575,24 @@ pub fn launcher_config_path() -> PathBuf {
 
 pub fn load_launcher_config() -> LauncherConfig {
     let p = launcher_config_path();
-    fs::read_to_string(&p)
+    let mut cfg = fs::read_to_string(&p)
         .ok()
         .and_then(|s| serde_json::from_str::<LauncherConfig>(&s).ok())
-        .unwrap_or_default()
+        .unwrap_or_default();
+    let mut migrated = false;
+    if cfg.port == LEGACY_DEFAULT_PORT || cfg.port == 0 {
+        cfg.port = DEFAULT_PORT;
+        migrated = true;
+    }
+    let norm_lang = normalize_ui_language(&cfg.ui_language);
+    if cfg.ui_language != norm_lang {
+        cfg.ui_language = norm_lang.to_string();
+        migrated = true;
+    }
+    if migrated && p.is_file() {
+        save_launcher_config(&cfg);
+    }
+    cfg
 }
 
 pub fn save_launcher_config(cfg: &LauncherConfig) {

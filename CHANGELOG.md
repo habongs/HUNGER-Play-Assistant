@@ -1,5 +1,19 @@
 # 변경 이력
 
+## v4.8.0-native (4개국어 공식 지원 한국어·English·简体中文·日本語 [설치 마법사 + 출격 브리핑 첫 화면 + 설정 + 인게임 HUD] · 기본 로컬 포트 `4173 → 39421` 변경 & 기존 설치 무중단 자동 전환 · 인앱 `[제보]` 1클릭 복사 모달 · 국가별 활성 커뮤니티 & 4개국어 상세 사용 안내글) — 2026-12-28
+
+- **4개국어 공식 지원 (`ko` 한국어 · `en` English · `zh` 简体中文 · `ja` 日本語)**:
+  - **C# 단일 설치 마법사 & 제거기 (`build_tools/installer_bootstrap.cs`)**: Windows OS UI 언어 자동 감지 + 설치 첫 화면 4개국어 버튼 즉시 전환, 4개 언어 Windows OCR(`ko-KR`/`en-US`/`zh-CN`/`ja-JP`) 점검, 선택한 언어와 새 포트(`39421`)를 `%LOCALAPPDATA%\PlayAssistant\launcher_config.json`에 영구 저장하고 `PlayAssistant.exe --lang <lang>`으로 즉시 기동합니다.
+  - **웹 대시보드 최초 화면(`출격 브리핑`) · 상단바 · `⚙ 설정` (`web_ui/i18n.js`, `index.html`, `app.js`, `views/briefing_view.js`, `settings_drawer.js`)**: 출격 브리핑 첫 화면 상단에 4개국어 선택 바를 배치해 설치 직후에도 1클릭으로 언어를 전환할 수 있으며, `POST /api/settings/overlay` (`ui_language`)로 SQLite(`ui.language.v1`)와 런처 설정에 동시 영구 저장됩니다.
+  - **순수 Rust 네이티브 오버레이 HUD 다국어 연동 (`pa-db/src/{game_pack.rs,lib.rs,store.rs}`, `pa-app/src/{main.rs,http_api.rs,overlay_runtime.rs}`)**: `--lang` CLI 인수 처리, 6방향 라디얼 액션 휠, 호버 카드(`단가/창고/가방/금고/[직]/[스]/[미]`), 상단 나침반 8방위(`N..NW` / `北..西北`) 및 `내 위치 미확인` 안내 문구를 게임 비종속 4개국어로 실시간 동기화합니다.
+- **기본 로컬 포트 `4173 → 39421` 변경 및 기존 `v4.7.x` 무중단 자동 마이그레이션**:
+  - TCP 16비트 표준 포트 상한(`1..65535`)을 준수하는 고유 포트 `39421`로 Rust(`pa-db`, `pa-app`), Python(`core/game_pack.py`, `local_api.py`, `companion_runtime.py`, `app.py`, `core/system_tray.py`, `START_WEB.bat`), `games/hunger/game_spec.json`, `build_tools/installer_bootstrap.cs`·`build_native_exe.py`를 일괄 전환했습니다.
+  - 기존 `v4.7.x`(`4173`)가 설정 파일에 남아 있거나 백그라운드에서 실행 중인 경우 자동으로 `4173` 안전 종료 및 `39421` 마이그레이션을 수행합니다.
+- **인앱 `[제보 / 버그·의견]` 1클릭 복사 모달 (`web_ui/feedback_modal.js`, `index.html`, `app.js`, `views/briefing_view.js`, `settings_drawer.js`, `pa-db/src/store.rs`, `core/api_service.py`)**:
+  - 상단바·출격 브리핑·설정에서 클릭 한 번으로 버그 제보 창을 열어 개발자 이메일(`gasigogi14@gmail.com`)·디스코드 ID(`thirty30.`)·비개인 진단 정보(버전/언어/포트/현재 탭/화면 해상도)를 클립보드에 복사하거나 기본 메일 앱(`mailto:`)으로 바로 작성할 수 있으며, `capture_visible` 오버레이 스크린샷 촬영 팁을 4개국어로 안내합니다.
+- **국가별 활성 HUNGER 커뮤니티 조사 & 4개국어 상세 홍보·사용 안내글 (`docs/COMMUNITY_POSTS_v4.8.0.md`)**:
+  - KR(디시인사이드 헝거 마이너 갤러리)·EN(Reddit `r/GOODFUNHUNGER`, Steam, Official Discord)·ZH-CN(小黑盒 HeyBox, Bilibili, NGA, 贴吧)·JA(Steam 日本語ガイド, note.com, X, 5ch) 맞춤 안내글과 `F5` 퀘스트 스캔·`[` 외형(스킨)/숙련/샤토 제작 스캔·`F4` 창고 스크롤·`M`/나침반·`capture_visible` 스크린샷 촬영법을 `[이미지 N]` 배치 표식과 함께 수록했습니다.
+
 ## v4.7.2-native (QHD·울트라와이드·4K·16:10 9개 서브시스템 전수 감사 & 추가 6대 버그 완결: 나침반 4K 높이/두꺼운 가로선/영문 `N..NW` · 지도 QHD/4K 빨간 화살표 · 가방 랜드마크 `step_by(2)` 위상 누락 수정 · 호버 카드/슬롯 태그/나침반/라디얼 휠 비례 스케일링 · `F5`/`[` QHD·4K 최적화) — 2026-12-28
 
 - **상단 나침반 QHD/4K/16:10 & 영문(`N..NW`) 전면 보강 (`pa-vision/src/compass.rs`, `pa-app/src/overlay_runtime.rs`)**:

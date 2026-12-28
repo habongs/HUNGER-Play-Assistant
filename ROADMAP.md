@@ -348,6 +348,11 @@
 - [x] **기억된 창고 재고 기반 교체/폐기 판정 & 외형·직업 재료 감사 버그 4건 수정 (`pa-db/src/recommend.rs`, `cosmetics_prof.rs`, `store.rs`, `logistics_extra.rs`, `pa-app/src/overlay_runtime.rs`, `http_api.rs`)**: 호버 카드·웹 상세 `evaluate_full_bag_swap` 가방 꽉 참 교체 추천 연결, 미래퀘↔외형 창고 중복 차감 해소, 금고(`safe_pocket`) 보유량 합산 복구, 장착 직업 재료 `protected_qty` 반영 및 외형 재료 금고 이동 추천 가중치 반영 완료
 - [x] **개인정보 자동 감사 공개 배포팩 (`build_tools/build_native_exe.py`)**: `dist/PlayAssistant_v4.7.0_Release.zip`(`6.96 MB`, `PlayAssistant_Native_Setup.exe` + `PlayAssistant.exe` + `BUILD_TRUST_MANIFEST.json` + 일반인용 `사용설명서.txt` 4파일) 자동 빌드 및 개인 파일 유입 차단 검증 완료
 
+### v4.8.0-native (현재 릴리즈 · 완료 · 글로벌 4개국어 배포 · 포트 `39421` · 인앱 제보 버튼 & 커뮤니티 가이드)
+- [x] **4개국어 공식 지원 (`한국어 ko` / `English en` / `简体中文 zh` / `日本語 ja`) (`build_tools/installer_bootstrap.cs`, `web_ui/i18n.js`, `web_ui/views/briefing_view.js`, `web_ui/settings_drawer.js`, `pa-db`, `pa-app/src/overlay_runtime.rs`)**: 설치 마법사 첫 화면·출격 브리핑 첫 화면·상단바·설정·인게임 6방향 라디얼 휠·호버 카드·상단 나침반 HUD를 4개국어로 실시간 동기화 및 영구 저장(`ui.language.v1` + `launcher_config.json` + `--lang`)
+- [x] **기본 로컬 포트 `4173 → 39421` 전환 & 무중단 자동 마이그레이션 (`pa-db/src/game_pack.rs`, `pa-app/src/main.rs`, `core/game_pack.py`, `local_api.py`, `companion_runtime.py`, `START_WEB.bat`, `build_tools/installer_bootstrap.cs`)**: 기존 `v4.7.x`(`4173`) 설정 자동 변환 및 실행 중 인스턴스 무중단 종료 인계 완비
+- [x] **인앱 `[제보 / 버그·의견]` 1클릭 복사 모달 & 국가별 4개국어 상세 커뮤니티 안내글 (`web_ui/feedback_modal.js`, `docs/COMMUNITY_POSTS_v4.8.0.md`)**: `gasigogi14@gmail.com` / `thirty30.` / 비개인 진단 요약 1클릭 복사 및 KR·EN·ZH-CN·JA 커뮤니티별 상세 사용 안내글(`F5`/`[` 외형·숙련·제작/`F4`/`M`/나침반/`capture_visible` 팁) 작성 완료
+
 ### v5.0.0-native (차기 핵심 마일스톤 · 전략 청사진 Phase 2) · 실게임 PresentMon A/B 확정 · Pure GPU Zero-Readback Compute HUD · 3단 `InputAdapter` & 제2 실게임 풀스택 실증
 - [ ] **실게임 `PresentMon` / `CapFrameX` A/B 프레임타임 실측 확정**: 실제 HUNGER UE5 DX12 환경에서 `DirectComposition + DXGI` vs `GDI` 및 `always` / `peek` / `off` / `capture_only` / `render_only` 모드별 평균 FPS·`1% Low`·`p99` 실측
 - [ ] **Pure GPU Zero-Readback Compute HUD (`pa-capture`, `pa-compositor`)**: DXGI/WGC 텍스처를 CPU Readback 없이 GPU 내부 D3D11 Compute Shader로 4바이트 각도만 산출하고 `IDCompositionVisual::SetOffsetX`로 텍스처 업로드 `0 byte` 회전 합성 구현

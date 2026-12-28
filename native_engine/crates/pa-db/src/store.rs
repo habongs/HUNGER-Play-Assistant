@@ -16,7 +16,9 @@ use crate::game_pack::{
 };
 use crate::recommend::{evaluate_item, EvalInput, ItemEvaluation, QuestNeedDetail};
 
-pub const ENGINE_VERSION: &str = "4.7.2-native";
+pub const ENGINE_VERSION: &str = "4.8.0-native";
+pub const FEEDBACK_EMAIL: &str = "gasigogi14@gmail.com";
+pub const FEEDBACK_DISCORD: &str = "thirty30.";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ApiMutationError {
@@ -2578,6 +2580,23 @@ impl NativeStore {
         .map_err(|e| e.to_string())
     }
 
+    pub fn ui_language(&self) -> String {
+        let raw = self.get_setting("ui.language.v1", "");
+        if !raw.trim().is_empty() {
+            return crate::game_pack::normalize_ui_language(&raw).to_string();
+        }
+        crate::game_pack::normalize_ui_language(&load_launcher_config().ui_language).to_string()
+    }
+
+    pub fn set_ui_language(&self, raw: &str) -> String {
+        let norm = crate::game_pack::normalize_ui_language(raw).to_string();
+        self.set_setting("ui.language.v1", &norm);
+        let mut cfg = load_launcher_config();
+        cfg.ui_language = norm.clone();
+        save_launcher_config(&cfg);
+        norm
+    }
+
     pub fn build_health_json(&self) -> Value {
         let prof = self.active_profile();
         let profile_tag = format!(
@@ -2585,10 +2604,18 @@ impl NativeStore {
             prof.profile_name, prof.character_key, prof.character_level
         );
         let rev = self.current_db_revision();
+        let ui_lang = self.ui_language();
+        let port = load_launcher_config().port;
         json!({
             "status": "ok",
             "version": ENGINE_VERSION,
             "db_revision": rev,
+            "ui_language": ui_lang,
+            "port": port,
+            "feedback": {
+                "email": FEEDBACK_EMAIL,
+                "discord": FEEDBACK_DISCORD,
+            },
             "active_profile_id": prof.profile_id,
             "profile_epoch": self.profile_epoch,
             "integrated": true,
@@ -2599,6 +2626,8 @@ impl NativeStore {
                 "engine": "pure_rust_native_phase_c",
                 "vision_backend": "rust_simd_winrt",
                 "overlay_engine": "rust_native_compositor",
+                "port": port,
+                "ui_language": ui_lang,
                 "active_profile_id": prof.profile_id,
                 "active_profile_tag": profile_tag,
                 "profile_epoch": self.profile_epoch,

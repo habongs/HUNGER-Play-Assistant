@@ -228,7 +228,7 @@ def build_pure_native_executables(*, build_setup: bool = True) -> dict:
   - \\ (역슬래시): 클릭 없는 6방향 빠른 액션 휠 (설정에서 마우스 측면 버튼 변경 가능)
   - Alt + V     : 상단 나침반 잠깐 보기 모드(Peek) 즉시 깨우기
 
-[4] 화면 크기 조절 팁 (대시보드 http://127.0.0.1:4173)
+[4] 화면 크기 조절 팁 (대시보드 http://127.0.0.1:39421)
   - 모든 화면의 좌우 경계선과 창고 미러 보드 우측 테두리를 엑셀 칸처럼 드래그해 크기를 바꿀 수 있습니다.
   - 경계선을 더블클릭하면 기본 크기로 즉시 복원됩니다.
 
@@ -236,6 +236,8 @@ def build_pure_native_executables(*, build_setup: bool = True) -> dict:
   - 본 프로그램은 게임 메모리 읽기/쓰기, DLL 인젝션, 패킷 분석, 자동 조작(매크로), 전투 보조 기능을 일절 포함하지 않습니다.
   - 모든 재고·퀘스트·프로필 데이터는 사용자 PC 로컬(%LOCALAPPDATA%)에만 저장됩니다.
   - 파일 무결성(SHA-256) 및 비개입 증명서는 함께 동봉된 BUILD_TRUST_MANIFEST.json에서 확인할 수 있습니다.
+  - 다국어(한국어 / English / 简体中文 / 日本語): 설치 화면 또는 첫 화면(출격 브리핑)에서 즉시 선택 가능합니다.
+  - 버그 제보 / 피드백: gasigogi14@gmail.com · Discord: thirty30. (앱 좌하단 [버그 제보 / 피드백] 버튼에서 1클릭 복사)
 """
     (pub_dir / "사용설명서.txt").write_text(user_guide, encoding="utf-8")
 
