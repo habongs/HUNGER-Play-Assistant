@@ -212,7 +212,8 @@ impl DCompLayer {
                 Quality: 0,
             },
             BufferUsage: DXGI_USAGE_RENDER_TARGET_OUTPUT,
-            BufferCount: 2,
+            // Triple-buffered Flip-Discard prevents `UpdateSubresource`/`Present(0, 0)` from blocking on DWM scanout!
+            BufferCount: 3,
             Scaling: DXGI_SCALING_STRETCH,
             SwapEffect: DXGI_SWAP_EFFECT_FLIP_DISCARD,
             AlphaMode: DXGI_ALPHA_MODE_PREMULTIPLIED,

@@ -1098,3 +1098,24 @@ PASS: Standalone Packaging, Privacy-Audited Public Release ZIP, 4-Pack CLI Smoke
   * `GET /settings_drawer.js`: verified `set-compass-filter-mode`, `set-compass-pings`, `set-compass-story`, `set-compass-daily`.
 NOT YET LIVE-VERIFIED IN REAL 3D GAMEPLAY:
 - Visual in-game verification of `Alt+C` 4-mode switching toast and 2-lane vertical spacing (`row0_y` vs `row1_y`) + independent per-lane `◀/▶` off-screen edge arrows during active 3D HUNGER gameplay.
+
+v4.8.3-native — Top Compass HUD Lag Hotfix (3-Slot Async DO_NOT_WAIT DXGI Ring, Triple-Buffered DComp, Zero-Target Idle Sleep & Baseline Hysteresis) Verification (2026-12-28 KST)
+ROOT CAUSES DIAGNOSED FROM LIVE v4.8.2 TELEMETRY (`/api/diagnostics/hud`):
+- `compass_capture_us = 12,813 us (12.8 ms)` synchronous `ctx.Map(staging, 0)` GPU pipeline stall on single staging texture (`governor_state = throttled_l2`, `governor_throttle_count = 13`).
+- `compass_submit_us = 3,178 us (3.2 ms)` flip-queue wait on `BufferCount = 2` + 250KB CPU alpha scaling loop (`opacity = 246`).
+- v4.8.2 default `"pings"` mode with 0 pings repainted live `deg_round` (`180 deg`) at 60Hz continuously instead of sleeping at 0 captures / 0 DWM planes.
+- Unstabilized `last_baseline_y` (`+-1 px` jitter) triggered repeated `SetWindowPos(HWND_TOPMOST)` calls during 3D play.
+PASS: 7-Crate Pure-Rust Release Tests (`0` errors, `0` warnings, `0` forbidden game-domain words):
+- `cargo test --release --manifest-path native_engine/Cargo.toml`: **35/35 Rust release tests & benchmarks PASS** (`pa-app` 4/4, `pa-capture` 1/1 async 3-slot ring, `pa-compositor` 2/2 triple-buffered DComp, `pa-db` 13/13, `pa-vision` 15/15).
+PASS: Python & Phase C Live Binary Suites (`17/17 PASS`):
+- `python -m compileall -q -l .`: PASS.
+- `test_v480_i18n_port_and_feedback` (6/6 — C# installer `4.8.3` `--self-test` PASS), `test_native_sidecar_engine` (4/4 — 0 forbidden game-domain words), `test_schema` (2/2): **12/12 PASS**.
+- `test_phase_c_pure_native_engine` against freshly built `dist/PlayAssistant.exe`: **5/5 PASS** (`16.481 s`).
+PASS: Standalone Packaging, Privacy-Audited Public Release ZIP, 4-Pack CLI Smoke & Local Deploy:
+- `dist/PlayAssistant.exe`: **7.30 MB** (`7,651,328 bytes`, `< 10 MB` budget, SHA-256 `F7C2D25BCEFEBC2A813D1B5761CB9579205FF45DA8E3831C359F5BE7120FA534`, `version = "4.8.3-native"`).
+- `dist/PlayAssistant_Native_Setup.exe`: **3.63 MB** (`3,809,280 bytes`, SHA-256 `064B5AE23FFA0904551E70DC22ECBF556E118B8933D80AFB608B31D7057897FF`).
+- `dist/PlayAssistant_v4.8.3_Release.zip`: **7.18 MB** (`7,526,698 bytes`, SHA-256 `30B077681C9B8C020C7B82A3BB478E8A4D4E94468273127C8A4298036B1CDEA8`; audited 4 public files only).
+- Isolated 4-Pack CLI Smoke Tests: `hunger(0)`, `tarkov(0)`, `tactical_fps(0)`, `absent_game_pack(1)`.
+- Deployed `%LOCALAPPDATA%\Programs\PlayAssistant\PlayAssistant.exe` (`4.8.3-native`).
+NOT YET LIVE-VERIFIED IN REAL 3D GAMEPLAY:
+- Post-hotfix live 3D HUNGER FPS recovery and `/api/diagnostics/hud` telemetry re-check (`compass_capture_us`, `compass_submit_us`, `governor_state`) during active raid gameplay.

@@ -3445,6 +3445,7 @@ pub fn spawn_native_overlay_thread(
             let mut last_heading_seen_at: Option<Instant> = None;
             let mut last_compass_step_at = Instant::now();
             let mut last_baseline_y: i32 = 76;
+            let mut baseline_y_locked: bool = false;
             let mut last_compass_cap = Instant::now() - Duration::from_secs(1);
 
             let mut last_cursor: (i32, i32) = (-1, -1);
@@ -3686,7 +3687,12 @@ pub fn spawn_native_overlay_thread(
                             last_cap_det_us = capture_us.saturating_add(detect_us);
                             if let Some(h) = heading {
                                 target_heading = Some(h);
-                                last_baseline_y = baseline_y;
+                                // Hysteresis deadband (`>= 4px`) prevents `±1px` baseline jitter from calling
+                                // `SetWindowPos(HWND_TOPMOST)` every frame and breaking Hardware Independent Flip!
+                                if !baseline_y_locked || (baseline_y - last_baseline_y).abs() >= 4 {
+                                    last_baseline_y = baseline_y;
+                                    baseline_y_locked = true;
+                                }
                                 last_heading_seen_at = Some(now);
                             } else if !dxgi_unchanged
                                 && last_heading_seen_at.is_none_or(|t| {
@@ -4400,6 +4406,7 @@ pub fn spawn_native_overlay_thread(
                         shared.set_compass_filter(next_filter);
                         if let Ok(st) = store.lock() {
                             next_filter.save_to_store(&st);
+                            cfg.refresh_compass_markers_only(&st, next_filter);
                         }
                         let mode_lbl = next_filter.mode_label(&cfg.ui_language);
                         let prefix = tr_hud(
@@ -4409,6 +4416,17 @@ pub fn spawn_native_overlay_thread(
                             "罗盘筛选",
                             "コンパス表示",
                         );
+                        let empty_note = if !cfg.has_any_map_targets {
+                            tr_hud(
+                                &cfg.ui_language,
+                                " (표시 대상 없음 · 자동 절전)",
+                                " (0 targets · idle)",
+                                " (无目标 · 自动休眠)",
+                                " (対象なし · 省電力待機)",
+                            )
+                        } else {
+                            ""
+                        };
                         let accent = match next_filter.mode_key() {
                             "pings" => "#FF4757",
                             "story" => "#53F291",
@@ -4416,7 +4434,7 @@ pub fn spawn_native_overlay_thread(
                             _ => "#FBBF24",
                         };
                         toast_msg = Some((
-                            format!("[Alt+C] {prefix}: {mode_lbl}"),
+                            format!("[Alt+C] {prefix}: {mode_lbl}{empty_note}"),
                             accent.to_string(),
                             now + Duration::from_millis(2400),
                         ));
@@ -5870,6 +5888,35 @@ pub fn spawn_native_overlay_thread(
                         }
                     }
 
+                    // Zero-Target Auto-Sleep (`v4.8.3`): when the active compass filter has ZERO targets
+                    // (e.g., default `"pings"` mode with no waypoints placed yet), skip DXGI capture and
+                    // keep `compass_hud` hidden (`0` DWM planes, `0` captures = 0.00% FPS overhead!).
+                    let has_active_compass_targets = if cfg.player_pos_known {
+                        !cfg.compass_markers.is_empty()
+                    } else {
+                        cfg.has_any_map_targets
+                    };
+                    if diag_mode == "full" && !has_active_compass_targets {
+                        let _ = compositor.set_visible("compass_hud", false);
+                        compositor.set_capture_rois(Vec::new());
+                        compass_layer_shown = false;
+                        last_compass_visual_key = None;
+                        target_heading = None;
+                        display_heading = None;
+                        if let Ok(mut tel) = shared.telemetry.lock() {
+                            tel.compass_visible = false;
+                            tel.player_position_known = cfg.player_pos_known;
+                            tel.compass_display_mode = cfg.compass_display_mode.clone();
+                            tel.compass_peek_active = peek_active;
+                            tel.compass_peek_remaining_ms = peek_rem_ms;
+                            tel.perf_governor_enabled = cfg.perf_governor_enabled;
+                            tel.governor_state = "idle_no_targets".into();
+                            tel.compass_poll_ms = 0;
+                        }
+                        thread::sleep(Duration::from_millis(24));
+                        continue;
+                    }
+
                     let use_gov = cfg.perf_governor_enabled && diag_mode == "full";
                     let poll_ms = if use_gov { perf_gov.poll_ms() } else { 32 };
                     let present_cap_ms = if use_gov {
@@ -6023,9 +6070,14 @@ pub fn spawn_native_overlay_thread(
                         let mut lane_right_edge: [Option<(f32, String, String)>; 2] = [None, None];
                         let mut center_pill_text: Option<String> = None;
 
-                        if !cfg.player_pos_known {
+                        if diag_mode == "render_only"
+                            && (!cfg.player_pos_known || cfg.compass_markers.is_empty())
+                        {
                             let deg_round = cur_deg.round() as i32 % 360;
                             let card = heading_to_cardinal_i18n(cur_deg, &cfg.ui_language);
+                            center_pill_text = Some(format!("{card} {deg_round}°"));
+                        } else if !cfg.player_pos_known {
+                            // Static 1-line badge without live degree text -> 1 single upload total (0 uploads/sec while turning!)
                             let badge = cfg.compass_filter.short_badge(&cfg.ui_language);
                             if cfg.has_any_map_targets {
                                 let no_pos = tr_hud(
@@ -6035,18 +6087,11 @@ pub fn spawn_native_overlay_thread(
                                     "未定位 (按M开地图)",
                                     "位置未確認 (M地図)",
                                 );
-                                center_pill_text =
-                                    Some(format!("{card} {deg_round}° · [{badge}] {no_pos}"));
-                            } else {
-                                center_pill_text =
-                                    Some(format!("{card} {deg_round}° · [{badge}] Alt+C"));
+                                center_pill_text = Some(format!("[{badge}] {no_pos}"));
                             }
                         } else if cfg.compass_markers.is_empty() {
-                            let deg_round = cur_deg.round() as i32 % 360;
-                            let card = heading_to_cardinal_i18n(cur_deg, &cfg.ui_language);
-                            let badge = cfg.compass_filter.short_badge(&cfg.ui_language);
-                            center_pill_text =
-                                Some(format!("{card} {deg_round}° · [{badge}] Alt+C"));
+                            // Zero markers -> hide cleanly rather than repainting live degrees at 60Hz
+                            center_pill_text = None;
                         } else {
                             for (item, lane_idx) in
                                 cfg.compass_markers.iter().zip(marker_lanes.iter().copied())
@@ -6115,7 +6160,8 @@ pub fn spawn_native_overlay_thread(
                             continue;
                         }
 
-                        let compass_alpha: u8 = if is_stale_heading { 172 } else { 246 };
+                        // Pass `255` on normal frames to hit `dcomp.rs` zero-copy fast path (0 CPU pixel scaling loop!)
+                        let compass_alpha: u8 = if is_stale_heading { 172 } else { 255 };
                         let mut visual_key = format!(
                             "{strip_x}:{hud_y}:{hud_w}:{hud_h}:{compass_alpha}:{}:{}:",
                             cfg.compass_filter.mode_key(),

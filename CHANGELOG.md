@@ -1,5 +1,17 @@
 # 변경 이력
 
+## v4.8.3-native (긴급 성능 핫픽스: 상단 나침반 12.8ms DXGI 동기 스톨 제거 · 3-슬롯 비동기 `DO_NOT_WAIT` 링 · 트리플 버퍼 DirectComposition · 무타깃 3D 자동 절전 `0 캡처 · 0 평면` & `SetWindowPos` 흔들림 잠금) — 2026-12-28
+
+- **3-슬롯 비동기 `D3D11_MAP_FLAG_DO_NOT_WAIT` DXGI 스테이징 링 버퍼 (`native_engine/crates/pa-capture/src/dxgi.rs`)**:
+  - 실게임 텔레메트리에서 확인된 `compass_capture_us = 12,813 µs (12.8ms)` 병목의 원인인 단일 스테이징 텍스처 동기 `ctx.Map(..., 0)` 호출을 **3-슬롯 링 버퍼 + `D3D11_MAP_FLAG_DO_NOT_WAIT`** 구조로 전면 교체했습니다.
+  - 이전 틱에 이미 GPU 복사가 끝난 슬롯을 논블로킹으로 읽고(`DXGI_ERROR_WAS_STILL_DRAWING` 시 즉시 비대기 스킵), 커서만 이동한 프레임(`LastPresentTime == 0`)은 GPU 복사 자체를 생략해 DX12 게임 파이프라인 스톨을 제거했습니다.
+- **무핑/무타깃 3D 자동 절전(`idle_no_targets`) & 정적 위치 미확인 배지 (`native_engine/crates/pa-app/src/overlay_runtime.rs`)**:
+  - `v4.8.2` 기본 `"내 핑만"` 모드에서 핑이 0개일 때도 `남 180° · [내 핑] Alt+C`가 매 1°마다 60Hz로 재업로드되며 DWM 재합성과 12.8ms 캡처 스톨을 증폭시키던 회귀를 해결했습니다. 표시할 타깃이 0건이면 즉시 **`compass_hud` 숨김 · DXGI 캡처 0회 · DWM 평면 0개(`0.00%` 부하)**로 절전하며, 핑 추가 또는 `Alt+C` 전환 시 즉시 깨어납니다.
+  - `!player_pos_known` 시에도 실시간 각도 숫자 대신 정적 배지(`[{모드}] 내 위치 미확인(M 지도)`)를 1회만 업로드해 회전 중 재업로드를 0회로 낮췄습니다.
+- **트리플 버퍼 DirectComposition(`BufferCount=3`) · `opacity=255` 제로카피 · `last_baseline_y` 4px 잠금 (`pa-compositor/src/{dcomp.rs,lib.rs}`, `overlay_runtime.rs`)**:
+  - `dcomp.rs` 플립 스왑체인을 `BufferCount: 2 → 3`으로 확장해 `compass_submit_us = 3.2 ms` 플립 큐 대기를 해소했고, 정상 프레임 `opacity=255`로 `dcomp.rs`의 250KB+ CPU 스칼라 스케일 루프를 우회했습니다.
+  - `last_baseline_y`에 `>= 4px` 히스테리시스 데드밴드를 적용해 `±1px` 흔들림으로 매 프레임 `SetWindowPos(HWND_TOPMOST)`가 호출되어 Windows 11 Independent Flip이 깨지던 현상을 차단했고, `set_capture_rois` 동일 ROI 조기 반환을 추가했습니다.
+
 ## v4.8.2-native (상단 나침반 HUD 4단계 필터 순환 `Alt+C` · 2종 이상 자동 2단 레인 분리 · 기본 `내 핑만` 깔끔 시작 & 웹 개별 체크박스 3종) — 2026-12-28
 
 - **상단 방향 HUD 기본 `내 핑만` 정돈 & `Alt+C` 4단계 인게임 순환 (`native_engine/crates/pa-app/src/overlay_runtime.rs`)**:

@@ -19,12 +19,14 @@ use windows::Win32::Graphics::Direct3D::{
 use windows::Win32::Graphics::Direct3D11::{
     D3D11CreateDevice, ID3D11Device, ID3D11DeviceContext, ID3D11Texture2D, D3D11_BOX,
     D3D11_CPU_ACCESS_READ, D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_MAPPED_SUBRESOURCE,
-    D3D11_MAP_READ, D3D11_SDK_VERSION, D3D11_TEXTURE2D_DESC, D3D11_USAGE_STAGING,
+    D3D11_MAP_FLAG_DO_NOT_WAIT, D3D11_MAP_READ, D3D11_SDK_VERSION, D3D11_TEXTURE2D_DESC,
+    D3D11_USAGE_STAGING,
 };
 use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC};
 use windows::Win32::Graphics::Dxgi::{
     CreateDXGIFactory1, IDXGIFactory1, IDXGIOutput1, IDXGIOutputDuplication,
-    DXGI_ERROR_ACCESS_LOST, DXGI_ERROR_WAIT_TIMEOUT, DXGI_OUTDUPL_FRAME_INFO,
+    DXGI_ERROR_ACCESS_LOST, DXGI_ERROR_WAIT_TIMEOUT, DXGI_ERROR_WAS_STILL_DRAWING,
+    DXGI_OUTDUPL_FRAME_INFO,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -37,17 +39,24 @@ pub enum DxgiCaptureStatus {
     FallbackNeeded,
 }
 
+const RING_SLOTS: usize = 3;
+
 pub struct DxgiRoiCapturer {
     d3d_device: Option<ID3D11Device>,
     d3d_ctx: Option<ID3D11DeviceContext>,
     dupl: Option<IDXGIOutputDuplication>,
     monitor_bounds: ScreenRect,
-    staging: Option<ID3D11Texture2D>,
+    /// 3-slot asynchronous staging ring buffer (`DO_NOT_WAIT`): eliminates 12ms+ synchronous
+    /// GPU->CPU pipeline stalls while capturing live DX12 games.
+    staging_ring: [Option<ID3D11Texture2D>; RING_SLOTS],
+    ring_filled: [bool; RING_SLOTS],
+    ring_write_idx: usize,
     staging_w: u32,
     staging_h: u32,
     retry_after: Instant,
     pub total_fresh: u64,
     pub total_unchanged: u64,
+    pub total_still_drawing_skips: u64,
     pub total_fallbacks: u64,
     pub total_access_lost: u64,
     pub last_error: Option<String>,
@@ -66,12 +75,15 @@ impl DxgiRoiCapturer {
             d3d_ctx: None,
             dupl: None,
             monitor_bounds: ScreenRect { x: 0, y: 0, w: 0, h: 0 },
-            staging: None,
+            staging_ring: [None, None, None],
+            ring_filled: [false; RING_SLOTS],
+            ring_write_idx: 0,
             staging_w: 0,
             staging_h: 0,
             retry_after: Instant::now() - Duration::from_secs(10),
             total_fresh: 0,
             total_unchanged: 0,
+            total_still_drawing_skips: 0,
             total_fallbacks: 0,
             total_access_lost: 0,
             last_error: None,
@@ -84,7 +96,9 @@ impl DxgiRoiCapturer {
 
     pub fn reset(&mut self) {
         self.dupl = None;
-        self.staging = None;
+        self.staging_ring = [None, None, None];
+        self.ring_filled = [false; RING_SLOTS];
+        self.ring_write_idx = 0;
         self.staging_w = 0;
         self.staging_h = 0;
         self.d3d_ctx = None;
@@ -178,7 +192,7 @@ impl DxgiRoiCapturer {
     }
 
     fn ensure_staging(&mut self, w: u32, h: u32) -> Result<(), String> {
-        if self.staging.is_some() && self.staging_w == w && self.staging_h == h {
+        if self.staging_ring[0].is_some() && self.staging_w == w && self.staging_h == h {
             return Ok(());
         }
         let dev = self.d3d_device.as_ref().ok_or("D3D11 device missing")?;
@@ -197,12 +211,18 @@ impl DxgiRoiCapturer {
             CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32,
             MiscFlags: 0,
         };
-        let mut tex_opt: Option<ID3D11Texture2D> = None;
-        unsafe {
-            dev.CreateTexture2D(&desc, None, Some(&mut tex_opt))
-                .map_err(|e| format!("CreateTexture2D(staging {w}x{h}) failed: {e}"))?;
+        let mut ring: [Option<ID3D11Texture2D>; RING_SLOTS] = [None, None, None];
+        for slot in &mut ring {
+            let mut tex_opt: Option<ID3D11Texture2D> = None;
+            unsafe {
+                dev.CreateTexture2D(&desc, None, Some(&mut tex_opt))
+                    .map_err(|e| format!("CreateTexture2D(staging {w}x{h}) failed: {e}"))?;
+            }
+            *slot = tex_opt;
         }
-        self.staging = tex_opt;
+        self.staging_ring = ring;
+        self.ring_filled = [false; RING_SLOTS];
+        self.ring_write_idx = 0;
         self.staging_w = w;
         self.staging_h = h;
         Ok(())
@@ -243,60 +263,118 @@ impl DxgiRoiCapturer {
             let mut info = DXGI_OUTDUPL_FRAME_INFO::default();
             let mut res_opt = None;
             let acq = dupl.AcquireNextFrame(0, &mut info, &mut res_opt);
-            if let Err(err) = acq {
-                if err.code() == DXGI_ERROR_WAIT_TIMEOUT {
-                    self.total_unchanged += 1;
-                    return DxgiCaptureStatus::Unchanged;
+            let mut submitted_new_copy = false;
+            match acq {
+                Ok(()) => {
+                    // Skip cursor-only updates (`LastPresentTime == 0`) with 0 GPU copies
+                    if info.LastPresentTime != 0 {
+                        if let Some(desktop_res) = res_opt {
+                            if let Ok(desktop_tex) = desktop_res.cast::<ID3D11Texture2D>() {
+                                let src_box = D3D11_BOX {
+                                    left: rel_x as u32,
+                                    top: rel_y as u32,
+                                    front: 0,
+                                    right: (rel_x as u32) + w,
+                                    bottom: (rel_y as u32) + h,
+                                    back: 1,
+                                };
+                                let ctx = self.d3d_ctx.as_ref().unwrap();
+                                let write_slot = self.ring_write_idx;
+                                let staging = self.staging_ring[write_slot].as_ref().unwrap();
+                                ctx.CopySubresourceRegion(
+                                    staging,
+                                    0,
+                                    0,
+                                    0,
+                                    0,
+                                    &desktop_tex,
+                                    0,
+                                    Some(&src_box),
+                                );
+                                self.ring_filled[write_slot] = true;
+                                self.ring_write_idx = (write_slot + 1) % RING_SLOTS;
+                                submitted_new_copy = true;
+                            }
+                        }
+                    }
+                    let _ = dupl.ReleaseFrame();
                 }
-                if err.code() == DXGI_ERROR_ACCESS_LOST {
-                    self.total_access_lost += 1;
-                    self.reset();
-                    self.retry_after = Instant::now() + Duration::from_millis(800);
+                Err(err) => {
+                    if err.code() == DXGI_ERROR_WAIT_TIMEOUT {
+                        // Even when no brand-new desktop frame arrived this tick, drain a previously
+                        // queued ring slot if one is still waiting to be read back!
+                        if !self.ring_filled.iter().any(|&f| f) {
+                            self.total_unchanged += 1;
+                            return DxgiCaptureStatus::Unchanged;
+                        }
+                    } else {
+                        if err.code() == DXGI_ERROR_ACCESS_LOST {
+                            self.total_access_lost += 1;
+                            self.reset();
+                            self.retry_after = Instant::now() + Duration::from_millis(800);
+                        }
+                        self.last_error = Some(format!("AcquireNextFrame: {err}"));
+                        self.total_fallbacks += 1;
+                        return DxgiCaptureStatus::FallbackNeeded;
+                    }
                 }
-                self.last_error = Some(format!("AcquireNextFrame: {err}"));
-                self.total_fallbacks += 1;
-                return DxgiCaptureStatus::FallbackNeeded;
             }
 
-            let Some(desktop_res) = res_opt else {
-                let _ = dupl.ReleaseFrame();
+            // Probe completed ring slots newest-first WITHOUT EVER BLOCKING the GPU pipeline!
+            // `last_written` was just queued on this call (`(ring_write_idx + 2) % 3`);
+            // `prev_1` (`(ring_write_idx + 1) % 3`) was queued 1 poll ago and is already finished on GPU.
+            let ctx = self.d3d_ctx.as_ref().unwrap();
+            let last_written = (self.ring_write_idx + RING_SLOTS - 1) % RING_SLOTS;
+            let prev_1 = (self.ring_write_idx + RING_SLOTS - 2) % RING_SLOTS;
+            let prev_2 = self.ring_write_idx;
+            let probe_order = if submitted_new_copy {
+                [prev_1, prev_2, last_written]
+            } else {
+                [last_written, prev_1, prev_2]
+            };
+
+            let mut read_slot_opt: Option<(usize, D3D11_MAPPED_SUBRESOURCE)> = None;
+            let mut saw_still_drawing = false;
+            for &si in &probe_order {
+                if !self.ring_filled[si] {
+                    continue;
+                }
+                let staging = self.staging_ring[si].as_ref().unwrap();
+                let mut mapped = D3D11_MAPPED_SUBRESOURCE {
+                    pData: null_mut(),
+                    RowPitch: 0,
+                    DepthPitch: 0,
+                };
+                match ctx.Map(
+                    staging,
+                    0,
+                    D3D11_MAP_READ,
+                    D3D11_MAP_FLAG_DO_NOT_WAIT.0 as u32,
+                    Some(&mut mapped),
+                ) {
+                    Ok(()) => {
+                        read_slot_opt = Some((si, mapped));
+                        break;
+                    }
+                    Err(e) if e.code() == DXGI_ERROR_WAS_STILL_DRAWING => {
+                        saw_still_drawing = true;
+                        continue;
+                    }
+                    Err(e) => {
+                        self.last_error = Some(format!("Staging Map failed: {e}"));
+                        self.total_fallbacks += 1;
+                        return DxgiCaptureStatus::FallbackNeeded;
+                    }
+                }
+            }
+
+            let Some((read_idx, mapped)) = read_slot_opt else {
+                if saw_still_drawing {
+                    self.total_still_drawing_skips += 1;
+                }
                 self.total_unchanged += 1;
                 return DxgiCaptureStatus::Unchanged;
             };
-
-            let desktop_tex_res: Result<ID3D11Texture2D, _> = desktop_res.cast();
-            let Ok(desktop_tex) = desktop_tex_res else {
-                let _ = dupl.ReleaseFrame();
-                self.total_fallbacks += 1;
-                return DxgiCaptureStatus::FallbackNeeded;
-            };
-
-            let src_box = D3D11_BOX {
-                left: rel_x as u32,
-                top: rel_y as u32,
-                front: 0,
-                right: (rel_x as u32) + w,
-                bottom: (rel_y as u32) + h,
-                back: 1,
-            };
-
-            let ctx = self.d3d_ctx.as_ref().unwrap();
-            let staging = self.staging.as_ref().unwrap();
-            // Pure GPU-side copy of ONLY the tiny ROI subrect (e.g. 883x86 compass strip)
-            ctx.CopySubresourceRegion(staging, 0, 0, 0, 0, &desktop_tex, 0, Some(&src_box));
-            let _ = dupl.ReleaseFrame();
-
-            // Read back the tiny staging texture into tight BGR24
-            let mut mapped = D3D11_MAPPED_SUBRESOURCE {
-                pData: null_mut(),
-                RowPitch: 0,
-                DepthPitch: 0,
-            };
-            if let Err(e) = ctx.Map(staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped)) {
-                self.last_error = Some(format!("Staging Map failed: {e}"));
-                self.total_fallbacks += 1;
-                return DxgiCaptureStatus::FallbackNeeded;
-            }
 
             let w_us = w as usize;
             let h_us = h as usize;
@@ -317,7 +395,16 @@ impl DxgiRoiCapturer {
                     drow[di + 2] = srow[si + 2];
                 }
             }
+            let staging = self.staging_ring[read_idx].as_ref().unwrap();
             ctx.Unmap(staging, 0);
+            // Consume this slot (and any older stale slot) so we never re-read an old frame
+            self.ring_filled[read_idx] = false;
+            if read_idx == prev_1 {
+                self.ring_filled[prev_2] = false;
+            } else if read_idx == last_written {
+                self.ring_filled[prev_1] = false;
+                self.ring_filled[prev_2] = false;
+            }
             self.total_fresh += 1;
             DxgiCaptureStatus::Fresh
         }

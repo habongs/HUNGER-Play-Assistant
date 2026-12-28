@@ -475,6 +475,13 @@ impl NativeCompositor {
     }
 
     pub fn set_capture_rois(&mut self, rois: Vec<CaptureRoiSpec>) {
+        if self.active_rois.len() == rois.len()
+            && self.active_rois.iter().zip(rois.iter()).all(|(a, b)| {
+                a.roi_id == b.roi_id && a.x == b.x && a.y == b.y && a.w == b.w && a.h == b.h
+            })
+        {
+            return;
+        }
         self.active_rois = rois;
         unsafe {
             for layer in self.layers.values_mut() {
