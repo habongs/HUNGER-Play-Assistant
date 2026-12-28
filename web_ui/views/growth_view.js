@@ -1105,17 +1105,43 @@ export function renderGrowthView(root, ctx) {
 
   root.querySelector("#btn-save-prof")?.addEventListener("click", async () => {
     try {
+      const parseStrictProfLevel = (rawVal, slotLabel) => {
+        const s = String(rawVal ?? "").trim();
+        if (!s || !/^\d+$/.test(s)) {
+          return { ok: false, error: `${slotLabel} 기술 레벨을 1~300 사이의 정수로 입력하세요.` };
+        }
+        const num = Number(s);
+        if (!Number.isInteger(num) || num < 1 || num > 300) {
+          return { ok: false, error: `${slotLabel} 기술 레벨은 1~300 사이여야 합니다 (입력값: ${s}).` };
+        }
+        return { ok: true, level: num };
+      };
+
       const n1 = (document.getElementById("prof-slot1-name")?.value || "").trim();
-      const l1 = Math.max(1, Math.min(300, Math.round(Number(document.getElementById("prof-slot1-lvl")?.value || 1))));
+      const rawL1 = document.getElementById("prof-slot1-lvl")?.value;
       const n2 = (document.getElementById("prof-slot2-name")?.value || "").trim();
-      const l2 = Math.max(1, Math.min(300, Math.round(Number(document.getElementById("prof-slot2-lvl")?.value || 1))));
+      const rawL2 = document.getElementById("prof-slot2-lvl")?.value;
       if (n1 && n2 && n1 === n2) {
         toast("동일한 직업을 주 직업과 보조 직업에 중복 지정할 수 없습니다. 서로 다른 직업을 선택하세요.", "err");
         return;
       }
       const professions = [];
-      if (n1) professions.push({ name: n1, level: l1 });
-      if (n2) professions.push({ name: n2, level: l2 });
+      if (n1) {
+        const v1 = parseStrictProfLevel(rawL1, "직업 1");
+        if (!v1.ok) {
+          toast(v1.error, "err");
+          return;
+        }
+        professions.push({ name: n1, level: v1.level });
+      }
+      if (n2) {
+        const v2 = parseStrictProfLevel(rawL2, "직업 2");
+        if (!v2.ok) {
+          toast(v2.error, "err");
+          return;
+        }
+        professions.push({ name: n2, level: v2.level });
+      }
       const payload = professions.length
         ? { professions, replace_slots: true }
         : { professions: [], replace_slots: true, clear_all: true };

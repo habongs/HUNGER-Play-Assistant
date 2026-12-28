@@ -1081,64 +1081,138 @@ fn dispatch_api(
                     }
                 }
             } else {
-                let has_legacy_keys = body.get("primary_profession").is_some()
-                    || body.get("secondary_profession").is_some();
+                let has_p1_key = body.get("primary_profession").is_some();
+                let has_p2_key = body.get("secondary_profession").is_some();
+                let has_l1_key = body.get("primary_prof_level").is_some();
+                let has_l2_key = body.get("secondary_prof_level").is_some();
+                let has_legacy_keys = has_p1_key || has_p2_key || has_l1_key || has_l2_key;
                 if !has_legacy_keys && !clear_all {
                     return (
                         400,
                         json!({"ok": false, "error": "변경할 직업 정보(professions 배열 또는 primary_profession)가 없습니다."}),
                     );
                 }
-                let p1_raw = body
-                    .get("primary_profession")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .trim();
+                if let Some(v) = body.get("primary_profession") {
+                    if !v.is_string() && !v.is_null() {
+                        return (
+                            400,
+                            json!({"ok": false, "error": "primary_profession 값은 문자열이어야 합니다."}),
+                        );
+                    }
+                }
+                if let Some(v) = body.get("secondary_profession") {
+                    if !v.is_string() && !v.is_null() {
+                        return (
+                            400,
+                            json!({"ok": false, "error": "secondary_profession 값은 문자열이어야 합니다."}),
+                        );
+                    }
+                }
                 let l1 = match parse_opt_level(body.get("primary_prof_level")) {
                     Ok(v) => v,
                     Err(err_resp) => return err_resp,
                 };
-                let p2_raw = body
-                    .get("secondary_profession")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .trim();
                 let l2 = match parse_opt_level(body.get("secondary_prof_level")) {
                     Ok(v) => v,
                     Err(err_resp) => return err_resp,
                 };
-                let p1 = if p1_raw.is_empty() {
-                    String::new()
-                } else if let Some(c) = resolve_prof_name(p1_raw) {
-                    c
+
+                let cur = st.active_profile();
+                let cur_p1 = cur.primary_profession.trim().to_lowercase();
+                let cur_l1 = cur.primary_prof_level.clamp(1, 300);
+                let cur_p2 = cur.secondary_profession.trim().to_lowercase();
+                let cur_l2 = cur.secondary_prof_level.clamp(1, 300);
+
+                let (eff_p1, eff_l1) = if clear_all && !has_p1_key && !has_p2_key {
+                    (String::new(), None)
+                } else if has_p1_key {
+                    let p1_raw = body
+                        .get("primary_profession")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .trim();
+                    if p1_raw.is_empty() {
+                        if has_l1_key && l1.is_some() {
+                            return (
+                                400,
+                                json!({"ok": false, "error": "주 직업이 비어 있는 상태에서 primary_prof_level만 지정할 수 없습니다."}),
+                            );
+                        }
+                        (String::new(), None)
+                    } else if let Some(c) = resolve_prof_name(p1_raw) {
+                        (c, l1)
+                    } else {
+                        return (
+                            400,
+                            json!({"ok": false, "error": format!("알 수 없는 주 직업입니다: '{p1_raw}'")}),
+                        );
+                    }
+                } else if cur_p1.is_empty() {
+                    if has_l1_key && l1.is_some() {
+                        return (
+                            400,
+                            json!({"ok": false, "error": "장착된 주 직업이 없어 primary_prof_level만 갱신할 수 없습니다."}),
+                        );
+                    }
+                    (String::new(), None)
                 } else {
-                    return (
-                        400,
-                        json!({"ok": false, "error": format!("알 수 없는 주 직업입니다: '{p1_raw}'")}),
-                    );
+                    (cur_p1.clone(), Some(l1.unwrap_or(cur_l1)))
                 };
-                let p2 = if p2_raw.is_empty() {
-                    String::new()
-                } else if let Some(c) = resolve_prof_name(p2_raw) {
-                    c
+
+                let (eff_p2, eff_l2) = if clear_all && !has_p1_key && !has_p2_key {
+                    (String::new(), None)
+                } else if has_p2_key {
+                    let p2_raw = body
+                        .get("secondary_profession")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .trim();
+                    if p2_raw.is_empty() {
+                        if has_l2_key && l2.is_some() {
+                            return (
+                                400,
+                                json!({"ok": false, "error": "보조 직업이 비어 있는 상태에서 secondary_prof_level만 지정할 수 없습니다."}),
+                            );
+                        }
+                        (String::new(), None)
+                    } else if let Some(c) = resolve_prof_name(p2_raw) {
+                        (c, l2)
+                    } else {
+                        return (
+                            400,
+                            json!({"ok": false, "error": format!("알 수 없는 보조 직업입니다: '{p2_raw}'")}),
+                        );
+                    }
+                } else if cur_p2.is_empty() {
+                    if has_l2_key && l2.is_some() {
+                        return (
+                            400,
+                            json!({"ok": false, "error": "장착된 보조 직업이 없어 secondary_prof_level만 갱신할 수 없습니다."}),
+                        );
+                    }
+                    (String::new(), None)
                 } else {
-                    return (
-                        400,
-                        json!({"ok": false, "error": format!("알 수 없는 보조 직업입니다: '{p2_raw}'")}),
-                    );
+                    (cur_p2.clone(), Some(l2.unwrap_or(cur_l2)))
                 };
-                if !p1.is_empty() && p1 == p2 {
+
+                if !eff_p1.is_empty() && eff_p1 == eff_p2 {
                     return (
                         400,
                         json!({"ok": false, "error": "동일한 직업을 2개 슬롯에 중복 지정할 수 없습니다."}),
                     );
                 }
                 let mut obs = Vec::new();
-                if !p1.is_empty() {
-                    obs.push(pa_db::ProfessionObs { name: p1, level: l1 });
+                if !eff_p1.is_empty() {
+                    obs.push(pa_db::ProfessionObs {
+                        name: eff_p1,
+                        level: eff_l1,
+                    });
                 }
-                if !p2.is_empty() {
-                    obs.push(pa_db::ProfessionObs { name: p2, level: l2 });
+                if !eff_p2.is_empty() {
+                    obs.push(pa_db::ProfessionObs {
+                        name: eff_p2,
+                        level: eff_l2,
+                    });
                 }
                 if obs.is_empty() && !clear_all {
                     return (

@@ -26,8 +26,8 @@ REPO_ROOT = Path(__file__).resolve().parent
 
 class V480I18nPortAndFeedbackTests(unittest.TestCase):
     def test_version_and_default_port_39421(self) -> None:
-        self.assertEqual((REPO_ROOT / "VERSION").read_text(encoding="utf-8").strip(), "4.8.11")
-        self.assertEqual(APP_VERSION, "4.8.11")
+        self.assertEqual((REPO_ROOT / "VERSION").read_text(encoding="utf-8").strip(), "4.8.12")
+        self.assertEqual(APP_VERSION, "4.8.12")
         self.assertEqual(game_pack.DEFAULT_PORT, 39421)
         self.assertEqual(game_pack.LEGACY_DEFAULT_PORT, 4173)
         self.assertEqual(FEEDBACK_EMAIL, "gasigogi14@gmail.com")
@@ -81,7 +81,7 @@ class V480I18nPortAndFeedbackTests(unittest.TestCase):
                 try:
                     svc = AssistantAPIService(store, launcher_config_path=cfg_path)
                     h = svc.health()
-                    self.assertEqual(h["version"], "4.8.11")
+                    self.assertEqual(h["version"], "4.8.12")
                     self.assertEqual(h["product"], "play_assistant")
                     self.assertEqual(h["port"], 39421)
                     self.assertEqual(h["ui_language"], "ko")
@@ -156,7 +156,7 @@ class V480I18nPortAndFeedbackTests(unittest.TestCase):
         self.assertIn("pub fn localize_tier_badge", rec_rs)
         self.assertIn("pub fn localize_hover_verdict", rec_rs)
         self.assertIn("pub fn evaluate_full_bag_swap_lang", rec_rs)
-        self.assertIn('pub const ENGINE_VERSION: &str = "4.8.11-native";', st_rs)
+        self.assertIn('pub const ENGINE_VERSION: &str = "4.8.12-native";', st_rs)
         self.assertIn('pub const FEEDBACK_EMAIL: &str = "gasigogi14@gmail.com";', st_rs)
         self.assertIn('pub const FEEDBACK_DISCORD: &str = "thirty30.";', st_rs)
         self.assertIn('"--lang"', main_rs)
@@ -202,7 +202,7 @@ class V480I18nPortAndFeedbackTests(unittest.TestCase):
             self.assertEqual(st_res.returncode, 0, f"stdout={st_res.stdout} stderr={st_res.stderr}")
             payload = json.loads(st_res.stdout.strip())
             self.assertTrue(payload["ok"])
-            self.assertEqual(payload["version"], "4.8.11")
+            self.assertEqual(payload["version"], "4.8.12")
             self.assertEqual(payload["port"], 39421)
             self.assertEqual(payload["languages"], ["ko", "en", "zh", "ja"])
             self.assertTrue(payload["has_main_exe"])
@@ -325,6 +325,52 @@ class V480I18nPortAndFeedbackTests(unittest.TestCase):
             )
             self.assertNotEqual(dr_nolist.returncode, 0)
             self.assertFalse(json.loads(dr_nolist.stdout.strip())["ok"])
+
+    def test_v4812_profession_ui_strict_level_and_partial_legacy_merge(self) -> None:
+        growth_js = (REPO_ROOT / "web_ui" / "views" / "growth_view.js").read_text(encoding="utf-8")
+        self.assertIn("parseStrictProfLevel", growth_js)
+        self.assertNotIn("Number(val || 1)", growth_js)
+        self.assertIn("/^\\d+$/", growth_js)
+
+        with tempfile.TemporaryDirectory() as td:
+            db_path = Path(td) / "test_v4812_prof.sqlite3"
+            cfg_path = Path(td) / "launcher_config.json"
+            with mock.patch.object(game_pack, "default_launcher_config_path", return_value=cfg_path):
+                store = Store(str(db_path))
+                try:
+                    svc = AssistantAPIService(store, launcher_config_path=cfg_path)
+                    svc.save_profession_entry(
+                        {
+                            "professions": [
+                                {"name": "scavenger", "level": 40},
+                                {"name": "outfitter", "level": 72},
+                            ],
+                            "replace_slots": True,
+                        }
+                    )
+                    # Partial legacy update MUST preserve primary slot ("scavenger", 40)!
+                    svc.save_profession_entry({"secondary_profession": "outfitter", "secondary_prof_level": 73})
+                    act = store.profiles.active()
+                    self.assertEqual(act.primary_profession, "scavenger")
+                    self.assertEqual(act.primary_prof_level, 40)
+                    self.assertEqual(act.secondary_profession, "outfitter")
+                    self.assertEqual(act.secondary_prof_level, 73)
+
+                    # Invalid / duplicate / empty requests MUST raise ValueError and leave DB untouched!
+                    for bad in (
+                        {},
+                        {"professions": []},
+                        {"professions": [{"name": "scavenger", "level": 0}]},
+                        {"secondary_profession": "scavenger", "secondary_prof_level": 50},
+                        {"primary_profession": "", "secondary_profession": ""},
+                    ):
+                        with self.assertRaises(ValueError, msg=f"Expected ValueError for {bad}"):
+                            svc.save_profession_entry(bad)
+                    act2 = store.profiles.active()
+                    self.assertEqual((act2.primary_profession, act2.primary_prof_level), ("scavenger", 40))
+                    self.assertEqual((act2.secondary_profession, act2.secondary_prof_level), ("outfitter", 73))
+                finally:
+                    store.db.close()
 
 
 if __name__ == "__main__":

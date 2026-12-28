@@ -765,6 +765,65 @@ impl NativeIconLibrary {
         (max_raw_dot, high_dot_chroma_rejected)
     }
 
+    fn match_wide_core(
+        &self,
+        bgr: &[u8],
+        w: usize,
+        h: usize,
+        is_hover: bool,
+    ) -> Option<IconMatchResult> {
+        if self.wide_templates.is_empty() {
+            return None;
+        }
+        // Canonical 164x80 normalization + fallback-only ±2..3px shift recovery for QHD/4K wide slots
+        let patch_wide = if w == 164 && h == 80 {
+            bgr[..164 * 80 * 3].to_vec()
+        } else {
+            resize_bgr_area(bgr, w, h, 164, 80)
+        };
+        let resized = resize_bgr_area(&patch_wide, 164, 80, self.wide_w, self.wide_h);
+        let (q_raw, q_unit) =
+            extract_fused_features(&resized, self.wide_w, self.wide_h, &self.wide_mask)?;
+        let mut scores: HashMap<&str, (f32, f32)> = HashMap::new();
+        let mut raw_dots: HashMap<&str, f32> = HashMap::new();
+        let (center_raw_dot, chroma_rej) = Self::score_bank(
+            &self.wide_templates,
+            &q_raw,
+            &q_unit,
+            is_hover,
+            0.0,
+            &mut scores,
+            &mut raw_dots,
+        );
+        if chroma_rej {
+            self.stat_chroma_rejects.fetch_add(1, AtomicOrdering::Relaxed);
+        }
+        let best_unshifted = scores.values().map(|v| v.0).fold(0.0f32, f32::max);
+        if best_unshifted >= 0.86 {
+            self.stat_center_hits.fetch_add(1, AtomicOrdering::Relaxed);
+        } else if center_raw_dot >= 0.20 && !(best_unshifted < 0.72 && chroma_rej) {
+            self.stat_shift_retries.fetch_add(1, AtomicOrdering::Relaxed);
+            for &(dx, dy) in &[(0, -2), (0, 2), (-2, 0), (2, 0), (0, -3), (0, 3)] {
+                let sh_w = shift_patch_rect(&patch_wide, 164, 80, dx, dy);
+                let sh_res = resize_bgr_area(&sh_w, 164, 80, self.wide_w, self.wide_h);
+                if let Some((sr, su)) =
+                    extract_fused_features(&sh_res, self.wide_w, self.wide_h, &self.wide_mask)
+                {
+                    let _ = Self::score_bank(
+                        &self.wide_templates,
+                        &sr,
+                        &su,
+                        is_hover,
+                        0.010,
+                        &mut scores,
+                        &mut raw_dots,
+                    );
+                }
+            }
+        }
+        self.finalize_ranked_scores(scores, &raw_dots)
+    }
+
     pub fn match_patch(&self, bgr: &[u8], w: usize, h: usize) -> Option<IconMatchResult> {
         self.match_patch_ex(bgr, w, h, false)
     }
@@ -776,56 +835,47 @@ impl NativeIconLibrary {
         self.stat_queries.fetch_add(1, AtomicOrdering::Relaxed);
         let is_wide = (w as f32 / h as f32) >= 1.45;
         if is_wide {
-            if self.wide_templates.is_empty() {
+            let base = self.match_wide_core(bgr, w, h, is_hover);
+            if is_hover {
+                return base;
+            }
+            let Some(ref base_res) = base else {
                 return None;
-            }
-            // Canonical 164x80 normalization + fallback-only ±2..3px shift recovery for QHD/4K wide slots
-            let patch_wide = if w == 164 && h == 80 {
-                bgr[..164 * 80 * 3].to_vec()
-            } else {
-                resize_bgr_area(bgr, w, h, 164, 80)
             };
-            let resized = resize_bgr_area(&patch_wide, 164, 80, self.wide_w, self.wide_h);
-            let (q_raw, q_unit) =
-                extract_fused_features(&resized, self.wide_w, self.wide_h, &self.wide_mask)?;
-            let mut scores: HashMap<&str, (f32, f32)> = HashMap::new();
-            let mut raw_dots: HashMap<&str, f32> = HashMap::new();
-            let (center_raw_dot, chroma_rej) = Self::score_bank(
-                &self.wide_templates,
-                &q_raw,
-                &q_unit,
-                is_hover,
-                0.0,
-                &mut scores,
-                &mut raw_dots,
-            );
-            if chroma_rej {
-                self.stat_chroma_rejects.fetch_add(1, AtomicOrdering::Relaxed);
+            // Keep all already-confirmed wide slots untouched; probe native ±1px horizontal shifts
+            // ONLY on unconfirmed wide slots and require strict 3-position same-ID consensus.
+            if !base_res.uncertain || base_res.ambiguous_scroll {
+                return base;
             }
-            let best_unshifted = scores.values().map(|v| v.0).fold(0.0f32, f32::max);
-            if best_unshifted >= 0.86 {
-                self.stat_center_hits.fetch_add(1, AtomicOrdering::Relaxed);
-            } else if center_raw_dot >= 0.20 && !(best_unshifted < 0.72 && chroma_rej) {
-                self.stat_shift_retries.fetch_add(1, AtomicOrdering::Relaxed);
-                for &(dx, dy) in &[(0, -2), (0, 2), (-2, 0), (2, 0), (0, -3), (0, 3)] {
-                    let sh_w = shift_patch_rect(&patch_wide, 164, 80, dx, dy);
-                    let sh_res = resize_bgr_area(&sh_w, 164, 80, self.wide_w, self.wide_h);
-                    if let Some((sr, su)) =
-                        extract_fused_features(&sh_res, self.wide_w, self.wide_h, &self.wide_mask)
+            let sh_left = shift_patch_rect(bgr, w, h, 1, 0);
+            let sh_right = shift_patch_rect(bgr, w, h, -1, 0);
+            let left_opt = self.match_wide_core(&sh_left, w, h, false);
+            let right_opt = self.match_wide_core(&sh_right, w, h, false);
+            let same_id_left = left_opt
+                .as_ref()
+                .is_some_and(|m| m.item_id == base_res.item_id);
+            let same_id_right = right_opt
+                .as_ref()
+                .is_some_and(|m| m.item_id == base_res.item_id);
+            if same_id_left && same_id_right {
+                let mut best_confirmed: Option<IconMatchResult> = None;
+                for cand in [left_opt, right_opt].into_iter().flatten() {
+                    if !cand.uncertain
+                        && !cand.ambiguous_scroll
+                        && cand.item_id == base_res.item_id
+                        && cand.score >= 0.785
+                        && best_confirmed
+                            .as_ref()
+                            .is_none_or(|prev| cand.score > prev.score)
                     {
-                        let _ = Self::score_bank(
-                            &self.wide_templates,
-                            &sr,
-                            &su,
-                            is_hover,
-                            0.010,
-                            &mut scores,
-                            &mut raw_dots,
-                        );
+                        best_confirmed = Some(cand);
                     }
                 }
+                if let Some(confirmed) = best_confirmed {
+                    return Some(confirmed);
+                }
             }
-            return self.finalize_ranked_scores(scores, &raw_dots);
+            return base;
         }
 
         // Canonical 80x80 normalization (matches Python `normalize_slot`)

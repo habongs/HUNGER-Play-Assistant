@@ -1288,3 +1288,16 @@ PASS: Standalone Packaging, 4-Pack CLI Smoke & Live Deployed Port 39421 Verifica
 - Default Silent Upgrade (`PlayAssistant_Native_Setup.exe --silent --no-launch --lang ko`): `ExitCode=0` in `2,045 ms`, `GET /api/health` -> `version=4.8.11-native, product=play_assistant, port=39421, status=ok`.
 NOT YET MEASURED / LIVE-VERIFIED IN REAL GAMEPLAY:
 - Native physical `2560x1440` QHD gameplay screenshots (vs rescaled `1920x1080` frames), remaining unlearned catalog icons beyond the 352 preloaded starter items, and live PresentMon / CapFrameX A/B frame-time (`1% Low` / `p99`) comparison.
+
+v4.8.12-native — `docs/validation/v4.8.11` Follow-Up Fixes (Office PC Source Patch & Compile/Syntax Check — Pending Home Gaming PC Release Build & 71-Image/Playwright Harness Re-Run) (2026-12-29 KST)
+SCOPE:
+- Applied the 3 follow-up fixes from `docs/validation/v4.8.11/README.md`:
+  1. `web_ui/views/growth_view.js`: replaced silent `Number(val || 1)` clamping in `#btn-save-prof` with strict `parseStrictProfLevel` (`1..=300` integer check) so blank `""` or `"0"` aborts without sending `POST /api/professions` and never overwrites existing levels to `1`.
+  2. `native_engine/crates/pa-app/src/http_api.rs` & `core/api_service.py`: merged partial legacy `POST /api/professions` payloads (e.g. `{"secondary_profession": "outfitter", "secondary_prof_level": 73}`) with the active profile's omitted slot instead of wiping `primary_profession`, while rejecting merged duplicates, empty-all without `clear_all=true`, and invalid levels (`400`).
+  3. `native_engine/crates/pa-vision/src/{grid.rs,matcher.rs}`: replaced unordered `HashSet` seed iteration & leading-16 DFS sampling in `detect_left_lattice` with sorted `BTreeSet` + 16 evenly-strided samples across `comp`, and added uncertain-only native `±1px` horizontal 3-position (`-1, 0, +1`) same-ID consensus for wide slots while keeping all already-confirmed wide slots untouched.
+PASS (Office PC Lightweight Compile & Architecture Sanity):
+- `node --check web_ui/views/growth_view.js`: PASS.
+- `cargo check --manifest-path native_engine/Cargo.toml`: PASS (`0` errors, `0` warnings).
+- `python -m compileall -q -l .` & `test_native_sidecar_engine` + `test_v480_i18n_port_and_feedback`: PASS (`0` forbidden game-domain strings in `.rs`).
+NOT EXECUTED ON OFFICE PC (Scheduled for Home Gaming PC with Local Map PNGs, 71 Screenshots & `.locres` Archives):
+- `build_tools/build_native_exe.py` standalone release packaging (`PlayAssistant_v4.8.12_Release.zip`), `test_phase_c_pure_native_engine`, and `docs/validation/v4.8.11/harness/run.py` (`release` + `replay` + `repeat`).

@@ -1572,9 +1572,10 @@ fn detect_left_lattice(
             }
 
             // Connected lattice component bridging across up to 3 tooltip-occluded columns/rows
-            let mut rem: HashSet<(i32, i32)> = valid.keys().copied().collect();
-            while let Some(&seed) = rem.iter().next() {
-                rem.remove(&seed);
+            // Use `BTreeSet` + sorted `comp` so component extraction & 16-cell origin sampling
+            // are 100% deterministic across builds, OS processes, and `SipHash` seeds!
+            let mut rem: std::collections::BTreeSet<(i32, i32)> = valid.keys().copied().collect();
+            while let Some(seed) = rem.pop_first() {
                 let mut comp = vec![seed];
                 let mut stack = vec![seed];
                 while let Some((r, c)) = stack.pop() {
@@ -1594,6 +1595,7 @@ fn detect_left_lattice(
                 if comp.len() < 4 {
                     continue;
                 }
+                comp.sort_unstable();
                 let min_r = comp.iter().map(|x| x.0).min().unwrap();
                 let max_rc = comp.iter().map(|x| x.0).max().unwrap();
                 let min_c = comp.iter().map(|x| x.1).min().unwrap();
@@ -1621,7 +1623,13 @@ fn detect_left_lattice(
 
                 let h_img = gray.len() / w.max(1);
                 let inw_ref = ((cell_h as f32 * 0.05).round() as usize).clamp(2, 10);
-                let sample_pts: Vec<(i32, i32)> = comp.iter().copied().take(16).collect();
+                let sample_pts: Vec<(i32, i32)> = if comp.len() <= 16 {
+                    comp.clone()
+                } else {
+                    (0..16)
+                        .map(|i| comp[i * (comp.len() - 1) / 15])
+                        .collect()
+                };
                 let mut ox = base_ox;
                 let mut oy = base_oy;
                 let mut best_raw_sc = f32::NEG_INFINITY;

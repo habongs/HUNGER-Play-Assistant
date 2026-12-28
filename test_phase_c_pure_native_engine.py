@@ -281,6 +281,23 @@ class PhaseB2AndPhaseCNativeEngineTests(unittest.TestCase):
                     self.assertEqual(act_p["secondary_profession"], "outfitter")
                     self.assertEqual(act_p["secondary_prof_level"], 15)
 
+                # v4.8.12 regression guard: legacy partial POST {"secondary_profession", "secondary_prof_level"}
+                # MUST preserve slot 1 ("scavenger", 20) instead of wiping primary_profession!
+                req_legacy_partial = urllib.request.Request(
+                    f"{base}/api/professions",
+                    data=json.dumps({"secondary_profession": "outfitter", "secondary_prof_level": 18}).encode("utf-8"),
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                with urllib.request.urlopen(req_legacy_partial, timeout=2.5) as r_lp:
+                    self.assertEqual(r_lp.status, 200)
+                with urllib.request.urlopen(f"{base}/api/profiles", timeout=2.5) as r_pchk2:
+                    act_p2 = json.loads(r_pchk2.read().decode("utf-8"))["active"]
+                    self.assertEqual(act_p2["primary_profession"], "scavenger")
+                    self.assertEqual(act_p2["primary_prof_level"], 20)
+                    self.assertEqual(act_p2["secondary_profession"], "outfitter")
+                    self.assertEqual(act_p2["secondary_prof_level"], 18)
+
                 with urllib.request.urlopen(f"{base}/api/items?limit=500", timeout=3.0) as r_all:
                     all_items = json.loads(r_all.read().decode("utf-8")).get("items", [])
                     if len(all_items) >= 50:

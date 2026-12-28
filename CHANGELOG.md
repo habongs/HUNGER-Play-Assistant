@@ -1,5 +1,17 @@
 # 변경 이력
 
+## v4.8.12-native (`docs/validation/v4.8.11` 잔여 3건 후속 수정: 대시보드 직업 레벨 빈칸/`0` `Lv.1` 덮어쓰기 차단 · 구형 `POST /api/professions` 부분 요청 시 주 직업 보존 · QHD 격자 원점 `BTreeSet` 결정론적 표본 추출 & 미확정 가로 무기 슬롯 한정 `±1px` 동일 ID 합의 복구) — 2026-12-29
+
+- **[우선 수정 1] 대시보드 직업 기술 레벨 빈칸/`0`/비정수 입력 시 `Lv.1` 덮어쓰기 원천 차단 (`web_ui/views/growth_view.js`)**:
+  - `#btn-save-prof` 클릭 시 기존 `Math.max(1, Math.min(300, Math.round(Number(val || 1))))`가 빈 문자열(`""`)이나 `"0"`을 클라이언트에서 `1`로 조용히 치환해 전송하여 기존 `Lv.40` 직업을 `Lv.1`로 덮어쓰던 문제를 해결했습니다.
+  - `parseStrictProfLevel`이 선택된 슬롯별 `/^\d+$/` 및 `1..=300` 정수를 엄격히 검증해 빈칸·`0`·음수·소수·`>300` 입력 시 경고 토스트만 표시하고 API 요청을 전송하지 않으며(DB 2슬롯 100% 보존), 명시적으로 입력한 유효 정수(`1~300`)는 정상 저장합니다.
+- **[우선 수정 2] 구형 `POST /api/professions` 부분 요청 시 미전달 슬롯 보존 및 경계 검증 (`native_engine/crates/pa-app/src/http_api.rs`, `core/api_service.py`)**:
+  - 레거시 객체 형태(`{"secondary_profession": "outfitter", "secondary_prof_level": 73}` 등)로 일부 슬롯만 전달했을 때 생략된 `primary_profession`을 빈 문자열로 처리해 주 직업(`scavenger 40`)이 지워지고 보조 직업이 1번 슬롯으로 이동하던 버그를 수정했습니다.
+  - 생략된 슬롯은 활성 프로필의 현재 장착 슬롯·레벨과 병합하고, 빈 슬롯에 레벨만 단독 지정한 요청·병합 후 동일 직업 중복·`clear_all=true` 없는 전체 비움·비문자열/범위 외 레벨(`0`, `>300`)은 모두 `400 Bad Request`로 거부합니다.
+- **[후속 개선] QHD 격자 원점 `BTreeSet` 결정론적 표본 추출 & 미확정 가로 무기 슬롯 한정 `±1px` 동일 ID 합의 복구 (`native_engine/crates/pa-vision/src/{grid.rs,matcher.rs}`)**:
+  - `detect_left_lattice`의 비결정적 `HashSet<(i32, i32)>` 시드 추출 및 앞 16개 표본을 `BTreeSet::pop_first()` + `comp.sort_unstable()` + 전체 연결 성분 균등 간격 16표본으로 교체해 재빌드/프로세스 간 `SipHash` 순서 차이에 의한 격자 원점 `(ox, oy)` 편차를 제거했습니다.
+  - `matcher.rs`에서 이미 확정된 가로 슬롯(`!base_res.uncertain`)은 전혀 건드리지 않고, 미확정(`uncertain == true && !ambiguous_scroll`) 가로 슬롯에 한해 원해상도 `±1px` 수평 이동(`dx = -1, 0, +1`) 3위치 모두 동일한 `item_id`를 반환하고 이웃 위치 중 최소 1곳이 확정(`!cand.uncertain && cand.score >= 0.785`)된 경우에만 확정 승격하도록 보강했습니다(`66·67·69·70`번 첫 줄 5번째 소총 칸 복구 대상).
+
 ## v4.8.11-native (`PlayAssistant-4.8.9` 정밀 재검증 전수 해결: 제거기 명세 경로·소유 목록 엄격 검증 · 대시보드 직업 중복 선택 유실/빈 요청 400 차단 · QHD 가로 무기 보관함 원시 테두리 피크 정렬 & 지도 양피지 창고 오인식 차단 · 아이콘 타 ID 충돌 감지/정정 · 제품 전용 포트 표식) — 2026-12-29
 
 - **[P0-1] 제거기 `INSTALL_MANIFEST.json` 경로 일치·명세 소유 목록 엄격 검증 및 명세 외 동명 파일 보호 (`build_tools/installer_bootstrap.cs`)**:
