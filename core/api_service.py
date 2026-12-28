@@ -136,9 +136,9 @@ from recommendation import DEFAULT_PRICE, evaluate_disposal_plan, evaluate_item
 from stash_planner import get_stash_config, plan_stash_cleanup, save_stash_config
 
 try:
-    APP_VERSION = (Path(__file__).resolve().parent.parent / "VERSION").read_text(encoding="utf-8").strip() or "4.8.0"
+    APP_VERSION = (Path(__file__).resolve().parent.parent / "VERSION").read_text(encoding="utf-8").strip() or "4.8.2"
 except OSError:
-    APP_VERSION = "4.8.1"
+    APP_VERSION = "4.8.2"
 
 FEEDBACK_EMAIL = "gasigogi14@gmail.com"
 FEEDBACK_DISCORD = "thirty30."
@@ -1830,9 +1830,38 @@ class AssistantAPIService(PlatformAndSafetyAPIMixin):
             compass_hud_enabled = str(
                 self.store.get(COMPASS_HUD_ENABLED_SETTING, "1" if DEFAULT_COMPASS_HUD_ENABLED else "0")
             ).strip().lower() not in ("0", "false", "no", "off")
-            compass_show_quests = str(
-                self.store.get(COMPASS_SHOW_QUESTS_SETTING, "1" if DEFAULT_COMPASS_SHOW_QUESTS else "0")
-            ).strip().lower() not in ("0", "false", "no", "off")
+            raw_c_pings = self.store.get("overlay.compass_show_pings.v1", "")
+            raw_c_story = self.store.get("overlay.compass_show_story.v1", "")
+            raw_c_daily = self.store.get("overlay.compass_show_daily.v1", "")
+            if raw_c_pings != "" or raw_c_story != "" or raw_c_daily != "":
+                compass_show_pings = str(raw_c_pings if raw_c_pings != "" else "1").strip().lower() not in ("0", "false", "no", "off")
+                compass_show_story = str(raw_c_story if raw_c_story != "" else "0").strip().lower() not in ("0", "false", "no", "off")
+                compass_show_daily = str(raw_c_daily if raw_c_daily != "" else "0").strip().lower() not in ("0", "false", "no", "off")
+            else:
+                raw_c_mode = str(self.store.get("overlay.compass_filter_mode.v1", "")).strip().lower()
+                if raw_c_mode == "story":
+                    compass_show_pings, compass_show_story, compass_show_daily = False, True, False
+                elif raw_c_mode == "daily":
+                    compass_show_pings, compass_show_story, compass_show_daily = False, False, True
+                elif raw_c_mode in ("all_split", "all"):
+                    compass_show_pings, compass_show_story, compass_show_daily = True, True, True
+                elif raw_c_mode in ("none", "off"):
+                    compass_show_pings, compass_show_story, compass_show_daily = False, False, False
+                else:
+                    compass_show_pings, compass_show_story, compass_show_daily = True, False, False
+            if (compass_show_pings, compass_show_story, compass_show_daily) == (True, False, False):
+                compass_filter_mode = "pings"
+            elif (compass_show_pings, compass_show_story, compass_show_daily) == (False, True, False):
+                compass_filter_mode = "story"
+            elif (compass_show_pings, compass_show_story, compass_show_daily) == (False, False, True):
+                compass_filter_mode = "daily"
+            elif (compass_show_pings, compass_show_story, compass_show_daily) == (True, True, True):
+                compass_filter_mode = "all_split"
+            elif (compass_show_pings, compass_show_story, compass_show_daily) == (False, False, False):
+                compass_filter_mode = "none"
+            else:
+                compass_filter_mode = "custom"
+            compass_show_quests = bool(compass_show_story or compass_show_daily)
             from compass_overlay import (
                 COMPASS_RENDER_MODE_SETTING,
                 DEFAULT_COMPASS_RENDER_MODE,
@@ -1901,6 +1930,17 @@ class AssistantAPIService(PlatformAndSafetyAPIMixin):
                 ],
                 "map_auto_open": map_auto_open,
                 "compass_hud_enabled": compass_hud_enabled,
+                "compass_filter_mode": compass_filter_mode,
+                "compass_filter_mode_options": [
+                    {"key": "pings", "label": "내 핑만 (기본 · 임시 핑 · 영구 북마크만 깔끔하게 표시)"},
+                    {"key": "story", "label": "스토리 퀘스트만 (초록 Q!)"},
+                    {"key": "daily", "label": "일일 · 주간 · 반복 퀘스트만 (파랑)"},
+                    {"key": "all_split", "label": "전체 2단 분리 (1단 핑/스토리 · 2단 일퀘/주간)"},
+                    {"key": "custom", "label": "사용자 직접 조합 (아래 체크박스 선택)"},
+                ],
+                "compass_show_pings": compass_show_pings,
+                "compass_show_story": compass_show_story,
+                "compass_show_daily": compass_show_daily,
                 "compass_show_quests": compass_show_quests,
                 "compass_mode": compass_mode,
                 "compass_mode_options": list(VALID_COMPASS_RENDER_MODES),
@@ -1990,8 +2030,52 @@ class AssistantAPIService(PlatformAndSafetyAPIMixin):
                     self.store.set(MAP_AUTO_OPEN_SETTING, "1" if bool(body["map_auto_open"]) else "0")
                 if "compass_hud_enabled" in body:
                     self.store.set(COMPASS_HUD_ENABLED_SETTING, "1" if bool(body["compass_hud_enabled"]) else "0")
-                if "compass_show_quests" in body:
-                    self.store.set(COMPASS_SHOW_QUESTS_SETTING, "1" if bool(body["compass_show_quests"]) else "0")
+                has_granular_c = any(
+                    k in body
+                    for k in ("compass_filter_mode", "compass_show_pings", "compass_show_story", "compass_show_daily")
+                )
+                if has_granular_c or "compass_show_quests" in body:
+                    cur_p = str(self.store.get("overlay.compass_show_pings.v1", "1")).strip().lower() not in ("0", "false", "no", "off")
+                    cur_s = str(self.store.get("overlay.compass_show_story.v1", "0")).strip().lower() not in ("0", "false", "no", "off")
+                    cur_d = str(self.store.get("overlay.compass_show_daily.v1", "0")).strip().lower() not in ("0", "false", "no", "off")
+                    if "compass_filter_mode" in body:
+                        fm = str(body["compass_filter_mode"] or "").strip().lower()
+                        if fm == "pings":
+                            cur_p, cur_s, cur_d = True, False, False
+                        elif fm == "story":
+                            cur_p, cur_s, cur_d = False, True, False
+                        elif fm == "daily":
+                            cur_p, cur_s, cur_d = False, False, True
+                        elif fm in ("all_split", "all"):
+                            cur_p, cur_s, cur_d = True, True, True
+                        elif fm in ("none", "off"):
+                            cur_p, cur_s, cur_d = False, False, False
+                    if "compass_show_pings" in body:
+                        cur_p = bool(body["compass_show_pings"])
+                    if "compass_show_story" in body:
+                        cur_s = bool(body["compass_show_story"])
+                    if "compass_show_daily" in body:
+                        cur_d = bool(body["compass_show_daily"])
+                    if not has_granular_c and "compass_show_quests" in body:
+                        sq = bool(body["compass_show_quests"])
+                        cur_s, cur_d = sq, sq
+                    if (cur_p, cur_s, cur_d) == (True, False, False):
+                        norm_fm = "pings"
+                    elif (cur_p, cur_s, cur_d) == (False, True, False):
+                        norm_fm = "story"
+                    elif (cur_p, cur_s, cur_d) == (False, False, True):
+                        norm_fm = "daily"
+                    elif (cur_p, cur_s, cur_d) == (True, True, True):
+                        norm_fm = "all_split"
+                    elif (cur_p, cur_s, cur_d) == (False, False, False):
+                        norm_fm = "none"
+                    else:
+                        norm_fm = "custom"
+                    self.store.set("overlay.compass_show_pings.v1", "1" if cur_p else "0")
+                    self.store.set("overlay.compass_show_story.v1", "1" if cur_s else "0")
+                    self.store.set("overlay.compass_show_daily.v1", "1" if cur_d else "0")
+                    self.store.set("overlay.compass_filter_mode.v1", norm_fm)
+                    self.store.set(COMPASS_SHOW_QUESTS_SETTING, "1" if (cur_s or cur_d) else "0")
                 if "compass_mode" in body:
                     from compass_overlay import (
                         COMPASS_RENDER_MODE_SETTING,

@@ -223,13 +223,66 @@ export async function renderSettingsDrawer({
 
         <label style="display:flex; align-items:center; gap:8px; cursor:pointer; margin-bottom:8px">
           <input id="set-compass-hud" type="checkbox" ${ov.compass_hud_enabled !== false ? "checked" : ""} />
-          <span><strong>상단 방향 HUD (나침반) 오버레이</strong> (임시·영구 북마크 방향·거리 실시간 정렬)</span>
+          <span><strong>상단 방향 HUD (나침반) 오버레이</strong> (임시·영구 북마크 및 퀘스트 방향·거리 실시간 정렬)</span>
         </label>
 
-        <label style="display:flex; align-items:center; gap:8px; cursor:pointer; margin-bottom:8px; padding-left:18px">
-          <input id="set-compass-quests" type="checkbox" ${ov.compass_show_quests !== false ? "checked" : ""} />
-          <span>상단 방향 HUD에 <strong>현재 맵 진행 중 퀘스트 방향·거리</strong> 함께 표시 (<kbd>Alt+C</kbd>로 인게임 내 핑만 보기 전환)</span>
-        </label>
+        ${(() => {
+          const cPings = ov.compass_show_pings !== undefined ? !!ov.compass_show_pings : true;
+          const cStory = ov.compass_show_story !== undefined ? !!ov.compass_show_story : false;
+          const cDaily = ov.compass_show_daily !== undefined ? !!ov.compass_show_daily : false;
+          const cMode =
+            ov.compass_filter_mode ||
+            (cPings && !cStory && !cDaily
+              ? "pings"
+              : !cPings && cStory && !cDaily
+                ? "story"
+                : !cPings && !cStory && cDaily
+                  ? "daily"
+                  : cPings && cStory && cDaily
+                    ? "all_split"
+                    : "custom");
+          const cOpts = ov.compass_filter_mode_options || [
+            { key: "pings", label: "내 핑만 (기본 · 임시 핑 · 영구 북마크만 깔끔하게 표시)" },
+            { key: "story", label: "스토리 퀘스트만 (초록 Q!)" },
+            { key: "daily", label: "일일 · 주간 · 반복 퀘스트만 (파랑)" },
+            { key: "all_split", label: "전체 2단 분리 (1단 핑/스토리 · 2단 일퀘/주간)" },
+            { key: "custom", label: "사용자 직접 조합 (아래 체크박스 선택)" },
+          ];
+          return `
+        <div style="margin:0 0 10px 18px; padding:8px 10px; border:1px solid var(--border); border-radius:8px; background:rgba(15,23,30,0.45)">
+          <label class="field-label" style="display:block; margin-bottom:8px">
+            상단 나침반 표시 필터 (<kbd>Alt+C</kbd> 인게임 4단계 순환)
+            <select id="set-compass-filter-mode" class="select-input" style="margin-top:4px; width:100%">
+              ${cOpts
+                .map(
+                  (opt) =>
+                    `<option value="${esc(opt.key)}" ${cMode === opt.key ? "selected" : ""}>${esc(opt.label)}</option>`
+                )
+                .join("")}
+            </select>
+          </label>
+          <div style="display:flex; flex-direction:column; gap:5px">
+            <label style="display:flex; align-items:center; gap:7px; cursor:pointer; font-size:12px">
+              <input id="set-compass-pings" type="checkbox" ${cPings ? "checked" : ""} />
+              <span style="display:inline-block; width:8px; height:8px; border-radius:50%; background:#FF4757"></span>
+              <span><strong>내 핑</strong> (임시 핑 · 영구 북마크)</span>
+            </label>
+            <label style="display:flex; align-items:center; gap:7px; cursor:pointer; font-size:12px">
+              <input id="set-compass-story" type="checkbox" ${cStory ? "checked" : ""} />
+              <span style="display:inline-block; width:8px; height:8px; border-radius:50%; background:#53F291"></span>
+              <span><strong>스토리 퀘스트</strong> (초록 Q!)</span>
+            </label>
+            <label style="display:flex; align-items:center; gap:7px; cursor:pointer; font-size:12px">
+              <input id="set-compass-daily" type="checkbox" ${cDaily ? "checked" : ""} />
+              <span style="display:inline-block; width:8px; height:8px; border-radius:50%; background:#53B4FF"></span>
+              <span><strong>일일 · 주간 · 반복 퀘스트</strong> (파랑)</span>
+            </label>
+          </div>
+          <div class="muted" style="font-size:11px; margin-top:6px">
+            2종 이상 켜면 상단 나침반이 자동으로 2단 레인으로 분리되어 겹침 없이 표시됩니다.
+          </div>
+        </div>`;
+        })()}
 
         <label class="field-label" style="display:block; margin-bottom:10px; padding-left:18px">
           3D 전투 중 상단 나침반 표시 방식
@@ -718,6 +771,49 @@ export async function renderSettingsDrawer({
       }
     });
 
+    const cFilterSel = document.getElementById("set-compass-filter-mode");
+    const cChkPings = document.getElementById("set-compass-pings");
+    const cChkStory = document.getElementById("set-compass-story");
+    const cChkDaily = document.getElementById("set-compass-daily");
+    const syncCompassModeFromChecks = () => {
+      if (!cFilterSel || !cChkPings || !cChkStory || !cChkDaily) return;
+      const p = cChkPings.checked;
+      const s = cChkStory.checked;
+      const d = cChkDaily.checked;
+      cFilterSel.value =
+        p && !s && !d
+          ? "pings"
+          : !p && s && !d
+            ? "story"
+            : !p && !s && d
+              ? "daily"
+              : p && s && d
+                ? "all_split"
+                : "custom";
+    };
+    cFilterSel?.addEventListener("change", () => {
+      if (!cChkPings || !cChkStory || !cChkDaily) return;
+      const m = cFilterSel.value;
+      if (m === "pings") {
+        cChkPings.checked = true;
+        cChkStory.checked = false;
+        cChkDaily.checked = false;
+      } else if (m === "story") {
+        cChkPings.checked = false;
+        cChkStory.checked = true;
+        cChkDaily.checked = false;
+      } else if (m === "daily") {
+        cChkPings.checked = false;
+        cChkStory.checked = false;
+        cChkDaily.checked = true;
+      } else if (m === "all_split") {
+        cChkPings.checked = true;
+        cChkStory.checked = true;
+        cChkDaily.checked = true;
+      }
+    });
+    [cChkPings, cChkStory, cChkDaily].forEach((el) => el?.addEventListener("change", syncCompassModeFromChecks));
+
     const saveAllOverlaySettings = async () => {
       try {
         const chosenSkin = document.getElementById("set-hover-skin").value;
@@ -725,6 +821,9 @@ export async function renderSettingsDrawer({
         const devCompEl = document.getElementById("set-compositor-backend");
         const devCapEl = document.getElementById("set-capture-backend");
         const devEngEl = document.getElementById("set-engine");
+        const showPings = !!document.getElementById("set-compass-pings")?.checked;
+        const showStory = !!document.getElementById("set-compass-story")?.checked;
+        const showDaily = !!document.getElementById("set-compass-daily")?.checked;
         const res = await api.updateOverlaySettings({
           high_price: Number(document.getElementById("set-high-price").value),
           future_alpha_pct: Number(rng.value),
@@ -739,7 +838,11 @@ export async function renderSettingsDrawer({
           map_bookmark_delete_key: document.getElementById("set-map-del-bm-key").value,
           map_auto_open: document.getElementById("set-map-auto").checked,
           compass_hud_enabled: document.getElementById("set-compass-hud").checked,
-          compass_show_quests: document.getElementById("set-compass-quests").checked,
+          compass_filter_mode: document.getElementById("set-compass-filter-mode")?.value || "pings",
+          compass_show_pings: showPings,
+          compass_show_story: showStory,
+          compass_show_daily: showDaily,
+          compass_show_quests: showStory || showDaily,
           compass_display_mode: document.getElementById("set-compass-display-mode")?.value || "always",
           compass_peek_sec: Number(peekRng?.value || 4),
           perf_governor_enabled: devGovEl ? devGovEl.checked : ov.perf_governor_enabled !== false,

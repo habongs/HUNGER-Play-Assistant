@@ -20,7 +20,7 @@ use tiny_http::{Header, Method, Request, Response, Server, StatusCode};
 
 use crate::overlay_runtime::{
     execute_live_quest_auto_sync, execute_live_stash_scan, teach_unknown_mirror_patch,
-    SharedOverlayState,
+    CompassFilterConfig, SharedOverlayState,
 };
 
 fn parse_query(raw_query: Option<&str>) -> HashMap<String, String> {
@@ -1568,7 +1568,18 @@ fn dispatch_api(
                 ],
                 "map_auto_open": overlay.map_auto_open.load(Ordering::Relaxed),
                 "compass_hud_enabled": st.get_setting("overlay.compass_hud.v1", "1") != "0",
-                "compass_show_quests": overlay.compass_show_quests.load(Ordering::Relaxed),
+                "compass_filter_mode": overlay.compass_filter().mode_key(),
+                "compass_filter_mode_options": [
+                    {"key": "pings", "label": "내 핑만 (기본 · 임시 핑 · 영구 북마크만 깔끔하게 표시)"},
+                    {"key": "story", "label": "스토리 퀘스트만 (초록 Q!)"},
+                    {"key": "daily", "label": "일일 · 주간 · 반복 퀘스트만 (파랑)"},
+                    {"key": "all_split", "label": "전체 2단 분리 (1단 핑/스토리 · 2단 일퀘/주간)"},
+                    {"key": "custom", "label": "사용자 직접 조합 (아래 체크박스 선택)"},
+                ],
+                "compass_show_pings": overlay.compass_filter().show_pings,
+                "compass_show_story": overlay.compass_filter().show_story,
+                "compass_show_daily": overlay.compass_filter().show_daily,
+                "compass_show_quests": overlay.compass_filter().show_any_quests(),
                 "compass_display_mode": st.get_setting("overlay.compass_display_mode.v1", "always"),
                 "compass_display_mode_options": [
                     {"key": "always", "label": "상시 표시 (GPU DirectComposition + DXGI)"},
@@ -1661,9 +1672,40 @@ fn dispatch_api(
             if let Some(ch) = body.get("compass_hud_enabled").and_then(Value::as_bool) {
                 st.set_setting("overlay.compass_hud.v1", if ch { "1" } else { "0" });
             }
-            if let Some(sq) = body.get("compass_show_quests").and_then(Value::as_bool) {
-                overlay.compass_show_quests.store(sq, Ordering::Relaxed);
-                st.set_setting("overlay.compass_show_quests.v1", if sq { "1" } else { "0" });
+            let mut c_filter = overlay.compass_filter();
+            let mut c_filter_changed = false;
+            let has_granular_compass = body.get("compass_filter_mode").is_some()
+                || body.get("compass_show_pings").is_some()
+                || body.get("compass_show_story").is_some()
+                || body.get("compass_show_daily").is_some();
+            if let Some(fm) = body.get("compass_filter_mode").and_then(Value::as_str) {
+                if let Some(preset) = CompassFilterConfig::from_mode_str(fm) {
+                    c_filter = preset;
+                    c_filter_changed = true;
+                }
+            }
+            if let Some(sp) = body.get("compass_show_pings").and_then(Value::as_bool) {
+                c_filter.show_pings = sp;
+                c_filter_changed = true;
+            }
+            if let Some(ss) = body.get("compass_show_story").and_then(Value::as_bool) {
+                c_filter.show_story = ss;
+                c_filter_changed = true;
+            }
+            if let Some(sd) = body.get("compass_show_daily").and_then(Value::as_bool) {
+                c_filter.show_daily = sd;
+                c_filter_changed = true;
+            }
+            if !has_granular_compass {
+                if let Some(sq) = body.get("compass_show_quests").and_then(Value::as_bool) {
+                    c_filter.show_story = sq;
+                    c_filter.show_daily = sq;
+                    c_filter_changed = true;
+                }
+            }
+            if c_filter_changed {
+                overlay.set_compass_filter(c_filter);
+                c_filter.save_to_store(&st);
             }
             if let Some(dm) = body.get("compass_display_mode").and_then(Value::as_str) {
                 let norm = match dm.trim().to_ascii_lowercase().as_str() {

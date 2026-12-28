@@ -11,7 +11,7 @@
 
 use std::collections::HashMap;
 use std::ptr::null_mut;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -170,12 +170,262 @@ pub struct OverlayRuntimeTelemetry {
     pub growth_scans: u64,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CompassMarkerKind {
+    Ping,
+    Story,
+    Daily,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct CompassMarkerItem {
+    label: String,
+    bearing_deg: f32,
+    meters: i32,
+    color_hex: String,
+    kind: CompassMarkerKind,
+}
+
+/// Granular top compass HUD filter (`v4.8.2`):
+/// Starts in `"pings"` mode (`show_pings = true`, `show_story = false`, `show_daily = false`)
+/// so the top HUD stays uncluttered until the player cycles `Alt+C` (`pings -> story -> daily -> all_split -> pings`)
+/// or toggles individual categories in Web Settings.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CompassFilterConfig {
+    pub show_pings: bool,
+    pub show_story: bool,
+    pub show_daily: bool,
+}
+
+impl CompassFilterConfig {
+    pub const fn default_pings_only() -> Self {
+        Self {
+            show_pings: true,
+            show_story: false,
+            show_daily: false,
+        }
+    }
+
+    pub const fn to_mask(self) -> u8 {
+        (if self.show_pings { 0b001 } else { 0 })
+            | (if self.show_story { 0b010 } else { 0 })
+            | (if self.show_daily { 0b100 } else { 0 })
+    }
+
+    pub const fn from_mask(mask: u8) -> Self {
+        Self {
+            show_pings: (mask & 0b001) != 0,
+            show_story: (mask & 0b010) != 0,
+            show_daily: (mask & 0b100) != 0,
+        }
+    }
+
+    pub fn from_mode_str(mode: &str) -> Option<Self> {
+        match mode.trim().to_ascii_lowercase().as_str() {
+            "pings" => Some(Self {
+                show_pings: true,
+                show_story: false,
+                show_daily: false,
+            }),
+            "story" => Some(Self {
+                show_pings: false,
+                show_story: true,
+                show_daily: false,
+            }),
+            "daily" => Some(Self {
+                show_pings: false,
+                show_story: false,
+                show_daily: true,
+            }),
+            "all_split" | "all" => Some(Self {
+                show_pings: true,
+                show_story: true,
+                show_daily: true,
+            }),
+            "none" | "off" => Some(Self {
+                show_pings: false,
+                show_story: false,
+                show_daily: false,
+            }),
+            _ => None,
+        }
+    }
+
+    pub const fn mode_key(self) -> &'static str {
+        match (self.show_pings, self.show_story, self.show_daily) {
+            (true, false, false) => "pings",
+            (false, true, false) => "story",
+            (false, false, true) => "daily",
+            (true, true, true) => "all_split",
+            (false, false, false) => "none",
+            _ => "custom",
+        }
+    }
+
+    pub const fn show_any_quests(self) -> bool {
+        self.show_story || self.show_daily
+    }
+
+    /// 4-step `Alt+C` filter cycle: `pings -> story -> daily -> all_split -> pings`.
+    pub const fn next_cycle(self) -> Self {
+        match (self.show_pings, self.show_story, self.show_daily) {
+            (true, false, false) => Self {
+                show_pings: false,
+                show_story: true,
+                show_daily: false,
+            },
+            (false, true, false) => Self {
+                show_pings: false,
+                show_story: false,
+                show_daily: true,
+            },
+            (false, false, true) => Self {
+                show_pings: true,
+                show_story: true,
+                show_daily: true,
+            },
+            (true, true, true) | (false, false, false) => Self::default_pings_only(),
+            _ => Self {
+                show_pings: true,
+                show_story: true,
+                show_daily: true,
+            },
+        }
+    }
+
+    pub fn mode_label(self, lang: &str) -> &'static str {
+        match self.mode_key() {
+            "pings" => tr_hud(lang, "내 핑만", "My Pings Only", "仅我的标记", "マイピンのみ"),
+            "story" => tr_hud(
+                lang,
+                "스토리 퀘스트만",
+                "Story Quests Only",
+                "仅主线任务",
+                "ストーリーのみ",
+            ),
+            "daily" => tr_hud(
+                lang,
+                "일일 · 주간 퀘스트만",
+                "Daily / Weekly Only",
+                "仅日常 / 周常任务",
+                "デイリー / 週間のみ",
+            ),
+            "all_split" => tr_hud(
+                lang,
+                "전체 2단 분리",
+                "All (2-Row Split)",
+                "全部 (双行分层)",
+                "全体 (2段分離)",
+            ),
+            "none" => tr_hud(lang, "방위만 표시", "Heading Only", "仅显示方位", "方位のみ"),
+            _ => tr_hud(
+                lang,
+                "사용자 조합 (2단)",
+                "Custom Mix (2-Row)",
+                "自定义组合 (双行)",
+                "カスタム (2段)",
+            ),
+        }
+    }
+
+    pub fn short_badge(self, lang: &str) -> &'static str {
+        match self.mode_key() {
+            "pings" => tr_hud(lang, "내 핑", "Pings", "我的标记", "マイピン"),
+            "story" => tr_hud(lang, "스토리", "Story", "主线", "ストーリー"),
+            "daily" => tr_hud(lang, "일퀘", "Daily", "日常", "デイリー"),
+            "all_split" => tr_hud(lang, "전체 2단", "All 2-Row", "全部双行", "全体2段"),
+            "none" => tr_hud(lang, "방위", "Compass", "方位", "方位"),
+            _ => tr_hud(lang, "조합 2단", "Mix 2-Row", "组合双行", "組合2段"),
+        }
+    }
+
+    pub fn from_store(st: &NativeStore) -> Self {
+        let p_raw = st.get_setting("overlay.compass_show_pings.v1", "");
+        let s_raw = st.get_setting("overlay.compass_show_story.v1", "");
+        let d_raw = st.get_setting("overlay.compass_show_daily.v1", "");
+        if !p_raw.is_empty() || !s_raw.is_empty() || !d_raw.is_empty() {
+            return Self {
+                show_pings: if p_raw.is_empty() { true } else { p_raw != "0" },
+                show_story: !s_raw.is_empty() && s_raw != "0",
+                show_daily: !d_raw.is_empty() && d_raw != "0",
+            };
+        }
+        let m_raw = st.get_setting("overlay.compass_filter_mode.v1", "");
+        if let Some(parsed) = Self::from_mode_str(&m_raw) {
+            return parsed;
+        }
+        Self::default_pings_only()
+    }
+
+    pub fn save_to_store(self, st: &NativeStore) {
+        st.set_setting(
+            "overlay.compass_show_pings.v1",
+            if self.show_pings { "1" } else { "0" },
+        );
+        st.set_setting(
+            "overlay.compass_show_story.v1",
+            if self.show_story { "1" } else { "0" },
+        );
+        st.set_setting(
+            "overlay.compass_show_daily.v1",
+            if self.show_daily { "1" } else { "0" },
+        );
+        st.set_setting("overlay.compass_filter_mode.v1", self.mode_key());
+        st.set_setting(
+            "overlay.compass_show_quests.v1",
+            if self.show_any_quests() { "1" } else { "0" },
+        );
+    }
+}
+
+/// Assigns each compass marker to row lane `0` (upper) or `1` (lower).
+/// - 0 or 1 distinct kinds -> slim single row (`two_lanes = false`).
+/// - 2+ distinct kinds -> adaptive 2-row split (`two_lanes = true`):
+///   - When `Daily` coexists with `Ping` or `Story`: Lane 0 = `Ping` + `Story`, Lane 1 = `Daily`.
+///   - When only `Ping` + `Story` coexist: Lane 0 = `Ping`, Lane 1 = `Story`.
+fn assign_compass_lanes(markers: &[CompassMarkerItem]) -> (Vec<u8>, bool) {
+    let mut has_ping = false;
+    let mut has_story = false;
+    let mut has_daily = false;
+    for m in markers {
+        match m.kind {
+            CompassMarkerKind::Ping => has_ping = true,
+            CompassMarkerKind::Story => has_story = true,
+            CompassMarkerKind::Daily => has_daily = true,
+        }
+    }
+    let distinct = u8::from(has_ping) + u8::from(has_story) + u8::from(has_daily);
+    if distinct <= 1 {
+        return (vec![0u8; markers.len()], false);
+    }
+    let lanes = if has_daily && (has_ping || has_story) {
+        markers
+            .iter()
+            .map(|m| match m.kind {
+                CompassMarkerKind::Daily => 1u8,
+                CompassMarkerKind::Ping | CompassMarkerKind::Story => 0u8,
+            })
+            .collect()
+    } else {
+        markers
+            .iter()
+            .map(|m| match m.kind {
+                CompassMarkerKind::Ping => 0u8,
+                CompassMarkerKind::Story | CompassMarkerKind::Daily => 1u8,
+            })
+            .collect()
+    };
+    (lanes, true)
+}
+
 pub struct SharedOverlayState {
     pub stop: AtomicBool,
     pub master_enabled: AtomicBool,
     pub map_visible: AtomicBool,
     pub map_auto_open: AtomicBool,
     pub compass_show_quests: AtomicBool,
+    /// Bitmask for `CompassFilterConfig` (`0b001` = pings, `0b010` = story, `0b100` = daily).
+    pub compass_filter_mask: AtomicU8,
     pub reload_templates: AtomicBool,
     /// Incremented by `POST /api/diagnostics/hud` (`trigger_peek: true`) or hotkey to wake 3D Peek Mode.
     pub peek_trigger_gen: AtomicU64,
@@ -184,14 +434,29 @@ pub struct SharedOverlayState {
     pub telemetry: Mutex<OverlayRuntimeTelemetry>,
 }
 
+impl SharedOverlayState {
+    pub fn compass_filter(&self) -> CompassFilterConfig {
+        CompassFilterConfig::from_mask(self.compass_filter_mask.load(Ordering::Relaxed))
+    }
+
+    pub fn set_compass_filter(&self, filter: CompassFilterConfig) {
+        self.compass_filter_mask
+            .store(filter.to_mask(), Ordering::Relaxed);
+        self.compass_show_quests
+            .store(filter.show_any_quests(), Ordering::Relaxed);
+    }
+}
+
 impl Default for SharedOverlayState {
     fn default() -> Self {
+        let def_filter = CompassFilterConfig::default_pings_only();
         Self {
             stop: AtomicBool::new(false),
             master_enabled: AtomicBool::new(true),
             map_visible: AtomicBool::new(false),
             map_auto_open: AtomicBool::new(true),
-            compass_show_quests: AtomicBool::new(true),
+            compass_show_quests: AtomicBool::new(def_filter.show_any_quests()),
+            compass_filter_mask: AtomicU8::new(def_filter.to_mask()),
             reload_templates: AtomicBool::new(true),
             peek_trigger_gen: AtomicU64::new(0),
             hud_diag_mode: Mutex::new("full".into()),
@@ -1826,11 +2091,11 @@ struct CachedOverlayConfig {
     map_del_key: String,
     active_map_id: String,
     pins_val: Value,
-    compass_show_quests: bool,
+    compass_filter: CompassFilterConfig,
     player_pos_known: bool,
     player_pos_observed_epoch: Option<u64>,
     has_any_map_targets: bool,
-    compass_markers: Vec<(String, f32, i32, String)>,
+    compass_markers: Vec<CompassMarkerItem>,
     declared_maps: Vec<DeclaredMapDef>,
 }
 
@@ -1863,7 +2128,7 @@ impl CachedOverlayConfig {
             map_del_key: "del_or_alt_x".into(),
             active_map_id: String::new(),
             pins_val: json!({"pins": [], "bookmarks": [], "temp_bookmarks": []}),
-            compass_show_quests: true,
+            compass_filter: CompassFilterConfig::default_pings_only(),
             player_pos_known: false,
             player_pos_observed_epoch: None,
             has_any_map_targets: false,
@@ -1890,17 +2155,22 @@ impl CachedOverlayConfig {
         false
     }
 
-    fn refresh_compass_markers_only(&mut self, st: &NativeStore, show_quests: bool) {
-        self.compass_show_quests = show_quests;
-        let (known, obs_ts, has_targets, markers) =
-            build_compass_markers_snapshot(st, &self.active_map_id, &self.pins_val, show_quests);
+    fn refresh_compass_markers_only(&mut self, st: &NativeStore, filter: CompassFilterConfig) {
+        self.compass_filter = filter;
+        let (known, obs_ts, has_targets, markers) = build_compass_markers_snapshot(
+            st,
+            &self.active_map_id,
+            &self.pins_val,
+            filter,
+            &self.ui_language,
+        );
         self.player_pos_known = known;
         self.player_pos_observed_epoch = obs_ts;
         self.has_any_map_targets = has_targets;
         self.compass_markers = markers;
     }
 
-    fn refresh_from_store(&mut self, st: &NativeStore, show_quests: bool) {
+    fn refresh_from_store(&mut self, st: &NativeStore, filter: CompassFilterConfig) {
         let was_init = self.initialized;
         self.initialized = true;
         self.mutation_count = st.mutation_count();
@@ -1967,34 +2237,56 @@ impl CachedOverlayConfig {
         self.map_del_key = st.get_setting("overlay.map_bookmark_delete_key.v1", "del_or_alt_x");
         self.active_map_id = st.active_map_id.clone();
         self.pins_val = st.build_map_pins_json(&self.active_map_id);
-        self.refresh_compass_markers_only(st, show_quests);
+        self.refresh_compass_markers_only(st, filter);
     }
 }
 
-/// Build compass directional markers ONLY when the player's arrow position has actually been observed
-/// on `mid` (`#12`: never substitute `(0.5, 0.5)` map center to fabricate fake bearings or distances!).
+/// Build compass directional markers strictly honoring `filter` (`show_pings`, `show_story`, `show_daily`)
+/// and ONLY when the player's arrow position has actually been observed on `mid` (`#12`).
 fn build_compass_markers_snapshot(
     st: &NativeStore,
     mid: &str,
     pins_j: &Value,
-    show_q: bool,
-) -> (bool, Option<u64>, bool, Vec<(String, f32, i32, String)>) {
-    let temp_cnt = st.temp_waypoints.iter().filter(|w| w.map_id == mid).count();
-    let bm_cnt = pins_j
-        .get("bookmarks")
-        .and_then(Value::as_array)
-        .map(Vec::len)
-        .unwrap_or(0);
-    let q_cnt = if show_q || (temp_cnt == 0 && bm_cnt == 0) {
+    filter: CompassFilterConfig,
+    lang: &str,
+) -> (bool, Option<u64>, bool, Vec<CompassMarkerItem>) {
+    let temp_cnt = if filter.show_pings {
+        st.temp_waypoints.iter().filter(|w| w.map_id == mid).count()
+    } else {
+        0
+    };
+    let bm_cnt = if filter.show_pings {
         pins_j
-            .get("pins")
+            .get("bookmarks")
             .and_then(Value::as_array)
             .map(Vec::len)
             .unwrap_or(0)
     } else {
         0
     };
-    let has_targets = (temp_cnt + bm_cnt + q_cnt) > 0;
+    let (story_cnt, daily_cnt) = pins_j
+        .get("pins")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            let mut sc = 0usize;
+            let mut dc = 0usize;
+            for p in arr {
+                let is_rep = p
+                    .get("is_repeatable")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                if is_rep {
+                    if filter.show_daily {
+                        dc += 1;
+                    }
+                } else if filter.show_story {
+                    sc += 1;
+                }
+            }
+            (sc, dc)
+        })
+        .unwrap_or((0, 0));
+    let has_targets = (temp_cnt + bm_cnt + story_cnt + daily_cnt) > 0;
 
     let now_sec = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -2009,39 +2301,65 @@ fn build_compass_markers_snapshot(
     };
 
     let scale_m = st.spec.rules.map_scale_meters;
-    let mut list = Vec::new();
-    for wp in st.temp_waypoints.iter().filter(|w| w.map_id == mid) {
-        let (b_deg, m) = compute_bearing_and_meters(origin, (wp.nx, wp.ny), scale_m);
-        list.push((
-            format!("◈{} {}", wp.order_num, wp.label),
-            b_deg,
-            m,
-            "#FF4757".to_string(),
-        ));
-    }
-    if let Some(bms) = pins_j.get("bookmarks").and_then(Value::as_array) {
-        for bm in bms.iter().take(3) {
-            let nx = bm.get("nx").and_then(Value::as_f64).unwrap_or(0.5);
-            let ny = bm.get("ny").and_then(Value::as_f64).unwrap_or(0.5);
-            let lbl = bm.get("label").and_then(Value::as_str).unwrap_or("내 핑");
-            let col = bm
-                .get("color_hex")
-                .and_then(Value::as_str)
-                .unwrap_or("#FF4757");
-            let short_l: String = lbl.chars().take(7).collect();
-            let (b_deg, m) = compute_bearing_and_meters(origin, (nx, ny), scale_m);
-            list.push((format!("★{short_l}"), b_deg, m, col.to_string()));
+    let mut list: Vec<CompassMarkerItem> = Vec::new();
+    if filter.show_pings {
+        for wp in st.temp_waypoints.iter().filter(|w| w.map_id == mid).take(3) {
+            let (b_deg, m) = compute_bearing_and_meters(origin, (wp.nx, wp.ny), scale_m);
+            list.push(CompassMarkerItem {
+                label: format!("◈{} {}", wp.order_num, wp.label),
+                bearing_deg: b_deg,
+                meters: m,
+                color_hex: "#FF4757".to_string(),
+                kind: CompassMarkerKind::Ping,
+            });
+        }
+        if let Some(bms) = pins_j.get("bookmarks").and_then(Value::as_array) {
+            let mut bm_items: Vec<CompassMarkerItem> = bms
+                .iter()
+                .map(|bm| {
+                    let nx = bm.get("nx").and_then(Value::as_f64).unwrap_or(0.5);
+                    let ny = bm.get("ny").and_then(Value::as_f64).unwrap_or(0.5);
+                    let lbl = bm
+                        .get("label")
+                        .and_then(Value::as_str)
+                        .unwrap_or(tr_hud(lang, "내 핑", "Pin", "标记", "ピン"));
+                    let col = bm
+                        .get("color_hex")
+                        .and_then(Value::as_str)
+                        .unwrap_or("#FF4757");
+                    let short_l: String = lbl.chars().take(7).collect();
+                    let (b_deg, m) = compute_bearing_and_meters(origin, (nx, ny), scale_m);
+                    CompassMarkerItem {
+                        label: format!("★{short_l}"),
+                        bearing_deg: b_deg,
+                        meters: m,
+                        color_hex: col.to_string(),
+                        kind: CompassMarkerKind::Ping,
+                    }
+                })
+                .collect();
+            bm_items.sort_by_key(|x| x.meters);
+            list.extend(bm_items.into_iter().take(4));
         }
     }
-    if show_q || list.is_empty() {
+
+    if filter.show_story || filter.show_daily {
         if let Some(arr) = pins_j.get("pins").and_then(Value::as_array) {
-            for p in arr.iter().take(5) {
-                let nx = p.get("nx").and_then(Value::as_f64).unwrap_or(0.5);
-                let ny = p.get("ny").and_then(Value::as_f64).unwrap_or(0.5);
+            let mut story_items: Vec<CompassMarkerItem> = Vec::new();
+            let mut daily_items: Vec<CompassMarkerItem> = Vec::new();
+            for p in arr {
                 let is_rep = p
                     .get("is_repeatable")
                     .and_then(Value::as_bool)
                     .unwrap_or(false);
+                if is_rep && !filter.show_daily {
+                    continue;
+                }
+                if !is_rep && !filter.show_story {
+                    continue;
+                }
+                let nx = p.get("nx").and_then(Value::as_f64).unwrap_or(0.5);
+                let ny = p.get("ny").and_then(Value::as_f64).unwrap_or(0.5);
                 let cad = p
                     .get("cadence")
                     .and_then(Value::as_str)
@@ -2050,19 +2368,51 @@ fn build_compass_markers_snapshot(
                     .get("color_hex")
                     .and_then(Value::as_str)
                     .unwrap_or(if is_rep { "#53B4FF" } else { "#53F291" });
-                let tko = p
-                    .get("title_ko")
-                    .and_then(Value::as_str)
-                    .unwrap_or("의뢰");
-                let short_t: String = tko.chars().take(8).collect();
+                let title_str = if lang == "en" {
+                    p.get("title_en")
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.trim().is_empty())
+                        .or_else(|| p.get("title_ko").and_then(Value::as_str))
+                        .unwrap_or("Quest")
+                } else {
+                    p.get("title_ko")
+                        .and_then(Value::as_str)
+                        .unwrap_or(tr_hud(lang, "의뢰", "Quest", "任务", "依頼"))
+                };
+                let short_t: String = title_str.chars().take(8).collect();
                 let prefix = if is_rep {
-                    format!("[{cad}]")
+                    if lang == "ko" {
+                        format!("[{cad}]")
+                    } else if cad.contains("주간") || cad.eq_ignore_ascii_case("weekly") {
+                        tr_hud(lang, "[주간]", "[W]", "[周]", "[週]").to_string()
+                    } else {
+                        tr_hud(lang, "[일퀘]", "[D]", "[日]", "[日]").to_string()
+                    }
                 } else {
                     "Q!".to_string()
                 };
                 let (b_deg, m) = compute_bearing_and_meters(origin, (nx, ny), scale_m);
-                list.push((format!("{prefix} {short_t}"), b_deg, m, col.to_string()));
+                let item = CompassMarkerItem {
+                    label: format!("{prefix} {short_t}"),
+                    bearing_deg: b_deg,
+                    meters: m,
+                    color_hex: col.to_string(),
+                    kind: if is_rep {
+                        CompassMarkerKind::Daily
+                    } else {
+                        CompassMarkerKind::Story
+                    },
+                };
+                if is_rep {
+                    daily_items.push(item);
+                } else {
+                    story_items.push(item);
+                }
             }
+            story_items.sort_by_key(|x| x.meters);
+            daily_items.sort_by_key(|x| x.meters);
+            list.extend(story_items.into_iter().take(4));
+            list.extend(daily_items.into_iter().take(4));
         }
     }
     (true, Some(obs_ts), has_targets, list)
@@ -3029,15 +3379,15 @@ pub fn spawn_native_overlay_thread(
             let mut cfg = {
                 let st = store.lock().unwrap();
                 let auto_m = st.get_setting("overlay.map_auto_open.v1", "1") != "0";
-                let show_q = st.get_setting("overlay.compass_show_quests.v1", "1") != "0";
+                let c_filter = CompassFilterConfig::from_store(&st);
                 shared.map_auto_open.store(auto_m, Ordering::Relaxed);
-                shared.compass_show_quests.store(show_q, Ordering::Relaxed);
+                shared.set_compass_filter(c_filter);
                 if let Ok(mut tel) = shared.telemetry.lock() {
                     tel.map_auto_open = auto_m;
                     tel.overlay_permitted = st.spec.overlay_permitted();
                 }
                 let mut c = CachedOverlayConfig::empty(st.spec.clone());
-                c.refresh_from_store(&st, show_q);
+                c.refresh_from_store(&st, c_filter);
                 c
             };
 
@@ -3170,7 +3520,7 @@ pub fn spawn_native_overlay_thread(
                 }
 
                 let now = Instant::now();
-                let cur_show_q = shared.compass_show_quests.load(Ordering::Relaxed);
+                let mut cur_filter = shared.compass_filter();
 
                 // Zero-SQLite-query hot path: touch `store` ONLY when `mutation_count` changed or every 1.5s for external WAL check!
                 let check_ext = now.duration_since(last_ext_sync_check) >= Duration::from_millis(1500);
@@ -3181,14 +3531,19 @@ pub fn spawn_native_overlay_thread(
                     } else {
                         false
                     };
+                    if ext_chg {
+                        cur_filter = CompassFilterConfig::from_store(&st);
+                        shared.set_compass_filter(cur_filter);
+                    }
                     if !cfg.initialized
                         || ext_chg
                         || st.mutation_count() != cfg.mutation_count
                         || st.active_map_id != cfg.active_map_id
-                        || cur_show_q != cfg.compass_show_quests
+                        || cur_filter != cfg.compass_filter
                     {
                         let prev_ep = cfg.profile_epoch;
-                        cfg.refresh_from_store(&st, cur_show_q);
+                        cfg.refresh_from_store(&st, cur_filter);
+                        last_compass_visual_key = None;
                         let want_mode = CompositorBackendMode::parse(&cfg.compositor_backend_pref);
                         if compositor.set_backend_mode(want_mode) {
                             compass_layer_shown = false;
@@ -3407,11 +3762,11 @@ pub fn spawn_native_overlay_thread(
                                             arrow_updated = true;
                                         }
                                         if map_id_changed {
-                                            cfg.refresh_from_store(&st, cur_show_q);
+                                            cfg.refresh_from_store(&st, cur_filter);
                                             last_compass_visual_key = None;
                                         } else if arrow_updated {
                                             // Fast in-memory compass marker recomputation (`0` SQLite queries!)
-                                            cfg.refresh_compass_markers_only(&st, cur_show_q);
+                                            cfg.refresh_compass_markers_only(&st, cur_filter);
                                             last_compass_visual_key = None;
                                         }
                                     }
@@ -4041,8 +4396,31 @@ pub fn spawn_native_overlay_thread(
                     }
 
                     if alt_down && keys.pressed(VK_C) {
-                        let next_q = !shared.compass_show_quests.load(Ordering::Relaxed);
-                        shared.compass_show_quests.store(next_q, Ordering::Relaxed);
+                        let next_filter = shared.compass_filter().next_cycle();
+                        shared.set_compass_filter(next_filter);
+                        if let Ok(st) = store.lock() {
+                            next_filter.save_to_store(&st);
+                        }
+                        let mode_lbl = next_filter.mode_label(&cfg.ui_language);
+                        let prefix = tr_hud(
+                            &cfg.ui_language,
+                            "나침반 필터",
+                            "Compass Filter",
+                            "罗盘筛选",
+                            "コンパス表示",
+                        );
+                        let accent = match next_filter.mode_key() {
+                            "pings" => "#FF4757",
+                            "story" => "#53F291",
+                            "daily" => "#53B4FF",
+                            _ => "#FBBF24",
+                        };
+                        toast_msg = Some((
+                            format!("[Alt+C] {prefix}: {mode_lbl}"),
+                            accent.to_string(),
+                            now + Duration::from_millis(2400),
+                        ));
+                        last_compass_visual_key = None;
                         hud_state_changed_at = now;
                         last_hud_sig = 0;
                     }
@@ -4185,7 +4563,7 @@ pub fn spawn_native_overlay_thread(
                                         now + Duration::from_millis(3000),
                                     ));
                                 }
-                                cfg.refresh_from_store(&st, cur_show_q);
+                                cfg.refresh_from_store(&st, cur_filter);
                                 hud_state_changed_at = now;
                                 last_hud_sig = 0;
                                 last_map_draw_sig = 0;
@@ -4198,7 +4576,7 @@ pub fn spawn_native_overlay_thread(
                                         "#FF6B78".into(),
                                         now + Duration::from_millis(2600),
                                     ));
-                                    cfg.refresh_from_store(&st, cur_show_q);
+                                    cfg.refresh_from_store(&st, cur_filter);
                                     hud_state_changed_at = now;
                                     last_hud_sig = 0;
                                     last_map_draw_sig = 0;
@@ -4218,7 +4596,7 @@ pub fn spawn_native_overlay_thread(
                                             "#FF6B78".into(),
                                             now + Duration::from_millis(2800),
                                         ));
-                                        cfg.refresh_from_store(&st, cur_show_q);
+                                        cfg.refresh_from_store(&st, cur_filter);
                                         hud_state_changed_at = now;
                                         last_hud_sig = 0;
                                         last_map_draw_sig = 0;
@@ -4233,7 +4611,7 @@ pub fn spawn_native_overlay_thread(
                                         "#FF6B78".into(),
                                         now + Duration::from_millis(2800),
                                     ));
-                                    cfg.refresh_from_store(&st, cur_show_q);
+                                    cfg.refresh_from_store(&st, cur_filter);
                                     hud_state_changed_at = now;
                                     last_hud_sig = 0;
                                     last_map_draw_sig = 0;
@@ -4262,7 +4640,7 @@ pub fn spawn_native_overlay_thread(
                                                 "#FF6B78".into(),
                                                 now + Duration::from_millis(3000),
                                             ));
-                                            cfg.refresh_from_store(&st, cur_show_q);
+                                            cfg.refresh_from_store(&st, cur_filter);
                                             hud_state_changed_at = now;
                                             last_hud_sig = 0;
                                             last_map_draw_sig = 0;
@@ -5610,23 +5988,45 @@ pub fn spawn_native_overlay_thread(
                         let hud_y =
                             (bounds.y + last_baseline_y + 8).max(cap_rect.y + cap_rect.h + 2);
                         let hud_w = strip_w;
-                        let hud_h = ((44.0 * s_factor).round() as i32).max(36);
+                        let c_sc = s_factor.clamp(1.0, 1.75);
+                        let f_pill = (11.0 * c_sc).round() as i32;
+                        let f_edge = (10.0 * c_sc).round() as i32;
+                        let chev_h = (7.0 * c_sc).round() as i32;
+                        let pill_h = (21.0 * c_sc).round() as i32;
+                        let edge_h = (19.0 * c_sc).round() as i32;
+                        let lane_gap = (6.0 * c_sc).round() as i32;
+                        let row0_y = chev_h + 1;
+                        let row1_y = row0_y + pill_h + lane_gap;
+                        let (marker_lanes, two_lanes) =
+                            if cfg.player_pos_known && !cfg.compass_markers.is_empty() {
+                                assign_compass_lanes(&cfg.compass_markers)
+                            } else {
+                                (Vec::new(), false)
+                            };
+                        let hud_h = if two_lanes {
+                            ((72.0 * s_factor).round() as i32)
+                                .max(row1_y + pill_h + (4.0 * c_sc).round() as i32)
+                        } else {
+                            ((44.0 * s_factor).round() as i32).max(row0_y + pill_h + 4)
+                        };
                         let px_per_deg = 2.7718 * s_factor;
                         let cx = hud_w / 2;
 
-                        // Pre-evaluate visible pills & off-screen directional edge arrows BEFORE touching canvas/GDI!
+                        // Pre-evaluate per-lane visible pills & off-screen directional edge arrows BEFORE touching canvas/GDI!
                         // `#12`: When player position has NOT been observed on `active_map_id`, never fabricate
                         // bearings/meters from `(0.5, 0.5)`; show an honest `"위치 미확인(M 지도)"` indicator!
-                        // v4.7.0: When markers exist outside `±72°` FOV, keep crisp left/right edge arrows
-                        // (`◀ 목표 145m` / `목표 145m ▶`) so the top HUD NEVER disappears when turning away!
-                        let mut visible_pills: Vec<(i32, bool, String, String)> = Vec::new();
-                        let mut left_edge_pill: Option<(f32, String, String)> = None;
-                        let mut right_edge_pill: Option<(f32, String, String)> = None;
+                        // `v4.8.2`: Supports adaptive 1-or-2 horizontal lanes (`Lane 0`: Pings/Story, `Lane 1`: Daily or Story)
+                        // with independent per-lane left/right off-screen arrows (`◀`/`▶`).
+                        let mut lane_visible: [Vec<(i32, bool, String, String)>; 2] =
+                            [Vec::new(), Vec::new()];
+                        let mut lane_left_edge: [Option<(f32, String, String)>; 2] = [None, None];
+                        let mut lane_right_edge: [Option<(f32, String, String)>; 2] = [None, None];
                         let mut center_pill_text: Option<String> = None;
 
                         if !cfg.player_pos_known {
                             let deg_round = cur_deg.round() as i32 % 360;
                             let card = heading_to_cardinal_i18n(cur_deg, &cfg.ui_language);
+                            let badge = cfg.compass_filter.short_badge(&cfg.ui_language);
                             if cfg.has_any_map_targets {
                                 let no_pos = tr_hud(
                                     &cfg.ui_language,
@@ -5635,51 +6035,73 @@ pub fn spawn_native_overlay_thread(
                                     "未定位 (按M开地图)",
                                     "位置未確認 (M地図)",
                                 );
-                                center_pill_text = Some(format!("{card} {deg_round}° · {no_pos}"));
+                                center_pill_text =
+                                    Some(format!("{card} {deg_round}° · [{badge}] {no_pos}"));
                             } else {
-                                center_pill_text = Some(format!("{card} {deg_round}°"));
+                                center_pill_text =
+                                    Some(format!("{card} {deg_round}° · [{badge}] Alt+C"));
                             }
                         } else if cfg.compass_markers.is_empty() {
                             let deg_round = cur_deg.round() as i32 % 360;
                             let card = heading_to_cardinal_i18n(cur_deg, &cfg.ui_language);
-                            center_pill_text = Some(format!("{card} {deg_round}°"));
+                            let badge = cfg.compass_filter.short_badge(&cfg.ui_language);
+                            center_pill_text =
+                                Some(format!("{card} {deg_round}° · [{badge}] Alt+C"));
                         } else {
-                            for (lbl, b_deg, meters, col_hex) in cfg.compass_markers.iter().take(5)
+                            for (item, lane_idx) in
+                                cfg.compass_markers.iter().zip(marker_lanes.iter().copied())
                             {
-                                let delta = shortest_angle_delta(*b_deg, cur_deg);
+                                let li = (lane_idx as usize).min(1);
+                                let delta = shortest_angle_delta(item.bearing_deg, cur_deg);
                                 if delta.abs() <= 72.0 {
                                     // Smooth 1px horizontal resolution for silky 60 FPS GPU DirectComposition motion
                                     let px = (cx as f32 + delta * px_per_deg).round() as i32;
                                     let aligned = delta.abs() <= 6.0;
-                                    let pill = format!("{lbl} {meters}m");
-                                    visible_pills.push((px, aligned, pill, col_hex.clone()));
+                                    let pill = format!("{} {}m", item.label, item.meters);
+                                    lane_visible[li].push((
+                                        px,
+                                        aligned,
+                                        pill,
+                                        item.color_hex.clone(),
+                                    ));
                                 } else if delta < -72.0 {
                                     let abs_d = delta.abs();
-                                    if left_edge_pill.as_ref().is_none_or(|(prev_d, _, _)| abs_d < *prev_d) {
-                                        left_edge_pill = Some((
+                                    if lane_left_edge[li]
+                                        .as_ref()
+                                        .is_none_or(|(prev_d, _, _)| abs_d < *prev_d)
+                                    {
+                                        lane_left_edge[li] = Some((
                                             abs_d,
-                                            format!("◀ {lbl} {meters}m"),
-                                            col_hex.clone(),
+                                            format!("◀ {} {}m", item.label, item.meters),
+                                            item.color_hex.clone(),
                                         ));
                                     }
                                 } else {
                                     let abs_d = delta.abs();
-                                    if right_edge_pill.as_ref().is_none_or(|(prev_d, _, _)| abs_d < *prev_d) {
-                                        right_edge_pill = Some((
+                                    if lane_right_edge[li]
+                                        .as_ref()
+                                        .is_none_or(|(prev_d, _, _)| abs_d < *prev_d)
+                                    {
+                                        lane_right_edge[li] = Some((
                                             abs_d,
-                                            format!("{lbl} {meters}m ▶"),
-                                            col_hex.clone(),
+                                            format!("{} {}m ▶", item.label, item.meters),
+                                            item.color_hex.clone(),
                                         ));
                                     }
                                 }
                             }
+                            // Draw aligned markers last so target-locked pills always stay crisp on top
+                            for lv in &mut lane_visible {
+                                lv.sort_by_key(|(_, aligned, _, _)| *aligned);
+                            }
                         }
 
-                        if center_pill_text.is_none()
-                            && visible_pills.is_empty()
-                            && left_edge_pill.is_none()
-                            && right_edge_pill.is_none()
-                        {
+                        let has_any_lane_item = (0..2).any(|li| {
+                            !lane_visible[li].is_empty()
+                                || lane_left_edge[li].is_some()
+                                || lane_right_edge[li].is_some()
+                        });
+                        if center_pill_text.is_none() && !has_any_lane_item {
                             let _ = compositor.set_visible("compass_hud", false);
                             compass_layer_shown = false;
                             last_compass_visual_key = None;
@@ -5695,19 +6117,27 @@ pub fn spawn_native_overlay_thread(
 
                         let compass_alpha: u8 = if is_stale_heading { 172 } else { 246 };
                         let mut visual_key = format!(
-                            "{strip_x}:{hud_y}:{hud_w}:{hud_h}:{compass_alpha}:"
+                            "{strip_x}:{hud_y}:{hud_w}:{hud_h}:{compass_alpha}:{}:{}:",
+                            cfg.compass_filter.mode_key(),
+                            u8::from(two_lanes),
                         );
                         if let Some(ref ctxt) = center_pill_text {
                             visual_key.push_str(ctxt);
                         } else {
-                            for (px, al, pill, col) in &visible_pills {
-                                visual_key.push_str(&format!("|{px}:{}:{pill}:{col}", u8::from(*al)));
-                            }
-                            if let Some((_, ref lp, ref lc)) = left_edge_pill {
-                                visual_key.push_str(&format!("|L:{lp}:{lc}"));
-                            }
-                            if let Some((_, ref rp, ref rc)) = right_edge_pill {
-                                visual_key.push_str(&format!("|R:{rp}:{rc}"));
+                            let lane_count = if two_lanes { 2 } else { 1 };
+                            for li in 0..lane_count {
+                                for (px, al, pill, col) in &lane_visible[li] {
+                                    visual_key.push_str(&format!(
+                                        "|{li}:{px}:{}:{pill}:{col}",
+                                        u8::from(*al)
+                                    ));
+                                }
+                                if let Some((_, ref lp, ref lc)) = lane_left_edge[li] {
+                                    visual_key.push_str(&format!("|{li}L:{lp}:{lc}"));
+                                }
+                                if let Some((_, ref rp, ref rc)) = lane_right_edge[li] {
+                                    visual_key.push_str(&format!("|{li}R:{rp}:{rc}"));
+                                }
                             }
                         }
 
@@ -5746,13 +6176,6 @@ pub fn spawn_native_overlay_thread(
                         }
 
                         let t_render = Instant::now();
-                        let c_sc = s_factor.clamp(1.0, 1.75);
-                        let f_pill = (11.0 * c_sc).round() as i32;
-                        let f_edge = (10.0 * c_sc).round() as i32;
-                        let chev_h = (7.0 * c_sc).round() as i32;
-                        let pill_y = chev_h + 1;
-                        let pill_h = (21.0 * c_sc).round() as i32;
-                        let edge_h = (19.0 * c_sc).round() as i32;
                         compass_canvas.resize_or_clear(hud_w, hud_h);
                         if let Some(ref txt) = center_pill_text {
                             let (tw, th) = glyph_cache.measure(txt, f_pill, true);
@@ -5761,11 +6184,16 @@ pub fn spawn_native_overlay_thread(
                             let bcol = if !cfg.player_pos_known && cfg.has_any_map_targets {
                                 "#FBBF24"
                             } else {
-                                "#38BDF8"
+                                match cfg.compass_filter.mode_key() {
+                                    "pings" => "#FF4757",
+                                    "story" => "#53F291",
+                                    "daily" => "#53B4FF",
+                                    _ => "#38BDF8",
+                                }
                             };
                             compass_canvas.rounded_panel(
                                 x0,
-                                pill_y,
+                                row0_y,
                                 pw,
                                 pill_h,
                                 (5.0 * c_sc).round() as i32,
@@ -5775,97 +6203,117 @@ pub fn spawn_native_overlay_thread(
                             glyph_cache.draw(
                                 &mut compass_canvas,
                                 x0 + (pw - tw) / 2,
-                                pill_y + (pill_h - th) / 2,
+                                row0_y + (pill_h - th) / 2,
                                 txt,
                                 f_pill,
                                 true,
                                 Rgba::from_hex("#E6F3F7", 238),
                             );
                         } else {
-                            // Draw compact off-screen edge arrows first (under in-FOV pills)
-                            if let Some((_, ref lp, ref lcol)) = left_edge_pill {
-                                let (tw, th) = glyph_cache.measure(lp, f_edge, true);
-                                let pw = (tw + (10.0 * c_sc).round() as i32).min(hud_w / 3);
-                                compass_canvas.rounded_panel(
-                                    4,
-                                    pill_y + 1,
-                                    pw,
-                                    edge_h,
-                                    (4.0 * c_sc).round() as i32,
-                                    Rgba::from_hex("#091217", 188),
-                                    Some((Rgba::from_hex(lcol, 200), 1)),
-                                );
-                                glyph_cache.draw(
-                                    &mut compass_canvas,
-                                    4 + (pw - tw) / 2,
-                                    pill_y + 1 + (edge_h - th) / 2,
-                                    lp,
-                                    f_edge,
-                                    true,
-                                    Rgba::from_hex(lcol, 240),
-                                );
-                            }
-                            if let Some((_, ref rp, ref rcol)) = right_edge_pill {
-                                let (tw, th) = glyph_cache.measure(rp, f_edge, true);
-                                let pw = (tw + (10.0 * c_sc).round() as i32).min(hud_w / 3);
-                                let rx0 = (hud_w - pw - 4).max(4);
-                                compass_canvas.rounded_panel(
-                                    rx0,
-                                    pill_y + 1,
-                                    pw,
-                                    edge_h,
-                                    (4.0 * c_sc).round() as i32,
-                                    Rgba::from_hex("#091217", 188),
-                                    Some((Rgba::from_hex(rcol, 200), 1)),
-                                );
-                                glyph_cache.draw(
-                                    &mut compass_canvas,
-                                    rx0 + (pw - tw) / 2,
-                                    pill_y + 1 + (edge_h - th) / 2,
-                                    rp,
-                                    f_edge,
-                                    true,
-                                    Rgba::from_hex(rcol, 240),
-                                );
-                            }
-                            for (px, aligned, pill, col_hex) in &visible_pills {
-                                let (tw, th) = glyph_cache.measure(pill, f_pill, *aligned);
-                                let pw = tw + (12.0 * c_sc).round() as i32;
-                                let x0 = (*px - pw / 2).clamp(2, (hud_w - pw - 2).max(2));
-                                compass_canvas.draw_up_chevron(
-                                    (*px).clamp(4, hud_w - 5),
-                                    1,
-                                    chev_h,
-                                    Rgba::from_hex(col_hex, 240),
-                                    *aligned,
-                                );
-                                compass_canvas.rounded_panel(
-                                    x0,
-                                    pill_y,
-                                    pw,
-                                    pill_h,
-                                    (5.0 * c_sc).round() as i32,
-                                    Rgba::from_hex(
-                                        if *aligned { "#0D1F18" } else { "#091217" },
-                                        205,
-                                    ),
-                                    Some((
+                            let lane_count = if two_lanes { 2 } else { 1 };
+                            let tick_h = (4.0 * c_sc).round() as i32;
+                            for li in 0..lane_count {
+                                let ly = if li == 0 { row0_y } else { row1_y };
+                                // Draw compact off-screen edge arrows first (under in-FOV pills)
+                                if let Some((_, ref lp, ref lcol)) = lane_left_edge[li] {
+                                    let (tw, th) = glyph_cache.measure(lp, f_edge, true);
+                                    let pw = (tw + (10.0 * c_sc).round() as i32).min(hud_w / 3);
+                                    compass_canvas.rounded_panel(
+                                        4,
+                                        ly + 1,
+                                        pw,
+                                        edge_h,
+                                        (4.0 * c_sc).round() as i32,
+                                        Rgba::from_hex("#091217", 188),
+                                        Some((Rgba::from_hex(lcol, 200), 1)),
+                                    );
+                                    glyph_cache.draw(
+                                        &mut compass_canvas,
+                                        4 + (pw - tw) / 2,
+                                        ly + 1 + (edge_h - th) / 2,
+                                        lp,
+                                        f_edge,
+                                        true,
+                                        Rgba::from_hex(lcol, 240),
+                                    );
+                                }
+                                if let Some((_, ref rp, ref rcol)) = lane_right_edge[li] {
+                                    let (tw, th) = glyph_cache.measure(rp, f_edge, true);
+                                    let pw = (tw + (10.0 * c_sc).round() as i32).min(hud_w / 3);
+                                    let rx0 = (hud_w - pw - 4).max(4);
+                                    compass_canvas.rounded_panel(
+                                        rx0,
+                                        ly + 1,
+                                        pw,
+                                        edge_h,
+                                        (4.0 * c_sc).round() as i32,
+                                        Rgba::from_hex("#091217", 188),
+                                        Some((Rgba::from_hex(rcol, 200), 1)),
+                                    );
+                                    glyph_cache.draw(
+                                        &mut compass_canvas,
+                                        rx0 + (pw - tw) / 2,
+                                        ly + 1 + (edge_h - th) / 2,
+                                        rp,
+                                        f_edge,
+                                        true,
+                                        Rgba::from_hex(rcol, 240),
+                                    );
+                                }
+                                for (px, aligned, pill, col_hex) in &lane_visible[li] {
+                                    let (tw, th) = glyph_cache.measure(pill, f_pill, *aligned);
+                                    let pw = tw + (12.0 * c_sc).round() as i32;
+                                    let x0 = (*px - pw / 2).clamp(2, (hud_w - pw - 2).max(2));
+                                    if li == 0 {
+                                        compass_canvas.draw_up_chevron(
+                                            (*px).clamp(4, hud_w - 5),
+                                            1,
+                                            chev_h,
+                                            Rgba::from_hex(col_hex, 240),
+                                            *aligned,
+                                        );
+                                    } else {
+                                        // Crisp vertical bearing anchor tick above Lane 1 pills
+                                        let tx = (*px).clamp(4, hud_w - 5) - 1;
+                                        compass_canvas.fill_rect(
+                                            tx,
+                                            (ly - tick_h).max(0),
+                                            if *aligned { 3 } else { 2 },
+                                            tick_h,
+                                            Rgba::from_hex(
+                                                col_hex,
+                                                if *aligned { 245 } else { 190 },
+                                            ),
+                                        );
+                                    }
+                                    compass_canvas.rounded_panel(
+                                        x0,
+                                        ly,
+                                        pw,
+                                        pill_h,
+                                        (5.0 * c_sc).round() as i32,
                                         Rgba::from_hex(
-                                            col_hex,
-                                            if *aligned { 245 } else { 180 },
+                                            if *aligned { "#0D1F18" } else { "#091217" },
+                                            205,
                                         ),
-                                        if *aligned { 2 } else { 1 },
-                                    )),
-                                );
-                                glyph_cache.draw(
-                                    &mut compass_canvas,
-                                    x0 + (pw - tw) / 2,
-                                    pill_y + (pill_h - th) / 2,
-                                    pill,
-                                    f_pill,
-                                    *aligned,
-                                    Rgba::from_hex("#FFFFFF", 245),
-                                );
+                                        Some((
+                                            Rgba::from_hex(
+                                                col_hex,
+                                                if *aligned { 245 } else { 180 },
+                                            ),
+                                            if *aligned { 2 } else { 1 },
+                                        )),
+                                    );
+                                    glyph_cache.draw(
+                                        &mut compass_canvas,
+                                        x0 + (pw - tw) / 2,
+                                        ly + (pill_h - th) / 2,
+                                        pill,
+                                        f_pill,
+                                        *aligned,
+                                        Rgba::from_hex("#FFFFFF", 245),
+                                    );
+                                }
                             }
                         }
                         let render_us = t_render.elapsed().as_micros() as u64;
@@ -6284,8 +6732,13 @@ mod tests {
         let mut cfg = CachedOverlayConfig::empty(test_spec);
         cfg.player_pos_known = true;
         cfg.player_pos_observed_epoch = Some(1000);
-        cfg.compass_markers
-            .push(("Target".into(), 90.0, 250, "#FF4757".into()));
+        cfg.compass_markers.push(CompassMarkerItem {
+            label: "Target".into(),
+            bearing_deg: 90.0,
+            meters: 250,
+            color_hex: "#FF4757".into(),
+            kind: CompassMarkerKind::Ping,
+        });
 
         // Fresh at +599s -> remains known
         assert!(!cfg.expire_player_pos_if_stale(1599, PLAYER_POS_TTL_SECS));
@@ -6326,5 +6779,80 @@ mod tests {
         // Heavily masked `16x10` patch (`valid < 12`) must not perpetually return `true` when identical
         let masked = [0xFFu8; 160];
         assert!(!map_patch_changed(&masked, &masked));
+    }
+
+    #[test]
+    fn test_compass_filter_cycle_and_two_lane_split() {
+        let f0 = CompassFilterConfig::default_pings_only();
+        assert_eq!(f0.mode_key(), "pings");
+        assert!(f0.show_pings && !f0.show_story && !f0.show_daily);
+        assert!(!f0.show_any_quests());
+        assert_eq!(CompassFilterConfig::from_mask(f0.to_mask()), f0);
+
+        // Full 4-mode Alt+C cycle: pings -> story -> daily -> all_split -> pings
+        let f1 = f0.next_cycle();
+        assert_eq!(f1.mode_key(), "story");
+        assert!(!f1.show_pings && f1.show_story && !f1.show_daily);
+        assert!(f1.show_any_quests());
+
+        let f2 = f1.next_cycle();
+        assert_eq!(f2.mode_key(), "daily");
+        assert!(!f2.show_pings && !f2.show_story && f2.show_daily);
+
+        let f3 = f2.next_cycle();
+        assert_eq!(f3.mode_key(), "all_split");
+        assert!(f3.show_pings && f3.show_story && f3.show_daily);
+
+        let f4 = f3.next_cycle();
+        assert_eq!(f4, f0);
+
+        // Custom mix cycles cleanly to all_split; none cycles back to pings
+        let custom = CompassFilterConfig {
+            show_pings: true,
+            show_story: true,
+            show_daily: false,
+        };
+        assert_eq!(custom.mode_key(), "custom");
+        assert_eq!(custom.next_cycle().mode_key(), "all_split");
+        let none = CompassFilterConfig::from_mode_str("none").unwrap();
+        assert_eq!(none.mode_key(), "none");
+        assert_eq!(none.next_cycle().mode_key(), "pings");
+
+        // Adaptive 1-vs-2 lane splitting rules
+        let mk = |kind: CompassMarkerKind| CompassMarkerItem {
+            label: "M".into(),
+            bearing_deg: 0.0,
+            meters: 100,
+            color_hex: "#FFFFFF".into(),
+            kind,
+        };
+        assert_eq!(assign_compass_lanes(&[]), (vec![], false));
+        assert_eq!(
+            assign_compass_lanes(&[mk(CompassMarkerKind::Ping), mk(CompassMarkerKind::Ping)]),
+            (vec![0, 0], false)
+        );
+        assert_eq!(
+            assign_compass_lanes(&[mk(CompassMarkerKind::Story)]),
+            (vec![0], false)
+        );
+        // Ping + Story -> Lane 0 = Ping, Lane 1 = Story
+        assert_eq!(
+            assign_compass_lanes(&[mk(CompassMarkerKind::Ping), mk(CompassMarkerKind::Story)]),
+            (vec![0, 1], true)
+        );
+        // Story + Daily -> Lane 0 = Story, Lane 1 = Daily
+        assert_eq!(
+            assign_compass_lanes(&[mk(CompassMarkerKind::Story), mk(CompassMarkerKind::Daily)]),
+            (vec![0, 1], true)
+        );
+        // Ping + Story + Daily -> Lane 0 = Ping & Story, Lane 1 = Daily
+        assert_eq!(
+            assign_compass_lanes(&[
+                mk(CompassMarkerKind::Ping),
+                mk(CompassMarkerKind::Story),
+                mk(CompassMarkerKind::Daily),
+            ]),
+            (vec![0, 0, 1], true)
+        );
     }
 }

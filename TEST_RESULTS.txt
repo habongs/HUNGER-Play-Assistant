@@ -1077,3 +1077,24 @@ PASS: Standalone Packaging, Privacy-Audited Public Release ZIP, 4-Pack CLI Smoke
 - Live Compiled Binary HTTP E2E (`--game hunger --port 39421 --lang en`): `ver=4.8.1-native`, `port=39421`, `lang=en`, `items=908`, embedded `/i18n.js` (`localizedBadge`) & `/views/stash_view.js` (`formatCurrencyLang`) verified.
 NOT YET LIVE-VERIFIED IN REAL GAMEPLAY:
 - Live physical in-game HUNGER rendering of 4-language slot corner badges (`F/$/S/P` · `后/¥/皮/职` · `後/¥/外/職`), 5-line hover cards (`250c / 250铜 / 250銅`), and language-specific screenshots (`capture_visible` ON).
+
+v4.8.2-native — Top Compass 4-Mode Filter Cycle (`Alt+C`), Adaptive 2-Lane Split, Clean Default Pings-Only & Web 3-Checkbox Controls Verification (2026-12-28 KST)
+PASS: 7-Crate Pure-Rust Release Tests (`0` errors, `0` warnings, `0` forbidden game-domain words):
+- `cargo test --release --manifest-path native_engine/Cargo.toml`: **35/35 Rust release tests & benchmarks PASS** (`pa-app` 4/4, `pa-capture` 1/1, `pa-compositor` 2/2, `pa-db` 13/13, `pa-vision` 15/15).
+  * `pa-app` NEW `overlay_runtime::tests::test_compass_filter_cycle_and_two_lane_split`: verified default `"pings"` (`true/false/false`), full 4-step `Alt+C` cycle (`pings -> story -> daily -> all_split -> pings`), `custom -> all_split`, `none -> pings`, bitmask roundtrip, and `assign_compass_lanes` 1-vs-2 lane splitting rules (`Ping+Story -> [0,1]`, `Story+Daily -> [0,1]`, `Ping+Story+Daily -> [0,0,1]`).
+PASS: Python & C# Installer Regression Suites (`34/34 PASS`):
+- `.\.venv\Scripts\python.exe -m compileall -q -l .`: PASS.
+- `test_v480_i18n_port_and_feedback` (6/6 — includes C# installer `4.8.2` `--self-test` + compass filter preset/custom roundtrip), `test_v320_compass_hud_player_arrow_temp_bookmarks_and_auto_map` (13/13), `test_native_sidecar_engine` (4/4 — 0 forbidden game-domain words across all `.rs` files), `test_schema` (2/2), `test_canonical_dictionary_and_bilingual` (4/4): **29/29 PASS**.
+- `test_phase_c_pure_native_engine` against freshly built `dist/PlayAssistant.exe`: **5/5 PASS** (`15.596 s`).
+PASS: Standalone Packaging, Privacy-Audited Public Release ZIP, 4-Pack CLI Smoke & Live Deployed Port 39421 HTTP E2E:
+- `dist/PlayAssistant.exe`: **7.29 MB** (`7,647,232 bytes`, `< 10 MB` budget, SHA-256 `B64A707E190BD7D03E11FB6E27106FF715D9A0B9466927064DE7EEB588465156`, `version = "4.8.2-native"`).
+- `dist/PlayAssistant_Native_Setup.exe`: **3.63 MB** (`3,807,232 bytes`, SHA-256 `F8F8E258E823010A4BE7FF2239C8CE73ED32224FF92C34963F59FD5F6C4838F5`).
+- `dist/PlayAssistant_v4.8.2_Release.zip`: **7.17 MB** (`7,523,355 bytes`, SHA-256 `8B824D738166588387326486154D34B744B66E93727F8B3EE612601DB0DBCEAE`; audited 4 public files only).
+- Isolated 4-Pack CLI Smoke Tests: `hunger` (`ExitCode=0`), `tarkov` (`ExitCode=0`), `tactical_fps` (`ExitCode=0`), `absent_game_pack` (`ExitCode=1`).
+- Live Deployed Daemon (`%LOCALAPPDATA%\Programs\PlayAssistant\PlayAssistant.exe --game hunger --no-window` on `http://127.0.0.1:39421`):
+  * `GET /api/health`: `version=4.8.2-native`, `ui_language=ko`.
+  * `GET /api/settings/overlay`: `compass_filter_mode=pings`, `compass_show_pings=True`, `compass_show_story=False`, `compass_show_daily=False`, `compass_show_quests=False`.
+  * `POST /api/settings/overlay` roundtrip: `all_split -> custom (pings+story) -> pings` persisted cleanly.
+  * `GET /settings_drawer.js`: verified `set-compass-filter-mode`, `set-compass-pings`, `set-compass-story`, `set-compass-daily`.
+NOT YET LIVE-VERIFIED IN REAL 3D GAMEPLAY:
+- Visual in-game verification of `Alt+C` 4-mode switching toast and 2-lane vertical spacing (`row0_y` vs `row1_y`) + independent per-lane `◀/▶` off-screen edge arrows during active 3D HUNGER gameplay.

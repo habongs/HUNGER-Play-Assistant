@@ -1,5 +1,17 @@
 # 변경 이력
 
+## v4.8.2-native (상단 나침반 HUD 4단계 필터 순환 `Alt+C` · 2종 이상 자동 2단 레인 분리 · 기본 `내 핑만` 깔끔 시작 & 웹 개별 체크박스 3종) — 2026-12-28
+
+- **상단 방향 HUD 기본 `내 핑만` 정돈 & `Alt+C` 4단계 인게임 순환 (`native_engine/crates/pa-app/src/overlay_runtime.rs`)**:
+  - `CompassFilterConfig` (`show_pings`, `show_story`, `show_daily`)와 `SharedOverlayState::compass_filter_mask`를 도입하고 기본값을 **`"pings"`(내 핑만: 임시 핑 `◈` · 영구 북마크 `★`)**로 변경했습니다. 기존 `if show_q || list.is_empty()`로 핑이 없을 때 퀘스트가 강제 노출되던 동작을 제거해, 핑이 없을 때는 1줄 슬림 방위 배지(`남 180° · [내 핑] Alt+C`)만 깔끔하게 표시합니다.
+  - 인게임 **`Alt + C`** 단축키를 2단 토글에서 **4단계 순환(`내 핑만 → 스토리 퀘스트만 → 일일·주간 퀘스트만 → 전체 2단 분리 → 내 핑만`)**으로 업그레이드하고, 전환 시 4개국어 토스트(`[Alt+C] 나침반 필터: ...`) 출력과 SQLite 영구 저장을 동시에 수행합니다.
+  - 스토리·일퀘 핀은 거리순(가까운 순) 정렬 후 유형별 최대 4건까지 표시하며, 영어 UI에서는 `title_en`과 짧은 주기 태그(`[D]`/`[W]`)를 사용합니다.
+- **2종 이상 조합 시 적응형 2단 레인 자동 분리 (`assign_compass_lanes`, `overlay_runtime.rs`)**:
+  - 단일 유형만 활성화된 경우 슬림 1단 높이(`44·s`)를 유지하고, 2종 이상이 함께 표시될 때는 자동으로 **2단 높이(`72·s`, QHD/4K 비례 스케일)**로 확장해 서로 겹치지 않게 분리합니다.
+  - 레인 배치 규칙: `일퀘/주간`이 포함되면 **1단 = 내 핑 + 스토리 / 2단 = 일퀘·주간**, `내 핑 + 스토리` 조합이면 **1단 = 내 핑 / 2단 = 스토리**. 각 레인은 독립적인 화면 밖 좌/우 방향 화살표(`◀`/`▶`)를 가지며, 2단 알약 상단에는 방위 정렬 틱을 그려 직관적으로 위치를 매칭합니다.
+- **웹 `⚙ 설정` 프리셋 드롭다운 + 색상별 개별 체크박스 3종 & API 패리티 (`http_api.rs`, `web_ui/settings_drawer.js`, `web_ui/i18n.js`, `core/api_service.py`)**:
+  - `GET/POST /api/settings/overlay`에 `compass_filter_mode`, `compass_filter_mode_options`, `compass_show_pings`, `compass_show_story`, `compass_show_daily`를 추가(기존 `compass_show_quests` 하위 호환 유지)하고, 설정 서랍에 프리셋 드롭다운과 3색 개별 체크박스(`#FF4757` 내 핑 · `#53F291` 스토리 · `#53B4FF` 일퀘/주간) 양방향 동기화 및 4개국어 번역을 연결했습니다.
+
 ## v4.8.1-native (인게임 슬롯 배지·호버 카드 5줄·화폐 단위[안 A]·웹 창고 미러 보드 4개국어 완전 동기화 & 초보자 친화 안내서) — 2026-12-28
 
 - **인게임 전체 슬롯 배지 & 호버 카드 앞머리 4개국어화 (`pa-db/src/recommend.rs`, `pa-app/src/overlay_runtime.rs`, `web_ui/i18n.js`, `web_ui/views/stash_view.js`)**:

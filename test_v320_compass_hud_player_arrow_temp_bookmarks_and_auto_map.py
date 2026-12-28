@@ -484,12 +484,14 @@ class TestV290TempBookmarksInGameDeletionAutoModeAndApi(unittest.TestCase):
         th.start()
         base = f"http://127.0.0.1:{server.server_port}"
         try:
-            # 1. Verify new overlay settings defaults & update round-trip
+            # 1. Verify overlay settings defaults (v4.8.2: pings-only default) & update round-trip
             code, ov = _http_json(f"{base}/api/settings/overlay")
             self.assertEqual(code, 200)
             self.assertTrue(ov["map_auto_open"])
             self.assertTrue(ov["compass_hud_enabled"])
-            self.assertTrue(ov["compass_show_quests"])
+            self.assertEqual(ov["compass_filter_mode"], "pings")
+            self.assertTrue(ov["compass_show_pings"])
+            self.assertFalse(ov["compass_show_quests"])
             self.assertEqual(ov["map_temp_bookmark_key"], "mmb")
             self.assertEqual(ov["map_bookmark_delete_key"], "del_or_alt_x")
 
@@ -499,14 +501,15 @@ class TestV290TempBookmarksInGameDeletionAutoModeAndApi(unittest.TestCase):
                 payload={
                     "map_auto_open": False,
                     "compass_hud_enabled": True,
-                    "compass_show_quests": False,
+                    "compass_show_quests": True,
                     "map_temp_bookmark_key": "alt_t",
                     "map_bookmark_delete_key": "alt_x",
                 },
             )
             self.assertEqual(code, 200)
             self.assertFalse(upd["settings"]["map_auto_open"])
-            self.assertFalse(upd["settings"]["compass_show_quests"])
+            self.assertTrue(upd["settings"]["compass_show_quests"])
+            self.assertEqual(upd["settings"]["compass_filter_mode"], "all_split")
             self.assertEqual(upd["settings"]["map_temp_bookmark_key"], "alt_t")
             self.assertEqual(upd["settings"]["map_bookmark_delete_key"], "alt_x")
 

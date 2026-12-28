@@ -572,6 +572,17 @@ const PHRASE_MAP = [
   ["퀘스트", "Quest", "任务", "クエスト"],
   ["지도", "Map", "地图", "地図"],
   ["북마크", "Bookmark", "书签", "ブックマーク"],
+  ["상단 나침반 표시 필터", "Top Compass Filter", "顶部罗盘显示筛选", "上部コンパス表示フィルター"],
+  ["인게임 4단계 순환", "4-mode in-game cycle", "游戏内4模式切换", "インゲーム4段階切替"],
+  ["내 핑만 (기본 · 임시 핑 · 영구 북마크만 깔끔하게 표시)", "My Pings Only (Default · Clean temporary pins & bookmarks)", "仅我的标记 (默认 · 仅显示临时与永久标记)", "マイピンのみ (既定 · 一時ピン・永続ブックマークのみ)"],
+  ["스토리 퀘스트만 (초록 Q!)", "Story Quests Only (Green Q!)", "仅主线任务 (绿色 Q!)", "ストーリークエストのみ (緑 Q!)"],
+  ["일일 · 주간 · 반복 퀘스트만 (파랑)", "Daily / Weekly / Repeatable Only (Blue)", "仅日常 / 周常 / 重复任务 (蓝色)", "デイリー・週間・反復クエストのみ (青)"],
+  ["전체 2단 분리 (1단 핑/스토리 · 2단 일퀘/주간)", "All 2-Row Split (Row 1 Pings/Story · Row 2 Daily)", "全部双行分层 (上行标记/主线 · 下行日常/周常)", "全体2段分離 (1段ピン/ストーリー・2段デイリー)"],
+  ["사용자 직접 조합 (아래 체크박스 선택)", "Custom Mix (Select checkboxes below)", "自定义组合 (勾选下方项目)", "カスタム組合せ (下のチェックを選択)"],
+  ["2종 이상 켜면 상단 나침반이 자동으로 2단 레인으로 분리되어 겹침 없이 표시됩니다.", "Enabling 2+ types automatically splits the top compass into 2 non-overlapping lanes.", "勾选2项及以上时，顶部罗盘会自动分为上下双行避免重叠。", "2種類以上オンにすると上部コンパスが自動で2段レーンに分離表示されます。"],
+  ["일일 · 주간 · 반복 퀘스트", "Daily / Weekly / Repeatable", "日常 · 周常 · 重复任务", "デイリー・週間・反復"],
+  ["스토리 퀘스트", "Story Quests", "主线任务", "ストーリークエスト"],
+  ["내 핑", "My Pings", "我的标记", "マイピン"],
 ];
 
 // Sort longest Korean phrase first so longer compounds match before short tokens
