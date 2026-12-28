@@ -6,6 +6,7 @@
 //!   `pa-compositor` (`NativeCanvas` TrueType ARGB + Geometric `WDA_NONE` / `WDA_EXCLUDEFROMCAPTURE`),
 //!   and Tauri's `tao` + `wry` WebView2 desktop shell hosting the existing 4-tab `web_ui/`!
 
+#![recursion_limit = "256"]
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod http_api;

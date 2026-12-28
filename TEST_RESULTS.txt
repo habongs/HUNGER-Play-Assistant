@@ -1040,3 +1040,24 @@ NOT RUN ON OFFICE PC (PENDING HOME GAMING PC AFTER `git pull`):
 - `cargo test --release --manifest-path native_engine\Cargo.toml` (Rust toolchain not installed on office PC).
 - `.\.venv\Scripts\python.exe build_tools\build_native_exe.py` (builds `dist\PlayAssistant.exe`, `dist\PlayAssistant_Native_Setup.exe`, `dist\PlayAssistant_v4.8.0_Release.zip` + 4-pack CLI smoke tests).
 - Live in-game visual verification of 4-language HUD (radial wheel, hover card, 60fps compass cardinals), port 39421 handoff from existing v4.7.2 instance, and language-specific screenshot captures (`capture_visible` ON).
+
+v4.8.0-native — Full Rust Release Tests, Standalone EXE/Installer/Release ZIP Build & Live HTTP Verification (2026-12-28 KST)
+Environment: Windows x64, rustc 1.101.0 + cargo 1.101.0 + Visual Studio 2022 Build Tools 17.14.47 (x64), .NET Framework 4.x csc.exe, Node.js v24, Python 3.12.
+FIX CAUGHT DURING COMPILE:
+- Extracted `ui_lang_opts` variable in `pa-app/src/http_api.rs` and added `#![recursion_limit = "256"]` in `pa-app/src/main.rs` to resolve `serde_json::json!` default 128-depth macro expansion limit.
+PASS: 7-Crate Pure-Rust Release Tests (`0` errors, `0` warnings, `0` forbidden game-domain words):
+- `cargo test --release --manifest-path native_engine/Cargo.toml`: **33/33 Rust release tests & benchmarks PASS** (`pa-app` 3/3, `pa-capture` 1/1, `pa-compositor` 2/2, `pa-db` 12/12, `pa-vision` 15/15).
+PASS: Standalone Packaging, Privacy-Audited Public Release ZIP & 4-Pack CLI Smoke Gate (`build_tools/build_native_exe.py`):
+- `dist/PlayAssistant.exe`: **7.25 MB** (`7,600,640 bytes`, `< 10 MB` budget, SHA-256 `CC5FE24713116BD1A253C0BE81E0F000A06587EFF948AE33E94B18BA0ADDE3D2`, `version = "4.8.0-native"`).
+- `dist/PlayAssistant_Native_Setup.exe`: **3.61 MB** (`3,781,632 bytes`, SHA-256 `C31F8268890F410CF6D14933F72CB0021D0867BB7466B03A59B5FCACD61B1924`, `--self-test` PASS).
+- `dist/PlayAssistant_v4.8.0_Release.zip`: **7.12 MB** (`7,464,872 bytes`, SHA-256 `E35E70826E4E15159999F205354ABEB6388BF9001B1DF0B3F32FBB75166E4564`); audited contents contain ONLY 4 files (`BUILD_TRUST_MANIFEST.json`, `PlayAssistant.exe`, `PlayAssistant_Native_Setup.exe`, `사용설명서.txt`).
+- Isolated 4-Pack CLI Smoke Tests: `hunger` (`ExitCode=0`), `tarkov` (`ExitCode=0`), `tactical_fps` (`ExitCode=0`), `absent_game_pack` (`ExitCode=1`, `dbExists=False`).
+PASS: Live Compiled Binary HTTP E2E (`dist/PlayAssistant.exe --headless --game hunger --port 39421 --lang en --db <temp>`):
+- `GET /api/health`: `version=4.8.0-native`, `port=39421`, `ui_language=en`, `feedback.email=gasigogi14@gmail.com`, `feedback.discord=thirty30.`.
+- Embedded assets served cleanly: `/i18n.js` (`200`, `37,305 B`), `/feedback_modal.js` (`200`, `6,530 B`).
+- `POST /api/settings/overlay` `{"ui_language":"ja"}` -> `GET /api/health` returned `ui_language=ja`.
+- `GET /api/items?limit=5` on brand-new isolated HUNGER DB returned `total=908` (all 908 items bundled & loaded immediately).
+- `POST /api/system/shutdown` cleanly terminated process (`EXITED=True`).
+- `test_phase_c_pure_native_engine`: `test_1` (sidecar), `test_4` (zero-folder portable), `test_5` (v430 P0-P2 HTTP contracts) PASS (`test_2`/`test_3` require a live-played local DB with learned icon templates & equipped professions on gaming PC).
+NOT YET LIVE-VERIFIED IN REAL GAMEPLAY:
+- Live in-game HUNGER overlay rendering of 4-language radial wheel, hover card, and 60fps compass HUD + language-specific screenshots (`capture_visible` ON) on gaming PC.

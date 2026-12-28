@@ -1506,16 +1506,17 @@ fn dispatch_api(
                 .get_setting("overlay.hotkey_hud_collapse_sec.v1", "8")
                 .parse::<i64>()
                 .unwrap_or(8);
+            let ui_lang_opts = json!([
+                {"key": "ko", "label": "한국어 (Korean)"},
+                {"key": "en", "label": "English"},
+                {"key": "zh", "label": "简体中文 (Chinese)"},
+                {"key": "ja", "label": "日本語 (Japanese)"},
+            ]);
             let payload = json!({
                 "high_price": hp,
                 "future_alpha_pct": fut,
                 "ui_language": st.ui_language(),
-                "ui_language_options": [
-                    {"key": "ko", "label": "한국어 (Korean)"},
-                    {"key": "en", "label": "English"},
-                    {"key": "zh", "label": "简体中文 (Chinese)"},
-                    {"key": "ja", "label": "日本語 (Japanese)"},
-                ],
+                "ui_language_options": ui_lang_opts,
                 "onboarding_dismissed": st.get_setting("onboarding.dismissed.v1", "1") == "1",
                 "hover_compact": st.get_setting("hover.compact_verdict.v1", "1") != "0",
                 "hover_skin": st.get_setting("overlay.hover_skin.v1", "tactical"),
