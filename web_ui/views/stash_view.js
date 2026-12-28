@@ -1,4 +1,5 @@
 /* ==================== TAB 2: 창고 & 루팅 (Unified Stash + Cleanup + Sync + Equipment) ==================== */
+import { formatCurrencyLang, getLang, localizedBadge, localizedItemName } from "../i18n.js";
 import { attachCardWidthResizer } from "../layout_resizer.js";
 
 let searchTimer = null;
@@ -19,6 +20,11 @@ export function renderStashView(root, ctx) {
     openAICopilot,
   } = ctx;
 
+  const uiLang = getLang();
+  const bFut = localizedBadge("future_quest", uiLang);
+  const bVal = localizedBadge("valuable", uiLang);
+  const bCos = localizedBadge("cosmetic", uiLang);
+  const bProf = localizedBadge("profession", uiLang);
   const cl = state.stashCleanup;
   const sp = state.stashSyncPreview;
   const mb = state.mirrorBoard;
@@ -120,10 +126,10 @@ export function renderStashView(root, ctx) {
             <div class="chip-row" style="gap:5px; flex-wrap:wrap; margin-bottom:8px">
               <span class="badge badge-essential">Q!/Q? 퀘스트 ${mbCounts.urgent_quest ?? 0}</span>
               <span class="badge badge-ready">🔒 잠금 ${mbCounts.locked ?? 0}</span>
-              <span class="badge" style="background:rgba(251,191,36,0.16); color:#FBBF24">미 미래 ${mbCounts.future ?? 0}</span>
-              <span class="badge badge-valuable">₩ 고가 ${mbCounts.valuable ?? 0}</span>
-              <span class="badge" style="background:rgba(192,132,252,0.16); color:#C084FC">스 외형 ${mbCounts.cosmetic ?? 0}</span>
-              <span class="badge" style="background:rgba(45,212,191,0.16); color:#2DD4BF">직 직업 ${mbCounts.profession ?? 0}</span>
+              <span class="badge" style="background:rgba(251,191,36,0.16); color:#FBBF24">${esc(bFut)} 미래 ${mbCounts.future ?? 0}</span>
+              <span class="badge badge-valuable">${esc(bVal)} 고가 ${mbCounts.valuable ?? 0}</span>
+              <span class="badge" style="background:rgba(192,132,252,0.16); color:#C084FC">${esc(bCos)} 외형 ${mbCounts.cosmetic ?? 0}</span>
+              <span class="badge" style="background:rgba(45,212,191,0.16); color:#2DD4BF">${esc(bProf)} 직업 ${mbCounts.profession ?? 0}</span>
               ${(mbCounts.unknown ?? 0) > 0 ? `<span class="badge" style="background:rgba(251,191,36,0.22); color:#FDE68A; border:1px solid rgba(251,191,36,0.45)">? 미학습 ${mbCounts.unknown} (클릭해 학습)</span>` : ""}
               <button type="button" class="btn btn-ghost btn-sm" id="btn-stash-ai-cleanup" style="margin-left:auto; padding:2px 8px; font-size:11px; border-color:rgba(56,189,248,0.45); color:var(--accent)">✦ AI 창고 정리 추천</button>
             </div>
@@ -144,13 +150,17 @@ export function renderStashView(root, ctx) {
                         .filter(Boolean)
                         .join(" ");
                       const styleCol = cell.color ? `style="--slot-color:${esc(cell.color)}"` : "";
+                      const cellDispName = uiLang === "ko" ? (cell.name_ko || cell.name_en || "") : (cell.name_en || cell.name_ko || "");
+                      const cellShort = uiLang === "ko" ? (cell.short_ko || cell.short_en || "") : (cell.short_en || cell.short_ko || "");
+                      const cellTag = localizedBadge(cell.tier || cell.tag, uiLang);
+                      const cellDetail = formatCurrencyLang(cell.detail_line || cell.badge || "", uiLang);
                       const dataAttrs =
                         cell.state === "item" && cell.item_id
-                          ? `data-mirror-item="${esc(cell.item_id)}" data-mirror-name="${esc(cell.name_ko)}" data-mirror-detail="${esc(cell.detail_line || cell.badge)}" data-mirror-locked="${cell.locked ? "1" : "0"}" data-mirror-qty="${cell.qty ?? 1}"`
+                          ? `data-mirror-item="${esc(cell.item_id)}" data-mirror-name="${esc(cellDispName)}" data-mirror-detail="${esc(cellDetail)}" data-mirror-locked="${cell.locked ? "1" : "0"}" data-mirror-qty="${cell.qty ?? 1}"`
                           : isUnk
                             ? `data-mirror-unknown="1" data-mirror-patch-key="${esc(cell.patch_key || "")}" data-mirror-thumb="${esc(cell.thumb_url || "")}" data-mirror-name="미학습 아이콘 (?)" data-mirror-detail="${esc(cell.detail_line || "클릭해 아이템을 지정하면 영구 학습됩니다")}"`
                             : cell.detail_line
-                              ? `data-mirror-name="${esc(cell.short_ko || cell.state)}" data-mirror-detail="${esc(cell.detail_line)}"`
+                              ? `data-mirror-name="${esc(cellShort || cell.state)}" data-mirror-detail="${esc(cellDetail)}"`
                               : "";
                       const innerHtml = isUnk
                         ? `
@@ -159,9 +169,9 @@ export function renderStashView(root, ctx) {
                             ${cell.qty && cell.qty > 1 ? `<span class="mirror-slot-qty mono">×${cell.qty}</span>` : ""}
                           `
                         : `
-                            ${cell.tag ? `<span class="mirror-slot-tag">${esc(cell.tag)}</span>` : ""}
+                            ${cellTag ? `<span class="mirror-slot-tag" data-no-i18n="1">${esc(cellTag)}</span>` : ""}
                             ${cell.locked ? `<span class="mirror-slot-lock" title="보관 잠금됨">🔒</span>` : ""}
-                            ${cell.short_ko ? `<span class="mirror-slot-label">${esc(cell.short_ko)}</span>` : ""}
+                            ${cellShort ? `<span class="mirror-slot-label" data-no-i18n="1">${esc(cellShort)}</span>` : ""}
                             ${cell.qty && cell.qty > 1 ? `<span class="mirror-slot-qty mono">×${cell.qty}</span>` : ""}
                           `;
                       return `<div class="${cls}" ${styleCol} ${dataAttrs} data-cell-key="${gi}-${ci}">${innerHtml}</div>`;
@@ -309,32 +319,45 @@ export function renderStashView(root, ctx) {
     ? filtered
         .map((it) => {
           const d = it.decision;
+          const primaryName = localizedItemName(it, uiLang);
+          const secondaryName = uiLang === "ko" ? (it.en || "") : (it.ko && it.ko !== primaryName ? it.ko : "");
           const futureBadge =
             d.future_quests?.length && !d.has_active_quest
-              ? `<span class="badge" style="background:rgba(251,191,36,0.16); color:#FBBF24">미래 ×${d.future_required_total ?? "?"}</span>`
+              ? `<span class="badge" style="background:rgba(251,191,36,0.16); color:#FBBF24">${esc(bFut)} ×${d.future_required_total ?? "?"}</span>`
               : "";
           const profBadge = it.profession_material
-            ? `<span class="badge badge-neutral" style="border-color:rgba(249,115,22,0.45); color:#FDBA74">${esc(it.profession_note || "직업 재료")}</span>`
+            ? `<span class="badge badge-neutral" style="border-color:rgba(249,115,22,0.45); color:#FDBA74">${esc(bProf)} ${esc(uiLang === "ko" ? (it.profession_note || "직업 재료") : "직업")}</span>`
             : "";
           const safeBadge =
             (it.safe_pocket_qty || 0) > 0
               ? `<span class="badge badge-ready" title="사망 시에도 보존되는 금고 수량">금고 ×${it.safe_pocket_qty}</span>`
               : "";
+          const fmtBest = formatCurrencyLang(it.best_trader_price_formatted, uiLang);
+          const fmtBase = formatCurrencyLang(it.price_formatted, uiLang);
+          const fmtVps = formatCurrencyLang(it.value_per_slot_formatted, uiLang);
+          const slotLbl = uiLang === "en" ? "/slot" : uiLang === "zh" ? "/格" : uiLang === "ja" ? "/枠" : "칸당 ";
           const priceMain = it.best_trader
-            ? `<div><strong>${esc(it.best_trader_price_formatted)}</strong> <span class="muted" style="font-size:11px">(${esc(it.best_trader)})</span></div>`
-            : `<div>${esc(it.price_formatted)}</div>`;
+            ? `<div><strong>${esc(fmtBest)}</strong> <span class="muted" style="font-size:11px">(${esc(it.best_trader)})</span></div>`
+            : `<div>${esc(fmtBase)}</div>`;
           const vpsSub = it.stack > 1 && it.value_per_slot
-            ? `<div class="muted" style="font-size:11px">칸당 ${esc(it.value_per_slot_formatted)} (×${it.stack})</div>`
+            ? `<div class="muted" style="font-size:11px">${uiLang === "ko" ? `${slotLbl}${esc(fmtVps)}` : `${esc(fmtVps)}${slotLbl}`} (×${it.stack})</div>`
             : "";
+          const badgeTag = localizedBadge(it.tier || d.badge_short || d.kind, uiLang);
+          const badgeText =
+            uiLang === "ko"
+              ? d.badge
+              : badgeTag
+                ? `${badgeTag} ${d.kind === "essential" && it.active_quest_missing > 0 ? `+${it.active_quest_missing}` : d.kind === "future" && it.future_quest_missing > 0 ? `+${it.future_quest_missing}` : ""}`.trim()
+                : d.badge;
           return `
             <tr>
-              <td data-open-item="${esc(it.id)}" tabindex="0" role="button" aria-label="${esc(it.ko)} 상세 설정 열기" style="cursor:pointer">
-                <div class="item-name-ko">${esc(it.ko)}</div>
-                <div class="item-name-en">${esc(it.en)} · ${esc(it.category || "-")}</div>
+              <td data-open-item="${esc(it.id)}" tabindex="0" role="button" aria-label="${esc(primaryName)} 상세 설정 열기" style="cursor:pointer">
+                <div class="item-name-ko" data-no-i18n="1">${esc(primaryName)}</div>
+                <div class="item-name-en" data-no-i18n="1">${secondaryName ? `${esc(secondaryName)} · ` : ""}${esc(it.category || "-")}</div>
               </td>
               <td>
                 <div class="chip-row" style="gap:4px">
-                  <span class="badge ${badgeClass(d.kind)}">${esc(d.badge)}</span>
+                  <span class="badge ${badgeClass(d.kind)}">${esc(badgeText)}</span>
                   ${safeBadge}
                   ${futureBadge}
                   ${profBadge}

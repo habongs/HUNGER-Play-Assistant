@@ -1061,3 +1061,19 @@ PASS: Live Compiled Binary HTTP E2E (`dist/PlayAssistant.exe --headless --game h
 - `test_phase_c_pure_native_engine`: `test_1` (sidecar), `test_4` (zero-folder portable), `test_5` (v430 P0-P2 HTTP contracts) PASS (`test_2`/`test_3` require a live-played local DB with learned icon templates & equipped professions on gaming PC).
 NOT YET LIVE-VERIFIED IN REAL GAMEPLAY:
 - Live in-game HUNGER overlay rendering of 4-language radial wheel, hover card, and 60fps compass HUD + language-specific screenshots (`capture_visible` ON) on gaming PC.
+
+v4.8.1-native — 4-Language In-Game Badges, 5-Line Hover Verdict/Swap, Option A Copper Currency (`동/c/铜/銅`) & Web Mirror Board Sync Verification (2026-12-28 KST)
+PASS: 7-Crate Pure-Rust Release Tests (`0` errors, `0` warnings, `0` forbidden game-domain words):
+- `cargo test --release --manifest-path native_engine/Cargo.toml`: **34/34 Rust release tests & benchmarks PASS** (`pa-app` 3/3, `pa-capture` 1/1, `pa-compositor` 2/2, `pa-db` 13/13, `pa-vision` 15/15).
+  * `pa-db` NEW `recommend::i18n_tests::test_four_language_badges_hover_verdicts_and_currency_option_a`: verified `Q!/Q?`, `제출->OK/交/済`, `보->LK/保/保`, `미->F/后/後`, `₩->$/¥/¥`, `스->S/皮/外`, `직->P/职/職`, copper formatting (`1,250동 / 1,250c / 1,250铜 / 1,250銅`), non-copper game preservation (`1,250₽`), and localized hover verdict lines across `ko/en/zh/ja`.
+PASS: JS, Python & C# Regression Checks:
+- `node --check` on ALL 15 `web_ui/**/*.js` modules: **15/15 PASS**.
+- `test_v480_i18n_port_and_feedback` (6/6), `test_native_sidecar_engine` (4/4 — 0 forbidden game-domain words across all `.rs` files), `test_schema` (2/2): **12/12 PASS**.
+PASS: Standalone Packaging, Privacy-Audited Public Release ZIP, 4-Pack CLI Smoke & Live HTTP E2E:
+- `dist/PlayAssistant.exe`: **7.27 MB** (`SHA-256 0CFED149D0FB8801DB548596FD55F16D55A1994ACE96110C34B63DE24BE0DE61`, `version = "4.8.1-native"`).
+- `dist/PlayAssistant_Native_Setup.exe`: **3.61 MB** (`SHA-256 80EA953CC431A9447B98BCE5815879D55107A667AA3DED8B65B78A063F551EA7`, `--self-test` PASS).
+- `dist/PlayAssistant_v4.8.1_Release.zip`: **7.14 MB** (`SHA-256 D1D8E02295D3A01EB695B17ECD07BD3D4A2249D5FCC1705875883566FB21BEFD`; audited 4 public files only).
+- Isolated 4-Pack CLI Smoke Tests: `hunger(0)`, `tarkov(0)`, `tactical_fps(0)`, `absent_game_pack(1, dbExists=False)`.
+- Live Compiled Binary HTTP E2E (`--game hunger --port 39421 --lang en`): `ver=4.8.1-native`, `port=39421`, `lang=en`, `items=908`, embedded `/i18n.js` (`localizedBadge`) & `/views/stash_view.js` (`formatCurrencyLang`) verified.
+NOT YET LIVE-VERIFIED IN REAL GAMEPLAY:
+- Live physical in-game HUNGER rendering of 4-language slot corner badges (`F/$/S/P` · `后/¥/皮/职` · `後/¥/外/職`), 5-line hover cards (`250c / 250铜 / 250銅`), and language-specific screenshots (`capture_visible` ON).

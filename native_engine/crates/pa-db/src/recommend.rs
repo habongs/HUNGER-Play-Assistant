@@ -317,6 +317,248 @@ fn priority_rank_for_swap(ev: &ItemEvaluation) -> i32 {
     }
 }
 
+pub fn localize_tier_badge(tier: &str, lang: &str) -> &'static str {
+    let l = crate::game_pack::normalize_ui_language(lang);
+    match tier {
+        "quest_essential" => "Q!",
+        "quest_uncertain" => "Q?",
+        "quest_ready" => match l {
+            "en" => "OK",
+            "zh" => "交",
+            "ja" => "済",
+            _ => "제출",
+        },
+        "protected" => match l {
+            "en" => "LK",
+            "zh" => "保",
+            "ja" => "保",
+            _ => "보",
+        },
+        "future_quest" => match l {
+            "en" => "F",
+            "zh" => "后",
+            "ja" => "後",
+            _ => "미",
+        },
+        "valuable" => match l {
+            "en" => "$",
+            "zh" => "¥",
+            "ja" => "¥",
+            _ => "₩",
+        },
+        "cosmetic" => match l {
+            "en" => "S",
+            "zh" => "皮",
+            "ja" => "外",
+            _ => "스",
+        },
+        "profession" => match l {
+            "en" => "P",
+            "zh" => "职",
+            "ja" => "職",
+            _ => "직",
+        },
+        _ => "",
+    }
+}
+
+fn extract_quest_label_for_lang(raw_title: &str, lang: &str) -> String {
+    let last = raw_title.split(" · ").last().unwrap_or(raw_title).trim();
+    if lang == "ko" {
+        return last.to_string();
+    }
+    if let (Some(open), Some(close)) = (last.rfind('('), last.rfind(')')) {
+        if close > open + 1 {
+            let inner = last[open + 1..close].trim();
+            if inner.is_ascii() && inner.chars().any(|c| c.is_ascii_alphabetic()) {
+                return inner.to_string();
+            }
+        }
+    }
+    last.to_string()
+}
+
+/// Produce localized `(badge_short, headline, detail_line)` for the in-game hover card & mirror board.
+/// For `"ko"`, preserves the exact canonical Korean wording; for `"en"`/`"zh"`/`"ja"`, uses `display_name`
+/// (typically canonical English item name) plus localized badges and guidance.
+pub fn localize_hover_verdict(
+    ev: &ItemEvaluation,
+    display_name: &str,
+    lang: &str,
+) -> (String, String, String) {
+    let l = crate::game_pack::normalize_ui_language(lang);
+    let badge = localize_tier_badge(&ev.tier, l).to_string();
+    if l == "ko" {
+        let mut detail = ev.action_label.clone();
+        if let Some(aq) = ev.active_quests.first() {
+            let qt = extract_quest_label_for_lang(&aq.title_ko, "ko");
+            detail = format!("의뢰 '{qt}' · {}", ev.action_label);
+        } else if !ev.profession_note.is_empty() && ev.is_profession_needed {
+            detail = format!("직업: {}", ev.profession_note);
+        } else if !ev.cosmetic_note.is_empty() && ev.is_cosmetic_needed {
+            detail = format!("스킨: {}", ev.cosmetic_note);
+        } else if let Some(fq) = ev.future_quests.first() {
+            let ft = extract_quest_label_for_lang(fq, "ko");
+            detail = format!("미래 의뢰 '{ft}' (+{}개 예정)", ev.future_quest_missing);
+        }
+        return (badge, ev.headline.clone(), detail);
+    }
+
+    let name = if display_name.trim().is_empty() {
+        ev.item_id.as_str()
+    } else {
+        display_name.trim()
+    };
+
+    let headline = match ev.tier.as_str() {
+        "quest_uncertain" => match l {
+            "en" => format!("{name} · Check Qty"),
+            "zh" => format!("{name} · 需核对数量"),
+            "ja" => format!("{name} · 数量要確認"),
+            _ => ev.headline.clone(),
+        },
+        "quest_essential" => match l {
+            "en" => format!("{name} · Must Keep (+{})", ev.active_quest_missing),
+            "zh" => format!("{name} · 任务急需 (+{})", ev.active_quest_missing),
+            "ja" => format!("{name} · 必須回収 (+{})", ev.active_quest_missing),
+            _ => ev.headline.clone(),
+        },
+        "quest_ready" => match l {
+            "en" => format!("{name} · Ready to Turn In"),
+            "zh" => format!("{name} · 已备齐待交"),
+            "ja" => format!("{name} · 納品準備完了"),
+            _ => ev.headline.clone(),
+        },
+        "protected" => match l {
+            "en" => format!("{name} · Protected"),
+            "zh" => format!("{name} · 已锁定保护"),
+            "ja" => format!("{name} · 保護対象"),
+            _ => ev.headline.clone(),
+        },
+        "future_quest" => match l {
+            "en" => format!("{name} · Future Quest (+{})", ev.future_quest_missing),
+            "zh" => format!("{name} · 后续任务 (+{})", ev.future_quest_missing),
+            "ja" => format!("{name} · 今後クエスト (+{})", ev.future_quest_missing),
+            _ => ev.headline.clone(),
+        },
+        "valuable" => match l {
+            "en" => format!("{name} · High Value"),
+            "zh" => format!("{name} · 高价战利品"),
+            "ja" => format!("{name} · 高額アイテム"),
+            _ => ev.headline.clone(),
+        },
+        "cosmetic" => {
+            if ev.cosmetic_need_qty > 0 {
+                match l {
+                    "en" => format!("{name} · Skin Mat (+{})", ev.cosmetic_need_qty),
+                    "zh" => format!("{name} · 外观材料 (+{})", ev.cosmetic_need_qty),
+                    "ja" => format!("{name} · 外見素材 (+{})", ev.cosmetic_need_qty),
+                    _ => ev.headline.clone(),
+                }
+            } else {
+                match l {
+                    "en" => format!("{name} · Cosmetic / Skin"),
+                    "zh" => format!("{name} · 外观图纸/材料"),
+                    "ja" => format!("{name} · 外見・スキン"),
+                    _ => ev.headline.clone(),
+                }
+            }
+        }
+        "profession" => match l {
+            "en" => format!("{name} · Profession Mat"),
+            "zh" => format!("{name} · 职业材料"),
+            "ja" => format!("{name} · 職業素材"),
+            _ => ev.headline.clone(),
+        },
+        _ => match l {
+            "en" => format!("{name} · Common"),
+            "zh" => format!("{name} · 普通"),
+            "ja" => format!("{name} · 一般"),
+            _ => ev.headline.clone(),
+        },
+    };
+
+    let detail = if let Some(aq) = ev.active_quests.first() {
+        let qt = extract_quest_label_for_lang(&aq.title_ko, l);
+        if ev.active_quest_unknown {
+            match l {
+                "en" => format!("Quest '{qt}' · Verify qty before discarding"),
+                "zh" => format!("任务 '{qt}' · 核对数量前请勿丢弃"),
+                "ja" => format!("クエスト '{qt}' · 確認前の処分禁止"),
+                _ => ev.action_label.clone(),
+            }
+        } else if ev.active_quest_missing > 0 {
+            match l {
+                "en" => format!("Quest '{qt}' · Need {} more", ev.active_quest_missing),
+                "zh" => format!("任务 '{qt}' · 还缺 {} 个", ev.active_quest_missing),
+                "ja" => format!("クエスト '{qt}' · あと{}個必要", ev.active_quest_missing),
+                _ => ev.action_label.clone(),
+            }
+        } else {
+            match l {
+                "en" => format!("Quest '{qt}' · Required qty ready"),
+                "zh" => format!("任务 '{qt}' · 数量已备齐"),
+                "ja" => format!("クエスト '{qt}' · 必要数確保済み"),
+                _ => ev.action_label.clone(),
+            }
+        }
+    } else if ev.is_profession_needed {
+        match l {
+            "en" => "Equipped profession crafting / upgrade material".into(),
+            "zh" => "当前双职业制作 / 晋升所需材料".into(),
+            "ja" => "装備中職業の製作・昇格用素材".into(),
+            _ => ev.action_label.clone(),
+        }
+    } else if ev.is_cosmetic_needed {
+        if ev.cosmetic_need_qty > 0 {
+            match l {
+                "en" => format!("Registered skin material (+{} needed)", ev.cosmetic_need_qty),
+                "zh" => format!("已登记外观制作材料 (还缺 {} 个)", ev.cosmetic_need_qty),
+                "ja" => format!("登録済み外見素材 (あと{}個不足)", ev.cosmetic_need_qty),
+                _ => ev.action_label.clone(),
+            }
+        } else {
+            match l {
+                "en" => "Cosmetic / skin crafting material or blueprint".into(),
+                "zh" => "外观 / 皮肤制作材料或图纸".into(),
+                "ja" => "外見・スキン製作素材または設計図".into(),
+                _ => ev.action_label.clone(),
+            }
+        }
+    } else if let Some(fq) = ev.future_quests.first() {
+        let ft = extract_quest_label_for_lang(fq, l);
+        match l {
+            "en" => format!("Upcoming '{ft}' (+{} needed later)", ev.future_quest_missing),
+            "zh" => format!("后续任务 '{ft}' (预计还需 {})", ev.future_quest_missing),
+            "ja" => format!("今後クエスト '{ft}' (+{}個予定)", ev.future_quest_missing),
+            _ => ev.action_label.clone(),
+        }
+    } else {
+        match ev.tier.as_str() {
+            "valuable" => match l {
+                "en" => "High value loot — recommended to keep & sell".into(),
+                "zh" => "高单格价值 — 推荐带出出售".into(),
+                "ja" => "高単価アイテム — 持ち帰り売却おすすめ".into(),
+                _ => ev.action_label.clone(),
+            },
+            "protected" => match l {
+                "en" => "Personal lock / target protected".into(),
+                "zh" => "个人锁定 / 目标数量保护中".into(),
+                "ja" => "個人ロック・目標数保護中".into(),
+                _ => ev.action_label.clone(),
+            },
+            _ => match l {
+                "en" => "Loot if space permits / safe to swap".into(),
+                "zh" => "背包有空位可拾取 / 可放心替换".into(),
+                "ja" => "空きがあれば回収 / 入れ替え可".into(),
+                _ => ev.action_label.clone(),
+            },
+        }
+    };
+
+    (badge, headline, detail)
+}
+
 /// Evaluate whether a hovered/found item should be picked up by swapping out a lower-priority
 /// or cheaper safely-disposable item currently in the player's bag (using remembered stash data).
 pub fn evaluate_full_bag_swap<F>(
@@ -328,6 +570,21 @@ pub fn evaluate_full_bag_swap<F>(
 where
     F: Fn(i64) -> String,
 {
+    evaluate_full_bag_swap_lang(hovered, all_evals, name_lookup, format_currency, "ko")
+}
+
+/// Language-aware full-bag swap evaluator (`ko` / `en` / `zh` / `ja`).
+pub fn evaluate_full_bag_swap_lang<F>(
+    hovered: &ItemEvaluation,
+    all_evals: &std::collections::HashMap<String, ItemEvaluation>,
+    name_lookup: &std::collections::HashMap<String, String>,
+    format_currency: F,
+    lang: &str,
+) -> Option<FullBagSwapVerdict>
+where
+    F: Fn(i64) -> String,
+{
+    let l = crate::game_pack::normalize_ui_language(lang);
     let h_rank = priority_rank_for_swap(hovered);
     let h_stash = hovered.stash_qty.unwrap_or(0);
 
@@ -361,48 +618,92 @@ where
         let delta = hovered.unit_price - cand.unit_price;
         if h_rank > c_rank && h_rank >= 58 {
             let reason_tag = if hovered.active_quest_missing > 0 {
-                "퀘스트 우선"
+                match l {
+                    "en" => "Quest priority",
+                    "zh" => "任务优先",
+                    "ja" => "クエスト優先",
+                    _ => "퀘스트 우선",
+                }
             } else if hovered.is_cosmetic_needed {
-                "외형 재료 우선"
+                match l {
+                    "en" => "Skin priority",
+                    "zh" => "外观材料优先",
+                    "ja" => "外見素材優先",
+                    _ => "외형 재료 우선",
+                }
             } else if hovered.future_quest_missing > 0 {
-                "미래 의뢰 우선"
+                match l {
+                    "en" => "Future quest",
+                    "zh" => "后续任务优先",
+                    "ja" => "今後クエスト優先",
+                    _ => "미래 의뢰 우선",
+                }
             } else if hovered.is_profession_needed {
-                "직업 재료 우선"
+                match l {
+                    "en" => "Prof priority",
+                    "zh" => "职业材料优先",
+                    "ja" => "職業素材優先",
+                    _ => "직업 재료 우선",
+                }
             } else {
-                "보호/목표 우선"
+                match l {
+                    "en" => "Protected",
+                    "zh" => "保护目标优先",
+                    "ja" => "保護対象優先",
+                    _ => "보호/목표 우선",
+                }
             };
             let delta_txt = if delta >= 0 {
                 format!("+{}", format_currency(delta))
             } else {
                 format!("-{}", format_currency(-delta))
             };
+            let lbl = match l {
+                "en" => format!("Swap: drop '{cand_name}' ({reason_tag} · {delta_txt})"),
+                "zh" => format!("推荐替换：丢弃 '{cand_name}' 拾取 ({reason_tag} · {delta_txt})"),
+                "ja" => format!("入替推奨：'{cand_name}' を捨てて回収 ({reason_tag} · {delta_txt})"),
+                _ => format!("교체 추천: 가방 '{cand_name}' 비우고 획득 ({reason_tag} · {delta_txt})"),
+            };
             return Some(FullBagSwapVerdict {
                 action: "swap".into(),
                 replace_item_id: Some(cand.item_id.clone()),
-                replace_name_ko: Some(cand_name.clone()),
+                replace_name_ko: Some(cand_name),
                 net_value_delta: delta,
-                label_ko: format!("교체 추천: 가방 '{cand_name}' 비우고 획득 ({reason_tag} · {delta_txt})"),
+                label_ko: lbl,
                 color_hex: "#53F291".into(),
             });
         }
         if h_rank >= c_rank && delta > 0 {
+            let d_fmt = format_currency(delta);
+            let lbl = match l {
+                "en" => format!("Swap: replace '{cand_name}' (+{d_fmt} profit)"),
+                "zh" => format!("推荐替换：换掉 '{cand_name}' (+{d_fmt} 净赚)"),
+                "ja" => format!("入替推奨：'{cand_name}' と交換 (+{d_fmt} 利益)"),
+                _ => format!("교체 추천: 가방 '{cand_name}' 교체 (+{d_fmt} 순이익)"),
+            };
             return Some(FullBagSwapVerdict {
                 action: "swap".into(),
                 replace_item_id: Some(cand.item_id.clone()),
-                replace_name_ko: Some(cand_name.clone()),
+                replace_name_ko: Some(cand_name),
                 net_value_delta: delta,
-                label_ko: format!(
-                    "교체 추천: 가방 '{cand_name}' 교체 (+{} 순이익)",
-                    format_currency(delta)
-                ),
+                label_ko: lbl,
                 color_hex: "#53B4FF".into(),
             });
         }
-        // Not worth swapping out anything in bag!
         let stash_msg = if h_stash > 0 && hovered.safe_dispose_qty > 0 {
-            format!("창고 {h_stash}개 보유(충분) · 교체 불필요 (패스/처분 가능)")
+            match l {
+                "en" => format!("Stash has {h_stash} (enough) · Safe to skip"),
+                "zh" => format!("仓库已有 {h_stash} 个（足够）· 无需替换可跳过"),
+                "ja" => format!("倉庫に{h_stash}個保有（十分）・スルー可"),
+                _ => format!("창고 {h_stash}개 보유(충분) · 교체 불필요 (패스/처분 가능)"),
+            }
         } else {
-            format!("가방 최저가 '{cand_name}'보다 가치 낮음 · 패스/처분 권장")
+            match l {
+                "en" => format!("Lower value than '{cand_name}' · Skip"),
+                "zh" => format!("价值低于背包 '{cand_name}' · 建议跳过"),
+                "ja" => format!("'{cand_name}' より低価値・スルー推奨"),
+                _ => format!("가방 최저가 '{cand_name}'보다 가치 낮음 · 패스/처분 권장"),
+            }
         };
         return Some(FullBagSwapVerdict {
             action: "drop_pass".into(),
@@ -416,42 +717,164 @@ where
 
     if bag_has_any {
         if h_rank >= 58 {
+            let lbl = match l {
+                "en" => "Bag holds protected items only · Decide manually",
+                "zh" => "背包全是保护/必需品 · 请手动斟酌替换",
+                "ja" => "バッグ内は保護品のみ・手動判断してください",
+                _ => "가방에 보호·필수품만 있어 자동 교체 보류 (직접 판단)",
+            };
             return Some(FullBagSwapVerdict {
                 action: "no_safe_swap".into(),
                 replace_item_id: None,
                 replace_name_ko: None,
                 net_value_delta: 0,
-                label_ko: "가방에 보호·필수품만 있어 자동 교체 보류 (직접 판단)".into(),
+                label_ko: lbl.into(),
                 color_hex: "#FBBF24".into(),
             });
         }
+        let lbl = if h_stash > 0 {
+            match l {
+                "en" => format!("Stash has {h_stash} · Keep bag protected items (Skip)"),
+                "zh" => format!("仓库已有 {h_stash} 个 · 保留背包保护品（建议跳过）"),
+                "ja" => format!("倉庫に{h_stash}個保有・バッグ保護品を維持（スルー）"),
+                _ => format!("창고 {h_stash}개 보유 · 가방 보호품 유지(패스 권장)"),
+            }
+        } else {
+            match l {
+                "en" => "Keep bag items · Loot only if free space".into(),
+                "zh" => "保留背包保护品 · 仅在有空位时拾取".into(),
+                "ja" => "バッグ保護品を維持・空きがある場合のみ回収".into(),
+                _ => "가방 보호품 유지 · 여유 칸 있을 때만 획득".into(),
+            }
+        };
         return Some(FullBagSwapVerdict {
             action: "drop_pass".into(),
             replace_item_id: None,
             replace_name_ko: None,
             net_value_delta: 0,
-            label_ko: if h_stash > 0 {
-                format!("창고 {h_stash}개 보유 · 가방 보호품 유지(패스 권장)")
-            } else {
-                "가방 보호품 유지 · 여유 칸 있을 때만 획득".into()
-            },
+            label_ko: lbl,
             color_hex: "#94A3B8".into(),
         });
     }
 
-    // Even when bag is empty/unscanned, give a crystal-clear remembered-stash verdict!
-    if h_stash > 0 && hovered.active_quest_missing == 0 && hovered.future_quest_missing == 0 && !hovered.is_cosmetic_needed && !hovered.is_profession_needed && !hovered.locked && hovered.safe_dispose_qty > 0 {
+    if h_stash > 0
+        && hovered.active_quest_missing == 0
+        && hovered.future_quest_missing == 0
+        && !hovered.is_cosmetic_needed
+        && !hovered.is_profession_needed
+        && !hovered.locked
+        && hovered.safe_dispose_qty > 0
+    {
+        let lbl = match l {
+            "en" => format!(
+                "Stash has {h_stash} (enough · {} surplus to sell)",
+                hovered.safe_dispose_qty
+            ),
+            "zh" => format!(
+                "仓库已记录 {h_stash} 个（足够 · 盈余 {} 个可卖）",
+                hovered.safe_dispose_qty
+            ),
+            "ja" => format!(
+                "倉庫{h_stash}個記憶中（十分・余剰{}個売却可）",
+                hovered.safe_dispose_qty
+            ),
+            _ => format!(
+                "창고 {h_stash}개 기억 중 · 필요분 충족 (잉여 {}개 판매/정리 가능)",
+                hovered.safe_dispose_qty
+            ),
+        };
         return Some(FullBagSwapVerdict {
             action: "drop_pass".into(),
             replace_item_id: None,
             replace_name_ko: None,
             net_value_delta: 0,
-            label_ko: format!(
-                "창고 {h_stash}개 기억 중 · 필요분 충족 (잉여 {}개 판매/정리 가능)",
-                hovered.safe_dispose_qty
-            ),
+            label_ko: lbl,
             color_hex: "#94A3B8".into(),
         });
     }
     None
+}
+
+#[cfg(test)]
+mod i18n_tests {
+    use super::*;
+    use crate::game_pack::GameSpec;
+
+    #[test]
+    fn test_four_language_badges_hover_verdicts_and_currency_option_a() {
+        // Verify Option A badge mapping across KO / EN / ZH / JA
+        assert_eq!(localize_tier_badge("quest_essential", "ko"), "Q!");
+        assert_eq!(localize_tier_badge("quest_essential", "en"), "Q!");
+        assert_eq!(localize_tier_badge("quest_ready", "en"), "OK");
+        assert_eq!(localize_tier_badge("quest_ready", "zh"), "交");
+        assert_eq!(localize_tier_badge("quest_ready", "ja"), "済");
+        assert_eq!(localize_tier_badge("protected", "en"), "LK");
+        assert_eq!(localize_tier_badge("future_quest", "ko"), "미");
+        assert_eq!(localize_tier_badge("future_quest", "en"), "F");
+        assert_eq!(localize_tier_badge("future_quest", "zh"), "后");
+        assert_eq!(localize_tier_badge("future_quest", "ja"), "後");
+        assert_eq!(localize_tier_badge("valuable", "ko"), "₩");
+        assert_eq!(localize_tier_badge("valuable", "en"), "$");
+        assert_eq!(localize_tier_badge("valuable", "zh"), "¥");
+        assert_eq!(localize_tier_badge("valuable", "ja"), "¥");
+        assert_eq!(localize_tier_badge("cosmetic", "en"), "S");
+        assert_eq!(localize_tier_badge("cosmetic", "zh"), "皮");
+        assert_eq!(localize_tier_badge("cosmetic", "ja"), "外");
+        assert_eq!(localize_tier_badge("profession", "en"), "P");
+        assert_eq!(localize_tier_badge("profession", "zh"), "职");
+        assert_eq!(localize_tier_badge("profession", "ja"), "職");
+
+        // Verify Option A copper currency formatting & non-copper game preservation
+        let spec_copper: GameSpec = serde_json::from_str(
+            r#"{"game_id":"test_a","display_name":"Test A","currency":{"base_unit_name":"copper","base_unit_symbol":"동"}}"#,
+        )
+        .unwrap();
+        assert_eq!(spec_copper.format_currency_lang(1250, "ko"), "1,250동");
+        assert_eq!(spec_copper.format_currency_lang(1250, "en"), "1,250c");
+        assert_eq!(spec_copper.format_currency_lang(1250, "zh"), "1,250铜");
+        assert_eq!(spec_copper.format_currency_lang(1250, "ja"), "1,250銅");
+
+        let spec_ruble: GameSpec = serde_json::from_str(
+            r#"{"game_id":"test_b","display_name":"Test B","currency":{"base_unit_name":"ruble","base_unit_symbol":"₽"}}"#,
+        )
+        .unwrap();
+        assert_eq!(spec_ruble.format_currency_lang(1250, "en"), "1,250₽");
+
+        // Verify localized hover card verdict & swap wording
+        let ev = evaluate_item(EvalInput {
+            item_id: "ID_Test_Egg",
+            name_ko: "신선한 달걀",
+            category: "Provisions",
+            base_price: 250,
+            best_trader_price: None,
+            stash_qty: Some(1),
+            bag_qty: Some(0),
+            safe_pocket_qty: 0,
+            locked: false,
+            personal_target: None,
+            recipe_known: false,
+            active_quests: vec![],
+            active_unknown: false,
+            future_quests: vec![("메인 · 스토리 (Future Step)".into(), 4)],
+            cosmetic_need_qty: 0,
+            cosmetic_blueprint: false,
+            cosmetic_note: String::new(),
+            profession_need: false,
+            profession_note: String::new(),
+            protect_prof_mats: true,
+            high_price: 500,
+        });
+        let (b_en, h_en, d_en) = localize_hover_verdict(&ev, "Fresh Egg", "en");
+        assert_eq!(b_en, "F");
+        assert!(h_en.contains("Fresh Egg") && h_en.contains("Future Quest (+3)"));
+        assert!(d_en.contains("Future Step"));
+
+        let (b_zh, h_zh, _) = localize_hover_verdict(&ev, "Fresh Egg", "zh");
+        assert_eq!(b_zh, "后");
+        assert!(h_zh.contains("后续任务"));
+
+        let (b_ja, h_ja, _) = localize_hover_verdict(&ev, "Fresh Egg", "ja");
+        assert_eq!(b_ja, "後");
+        assert!(h_ja.contains("今後クエスト"));
+    }
 }

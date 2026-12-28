@@ -14,9 +14,11 @@ use serde_json::{json, Value};
 use crate::game_pack::{
     discover_game_packs, load_launcher_config, save_launcher_config, GameDataBundle, GameSpec,
 };
-use crate::recommend::{evaluate_item, EvalInput, ItemEvaluation, QuestNeedDetail};
+use crate::recommend::{
+    evaluate_item, localize_hover_verdict, EvalInput, ItemEvaluation, QuestNeedDetail,
+};
 
-pub const ENGINE_VERSION: &str = "4.8.0-native";
+pub const ENGINE_VERSION: &str = "4.8.1-native";
 pub const FEEDBACK_EMAIL: &str = "gasigogi14@gmail.com";
 pub const FEEDBACK_DISCORD: &str = "thirty30.";
 
@@ -4444,34 +4446,45 @@ impl NativeStore {
                                 entry.1 += 1;
                                 entry.2 = entry.2.min(cell.score);
                             }
-                            let name_ko = self
+                            let (name_ko, name_en) = self
                                 .get_item_by_id(&iid)
-                                .map(|it| if it.ko.is_empty() { it.en.clone() } else { it.ko.clone() })
-                                .unwrap_or_else(|| iid.clone());
+                                .map(|it| {
+                                    let ko = if it.ko.is_empty() { it.en.clone() } else { it.ko.clone() };
+                                    let en = if it.en.is_empty() { ko.clone() } else { it.en.clone() };
+                                    (ko, en)
+                                })
+                                .unwrap_or_else(|| (iid.clone(), iid.clone()));
                             let short_ko: String = name_ko.chars().take(6).collect();
+                            let short_en: String = name_en.chars().take(9).collect();
+                            let ui_lang = self.ui_language();
                             if let Some(ev) = evals.get(&iid) {
                                 if ev.locked {
                                     cnt_locked += 1;
                                 }
-                                match ev.badge_short.as_str() {
-                                    "Q!" | "Q?" => cnt_urgent += 1,
-                                    "미" => cnt_future += 1,
-                                    "₩" => cnt_valuable += 1,
-                                    "스" => cnt_cosmetic += 1,
-                                    "직" => cnt_profession += 1,
+                                match ev.tier.as_str() {
+                                    "quest_essential" | "quest_uncertain" => cnt_urgent += 1,
+                                    "future_quest" => cnt_future += 1,
+                                    "valuable" => cnt_valuable += 1,
+                                    "cosmetic" => cnt_cosmetic += 1,
+                                    "profession" => cnt_profession += 1,
                                     _ => {}
                                 }
+                                let disp_name = if ui_lang == "ko" { name_ko.as_str() } else { name_en.as_str() };
+                                let (tag_disp, head_disp, _) = localize_hover_verdict(ev, disp_name, &ui_lang);
                                 cells_json.push(json!({
                                     "state": "item",
                                     "is_wide": cell.is_wide,
                                     "item_id": iid,
                                     "name_ko": name_ko,
+                                    "name_en": name_en,
                                     "short_ko": short_ko,
+                                    "short_en": short_en,
                                     "qty": qty,
-                                    "tag": ev.badge_short,
+                                    "tier": ev.tier,
+                                    "tag": tag_disp,
                                     "color": ev.color_hex,
                                     "locked": ev.locked,
-                                    "detail_line": format!("{} · {}", ev.headline, self.spec.format_currency(ev.unit_price)),
+                                    "detail_line": format!("{} · {}", head_disp, self.spec.format_currency_lang(ev.unit_price, &ui_lang)),
                                 }));
                             } else {
                                 cells_json.push(json!({
@@ -4479,7 +4492,9 @@ impl NativeStore {
                                     "is_wide": cell.is_wide,
                                     "item_id": iid,
                                     "name_ko": name_ko,
+                                    "name_en": name_en,
                                     "short_ko": short_ko,
+                                    "short_en": short_en,
                                     "qty": qty,
                                 }));
                             }

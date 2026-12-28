@@ -268,11 +268,11 @@ It's not 100% magic — I still check HUNGER Companion and MetaForge occasionall
 
 1. **In-Game Hover & Slot Borders Based on *YOUR* Character State**
    - Hover any item or open Stash / Bag / Container / Trader to see color-coded borders and price/inventory cards right on screen:
-     - **Red `[Q!]`** Active Quest item
-     - **Orange `[Later]`** Upcoming Future Quest item (passed story prerequisites are automatically filtered out!)
-     - **Purple `[Skin]`** Cosmetic / Skin crafting material you registered
-     - **Teal `[Prof]`** Equipped 2-Profession material (including next-tier upgrade materials)
-     - **Blue `[High]`** High value-per-slot loot
+     - **Green/Red `[Q!]` / `[Q?]`** Active Quest item
+     - **Orange `[F]`** Upcoming Future Quest item (passed story prerequisites are automatically filtered out!)
+     - **Purple `[S]`** Cosmetic / Skin crafting material you registered
+     - **Teal `[P]`** Equipped 2-Profession material (including next-tier upgrade materials)
+     - **Blue `[$]`** High value-per-slot loot (prices shown in Copper `c`, e.g. `250c`, `1,250c/slot`)
    - **Full-Bag Smart Swap Advice:** When your bag is full, hovering a new item compares it against your saved Stash / Bag / Safe Pocket counts and tells you whether to swap it in or skip it.
 
 `[Image 2: In-game hover verdict card & color-coded slot borders]`
@@ -387,11 +387,11 @@ Pressing **`[` (left bracket)** auto-detects which screen you are viewing and sy
 
 1. **无需切屏，局内直接按“个人进度”标注物品价值**
    - 鼠标悬停物品，或打开仓库/背包/箱子/商店时，直接在格子上显示彩色边框与单价/库存卡片：
-     - **红色 `[Q!]`** 当前进行中任务急需
-     - **橙色 `[后续]`** 后续任务提前囤货（已完成的前置主线会自动过滤！）
-     - **紫色 `[外观]`** 你登记过的皮肤/外观制作材料
-     - **青色 `[职业]`** 当前双职业升级及下一阶所需材料
-     - **蓝色 `[高价]`** 高单格价值战利品
+     - **绿色/红色 `[Q!]` / `[Q?]`** 当前进行中任务急需
+     - **橙色 `[后]`** 后续任务提前囤货（已完成的前置主线会自动过滤！）
+     - **紫色 `[皮]`** 你登记过的皮肤/外观制作材料
+     - **青色 `[职]`** 当前双职业升级及下一阶所需材料
+     - **蓝色 `[¥]`** 高单格价值战利品（单价按游戏铜币显示，如 `250铜` / `1,250铜/格`）
    - **满包智能换装提示**：背包满格时，鼠标移到新物品上会自动结合你已保存的仓库/背包/安全箱库存，直接告诉你“扔掉哪个换它最赚”或“仓库够用了直接跳过”。
 
 `[配图 2：局内鼠标悬停估值卡片 + 彩色格子边框实机效果]`
@@ -507,11 +507,11 @@ Pressing **`[` (left bracket)** auto-detects which screen you are viewing and sy
 
 1. **Alt+Tab なしで「自分の進行状況」に応じたアイテム価値を即座に表示**
    - アイテムにカーソルを合わせるか、倉庫・バッグ・コンテナ・商人を開くと色分け枠と単価・在庫カードが表示されます：
-     - **赤 `[Q!]`** 進行中クエストの必要アイテム
-     - **橙 `[今後]`** 後続クエスト用アイテム（クリア済みの前提ストーリーは自動除外）
-     - **紫 `[外見]`** 登録した外見（スキン）製作素材
-     - **青緑 `[職業]`** 装備中2職業の必要素材（次ランク昇格素材を含む）
-     - **青 `[高価]`** スロット効率の高い高額アイテム
+     - **緑/赤 `[Q!]` / `[Q?]`** 進行中クエストの必要アイテム
+     - **橙 `[後]`** 後続クエスト用アイテム（クリア済みの前提ストーリーは自動除外）
+     - **紫 `[外]`** 登録した外見（スキン）製作素材
+     - **青緑 `[職]`** 装備中2職業の必要素材（次ランク昇格素材を含む）
+     - **青 `[¥]`** スロット効率の高い高額アイテム（単価はゲーム内通貨の銅表記 `250銅` / `1,250銅/枠`）
    - **満杯バッグ入れ替えアドバイス**：バッグが一杯の時、登録済みの倉庫・バッグ・金庫（セーフポケット）在庫をもとに「何を捨てて拾うべきか／倉庫に十分あるのでスルーか」を自動提案します。
 
 `[画像 2：ゲーム内ホバー評価カード＆色分けスロット枠]`

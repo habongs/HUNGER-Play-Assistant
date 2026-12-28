@@ -138,7 +138,7 @@ from stash_planner import get_stash_config, plan_stash_cleanup, save_stash_confi
 try:
     APP_VERSION = (Path(__file__).resolve().parent.parent / "VERSION").read_text(encoding="utf-8").strip() or "4.8.0"
 except OSError:
-    APP_VERSION = "4.8.0"
+    APP_VERSION = "4.8.1"
 
 FEEDBACK_EMAIL = "gasigogi14@gmail.com"
 FEEDBACK_DISCORD = "thirty30."

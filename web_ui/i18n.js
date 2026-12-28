@@ -593,6 +593,41 @@ function translateTextChunk(text, col) {
   return out;
 }
 
+const BADGE_I18N = {
+  quest_essential: { ko: "Q!", en: "Q!", zh: "Q!", ja: "Q!" },
+  "Q!": { ko: "Q!", en: "Q!", zh: "Q!", ja: "Q!" },
+  quest_uncertain: { ko: "Q?", en: "Q?", zh: "Q?", ja: "Q?" },
+  "Q?": { ko: "Q?", en: "Q?", zh: "Q?", ja: "Q?" },
+  quest_ready: { ko: "제출", en: "OK", zh: "交", ja: "済" },
+  "제출": { ko: "제출", en: "OK", zh: "交", ja: "済" },
+  protected: { ko: "보", en: "LK", zh: "保", ja: "保" },
+  "보": { ko: "보", en: "LK", zh: "保", ja: "保" },
+  future_quest: { ko: "미", en: "F", zh: "后", ja: "後" },
+  "미": { ko: "미", en: "F", zh: "后", ja: "後" },
+  valuable: { ko: "₩", en: "$", zh: "¥", ja: "¥" },
+  "₩": { ko: "₩", en: "$", zh: "¥", ja: "¥" },
+  cosmetic: { ko: "스", en: "S", zh: "皮", ja: "外" },
+  "스": { ko: "스", en: "S", zh: "皮", ja: "外" },
+  profession: { ko: "직", en: "P", zh: "职", ja: "職" },
+  "직": { ko: "직", en: "P", zh: "职", ja: "職" },
+};
+
+export function localizedBadge(tierOrBadge, lang = currentLang) {
+  const raw = String(tierOrBadge || "").trim();
+  if (!raw) return "";
+  const l = normalizeLang(lang);
+  const entry = BADGE_I18N[raw];
+  return entry ? entry[l] || raw : raw;
+}
+
+export function formatCurrencyLang(formattedText, lang = currentLang) {
+  const s = String(formattedText ?? "");
+  const l = normalizeLang(lang);
+  if (l === "ko" || !s.includes("동")) return s;
+  const sym = l === "en" ? "c" : l === "zh" ? "铜" : "銅";
+  return s.replace(/(\d)동\b/g, `$1${sym}`).replace(/(\d)동(?![가-힣])/g, `$1${sym}`);
+}
+
 export function translateDomTree(rootEl, lang = currentLang) {
   const col = LANG_COL[normalizeLang(lang)] ?? 0;
   if (!rootEl || col === 0) return;

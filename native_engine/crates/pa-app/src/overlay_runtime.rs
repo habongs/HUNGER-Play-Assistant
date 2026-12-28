@@ -21,8 +21,9 @@ use pa_capture::{DxgiCaptureStatus, DxgiRoiCapturer};
 use pa_compositor::canvas::{GlyphMaskCache, NativeCanvas, Rgba};
 use pa_compositor::{CompositorBackendMode, NativeCompositor};
 use pa_db::{
-    evaluate_full_bag_swap, DeclaredMapDef, GameSpec, ItemEvaluation, NativeStore, PlayerMapPos,
-    StitchedMirrorCell, StitchedMirrorGrid, UnknownPatchCacheEntry,
+    evaluate_full_bag_swap_lang, localize_hover_verdict, localize_tier_badge, DeclaredMapDef,
+    GameSpec, ItemEvaluation, NativeStore, PlayerMapPos, StitchedMirrorCell, StitchedMirrorGrid,
+    UnknownPatchCacheEntry,
 };
 use pa_protocol::{AffinityPolicy, CaptureRoiSpec, ScreenRect};
 use pa_vision::{
@@ -2141,6 +2142,9 @@ struct HoverHitPayload {
     abs_slot: ScreenRect,
     panel_rect_abs: ScreenRect,
     ev: ItemEvaluation,
+    badge_disp: String,
+    headline_disp: String,
+    detail_disp: String,
     price_str: String,
     slot_val_str: String,
     swap_line: Option<(String, String)>,
@@ -2648,20 +2652,27 @@ fn spawn_vision_worker_thread(
                                 }
                                 let mut marks = Vec::new();
                                 if !raw_hits.is_empty() {
-                                    let evals = store.lock().unwrap().evaluate_all_items();
+                                    let (evals, ui_lang) = {
+                                        let st = store.lock().unwrap();
+                                        (st.evaluate_all_items(), st.ui_language())
+                                    };
                                     for (rc, iid) in raw_hits {
                                         let Some(ev) = evals.get(&iid) else { continue };
-                                        if ev.badge_short.is_empty() || ev.badge_short == "제출" {
+                                        if ev.tier == "neutral" || ev.tier == "quest_ready" {
                                             continue;
                                         }
-                                        let alpha = if ev.badge_short == "미" {
+                                        let tag = localize_tier_badge(&ev.tier, &ui_lang);
+                                        if tag.is_empty() {
+                                            continue;
+                                        }
+                                        let alpha = if ev.tier == "future_quest" {
                                             future_alpha
                                         } else {
                                             238
                                         };
                                         marks.push(SlotBadgeMark {
                                             rect: rc,
-                                            tag: ev.badge_short.clone(),
+                                            tag: tag.to_string(),
                                             color_hex: ev.color_hex.clone(),
                                             alpha,
                                         });
@@ -2867,22 +2878,50 @@ fn spawn_vision_worker_thread(
                                             ItemEvaluation,
                                             String,
                                             String,
+                                            String,
+                                            String,
+                                            String,
                                             Option<(String, String)>,
                                         )> = {
                                             let st = store.lock().unwrap();
+                                            let ui_lang = st.ui_language();
                                             let evals = st.evaluate_all_items();
                                             evals.get(&iid).cloned().map(|ev| {
-                                                let p_str = st.spec.format_currency(ev.unit_price);
-                                                let stack = st
-                                                    .get_item_by_id(&iid)
+                                                let p_str = st
+                                                    .spec
+                                                    .format_currency_lang(ev.unit_price, &ui_lang);
+                                                let item_opt = st.get_item_by_id(&iid);
+                                                let stack = item_opt
                                                     .map(|it| it.stack.max(1))
                                                     .unwrap_or(1);
+                                                let disp_name = item_opt
+                                                    .map(|it| {
+                                                        if ui_lang == "ko" {
+                                                            if it.ko.is_empty() {
+                                                                it.en.clone()
+                                                            } else {
+                                                                it.ko.clone()
+                                                            }
+                                                        } else if it.en.is_empty() {
+                                                            it.ko.clone()
+                                                        } else {
+                                                            it.en.clone()
+                                                        }
+                                                    })
+                                                    .unwrap_or_else(|| iid.clone());
+                                                let (badge_disp, headline_disp, detail_disp) =
+                                                    localize_hover_verdict(&ev, &disp_name, &ui_lang);
                                                 let slot_str = if stack > 1 {
-                                                    format!(
-                                                        " · 칸당 {}(×{stack})",
-                                                        st.spec
-                                                            .format_currency(ev.unit_price * stack)
-                                                    )
+                                                    let full_val = st.spec.format_currency_lang(
+                                                        ev.unit_price * stack,
+                                                        &ui_lang,
+                                                    );
+                                                    match ui_lang.as_str() {
+                                                        "en" => format!(" · {full_val}/slot (×{stack})"),
+                                                        "zh" => format!(" · {full_val}/格 (×{stack})"),
+                                                        "ja" => format!(" · {full_val}/枠 (×{stack})"),
+                                                        _ => format!(" · 칸당 {full_val}(×{stack})"),
+                                                    }
                                                 } else {
                                                     String::new()
                                                 };
@@ -2890,28 +2929,48 @@ fn spawn_vision_worker_thread(
                                                     .cached_items
                                                     .iter()
                                                     .map(|it| {
-                                                        (
-                                                            it.id.clone(),
+                                                        let n = if ui_lang == "ko" {
                                                             if it.ko.is_empty() {
                                                                 it.en.clone()
                                                             } else {
                                                                 it.ko.clone()
-                                                            },
-                                                        )
+                                                            }
+                                                        } else if it.en.is_empty() {
+                                                            it.ko.clone()
+                                                        } else {
+                                                            it.en.clone()
+                                                        };
+                                                        (it.id.clone(), n)
                                                     })
                                                     .collect();
-                                                let swap_ln = evaluate_full_bag_swap(
+                                                let swap_ln = evaluate_full_bag_swap_lang(
                                                     &ev,
                                                     &evals,
                                                     &names,
-                                                    |v| st.spec.format_currency(v),
+                                                    |v| st.spec.format_currency_lang(v, &ui_lang),
+                                                    &ui_lang,
                                                 )
                                                 .map(|sv| (sv.label_ko, sv.color_hex));
-                                                (ev, p_str, slot_str, swap_ln)
+                                                (
+                                                    ev,
+                                                    badge_disp,
+                                                    headline_disp,
+                                                    detail_disp,
+                                                    p_str,
+                                                    slot_str,
+                                                    swap_ln,
+                                                )
                                             })
                                         };
-                                        if let Some((ev, price_str, slot_val_str, swap_line)) =
-                                            eval_opt
+                                        if let Some((
+                                            ev,
+                                            badge_disp,
+                                            headline_disp,
+                                            detail_disp,
+                                            price_str,
+                                            slot_val_str,
+                                            swap_line,
+                                        )) = eval_opt
                                         {
                                             hit_out = Some(HoverHitPayload {
                                                 abs_slot: ScreenRect {
@@ -2927,6 +2986,9 @@ fn spawn_vision_worker_thread(
                                                     h: det.panel_rect.h,
                                                 },
                                                 ev,
+                                                badge_disp,
+                                                headline_disp,
+                                                detail_disp,
                                                 price_str,
                                                 slot_val_str,
                                                 swap_line,
@@ -3482,10 +3544,10 @@ pub fn spawn_native_overlay_thread(
                                             (2.0 * c_sc).round().clamp(2.0, 4.0) as i32,
                                         )),
                                     );
-                                    let head_prefix = if !h.ev.badge_short.is_empty() {
-                                        format!("[{}] {}", h.ev.badge_short, h.ev.headline)
+                                    let head_prefix = if !h.badge_disp.is_empty() {
+                                        format!("[{}] {}", h.badge_disp, h.headline_disp)
                                     } else {
-                                        h.ev.headline.clone()
+                                        h.headline_disp.clone()
                                     };
                                     c_cv.draw_text(
                                         pad,
@@ -3503,20 +3565,20 @@ pub fn spawn_native_overlay_thread(
                                     };
                                     let ul = cfg.ui_language.as_str();
                                     let mut tags_extra = Vec::new();
-                                    if h.ev.is_profession_needed && h.ev.badge_short != "직" {
+                                    if h.ev.is_profession_needed && h.ev.tier != "profession" {
                                         tags_extra.push(
-                                            tr_hud(ul, "[직 직업]", "[Prof]", "[职业]", "[職業]").to_string()
+                                            tr_hud(ul, "[직 직업]", "[P Prof]", "[职 职业]", "[職 職業]").to_string()
                                         );
                                     }
-                                    if h.ev.is_cosmetic_needed && h.ev.badge_short != "스" {
+                                    if h.ev.is_cosmetic_needed && h.ev.tier != "cosmetic" {
                                         tags_extra.push(
-                                            tr_hud(ul, "[스 외형]", "[Skin]", "[外观]", "[外見]").to_string()
+                                            tr_hud(ul, "[스 외형]", "[S Skin]", "[皮 外观]", "[外 外見]").to_string()
                                         );
                                     }
-                                    if h.ev.future_quest_missing > 0 && h.ev.badge_short != "미" {
+                                    if h.ev.future_quest_missing > 0 && h.ev.tier != "future_quest" {
                                         tags_extra.push(format!(
                                             "[{} +{}]",
-                                            tr_hud(ul, "미", "Later", "后续", "今後"),
+                                            tr_hud(ul, "미", "F", "后", "後"),
                                             h.ev.future_quest_missing
                                         ));
                                     }
@@ -3572,34 +3634,10 @@ pub fn spawn_native_overlay_thread(
                                         Rgba::from_hex("#D8E8EC", 238),
                                     );
 
-                                    let mut detail_line = h.ev.action_label.clone();
-                                    if let Some(aq) = h.ev.active_quests.first() {
-                                        let qtitle = aq
-                                            .title_ko
-                                            .split(" · ")
-                                            .last()
-                                            .unwrap_or(&aq.title_ko);
-                                        detail_line =
-                                            format!("의뢰 '{qtitle}' · {}", h.ev.action_label);
-                                    } else if !h.ev.profession_note.is_empty()
-                                        && h.ev.is_profession_needed
-                                    {
-                                        detail_line = format!("직업: {}", h.ev.profession_note);
-                                    } else if !h.ev.cosmetic_note.is_empty()
-                                        && h.ev.is_cosmetic_needed
-                                    {
-                                        detail_line = format!("스킨: {}", h.ev.cosmetic_note);
-                                    } else if let Some(fq) = h.ev.future_quests.first() {
-                                        let ftitle = fq.split(" · ").last().unwrap_or(fq);
-                                        detail_line = format!(
-                                            "미래 의뢰 '{ftitle}' (+{}개 예정)",
-                                            h.ev.future_quest_missing
-                                        );
-                                    }
                                     c_cv.draw_text(
                                         pad,
                                         (68.0 * c_sc).round() as i32,
-                                        &detail_line,
+                                        &h.detail_disp,
                                         f_body,
                                         true,
                                         Rgba::from_hex("#FFFFFF", 248),

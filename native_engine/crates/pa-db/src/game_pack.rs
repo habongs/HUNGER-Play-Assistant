@@ -420,6 +420,10 @@ impl GameSpec {
     }
 
     pub fn format_currency(&self, amount: i64) -> String {
+        self.format_currency_lang(amount, "ko")
+    }
+
+    pub fn format_currency_lang(&self, amount: i64, lang: &str) -> String {
         let sign = if amount < 0 { "-" } else { "" };
         let s = amount.unsigned_abs().to_string();
         let mut out = String::with_capacity(s.len() + s.len() / 3);
@@ -430,7 +434,19 @@ impl GameSpec {
             out.push(ch);
         }
         let formatted: String = out.chars().rev().collect();
-        format!("{sign}{formatted}{}", self.currency.base_unit_symbol)
+        let sym: &str = if self.currency.base_unit_name.eq_ignore_ascii_case("copper")
+            || self.currency.base_unit_symbol == "동"
+        {
+            match normalize_ui_language(lang) {
+                "en" => "c",
+                "zh" => "铜",
+                "ja" => "銅",
+                _ => self.currency.base_unit_symbol.as_str(),
+            }
+        } else {
+            self.currency.base_unit_symbol.as_str()
+        };
+        format!("{sign}{formatted}{sym}")
     }
 
     pub fn to_health_game_json(&self) -> Value {
