@@ -3,6 +3,8 @@
 //! Reads top-center compass cardinal glyphs (`북 · 북동 · 동 · 남동 · 남 · 남서 · 서 · 북서`) via
 //! bilateral neutral-white stroke extraction + 720-angle cosine-tapered NCC lattice vote.
 
+use std::cell::Cell;
+
 use pa_compositor::canvas::{NativeCanvas, Rgba};
 
 use crate::ops::resize_bgr_area;
@@ -65,6 +67,97 @@ fn build_packed_glyph_bank(labels: [&str; 8]) -> Vec<[f32; 8]> {
     packed
 }
 
+#[inline]
+fn eval_glyph_col(
+    ridge_img: &[f32],
+    target_w: usize,
+    ny: usize,
+    xi: usize,
+    packed_glyphs: &[[f32; 8]],
+) -> [f32; 8] {
+    let mut max_k = [-0.1f32; 8];
+    for yi in 0..ny {
+        let mut win = [0.0f32; GLYPH_W * GLYPH_H];
+        let mut sum = 0.0f32;
+        for gy in 0..GLYPH_H {
+            let row_off = (yi + gy) * target_w + xi;
+            let win_off = gy * GLYPH_W;
+            for gx in 0..GLYPH_W {
+                let val = ridge_img[row_off + gx];
+                win[win_off + gx] = val;
+                sum += val;
+            }
+        }
+        let mean = sum / ((GLYPH_W * GLYPH_H) as f32);
+        let mut sq = 0.0f32;
+        for v in &mut win {
+            *v -= mean;
+            sq += (*v) * (*v);
+        }
+        let std = sq.sqrt();
+        if std < 12.0 {
+            continue;
+        }
+        let inv = 1.0 / std;
+        let mut dots = [0.0f32; 8];
+        for (&w_val, g8) in win.iter().zip(packed_glyphs.iter()) {
+            for k in 0..8 {
+                dots[k] += w_val * g8[k];
+            }
+        }
+        for k in 0..8 {
+            let dot = dots[k] * inv;
+            if dot > max_k[k] {
+                max_k[k] = dot;
+            }
+        }
+    }
+    max_k
+}
+
+fn score_angle_bin(
+    bi: usize,
+    cx_c: f32,
+    px_per_deg_c: f32,
+    max_off: f32,
+    nx: usize,
+    ncc_x: &[[f32; 8]],
+    prev_heading: Option<f32>,
+) -> Option<(f32, f32)> {
+    let cand_deg = bi as f32 * 0.5;
+    let mut w_sum = 0.0f32;
+    let mut v_sum = 0.0f32;
+    for k in 0..8 {
+        let k_deg = k as f32 * 45.0;
+        let d_ang = ((k_deg - cand_deg + 180.0).rem_euclid(360.0)) - 180.0;
+        let gx = cx_c + d_ang * px_per_deg_c;
+        if (gx - cx_c).abs() <= max_off {
+            let xi = (gx - GLYPH_W as f32 * 0.5).round() as isize;
+            if xi >= 0 && (xi as usize) < nx {
+                let w = (((gx - cx_c) / max_off.max(1.0)).clamp(-1.0, 1.0)
+                    * (std::f32::consts::PI * 0.40))
+                    .cos();
+                v_sum += ncc_x[xi as usize][k] * w;
+                w_sum += w;
+            }
+        }
+    }
+    if w_sum > 1e-3 {
+        let raw = v_sum / w_sum;
+        let prior = if let Some(prev) = prev_heading {
+            let d = ((cand_deg - prev + 180.0).rem_euclid(360.0)) - 180.0;
+            0.06 * (-((d / 28.0).powi(2))).exp()
+        } else {
+            0.0
+        };
+        Some((raw + prior, raw))
+    } else {
+        None
+    }
+}
+
+/// 2-stage coarse-to-fine 720-angle cosine-tapered NCC lattice vote (~2x faster CPU than exhaustive
+/// column evaluation while retaining exact `0.5°` peak precision around the top candidate basins).
 fn vote_glyph_bank(
     ridge_img: &[f32],
     target_w: usize,
@@ -81,84 +174,73 @@ fn vote_glyph_bank(
     let x_hi = (((cx_c + max_off - GLYPH_W as f32 * 0.5).ceil() as isize + 2).max(0) as usize)
         .min(nx);
     let mut ncc_x = vec![[0.0f32; 8]; nx];
+    let mut computed = vec![false; nx];
 
-    for xi in x_lo..x_hi {
-        let mut max_k = [-0.1f32; 8];
-        for yi in 0..ny {
-            let mut win = [0.0f32; GLYPH_W * GLYPH_H];
-            let mut sum = 0.0f32;
-            for gy in 0..GLYPH_H {
-                let row_off = (yi + gy) * target_w + xi;
-                let win_off = gy * GLYPH_W;
-                for gx in 0..GLYPH_W {
-                    let val = ridge_img[row_off + gx];
-                    win[win_off + gx] = val;
-                    sum += val;
+    // Stage 1 (Coarse): evaluate every 2nd column (`1.4°` spacing, well inside `28px` glyph lobe)
+    let mut xi = x_lo;
+    while xi < x_hi {
+        let v = eval_glyph_col(ridge_img, target_w, ny, xi, packed_glyphs);
+        ncc_x[xi] = v;
+        computed[xi] = true;
+        if xi + 1 < x_hi {
+            ncc_x[xi + 1] = v;
+        }
+        xi += 2;
+    }
+
+    // Coarse 720-angle scan to locate top-2 distinct angle basins (`>= 12°` apart)
+    let mut peak1 = (0usize, -1.0f32);
+    let mut peak2 = (0usize, -1.0f32);
+    for bi in (0..720usize).step_by(2) {
+        if let Some((sc, _)) = score_angle_bin(bi, cx_c, px_per_deg_c, max_off, nx, &ncc_x, prev_heading) {
+            if sc > peak1.1 {
+                let d1 = (((bi as f32 - peak1.0 as f32) * 0.5 + 180.0).rem_euclid(360.0) - 180.0).abs();
+                if d1 >= 12.0 {
+                    peak2 = peak1;
                 }
-            }
-            let mean = sum / ((GLYPH_W * GLYPH_H) as f32);
-            let mut sq = 0.0f32;
-            for v in &mut win {
-                *v -= mean;
-                sq += (*v) * (*v);
-            }
-            let std = sq.sqrt();
-            if std < 12.0 {
-                continue;
-            }
-            let inv = 1.0 / std;
-            let mut dots = [0.0f32; 8];
-            for (&w_val, g8) in win.iter().zip(packed_glyphs.iter()) {
-                for k in 0..8 {
-                    dots[k] += w_val * g8[k];
-                }
-            }
-            for k in 0..8 {
-                let dot = dots[k] * inv;
-                if dot > max_k[k] {
-                    max_k[k] = dot;
+                peak1 = (bi, sc);
+            } else if sc > peak2.1 {
+                let d1 = (((bi as f32 - peak1.0 as f32) * 0.5 + 180.0).rem_euclid(360.0) - 180.0).abs();
+                if d1 >= 12.0 {
+                    peak2 = (bi, sc);
                 }
             }
         }
-        ncc_x[xi] = max_k;
     }
 
-    let mut best_bi = 0usize;
+    // Stage 2 (Exact 1px / 0.5° Refinement): fill ONLY the missing odd columns around the top 2 peaks
+    let peaks = [peak1.0, peak2.0];
+    let mut best_bi = peak1.0;
     let mut best_score = -1.0f32;
     let mut best_raw = -1.0f32;
 
-    for bi in 0..720usize {
-        let cand_deg = bi as f32 * 0.5;
-        let mut w_sum = 0.0f32;
-        let mut v_sum = 0.0f32;
-        for k in 0..8 {
-            let k_deg = k as f32 * 45.0;
-            let d_ang = ((k_deg - cand_deg + 180.0).rem_euclid(360.0)) - 180.0;
-            let gx = cx_c + d_ang * px_per_deg_c;
-            if (gx - cx_c).abs() <= max_off {
-                let xi = (gx - GLYPH_W as f32 * 0.5).round() as isize;
-                if xi >= 0 && (xi as usize) < nx {
-                    let w = (((gx - cx_c) / max_off.max(1.0)).clamp(-1.0, 1.0)
-                        * (std::f32::consts::PI * 0.40))
-                        .cos();
-                    v_sum += ncc_x[xi as usize][k] * w;
-                    w_sum += w;
+    for &pk in &peaks {
+        for off_b in -8isize..=8isize {
+            let bi = (pk as isize + off_b).rem_euclid(720) as usize;
+            let cand_deg = bi as f32 * 0.5;
+            for k in 0..8 {
+                let k_deg = k as f32 * 45.0;
+                let d_ang = ((k_deg - cand_deg + 180.0).rem_euclid(360.0)) - 180.0;
+                let gx = cx_c + d_ang * px_per_deg_c;
+                if (gx - cx_c).abs() <= max_off {
+                    let cxi = (gx - GLYPH_W as f32 * 0.5).round() as isize;
+                    if cxi >= x_lo as isize && (cxi as usize) < x_hi {
+                        let uxi = cxi as usize;
+                        if !computed[uxi] {
+                            ncc_x[uxi] = eval_glyph_col(ridge_img, target_w, ny, uxi, packed_glyphs);
+                            computed[uxi] = true;
+                        }
+                    }
                 }
             }
-        }
-        if w_sum > 1e-3 {
-            let raw = v_sum / w_sum;
-            let prior = if let Some(prev) = prev_heading {
-                let d = ((cand_deg - prev + 180.0).rem_euclid(360.0)) - 180.0;
-                0.06 * (-((d / 28.0).powi(2))).exp()
-            } else {
-                0.0
-            };
-            let sc = raw + prior;
-            if sc > best_score {
-                best_score = sc;
-                best_raw = raw;
-                best_bi = bi;
+            if let Some((sc, raw)) =
+                score_angle_bin(bi, cx_c, px_per_deg_c, max_off, nx, &ncc_x, prev_heading)
+            {
+                if sc > best_score {
+                    best_score = sc;
+                    best_raw = raw;
+                    best_bi = bi;
+                }
             }
         }
     }
@@ -169,6 +251,12 @@ pub struct CompassPanoramaDetector {
     /// Korean (`북..북서`) & English (`N..NW`) zero-mean unit-norm `20 x 28` glyph banks packed per pixel `[f32; 8]`
     packed_ko: Vec<[f32; 8]>,
     packed_en: Vec<[f32; 8]>,
+    /// Sticky language lock (`0 = Auto`, `1 = KO locked`, `-1 = EN locked`) prevents double-pass
+    /// CPU burn and false English misfires on dim Korean frames while auto-recovering on language switch!
+    lang_lock: Cell<i8>,
+    ko_streak: Cell<u8>,
+    en_streak: Cell<u8>,
+    low_streak: Cell<u8>,
 }
 
 impl Default for CompassPanoramaDetector {
@@ -182,6 +270,19 @@ impl CompassPanoramaDetector {
         Self {
             packed_ko: build_packed_glyph_bank(CARDINALS_KO),
             packed_en: build_packed_glyph_bank(CARDINALS_EN),
+            lang_lock: Cell::new(0),
+            ko_streak: Cell::new(0),
+            en_streak: Cell::new(0),
+            low_streak: Cell::new(0),
+        }
+    }
+
+    /// Returns the currently locked compass bank (`"ko"`, `"en"`, or `"auto"`).
+    pub fn locked_language(&self) -> &'static str {
+        match self.lang_lock.get() {
+            1 => "ko",
+            -1 => "en",
+            _ => "auto",
         }
     }
 
@@ -270,17 +371,79 @@ impl CompassPanoramaDetector {
             }
         }
 
-        // Primary Korean bank vote; automatically fall back to English (`N..NW`) when confidence < 0.45
-        let (mut best_bi, mut best_raw) =
-            vote_glyph_bank(&ridge_img, target_w, target_h, &self.packed_ko, prev_heading);
-        if best_raw < 0.45 {
-            let (en_bi, en_raw) =
-                vote_glyph_bank(&ridge_img, target_w, target_h, &self.packed_en, prev_heading);
-            if en_raw > best_raw + 0.03 {
-                best_bi = en_bi;
-                best_raw = en_raw;
+        // Sticky language-locked single-pass vote (`v4.8.4`):
+        // Cuts CPU time ~2x on Korean clients AND blocks false English `N/E/S/W` snaps on dim foliage/sky!
+        let (best_bi, best_raw) = match self.lang_lock.get() {
+            1 => {
+                let (bi, raw) =
+                    vote_glyph_bank(&ridge_img, target_w, target_h, &self.packed_ko, prev_heading);
+                if raw < 0.16 {
+                    let ls = self.low_streak.get().saturating_add(1);
+                    if ls >= 4 {
+                        self.lang_lock.set(0);
+                        self.ko_streak.set(0);
+                        self.low_streak.set(0);
+                    } else {
+                        self.low_streak.set(ls);
+                    }
+                } else {
+                    self.low_streak.set(0);
+                }
+                (bi, raw)
             }
-        }
+            -1 => {
+                let (bi, raw) =
+                    vote_glyph_bank(&ridge_img, target_w, target_h, &self.packed_en, prev_heading);
+                if raw < 0.16 {
+                    let ls = self.low_streak.get().saturating_add(1);
+                    if ls >= 4 {
+                        self.lang_lock.set(0);
+                        self.en_streak.set(0);
+                        self.low_streak.set(0);
+                    } else {
+                        self.low_streak.set(ls);
+                    }
+                } else {
+                    self.low_streak.set(0);
+                }
+                (bi, raw)
+            }
+            _ => {
+                let (ko_bi, ko_raw) =
+                    vote_glyph_bank(&ridge_img, target_w, target_h, &self.packed_ko, prev_heading);
+                let mut best = (ko_bi, ko_raw);
+                let mut picked_en = false;
+                // During Auto boot (first 3 frames only), evaluate EN bank whenever KO is not overwhelmingly
+                // high (`< 0.68`) so clean English 4K clients lock to `"en"` immediately, while Korean clients
+                // lock to `"ko"` after 3 frames and NEVER run the EN bank again!
+                if ko_raw < 0.68 {
+                    let (en_bi, en_raw) =
+                        vote_glyph_bank(&ridge_img, target_w, target_h, &self.packed_en, prev_heading);
+                    if en_raw >= 0.30 && en_raw > ko_raw + 0.04 {
+                        best = (en_bi, en_raw);
+                        picked_en = true;
+                    }
+                }
+                if picked_en {
+                    let es = self.en_streak.get().saturating_add(1);
+                    self.en_streak.set(es);
+                    self.ko_streak.set(0);
+                    if es >= 3 {
+                        self.lang_lock.set(-1);
+                        self.low_streak.set(0);
+                    }
+                } else if ko_raw >= 0.24 {
+                    let ks = self.ko_streak.get().saturating_add(1);
+                    self.ko_streak.set(ks);
+                    self.en_streak.set(0);
+                    if ks >= 3 {
+                        self.lang_lock.set(1);
+                        self.low_streak.set(0);
+                    }
+                }
+                best
+            }
+        };
 
         if best_raw < 0.14 {
             return None;
@@ -369,6 +532,36 @@ mod tests {
                 "Compass error too large at {fw}x{fh} en={en}: got {} vs {deg} (err={err})",
                 r.heading_deg
             );
+        }
+    }
+
+    #[test]
+    fn test_compass_sticky_language_lock_and_360_sweep_accuracy() {
+        let det = CompassPanoramaDetector::new();
+        assert_eq!(det.locked_language(), "auto");
+
+        // 3 consecutive Korean frames lock the detector to `"ko"` (eliminating double-pass EN burn!)
+        for deg in [0.0f32, 45.0, 90.0] {
+            let (bgr, sw, sh, yoff) = synth_compass_strip(1920, 1080, deg, false);
+            let r = det
+                .detect_heading(&bgr, sw, sh, 1920, 1080, yoff, None)
+                .expect("KO heading must detect");
+            let err = ((r.heading_deg - deg + 180.0).rem_euclid(360.0) - 180.0).abs();
+            assert!(err <= 2.5, "KO deg={deg} err={err}");
+        }
+        assert_eq!(det.locked_language(), "ko");
+
+        // Full 360° sweep every 15° (24 angles) with 2-stage coarse-to-fine vote stays <= 2.5°!
+        let mut prev = Some(90.0f32);
+        for step in 0..24 {
+            let deg = (step as f32) * 15.0;
+            let (bgr, sw, sh, yoff) = synth_compass_strip(1920, 1080, deg, false);
+            let r = det
+                .detect_heading(&bgr, sw, sh, 1920, 1080, yoff, prev)
+                .unwrap_or_else(|| panic!("360 sweep failed at deg={deg}"));
+            let err = ((r.heading_deg - deg + 180.0).rem_euclid(360.0) - 180.0).abs();
+            assert!(err <= 2.5, "360 sweep deg={deg} got={} err={err}", r.heading_deg);
+            prev = Some(r.heading_deg);
         }
     }
 }

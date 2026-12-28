@@ -1119,3 +1119,29 @@ PASS: Standalone Packaging, Privacy-Audited Public Release ZIP, 4-Pack CLI Smoke
 - Deployed `%LOCALAPPDATA%\Programs\PlayAssistant\PlayAssistant.exe` (`4.8.3-native`).
 NOT YET LIVE-VERIFIED IN REAL 3D GAMEPLAY:
 - Post-hotfix live 3D HUNGER FPS recovery and `/api/diagnostics/hud` telemetry re-check (`compass_capture_us`, `compass_submit_us`, `governor_state`) during active raid gameplay.
+
+v4.8.4-native — Zero-Upload DirectComposition Sprite Compass (`SetOffsetX2`, Zero 3D `WS_EX_LAYERED`), Idle DXGI Release & Adaptive Polling (`60ms`/`125ms`), Sticky-Language 2-Stage Compass Detector, and Daily Quest Alias/Hotspot Fix Verification (2026-12-28 KST)
+ROOT CAUSES DIAGNOSED FROM LIVE v4.8.3 FORENSIC AUDIT (AMD Radeon RX 9060 XT 239Hz, Win11 Build 26300):
+- Even with `compass_capture_us = 702 us` and `compass_submit_us = 444 us`, 60Hz `D3D11 UpdateSubresource` + `IDXGISwapChain1::Present(0, 0)` (1,101 presents/min) + `WS_EX_LAYERED` on `compass_hud` + continuous `32ms` `IDXGIOutputDuplication` caused DX12/D3D11 GPU context switches and MPO/iFlip demotion on 239Hz borderless windowed play.
+- `compass.rs` `if best_raw < 0.45` ran double Korean+English glyph bank passes on dim Korean frames (`compass_detect_us = 2,049 us`, `pa-phase-c-compass` CPU `12.6 s`) and risked English heading jumps.
+- Legacy dual-tagged `items.quests` caused `F5` (`quest_scan.rs`) to persist English-titled daily rows (`[일간] 루이 · Cobbler's Request`, `Clean Water`, `A Clean Reaction`), and exact-only matching in `store.rs::build_map_pins_json` dropped 3 of 4 active daily quests on `sarlat_farm`; `Clean Water`/`A Clean Reaction` also lacked `sarlat_farm` pins while `Spoils For The Spoiled` pointed to Well of Stars (11 spots) rather than Sarlat Village (20 spots).
+PASS: 7-Crate Pure-Rust Release Tests (`0` errors, `0` warnings, `0` forbidden game-domain words):
+- `cargo test --release --manifest-path native_engine/Cargo.toml`: **39/39 Rust release tests & benchmarks PASS** (`pa-app` 4/4, `pa-capture` 1/1, `pa-compositor` 3/3, `pa-db` 14/14, `pa-vision` 17/17 [14 unit + 3 bench]).
+  * `pa-compositor` NEW `test_dcomp_sprite_layer_zero_upload_motion_and_no_ws_ex_layered`: verified on live AMD RX 9060 XT GPU that 60 moving frames of 3 sprites trigger ONLY `3` renders and `3` `IDCompositionSurface` uploads (`0` GPU re-uploads across 59 motion frames!), `total_moves >= 59`, `effective_affinity == 0`, `(GWL_EXSTYLE & WS_EX_LAYERED) == 0` on `compass_hud`, `WS_EX_LAYERED != 0` preserved on 2D `full_slot`, and `gdi_layered` fallback PASS.
+  * `pa-vision` NEW `test_compass_sticky_language_lock_and_360_sweep_accuracy` + `compass_detector_288_angle_accuracy_and_speed`: **288/288 matched (`max_err = 0.50 deg`, `p50 = 1.764 ms`)**, QHD KO / UW KO / 4K EN all PASS, sticky `"ko"` lock verified after 3 frames.
+  * `pa-vision` NEW `quest_scan_catalog_deduplicates_english_item_tags_to_canonical_korean_quest_id` & `pa-db` NEW `test_build_map_pins_matches_english_and_alias_active_daily_quests`: PASS.
+PASS: Python & Phase C Live Binary Suites (`17/17 PASS`):
+- `python -m compileall -q -l .`: PASS.
+- `test_v480_i18n_port_and_feedback` (6/6 — C# installer `4.8.4` `--self-test` PASS), `test_native_sidecar_engine` (4/4 — 0 forbidden game-domain words across all `.rs` files), `test_schema` (2/2): **12/12 PASS**.
+- `test_phase_c_pure_native_engine` against freshly built `dist/PlayAssistant.exe`: **5/5 PASS** (`17.375 s`).
+PASS: Standalone Packaging, Privacy-Audited Public Release ZIP, 4-Pack CLI Smoke & Live Deployed Port 39421 DB Verification:
+- `dist/PlayAssistant.exe`: **7.34 MB** (`7,696,384 bytes`, `< 10 MB` budget, SHA-256 `5CAA662EAA0CB7B0CB956FE53D72D925F5F0A9389D05D0D5075BD8A0E95EA8D1`, `version = "4.8.4-native"`).
+- `dist/PlayAssistant_Native_Setup.exe`: **3.65 MB** (`3,828,736 bytes`, SHA-256 `F84A9DAD12EEB4F4A383B8A27019DE60A2DF483B4DCF793BAADB9FD54B908F2D`).
+- `dist/PlayAssistant_v4.8.4_Release.zip`: **7.22 MB** (`7,566,502 bytes`, SHA-256 `85543C95CB3F069E36A7FE9ADF64B4382BE4A3E89415B71A69091CC1F1DF35BF`; audited 4 public files only).
+- Isolated 4-Pack CLI Smoke Tests: `hunger(0)`, `tarkov(0)`, `tactical_fps(0)`, `absent_game_pack(1)`.
+- Live Deployed Daemon (`%LOCALAPPDATA%\Programs\PlayAssistant\PlayAssistant.exe` on `http://127.0.0.1:39421`, PID `16624`):
+  * `GET /api/health`: `version=4.8.4-native`, `total_active_items=908`, `ui_language=ko`.
+  * `GET /api/diagnostics/hud`: `compass_poll_ms=60`, `governor_state=nominal`, `compass_sprite_uploads=0`, `compass_sprite_moves=0`.
+  * `GET /api/maps/sarlat_farm/pins` against unmodified live user DB: **ALL 4/4 active daily quests** (`구두장이의 부탁` via `Cobbler's Request`, `응석받이를 위한 전리품` at Sarlat Village `0.497/0.5587`, `깨끗한 물` via `Clean Water` at Sarlat Village `0.497/0.5587`, `깨끗한 반응` via `A Clean Reaction` at Dupont Farrier `0.5392/0.847`) + 2 story quests matched cleanly!
+NOT YET LIVE-VERIFIED IN REAL 3D GAMEPLAY:
+- Physical in-game 3D HUNGER FPS measurement (PresentMon / live gameplay feel on RX 9060 XT 239Hz) confirming Zero-Upload `dcomp_sprite` + `WS_EX_LAYERED` removal + adaptive `60ms/125ms` DXGI polling eliminates the reported frame drop during active raid rotation, and live visual verification of all 4 daily quest compass bearings (`[일일·파밍] ~Nm`).

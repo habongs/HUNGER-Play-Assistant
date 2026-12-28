@@ -357,13 +357,60 @@ impl QuestScanCatalog {
         }
 
         // 4. Item quest tags (`items.quests`) + existing `HA_UserQuestProgress` rows
+        //    Deduplicate English/alias quest_ids (e.g. `[일간] Giver · English Title`) into any
+        //    already-registered canonical `quest_chains`/`map_guides` entry so `F5` never saves
+        //    duplicate English keys that fail to match map pins!
+        let attach_or_upsert = |by_id: &mut HashMap<String, QuestCatalogEntry>, raw_qid: &str| {
+            let q_trim = raw_qid.trim();
+            if q_trim.is_empty() {
+                return;
+            }
+            if by_id.contains_key(q_trim) {
+                return;
+            }
+            let bare = strip_quest_prefix(q_trim);
+            let bare_en = normalize_lookup_key(&bare);
+            let bare_jm = to_jamo(&bare);
+            let g_canon = resolve_canonical_giver(&extract_giver_from_qid(q_trim), &npc_canon_map);
+            let mut matched_canon: Vec<String> = Vec::new();
+            for (cid, ent) in by_id.iter() {
+                let en_hit = bare_en.len() >= 3
+                    && (normalize_lookup_key(&ent.title_en) == bare_en
+                        || ent.aliases_en_norm.contains(&bare_en));
+                let ko_hit = bare_jm.chars().count() >= 2
+                    && (to_jamo(&ent.title_ko) == bare_jm || ent.aliases_jamo.contains(&bare_jm));
+                if en_hit || ko_hit {
+                    matched_canon.push(cid.clone());
+                }
+            }
+            if !matched_canon.is_empty() {
+                // Prefer canonical entry with matching NPC giver when multiple exist
+                let chosen = if !g_canon.is_empty() {
+                    matched_canon
+                        .iter()
+                        .find(|cid| {
+                            by_id
+                                .get(*cid)
+                                .is_some_and(|e| !e.giver_canon.is_empty() && e.giver_canon == g_canon)
+                        })
+                        .cloned()
+                        .unwrap_or_else(|| matched_canon[0].clone())
+                } else {
+                    matched_canon[0].clone()
+                };
+                if let Some(ent) = by_id.get_mut(&chosen) {
+                    add_alias_tokens(ent, &bare);
+                }
+            } else {
+                upsert_entry(by_id, q_trim, "", "", "");
+            }
+        };
+
         for it in &store.cached_items {
             if let Ok(tags) = serde_json::from_str::<Vec<String>>(&it.quests_raw) {
                 for rt in tags {
                     let qid = rt.split('×').next().unwrap_or(&rt).trim();
-                    if !qid.is_empty() {
-                        upsert_entry(&mut by_id, qid, "", "", "");
-                    }
+                    attach_or_upsert(&mut by_id, qid);
                 }
             }
         }
@@ -373,7 +420,7 @@ impl QuestScanCatalog {
         {
             if let Ok(rows) = stmt.query_map([], |r| r.get::<_, String>(0)) {
                 for qid in rows.flatten() {
-                    upsert_entry(&mut by_id, &qid, "", "", "");
+                    attach_or_upsert(&mut by_id, &qid);
                 }
             }
         }
@@ -1466,6 +1513,76 @@ mod tests {
             strip_tracker_timed_prefix(raw2),
             "아이들을 위하여(for the children)"
         );
+    }
+
+    #[test]
+    fn quest_scan_catalog_deduplicates_english_item_tags_to_canonical_korean_quest_id() {
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "pa_quest_dedup_test_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        let spec_dir = tmp_dir.join("games").join("generic_test");
+        std::fs::create_dir_all(&spec_dir).expect("create generic_test spec dir");
+        std::fs::write(
+            spec_dir.join("game_spec.json"),
+            r#"{"game_id":"generic_test","display_name":"Generic Test"}"#,
+        )
+        .expect("write generic_test spec");
+        let db_path = tmp_dir.join("test.sqlite3");
+
+        let mut store = pa_db::NativeStore::open_for_game(
+            &tmp_dir,
+            "generic_test",
+            Some(&db_path),
+        )
+        .expect("open temp store");
+        store.bundle.map_guides = json!({
+            "quest_map_pins": [
+                {
+                    "quest_id": "[일간] 상인A · 구두 수선",
+                    "title_ko": "구두 수선",
+                    "title_en": "Cobbler Task",
+                    "giver": "상인A",
+                    "map_id": "zone_alpha",
+                    "nx": 0.5,
+                    "ny": 0.5
+                }
+            ]
+        });
+        // Simulate legacy dual-tagged item containing BOTH Korean & English quest IDs
+        store.cached_items.push(pa_db::CatalogItem {
+            id: "ID_Test_Leather".into(),
+            en: "Test Leather".into(),
+            ko: "테스트 가죽".into(),
+            base_ko: "테스트 가죽".into(),
+            category: "Materials".into(),
+            rarity: "Common".into(),
+            tier: String::new(),
+            price: 100,
+            stack: 5,
+            quests_raw: r#"["[일간] 상인A · 구두 수선 ×1", "[일간] 상인A · Cobbler Task × 1"]"#.into(),
+        });
+
+        let cat = QuestScanCatalog::from_store(&store);
+        let cobbler_entries: Vec<&str> = cat
+            .entries
+            .iter()
+            .filter(|e| e.title_en.eq_ignore_ascii_case("Cobbler Task") || e.quest_id.contains("Cobbler Task"))
+            .map(|e| e.quest_id.as_str())
+            .collect();
+        assert_eq!(
+            cobbler_entries,
+            vec!["[일간] 상인A · 구두 수선"],
+            "Duplicate English item tag must fold into canonical Korean quest_id"
+        );
+
+        let matched = match_observed_title("구두 수선 (Cobbler Task)", "상인A", &cat)
+            .expect("bilingual title must resolve");
+        assert_eq!(matched.0, "[일간] 상인A · 구두 수선");
+
+        drop(store);
+        let _ = std::fs::remove_dir_all(&tmp_dir);
     }
 
     #[test]

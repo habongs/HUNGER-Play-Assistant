@@ -2237,19 +2237,43 @@
       "title_en": "Spoils For The Spoiled",
       "giver": "스위트 씨",
       "map_id": "sarlat_farm",
-      "nx": 0.2397,
-      "ny": 0.7009,
-      "landmark_ko": "별의 우물 선술집 (상한 럼주)",
-      "landmark_en": "Well of Stars Tavern",
-      "summary_ko": "[일간] 상한 럼주 3병 수집.\n별의 우물 선술집(Well of Stars) 바·저장실과 사를라 민가 술장을 우선 수색하세요.",
+      "nx": 0.497,
+      "ny": 0.5587,
+      "landmark_ko": "사를라 마을 증류기·맥주통 밀집구 (상한 럼주 · 20곳 13%)",
+      "landmark_en": "Sarlat Village Distilleries",
+      "summary_ko": "[일간] 상한 럼주 3병 수집.\nMetaForge 실측 기준 사를라 마을(증류기·맥주통 20곳, 13%)이 최다 밀집구이며, 서쪽 별의 우물 선술집(11곳)도 보조 파밍 구역입니다.",
       "precision": "farm_zone",
       "cadence": "일간",
       "aliases": [
         "응석받이를 위한 전리품",
         "응석받이의 전리품"
       ],
-      "item_ids": [],
-      "source_note": "출처: Game.locres 공식 퀘스트 원문 · 1:1 양피지 지도 건물 중심점 전수 대조 (2026-12-18 · EA 1.0-51930)"
+      "item_ids": [
+        "ID_Drink_Common04"
+      ],
+      "source_note": "출처: MetaForge 11,856-Pin 컨테이너 실측 밀집도 대조 (2026-12-28 · v4.8.4)"
+    },
+    {
+      "quest_id": "[일간] 스위트 씨 · 응석받이의 전리품",
+      "title_ko": "응석받이를 위한 전리품",
+      "title_en": "Spoils For The Spoiled",
+      "giver": "스위트 씨",
+      "map_id": "sombre_forest",
+      "nx": 0.6478,
+      "ny": 0.4979,
+      "landmark_ko": "구덩이 · 퓌질리에 주둔지 (상한 럼주 · 19곳 13%)",
+      "landmark_en": "The Pit / Fusiliers Garrison",
+      "summary_ko": "[일간] 상한 럼주 3병 수집.\n구덩이(10곳)와 인접한 퓌질리에 주둔지(9곳)의 대형 증류기·맥주통을 우선 수색하세요.",
+      "precision": "farm_zone",
+      "cadence": "일간",
+      "aliases": [
+        "응석받이를 위한 전리품",
+        "응석받이의 전리품"
+      ],
+      "item_ids": [
+        "ID_Drink_Common04"
+      ],
+      "source_note": "출처: MetaForge 11,856-Pin 컨테이너 실측 밀집도 대조 (2026-12-28 · v4.8.4)"
     },
     {
       "quest_id": "[일간] 스위트 씨 · 응석받이의 전리품",
@@ -2308,6 +2332,27 @@
       ],
       "item_ids": [],
       "source_note": "출처: Game.locres 공식 퀘스트 원문 · 1:1 양피지 지도 건물 중심점 전수 대조 (2026-12-18 · EA 1.0-51930)"
+    },
+    {
+      "quest_id": "[일간] 엘루아즈 · 깨끗한 물",
+      "title_ko": "깨끗한 물",
+      "title_en": "Clean Water",
+      "giver": "엘루아즈",
+      "map_id": "sarlat_farm",
+      "nx": 0.497,
+      "ny": 0.5587,
+      "landmark_ko": "사를라 마을 대형 증류기·주전자 밀집구 (증류수 · 27곳)",
+      "landmark_en": "Sarlat Village Distilleries",
+      "summary_ko": "[일간] 증류수 3개 수집.\n사를라 마을 대형 증류기(17곳)·밀봉된 놋쇠 주전자(10곳)와 건라인 요새 의사의 캐비닛(20.2%)을 우선 수색하세요.",
+      "precision": "farm_zone",
+      "cadence": "일간",
+      "aliases": [
+        "깨끗한 물"
+      ],
+      "item_ids": [
+        "ID_Uncommon_DistilledWater"
+      ],
+      "source_note": "출처: MetaForge 11,856-Pin 컨테이너 실측 밀집도 대조 (2026-12-28 · v4.8.4)"
     },
     {
       "quest_id": "[일간] 엘루아즈 · 깨끗한 물",
@@ -2542,6 +2587,27 @@
       ],
       "item_ids": [],
       "source_note": "출처: Game.locres 공식 퀘스트 원문 · 1:1 양피지 지도 건물 중심점 전수 대조 (2026-12-18 · EA 1.0-51930)"
+    },
+    {
+      "quest_id": "[일간] 피로 · 깨끗한 반응",
+      "title_ko": "깨끗한 반응",
+      "title_en": "A Clean Reaction",
+      "giver": "피로",
+      "map_id": "sarlat_farm",
+      "nx": 0.5392,
+      "ny": 0.847,
+      "landmark_ko": "뒤퐁 편자공 잿더미 밀집구 (골탄 · 7곳 23.1%)",
+      "landmark_en": "Dupont Farrier Ash Piles",
+      "summary_ko": "[일간] 골탄 5개 수집.\n뒤퐁 편자공 주변 잿더미(7곳, 23.1%)와 사를라 마을 잿더미(6곳)·의사 가방을 우선 수색하세요.",
+      "precision": "farm_zone",
+      "cadence": "일간",
+      "aliases": [
+        "깨끗한 반응"
+      ],
+      "item_ids": [
+        "ID_Common_BoneChar"
+      ],
+      "source_note": "출처: MetaForge 11,856-Pin 컨테이너 실측 밀집도 대조 (2026-12-28 · v4.8.4)"
     },
     {
       "quest_id": "[일간] 피로 · 깨끗한 반응",

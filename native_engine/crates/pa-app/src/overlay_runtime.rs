@@ -19,7 +19,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use pa_capture::{DxgiCaptureStatus, DxgiRoiCapturer};
 use pa_compositor::canvas::{GlyphMaskCache, NativeCanvas, Rgba};
-use pa_compositor::{CompositorBackendMode, NativeCompositor};
+use pa_compositor::{CompositorBackendMode, NativeCompositor, SpritePlacement};
 use pa_db::{
     evaluate_full_bag_swap_lang, localize_hover_verdict, localize_tier_badge, DeclaredMapDef,
     GameSpec, ItemEvaluation, NativeStore, PlayerMapPos, StitchedMirrorCell, StitchedMirrorGrid,
@@ -145,6 +145,8 @@ pub struct OverlayRuntimeTelemetry {
     pub learned_wide_templates: usize,
     pub learned_legacy_signatures: usize,
     pub compass_frames: u64,
+    pub compass_sprite_uploads: u64,
+    pub compass_sprite_moves: u64,
     pub compass_skipped_unchanged: u64,
     pub compass_dxgi_unchanged_skips: u64,
     pub compass_rate_limited_skips: u64,
@@ -184,6 +186,7 @@ struct CompassMarkerItem {
     meters: i32,
     color_hex: String,
     kind: CompassMarkerKind,
+    is_farm_zone: bool,
 }
 
 /// Granular top compass HUD filter (`v4.8.2`):
@@ -468,7 +471,7 @@ impl Default for SharedOverlayState {
                 compass_display_mode: "always".into(),
                 perf_governor_enabled: true,
                 governor_state: "nominal".into(),
-                compass_poll_ms: 32,
+                compass_poll_ms: 60,
                 target_display_mode: "unknown".into(),
                 ..Default::default()
             }),
@@ -2311,6 +2314,7 @@ fn build_compass_markers_snapshot(
                 meters: m,
                 color_hex: "#FF4757".to_string(),
                 kind: CompassMarkerKind::Ping,
+                is_farm_zone: false,
             });
         }
         if let Some(bms) = pins_j.get("bookmarks").and_then(Value::as_array) {
@@ -2335,6 +2339,7 @@ fn build_compass_markers_snapshot(
                         meters: m,
                         color_hex: col.to_string(),
                         kind: CompassMarkerKind::Ping,
+                        is_farm_zone: false,
                     }
                 })
                 .collect();
@@ -2379,12 +2384,27 @@ fn build_compass_markers_snapshot(
                         .and_then(Value::as_str)
                         .unwrap_or(tr_hud(lang, "의뢰", "Quest", "任务", "依頼"))
                 };
+                let precision = p
+                    .get("precision")
+                    .and_then(Value::as_str)
+                    .unwrap_or("exact_landmark");
+                let is_farm_zone = precision == "farm_zone";
                 let short_t: String = title_str.chars().take(8).collect();
                 let prefix = if is_rep {
                     if lang == "ko" {
-                        format!("[{cad}]")
+                        if is_farm_zone {
+                            format!("[{cad}·파밍]")
+                        } else {
+                            format!("[{cad}]")
+                        }
                     } else if cad.contains("주간") || cad.eq_ignore_ascii_case("weekly") {
-                        tr_hud(lang, "[주간]", "[W]", "[周]", "[週]").to_string()
+                        if is_farm_zone {
+                            tr_hud(lang, "[주간·파밍]", "[W~]", "[周~]", "[週~]").to_string()
+                        } else {
+                            tr_hud(lang, "[주간]", "[W]", "[周]", "[週]").to_string()
+                        }
+                    } else if is_farm_zone {
+                        tr_hud(lang, "[일일·파밍]", "[D~]", "[日~]", "[日~]").to_string()
                     } else {
                         tr_hud(lang, "[일퀘]", "[D]", "[日]", "[日]").to_string()
                     }
@@ -2402,6 +2422,7 @@ fn build_compass_markers_snapshot(
                     } else {
                         CompassMarkerKind::Story
                     },
+                    is_farm_zone,
                 };
                 if is_rep {
                     daily_items.push(item);
@@ -2559,14 +2580,25 @@ fn spawn_compass_worker_thread(
             let mut strip_cap = DirectDibCapturer::new();
             let mut strip_buf: Vec<u8> = Vec::new();
             let mut last_baseline_y: i32 = 76;
+            let mut last_job_at = Instant::now();
             while !shared.stop.load(Ordering::Relaxed) {
-                let Ok(job) = compass_rx.recv_timeout(Duration::from_millis(180)) else {
+                let Ok(job) = compass_rx.recv_timeout(Duration::from_millis(200)) else {
+                    // Release `IDXGIOutputDuplication` completely after 1.2s of inactivity
+                    // (F6 off, idle_no_targets, Peek sleeping, menu_only, or 2D stash/map menus)
+                    // so Windows 11 DWM desktop duplication stays 100% OFF when not needed!
+                    if dxgi_cap.is_ready() && last_job_at.elapsed() >= Duration::from_millis(1200) {
+                        dxgi_cap.reset();
+                    }
                     continue;
                 };
                 if shared.stop.load(Ordering::Relaxed) {
                     break;
                 }
+                last_job_at = Instant::now();
                 let prefer_gdi = job.capture_backend_pref.eq_ignore_ascii_case("gdi_bitblt");
+                if prefer_gdi && dxgi_cap.is_ready() {
+                    dxgi_cap.reset();
+                }
                 let t_cap = Instant::now();
                 let mut used_backend: &'static str = "gdi_bitblt";
                 let mut dxgi_unchanged = false;
@@ -3426,7 +3458,7 @@ pub fn spawn_native_overlay_thread(
                 };
             }
             let mut glyph_cache = GlyphMaskCache::new(512);
-            let mut compass_canvas = NativeCanvas::new(512, 44);
+            let mut compass_sprite_canvas = NativeCanvas::new(256, 36);
             let mut last_compass_visual_key: Option<String> = None;
             let mut compass_layer_shown = false;
             let mut last_compass_present_at = Instant::now() - Duration::from_secs(1);
@@ -3446,6 +3478,7 @@ pub fn spawn_native_overlay_thread(
             let mut last_compass_step_at = Instant::now();
             let mut last_baseline_y: i32 = 76;
             let mut baseline_y_locked: bool = false;
+            let mut steady_heading_streak: u8 = 0;
             let mut last_compass_cap = Instant::now() - Duration::from_secs(1);
 
             let mut last_cursor: (i32, i32) = (-1, -1);
@@ -3686,6 +3719,16 @@ pub fn spawn_native_overlay_thread(
                             }
                             last_cap_det_us = capture_us.saturating_add(detect_us);
                             if let Some(h) = heading {
+                                if let Some(prev_h) = target_heading {
+                                    if shortest_angle_delta(h, prev_h).abs() < 0.8 {
+                                        steady_heading_streak =
+                                            steady_heading_streak.saturating_add(1).min(20);
+                                    } else {
+                                        steady_heading_streak = 0;
+                                    }
+                                } else {
+                                    steady_heading_streak = 0;
+                                }
                                 target_heading = Some(h);
                                 // Hysteresis deadband (`>= 4px`) prevents `±1px` baseline jitter from calling
                                 // `SetWindowPos(HWND_TOPMOST)` every frame and breaking Hardware Independent Flip!
@@ -5918,7 +5961,15 @@ pub fn spawn_native_overlay_thread(
                     }
 
                     let use_gov = cfg.perf_governor_enabled && diag_mode == "full";
-                    let poll_ms = if use_gov { perf_gov.poll_ms() } else { 32 };
+                    let base_poll_ms = if use_gov { perf_gov.poll_ms() } else { 60 };
+                    // Adaptive capture cadence (`v4.8.4`): `60ms` (~16.6Hz) while turning,
+                    // automatically relaxing to `125ms` (~8Hz) when walking straight, while
+                    // zero-upload DirectComposition `SetOffsetX2` animates smoothly at 60 FPS!
+                    let poll_ms = if steady_heading_streak >= 3 {
+                        base_poll_ms.max(125)
+                    } else {
+                        base_poll_ms
+                    };
                     let present_cap_ms = if use_gov {
                         perf_gov.present_cap_ms()
                     } else {
@@ -6098,11 +6149,16 @@ pub fn spawn_native_overlay_thread(
                             {
                                 let li = (lane_idx as usize).min(1);
                                 let delta = shortest_angle_delta(item.bearing_deg, cur_deg);
+                                let dist_str = if item.is_farm_zone {
+                                    format!("~{}m", item.meters)
+                                } else {
+                                    format!("{}m", item.meters)
+                                };
                                 if delta.abs() <= 72.0 {
-                                    // Smooth 1px horizontal resolution for silky 60 FPS GPU DirectComposition motion
+                                    // Smooth 1px horizontal resolution driven by zero-upload DComp `SetOffsetX2`!
                                     let px = (cx as f32 + delta * px_per_deg).round() as i32;
                                     let aligned = delta.abs() <= 6.0;
-                                    let pill = format!("{} {}m", item.label, item.meters);
+                                    let pill = format!("{} {dist_str}", item.label);
                                     lane_visible[li].push((
                                         px,
                                         aligned,
@@ -6117,7 +6173,7 @@ pub fn spawn_native_overlay_thread(
                                     {
                                         lane_left_edge[li] = Some((
                                             abs_d,
-                                            format!("◀ {} {}m", item.label, item.meters),
+                                            format!("◀ {} {dist_str}", item.label),
                                             item.color_hex.clone(),
                                         ));
                                     }
@@ -6129,7 +6185,7 @@ pub fn spawn_native_overlay_thread(
                                     {
                                         lane_right_edge[li] = Some((
                                             abs_d,
-                                            format!("{} {}m ▶", item.label, item.meters),
+                                            format!("{} {dist_str} ▶", item.label),
                                             item.color_hex.clone(),
                                         ));
                                     }
@@ -6221,11 +6277,37 @@ pub fn spawn_native_overlay_thread(
                             continue;
                         }
 
+                        // Zero-Upload DirectComposition Sprite Tree (`v4.8.4`):
+                        // Builds tiny translation-invariant per-pill sprite descriptors; `present_sprites`
+                        // invokes the CPU rasterizer ONLY on VRAM cache miss (typically once per marker) and
+                        // moves all pills at 60 FPS via pure GPU `IDCompositionVisual::SetOffsetX2` + `Commit()`
+                        // (`0` `D3D11 UpdateSubresource`, `0` `IDXGISwapChain::Present()` during camera motion!).
                         let t_render = Instant::now();
-                        compass_canvas.resize_or_clear(hud_w, hud_h);
+                        enum CompassSpriteSpec<'a> {
+                            Center {
+                                text: &'a str,
+                                border_hex: &'a str,
+                            },
+                            Edge {
+                                text: &'a str,
+                                color_hex: &'a str,
+                            },
+                            Marker {
+                                text: &'a str,
+                                color_hex: &'a str,
+                                aligned: bool,
+                                lane_idx: usize,
+                            },
+                        }
+                        let stale_tag = u8::from(is_stale_heading);
+                        let tick_h = (4.0 * c_sc).round() as i32;
+                        let mut placements: Vec<SpritePlacement> = Vec::with_capacity(12);
+                        let mut sprite_specs: HashMap<String, CompassSpriteSpec<'_>> =
+                            HashMap::with_capacity(12);
+
                         if let Some(ref txt) = center_pill_text {
-                            let (tw, th) = glyph_cache.measure(txt, f_pill, true);
-                            let pw = (tw + (16.0 * c_sc).round() as i32).min(hud_w - 4);
+                            let (tw, _) = glyph_cache.measure(txt, f_pill, true);
+                            let pw = (tw + (16.0 * c_sc).round() as i32).min(hud_w - 4).max(16);
                             let x0 = (cx - pw / 2).clamp(2, (hud_w - pw - 2).max(2));
                             let bcol = if !cfg.player_pos_known && cfg.has_any_map_targets {
                                 "#FBBF24"
@@ -6237,136 +6319,116 @@ pub fn spawn_native_overlay_thread(
                                     _ => "#38BDF8",
                                 }
                             };
-                            compass_canvas.rounded_panel(
-                                x0,
-                                row0_y,
-                                pw,
-                                pill_h,
-                                (5.0 * c_sc).round() as i32,
-                                Rgba::from_hex("#091217", 182),
-                                Some((Rgba::from_hex(bcol, 175), 1)),
-                            );
-                            glyph_cache.draw(
-                                &mut compass_canvas,
-                                x0 + (pw - tw) / 2,
-                                row0_y + (pill_h - th) / 2,
-                                txt,
-                                f_pill,
-                                true,
-                                Rgba::from_hex("#E6F3F7", 238),
+                            let key = format!("c:{stale_tag}:{bcol}:{txt}");
+                            placements.push(SpritePlacement {
+                                key: key.clone(),
+                                x: x0,
+                                y: row0_y,
+                                w: pw,
+                                h: pill_h,
+                            });
+                            sprite_specs.insert(
+                                key,
+                                CompassSpriteSpec::Center {
+                                    text: txt.as_str(),
+                                    border_hex: bcol,
+                                },
                             );
                         } else {
                             let lane_count = if two_lanes { 2 } else { 1 };
-                            let tick_h = (4.0 * c_sc).round() as i32;
                             for li in 0..lane_count {
                                 let ly = if li == 0 { row0_y } else { row1_y };
-                                // Draw compact off-screen edge arrows first (under in-FOV pills)
                                 if let Some((_, ref lp, ref lcol)) = lane_left_edge[li] {
-                                    let (tw, th) = glyph_cache.measure(lp, f_edge, true);
-                                    let pw = (tw + (10.0 * c_sc).round() as i32).min(hud_w / 3);
-                                    compass_canvas.rounded_panel(
-                                        4,
-                                        ly + 1,
-                                        pw,
-                                        edge_h,
-                                        (4.0 * c_sc).round() as i32,
-                                        Rgba::from_hex("#091217", 188),
-                                        Some((Rgba::from_hex(lcol, 200), 1)),
-                                    );
-                                    glyph_cache.draw(
-                                        &mut compass_canvas,
-                                        4 + (pw - tw) / 2,
-                                        ly + 1 + (edge_h - th) / 2,
-                                        lp,
-                                        f_edge,
-                                        true,
-                                        Rgba::from_hex(lcol, 240),
+                                    let (tw, _) = glyph_cache.measure(lp, f_edge, true);
+                                    let pw = (tw + (10.0 * c_sc).round() as i32)
+                                        .min(hud_w / 3)
+                                        .max(16);
+                                    let key = format!("eL:{li}:{stale_tag}:{lcol}:{lp}");
+                                    placements.push(SpritePlacement {
+                                        key: key.clone(),
+                                        x: 4,
+                                        y: ly + 1,
+                                        w: pw,
+                                        h: edge_h,
+                                    });
+                                    sprite_specs.insert(
+                                        key,
+                                        CompassSpriteSpec::Edge {
+                                            text: lp.as_str(),
+                                            color_hex: lcol.as_str(),
+                                        },
                                     );
                                 }
                                 if let Some((_, ref rp, ref rcol)) = lane_right_edge[li] {
-                                    let (tw, th) = glyph_cache.measure(rp, f_edge, true);
-                                    let pw = (tw + (10.0 * c_sc).round() as i32).min(hud_w / 3);
+                                    let (tw, _) = glyph_cache.measure(rp, f_edge, true);
+                                    let pw = (tw + (10.0 * c_sc).round() as i32)
+                                        .min(hud_w / 3)
+                                        .max(16);
                                     let rx0 = (hud_w - pw - 4).max(4);
-                                    compass_canvas.rounded_panel(
-                                        rx0,
-                                        ly + 1,
-                                        pw,
-                                        edge_h,
-                                        (4.0 * c_sc).round() as i32,
-                                        Rgba::from_hex("#091217", 188),
-                                        Some((Rgba::from_hex(rcol, 200), 1)),
-                                    );
-                                    glyph_cache.draw(
-                                        &mut compass_canvas,
-                                        rx0 + (pw - tw) / 2,
-                                        ly + 1 + (edge_h - th) / 2,
-                                        rp,
-                                        f_edge,
-                                        true,
-                                        Rgba::from_hex(rcol, 240),
+                                    let key = format!("eR:{li}:{stale_tag}:{rcol}:{rp}");
+                                    placements.push(SpritePlacement {
+                                        key: key.clone(),
+                                        x: rx0,
+                                        y: ly + 1,
+                                        w: pw,
+                                        h: edge_h,
+                                    });
+                                    sprite_specs.insert(
+                                        key,
+                                        CompassSpriteSpec::Edge {
+                                            text: rp.as_str(),
+                                            color_hex: rcol.as_str(),
+                                        },
                                     );
                                 }
+                                let mut dup_counts: HashMap<String, u8> = HashMap::new();
                                 for (px, aligned, pill, col_hex) in &lane_visible[li] {
-                                    let (tw, th) = glyph_cache.measure(pill, f_pill, *aligned);
-                                    let pw = tw + (12.0 * c_sc).round() as i32;
+                                    let (tw, _) = glyph_cache.measure(pill, f_pill, *aligned);
+                                    let pw = (tw + (12.0 * c_sc).round() as i32)
+                                        .min(hud_w - 4)
+                                        .max(16);
                                     let x0 = (*px - pw / 2).clamp(2, (hud_w - pw - 2).max(2));
-                                    if li == 0 {
-                                        compass_canvas.draw_up_chevron(
-                                            (*px).clamp(4, hud_w - 5),
-                                            1,
-                                            chev_h,
-                                            Rgba::from_hex(col_hex, 240),
-                                            *aligned,
-                                        );
+                                    let (sp_y, sp_h) = if li == 0 {
+                                        (0, row0_y + pill_h)
                                     } else {
-                                        // Crisp vertical bearing anchor tick above Lane 1 pills
-                                        let tx = (*px).clamp(4, hud_w - 5) - 1;
-                                        compass_canvas.fill_rect(
-                                            tx,
-                                            (ly - tick_h).max(0),
-                                            if *aligned { 3 } else { 2 },
-                                            tick_h,
-                                            Rgba::from_hex(
-                                                col_hex,
-                                                if *aligned { 245 } else { 190 },
-                                            ),
-                                        );
-                                    }
-                                    compass_canvas.rounded_panel(
-                                        x0,
-                                        ly,
-                                        pw,
-                                        pill_h,
-                                        (5.0 * c_sc).round() as i32,
-                                        Rgba::from_hex(
-                                            if *aligned { "#0D1F18" } else { "#091217" },
-                                            205,
-                                        ),
-                                        Some((
-                                            Rgba::from_hex(
-                                                col_hex,
-                                                if *aligned { 245 } else { 180 },
-                                            ),
-                                            if *aligned { 2 } else { 1 },
-                                        )),
+                                        ((row1_y - tick_h).max(0), tick_h + pill_h)
+                                    };
+                                    let base_k = format!(
+                                        "m:{li}:{}:{stale_tag}:{col_hex}:{pill}",
+                                        u8::from(*aligned)
                                     );
-                                    glyph_cache.draw(
-                                        &mut compass_canvas,
-                                        x0 + (pw - tw) / 2,
-                                        ly + (pill_h - th) / 2,
-                                        pill,
-                                        f_pill,
-                                        *aligned,
-                                        Rgba::from_hex("#FFFFFF", 245),
+                                    let dup_i = dup_counts
+                                        .entry(base_k.clone())
+                                        .and_modify(|c| *c = c.saturating_add(1))
+                                        .or_insert(0);
+                                    let key = if *dup_i == 0 {
+                                        base_k
+                                    } else {
+                                        format!("{base_k}#{}", *dup_i)
+                                    };
+                                    placements.push(SpritePlacement {
+                                        key: key.clone(),
+                                        x: x0,
+                                        y: sp_y,
+                                        w: pw,
+                                        h: sp_h,
+                                    });
+                                    sprite_specs.insert(
+                                        key,
+                                        CompassSpriteSpec::Marker {
+                                            text: pill.as_str(),
+                                            color_hex: col_hex.as_str(),
+                                            aligned: *aligned,
+                                            lane_idx: li,
+                                        },
                                     );
                                 }
                             }
                         }
-                        let render_us = t_render.elapsed().as_micros() as u64;
 
-                        seq_gen += 1;
+                        let mut render_cpu_us = t_render.elapsed().as_micros() as u64;
                         let t_sub = Instant::now();
-                        let sub_res = compositor.upsert_bgra_bytes(
+                        let sub_res = compositor.present_sprites(
                             "compass_hud",
                             ScreenRect {
                                 x: strip_x,
@@ -6377,10 +6439,129 @@ pub fn spawn_native_overlay_thread(
                             compass_alpha,
                             true,
                             AffinityPolicy::AutoDisjoint,
-                            &compass_canvas.bgra,
-                            seq_gen,
+                            &placements,
+                            |key, sw, sh| {
+                                let t_miss = Instant::now();
+                                compass_sprite_canvas.resize_or_clear(sw, sh);
+                                if let Some(spec) = sprite_specs.get(key) {
+                                    match *spec {
+                                        CompassSpriteSpec::Center { text, border_hex } => {
+                                            let (tw, th) = glyph_cache.measure(text, f_pill, true);
+                                            compass_sprite_canvas.rounded_panel(
+                                                0,
+                                                0,
+                                                sw,
+                                                sh,
+                                                (5.0 * c_sc).round() as i32,
+                                                Rgba::from_hex("#091217", 182),
+                                                Some((Rgba::from_hex(border_hex, 175), 1)),
+                                            );
+                                            glyph_cache.draw(
+                                                &mut compass_sprite_canvas,
+                                                (sw - tw) / 2,
+                                                (sh - th) / 2,
+                                                text,
+                                                f_pill,
+                                                true,
+                                                Rgba::from_hex("#E6F3F7", 238),
+                                            );
+                                        }
+                                        CompassSpriteSpec::Edge { text, color_hex } => {
+                                            let (tw, th) = glyph_cache.measure(text, f_edge, true);
+                                            compass_sprite_canvas.rounded_panel(
+                                                0,
+                                                0,
+                                                sw,
+                                                sh,
+                                                (4.0 * c_sc).round() as i32,
+                                                Rgba::from_hex("#091217", 188),
+                                                Some((Rgba::from_hex(color_hex, 200), 1)),
+                                            );
+                                            glyph_cache.draw(
+                                                &mut compass_sprite_canvas,
+                                                (sw - tw) / 2,
+                                                (sh - th) / 2,
+                                                text,
+                                                f_edge,
+                                                true,
+                                                Rgba::from_hex(color_hex, 240),
+                                            );
+                                        }
+                                        CompassSpriteSpec::Marker {
+                                            text,
+                                            color_hex,
+                                            aligned,
+                                            lane_idx,
+                                        } => {
+                                            let (tw, th) =
+                                                glyph_cache.measure(text, f_pill, aligned);
+                                            let pill_y = if lane_idx == 0 {
+                                                compass_sprite_canvas.draw_up_chevron(
+                                                    (sw / 2).clamp(4, (sw - 5).max(4)),
+                                                    1,
+                                                    chev_h,
+                                                    Rgba::from_hex(color_hex, 240),
+                                                    aligned,
+                                                );
+                                                row0_y
+                                            } else {
+                                                let tx = (sw / 2).clamp(4, (sw - 5).max(4)) - 1;
+                                                compass_sprite_canvas.fill_rect(
+                                                    tx,
+                                                    0,
+                                                    if aligned { 3 } else { 2 },
+                                                    tick_h,
+                                                    Rgba::from_hex(
+                                                        color_hex,
+                                                        if aligned { 245 } else { 190 },
+                                                    ),
+                                                );
+                                                tick_h
+                                            };
+                                            compass_sprite_canvas.rounded_panel(
+                                                0,
+                                                pill_y,
+                                                sw,
+                                                pill_h,
+                                                (5.0 * c_sc).round() as i32,
+                                                Rgba::from_hex(
+                                                    if aligned { "#0D1F18" } else { "#091217" },
+                                                    205,
+                                                ),
+                                                Some((
+                                                    Rgba::from_hex(
+                                                        color_hex,
+                                                        if aligned { 245 } else { 180 },
+                                                    ),
+                                                    if aligned { 2 } else { 1 },
+                                                )),
+                                            );
+                                            glyph_cache.draw(
+                                                &mut compass_sprite_canvas,
+                                                (sw - tw) / 2,
+                                                pill_y + (pill_h - th) / 2,
+                                                text,
+                                                f_pill,
+                                                aligned,
+                                                Rgba::from_hex("#FFFFFF", 245),
+                                            );
+                                        }
+                                    }
+                                }
+                                let mut bytes = compass_sprite_canvas.bgra.clone();
+                                if is_stale_heading {
+                                    let op = compass_alpha as u32;
+                                    for b in &mut bytes {
+                                        *b = ((*b as u32 * op + 127) / 255) as u8;
+                                    }
+                                }
+                                render_cpu_us =
+                                    render_cpu_us.saturating_add(t_miss.elapsed().as_micros() as u64);
+                                bytes
+                            },
                         );
                         let submit_us = t_sub.elapsed().as_micros() as u64;
+                        let render_us = render_cpu_us;
 
                         let cycle_total_us = last_cap_det_us
                             .saturating_add(render_us)
@@ -6390,7 +6571,6 @@ pub fn spawn_native_overlay_thread(
                         }
                         if let Ok(mut tel) = shared.telemetry.lock() {
                             tel.hud_diag_mode = diag_mode;
-                            tel.compositor_backend = compositor.active_backend_name().into();
                             tel.compass_display_mode = cfg.compass_display_mode.clone();
                             tel.compass_peek_active = peek_active;
                             tel.compass_peek_remaining_ms = peek_rem_ms;
@@ -6401,12 +6581,15 @@ pub fn spawn_native_overlay_thread(
                                 "nominal".into()
                             };
                             tel.governor_throttle_count = perf_gov.throttle_count;
-                            tel.compass_poll_ms = if use_gov { perf_gov.poll_ms() } else { 32 };
+                            tel.compass_poll_ms = poll_ms;
                             tel.compass_ema_total_us = perf_gov.ema_total_us;
                             tel.player_position_known = cfg.player_pos_known;
                             tel.compass_render_us = render_us;
                             tel.compass_submit_us = submit_us;
-                            if sub_res.is_ok() {
+                            if let Ok(ref out) = sub_res {
+                                tel.compositor_backend = out.backend.into();
+                                tel.compass_sprite_uploads = out.total_uploads;
+                                tel.compass_sprite_moves = out.total_moves;
                                 compass_layer_shown = true;
                                 last_compass_present_at = now;
                                 tel.compass_visible = true;
@@ -6414,6 +6597,7 @@ pub fn spawn_native_overlay_thread(
                                 tel.compass_frames += 1;
                                 last_compass_visual_key = Some(visual_key);
                             } else {
+                                tel.compositor_backend = compositor.active_backend_name().into();
                                 compass_layer_shown = false;
                                 tel.compass_submit_failures += 1;
                             }
@@ -6660,7 +6844,7 @@ pub fn spawn_native_overlay_thread(
 /// Automatically steps down polling & presentation rate during GPU/DWM spikes and recovers smoothly.
 #[derive(Clone, Debug)]
 struct CompassPerfGovernor {
-    level: u8, // 0=nominal (32ms/16ms 60fps), 1=throttled_l1 (80ms/33ms 30fps), 2=throttled_l2 (160ms/50ms 20fps)
+    level: u8, // 0=nominal (60ms turning / 125ms steady, 16ms 60fps zero-upload), 1=throttled_l1 (110ms/33ms), 2=throttled_l2 (200ms/50ms)
     slow_streak: u8,
     healthy_streak: u8,
     pub ema_total_us: u64,
@@ -6680,9 +6864,9 @@ impl CompassPerfGovernor {
 
     fn poll_ms(&self) -> u64 {
         match self.level {
-            0 => 32,
-            1 => 80,
-            _ => 160,
+            0 => 60,
+            1 => 110,
+            _ => 200,
         }
     }
 
@@ -6740,7 +6924,7 @@ mod tests {
     fn test_compass_perf_governor_throttles_and_recovers() {
         let mut gov = CompassPerfGovernor::new();
         assert_eq!(gov.state_label(), "nominal");
-        assert_eq!(gov.poll_ms(), 32);
+        assert_eq!(gov.poll_ms(), 60);
         assert_eq!(gov.present_cap_ms(), 16);
 
         // 3 consecutive slow cycles (>12ms) -> step down to throttled_l1
@@ -6748,7 +6932,7 @@ mod tests {
             gov.observe_cycle(16_000, true);
         }
         assert_eq!(gov.state_label(), "throttled_l1");
-        assert_eq!(gov.poll_ms(), 80);
+        assert_eq!(gov.poll_ms(), 110);
         assert_eq!(gov.present_cap_ms(), 33);
         assert_eq!(gov.throttle_count, 1);
 
@@ -6757,16 +6941,16 @@ mod tests {
             gov.observe_cycle(1_000, false);
         }
         assert_eq!(gov.state_label(), "throttled_l2");
-        assert_eq!(gov.poll_ms(), 160);
+        assert_eq!(gov.poll_ms(), 200);
         assert_eq!(gov.present_cap_ms(), 50);
         assert_eq!(gov.throttle_count, 2);
 
-        // 8 consecutive healthy cycles (<6ms) -> recover all the way back to nominal (60fps)
+        // 8 consecutive healthy cycles (<6ms) -> recover all the way back to nominal (60fps zero-upload)
         for _ in 0..8 {
             gov.observe_cycle(1_500, true);
         }
         assert_eq!(gov.state_label(), "nominal");
-        assert_eq!(gov.poll_ms(), 32);
+        assert_eq!(gov.poll_ms(), 60);
         assert_eq!(gov.present_cap_ms(), 16);
     }
 
@@ -6784,6 +6968,7 @@ mod tests {
             meters: 250,
             color_hex: "#FF4757".into(),
             kind: CompassMarkerKind::Ping,
+            is_farm_zone: false,
         });
 
         // Fresh at +599s -> remains known
@@ -6871,6 +7056,7 @@ mod tests {
             meters: 100,
             color_hex: "#FFFFFF".into(),
             kind,
+            is_farm_zone: false,
         };
         assert_eq!(assign_compass_lanes(&[]), (vec![], false));
         assert_eq!(

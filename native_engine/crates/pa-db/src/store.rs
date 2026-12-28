@@ -18,7 +18,7 @@ use crate::recommend::{
     evaluate_item, localize_hover_verdict, EvalInput, ItemEvaluation, QuestNeedDetail,
 };
 
-pub const ENGINE_VERSION: &str = "4.8.3-native";
+pub const ENGINE_VERSION: &str = "4.8.4-native";
 pub const FEEDBACK_EMAIL: &str = "gasigogi14@gmail.com";
 pub const FEEDBACK_DISCORD: &str = "thirty30.";
 
@@ -3108,6 +3108,64 @@ impl NativeStore {
             }
         }
 
+        // Build normalized bare-title lookup sets from active & completed quest IDs so existing
+        // bilingual/English-titled daily rows (e.g. `[일간] Giver · English Title` or prefix-less
+        // duplicates) seamlessly match their canonical `quest_map_pins` entries (`v4.8.4`).
+        let extract_bare_norm = |raw_qid: &str| -> String {
+            let mut s = raw_qid.trim();
+            if let (Some(0), Some(end)) = (s.find('['), s.find(']')) {
+                s = s[end + 1..].trim();
+            }
+            if let Some(dot) = s.find('·') {
+                let after = s[dot + '·'.len_utf8()..].trim();
+                if !after.is_empty() {
+                    s = after;
+                }
+            }
+            normalize_lookup_key(s)
+        };
+        let active_bare_norms: HashSet<String> = active_set
+            .iter()
+            .map(|q| extract_bare_norm(q))
+            .filter(|k| k.chars().count() >= 2)
+            .collect();
+        let completed_bare_norms: HashSet<String> = completed_set
+            .iter()
+            .map(|q| extract_bare_norm(q))
+            .filter(|k| k.chars().count() >= 2)
+            .collect();
+
+        let pin_matches_set = |p: &Value, qid: &str, exact: &HashSet<String>, bare_norms: &HashSet<String>| -> bool {
+            if exact.contains(qid) {
+                return true;
+            }
+            let q_bare = extract_bare_norm(qid);
+            if q_bare.chars().count() >= 2 && bare_norms.contains(&q_bare) {
+                return true;
+            }
+            if let Some(t_en) = p.get("title_en").and_then(Value::as_str) {
+                let k = normalize_lookup_key(t_en);
+                if k.len() >= 3 && bare_norms.contains(&k) {
+                    return true;
+                }
+            }
+            if let Some(t_ko) = p.get("title_ko").and_then(Value::as_str) {
+                let k = normalize_lookup_key(t_ko);
+                if k.chars().count() >= 2 && bare_norms.contains(&k) {
+                    return true;
+                }
+            }
+            if let Some(als) = p.get("aliases").and_then(Value::as_array) {
+                for al in als.iter().filter_map(Value::as_str) {
+                    let k = normalize_lookup_key(al);
+                    if k.chars().count() >= 2 && bare_norms.contains(&k) {
+                        return true;
+                    }
+                }
+            }
+            false
+        };
+
         let mut pins_out = Vec::new();
         let raw_pins = self
             .bundle
@@ -3121,7 +3179,8 @@ impl NativeStore {
                     continue;
                 }
                 let qid = p.get("quest_id").and_then(Value::as_str).unwrap_or("");
-                if completed_set.contains(qid) {
+                let is_act = pin_matches_set(p, qid, &active_set, &active_bare_norms);
+                if !is_act && pin_matches_set(p, qid, &completed_set, &completed_bare_norms) {
                     continue;
                 }
                 let raw_cad = p.get("cadence").and_then(Value::as_str).unwrap_or("");
@@ -3138,7 +3197,6 @@ impl NativeStore {
                 };
                 let is_story = (story_chain_qids.contains(qid) || qid.starts_with("[메인]"))
                     && !matches!(prefix_cad, "일간" | "주간" | "월간");
-                let is_act = active_set.contains(qid);
                 if !active_set.is_empty() && !is_act {
                     continue;
                 }
@@ -6258,5 +6316,85 @@ mod tests {
             split_bilingual_smart_rust("치유 약병"),
             ("치유 약병".to_string(), None, false)
         );
+    }
+
+    #[test]
+    fn test_build_map_pins_matches_english_and_alias_active_daily_quests() {
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "pa_daily_pin_alias_test_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        let spec_dir = tmp_dir.join("games").join("generic_test");
+        std::fs::create_dir_all(&spec_dir).expect("create generic_test spec dir");
+        std::fs::write(
+            spec_dir.join("game_spec.json"),
+            r#"{"game_id":"generic_test","display_name":"Generic Test"}"#,
+        )
+        .expect("write generic_test spec");
+        let db_path = tmp_dir.join("test.sqlite3");
+
+        let mut store = NativeStore::open_for_game(
+            &tmp_dir,
+            "generic_test",
+            Some(&db_path),
+        )
+        .expect("open temp store");
+        store.bundle.map_guides = json!({
+            "expedition_maps": {
+                "zone_alpha": { "map_id": "zone_alpha", "name_ko": "알파 구역", "name_en": "Alpha Zone" }
+            },
+            "quest_map_pins": [
+                {
+                    "quest_id": "[일간] 상인A · 구두 수선",
+                    "title_ko": "구두 수선",
+                    "title_en": "Cobbler Task",
+                    "giver": "상인A",
+                    "map_id": "zone_alpha",
+                    "nx": 0.54,
+                    "ny": 0.84,
+                    "precision": "farm_zone",
+                    "cadence": "일간",
+                    "landmark_ko": "작업장"
+                },
+                {
+                    "quest_id": "[일간] 상인B · 맑은 물",
+                    "title_ko": "맑은 물",
+                    "title_en": "Pure Water",
+                    "giver": "상인B",
+                    "map_id": "zone_alpha",
+                    "nx": 0.49,
+                    "ny": 0.55,
+                    "precision": "farm_zone",
+                    "cadence": "일간",
+                    "landmark_ko": "증류소"
+                }
+            ]
+        });
+
+        let pid = store.active_profile().profile_id;
+        // Insert an active daily quest using its English-titled alias (matching bilingual F5 DBs!)
+        store
+            .conn
+            .execute(
+                "INSERT OR REPLACE INTO HA_UserQuestProgress (profile_id, quest_id, status, manual_confirmed, repeat_count, last_source, updated_at)
+                 VALUES (?1, '[일간] 상인A · Cobbler Task', 'in_progress', 0, 0, 'test', datetime('now'))",
+                params![pid],
+            )
+            .expect("insert active English-titled daily quest");
+
+        let pins_json = store.build_map_pins_json("zone_alpha");
+        let pins = pins_json["pins"].as_array().expect("pins array");
+        assert_eq!(
+            pins.len(),
+            1,
+            "English-titled active daily quest must match canonical Korean map pin (and exclude inactive Pure Water)"
+        );
+        assert_eq!(pins[0]["quest_id"].as_str(), Some("[일간] 상인A · 구두 수선"));
+        assert_eq!(pins[0]["is_repeatable"].as_bool(), Some(true));
+        assert_eq!(pins[0]["precision"].as_str(), Some("farm_zone"));
+
+        drop(store);
+        let _ = std::fs::remove_dir_all(&tmp_dir);
     }
 }

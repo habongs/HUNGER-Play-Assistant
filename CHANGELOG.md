@@ -1,5 +1,20 @@
 # 변경 이력
 
+## v4.8.4-native (Zero-Upload DirectComposition 하드웨어 스프라이트 나침반 · 3D `WS_EX_LAYERED` 제거 · 유휴 DXGI 자동 해제 & 적응형 폴링 · 나침반 2단계/언어 잠금 가속 · 일일 퀘스트 영문/한글 중복 매칭 및 사를라 농장 실측 핫스팟 복구) — 2026-12-28
+
+- **Zero-Upload DirectComposition 하드웨어 스프라이트 엔진 & 3D `WS_EX_LAYERED` 제거 (`native_engine/crates/pa-compositor/src/{dcomp.rs,lib.rs}`, `pa-app/src/{overlay_runtime.rs,http_api.rs}`)**:
+  - `v4.8.3` 실게임 전수 검사(AMD RX 9060 XT 239Hz · Win11 26300)에서 포착된 **"60Hz `D3D11 UpdateSubresource` + `IDXGISwapChain1::Present(0, 0)`의 초당 60회 D3D11↔DX12 GPU 컨텍스트 스위치"**와 **"`compass_hud`의 `WS_EX_LAYERED`로 인한 Windows 11 Hardware MPO/Independent Flip 강등"**을 구조적으로 해결했습니다.
+  - 신규 `DCompSpriteLayer` / `NativeCompositor::present_sprites`를 도입해 각 나침반 마커 알약을 정적 `IDCompositionSurface`에 최초 1회만 업로드·캐시(최대 64슬롯 LRU)하고, 3D 카메라 회전 중에는 **`0`회 CPU 재렌더 · `0`회 `D3D11 UpdateSubresource` · `0`회 `IDXGISwapChain::Present()`** 상태로 순수 DWM 하드웨어 변환(`IDCompositionVisual::SetOffsetX2`/`SetOffsetY2` + `Commit()`)만 수행합니다(`gdi_layered` 폴백 호환).
+  - 3D 비대화형 레이어(`compass_hud`, `hotkey_hud`)에서 `WS_EX_LAYERED`를 제거하고 2D 커서 표시 레이어(`full_slot`, `hover_*`, `map_*`, `growth_scan`, `radial_wheel`)만 유지해 창고 휠 스크롤 통과와 3D DX12 MPO 자격을 동시에 확보했습니다.
+  - `/api/diagnostics/hud`에 `compass_sprite_uploads` / `compass_sprite_moves` 실시간 계측 필드를 추가했습니다.
+- **유휴 `IDXGIOutputDuplication` 자동 해제 · 적응형 캡처 주기(`60ms`/`125ms`) · 나침반 2단계/언어 잠금 가속 (`pa-vision/src/compass.rs`, `pa-app/src/overlay_runtime.rs`)**:
+  - `spawn_compass_worker_thread`가 `1.2초` 이상 유휴 상태(2D 메뉴/창고/지도, `F6` 숨김, `idle_no_targets`, `Peek` 절전, `menu_only`)이거나 `gdi_bitblt` 전환 시 `dxgi_cap.reset()`으로 DXGI 데스크톱 복제 세션을 완전 해제합니다.
+  - `CompassPerfGovernor` 기본 캡처 주기를 회전 중 `60ms`(~16.6Hz)·직진 유지 시(`|Δheading| < 0.8°` 3회 연속) `125ms`(~8Hz)로 적응 완화해 DXGI GPU 복사 횟수를 `v4.8.3`(`32ms`) 대비 2~4배 줄이면서 시각 이동은 60 FPS(`16ms`) `SetOffsetX2`로 부드럽게 유지합니다.
+  - `CompassPanoramaDetector`에 3프레임 언어 잠금(`ko`/`en`)과 2단계 coarse-to-fine 열 탐색을 도입해 한국어 클라이언트의 불필요한 영문 이중 연산(`compass_detect_us = 2.05ms`, `pa-phase-c-compass` CPU 과다 소모)과 어두운 배경의 영문 오인식 방위 튐을 제거했습니다(`288/288` `max_err = 0.50°`).
+- **일일 퀘스트 영문/한글 중복 매칭 · 사를라 농장 MetaForge 실측 핫스팟 보강 · `[일일·파밍] ~Nm` 정밀도 구분 (`pa-vision/src/quest_scan.rs`, `pa-db/src/store.rs`, `pa-app/src/overlay_runtime.rs`, `games/hunger/data/map_guides.json`)**:
+  - `items.quests`의 영문 중복 태그(`Cobbler's Request`, `Clean Water`, `A Clean Reaction`)로 인해 `F5`가 영문 키를 저장하고 `build_map_pins_json`이 이를 누락하던 버그를 `QuestScanCatalog` 영문/별칭 자동 통합 및 `build_map_pins_json` 정규 별칭 매칭으로 양측 동시 해결했습니다(기존 사용자 DB 무초기화 즉시 적용).
+  - MetaForge 11,856-Pin 실측 밀집도 기준으로 `응석받이의 전리품`(상한 럼주: 사를라 마을 20곳 13% · 어두운 숲 구덩이/주둔지 19곳), `깨끗한 물`(증류수: 사를라 마을 27곳), `깨끗한 반응`(골탄: 뒤퐁 편자공 잿더미 7곳 23.1%) 핀을 보강하고, `precision == "farm_zone"` 일퀘는 나침반에 `[일일·파밍]` · `~Nm`으로 구분 표기해 고정 퀘스트 지점과 추천 파밍 구역을 직관적으로 구분합니다.
+
 ## v4.8.3-native (긴급 성능 핫픽스: 상단 나침반 12.8ms DXGI 동기 스톨 제거 · 3-슬롯 비동기 `DO_NOT_WAIT` 링 · 트리플 버퍼 DirectComposition · 무타깃 3D 자동 절전 `0 캡처 · 0 평면` & `SetWindowPos` 흔들림 잠금) — 2026-12-28
 
 - **3-슬롯 비동기 `D3D11_MAP_FLAG_DO_NOT_WAIT` DXGI 스테이징 링 버퍼 (`native_engine/crates/pa-capture/src/dxgi.rs`)**:

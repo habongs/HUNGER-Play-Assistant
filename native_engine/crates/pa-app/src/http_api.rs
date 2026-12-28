@@ -1813,6 +1813,8 @@ fn dispatch_api(
             if body.get("reset_counters").and_then(Value::as_bool) == Some(true) {
                 if let Ok(mut tel) = overlay.telemetry.lock() {
                     tel.compass_frames = 0;
+                    tel.compass_sprite_uploads = 0;
+                    tel.compass_sprite_moves = 0;
                     tel.compass_skipped_unchanged = 0;
                     tel.compass_dxgi_unchanged_skips = 0;
                     tel.compass_rate_limited_skips = 0;

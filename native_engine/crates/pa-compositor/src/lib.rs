@@ -17,7 +17,8 @@ use std::ffi::OsStr;
 use std::os::windows::ffi::OsStrExt;
 use std::ptr::{copy_nonoverlapping, null, null_mut};
 
-use dcomp::{DCompContext, DCompLayer};
+use dcomp::{DCompContext, DCompLayer, DCompSpriteLayer};
+pub use dcomp::SpritePlacement;
 use pa_protocol::{
     resolve_geometric_affinity, AffinityPolicy, CaptureRoiSpec, PasmHeader, ScreenRect,
     PASM_HEADER_SIZE, PASM_MAGIC, PIXEL_FMT_BGRA32_PREMUL,
@@ -336,6 +337,7 @@ impl Drop for GdiLayer {
 
 enum LayerImpl {
     DComp(DCompLayer),
+    DCompSprite(DCompSpriteLayer),
     Gdi(GdiLayer),
 }
 
@@ -343,42 +345,49 @@ impl LayerImpl {
     fn hwnd_u64(&self) -> u64 {
         match self {
             Self::DComp(l) => l.hwnd as usize as u64,
+            Self::DCompSprite(l) => l.hwnd as usize as u64,
             Self::Gdi(l) => l.hwnd as usize as u64,
         }
     }
     fn visible(&self) -> bool {
         match self {
             Self::DComp(l) => l.visible,
+            Self::DCompSprite(l) => l.visible,
             Self::Gdi(l) => l.visible,
         }
     }
     fn rect(&self) -> ScreenRect {
         match self {
             Self::DComp(l) => l.rect,
+            Self::DCompSprite(l) => l.rect,
             Self::Gdi(l) => l.rect,
         }
     }
     fn applied_affinity(&self) -> u32 {
         match self {
             Self::DComp(l) => l.applied_affinity,
+            Self::DCompSprite(l) => l.applied_affinity,
             Self::Gdi(l) => l.applied_affinity,
         }
     }
     fn uploads(&self) -> u64 {
         match self {
             Self::DComp(l) => l.uploads,
+            Self::DCompSprite(l) => l.uploads,
             Self::Gdi(l) => l.uploads,
         }
     }
     fn moves(&self) -> u64 {
         match self {
             Self::DComp(l) => l.moves,
+            Self::DCompSprite(l) => l.moves,
             Self::Gdi(l) => l.moves,
         }
     }
     fn backend_name(&self) -> &'static str {
         match self {
             Self::DComp(_) => "dcomp_d3d11",
+            Self::DCompSprite(_) => "dcomp_sprite",
             Self::Gdi(_) => "gdi_layered",
         }
     }
@@ -388,6 +397,7 @@ impl LayerImpl {
         }
         match self {
             Self::DComp(l) => l.uploaded_seq == seq && l.rect.w == rect.w && l.rect.h == rect.h && l.opacity == opacity,
+            Self::DCompSprite(_) => false,
             Self::Gdi(l) => l.uploaded_seq == seq && l.dib_w == rect.w && l.dib_h == rect.h && l.opacity == opacity,
         }
     }
@@ -400,12 +410,23 @@ pub struct UpsertOutcome {
     pub backend: &'static str,
 }
 
+pub struct SpritePresentOutcome {
+    pub hwnd: u64,
+    pub effective_affinity: u32,
+    pub new_uploads: u64,
+    pub total_uploads: u64,
+    pub total_moves: u64,
+    pub backend: &'static str,
+}
+
 pub struct NativeCompositor {
     layers: HashMap<String, LayerImpl>,
     active_rois: Vec<CaptureRoiSpec>,
     preferred_mode: CompositorBackendMode,
     dcomp: Option<DCompContext>,
     dcomp_init_error: Option<String>,
+    gdi_sprite_scratch: Vec<u8>,
+    gdi_sprite_seq: u64,
 }
 
 impl Default for NativeCompositor {
@@ -434,6 +455,8 @@ impl NativeCompositor {
             preferred_mode: mode,
             dcomp,
             dcomp_init_error: err,
+            gdi_sprite_scratch: Vec::new(),
+            gdi_sprite_seq: 1,
         }
     }
 
@@ -487,6 +510,7 @@ impl NativeCompositor {
             for layer in self.layers.values_mut() {
                 match layer {
                     LayerImpl::DComp(l) => l.sync_affinity(&self.active_rois),
+                    LayerImpl::DCompSprite(l) => l.sync_affinity(&self.active_rois),
                     LayerImpl::Gdi(l) => l.sync_affinity(&self.active_rois),
                 }
             }
@@ -516,6 +540,9 @@ impl NativeCompositor {
             return Err("BGRA buffer shorter than rect dimensions".into());
         }
         unsafe {
+            if matches!(self.layers.get(layer_id), Some(LayerImpl::DCompSprite(_))) {
+                self.layers.remove(layer_id);
+            }
             if !self.layers.contains_key(layer_id) {
                 let created = if self.want_dcomp() {
                     let ctx = self.dcomp.as_ref().unwrap();
@@ -559,6 +586,7 @@ impl NativeCompositor {
                         Some("DCompContext unavailable".into())
                     }
                 }
+                LayerImpl::DCompSprite(_) => Some("Layer type mismatch".into()),
                 LayerImpl::Gdi(gl) => {
                     let uploaded = gl.upsert(
                         rect,
@@ -605,6 +633,153 @@ impl NativeCompositor {
         }
     }
 
+    /// Zero-Upload DirectComposition Hardware Sprite Presenter (`v4.8.4`):
+    /// Renders & uploads each unique sprite ONCE to a static `IDCompositionSurface` and animates
+    /// 60 FPS motion purely via `IDCompositionVisual::SetOffsetX2` / `SetOffsetY2` + `Commit()`
+    /// (ZERO `D3D11 UpdateSubresource` and ZERO `IDXGISwapChain::Present()` during camera motion!).
+    /// Seamlessly falls back to composited GDI `UpdateLayeredWindow` in `gdi_layered` mode.
+    pub fn present_sprites<F>(
+        &mut self,
+        layer_id: &str,
+        rect: ScreenRect,
+        opacity: u8,
+        visible: bool,
+        policy: AffinityPolicy,
+        placements: &[SpritePlacement],
+        mut render_sprite: F,
+    ) -> Result<SpritePresentOutcome, String>
+    where
+        F: FnMut(&str, i32, i32) -> Vec<u8>,
+    {
+        if !rect.is_valid() {
+            return Err("Invalid sprite layer dimensions".into());
+        }
+        unsafe {
+            if self.want_dcomp() {
+                if !matches!(self.layers.get(layer_id), Some(LayerImpl::DCompSprite(_))) {
+                    self.layers.remove(layer_id);
+                    let ctx = self.dcomp.as_ref().unwrap();
+                    match DCompSpriteLayer::create(ctx, layer_id) {
+                        Ok(sl) => {
+                            self.layers
+                                .insert(layer_id.to_string(), LayerImpl::DCompSprite(sl));
+                        }
+                        Err(e) => {
+                            self.dcomp_init_error = Some(e);
+                        }
+                    }
+                }
+
+                if let (Some(LayerImpl::DCompSprite(sl)), Some(ref ctx)) =
+                    (self.layers.get_mut(layer_id), &self.dcomp)
+                {
+                    match sl.present_sprites(
+                        ctx,
+                        rect,
+                        visible,
+                        policy,
+                        placements,
+                        &self.active_rois,
+                        &mut render_sprite,
+                    ) {
+                        Ok((new_uploads, _dirty)) => {
+                            return Ok(SpritePresentOutcome {
+                                hwnd: sl.hwnd as usize as u64,
+                                effective_affinity: sl.applied_affinity,
+                                new_uploads,
+                                total_uploads: sl.uploads,
+                                total_moves: sl.moves,
+                                backend: "dcomp_sprite",
+                            });
+                        }
+                        Err(e) => {
+                            self.dcomp_init_error = Some(e);
+                            self.layers.remove(layer_id);
+                        }
+                    }
+                }
+            }
+
+            // Seamless `gdi_layered` fallback: composite premultiplied sprites into reusable buffer
+            let lw = rect.w as usize;
+            let lh = rect.h as usize;
+            let needed = lw * lh * 4;
+            if self.gdi_sprite_scratch.len() != needed {
+                self.gdi_sprite_scratch.resize(needed, 0);
+            } else {
+                self.gdi_sprite_scratch.fill(0);
+            }
+            for p in placements {
+                if p.w <= 0 || p.h <= 0 {
+                    continue;
+                }
+                let src = render_sprite(&p.key, p.w, p.h);
+                if src.len() < (p.w as usize) * (p.h as usize) * 4 {
+                    continue;
+                }
+                for sy in 0..p.h {
+                    let dy = p.y + sy;
+                    if dy < 0 || dy >= rect.h {
+                        continue;
+                    }
+                    let dy_u = dy as usize;
+                    let sy_u = sy as usize;
+                    for sx in 0..p.w {
+                        let dx = p.x + sx;
+                        if dx < 0 || dx >= rect.w {
+                            continue;
+                        }
+                        let so = (sy_u * (p.w as usize) + (sx as usize)) * 4;
+                        let sa = src[so + 3] as u32;
+                        if sa == 0 {
+                            continue;
+                        }
+                        let doff = (dy_u * lw + (dx as usize)) * 4;
+                        if sa == 255 {
+                            self.gdi_sprite_scratch[doff..doff + 4]
+                                .copy_from_slice(&src[so..so + 4]);
+                        } else {
+                            let inv = 255 - sa;
+                            for ch in 0..4 {
+                                let dst_v = self.gdi_sprite_scratch[doff + ch] as u32;
+                                let out_v = src[so + ch] as u32 + ((dst_v * inv + 127) / 255);
+                                self.gdi_sprite_scratch[doff + ch] = out_v.min(255) as u8;
+                            }
+                        }
+                    }
+                }
+            }
+
+            if !matches!(self.layers.get(layer_id), Some(LayerImpl::Gdi(_))) {
+                self.layers.remove(layer_id);
+                self.layers
+                    .insert(layer_id.to_string(), LayerImpl::Gdi(GdiLayer::create(layer_id)?));
+            }
+            self.gdi_sprite_seq = self.gdi_sprite_seq.wrapping_add(1).max(1);
+            let seq = self.gdi_sprite_seq;
+            let LayerImpl::Gdi(gl) = self.layers.get_mut(layer_id).unwrap() else {
+                unreachable!()
+            };
+            let uploaded = gl.upsert(
+                rect,
+                opacity,
+                visible,
+                policy,
+                &self.gdi_sprite_scratch,
+                seq,
+                &self.active_rois,
+            )?;
+            Ok(SpritePresentOutcome {
+                hwnd: gl.hwnd as usize as u64,
+                effective_affinity: gl.applied_affinity,
+                new_uploads: u64::from(uploaded),
+                total_uploads: gl.uploads,
+                total_moves: gl.moves,
+                backend: "gdi_layered",
+            })
+        }
+    }
+
     pub fn upsert_from_shm(
         &mut self,
         layer_id: &str,
@@ -626,6 +801,11 @@ impl NativeCompositor {
                             dl.policy = policy;
                             dl.move_to(rect.x, rect.y, rect.w, rect.h, &self.active_rois);
                             dl.set_visible(visible);
+                        }
+                        LayerImpl::DCompSprite(sl) => {
+                            sl.policy = policy;
+                            sl.move_to(rect.x, rect.y, rect.w, rect.h, &self.active_rois);
+                            sl.set_visible(visible);
                         }
                         LayerImpl::Gdi(gl) => {
                             gl.policy = policy;
@@ -688,6 +868,7 @@ impl NativeCompositor {
             unsafe {
                 return match layer {
                     LayerImpl::DComp(dl) => dl.move_to(x, y, w, h, &self.active_rois),
+                    LayerImpl::DCompSprite(sl) => sl.move_to(x, y, w, h, &self.active_rois),
                     LayerImpl::Gdi(gl) => gl.move_to(x, y, w, h, &self.active_rois),
                 };
             }
@@ -700,6 +881,7 @@ impl NativeCompositor {
             unsafe {
                 match layer {
                     LayerImpl::DComp(dl) => dl.set_visible(visible),
+                    LayerImpl::DCompSprite(sl) => sl.set_visible(visible),
                     LayerImpl::Gdi(gl) => gl.set_visible(visible),
                 }
             }
@@ -716,6 +898,7 @@ impl NativeCompositor {
                 unsafe {
                     match layer {
                         LayerImpl::DComp(dl) => dl.set_visible(false),
+                        LayerImpl::DCompSprite(sl) => sl.set_visible(false),
                         LayerImpl::Gdi(gl) => gl.set_visible(false),
                     }
                 }
@@ -747,5 +930,147 @@ impl NativeCompositor {
                 backend: v.backend_name().into(),
             })
             .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetWindowLongW, GWL_EXSTYLE};
+
+    #[test]
+    fn test_dcomp_sprite_layer_zero_upload_motion_and_no_ws_ex_layered() {
+        let mut comp = NativeCompositor::with_mode(CompositorBackendMode::Auto);
+        let strip_roi = CaptureRoiSpec {
+            roi_id: "compass_strip".into(),
+            x: 500,
+            y: 12,
+            w: 880,
+            h: 86,
+        };
+        comp.set_capture_rois(vec![strip_roi]);
+
+        let hud_rect = ScreenRect {
+            x: 500,
+            y: 112,
+            w: 880,
+            h: 44,
+        };
+
+        let mut render_calls = 0usize;
+        let mut last_out: Option<SpritePresentOutcome> = None;
+        for frame in 0..60i32 {
+            let placements = vec![
+                SpritePlacement {
+                    key: "m:0:0:0:pin_a".into(),
+                    x: 40 + frame * 3,
+                    y: 0,
+                    w: 120,
+                    h: 28,
+                },
+                SpritePlacement {
+                    key: "m:0:0:0:pin_b".into(),
+                    x: 240 + frame * 3,
+                    y: 0,
+                    w: 132,
+                    h: 28,
+                },
+                SpritePlacement {
+                    key: "e:0:left".into(),
+                    x: 4,
+                    y: 8,
+                    w: 96,
+                    h: 20,
+                },
+            ];
+            let out = comp
+                .present_sprites(
+                    "compass_hud",
+                    hud_rect,
+                    255,
+                    false,
+                    AffinityPolicy::AutoDisjoint,
+                    &placements,
+                    |_key, w, h| {
+                        render_calls += 1;
+                        vec![200u8; (w as usize) * (h as usize) * 4]
+                    },
+                )
+                .expect("present_sprites should succeed");
+            last_out = Some(out);
+        }
+
+        let out = last_out.unwrap();
+        assert_eq!(out.effective_affinity, 0, "disjoint compass_hud must stay WDA_NONE(0)");
+        if out.backend == "dcomp_sprite" {
+            assert_eq!(
+                render_calls, 3,
+                "60 moving frames of 3 sprites must render ONLY 3 times (0 re-renders on motion)"
+            );
+            assert_eq!(
+                out.total_uploads, 3,
+                "60 moving frames of 3 sprites must upload ONLY 3 surfaces total (0 GPU uploads during motion)"
+            );
+            assert!(
+                out.total_moves >= 59,
+                "59 motion frames must update via zero-upload SetOffsetX2/Commit (got {})",
+                out.total_moves
+            );
+            let ex_style = unsafe {
+                GetWindowLongW(out.hwnd as usize as HWND, GWL_EXSTYLE) as u32
+            };
+            assert_eq!(
+                ex_style & WS_EX_LAYERED,
+                0,
+                "3D compass_hud must NOT set WS_EX_LAYERED so Windows 11 MPO / iFlip stays intact"
+            );
+        }
+
+        // Verify 2D cursor-visible layer (`full_slot`) still keeps `WS_EX_LAYERED` for wheel pass-through
+        let dummy = vec![0u8; 32 * 32 * 4];
+        let fs_out = comp
+            .upsert_bgra_bytes(
+                "full_slot",
+                ScreenRect {
+                    x: 0,
+                    y: 0,
+                    w: 32,
+                    h: 32,
+                },
+                255,
+                false,
+                AffinityPolicy::Exclude,
+                &dummy,
+                1,
+            )
+            .expect("full_slot upsert");
+        let fs_ex = unsafe { GetWindowLongW(fs_out.hwnd as usize as HWND, GWL_EXSTYLE) as u32 };
+        assert_ne!(
+            fs_ex & WS_EX_LAYERED,
+            0,
+            "2D full_slot overlay must retain WS_EX_LAYERED for mouse wheel pass-through"
+        );
+
+        // Verify GDI fallback mode works seamlessly with `present_sprites` too
+        let mut gdi_comp = NativeCompositor::with_mode(CompositorBackendMode::GdiLayered);
+        let gdi_out = gdi_comp
+            .present_sprites(
+                "compass_hud",
+                hud_rect,
+                255,
+                false,
+                AffinityPolicy::AutoDisjoint,
+                &[SpritePlacement {
+                    key: "gdi_test".into(),
+                    x: 10,
+                    y: 4,
+                    w: 64,
+                    h: 20,
+                }],
+                |_, w, h| vec![180u8; (w as usize) * (h as usize) * 4],
+            )
+            .expect("gdi_layered present_sprites fallback");
+        assert_eq!(gdi_out.backend, "gdi_layered");
+        assert_eq!(gdi_out.total_uploads, 1);
     }
 }

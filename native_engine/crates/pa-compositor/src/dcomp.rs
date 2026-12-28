@@ -9,22 +9,24 @@
 //! - Presents with `Present(0, 0)` + `IDCompositionDevice::Commit()` for zero VSync stall
 //!   and native GPU composition alongside the game's display scanout plane.
 
+use std::collections::HashMap;
 use std::ffi::OsStr;
 use std::os::windows::ffi::OsStrExt;
 use std::ptr::{null, null_mut};
 
 use pa_protocol::{resolve_geometric_affinity, AffinityPolicy, CaptureRoiSpec, ScreenRect};
 use windows::core::Interface;
-use windows::Win32::Foundation::HWND as WinHwnd;
+use windows::Win32::Foundation::{HWND as WinHwnd, POINT as WinPoint};
 use windows::Win32::Graphics::Direct3D::{
     D3D_DRIVER_TYPE_HARDWARE, D3D_FEATURE_LEVEL, D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_11_1,
 };
 use windows::Win32::Graphics::Direct3D11::{
-    D3D11CreateDevice, ID3D11Device, ID3D11DeviceContext, ID3D11Texture2D,
+    D3D11CreateDevice, ID3D11Device, ID3D11DeviceContext, ID3D11Texture2D, D3D11_BOX,
     D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_SDK_VERSION,
 };
 use windows::Win32::Graphics::DirectComposition::{
-    DCompositionCreateDevice, IDCompositionDevice, IDCompositionTarget, IDCompositionVisual,
+    DCompositionCreateDevice, IDCompositionDevice, IDCompositionSurface, IDCompositionTarget,
+    IDCompositionVisual,
 };
 use windows::Win32::Graphics::Dxgi::Common::{
     DXGI_ALPHA_MODE_PREMULTIPLIED, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC,
@@ -40,6 +42,15 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     SW_SHOWNOACTIVATE, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP,
     WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
+
+/// Only 2D cursor-visible overlays need `WS_EX_LAYERED` for win32k `WM_MOUSEWHEEL` / `WM_SETCURSOR`
+/// cross-process pass-through over stash/inventory grids. Pure 3D non-interactive HUD layers
+/// (`compass_hud`, `hotkey_hud`) omit `WS_EX_LAYERED` so Windows 11 / AMD & NVIDIA drivers preserve
+/// Hardware Multi-Plane Overlay (MPO) / Independent Flip (`iFlip`) over DX12 games!
+#[inline]
+pub fn layer_needs_2d_wheel_passthrough(layer_id: &str) -> bool {
+    !matches!(layer_id, "compass_hud" | "hotkey_hud")
+}
 
 pub struct DCompContext {
     pub d3d_device: ID3D11Device,
@@ -122,15 +133,18 @@ impl DCompLayer {
             .encode_wide()
             .chain(core::iter::once(0))
             .collect();
-        // Combine `WS_EX_NOREDIRECTIONBITMAP` (zero GDI redirection bitmap -> Hardware MPO / iFlip)
-        // WITH `WS_EX_LAYERED | WS_EX_TRANSPARENT` (REQUIRED by win32k for true cross-process
-        // `WindowFromPoint` / `WM_MOUSEWHEEL` / `WM_SETCURSOR` input pass-through!).
-        let ex_style = WS_EX_NOACTIVATE
+        // Pure `WS_EX_NOREDIRECTIONBITMAP` for 3D non-interactive HUDs (`compass_hud`, `hotkey_hud`)
+        // to preserve Hardware MPO / Independent Flip over DX12; include `WS_EX_LAYERED` ONLY on
+        // 2D cursor-visible overlays (`full_slot`, `hover_*`, `map_*`, etc.) where mouse wheel
+        // and cursor pass-through across inventory grids is required.
+        let mut ex_style = WS_EX_NOACTIVATE
             | WS_EX_NOREDIRECTIONBITMAP
-            | WS_EX_LAYERED
             | WS_EX_TOOLWINDOW
             | WS_EX_TRANSPARENT
             | WS_EX_TOPMOST;
+        if layer_needs_2d_wheel_passthrough(layer_id) {
+            ex_style |= WS_EX_LAYERED;
+        }
         let hwnd = CreateWindowExW(
             ex_style,
             cls.as_ptr(),
@@ -374,6 +388,418 @@ impl Drop for DCompLayer {
         unsafe {
             let _ = self.visual.SetContent(None);
             self.swapchain = None;
+            if !self.hwnd.is_null() {
+                ShowWindow(self.hwnd, SW_HIDE);
+                DestroyWindow(self.hwnd);
+                self.hwnd = null_mut();
+            }
+        }
+    }
+}
+
+/// Sprite placement descriptor for zero-upload DirectComposition visual-tree presentation.
+/// Each unique `(key, w, h)` sprite is rendered and uploaded ONCE into a static `IDCompositionSurface`;
+/// subsequent 60 FPS motion calls ONLY `IDCompositionVisual::SetOffsetX2` / `SetOffsetY2` + `Commit()`
+/// with `0` `D3D11 UpdateSubresource` calls and `0` `IDXGISwapChain::Present()` calls!
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SpritePlacement {
+    pub key: String,
+    pub x: i32,
+    pub y: i32,
+    pub w: i32,
+    pub h: i32,
+}
+
+struct CachedDCompSprite {
+    surface: IDCompositionSurface,
+    visual: IDCompositionVisual,
+    w: i32,
+    h: i32,
+    attached: bool,
+    last_x: i32,
+    last_y: i32,
+    last_used_tick: u64,
+}
+
+const MAX_CACHED_SPRITES: usize = 64;
+
+/// Zero-Upload DirectComposition Hardware Sprite Tree Layer (`v4.8.4`).
+///
+/// Uses pure `WS_EX_NOREDIRECTIONBITMAP` (zero `WS_EX_LAYERED`, zero `IDXGISwapChain`) +
+/// cached static `IDCompositionSurface` child visuals so moving HUD markers at 60 FPS over
+/// DX12 games submits ZERO D3D11 GPU command buffers during camera rotation!
+pub struct DCompSpriteLayer {
+    pub hwnd: HWND,
+    target: IDCompositionTarget,
+    root_visual: IDCompositionVisual,
+    sprites: HashMap<String, CachedDCompSprite>,
+    tick: u64,
+    pub rect: ScreenRect,
+    pub visible: bool,
+    pub policy: AffinityPolicy,
+    pub applied_affinity: u32,
+    pub uploads: u64,
+    pub moves: u64,
+}
+
+impl DCompSpriteLayer {
+    pub unsafe fn create(ctx: &DCompContext, layer_id: &str) -> Result<Self, String> {
+        let cls: Vec<u16> = OsStr::new("STATIC")
+            .encode_wide()
+            .chain(core::iter::once(0))
+            .collect();
+        let title: Vec<u16> = OsStr::new(&format!("PA_DCompSprite_{layer_id}"))
+            .encode_wide()
+            .chain(core::iter::once(0))
+            .collect();
+        // Pure DirectComposition MPO window (NO `WS_EX_LAYERED`!)
+        let mut ex_style = WS_EX_NOACTIVATE
+            | WS_EX_NOREDIRECTIONBITMAP
+            | WS_EX_TOOLWINDOW
+            | WS_EX_TRANSPARENT
+            | WS_EX_TOPMOST;
+        if layer_needs_2d_wheel_passthrough(layer_id) {
+            ex_style |= WS_EX_LAYERED;
+        }
+        let hwnd = CreateWindowExW(
+            ex_style,
+            cls.as_ptr(),
+            title.as_ptr(),
+            WS_POPUP,
+            0,
+            0,
+            1,
+            1,
+            null_mut(),
+            null_mut(),
+            null_mut(),
+            null(),
+        );
+        if hwnd.is_null() {
+            return Err("CreateWindowExW(DCompSpriteLayer) failed".into());
+        }
+
+        let win_hwnd = WinHwnd(hwnd as *mut core::ffi::c_void);
+        let target = ctx
+            .dcomp_device
+            .CreateTargetForHwnd(win_hwnd, true)
+            .map_err(|e| {
+                DestroyWindow(hwnd);
+                format!("CreateTargetForHwnd(sprite) failed: {e}")
+            })?;
+        let root_visual = ctx.dcomp_device.CreateVisual().map_err(|e| {
+            DestroyWindow(hwnd);
+            format!("CreateVisual(sprite root) failed: {e}")
+        })?;
+        target.SetRoot(&root_visual).map_err(|e| {
+            DestroyWindow(hwnd);
+            format!("SetRoot(sprite root) failed: {e}")
+        })?;
+
+        Ok(Self {
+            hwnd,
+            target,
+            root_visual,
+            sprites: HashMap::new(),
+            tick: 0,
+            rect: ScreenRect { x: 0, y: 0, w: 0, h: 0 },
+            visible: false,
+            policy: AffinityPolicy::AutoDisjoint,
+            applied_affinity: u32::MAX,
+            uploads: 0,
+            moves: 0,
+        })
+    }
+
+    pub unsafe fn sync_affinity(&mut self, active_rois: &[CaptureRoiSpec]) {
+        let desired = resolve_geometric_affinity(self.policy, self.rect, active_rois);
+        if desired != self.applied_affinity {
+            let _ = SetWindowDisplayAffinity(self.hwnd, desired);
+            self.applied_affinity = desired;
+        }
+    }
+
+    unsafe fn upload_sprite_surface(
+        ctx: &DCompContext,
+        w: i32,
+        h: i32,
+        bgra_premul: &[u8],
+    ) -> Result<(IDCompositionSurface, IDCompositionVisual), String> {
+        let uw = w.max(1) as u32;
+        let uh = h.max(1) as u32;
+        let expected_len = (uw as usize) * (uh as usize) * 4;
+        if bgra_premul.len() < expected_len {
+            return Err("Sprite BGRA buffer smaller than sprite dimensions".into());
+        }
+        let surface = ctx
+            .dcomp_device
+            .CreateSurface(
+                uw,
+                uh,
+                DXGI_FORMAT_B8G8R8A8_UNORM,
+                DXGI_ALPHA_MODE_PREMULTIPLIED,
+            )
+            .map_err(|e| format!("CreateSurface({uw}x{uh}) failed: {e}"))?;
+
+        let mut offset = WinPoint { x: 0, y: 0 };
+        let tex: ID3D11Texture2D = surface
+            .BeginDraw(None, &mut offset)
+            .map_err(|e| format!("IDCompositionSurface::BeginDraw({uw}x{uh}) failed: {e}"))?;
+        let dst_box = D3D11_BOX {
+            left: offset.x.max(0) as u32,
+            top: offset.y.max(0) as u32,
+            front: 0,
+            right: (offset.x.max(0) as u32) + uw,
+            bottom: (offset.y.max(0) as u32) + uh,
+            back: 1,
+        };
+        ctx.d3d_ctx.UpdateSubresource(
+            &tex,
+            0,
+            Some(&dst_box),
+            bgra_premul.as_ptr() as *const core::ffi::c_void,
+            uw * 4,
+            0,
+        );
+        // Release the D3D11 surface texture reference strictly before `EndDraw`
+        drop(tex);
+        surface
+            .EndDraw()
+            .map_err(|e| format!("IDCompositionSurface::EndDraw failed: {e}"))?;
+
+        let visual = ctx
+            .dcomp_device
+            .CreateVisual()
+            .map_err(|e| format!("CreateVisual(sprite child) failed: {e}"))?;
+        visual
+            .SetContent(&surface)
+            .map_err(|e| format!("child visual.SetContent failed: {e}"))?;
+        Ok((surface, visual))
+    }
+
+    pub unsafe fn present_sprites<F>(
+        &mut self,
+        ctx: &DCompContext,
+        rect: ScreenRect,
+        visible: bool,
+        policy: AffinityPolicy,
+        placements: &[SpritePlacement],
+        active_rois: &[CaptureRoiSpec],
+        mut render_sprite: F,
+    ) -> Result<(u64, bool), String>
+    where
+        F: FnMut(&str, i32, i32) -> Vec<u8>,
+    {
+        self.tick = self.tick.wrapping_add(1);
+        let cur_tick = self.tick;
+        let prev_rect = self.rect;
+        self.rect = rect;
+        self.policy = policy;
+        self.sync_affinity(active_rois);
+
+        if prev_rect != rect {
+            SetWindowPos(
+                self.hwnd,
+                HWND_TOPMOST,
+                rect.x,
+                rect.y,
+                rect.w,
+                rect.h,
+                SWP_NOACTIVATE | SWP_NOZORDER,
+            );
+        }
+
+        let mut new_uploads = 0u64;
+        let mut tree_dirty = false;
+        let mut any_moved = false;
+
+        // 1. Ensure every requested placement exists in VRAM cache & mark `last_used_tick = cur_tick`
+        for p in placements {
+            if p.w <= 0 || p.h <= 0 {
+                continue;
+            }
+            let needs_create = match self.sprites.get(&p.key) {
+                Some(sp) => sp.w != p.w || sp.h != p.h,
+                None => true,
+            };
+            if needs_create {
+                if let Some(old) = self.sprites.remove(&p.key) {
+                    if old.attached {
+                        let _ = self.root_visual.RemoveVisual(&old.visual);
+                    }
+                    let _ = old.visual.SetContent(None);
+                }
+                let bgra = render_sprite(&p.key, p.w, p.h);
+                let (surface, visual) = Self::upload_sprite_surface(ctx, p.w, p.h, &bgra)?;
+                self.sprites.insert(
+                    p.key.clone(),
+                    CachedDCompSprite {
+                        surface,
+                        visual,
+                        w: p.w,
+                        h: p.h,
+                        attached: false,
+                        last_x: i32::MIN,
+                        last_y: i32::MIN,
+                        last_used_tick: cur_tick,
+                    },
+                );
+                self.uploads += 1;
+                new_uploads += 1;
+                tree_dirty = true;
+            } else if let Some(sp) = self.sprites.get_mut(&p.key) {
+                sp.last_used_tick = cur_tick;
+            }
+        }
+
+        // 2. Detach any previously visible child visuals that are NOT in this frame's placements
+        //    (keeps their `IDCompositionSurface` warm in VRAM cache for instant 0-upload re-attach!)
+        for sp in self.sprites.values_mut() {
+            if sp.attached && sp.last_used_tick != cur_tick {
+                let _ = self.root_visual.RemoveVisual(&sp.visual);
+                sp.attached = false;
+                tree_dirty = true;
+            }
+        }
+
+        // 3. Attach active visuals in draw order & apply pure GPU `SetOffsetX2` / `SetOffsetY2`
+        for p in placements {
+            if p.w <= 0 || p.h <= 0 {
+                continue;
+            }
+            if let Some(sp) = self.sprites.get_mut(&p.key) {
+                if !sp.attached {
+                    self.root_visual
+                        .AddVisual(&sp.visual, true, None)
+                        .map_err(|e| format!("AddVisual failed: {e}"))?;
+                    sp.attached = true;
+                    tree_dirty = true;
+                }
+                if sp.last_x != p.x {
+                    sp.visual
+                        .SetOffsetX2(p.x as f32)
+                        .map_err(|e| format!("SetOffsetX2 failed: {e}"))?;
+                    sp.last_x = p.x;
+                    any_moved = true;
+                    tree_dirty = true;
+                }
+                if sp.last_y != p.y {
+                    sp.visual
+                        .SetOffsetY2(p.y as f32)
+                        .map_err(|e| format!("SetOffsetY2 failed: {e}"))?;
+                    sp.last_y = p.y;
+                    any_moved = true;
+                    tree_dirty = true;
+                }
+            }
+        }
+
+        // 4. Evict oldest detached sprites if cache exceeds `MAX_CACHED_SPRITES`
+        if self.sprites.len() > MAX_CACHED_SPRITES {
+            let mut stale_keys: Vec<(u64, String)> = self
+                .sprites
+                .iter()
+                .filter(|(_, sp)| !sp.attached)
+                .map(|(k, sp)| (sp.last_used_tick, k.clone()))
+                .collect();
+            stale_keys.sort_by_key(|(t, _)| *t);
+            let remove_n = self.sprites.len().saturating_sub(MAX_CACHED_SPRITES);
+            for (_, k) in stale_keys.into_iter().take(remove_n) {
+                if let Some(sp) = self.sprites.remove(&k) {
+                    let _ = sp.visual.SetContent(None);
+                }
+            }
+        }
+
+        // 5. Single atomic DWM composition commit (0 D3D11 SwapChain Presents!)
+        if tree_dirty {
+            ctx.dcomp_device
+                .Commit()
+                .map_err(|e| format!("DComposition::Commit(sprite) failed: {e}"))?;
+            if any_moved && new_uploads == 0 {
+                self.moves += 1;
+            }
+        }
+
+        if visible && !self.visible {
+            ShowWindow(self.hwnd, SW_SHOWNOACTIVATE);
+            SetWindowPos(
+                self.hwnd,
+                HWND_TOPMOST,
+                rect.x,
+                rect.y,
+                rect.w,
+                rect.h,
+                SWP_NOACTIVATE | SWP_SHOWWINDOW,
+            );
+            self.visible = true;
+        } else if !visible && self.visible {
+            ShowWindow(self.hwnd, SW_HIDE);
+            self.visible = false;
+        }
+
+        let _ = &self.target;
+        Ok((new_uploads, tree_dirty))
+    }
+
+    pub unsafe fn move_to(
+        &mut self,
+        x: i32,
+        y: i32,
+        w: i32,
+        h: i32,
+        active_rois: &[CaptureRoiSpec],
+    ) -> bool {
+        self.rect.x = x;
+        self.rect.y = y;
+        if w > 0 {
+            self.rect.w = w;
+        }
+        if h > 0 {
+            self.rect.h = h;
+        }
+        self.sync_affinity(active_rois);
+        let ok = SetWindowPos(
+            self.hwnd,
+            HWND_TOPMOST,
+            x,
+            y,
+            0,
+            0,
+            SWP_NOACTIVATE | SWP_NOSIZE | SWP_NOZORDER,
+        );
+        if ok != 0 {
+            self.moves += 1;
+            return true;
+        }
+        false
+    }
+
+    pub unsafe fn set_visible(&mut self, visible: bool) {
+        if self.visible != visible {
+            ShowWindow(
+                self.hwnd,
+                if visible {
+                    SW_SHOWNOACTIVATE
+                } else {
+                    SW_HIDE
+                },
+            );
+            self.visible = visible;
+        }
+    }
+}
+
+impl Drop for DCompSpriteLayer {
+    fn drop(&mut self) {
+        unsafe {
+            for (_, sp) in self.sprites.drain() {
+                if sp.attached {
+                    let _ = self.root_visual.RemoveVisual(&sp.visual);
+                }
+                let _ = sp.visual.SetContent(None);
+                let _ = sp.surface;
+            }
             if !self.hwnd.is_null() {
                 ShowWindow(self.hwnd, SW_HIDE);
                 DestroyWindow(self.hwnd);
