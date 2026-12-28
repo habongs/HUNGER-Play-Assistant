@@ -710,25 +710,33 @@ struct BorderPrefixMaps {
 impl BorderPrefixMaps {
     fn build(gray: &[u8], w: usize, h: usize, inward: usize, scale: f32) -> Self {
         let inw = inward.clamp(2, 12);
-        let dilate3 = scale >= 1.25;
+        let dilate5 = scale >= 1.25;
         let mut top_p = vec![0u16; h * (w + 1)];
         let mut bot_p = vec![0u16; h * (w + 1)];
         for y in 0..h {
+            // Symmetric vertical dilation (`y-1..=y+1` FHD, `y-2..=y+2` QHD/4K) prevents 1px
+            // fractional slot-height jitter (`106px` vs `107px` at QHD 1.333x) from missing hairlines!
+            let yp = y.saturating_sub(1);
             let yn = (y + 1).min(h - 1);
-            let yn2 = if dilate3 { (y + 2).min(h - 1) } else { yn };
+            let yp2 = if dilate5 { y.saturating_sub(2) } else { yp };
+            let yn2 = if dilate5 { (y + 2).min(h - 1) } else { yn };
             let yd = (y + inw).min(h - 1);
             let yu = y.saturating_sub(inw);
             let base = y * (w + 1);
             let mut at = 0u16;
             let mut ab = 0u16;
             for x in 0..w {
-                let b = gray[y * w + x].max(gray[yn * w + x]).max(gray[yn2 * w + x]);
+                let b = gray[yp2 * w + x]
+                    .max(gray[yp * w + x])
+                    .max(gray[y * w + x])
+                    .max(gray[yn * w + x])
+                    .max(gray[yn2 * w + x]);
                 let idn = gray[yd * w + x];
                 let iup = gray[yu * w + x];
-                if (b >= 22 && idn <= 64 && b as i32 - idn as i32 >= 8) || b >= 140 {
+                if (b >= 22 && idn <= 68 && b as i32 - idn as i32 >= 8) || b >= 140 {
                     at += 1;
                 }
-                if (b >= 22 && iup <= 64 && b as i32 - iup as i32 >= 8) || b >= 140 {
+                if (b >= 22 && iup <= 68 && b as i32 - iup as i32 >= 8) || b >= 140 {
                     ab += 1;
                 }
                 top_p[base + x + 1] = at;
@@ -739,21 +747,28 @@ impl BorderPrefixMaps {
         let mut left_p = vec![0u16; w * (h + 1)];
         let mut right_p = vec![0u16; w * (h + 1)];
         for x in 0..w {
+            // Symmetric horizontal dilation (`x-1..=x+1` FHD, `x-2..=x+2` QHD/4K)
+            let xp = x.saturating_sub(1);
             let xn = (x + 1).min(w - 1);
-            let xn2 = if dilate3 { (x + 2).min(w - 1) } else { xn };
+            let xp2 = if dilate5 { x.saturating_sub(2) } else { xp };
+            let xn2 = if dilate5 { (x + 2).min(w - 1) } else { xn };
             let xr = (x + inw).min(w - 1);
             let xl = x.saturating_sub(inw);
             let base = x * (h + 1);
             let mut al = 0u16;
             let mut ar = 0u16;
             for y in 0..h {
-                let b = gray[y * w + x].max(gray[y * w + xn]).max(gray[y * w + xn2]);
+                let b = gray[y * w + xp2]
+                    .max(gray[y * w + xp])
+                    .max(gray[y * w + x])
+                    .max(gray[y * w + xn])
+                    .max(gray[y * w + xn2]);
                 let irt = gray[y * w + xr];
                 let ilt = gray[y * w + xl];
-                if (b >= 22 && irt <= 64 && b as i32 - irt as i32 >= 8) || b >= 140 {
+                if (b >= 22 && irt <= 68 && b as i32 - irt as i32 >= 8) || b >= 140 {
                     al += 1;
                 }
-                if (b >= 22 && ilt <= 64 && b as i32 - ilt as i32 >= 8) || b >= 140 {
+                if (b >= 22 && ilt <= 68 && b as i32 - ilt as i32 >= 8) || b >= 140 {
                     ar += 1;
                 }
                 left_p[base + y + 1] = al;
@@ -785,31 +800,32 @@ impl BorderPrefixMaps {
         let my = (hu / 14).max(3);
         let span_x = wu.saturating_sub(2 * mx).max(6);
         let span_y = hu.saturating_sub(2 * my).max(6);
+        let min_ratio = if self.scale >= 1.20 { 0.50 } else { 0.56 };
 
         let tr = (self.top_p[y * (self.w + 1) + x + mx + span_x]
             - self.top_p[y * (self.w + 1) + x + mx]) as f32
             / (span_x as f32);
-        if tr < 0.56 {
+        if tr < min_ratio {
             return (false, 0.0);
         }
         let by = y + hu - 2;
         let br = (self.bot_p[by * (self.w + 1) + x + mx + span_x]
             - self.bot_p[by * (self.w + 1) + x + mx]) as f32
             / (span_x as f32);
-        if br < 0.56 {
+        if br < min_ratio {
             return (false, 0.0);
         }
         let lr = (self.left_p[x * (self.h + 1) + y + my + span_y]
             - self.left_p[x * (self.h + 1) + y + my]) as f32
             / (span_y as f32);
-        if lr < 0.56 {
+        if lr < min_ratio {
             return (false, 0.0);
         }
         let rx = x + wu - 2;
         let rr = (self.right_p[rx * (self.h + 1) + y + my + span_y]
             - self.right_p[rx * (self.h + 1) + y + my]) as f32
             / (span_y as f32);
-        if rr < 0.56 {
+        if rr < min_ratio {
             return (false, 0.0);
         }
         (true, 0.25 * (tr + br + lr + rr))
@@ -1939,5 +1955,60 @@ mod tests {
         assert_eq!(scan.bag_used, Some(3), "QHD bag must count 3 occupied slots");
         assert_eq!(scan.safe_pocket_capacity, Some(3), "QHD safe_pocket must detect 3 slots");
         assert_eq!(scan.safe_pocket_used, Some(1));
+    }
+
+    #[test]
+    fn qhd_1440p_fractional_1px_hairline_stash_lattice_no_flicker() {
+        let w = 2560usize;
+        let h = 1440usize;
+        let vspec = VisionSpec::default();
+        let sc = compute_ui_scale(w as i32, h as i32, &vspec);
+        let pitch = (vspec.reference_pitch as f32 * sc).round() as usize; // 112
+        let mut bgr = vec![14u8; w * h * 3];
+
+        // Draw a 10x5 left stash with realistic 1px thin hairlines AND alternating 105px/106px
+        // fractional QHD slot widths/heights (`80 * 1.333 = 106.67` minus 1px inner inset).
+        let x0 = 64usize;
+        let y0 = 216usize;
+        for r in 0..5usize {
+            for c in 0..10usize {
+                let sx = x0 + c * pitch;
+                let sy = y0 + r * pitch;
+                let cw = if (r + c) % 2 == 0 { 105usize } else { 106usize };
+                let ch = if c % 3 == 0 { 105usize } else { 106usize };
+                for x in sx..(sx + cw) {
+                    for &y in &[sy, sy + ch - 1] {
+                        let o = (y * w + x) * 3;
+                        bgr[o] = 74;
+                        bgr[o + 1] = 88;
+                        bgr[o + 2] = 78;
+                    }
+                }
+                for y in sy..(sy + ch) {
+                    for &x in &[sx, sx + cw - 1] {
+                        let o = (y * w + x) * 3;
+                        bgr[o] = 74;
+                        bgr[o + 1] = 88;
+                        bgr[o + 2] = 78;
+                    }
+                }
+                if r == 0 && c < 4 {
+                    for y in (sy + 26)..(sy + ch - 26) {
+                        for x in (sx + 26)..(sx + cw - 26) {
+                            let o = (y * w + x) * 3;
+                            bgr[o] = 60;
+                            bgr[o + 1] = 190;
+                            bgr[o + 2] = 210;
+                        }
+                    }
+                }
+            }
+        }
+        let scan = detect_inventory_grids(&bgr, w, h, &vspec, false);
+        assert_eq!(scan.screen_type, "stash_split");
+        let stash = scan.grids.iter().find(|g| g.region == "stash").expect("QHD stash grid");
+        assert_eq!(stash.cols, 10, "all 10 fractional QHD columns must be detected");
+        assert_eq!(stash.rows, 5, "all 5 fractional QHD rows must be detected");
+        assert_eq!(scan.stash_used, Some(4));
     }
 }

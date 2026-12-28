@@ -1,5 +1,22 @@
 # 변경 이력
 
+## v4.8.5-native (공개 베타 피드백 7대 해결 패키지: 다중 드라이브 스팀·다중폴더 ZIP 한글패치 실임포터 · 클린 PC 첫날 ~300종 아이콘 사전 내장 · QHD 테두리·`Tab/Esc/I/WASD` 잔상 제거 · `직업` `[` 스캔 복구 · 해골 `할당된 포인트` & 프레스티지 7티어 0pt · 기본 빈 숙련 플래너 · 제거기 EXE 동봉) — 2026-12-28
+
+- **다중 드라이브(`C:`~`Z:`) 스팀 자동 감지 & 다중폴더 ZIP/CP949/단독 `.locres` 순수 Rust 한글패치 임포터 (`pa-db/src/locres_native.rs`, `game_pack.rs`, `games/hunger/game_spec.json`, `pa-app/src/http_api.rs`, `pa-db/src/logistics_extra.rs`, `web_ui/settings_drawer.js`)**:
+  - 빈 스텁이던 `/api/onboarding/status`, `/api/onboarding/auto-import`, `/api/onboarding/upload`를 순수 Rust(`flate2` + Win32 Registry + `libraryfolders.vdf` + 전체 고정 드라이브 `C:`~`Z:` 스캔 + UE Compact v1/v2/v3 파서 + IEEE CRC32 UTF-32-LE `source_hash` 매처)로 완전 실구현했습니다.
+  - ALZip/Windows CP949 비UTF-8 경로와 2폴더(한글/한영 병기) 동봉 ZIP을 내용 기반으로 자동 분류·선택 적용(실제 `Hunger 한글패치 (1).zip` `908/908종` 100% 매칭 검증, 개인 테이블 6종 100% 무손상)하며, 설정 UI에 번역판 선택기(`자동`/`한영 병기`/`한글 전용`), 감지된 스팀/ZIP별 1클릭 `[적용]` 버튼, 실카운트 번역 이력(`total_active_items`, `customized_count`, `can_reset_to_base`)을 복구했습니다.
+- **클린 PC 첫날 `?` 해소 — 익명 수치 아이콘 특징 벡터 사전 내장 (`games/hunger/data/starter_icon_templates.json`, `pa-db/src/store.rs`, `logistics_extra.rs`)**:
+  - 저작권 이미지·개인 경로 0건의 익명 수학 특징 벡터(`square 383` · `wide 22` · `75B 872` = 약 300종)를 단일 `PlayAssistant.exe`(`9.03 MB < 10 MB`)에 내장하고, `load_all_learned_vision_blobs()`에서 사용자 학습본 우선·스타터 폴백으로 자동 병합합니다(`다시 학습` 시 `vision_v2.ignored_starter_ids.v1` 툼스톤 존중).
+- **QHD `full_slot` 테두리 깜빡임 해결 & `Tab`/`Esc`/`I`/`W`/`A`/`S`/`D`/커서 숨김 즉시 소거 + 투명 1회 재검증 (`pa-vision/src/grid.rs`, `pa-app/src/overlay_runtime.rs`)**:
+  - `BorderPrefixMaps::build`를 상하좌우 대칭 팽창(`±1px` FHD · `±2px` QHD/4K)으로 교체해 QHD 소수점 슬롯(`105/106/107px` 1px 헤어라인) 누락을 제거했습니다(`qhd_1440p_fractional_1px_hairline_stash_lattice_no_flicker` 회귀 테스트 통과).
+  - `full_slot_session_gen` 세대 토큰으로 닫기 직전 진행 중이던 스캔 프레임의 뒤늦은 재그리기를 원천 폐기하고, `Tab`/`Esc`/`I`/`W`/`A`/`S`/`D` 입력 및 3D 복귀(`!cursor_vis`) 시 `<10ms` 즉시 숨김 후 `160ms` 뒤 투명 상태로 1회만 재검증해 인벤토리가 실제로 열려 있을 때만 다시 표시합니다.
+- **`직업` `[` 스캔 복구 · 숙련 해골 호버 `할당된 포인트` · 프레스티지(Lv.100 7티어 0pt) · 기본 빈 숙련 플래너 (`pa-vision/src/{cosmetic_scan.rs,growth_scan.rs}`, `pa-db/src/store.rs`, `pa-app/src/http_api.rs`, `games/hunger/data/profession_and_cosmetics.json`, `web_ui/{api.js,mastery_planner_ui.js,views/growth_view.js}`)**:
+  - `cosmetic_scan.rs`가 캐릭터 메뉴 `직업` 탭의 `기술 레벨`/`채집 직업` 문자열을 `chateau_crafting`으로 오인 가로채기하던 버그를 수정하고, 9개 직업 구/신 한글패치·영문 별칭(`aliases`) 및 `en-US` 폴백을 추가했습니다.
+  - 숙련 해골 화면 호버 툴팁의 `N 할당된 포인트`를 자동 스캔·저장(`/api/growth/branch-allocated`)하고, Lv.100 프레스티지 영구 계승 7티어 스킬(`/api/growth/prestige` · 91pt 예산 `0pt` · 티어 잠금 해제)을 캐릭터 & 성장 및 숙련 플래너에 통합했습니다.
+  - 신규·미설정 프로필의 기본 숙련 계획을 빈 상태(`has_active_plan=false`, `steps=[]`)로 전환해 찍지 않은 추천 스킬이 자동으로 채워져 보이던 혼란을 제거하고, 커뮤니티 추천 프리셋은 선택형 드롭다운/접이식 패널로 분리했습니다.
+- **제거기 `Uninstall_PlayAssistant.exe` 공개 배포팩 동봉 & 시작 메뉴 제거 단축키 (`build_tools/{installer_bootstrap.cs,build_native_exe.py}`)**:
+  - `PlayAssistant_v4.8.5_Release.zip` 루트에 `Uninstall_PlayAssistant.exe`를 직접 포함하고, 설치 시 시작 메뉴 `Play Assistant Uninstall` 단축키 자동 등록 및 `사용설명서.txt` 초기 세팅/한글패치/제거 안내를 업데이트했습니다.
+
 ## v4.8.4-native (Zero-Upload DirectComposition 하드웨어 스프라이트 나침반 · 3D `WS_EX_LAYERED` 제거 · 유휴 DXGI 자동 해제 & 적응형 폴링 · 나침반 2단계/언어 잠금 가속 · 일일 퀘스트 영문/한글 중복 매칭 및 사를라 농장 실측 핫스팟 복구) — 2026-12-28
 
 - **Zero-Upload DirectComposition 하드웨어 스프라이트 엔진 & 3D `WS_EX_LAYERED` 제거 (`native_engine/crates/pa-compositor/src/{dcomp.rs,lib.rs}`, `pa-app/src/{overlay_runtime.rs,http_api.rs}`)**:

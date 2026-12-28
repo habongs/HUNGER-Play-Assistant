@@ -204,6 +204,16 @@
     "death_safe_pocket_behavior": "keep_in_pocket",
     "map_scale_meters": 1000.0
   },
+  "localization": {
+    "steam_app_dir": "HUNGER",
+    "steam_app_id": "1752080",
+    "locres_rel_paths": [
+      "Hunger/Content/Localization/Game/en/Game.locres",
+      "Hunger/Content/Localization/Game/ko/Game.locres"
+    ],
+    "patch_zip_hints": ["한글", "korean", "locres", "hunger", "patch"],
+    "items_db_filenames": ["items_db.json"]
+  },
   "capabilities": {
     "in_game_overlay": true,
     "quest_ocr": true,

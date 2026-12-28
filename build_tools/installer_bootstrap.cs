@@ -1,4 +1,4 @@
-// Native Win32/.NET Single-File Dark Tactical Setup & Prerequisite Bootstrapper (v4.8.4)
+// Native Win32/.NET Single-File Dark Tactical Setup & Prerequisite Bootstrapper (v4.8.5)
 // Multi-language (KO / EN / ZH-CN / JA), Port 39421 (with legacy 4173 upgrade handoff).
 // Compiles directly with built-in Windows .NET Framework 4.x csc.exe (C# 5 compatible, zero external SDKs).
 
@@ -22,8 +22,8 @@ using Microsoft.Win32;
 [assembly: AssemblyDescription("Play Assistant Single-File Installer & Prerequisite Bootstrapper")]
 [assembly: AssemblyCompany("Play Assistant Local Project")]
 [assembly: AssemblyProduct("Play Assistant")]
-[assembly: AssemblyVersion("4.8.4.0")]
-[assembly: AssemblyFileVersion("4.8.4.0")]
+[assembly: AssemblyVersion("4.8.5.0")]
+[assembly: AssemblyFileVersion("4.8.5.0")]
 
 namespace PlayAssistantInstaller
 {
@@ -37,7 +37,7 @@ namespace PlayAssistantInstaller
         public bool AutoInstallOcr = true;
         public bool LaunchAfterInstall = true;
         public string InstallDir = "";
-        public string AppVersion = "4.8.4";
+        public string AppVersion = "4.8.5";
         public int Port = 39421;
         public int LegacyPort = 4173;
         public string UiLanguage = "";
@@ -319,17 +319,17 @@ namespace PlayAssistantInstaller
                 Assembly asm = Assembly.GetExecutingAssembly();
                 using (Stream s = asm.GetManifestResourceStream(VersionResourceName))
                 {
-                    if (s == null) return "4.8.4";
+                    if (s == null) return "4.8.5";
                     using (StreamReader sr = new StreamReader(s, Encoding.UTF8))
                     {
                         string v = sr.ReadToEnd().Trim();
-                        return string.IsNullOrEmpty(v) ? "4.8.4" : v;
+                        return string.IsNullOrEmpty(v) ? "4.8.5" : v;
                     }
                 }
             }
             catch
             {
-                return "4.8.4";
+                return "4.8.5";
             }
         }
 
@@ -777,6 +777,11 @@ namespace PlayAssistantInstaller
                 string programsDir = Environment.GetFolderPath(Environment.SpecialFolder.Programs);
                 string startLnk = Path.Combine(programsDir, "Play Assistant.lnk");
                 CreateShortcut(startLnk, mainExe, installDir, "HUNGER / Play Assistant — Local Companion");
+                if (File.Exists(uninstallerExe))
+                {
+                    string uninstLnk = Path.Combine(programsDir, "Play Assistant Uninstall.lnk");
+                    CreateShortcut(uninstLnk, uninstallerExe, installDir, "Uninstall Play Assistant");
+                }
                 RegisterUninstallerRegistry(installDir, mainExe, File.Exists(uninstallerExe) ? uninstallerExe : mainExe, opts.AppVersion, totalExtractedBytes);
             }
 
@@ -835,8 +840,10 @@ namespace PlayAssistantInstaller
 
             string deskLnk = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), "Play Assistant.lnk");
             string startLnk = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Programs), "Play Assistant.lnk");
+            string uninstLnk = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Programs), "Play Assistant Uninstall.lnk");
             RemoveShortcutIfTargetingDir(deskLnk, installDir);
             RemoveShortcutIfTargetingDir(startLnk, installDir);
+            RemoveShortcutIfTargetingDir(uninstLnk, installDir);
 
             try
             {

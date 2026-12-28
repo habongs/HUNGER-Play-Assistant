@@ -1,6 +1,7 @@
 pub mod ai_copilot;
 pub mod cosmetics_prof;
 pub mod game_pack;
+pub mod locres_native;
 pub mod logistics_extra;
 pub mod metaforge_native;
 pub mod recommend;

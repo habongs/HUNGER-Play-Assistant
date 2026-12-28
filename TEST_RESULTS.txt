@@ -1145,3 +1145,29 @@ PASS: Standalone Packaging, Privacy-Audited Public Release ZIP, 4-Pack CLI Smoke
   * `GET /api/maps/sarlat_farm/pins` against unmodified live user DB: **ALL 4/4 active daily quests** (`구두장이의 부탁` via `Cobbler's Request`, `응석받이를 위한 전리품` at Sarlat Village `0.497/0.5587`, `깨끗한 물` via `Clean Water` at Sarlat Village `0.497/0.5587`, `깨끗한 반응` via `A Clean Reaction` at Dupont Farrier `0.5392/0.847`) + 2 story quests matched cleanly!
 NOT YET LIVE-VERIFIED IN REAL 3D GAMEPLAY:
 - Physical in-game 3D HUNGER FPS measurement (PresentMon / live gameplay feel on RX 9060 XT 239Hz) confirming Zero-Upload `dcomp_sprite` + `WS_EX_LAYERED` removal + adaptive `60ms/125ms` DXGI polling eliminates the reported frame drop during active raid rotation, and live visual verification of all 4 daily quest compass bearings (`[일일·파밍] ~Nm`).
+
+v4.8.5-native — Public Beta 7-Point Fix Package (Multi-Drive Steam & Multi-Variant CP949 ZIP Locres Importer, Bundled ~300-Item Starter Icon Templates, QHD Symmetric Border & Zero-Ghost Tab/Esc/WASD Verify, Profession `[` Un-Hijack, Mastery Skull Allocated Points, Prestige Tier VII 0pt, Blank Default Planner & Uninstaller Exposure) Verification (2026-12-28 KST)
+PASS: 7-Crate Pure-Rust Release Tests (`0` errors, `0` warnings, `0` forbidden game-domain words):
+- `cargo test --release --manifest-path native_engine/Cargo.toml`: **42/42 Rust release tests & benchmarks PASS** (`pa-app` 4/4, `pa-capture` 1/1, `pa-compositor` 3/3, `pa-db` 16/16, `pa-vision` 18/18 [15 unit + 3 bench]).
+  * `pa-db` NEW `locres_native::tests::parses_multi_variant_cp949_zip_and_ue_hash`: verified pure-Rust deflate ZIP extraction on non-UTF-8 CP949 folder paths + UE Compact v1 parsing + content-based bilingual/korean classification.
+  * `pa-db` NEW `store::tests::test_blank_default_mastery_prestige_allocated_and_starter_icons`: verified fresh profile starts blank (`has_active_plan=false`, `steps=[]`), branch `allocated_points` persistence, Prestige Tier VII `0pt` bypass/completion, and non-destructive starter icon merge + `forget_vision_templates` tombstone.
+  * `pa-vision` NEW `grid::tests::qhd_1440p_fractional_1px_hairline_stash_lattice_no_flicker`: verified QHD `2560x1440` 10x5 stash lattice with alternating 105px/106px fractional widths and 1px thin hairlines detects all 10x5 slots cleanly.
+PASS: Python & Phase C Live Binary Suites (`17/17 PASS`):
+- `python -m compileall -q -l .`: PASS.
+- `test_v480_i18n_port_and_feedback` (6/6 — C# installer `4.8.5` `--self-test` PASS), `test_native_sidecar_engine` (4/4 — 0 forbidden game-domain words across all `.rs` files), `test_schema` (2/2): **12/12 PASS**.
+- `test_phase_c_pure_native_engine` against freshly built `dist/PlayAssistant.exe`: **5/5 PASS** (`16.032 s`).
+PASS: Standalone Packaging, Uninstaller Exposure, 4-Pack CLI Smoke & Isolated Clean-PC Real-File E2E Verification:
+- `dist/PlayAssistant.exe`: **9.03 MB** (`< 10 MB` budget WITH 383 square + 22 wide + 872 75B anonymized starter icon descriptors embedded, SHA-256 `45CE4FAD25E05118B7C3F94C8ED779748573DB2BF46231071864277BFC163DBB`, `version = "4.8.5-native"`).
+- `dist/PlayAssistant_Native_Setup.exe`: **5.21 MB** (SHA-256 `01D80A3C384C0534BD69BEDFB69CB8FD7B838CFE71BB5A2018000FBD08250B7D`).
+- `dist/Uninstall_PlayAssistant.exe`: **0.04 MB** (SHA-256 `AE740B15575242A8C131AE7F9E58F0DA34F627F4A1EA346DC559FC22CDD8D37D`).
+- `dist/PlayAssistant_v4.8.5_Release.zip`: **10.35 MB** (SHA-256 `163CFF9E7E92A3283E66470C9171E93F2E9442AF09B9341A393EBD90847BB480`; audited 5 public files: `BUILD_TRUST_MANIFEST.json`, `PlayAssistant.exe`, `PlayAssistant_Native_Setup.exe`, `Uninstall_PlayAssistant.exe`, `사용설명서.txt`).
+- Isolated 4-Pack CLI Smoke Tests: `hunger(0)`, `tarkov(0)`, `tactical_fps(0)`, `absent_game_pack(1)`.
+- Isolated Clean-PC Live HTTP E2E (`--headless --port 39498 --db <temp>`):
+  * `GET /api/onboarding/status`: auto-detected `D:\steam\steamapps\common\HUNGER\Hunger\Content\Localization\Game\en\Game.locres` (`11,398` entries, `한영 병기`) + 3 community patch ZIPs in Downloads.
+  * `POST /api/onboarding/upload` with real `C:\Users\gasig\Downloads\Hunger 한글패치 (1).zip`: BOTH `bilingual` (`908/908` matched) and `korean` (`908/908` matched) PASS; `GET /api/translations/history` returned `total_active_items=908`, `customized_count=290`, `can_reset_to_base=true`.
+  * `GET /api/growth`: `has_active_plan=false`, `steps=0`, `tier7_skills=22`; `POST /api/growth/branch-allocated` (`cunning=15`) and `POST /api/growth/prestige` (`count=1`, Tier VII kept) PASS.
+- Live Installed Silent Upgrade (`PlayAssistant_Native_Setup.exe --silent --skip-ocr-install --no-launch --lang ko`) + Port `39421` Verification:
+  * `GET /api/health`: `version=4.8.5-native`, `port=39421`, `lang=ko`; `GET /api/preflight`: `일반 445건 · 무기 22건`; `GET /api/onboarding/status`: `items=908, steam_locres=1, patch_cands=3`; `Uninstall_PlayAssistant.exe` & Start Menu `Play Assistant Uninstall.lnk` confirmed present.
+NOT YET LIVE-VERIFIED IN REAL GAMEPLAY / PHYSICAL QHD MONITOR:
+- Physical QHD (`2560x1440`) monitor live gameplay verification of `full_slot` border stability (`직`/`스`/`Q!`) and `Tab`/`Esc`/`I`/`W`/`A`/`S`/`D` instant dismiss + 160ms transparent verify re-scan.
+- Live in-game `[` scan verification on the `직업` tab (both older and newer Korean patches) and Mastery Skull branch hover (`N 할당된 포인트`).

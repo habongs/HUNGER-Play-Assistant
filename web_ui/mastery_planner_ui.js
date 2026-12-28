@@ -102,23 +102,26 @@ function evaluatePlannerSequence(seq, skillMap) {
 }
 
 /** Validate whether a full click sequence `seq` satisfies all tier point gates `(tier-1)*5` & node prereqs at every step! */
-function isSequenceValid(seq, skillMap) {
+function isSequenceValid(seq, skillMap, prestigeKeptSet = new Set()) {
   const rMap = new Map();
   const bMap = new Map();
   for (const sid of seq) {
     const sk = skillMap.get(sid);
     if (!sk) return { ok: false, reason: `알 수 없는 스킬: ${sid}` };
+    const isKept = prestigeKeptSet.has(sid);
     const cur = rMap.get(sid) || 0;
     const maxR = Number(sk.max_rank || 5);
-    if (cur >= maxR) return { ok: false, reason: `${sk.name_ko} 최대 랭크 초과` };
+    const effCur = isKept ? Math.max(cur, 1) : cur;
+    if (effCur >= maxR) return { ok: false, reason: `${sk.name_ko} 최대 랭크 초과` };
     const needBp = Math.max(0, Number(sk.tier || 1) - 1) * 5;
     const haveBp = bMap.get(sk.branch) || 0;
-    if (haveBp < needBp) {
+    if (!isKept && haveBp < needBp) {
       return { ok: false, reason: `T${sk.tier} 해금에 ${needBp}pt 필요 (현재 ${haveBp}pt)` };
     }
-    if (sk.prereq_skill_id) {
+    if (!isKept && sk.prereq_skill_id) {
       const prNeed = Number(sk.prereq_rank || 1);
-      if ((rMap.get(sk.prereq_skill_id) || 0) < prNeed) {
+      const prHave = Math.max(rMap.get(sk.prereq_skill_id) || 0, prestigeKeptSet.has(sk.prereq_skill_id) ? 1 : 0);
+      if (prHave < prNeed) {
         const prName = skillMap.get(sk.prereq_skill_id)?.name_ko || sk.prereq_skill_id;
         return { ok: false, reason: `선행 스킬 '${prName}' ${prNeed}pt 필요` };
       }
@@ -177,18 +180,21 @@ function decodeBuildShareCode(code) {
 }
 
 export function ensureMasteryPlannerState(state, growth) {
-  if (!state.masteryPlanner) {
+  const curPid = growth?.profile?.profile_id ?? null;
+  if (!state.masteryPlanner || state.masteryPlanner.profileId !== curPid) {
     const skillMap = getSkillMap(growth);
-    const activeB = (growth?.builds || []).find((b) => b.is_active) || growth?.builds?.[0];
-    const initSeq = expandBuildStepsToSeq(activeB?.steps || [], skillMap);
+    // Clean-by-default: ONLY auto-load a user's own active custom build. Never auto-fill unsolicited presets!
+    const activeCustom = (growth?.builds || []).find((b) => b.is_active && b.is_custom) || null;
+    const initSeq = activeCustom ? expandBuildStepsToSeq(activeCustom.steps || [], skillMap) : [];
     state.masteryPlanner = {
+      profileId: curPid,
       open: false,
-      branch: "survival",
-      editingBuildId: activeB?.is_custom ? activeB.build_id : "",
-      name: activeB?.is_custom ? activeB.name : "내 커스텀 숙련 빌드",
-      roleKind: activeB?.archetype_kind || "hybrid",
-      colorHex: activeB?.color_hex || "#38BDF8",
-      description: activeB?.is_custom ? activeB.description || "" : "직접 클릭해 설계한 Lv.10→100 숙련 트리",
+      branch: "cunning",
+      editingBuildId: activeCustom ? activeCustom.build_id : "",
+      name: activeCustom ? activeCustom.name : `${growth?.profile?.profile_name || "내 캐릭터"} 숙련 트리`,
+      roleKind: activeCustom?.archetype_kind || "hybrid",
+      colorHex: activeCustom?.color_hex || "#38BDF8",
+      description: activeCustom?.description || "직접 클릭해 설계한 Lv.10→100 숙련 트리",
       seq: initSeq,
       hoveredSkillId: null,
       lastPulseSkillId: null,
@@ -205,6 +211,9 @@ export function renderMasteryPlannerSection(state, growth, esc, { standalone = f
   const mp = ensureMasteryPlannerState(state, growth);
   if (standalone) mp.open = true;
   const customBuilds = (growth.builds || []).filter((b) => b.is_custom);
+  const presetBuilds = (growth.builds || []).filter((b) => !b.is_custom);
+  const prestigeKeptSet = new Set(growth?.prestige?.kept_skills || cat.prestige_kept_skills || []);
+  const prestigeCount = Number(growth?.prestige?.count ?? cat.prestige_count ?? 0);
   const { rankBySkill, branchPts, firstOrderBySkill, steps, totalPts } = evaluatePlannerSequence(mp.seq, skillMap);
   const maxBudget = Number(cat.max_budget_points || 91);
   const remPts = Math.max(0, maxBudget - totalPts);
@@ -212,7 +221,7 @@ export function renderMasteryPlannerSection(state, growth, esc, { standalone = f
   const branches = cat.branches || [];
   const activeBranch = branches.some((b) => b.branch === mp.branch)
     ? mp.branch
-    : branches[0]?.branch || "survival";
+    : branches[0]?.branch || "cunning";
   const branchColor = BRANCH_COLORS[activeBranch] || "#38BDF8";
   const rows = buildRowsForBranch(activeBranch, skillMap, cat.tier_row_slots);
   const curBranchPts = branchPts.get(activeBranch) || 0;
@@ -268,12 +277,13 @@ export function renderMasteryPlannerSection(state, growth, esc, { standalone = f
   const branchTabsHtml = branches
     .map((b) => {
       const pts = branchPts.get(b.branch) || 0;
+      const alloc = b.allocated_points;
       const col = BRANCH_COLORS[b.branch] || "#38BDF8";
       const isAct = b.branch === activeBranch;
       return `
         <button type="button" class="mp-branch-tab ${isAct ? "active" : ""}" data-mp-branch="${esc(b.branch)}" style="--br-col:${col}">
           <span>${esc(b.name_ko)}</span>
-          <span class="mono mp-branch-pts">${pts}pt</span>
+          <span class="mono mp-branch-pts">${pts}pt${alloc != null ? ` · 할당${alloc}` : ""}</span>
         </button>
       `;
     })
@@ -286,36 +296,51 @@ export function renderMasteryPlannerSection(state, growth, esc, { standalone = f
       const tilesHtml = skills
         .map((sk) => {
           const sid = sk.skill_id;
-          const rk = rankBySkill.get(sid) || 0;
+          const isPrestKept = prestigeKeptSet.has(sid);
+          const rk = (rankBySkill.get(sid) || 0) + (isPrestKept ? 1 : 0);
           const maxR = Number(sk.max_rank || 5);
+          const effRk = Math.min(maxR, rk);
           const liveRk = Number(sk.current_rank || 0);
           const ord = firstOrderBySkill.get(sid);
           const prNeed = sk.prereq_skill_id ? Number(sk.prereq_rank || 1) : 0;
-          const prOk = !sk.prereq_skill_id || (rankBySkill.get(sk.prereq_skill_id) || 0) >= prNeed;
-          const canAdd = tierUnlocked && prOk && rk < maxR && remPts > 0;
-          const isMax = rk >= maxR;
-          const isInvested = rk > 0;
+          const prHave = Math.max(
+            rankBySkill.get(sk.prereq_skill_id) || 0,
+            prestigeKeptSet.has(sk.prereq_skill_id) ? 1 : 0
+          );
+          const prOk = isPrestKept || !sk.prereq_skill_id || prHave >= prNeed;
+          const effUnlocked = isPrestKept || (tierUnlocked && prOk);
+          const canAdd = effUnlocked && effRk < maxR && remPts > 0;
+          const isMax = effRk >= maxR;
+          const isInvested = effRk > 0;
           const isPulse = mp.lastPulseSkillId === sid;
-          const pips = Array.from({ length: maxR }, (_, i) => `<span class="mp-pip ${i < rk ? "filled" : ""}"></span>`).join("");
+          const pips = Array.from({ length: maxR }, (_, i) => `<span class="mp-pip ${i < effRk ? "filled" : ""}"></span>`).join("");
           const shortKo = String(sk.name_ko || sid).split("(")[0].trim();
           const adopt = Number(sk.adoption_pct || 0);
+          const isTier7 = tier === 7;
           return `
-            <button
-              type="button"
-              class="mp-skill-tile ${isMax ? "is-max" : isInvested ? "is-invested" : ""} ${!tierUnlocked || !prOk ? "is-locked" : ""} ${canAdd ? "can-add" : ""} ${isPulse ? "is-pulse" : ""}"
-              data-mp-tile="${esc(sid)}"
-              style="--br-col:${branchColor}"
-              title="${esc(shortKo)} (${esc(sk.name_en || "")}) · T${tier} · ${rk}/${maxR}${liveRk > 0 ? ` · 현재 인게임 ${liveRk}/${maxR}` : ""}&#10;${esc(sk.summary_en || "")}&#10;[좌클릭: +1 투자 / 우클릭: −1 회수]"
-            >
-              ${ord ? `<span class="mp-tile-ord mono">#${ord}</span>` : ""}
-              ${liveRk > 0 ? `<span class="mp-tile-live mono" title="인게임 현재 랭크">현${liveRk}</span>` : ""}
-              <span class="mp-tile-name">${esc(shortKo)}</span>
-              <span class="mp-tile-pips">${pips}</span>
-              <span class="mp-tile-foot mono">
-                <strong>${rk}/${maxR}</strong>
-                ${adopt > 0 ? `<span class="muted">${Math.round(adopt)}%</span>` : ""}
-              </span>
-            </button>
+            <div style="position:relative; display:flex; flex-direction:column; gap:2px">
+              <button
+                type="button"
+                class="mp-skill-tile ${isMax ? "is-max" : isInvested ? "is-invested" : ""} ${!effUnlocked ? "is-locked" : ""} ${canAdd ? "can-add" : ""} ${isPulse ? "is-pulse" : ""}"
+                data-mp-tile="${esc(sid)}"
+                style="--br-col:${isPrestKept ? "#FBBF24" : branchColor}${isPrestKept ? "; border-color:#FBBF24; box-shadow:0 0 0 1px rgba(251,191,36,0.45)" : ""}"
+                title="${esc(shortKo)} (${esc(sk.name_en || "")}) · T${tier} · ${effRk}/${maxR}${isPrestKept ? " · ★프레스티지 영구 계승 (0pt)" : ""}${liveRk > 0 ? ` · 현재 인게임 ${liveRk}/${maxR}` : ""}&#10;${esc(sk.summary_en || "")}&#10;[좌클릭: +1 투자 / 우클릭: −1 회수]"
+              >
+                ${isPrestKept ? `<span class="mp-tile-ord mono" style="background:rgba(251,191,36,0.22); color:#FDE68A; border-color:#FBBF24">★P</span>` : ord ? `<span class="mp-tile-ord mono">#${ord}</span>` : ""}
+                ${liveRk > 0 ? `<span class="mp-tile-live mono" title="인게임 현재 랭크">현${liveRk}</span>` : ""}
+                <span class="mp-tile-name">${esc(shortKo)}</span>
+                <span class="mp-tile-pips">${pips}</span>
+                <span class="mp-tile-foot mono">
+                  <strong>${effRk}/${maxR}</strong>
+                  ${isPrestKept ? `<span style="color:#FDE68A">0pt</span>` : adopt > 0 ? `<span class="muted">${Math.round(adopt)}%</span>` : ""}
+                </span>
+              </button>
+              ${
+                isTier7
+                  ? `<button type="button" class="btn btn-ghost btn-sm" data-mp-toggle-prestige="${esc(sid)}" style="padding:1px 4px; font-size:10px; border-color:${isPrestKept ? "#FBBF24" : "rgba(255,255,255,0.12)"}; color:${isPrestKept ? "#FDE68A" : "var(--text-2)"}" title="Lv.100 프레스티지 시 7티어 스킬 1개를 영구 계승(0pt · Lv.1부터 활성)">${isPrestKept ? "★계승 해제" : "☆프레스티지 계승"}</button>`
+                  : ""
+              }
+            </div>
           `;
         })
         .join("");
@@ -377,8 +402,13 @@ export function renderMasteryPlannerSection(state, growth, esc, { standalone = f
           <option value="gather" ${mp.roleKind === "gather" ? "selected" : ""}>채집 · 제작형</option>
         </select>
         <input id="mp-color-hex" type="color" value="${esc(mp.colorHex || "#38BDF8")}" title="오버레이 강조 색상" style="width:34px; height:30px; padding:2px; border-radius:6px; border:1px solid var(--border); background:var(--bg-0); cursor:pointer" />
-        <button type="button" class="btn btn-ghost btn-sm" id="btn-mp-from-live" title="현재 내 캐릭터가 인게임에서 찍어둔 스킬 상태에서 이어서 계획">📥 인게임 상태 불러오기</button>
-        <button type="button" class="btn btn-ghost btn-sm" id="btn-mp-clone-active" title="현재 활성 빌드 프리셋을 플래너에 복사해 수정">📋 활성 빌드 복제</button>
+        <button type="button" class="btn btn-ghost btn-sm" id="btn-mp-from-live" title="현재 내 캐릭터가 인게임에서 찍어둔 스킬 상태에서 이어서 계획">📥 인게임 스캔 스킬 불러오기</button>
+        <select id="sel-mp-load-preset" class="select-input" style="font-size:11.5px; width:auto; max-width:210px" title="참고용 추천 프리셋이 필요할 때만 선택해 불러옵니다">
+          <option value="">참고 프리셋 불러오기 (선택)...</option>
+          ${presetBuilds
+            .map((pb) => `<option value="${esc(pb.build_id)}">${esc(pb.name)} (${pb.total_points ?? 0}pt)</option>`)
+            .join("")}
+        </select>
         <button type="button" class="btn btn-ghost btn-sm" id="btn-mp-copy-code" title="PA-BUILD:v1 공유 코드 복사">🔗 코드 복사</button>
         <button type="button" class="btn btn-ghost btn-sm" id="btn-mp-import-code" title="지인의 PA-BUILD:v1 코드 불러오기">📥 코드 입력</button>
         <button type="button" class="btn btn-ghost btn-sm" id="btn-mp-clear" style="color:var(--red)">초기화</button>
@@ -386,7 +416,7 @@ export function renderMasteryPlannerSection(state, growth, esc, { standalone = f
 
       <div class="mp-branch-bar">${branchTabsHtml}
         <span class="mono" style="margin-left:auto; font-size:11.5px; color:${remPts === 0 ? "#FBBF24" : "#53F291"}">
-          잔여 <strong>${remPts}pt</strong> / ${maxBudget}pt
+          잔여 <strong>${remPts}pt</strong> / ${maxBudget}pt${prestigeCount > 0 || prestigeKeptSet.size > 0 ? ` · <span style="color:#FDE68A">★P${prestigeCount} (계승 ${prestigeKeptSet.size}개)</span>` : ""}
         </span>
       </div>
 
@@ -494,9 +524,11 @@ export function bindMasteryPlannerEvents(root, ctx) {
     });
   });
 
+  const prestigeKeptSet = new Set(g?.prestige?.kept_skills || g?.planner_catalog?.prestige_kept_skills || []);
+
   const tryAddPoint = (sid) => {
     const next = [...mp.seq, sid];
-    const check = isSequenceValid(next, skillMap);
+    const check = isSequenceValid(next, skillMap, prestigeKeptSet);
     if (!check.ok) {
       toast(check.reason, "err");
       return;
@@ -510,7 +542,7 @@ export function bindMasteryPlannerEvents(root, ctx) {
     const idx = mp.seq.lastIndexOf(sid);
     if (idx < 0) return;
     const next = mp.seq.slice(0, idx).concat(mp.seq.slice(idx + 1));
-    const check = isSequenceValid(next, skillMap);
+    const check = isSequenceValid(next, skillMap, prestigeKeptSet);
     if (!check.ok) {
       toast(`하위 티어/선행 조건 때문에 먼저 상위 스킬을 회수해야 합니다 (${check.reason})`, "err");
       return;
@@ -519,6 +551,31 @@ export function bindMasteryPlannerEvents(root, ctx) {
     mp.lastPulseSkillId = sid;
     renderView();
   };
+
+  root.querySelectorAll("[data-mp-toggle-prestige]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const sid = btn.dataset.mpTogglePrestige;
+      if (!sid) return;
+      const curList = Array.from(prestigeKeptSet);
+      const nextList = prestigeKeptSet.has(sid) ? curList.filter((x) => x !== sid) : [...curList, sid];
+      const curCount = Number(g?.prestige?.count || 0);
+      try {
+        const res = await api.savePrestige({
+          count: Math.max(curCount, nextList.length),
+          kept_skills: nextList,
+        });
+        state.growth = res.growth;
+        toast(
+          prestigeKeptSet.has(sid)
+            ? "프레스티지 영구 계승 스킬을 해제했습니다."
+            : "★ 7티어 스킬을 프레스티지 영구 계승(0pt · Lv.1부터 활성)으로 등록했습니다!"
+        );
+        renderView();
+      } catch (err) {
+        toast(err.message, "err");
+      }
+    });
+  });
 
   root.querySelectorAll("[data-mp-tile]").forEach((tile) => {
     const sid = tile.dataset.mpTile;
@@ -553,15 +610,17 @@ export function bindMasteryPlannerEvents(root, ctx) {
     mp.editingBuildId = "";
     renderView();
   });
-  root.querySelector("#btn-mp-clone-active")?.addEventListener("click", () => {
-    const act = (g.builds || []).find((b) => b.is_active) || g.builds?.[0];
+  root.querySelector("#sel-mp-load-preset")?.addEventListener("change", (e) => {
+    const bid = e.target.value;
+    if (!bid) return;
+    const act = (g.builds || []).find((b) => b.build_id === bid);
     if (!act) return;
     mp.editingBuildId = "";
-    mp.name = `${act.name} (커스텀)`;
+    mp.name = `${act.name} (내 커스텀)`;
     mp.roleKind = act.archetype_kind || "hybrid";
     mp.colorHex = act.color_hex || "#38BDF8";
     mp.seq = expandBuildStepsToSeq(act.steps || [], skillMap);
-    toast(`'${act.name}' 빌드를 플래너로 복제했습니다 (${mp.seq.length}pt). 자유롭게 수정해 보세요!`);
+    toast(`참고 프리셋 '${act.name}' (${mp.seq.length}pt)을 플래너에 불러왔습니다. 자유롭게 수정 후 저장하세요!`);
     renderView();
   });
   root.querySelector("#btn-mp-from-live")?.addEventListener("click", () => {

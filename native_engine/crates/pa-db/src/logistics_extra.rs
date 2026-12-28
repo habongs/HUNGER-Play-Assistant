@@ -2440,6 +2440,17 @@ impl NativeStore {
                 self.set_setting(key, &s);
             }
         }
+        // Also suppress bundled starter template for this item_id until user re-learns it
+        let mut ignored: Vec<String> = serde_json::from_str(
+            &self.get_setting("vision_v2.ignored_starter_ids.v1", "[]"),
+        )
+        .unwrap_or_default();
+        if !ignored.iter().any(|x| x == iid) {
+            ignored.push(iid.to_string());
+            if let Ok(s) = serde_json::to_string(&ignored) {
+                self.set_setting("vision_v2.ignored_starter_ids.v1", &s);
+            }
+        }
         Ok(json!({
             "ok": true,
             "item_id": iid,
@@ -2517,7 +2528,25 @@ impl NativeStore {
                 }
             }
         }
-        json!({"current_hash": cur_hash, "batches": batches})
+        let total_active_items = self.total_active_items();
+        let customized_count: i64 = self
+            .conn
+            .query_row(
+                "SELECT COUNT(*) FROM items WHERE active=1 AND base_ko != '' AND ko != base_ko",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap_or(0);
+        let can_reset_to_base = customized_count > 0 || !cur_hash.is_empty();
+        json!({
+            "current_hash": cur_hash,
+            "loc_mode": self.get_setting("loc_mode", ""),
+            "loc_source": self.get_setting("loc_source", ""),
+            "total_active_items": total_active_items,
+            "customized_count": customized_count,
+            "can_reset_to_base": can_reset_to_base,
+            "batches": batches,
+        })
     }
 
     pub fn rollback_translations(&mut self, body: &Value) -> Result<Value, String> {

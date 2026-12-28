@@ -798,10 +798,47 @@ fn dispatch_api(
             let bid = body
                 .get("build_id")
                 .and_then(Value::as_str)
-                .unwrap_or("mf_archetype_survival_medic");
+                .unwrap_or("");
             st.set_active_build_for_profile(bid);
             drop(st);
             dispatch_api(&Method::Get, "/api/growth", q, body, store, overlay, on_quit)
+        }
+        (&Method::Post, "/api/growth/prestige") => {
+            let st = store.lock().unwrap();
+            if !st.spec.supports("growth") {
+                return (403, json!({"error": "현재 게임 팩은 프레스티지 기능을 지원하지 않습니다.", "supported": false, "capability": "growth"}));
+            }
+            let cnt = body
+                .get("count")
+                .or_else(|| body.get("prestige_level"))
+                .and_then(Value::as_i64);
+            let kept = body
+                .get("kept_skills")
+                .and_then(Value::as_array)
+                .map(|a| {
+                    a.iter()
+                        .filter_map(Value::as_str)
+                        .map(String::from)
+                        .collect::<Vec<_>>()
+                });
+            let p_state = st.save_prestige_state(cnt, kept);
+            let g = st.build_full_growth_json();
+            (200, json!({"ok": true, "prestige": p_state, "growth": g}))
+        }
+        (&Method::Post, "/api/growth/branch-allocated") => {
+            let st = store.lock().unwrap();
+            if !st.spec.supports("growth") {
+                return (403, json!({"error": "현재 게임 팩은 숙련 할당 기능을 지원하지 않습니다.", "supported": false, "capability": "growth"}));
+            }
+            if let Some(obj) = body
+                .get("branches")
+                .and_then(Value::as_object)
+                .or_else(|| body.as_object())
+            {
+                st.set_branch_allocated_map(obj);
+            }
+            let g = st.build_full_growth_json();
+            (200, json!({"ok": true, "growth": g}))
         }
         (&Method::Post, "/api/growth/custom-build") => {
             let mut st = store.lock().unwrap();
@@ -1903,18 +1940,40 @@ fn dispatch_api(
             save_launcher_config(&cfg);
             (200, st.build_games_hub_json(false))
         }
-        (&Method::Post, "/api/hub/bootstrap-starter")
-        | (&Method::Post, "/api/onboarding/auto-import")
-        | (&Method::Post, "/api/onboarding/upload") => {
-            let st = store.lock().unwrap();
+        (&Method::Post, "/api/hub/bootstrap-starter") => {
+            let mut st = store.lock().unwrap();
+            let before = st.total_active_items();
+            st.seed_starter_items_if_empty();
+            let after = st.total_active_items();
             (
                 200,
                 json!({
                     "ok": true,
-                    "active_item_count": st.total_active_items(),
-                    "message": "카탈로그 및 데이터 딕셔너리가 준비되어 있습니다.",
+                    "imported_items": after.saturating_sub(before).max(after),
+                    "active_item_count": after,
+                    "message": format!("내장 카탈로그 {after}종이 준비되어 있습니다."),
                 }),
             )
+        }
+        (&Method::Post, "/api/onboarding/auto-import") => {
+            let mut st = store.lock().unwrap();
+            match st.onboarding_auto_import(&body) {
+                Ok(v) => {
+                    overlay.reload_templates.store(true, Ordering::Release);
+                    (200, v)
+                }
+                Err(e) => (400, json!({"ok": false, "error": e})),
+            }
+        }
+        (&Method::Post, "/api/onboarding/upload") => {
+            let mut st = store.lock().unwrap();
+            match st.onboarding_upload(&body) {
+                Ok(v) => {
+                    overlay.reload_templates.store(true, Ordering::Release);
+                    (200, v)
+                }
+                Err(e) => (400, json!({"ok": false, "error": e})),
+            }
         }
         (&Method::Post, "/api/games/select") => {
             let mut st = store.lock().unwrap();
@@ -1966,19 +2025,7 @@ fn dispatch_api(
         }
         (&Method::Get, "/api/onboarding/status") => {
             let st = store.lock().unwrap();
-            let cnt = st.total_active_items();
-            (
-                200,
-                json!({
-                    "ready": cnt > 0,
-                    "has_items": cnt > 0,
-                    "active_item_count": cnt,
-                    "has_starter_catalog": true,
-                    "items_candidates": [],
-                    "patch_candidates": [],
-                    "steam_locres": [],
-                }),
-            )
+            (200, st.build_onboarding_status_json())
         }
         (&Method::Post, "/api/system/shutdown") => {
             overlay.stop.store(true, Ordering::Release);

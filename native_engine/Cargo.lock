@@ -1654,10 +1654,12 @@ dependencies = [
 name = "pa-db"
 version = "0.1.0"
 dependencies = [
+ "flate2",
  "regex",
  "rusqlite",
  "serde",
  "serde_json",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]

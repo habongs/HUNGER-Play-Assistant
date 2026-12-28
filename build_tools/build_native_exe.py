@@ -80,6 +80,7 @@ def build_pure_native_executables(*, build_setup: bool = True) -> dict:
     print(f"[2/3] Standalone Single-File Portable EXE ready: {portable_exe} ({portable_mb} MB)")
 
     setup_exe_path: Path | None = None
+    uninstaller_exe_path: Path | None = None
     setup_mb = 0.0
     if build_setup:
         from build_tools.build_installer import (
@@ -103,6 +104,8 @@ def build_pure_native_executables(*, build_setup: bool = True) -> dict:
             out_exe=uninstaller_exe,
             uninstaller_only=True,
         )
+        uninstaller_exe_path = dist_dir / "Uninstall_PlayAssistant.exe"
+        shutil.copy2(uninstaller_exe, uninstaller_exe_path)
         payload_zip = ROOT / "build" / "native_installer_payload.zip"
         create_payload_zip(native_pkg_dir, payload_zip)
 
@@ -137,6 +140,16 @@ def build_pure_native_executables(*, build_setup: bool = True) -> dict:
     base_ver = (ROOT / "VERSION").read_text(encoding="utf-8").strip() if (ROOT / "VERSION").is_file() else "4.5.0"
     portable_sha = _sha256(portable_exe)
     setup_sha = _sha256(setup_exe_path) if (setup_exe_path and setup_exe_path.is_file()) else None
+    uninst_sha = (
+        _sha256(uninstaller_exe_path)
+        if (uninstaller_exe_path and uninstaller_exe_path.is_file())
+        else None
+    )
+    uninst_mb = (
+        round(uninstaller_exe_path.stat().st_size / (1024 * 1024), 2)
+        if (uninstaller_exe_path and uninstaller_exe_path.is_file())
+        else 0.0
+    )
     summary = {
         "ok": True,
         "version": f"{base_ver}-native",
@@ -146,6 +159,9 @@ def build_pure_native_executables(*, build_setup: bool = True) -> dict:
         "setup_exe": str(setup_exe_path) if setup_exe_path else None,
         "setup_size_mb": setup_mb,
         "setup_sha256": setup_sha,
+        "uninstaller_exe": str(uninstaller_exe_path) if uninstaller_exe_path else None,
+        "uninstaller_size_mb": uninst_mb,
+        "uninstaller_sha256": uninst_sha,
     }
     (dist_dir / "NATIVE_BUILD_MANIFEST.json").write_text(
         json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8"
@@ -169,6 +185,17 @@ def build_pure_native_executables(*, build_setup: bool = True) -> dict:
                     }
                 }
                 if (setup_exe_path and setup_exe_path.is_file())
+                else {}
+            ),
+            **(
+                {
+                    "Uninstall_PlayAssistant.exe": {
+                        "size_bytes": uninstaller_exe_path.stat().st_size,
+                        "size_mb": uninst_mb,
+                        "sha256": uninst_sha,
+                    }
+                }
+                if (uninstaller_exe_path and uninstaller_exe_path.is_file())
                 else {}
             ),
         },
@@ -201,6 +228,8 @@ def build_pure_native_executables(*, build_setup: bool = True) -> dict:
     shutil.copy2(portable_exe, pub_dir / "PlayAssistant.exe")
     if setup_exe_path and setup_exe_path.is_file():
         shutil.copy2(setup_exe_path, pub_dir / "PlayAssistant_Native_Setup.exe")
+    if uninstaller_exe_path and uninstaller_exe_path.is_file():
+        shutil.copy2(uninstaller_exe_path, pub_dir / "Uninstall_PlayAssistant.exe")
     shutil.copy2(dist_dir / "BUILD_TRUST_MANIFEST.json", pub_dir / "BUILD_TRUST_MANIFEST.json")
 
     user_guide = fr"""======================================================================
@@ -217,12 +246,14 @@ def build_pure_native_executables(*, build_setup: bool = True) -> dict:
 ----------------------------------------------------------------------
 [1] 설치 및 최초 시작 (3분 세팅 순서)
 ----------------------------------------------------------------------
-  1) 실행 방법 (택 1)
+  1) 실행 및 제거 방법 (택 1)
      - 권장(설치형): PlayAssistant_Native_Setup.exe 실행
        → 설치 첫 화면에서 언어 선택 (한국어 / English / 简体中文 / 日本語)
-       → Windows OCR 자동 점검 · 바탕화면 아이콘 생성 · Windows 제거기 등록
-       → 기존 v4.7.x 덮어쓰기 설치 시 창고·퀘스트·프로필 100% 유지 (포트 4173→39421 자동 전환)
+       → Windows OCR 자동 점검 · 바탕화면 아이콘 생성 · 시작 메뉴 & Windows 제거기 등록
+       → 기존 버전 덮어쓰기 설치 시 창고·퀘스트·프로필 100% 유지 (포트 4173→39421 자동 전환)
      - 무설치(휴대용): PlayAssistant.exe 만 원하는 폴더에 두고 바로 더블클릭
+     - 프로그램 제거: 동봉된 Uninstall_PlayAssistant.exe 실행 또는 시작 메뉴 'Play Assistant Uninstall'
+       / Windows [설정 → 설치된 앱 → Play Assistant 제거] (개인 창고·퀘스트 데이터는 안전 보존)
      ※ 개인 무료 툴이라 Windows 파란 경고창(SmartScreen)이 뜨면 [추가 정보] → [실행] 클릭.
         (동봉된 BUILD_TRUST_MANIFEST.json 에서 SHA-256 해시 확인 가능)
 
@@ -230,14 +261,23 @@ def build_pure_native_executables(*, build_setup: bool = True) -> dict:
      - 게임 그래픽 설정 → 화면 모드를 반드시 [전체 창 화면 (Borderless Windowed)]으로 설정하세요.
      - 독점 전체화면(Fullscreen)에서는 Windows 정책상 오버레이가 안 뜨거나 프레임이 떨어질 수 있습니다.
 
-  3) 한글패치 사용 중이라면 (선택 · 최초 1회)
-     - 실행 후 대시보드(http://127.0.0.1:39421) 좌하단 [⚙ 설정]에서
-       사용 중인 한글패치 파일(Game.locres 또는 ZIP)을 한 번만 연결해 주세요.
+  3) 한글패치 사용 중이라면 (선택 · 최초 1회 · C~Z 드라이브 자동 감지!)
+     - 실행 후 대시보드(http://127.0.0.1:39421) 좌하단 [⚙ 설정] → [데이터 & 한글패치 가져오기]
+     - 스팀(C/D/E~Z 드라이브 전체) 설치본 Game.locres와 다운로드 폴더의 한글패치 .zip
+       (한글 / 한영 병기 2폴더 동봉 ZIP 포함)을 자동 감지합니다.
+     - [스팀·다운로드 자동 적용] 또는 [파일 직접 선택 (.zip/.locres)]으로 1클릭 연결하세요.
 
-  4) 게임 들어가서 딱 3가지만 스캔하면 세팅 끝!
+  4) 게임 들어가서 딱 3가지만 스캔하면 세팅 끝! (기본 주요 아이템 ~300종 아이콘 사전 내장)
      ① [F5] : 일지(Journal) 또는 오른쪽 위 퀘스트 목록이 보일 때 1회 → 내 진행 퀘스트 등록
      ② [F4] → [Shift+F4] : 창고 열고 스크롤 내리며 F4 몇 번, 끝나면 Shift+F4 → 내 창고 재고 등록
-     ③ [[]  : 능력/숙련 탭, 외형(스킨) 도안 화면, 샤토 제작대에서 각각 '[' 1회 → 성장·스킨·직업 연동
+        (주요 아이템 아이콘 특징 벡터가 기본 내장되어 첫날부터 대부분 자동 인식됩니다!)
+     ③ [[]  : 캐릭터 초기 세팅 및 외형·직업 연동
+        - [직업] 탭에서 '[' → 장착 2직업·레벨 자동 저장
+        - [숙련(해골)] 화면에서 각 계열(기교·신체·생존·근접 전투·총기술)에 마우스를 올린 채 '['
+          → 각 계열의 '할당된 포인트' 자동 기록 (또는 대시보드 [4. 캐릭터 & 성장]에서 직접 입력)
+        - 세부 숙련 탭·외형(스킨) 도안·샤토 제작대에서 '[' → 보유 스킬·스킨·제작 재료 연동
+        ※ 숙련 트리는 기본 빈 상태입니다! [5. 숙련 플래너]에서 나만의 트리를 직접 찍어 저장하거나
+           원하는 참고 프리셋을 선택해 주세요. Lv.100 프레스티지 영구 계승 7티어 스킬(0pt)도 지원합니다!
 
 ----------------------------------------------------------------------
 [2] 기능별 상세 안내 — 어디서 무엇을 할 수 있나요?

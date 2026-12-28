@@ -203,12 +203,29 @@ fn detect_cosmetic_or_crafting_screen(boxes: &[OcrTextBox], w: usize, h: usize) 
         .join(" ");
     let low = joined.to_lowercase();
 
+    let top_nav_early = boxes
+        .iter()
+        .filter(|b| b.y < (h as i32 * 10) / 100)
+        .map(|b| b.text.as_str())
+        .collect::<Vec<_>>()
+        .join(" ");
+    let is_char_menu_bar = ["능력", "숙련", "경험치", "abilities", "masteries", "experience"]
+        .iter()
+        .filter(|tok| {
+            let t = tok.to_lowercase();
+            top_nav_early.contains(*tok) || top_nav_early.to_lowercase().contains(&t)
+        })
+        .count()
+        >= 2;
+
     let has_req_hdr =
         low.contains("required materials") || joined.contains("필요 재료") || joined.contains("필수 재료");
-    let has_prof_bench = (joined.contains("기술 레벨") || low.contains("skill level"))
-        && ["제작 직업", "채집 직업", "아이템 제작", "아이템 정제", "제작", "정제"]
-            .iter()
-            .any(|tok| joined.contains(tok));
+    let has_bench_action = ["아이템 제작", "아이템 정제", "제작하기", "정제하기", "craft item", "refine item"]
+        .iter()
+        .any(|tok| joined.contains(tok) || low.contains(tok));
+    let has_prof_bench = !is_char_menu_bar
+        && (joined.contains("기술 레벨") || low.contains("skill level"))
+        && has_bench_action;
     if has_req_hdr || has_prof_bench {
         return Some("chateau_crafting");
     }

@@ -526,16 +526,64 @@ export async function renderSettingsDrawer({
           </span>
         </div>
         <div class="muted" style="font-size:11.5px; margin-bottom:8px">
-          구형 고급 창을 열지 않고 브라우저에서 <code>items_db.json</code>, 어시스턴트/한글패치 <code>.zip</code>, 또는 스팀 <code>Game.locres</code>를 바로 연결합니다.
+          모든 드라이브(C~Z)의 스팀 설치본 <code>Game.locres</code>, 또는 다운로드/바탕화면의 한글패치 <code>.zip</code>(한글·한영 병기 2폴더 동봉본 포함)과 <code>Game.locres</code>를 읽기 전용으로 자동 분석·연결합니다.
           ${
             onboard
-              ? `<div style="margin-top:4px; color:var(--text-1)">감지됨: 아이템 후보 ${(onboard.items_candidates || []).length}건 · 한글패치 후보 ${(onboard.patch_candidates || []).length}건 · 스팀 locres ${(onboard.steam_locres || []).length}건</div>`
+              ? `<div style="margin-top:5px; color:var(--text-1)">감지됨(스팀 라이브러리 ${onboard.steam_libraries_scanned ?? 0}곳 탐색): 스팀 locres <strong>${(onboard.steam_locres || []).length}건</strong> · 한글패치 파일 <strong>${(onboard.patch_candidates || []).length}건</strong> · 아이템 DB <strong>${(onboard.items_candidates || []).length}건</strong></div>`
+              : ""
+          }
+          ${
+            onboard?.loc_source
+              ? `<div style="margin-top:3px; color:#53F291">현재 적용: ${esc(onboard.loc_source)}</div>`
               : ""
           }
         </div>
-        <div class="chip-row" style="gap:6px; flex-wrap:wrap">
-          <button type="button" class="btn btn-primary btn-sm" id="btn-set-auto-onboard">다운로드·스팀 자동 세팅</button>
-          <button type="button" class="btn btn-ghost btn-sm" id="btn-set-upload-data">파일 직접 선택 (.json/.zip/.locres)</button>
+        ${
+          ((onboard?.steam_locres || []).length || (onboard?.patch_candidates || []).length)
+            ? `<div style="display:flex; flex-direction:column; gap:5px; margin-bottom:8px">
+                ${(onboard?.steam_locres || [])
+                  .map(
+                    (s) => `
+                  <div class="row-between" style="gap:6px; padding:6px 8px; border-radius:7px; background:var(--bg-1); border:1px solid ${s.is_patched ? "rgba(83,242,145,0.4)" : "var(--border)"}; font-size:11.5px">
+                    <div style="min-width:0; overflow:hidden; text-overflow:ellipsis">
+                      <span class="badge ${s.is_patched ? "badge-essential" : "badge-neutral"}" style="margin-right:4px">스팀 · ${esc(s.variant_label || s.variant)}</span>
+                      <span class="mono muted" title="${esc(s.path)}">${esc(s.path)}</span>
+                    </div>
+                    ${
+                      s.is_patched
+                        ? `<button type="button" class="btn btn-primary btn-sm" data-apply-patch-path="${esc(s.path)}" style="flex-shrink:0">적용</button>`
+                        : `<span class="muted" style="flex-shrink:0; font-size:11px">영문 원본</span>`
+                    }
+                  </div>`
+                  )
+                  .join("")}
+                ${(onboard?.patch_candidates || [])
+                  .slice(0, 4)
+                  .map((p) => {
+                    const vTag = p.kind === "zip"
+                      ? `ZIP · locres ${p.locres_count ?? 1}개${(p.variants || []).length ? ` (${p.variants.map((v) => (v === "bilingual" ? "한영 병기" : v === "korean" ? "한글" : v)).join("/")})` : ""}`
+                      : (p.variant_label || "Game.locres");
+                    return `
+                  <div class="row-between" style="gap:6px; padding:6px 8px; border-radius:7px; background:var(--bg-1); border:1px solid var(--border); font-size:11.5px">
+                    <div style="min-width:0; overflow:hidden; text-overflow:ellipsis">
+                      <span class="badge badge-valuable" style="margin-right:4px">${esc(vTag)}</span>
+                      <span title="${esc(p.path)}">${esc(p.name)}</span>
+                    </div>
+                    <button type="button" class="btn btn-ghost btn-sm" data-apply-patch-path="${esc(p.path)}" style="flex-shrink:0">적용</button>
+                  </div>`;
+                  })
+                  .join("")}
+              </div>`
+            : ""
+        }
+        <div class="chip-row" style="gap:6px; flex-wrap:wrap; align-items:center">
+          <select id="sel-set-patch-mode" class="select-input" style="width:auto; min-width:165px; height:30px; font-size:12px" title="한글패치 ZIP에 두 버전이 함께 들어있을 때 적용할 번역본 선택">
+            <option value="auto" ${(!onboard?.loc_mode || onboard.loc_mode === "auto") ? "selected" : ""}>자동 (스팀 설치본·한영 병기 우선)</option>
+            <option value="bilingual" ${onboard?.loc_mode === "bilingual" ? "selected" : ""}>한영 병기판 (권장 · OCR 최강)</option>
+            <option value="korean" ${onboard?.loc_mode === "korean" ? "selected" : ""}>한글 전용판</option>
+          </select>
+          <button type="button" class="btn btn-primary btn-sm" id="btn-set-auto-onboard">스팀·다운로드 자동 적용</button>
+          <button type="button" class="btn btn-ghost btn-sm" id="btn-set-upload-data">파일 직접 선택 (.zip/.locres/.json)</button>
           ${
             onboard?.has_starter_catalog
               ? `<button type="button" class="btn btn-ghost btn-sm" id="btn-set-seed-starter">내장 핵심 시드 로드</button>`
@@ -1018,11 +1066,15 @@ export async function renderSettingsDrawer({
       }
     });
 
+    const getPatchMode = () => document.getElementById("sel-set-patch-mode")?.value || "auto";
+
     document.getElementById("btn-set-auto-onboard")?.addEventListener("click", async (ev) => {
       const btn = ev.currentTarget;
+      const origTxt = btn.textContent;
       btn.disabled = true;
+      btn.textContent = "스캔·적용 중...";
       try {
-        const res = await api.onboardingAutoImport({ fallback_starter: true, mode: "korean" });
+        const res = await api.onboardingAutoImport({ fallback_starter: true, mode: getPatchMode() });
         toast(res.message || "자동 데이터 세팅을 완료했습니다.");
         await loadCoreState();
         await loadCurrentViewData();
@@ -1032,14 +1084,43 @@ export async function renderSettingsDrawer({
         toast(err.message, "err");
       } finally {
         btn.disabled = false;
+        btn.textContent = origTxt;
       }
     });
 
+    document.querySelectorAll("[data-apply-patch-path]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const p = btn.getAttribute("data-apply-patch-path") || "";
+        const origTxt = btn.textContent;
+        btn.disabled = true;
+        btn.textContent = "적용 중...";
+        try {
+          const res = await api.onboardingAutoImport({ path: p, mode: getPatchMode() });
+          toast(res.message || "한글패치를 적용했습니다.");
+          await loadCoreState();
+          await loadCurrentViewData();
+          renderView();
+          await reopenSelf();
+        } catch (err) {
+          toast(err.message, "err");
+        } finally {
+          btn.disabled = false;
+          btn.textContent = origTxt;
+        }
+      });
+    });
+
     const setUploadInp = document.getElementById("inp-set-upload-data");
-    document.getElementById("btn-set-upload-data")?.addEventListener("click", () => setUploadInp?.click());
+    const uploadBtn = document.getElementById("btn-set-upload-data");
+    uploadBtn?.addEventListener("click", () => setUploadInp?.click());
     setUploadInp?.addEventListener("change", async () => {
       const file = setUploadInp.files?.[0];
       if (!file) return;
+      const origTxt = uploadBtn?.textContent || "";
+      if (uploadBtn) {
+        uploadBtn.disabled = true;
+        uploadBtn.textContent = "분석·적용 중...";
+      }
       try {
         const b64 = await new Promise((resolve, reject) => {
           const reader = new FileReader();
@@ -1047,7 +1128,12 @@ export async function renderSettingsDrawer({
           reader.onerror = () => reject(new Error("파일을 읽지 못했습니다."));
           reader.readAsDataURL(file);
         });
-        const res = await api.onboardingUpload({ filename: file.name, content_base64: b64, kind: "auto", mode: "korean" });
+        const res = await api.onboardingUpload({
+          filename: file.name,
+          content_base64: b64,
+          kind: "auto",
+          mode: getPatchMode(),
+        });
         toast(res.message || `'${file.name}' 가져오기를 완료했습니다.`);
         await loadCoreState();
         await loadCurrentViewData();
@@ -1057,6 +1143,10 @@ export async function renderSettingsDrawer({
         toast(err.message, "err");
       } finally {
         setUploadInp.value = "";
+        if (uploadBtn) {
+          uploadBtn.disabled = false;
+          uploadBtn.textContent = origTxt;
+        }
       }
     });
 

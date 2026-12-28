@@ -364,6 +364,20 @@ impl Default for PackRulesSpec {
     }
 }
 
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct LocalizationSpec {
+    #[serde(default)]
+    pub steam_app_dir: String,
+    #[serde(default)]
+    pub steam_app_id: String,
+    #[serde(default)]
+    pub locres_rel_paths: Vec<String>,
+    #[serde(default)]
+    pub patch_zip_hints: Vec<String>,
+    #[serde(default)]
+    pub items_db_filenames: Vec<String>,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct GameSpec {
     pub game_id: String,
@@ -386,6 +400,8 @@ pub struct GameSpec {
     pub safety: SafetySpec,
     #[serde(default)]
     pub rules: PackRulesSpec,
+    #[serde(default)]
+    pub localization: LocalizationSpec,
     #[serde(default)]
     pub capabilities: HashMap<String, bool>,
 }
@@ -481,6 +497,7 @@ pub struct GameDataBundle {
     pub profession_and_cosmetics: Value,
     pub item_locations: Value,
     pub starter_items: Value,
+    pub starter_icon_templates: Value,
 }
 
 impl GameDataBundle {
@@ -521,6 +538,7 @@ impl GameDataBundle {
             profession_and_cosmetics: read_json("profession_and_cosmetics.json"),
             item_locations: read_json("item_locations.json"),
             starter_items: read_json("starter_items.json"),
+            starter_icon_templates: read_json("starter_icon_templates.json"),
         }
     }
 }

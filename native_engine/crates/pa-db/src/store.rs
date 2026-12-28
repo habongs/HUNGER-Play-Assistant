@@ -18,7 +18,7 @@ use crate::recommend::{
     evaluate_item, localize_hover_verdict, EvalInput, ItemEvaluation, QuestNeedDetail,
 };
 
-pub const ENGINE_VERSION: &str = "4.8.4-native";
+pub const ENGINE_VERSION: &str = "4.8.5-native";
 pub const FEEDBACK_EMAIL: &str = "gasigogi14@gmail.com";
 pub const FEEDBACK_DISCORD: &str = "thirty30.";
 
@@ -718,7 +718,7 @@ impl NativeStore {
                  character_key TEXT NOT NULL DEFAULT '',
                  character_level INTEGER NOT NULL DEFAULT 1 CHECK(character_level BETWEEN 1 AND 100),
                  mastery_points INTEGER NOT NULL DEFAULT 0 CHECK(mastery_points >= 0),
-                 active_build_id TEXT NOT NULL DEFAULT 'farming_efficiency',
+                 active_build_id TEXT NOT NULL DEFAULT '',
                  primary_profession TEXT NOT NULL DEFAULT '',
                  primary_prof_level INTEGER NOT NULL DEFAULT 1 CHECK(primary_prof_level >= 0),
                  secondary_profession TEXT NOT NULL DEFAULT '',
@@ -1071,7 +1071,7 @@ impl NativeStore {
         Ok(())
     }
 
-    fn seed_starter_items_if_empty(&mut self) {
+    pub fn seed_starter_items_if_empty(&mut self) {
         let Some(arr) = self
             .bundle
             .starter_items
@@ -1556,7 +1556,7 @@ impl NativeStore {
             character_key: self.spec.rules.default_character_key.clone(),
             character_level: 1,
             mastery_points: 0,
-            active_build_id: "preset_farming_efficiency".into(),
+            active_build_id: String::new(),
             primary_profession: String::new(),
             primary_prof_level: 1,
             secondary_profession: String::new(),
@@ -1685,8 +1685,8 @@ impl NativeStore {
         tx.execute("UPDATE HA_UserProfile SET is_active=0", [])
             .map_err(|e| format!("프로필 상태 갱신 실패: {e}"))?;
         tx.execute(
-            "INSERT INTO HA_UserProfile(profile_name, character_key, character_level, is_active)
-             VALUES(?1, ?2, ?3, 1)",
+            "INSERT INTO HA_UserProfile(profile_name, character_key, character_level, active_build_id, is_active)
+             VALUES(?1, ?2, ?3, '', 1)",
             params![clean_name, char_k, lvl],
         )
         .map_err(|e| format!("프로필 생성 실패: {e}"))?;
@@ -4009,23 +4009,104 @@ impl NativeStore {
         self.build_games_hub_json(false)
     }
 
-    /// Read raw JSON setting blobs (`vision_v2.templates.v1`, `vision_v2.wide_templates.v1`, `slot.tooltips.v1`, `slot.icons.v1`)
-    /// so `pa-vision` loads 100% of the user's already-learned in-game icons directly in Rust!
-    pub fn load_learned_vision_blobs(&self) -> (String, String, String) {
-        (
-            self.get_setting("vision_v2.templates.v1", "[]"),
-            self.get_setting("vision_v2.wide_templates.v1", "[]"),
-            self.get_setting("slot.tooltips.v1", "{}"),
+    fn merge_starter_vision_blobs(&self) -> (String, String, String, String) {
+        let user_sq_raw = self.get_setting("vision_v2.templates.v1", "[]");
+        let user_wd_raw = self.get_setting("vision_v2.wide_templates.v1", "[]");
+        let user_tt_raw = self.get_setting("slot.tooltips.v1", "{}");
+        let user_ic_raw = self.get_setting("slot.icons.v1", "{}");
+
+        let starter = &self.bundle.starter_icon_templates;
+        if starter.is_null() {
+            return (user_sq_raw, user_wd_raw, user_tt_raw, user_ic_raw);
+        }
+
+        let ignored_ids: HashSet<String> = serde_json::from_str::<Vec<String>>(
+            &self.get_setting("vision_v2.ignored_starter_ids.v1", "[]"),
         )
+        .unwrap_or_default()
+        .into_iter()
+        .collect();
+
+        // Merge square templates (user-learned first, starter baseline for any unlearned item)
+        let sq_merged = if let Some(st_sq) = starter.get("square_templates").and_then(Value::as_array) {
+            let mut arr: Vec<Value> = serde_json::from_str(&user_sq_raw).unwrap_or_default();
+            let mut user_item_cnt: HashMap<String, usize> = HashMap::new();
+            let mut seen_t: HashSet<String> = HashSet::new();
+            for row in &arr {
+                if let Some(id) = row.get("id").and_then(Value::as_str) {
+                    *user_item_cnt.entry(id.to_string()).or_insert(0) += 1;
+                }
+                if let Some(t) = row.get("t").and_then(Value::as_str) {
+                    seen_t.insert(t.to_string());
+                }
+            }
+            for row in st_sq {
+                let Some(id) = row.get("id").and_then(Value::as_str) else { continue };
+                let Some(t) = row.get("t").and_then(Value::as_str) else { continue };
+                if ignored_ids.contains(id) || user_item_cnt.contains_key(id) || !seen_t.insert(t.to_string()) {
+                    continue;
+                }
+                arr.push(row.clone());
+            }
+            serde_json::to_string(&arr).unwrap_or(user_sq_raw)
+        } else {
+            user_sq_raw
+        };
+
+        // Merge wide templates (user-learned first, starter baseline for unlearned weapons/armor)
+        let wd_merged = if let Some(st_wd) = starter.get("wide_templates").and_then(Value::as_array) {
+            let mut arr: Vec<Value> = serde_json::from_str(&user_wd_raw).unwrap_or_default();
+            let mut user_item_cnt: HashMap<String, usize> = HashMap::new();
+            let mut seen_t: HashSet<String> = HashSet::new();
+            for row in &arr {
+                if let Some(id) = row.get("id").and_then(Value::as_str) {
+                    *user_item_cnt.entry(id.to_string()).or_insert(0) += 1;
+                }
+                if let Some(t) = row.get("t").and_then(Value::as_str) {
+                    seen_t.insert(t.to_string());
+                }
+            }
+            for row in st_wd {
+                let Some(id) = row.get("id").and_then(Value::as_str) else { continue };
+                let Some(t) = row.get("t").and_then(Value::as_str) else { continue };
+                if ignored_ids.contains(id) || user_item_cnt.contains_key(id) || !seen_t.insert(t.to_string()) {
+                    continue;
+                }
+                arr.push(row.clone());
+            }
+            serde_json::to_string(&arr).unwrap_or(user_wd_raw)
+        } else {
+            user_wd_raw
+        };
+
+        // Merge 75-byte tooltip icon digests (user overrides starter on same hex digest)
+        let tt_merged = if let Some(st_tt) = starter.get("tooltip_75b").and_then(Value::as_object) {
+            let mut map: serde_json::Map<String, Value> =
+                serde_json::from_str(&user_tt_raw).unwrap_or_default();
+            for (hkey, iid_val) in st_tt {
+                if let Some(iid) = iid_val.as_str() {
+                    if !ignored_ids.contains(iid) && !map.contains_key(hkey) {
+                        map.insert(hkey.clone(), Value::String(iid.to_string()));
+                    }
+                }
+            }
+            serde_json::to_string(&Value::Object(map)).unwrap_or(user_tt_raw)
+        } else {
+            user_tt_raw
+        };
+
+        (sq_merged, wd_merged, tt_merged, user_ic_raw)
+    }
+
+    /// Read raw JSON setting blobs (`vision_v2.templates.v1`, `vision_v2.wide_templates.v1`, `slot.tooltips.v1`, `slot.icons.v1`)
+    /// merged with bundled anonymized starter descriptors so clean-PC users recognize items on Day 1!
+    pub fn load_learned_vision_blobs(&self) -> (String, String, String) {
+        let (sq, wd, tt, _) = self.merge_starter_vision_blobs();
+        (sq, wd, tt)
     }
 
     pub fn load_all_learned_vision_blobs(&self) -> (String, String, String, String) {
-        (
-            self.get_setting("vision_v2.templates.v1", "[]"),
-            self.get_setting("vision_v2.wide_templates.v1", "[]"),
-            self.get_setting("slot.tooltips.v1", "{}"),
-            self.get_setting("slot.icons.v1", "{}"),
-        )
+        self.merge_starter_vision_blobs()
     }
 
     /// Persist a newly OCR-confirmed hover icon template into SQLite (`vision_v2.templates.v1` / `wide_templates.v1`).
@@ -5347,11 +5428,123 @@ impl NativeStore {
         }))
     }
 
+    pub fn get_branch_allocated_points(&self, pid: i64) -> HashMap<String, i64> {
+        let key = format!("mastery.branch_allocated.p{pid}.v1");
+        let val: Value = serde_json::from_str(&self.get_setting(&key, "{}")).unwrap_or_else(|_| json!({}));
+        let mut out = HashMap::new();
+        if let Some(obj) = val.as_object() {
+            for (k, v) in obj {
+                if let Some(n) = v.as_i64() {
+                    if (0..=91).contains(&n) {
+                        out.insert(k.clone(), n);
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    pub fn set_branch_allocated_point(&self, branch: &str, pts: i64) {
+        let bk = branch.trim().to_lowercase();
+        if bk.is_empty() {
+            return;
+        }
+        let pid = self.active_profile().profile_id;
+        let mut map = self.get_branch_allocated_points(pid);
+        map.insert(bk, pts.clamp(0, 91));
+        let key = format!("mastery.branch_allocated.p{pid}.v1");
+        if let Ok(s) = serde_json::to_string(&map) {
+            self.set_setting(&key, &s);
+            self.bump_revision();
+        }
+    }
+
+    pub fn set_branch_allocated_map(&self, updates: &serde_json::Map<String, Value>) {
+        let pid = self.active_profile().profile_id;
+        let mut map = self.get_branch_allocated_points(pid);
+        for (k, v) in updates {
+            let bk = k.trim().to_lowercase();
+            if let Some(n) = v.as_i64() {
+                map.insert(bk, n.clamp(0, 91));
+            }
+        }
+        let key = format!("mastery.branch_allocated.p{pid}.v1");
+        if let Ok(s) = serde_json::to_string(&map) {
+            self.set_setting(&key, &s);
+            self.bump_revision();
+        }
+    }
+
+    pub fn get_prestige_state(&self, pid: i64) -> (i64, Vec<String>) {
+        let key = format!("growth.prestige.p{pid}.v1");
+        let val: Value = serde_json::from_str(&self.get_setting(&key, "{}")).unwrap_or_else(|_| json!({}));
+        let xp_key = format!("profile.xp.p{pid}");
+        let xp_saved: Value = serde_json::from_str(&self.get_setting(&xp_key, "{}")).unwrap_or_else(|_| json!({}));
+        let xp_prest = xp_saved
+            .get("prestige_level")
+            .and_then(Value::as_i64)
+            .unwrap_or(0);
+        let count = val
+            .get("count")
+            .and_then(Value::as_i64)
+            .unwrap_or(xp_prest)
+            .clamp(0, 99);
+        let mut kept: Vec<String> = val
+            .get("kept_skills")
+            .and_then(Value::as_array)
+            .map(|a| {
+                a.iter()
+                    .filter_map(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(String::from)
+                    .collect()
+            })
+            .unwrap_or_default();
+        kept.sort();
+        kept.dedup();
+        (count, kept)
+    }
+
+    pub fn save_prestige_state(&self, count: Option<i64>, kept_skills: Option<Vec<String>>) -> Value {
+        let pid = self.active_profile().profile_id;
+        let (cur_cnt, cur_kept) = self.get_prestige_state(pid);
+        let next_kept: Vec<String> = match kept_skills {
+            Some(mut list) => {
+                list.retain(|s| !s.trim().is_empty());
+                list.sort();
+                list.dedup();
+                list
+            }
+            None => cur_kept,
+        };
+        let next_cnt = count
+            .unwrap_or(cur_cnt)
+            .max(next_kept.len() as i64)
+            .clamp(0, 99);
+        let key = format!("growth.prestige.p{pid}.v1");
+        let payload = json!({
+            "count": next_cnt,
+            "kept_skills": next_kept,
+        });
+        self.set_setting(&key, &payload.to_string());
+        // Keep `profile.xp.p{pid}.prestige_level` in sync
+        let _ = self.save_xp_snapshot(None, None, None, None, Some(next_cnt), "prestige_update");
+        self.bump_revision();
+        payload
+    }
+
     pub fn set_active_build_for_profile(&self, build_id: &str) {
         let pid = self.active_profile().profile_id;
+        let clean = build_id.trim();
+        let stored = if clean.eq_ignore_ascii_case("none") {
+            ""
+        } else {
+            clean
+        };
         let _ = self.conn.execute(
             "UPDATE HA_UserProfile SET active_build_id=?1, updated_at=datetime('now') WHERE profile_id=?2",
-            params![build_id, pid],
+            params![stored, pid],
         );
         self.bump_revision();
     }
@@ -5581,6 +5774,9 @@ impl NativeStore {
         let prof = self.active_profile();
         let pid = prof.profile_id;
         let rank_map = self.user_skill_ranks_map(pid);
+        let branch_allocated = self.get_branch_allocated_points(pid);
+        let (prestige_count, prestige_kept_skills) = self.get_prestige_state(pid);
+        let prestige_kept_set: HashSet<String> = prestige_kept_skills.iter().cloned().collect();
 
         // 1. Merge `all_tree_skills` (106 5-tree MetaForge+12.23 skills) + `seed_skills` fallback
         let mut skill_meta: HashMap<String, Value> = HashMap::new();
@@ -5647,21 +5843,23 @@ impl NativeStore {
             }
         }
 
-        let default_bid = all_builds_raw
-            .iter()
-            .find(|(_, is_arch, _)| *is_arch)
-            .or_else(|| all_builds_raw.first())
-            .and_then(|(b, _, _)| b.get("build_id").and_then(Value::as_str))
-            .unwrap_or("mf_archetype_farming_stealth")
-            .to_string();
-        let has_saved_bid = all_builds_raw
-            .iter()
-            .any(|(b, _, _)| b.get("build_id").and_then(Value::as_str) == Some(prof.active_build_id.as_str()));
+        // Blank-by-default Mastery Planner: NEVER force unsolicited preset skills onto a new/unconfigured profile!
+        // Only activate a build when the user explicitly created a custom build or selected an opt-in preset.
+        let raw_bid = prof.active_build_id.trim();
+        let is_unset_default = raw_bid.is_empty()
+            || raw_bid.eq_ignore_ascii_case("none")
+            || raw_bid == "farming_efficiency"
+            || raw_bid == "preset_farming_efficiency";
+        let has_saved_bid = !is_unset_default
+            && all_builds_raw
+                .iter()
+                .any(|(b, _, _)| b.get("build_id").and_then(Value::as_str) == Some(raw_bid));
         let act_bid = if has_saved_bid {
-            prof.active_build_id.clone()
+            raw_bid.to_string()
         } else {
-            default_bid
+            String::new()
         };
+        let has_active_plan = !act_bid.is_empty();
 
         let mut builds_out = Vec::new();
         let mut active_build_val: Option<Value> = None;
@@ -5710,19 +5908,19 @@ impl NativeStore {
             .as_ref()
             .and_then(|b| b.get("color_hex"))
             .and_then(Value::as_str)
-            .unwrap_or("#14B8A6")
+            .unwrap_or("#38BDF8")
             .to_string();
         let active_bname = active_build_val
             .as_ref()
             .and_then(|b| b.get("name"))
             .and_then(Value::as_str)
-            .unwrap_or("파밍 · 은신 · 금고 탈출형")
+            .unwrap_or("미설정 (숙련 플래너에서 내 트리 만들기)")
             .to_string();
         let active_kind = active_build_val
             .as_ref()
             .and_then(|b| b.get("archetype_kind").or_else(|| b.get("role_kind")))
             .and_then(Value::as_str)
-            .unwrap_or("farming")
+            .unwrap_or("none")
             .to_string();
 
         // 4. Evaluate steps + Lv.10 -> Lv.100 Roadmap Stages + Dynamic Branch Priority Plan
@@ -5797,14 +5995,23 @@ impl NativeStore {
                     .and_then(Value::as_i64)
                     .unwrap_or(tgt)
                     .max(tgt);
-                let cur = rank_map.get(sid).copied().unwrap_or(0);
+                let is_prest_kept = prestige_kept_set.contains(sid);
+                let cur = rank_map
+                    .get(sid)
+                    .copied()
+                    .unwrap_or(0)
+                    .max(if is_prest_kept { 1 } else { 0 });
                 let done = cur >= tgt;
                 branches_with_steps.insert(br.clone());
 
-                // Check real live prerequisites (cumulative branch gate `(tier-1)*5` + node prereq)
+                // Check real live prerequisites (cumulative branch gate `(tier-1)*5` + node prereq; Prestige kept skills bypass tier lock!)
                 let need_br_pts = (tier - 1).max(0) * 5;
-                let have_br_pts = branch_invested.get(&br).copied().unwrap_or(0);
-                let mut prereq_met = have_br_pts >= need_br_pts;
+                let have_br_pts = branch_invested
+                    .get(&br)
+                    .copied()
+                    .unwrap_or(0)
+                    .max(branch_allocated.get(&br).copied().unwrap_or(0));
+                let mut prereq_met = is_prest_kept || have_br_pts >= need_br_pts;
                 let mut unmet_reasons: Vec<String> = Vec::new();
                 if have_br_pts < need_br_pts {
                     unmet_reasons.push(format!("{br_ko} {need_br_pts}pt 필요(현재 {have_br_pts}pt)"));
@@ -5933,8 +6140,9 @@ impl NativeStore {
 
         for (br_key, br_ko, br_en, def_excl) in &branch_order {
             let has_build_steps = branches_with_steps.contains(br_key);
-            let is_excl = *def_excl && !has_build_steps && active_kind != "combat";
+            let is_excl = has_active_plan && *def_excl && !has_build_steps && active_kind != "combat";
             let inv_pts = branch_invested.get(br_key).copied().unwrap_or(0);
+            let alloc_pts = branch_allocated.get(br_key).copied();
             if is_excl {
                 excluded_branches_tmp.push(json!({
                     "branch": br_key,
@@ -6078,6 +6286,7 @@ impl NativeStore {
                     "rank": 1,
                     "excluded_combat": false,
                     "invested_points": inv_pts,
+                    "allocated_points": alloc_pts,
                     "remaining_build_points": rem_build_pts,
                     "badge_text": "",
                     "top_skill": top_skill_val,
@@ -6091,7 +6300,16 @@ impl NativeStore {
         for (idx, (_, mut bv)) in active_branches_tmp.into_iter().enumerate() {
             let rk = idx + 1;
             let sym = circled.get(idx).copied().unwrap_or("#");
-            let badge = if let Some(ts) = bv.get("top_skill").filter(|v| !v.is_null()) {
+            let badge = if !has_active_plan {
+                let ap = bv.get("allocated_points").and_then(Value::as_i64);
+                let ip = bv.get("invested_points").and_then(Value::as_i64).unwrap_or(0);
+                match ap {
+                    Some(a) if a > ip => format!("할당 {a}pt · 스캔 {ip}pt (세부 탭 [ 스캔)"),
+                    Some(a) => format!("할당 {a}pt (숙련 플래너에서 목표 설정)"),
+                    None if ip > 0 => format!("투자 {ip}pt (숙련 플래너에서 목표 설정)"),
+                    None => "미설정 · 숙련 플래너에서 직접 구성".to_string(),
+                }
+            } else if let Some(ts) = bv.get("top_skill").filter(|v| !v.is_null()) {
                 let tname = ts.get("name_ko").and_then(Value::as_str).unwrap_or("");
                 let cur = ts.get("current_rank").and_then(Value::as_i64).unwrap_or(0);
                 let tgt = ts.get("target_rank").and_then(Value::as_i64).unwrap_or(1);
@@ -6100,7 +6318,7 @@ impl NativeStore {
                 format!("{sym} 목표 달성 완료")
             };
             if let Some(obj) = bv.as_object_mut() {
-                obj.insert("rank".into(), json!(rk));
+                obj.insert("rank".into(), if has_active_plan { json!(rk) } else { Value::Null });
                 obj.insert("badge_text".into(), json!(badge));
             }
             final_branches.push(bv);
@@ -6109,22 +6327,37 @@ impl NativeStore {
 
         let earned_by_lvl = (prof.character_level.clamp(1, 100) - 9).max(0);
         let invested_total: i64 = rank_map.values().copied().filter(|&v| v > 0).sum();
-        let unaccounted = (earned_by_lvl - invested_total - rem_pts).max(0);
+        let allocated_total: i64 = branch_allocated.values().copied().filter(|&v| v > 0).sum();
+        let eff_invested = invested_total.max(allocated_total);
+        let unaccounted = (earned_by_lvl - eff_invested - rem_pts).max(0);
         let mut budget_parts = vec![
             format!("Lv.{} 누적 {earned_by_lvl}pt", prof.character_level),
             format!("확인 투자 {invested_total}pt"),
-            format!("보유 잔여 {rem_pts}pt"),
         ];
+        if allocated_total > 0 {
+            budget_parts.push(format!("카테고리 할당 {allocated_total}pt"));
+        }
+        if prestige_count > 0 || !prestige_kept_skills.is_empty() {
+            budget_parts.push(format!(
+                "프레스티지 P{prestige_count} (7티어 영구 계승 {}개 · 0pt)",
+                prestige_kept_skills.len()
+            ));
+        }
+        budget_parts.push(format!("보유 잔여 {rem_pts}pt"));
         if unaccounted > 0 {
-            budget_parts.push(format!("미스캔 탭 {unaccounted}pt"));
+            budget_parts.push(format!("미스캔 {unaccounted}pt"));
         }
         let budget_note = budget_parts.join(" · ");
-        let pt_status = if rem_pts > 0 {
+        let pt_status = if !has_active_plan {
+            "내 숙련 계획 미설정 (숙련 플래너에서 직접 구성)".to_string()
+        } else if rem_pts > 0 {
             format!("잔여 숙련 포인트 {rem_pts}pt · 즉시 투자 가능")
         } else {
             "다음 포인트 획득 시 추천 (현재 0pt)".to_string()
         };
-        let spend_note = if !next_overall_val.is_null() {
+        let spend_note = if !has_active_plan {
+            "기본 추천 트리를 자동으로 채우지 않습니다. [5. 숙련 플래너]에서 내 트리를 직접 만들거나, 인게임 해골 화면에서 각 계열에 마우스를 올린 채 [ 키로 할당 포인트를 스캔하세요.".to_string()
+        } else if !next_overall_val.is_null() {
             let n_ko = next_overall_val.get("name_ko").and_then(Value::as_str).unwrap_or("");
             let n_br = next_overall_val
                 .get("branch")
@@ -6219,19 +6452,40 @@ impl NativeStore {
         }
 
         // Enrich full 5-branch skill tree catalog for Interactive Square-Tile Custom Mastery Planner
+        let mut tier7_skills_out: Vec<Value> = Vec::new();
         let planner_skills: Vec<Value> = skill_meta
             .iter()
             .map(|(sid, v)| {
                 let mut obj = v.clone();
+                let is_kept = prestige_kept_set.contains(sid);
+                let tier_n = v.get("tier").and_then(Value::as_i64).unwrap_or(1);
+                if tier_n == 7 {
+                    let br_k = v.get("branch").and_then(Value::as_str).unwrap_or("");
+                    tier7_skills_out.push(json!({
+                        "skill_id": sid,
+                        "name_ko": v.get("name_ko").and_then(Value::as_str).unwrap_or(sid),
+                        "name_en": v.get("name_en").and_then(Value::as_str).unwrap_or(""),
+                        "branch": br_k,
+                        "branch_ko": branch_ko_by_key.get(br_k).cloned().unwrap_or_else(|| br_k.to_string()),
+                        "kept": is_kept,
+                    }));
+                }
                 if let Some(m) = obj.as_object_mut() {
                     m.insert(
                         "current_rank".into(),
                         json!(rank_map.get(sid).copied().unwrap_or(0)),
                     );
+                    m.insert("prestige_kept".into(), json!(is_kept));
                 }
                 obj
             })
             .collect();
+        tier7_skills_out.sort_by(|a, b| {
+            a["branch"]
+                .as_str()
+                .cmp(&b["branch"].as_str())
+                .then_with(|| a["name_ko"].as_str().cmp(&b["name_ko"].as_str()))
+        });
         let planner_branches: Vec<Value> = branch_order
             .iter()
             .map(|(bk, bko, ben, _)| {
@@ -6240,6 +6494,7 @@ impl NativeStore {
                     "name_ko": bko,
                     "name_en": ben,
                     "invested_points": branch_invested.get(bk).copied().unwrap_or(0),
+                    "allocated_points": branch_allocated.get(bk).copied(),
                 })
             })
             .collect();
@@ -6252,6 +6507,13 @@ impl NativeStore {
 
         json!({
             "profile": prof,
+            "has_active_plan": has_active_plan,
+            "branch_allocated_points": branch_allocated,
+            "prestige": {
+                "count": prestige_count,
+                "kept_skills": prestige_kept_skills,
+                "tier7_skills": tier7_skills_out,
+            },
             "universal_must_picks": must_picks_out,
             "weapon_preferences": weapon_prefs_catalog,
             "active_weapon_pref": active_weapon_pref,
@@ -6263,6 +6525,9 @@ impl NativeStore {
                 "tier_row_slots": tier_row_slots,
                 "max_budget_points": 91,
                 "user_skill_ranks": rank_map,
+                "branch_allocated_points": branch_allocated,
+                "prestige_count": prestige_count,
+                "prestige_kept_skills": prestige_kept_skills,
             },
             "steps": steps_out,
             "professions": profs_out,
@@ -6272,6 +6537,7 @@ impl NativeStore {
             "ability_guide": ability_guide,
             "mastery_roadmap": roadmap_val,
             "mastery_plan": {
+                "has_active_plan": has_active_plan,
                 "build_id": act_bid,
                 "build_name": active_bname,
                 "archetype_kind": active_kind,
@@ -6281,7 +6547,7 @@ impl NativeStore {
                 "point_status_label": pt_status,
                 "budget_summary_note": budget_note,
                 "spend_plan_note": spend_note,
-                "profession_synergy_note": "인게임 [ 키로 숙련·경험치·능력·직업·외형·샤토 제작 실시간 스캔 지원",
+                "profession_synergy_note": "인게임 [ 키로 숙련·할당 포인트·경험치·능력·직업·외형·샤토 제작 실시간 스캔 지원",
                 "off_build_note": "",
                 "next_overall": next_overall_val,
                 "branches": final_branches,
@@ -6393,6 +6659,84 @@ mod tests {
         assert_eq!(pins[0]["quest_id"].as_str(), Some("[일간] 상인A · 구두 수선"));
         assert_eq!(pins[0]["is_repeatable"].as_bool(), Some(true));
         assert_eq!(pins[0]["precision"].as_str(), Some("farm_zone"));
+
+        drop(store);
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn test_blank_default_mastery_prestige_allocated_and_starter_icons() {
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "pa_v485_growth_icons_test_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        let spec_dir = tmp_dir.join("games").join("generic_test");
+        std::fs::create_dir_all(&spec_dir).expect("create spec dir");
+        std::fs::write(
+            spec_dir.join("game_spec.json"),
+            r#"{"game_id":"generic_test","display_name":"Generic Test"}"#,
+        )
+        .expect("write spec");
+        let db_path = tmp_dir.join("test.sqlite3");
+
+        let mut store =
+            NativeStore::open_for_game(&tmp_dir, "generic_test", Some(&db_path)).expect("open store");
+        store.bundle.growth_seed = json!({
+            "mastery_branches": [
+                {"branch": "cunning", "name_ko": "기교", "name_en": "Cunning", "excluded_combat": false}
+            ],
+            "all_tree_skills": [
+                {"skill_id": "sk_t1", "branch": "cunning", "tier": 1, "max_rank": 5, "name_ko": "기본", "name_en": "Basic"},
+                {"skill_id": "sk_t7", "branch": "cunning", "tier": 7, "max_rank": 1, "name_ko": "최상위", "name_en": "Capstone"}
+            ],
+            "metaforge_archetypes": [
+                {"build_id": "mf_arch_1", "name": "추천 프리셋", "steps": [[1, "sk_t1", 5, "test"], [2, "sk_t7", 1, "cap"]]}
+            ]
+        });
+        store.bundle.starter_icon_templates = json!({
+            "square_templates": [{"id": "ID_Test_A", "t": "AAAA11112222333344445555"}],
+            "wide_templates": [],
+            "tooltip_75b": {"0123456789abcdef": "ID_Test_A"}
+        });
+
+        // 1. Fresh profile starts clean blank — NO unsolicited preset skills!
+        let g0 = store.build_full_growth_json();
+        assert_eq!(g0["has_active_plan"].as_bool(), Some(false));
+        assert_eq!(g0["steps"].as_array().map(Vec::len), Some(0));
+
+        // 2. Branch allocated points (`N 할당된 포인트`) persist and show in badge
+        store.set_branch_allocated_point("cunning", 15);
+        let g1 = store.build_full_growth_json();
+        assert_eq!(g1["branch_allocated_points"]["cunning"].as_i64(), Some(15));
+        assert!(g1["mastery_plan"]["branches"][0]["badge_text"]
+            .as_str()
+            .unwrap_or("")
+            .contains("15pt"));
+
+        // 3. Prestige Tier VII permanent keep (`0pt`, bypasses 30pt tier lock, marks skill completed)
+        store.save_prestige_state(Some(1), Some(vec!["sk_t7".into()]));
+        store.set_active_build_for_profile("mf_arch_1");
+        let g2 = store.build_full_growth_json();
+        assert_eq!(g2["has_active_plan"].as_bool(), Some(true));
+        assert_eq!(g2["prestige"]["count"].as_i64(), Some(1));
+        let t7_step = g2["steps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|s| s["skill_id"].as_str() == Some("sk_t7"))
+            .expect("t7 step");
+        assert_eq!(t7_step["prereq_met"].as_bool(), Some(true));
+        assert_eq!(t7_step["completed"].as_bool(), Some(true));
+
+        // 4. Starter icons merge automatically on clean DB and respect `forget_vision_templates`
+        let (sq, _, tt, _) = store.load_all_learned_vision_blobs();
+        assert!(sq.contains("ID_Test_A"));
+        assert!(tt.contains("ID_Test_A"));
+        store.forget_vision_templates("ID_Test_A").expect("forget");
+        let (sq2, _, tt2, _) = store.load_all_learned_vision_blobs();
+        assert!(!sq2.contains("ID_Test_A"));
+        assert!(!tt2.contains("ID_Test_A"));
 
         drop(store);
         let _ = std::fs::remove_dir_all(&tmp_dir);

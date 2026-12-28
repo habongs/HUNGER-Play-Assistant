@@ -94,14 +94,19 @@ const VK_MENU: i32 = 0x12; // Alt
 const VK_ESCAPE: i32 = 0x1B;
 const VK_INSERT: i32 = 0x2D;
 const VK_DELETE: i32 = 0x2E;
+const VK_A: i32 = 0x41;
 const VK_B: i32 = 0x42;
 const VK_C: i32 = 0x43;
+const VK_D: i32 = 0x44;
 const VK_E: i32 = 0x45;
+const VK_I: i32 = 0x49;
 const VK_M: i32 = 0x4D;
 const VK_N: i32 = 0x4E;
 const VK_Q: i32 = 0x51;
+const VK_S: i32 = 0x53;
 const VK_T: i32 = 0x54;
 const VK_V: i32 = 0x56;
+const VK_W: i32 = 0x57;
 const VK_X: i32 = 0x58;
 const VK_F2: i32 = 0x71;
 const VK_F4: i32 = 0x73;
@@ -2501,11 +2506,13 @@ enum ProbeJob {
         spec: GameSpec,
         future_alpha: u8,
         prev_thumb: Option<[u8; 32 * 18]>,
+        session_gen: u64,
     },
     Hover {
         bounds: ScreenRect,
         cursor: (i32, i32),
         spec: GameSpec,
+        session_gen: u64,
     },
 }
 
@@ -2544,10 +2551,12 @@ enum VisionEvent {
         has_grids: bool,
         marks: Vec<SlotBadgeMark>,
         tip_rect: Option<ScreenRect>,
+        session_gen: u64,
     },
     HoverResolved {
         cursor: (i32, i32),
         hit: Option<HoverHitPayload>,
+        session_gen: u64,
     },
     QuestSyncDone(Result<NativeQuestSyncResult, String>),
     GrowthToggledOff,
@@ -2989,6 +2998,7 @@ fn spawn_vision_worker_thread(
                             spec,
                             future_alpha,
                             prev_thumb,
+                            session_gen,
                         } => {
                             if let Some(fbgr) = full_cap.capture_bgr(bounds) {
                                 let fw = bounds.w as usize;
@@ -3075,6 +3085,7 @@ fn spawn_vision_worker_thread(
                                     has_grids: !scan.grids.is_empty(),
                                     marks,
                                     tip_rect: scan.tooltip_rect,
+                                    session_gen,
                                 });
                             } else {
                                 busy.full_slot.store(false, Ordering::Release);
@@ -3084,6 +3095,7 @@ fn spawn_vision_worker_thread(
                             bounds,
                             cursor,
                             spec,
+                            session_gen,
                         } => {
                             let (cx, cy) = cursor;
                             let ui_sc = compute_ui_scale(bounds.w, bounds.h, &spec.vision);
@@ -3383,6 +3395,7 @@ fn spawn_vision_worker_thread(
                             let _ = event_tx.send(VisionEvent::HoverResolved {
                                 cursor,
                                 hit: hit_out,
+                                session_gen,
                             });
                         }
                     }
@@ -3530,6 +3543,9 @@ pub fn spawn_native_overlay_thread(
             let mut last_full_thumb = [0u8; 32 * 18];
             let mut has_full_thumb = false;
             let mut empty_grid_streak: u8 = 0;
+            let mut empty_marks_streak: u8 = 0;
+            let mut full_slot_session_gen: u64 = 1;
+            let mut pending_full_verify_at: Option<Instant> = None;
             let mut cached_slot_marks: Vec<SlotBadgeMark> = Vec::new();
             let mut cached_tip_rect: Option<ScreenRect> = None;
             let mut last_full_draw_sig: u64 = 0;
@@ -3869,25 +3885,49 @@ pub fn spawn_native_overlay_thread(
                             has_grids,
                             marks,
                             tip_rect,
+                            session_gen,
                         } => {
+                            // Discard stale in-flight frames captured before Tab/Esc/WASD/cursor-hide!
+                            if session_gen != full_slot_session_gen || !is_system_cursor_showing() {
+                                continue;
+                            }
                             last_full_thumb = thumb;
                             has_full_thumb = true;
                             cached_tip_rect = tip_rect;
                             if has_grids {
                                 empty_grid_streak = 0;
-                                cached_slot_marks = marks;
-                                last_full_draw_sig = 0;
+                                if marks.is_empty() && !cached_slot_marks.is_empty() {
+                                    // 2-frame anti-flicker guard against single-frame rarity glow/scroll blur
+                                    empty_marks_streak = empty_marks_streak.saturating_add(1);
+                                    if empty_marks_streak >= 2 {
+                                        empty_marks_streak = 0;
+                                        cached_slot_marks.clear();
+                                        last_full_draw_sig = 0;
+                                    }
+                                } else {
+                                    empty_marks_streak = 0;
+                                    cached_slot_marks = marks;
+                                    last_full_draw_sig = 0;
+                                }
                             } else if !cached_slot_marks.is_empty() {
-                                // 3-frame anti-flicker hysteresis against transient animation flashes
+                                // Fast 2-frame clear when grids genuinely closed (plus instant clear on Tab/Esc/WASD/cursor-hide)
                                 empty_grid_streak = empty_grid_streak.saturating_add(1);
-                                if empty_grid_streak >= 3 {
+                                if empty_grid_streak >= 2 {
                                     empty_grid_streak = 0;
+                                    empty_marks_streak = 0;
                                     cached_slot_marks.clear();
                                     last_full_draw_sig = 0;
                                 }
                             }
                         }
-                        VisionEvent::HoverResolved { cursor, hit } => {
+                        VisionEvent::HoverResolved {
+                            cursor,
+                            hit,
+                            session_gen,
+                        } => {
+                            if session_gen != full_slot_session_gen {
+                                continue;
+                            }
                             let ui_sc = compute_ui_scale(bounds.w, bounds.h, &cfg.spec.vision);
                             let near_tol = ((14.0 * ui_sc).round() as i32).clamp(14, 32);
                             let still_near = get_cursor_screen_pos().is_some_and(|(cx, cy)| {
@@ -4733,9 +4773,14 @@ pub fn spawn_native_overlay_thread(
                         growth_shown_until = None;
                         pending_growth_rescan_at = None;
                         hover_shown_until = None;
+                        hover_slot_screen = None;
                         hover_card_screen = None;
                         cached_slot_marks.clear();
                         empty_grid_streak = 0;
+                        empty_marks_streak = 0;
+                        has_full_thumb = false;
+                        full_slot_session_gen = full_slot_session_gen.wrapping_add(1);
+                        pending_full_verify_at = Some(now + Duration::from_millis(180));
                         last_full_draw_sig = 0;
                         last_map_draw_sig = 0;
                         last_map_status_sig = 0;
@@ -4784,16 +4829,42 @@ pub fn spawn_native_overlay_thread(
                             last_auto_map_probe = now - Duration::from_secs(1);
                         }
                     }
-                    if keys.pressed(VK_TAB) {
+                    if keys.pressed(VK_TAB) || keys.pressed(VK_I) {
                         active_growth_scan = None;
                         pending_growth_rescan_at = None;
                         hover_shown_until = None;
+                        hover_slot_screen = None;
                         hover_card_screen = None;
                         cached_slot_marks.clear();
                         empty_grid_streak = 0;
+                        empty_marks_streak = 0;
                         has_full_thumb = false;
+                        full_slot_session_gen = full_slot_session_gen.wrapping_add(1);
+                        pending_full_verify_at = Some(now + Duration::from_millis(160));
                         last_full_draw_sig = 0;
                         let _ = compositor.set_visible("growth_scan", false);
+                        let _ = compositor.set_visible("full_slot", false);
+                        let _ = compositor.set_visible("hover_border", false);
+                        let _ = compositor.set_visible("hover_card", false);
+                    }
+                    // Instant ghost-border dismiss on W/A/S/D movement when inventory overlays are up,
+                    // followed by a single transparent verification re-scan (160ms later) if still open!
+                    if (!cached_slot_marks.is_empty() || hover_shown_until.is_some())
+                        && (keys.pressed(VK_W)
+                            || keys.pressed(VK_A)
+                            || keys.pressed(VK_S)
+                            || keys.pressed(VK_D))
+                    {
+                        hover_shown_until = None;
+                        hover_slot_screen = None;
+                        hover_card_screen = None;
+                        cached_slot_marks.clear();
+                        empty_grid_streak = 0;
+                        empty_marks_streak = 0;
+                        has_full_thumb = false;
+                        full_slot_session_gen = full_slot_session_gen.wrapping_add(1);
+                        pending_full_verify_at = Some(now + Duration::from_millis(160));
+                        last_full_draw_sig = 0;
                         let _ = compositor.set_visible("full_slot", false);
                         let _ = compositor.set_visible("hover_border", false);
                         let _ = compositor.set_visible("hover_card", false);
@@ -4884,8 +4955,23 @@ pub fn spawn_native_overlay_thread(
                     last_hud_sig = 0;
                     if cursor_vis {
                         has_full_thumb = false;
+                        pending_full_verify_at = Some(now + Duration::from_millis(110));
                     } else {
+                        // Cursor vanished -> 3D FPS look mode -> zero-latency ghost-border wipe!
                         manual_map_muted = false;
+                        hover_shown_until = None;
+                        hover_slot_screen = None;
+                        hover_card_screen = None;
+                        cached_slot_marks.clear();
+                        empty_grid_streak = 0;
+                        empty_marks_streak = 0;
+                        has_full_thumb = false;
+                        pending_full_verify_at = None;
+                        full_slot_session_gen = full_slot_session_gen.wrapping_add(1);
+                        last_full_draw_sig = 0;
+                        let _ = compositor.set_visible("full_slot", false);
+                        let _ = compositor.set_visible("hover_border", false);
+                        let _ = compositor.set_visible("hover_card", false);
                     }
                 }
                 prev_cursor_vis = cursor_vis;
@@ -6682,7 +6768,19 @@ pub fn spawn_native_overlay_thread(
                 }
 
                 // (A) Schedule Non-Blocking Full-Slot Priority Border & Badge Scan
-                if now.duration_since(last_full_slot_scan) >= Duration::from_millis(200)
+                // Only scan while system cursor is visible (2D UI open); if a Tab/Esc/WASD dismiss
+                // armed a transparent verification scan, wait for that quiet window first!
+                let verify_ready = match pending_full_verify_at {
+                    Some(t) if now < t => false,
+                    Some(_) => {
+                        pending_full_verify_at = None;
+                        has_full_thumb = false;
+                        true
+                    }
+                    None => now.duration_since(last_full_slot_scan) >= Duration::from_millis(200),
+                };
+                if cursor_vis
+                    && verify_ready
                     && !busy.full_slot.swap(true, Ordering::AcqRel)
                 {
                     last_full_slot_scan = now;
@@ -6691,6 +6789,7 @@ pub fn spawn_native_overlay_thread(
                         spec: cfg.spec.clone(),
                         future_alpha: cfg.future_alpha,
                         prev_thumb: has_full_thumb.then_some(last_full_thumb),
+                        session_gen: full_slot_session_gen,
                     });
                     let _ = notify_tx.send(());
                 }
@@ -6698,7 +6797,17 @@ pub fn spawn_native_overlay_thread(
                 let hover_sig = hover_card_screen
                     .map(|r| ((r.x as u64 & 0xFFF) << 12) | (r.y as u64 & 0xFFF))
                     .unwrap_or(0xFFFFFF);
-                let full_sig = ((cached_slot_marks.len() as u64) << 32)
+                let mut marks_hash: u64 = 0xcbf29ce484222325;
+                for mk in &cached_slot_marks {
+                    marks_hash ^= ((mk.rect.x as u64) << 16) ^ (mk.rect.y as u64);
+                    marks_hash = marks_hash.wrapping_mul(0x100000001b3);
+                    for b in mk.tag.as_bytes() {
+                        marks_hash ^= *b as u64;
+                        marks_hash = marks_hash.wrapping_mul(0x100000001b3);
+                    }
+                }
+                let full_sig = marks_hash
+                    ^ ((cached_slot_marks.len() as u64) << 32)
                     ^ ((cfg.future_alpha as u64) << 24)
                     ^ hover_sig;
                 if cached_slot_marks.is_empty() {
@@ -6822,6 +6931,7 @@ pub fn spawn_native_overlay_thread(
                             bounds,
                             cursor: (cx, cy),
                             spec: cfg.spec.clone(),
+                            session_gen: full_slot_session_gen,
                         });
                         let _ = notify_tx.send(());
                     }

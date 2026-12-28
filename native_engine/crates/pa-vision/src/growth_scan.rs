@@ -1669,13 +1669,86 @@ pub fn scan_and_persist_growth_screen_with_boxes(
                 }
             }
         }
+
+        // Parse hovered branch tooltip `N 할당된 포인트` / `N Allocated Points` (for non-Lv.1 initial sync!)
+        let alloc_re = Regex::new(
+            r"(?i)(\d{1,2})\s*(?:할당된\s*포인트|할당\s*포인트|할당된|allocated\s*points?)",
+        )
+        .ok();
+        let alloc_label_re =
+            Regex::new(r"(?i)(?:할당된\s*포인트|할당\s*포인트|allocated\s*points?)").ok();
+        let mut alloc_hit: Option<(i64, i32, i32)> = None;
+        for b in &body_boxes {
+            if let Some(cap) = alloc_re.as_ref().and_then(|re| re.captures(&b.text)) {
+                if let Ok(pts) = cap[1].parse::<i64>() {
+                    if (0..=91).contains(&pts) {
+                        alloc_hit = Some((pts, b.x, b.y));
+                        break;
+                    }
+                }
+            } else if alloc_label_re.as_ref().is_some_and(|re| re.is_match(&b.text)) {
+                if let Some(pts) = extract_nearby_int(
+                    b,
+                    &boxes,
+                    0,
+                    91,
+                    (w as i32 * 10) / 100,
+                    (h as i32 * 4) / 100,
+                ) {
+                    alloc_hit = Some((pts, b.x, b.y));
+                    break;
+                }
+            }
+        }
+        if let Some((apts, ax, ay)) = alloc_hit {
+            // Find the branch title located directly above the `N 할당된 포인트` line inside the hover card
+            let mut hovered_branch: Option<(String, String, i32)> = None;
+            let max_dy = (h as i32 * 18) / 100;
+            let max_dx = (w as i32 * 22) / 100;
+            for b in &body_boxes {
+                let dy = ay - b.y;
+                let dx = (ax - b.x).abs();
+                if dy <= 0 || dy > max_dy || dx > max_dx {
+                    continue;
+                }
+                let cn = compact_norm(&b.text);
+                if cn.is_empty() || cn.chars().count() > 16 || cn.contains("총기장인") {
+                    continue;
+                }
+                for (bk, bko, _) in &branch_defs {
+                    let ko_k = compact_norm(bko);
+                    let matched = branch_aliases
+                        .get(bk)
+                        .is_some_and(|als| als.iter().any(|a| !a.is_empty() && cn == *a))
+                        || (ko_k.chars().count() >= 2 && cn.contains(&ko_k));
+                    if matched {
+                        let dist = dy + dx;
+                        if hovered_branch.as_ref().map_or(true, |hb| dist < hb.2) {
+                            hovered_branch = Some((bk.clone(), bko.clone(), dist));
+                        }
+                    }
+                }
+            }
+            if let Some((bk, bko, _)) = hovered_branch {
+                if persist {
+                    store.set_branch_allocated_point(&bk, apts);
+                }
+                updates.push(format!("{bko} 할당된 포인트 {apts}pt 기록"));
+            }
+        }
+
         let gstate = store.build_full_growth_json();
         let bname = gstate["mastery_plan"]["build_name"]
             .as_str()
-            .unwrap_or("활성 아키타입");
+            .unwrap_or("미설정");
         let pt_lbl = gstate["mastery_plan"]["point_status_label"]
             .as_str()
             .unwrap_or("");
+        let upd_suffix = if updates.is_empty() {
+            String::new()
+        } else {
+            format!(" · {}", updates.join(" / "))
+        };
         return NativeGrowthScanResult {
             screen_kind: "mastery_overview".into(),
             detected_branch: None,
@@ -1690,7 +1763,7 @@ pub fn scan_and_persist_growth_screen_with_boxes(
             scanned_professions: Vec::new(),
             scanned_skill_ranks: HashMap::new(),
             updates_applied: updates,
-            status_message: format!("숙련 개요(해골) 스캔 완료 · {bname} ({pt_lbl})"),
+            status_message: format!("숙련 개요(해골) 스캔 완료 · {bname} ({pt_lbl}){upd_suffix}"),
             growth_state: gstate,
             cosmetic_detail: None,
         };
@@ -1704,20 +1777,32 @@ pub fn scan_and_persist_growth_screen_with_boxes(
         if let Some(pobj) = store.bundle.profession_and_cosmetics.get("professions").and_then(Value::as_object) {
             for (pk, pv) in pobj {
                 let mut als = Vec::new();
+                let mut push_alias = |raw: &str| {
+                    let cn = compact_norm(raw);
+                    if cn.chars().count() >= 2 && !als.contains(&cn) {
+                        als.push(cn);
+                    }
+                };
                 for fld in ["name_ko", "short_ko", "name_en"] {
                     if let Some(s) = pv.get(fld).and_then(Value::as_str) {
                         let base = s.split('(').next().unwrap_or(s).trim();
-                        let cn = compact_norm(base);
-                        if cn.chars().count() >= 2 && !als.contains(&cn) {
-                            als.push(cn);
+                        push_alias(base);
+                        if let Some((_, rhs)) = s.split_once('(') {
+                            let inner = rhs.trim_end_matches(')').trim();
+                            push_alias(inner);
                         }
+                    }
+                }
+                if let Some(al_arr) = pv.get("aliases").and_then(Value::as_array) {
+                    for a in al_arr.iter().filter_map(Value::as_str) {
+                        push_alias(a);
                     }
                 }
                 if let Some(d_als) = dict_profs.get(pk) {
                     for da in d_als {
-                        let cn = compact_norm(da.split('(').next().unwrap_or(da));
-                        if cn.chars().count() >= 2 && !als.contains(&cn) {
-                            als.push(cn);
+                        push_alias(da.split('(').next().unwrap_or(da));
+                        if let Some((_, rhs)) = da.split_once('(') {
+                            push_alias(rhs.trim_end_matches(')'));
                         }
                     }
                 }
@@ -1727,34 +1812,76 @@ pub fn scan_and_persist_growth_screen_with_boxes(
         // Match longest aliases first (`총기장인` before `장인`)
         prof_order.sort_by_key(|(_, als)| std::cmp::Reverse(als.iter().map(String::len).max().unwrap_or(0)));
 
-        let mut prof_hits: Vec<(String, i64, i32)> = Vec::new();
-        let mut used_bi = HashSet::new();
-        for (pk, als) in &prof_order {
-            for (bi, b) in body_boxes.iter().enumerate() {
-                if used_bi.contains(&bi) {
-                    continue;
-                }
-                let cn = compact_norm(&b.text);
-                if cn.is_empty() || cn.chars().count() > 26 {
-                    continue;
-                }
-                if pk == "artificer" && (cn.contains("총기") || cn.contains("장비") || cn.contains("등급")) {
-                    continue;
-                }
-                if als.iter().any(|al| !al.is_empty() && cn.contains(al)) {
-                    let lvl = extract_nearby_int(b, &boxes, 1, 300, (w as i32 * 26) / 100, (h as i32 * 12) / 100)
+        let scan_prof_boxes = |search_boxes: &[OcrTextBox]| -> Vec<(String, i64, i32)> {
+            let min_y = (h as i32 * 68) / 1000;
+            let mut hits: Vec<(String, i64, i32)> = Vec::new();
+            let mut used_bi = HashSet::new();
+            for (pk, als) in &prof_order {
+                for (bi, b) in search_boxes.iter().enumerate() {
+                    if b.y < min_y || used_bi.contains(&bi) {
+                        continue;
+                    }
+                    let cn = compact_norm(&b.text);
+                    if cn.is_empty() || cn.chars().count() > 32 {
+                        continue;
+                    }
+                    if pk == "artificer"
+                        && (cn.contains("총기")
+                            || cn.contains("장비")
+                            || cn.contains("등급")
+                            || cn.contains("artisan"))
+                    {
+                        continue;
+                    }
+                    if als.iter().any(|al| !al.is_empty() && cn.contains(al)) {
+                        let lvl = extract_nearby_int(
+                            b,
+                            search_boxes,
+                            1,
+                            300,
+                            (w as i32 * 28) / 100,
+                            (h as i32 * 14) / 100,
+                        )
                         .unwrap_or(1);
-                    used_bi.insert(bi);
-                    prof_hits.push((pk.clone(), lvl, b.y));
-                    break;
+                        used_bi.insert(bi);
+                        hits.push((pk.clone(), lvl, b.y));
+                        break;
+                    }
+                }
+            }
+            hits
+        };
+
+        let mut prof_hits = scan_prof_boxes(&boxes);
+        let mut combined_body_low = body_text.to_lowercase();
+        if prof_hits.is_empty() {
+            // English/bilingual fallback OCR pass when `ko` missed Latin profession labels
+            if let Ok(en_boxes) = recognize_bgr_winrt_boxes(bgr, w, h, "en-US") {
+                let en_hits = scan_prof_boxes(&en_boxes);
+                if !en_hits.is_empty() {
+                    prof_hits = en_hits;
+                    combined_body_low.push(' ');
+                    combined_body_low.push_str(
+                        &en_boxes
+                            .iter()
+                            .map(|b| b.text.to_lowercase())
+                            .collect::<Vec<_>>()
+                            .join(" "),
+                    );
                 }
             }
         }
+
         let prof_ctx = !prof_hits.is_empty()
             && (prof_hits.len() >= 2
-                || ["채집", "제작", "수습", "숙련공", "전문가", "대가", "직업", "/300"]
-                    .iter()
-                    .any(|k| body_text.contains(k)));
+                || [
+                    "채집", "제작", "수습", "견습", "숙련공", "전문가", "대가", "직업",
+                    "기술 레벨", "/75", "/150", "/225", "/300",
+                    "gathering", "crafting", "profession", "apprentice", "journeyman",
+                    "expert", "artisan", "master", "skill level",
+                ]
+                .iter()
+                .any(|k| body_text.contains(k) || combined_body_low.contains(k)));
         if prof_ctx {
             prof_hits.sort_by_key(|(_, lv, y)| (std::cmp::Reverse(*lv), *y));
             let chosen: Vec<(String, i64)> = prof_hits.into_iter().take(2).map(|(k, l, _)| (k, l)).collect();

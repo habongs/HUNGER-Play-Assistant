@@ -63,35 +63,120 @@ export function renderGrowthView(root, ctx) {
     `;
   };
 
+  const hasActivePlan = g.has_active_plan !== false && Boolean(g.mastery_plan?.build_id);
   const allBuilds = g.builds || [];
-  const archetypeBuilds = allBuilds.filter((b) => b.is_archetype);
-  const legacyOrCustomBuilds = allBuilds.filter((b) => !b.is_archetype);
-  const primaryPool = archetypeBuilds.length ? archetypeBuilds : allBuilds;
-  const activeBuildObj = primaryPool.find((b) => b.is_active) || primaryPool[0] || null;
-  const otherPrimaryBuilds = primaryPool.filter((b) => !activeBuildObj || b.build_id !== activeBuildObj.build_id);
-  const buildCards = activeBuildObj
+  const customBuildsOnly = allBuilds.filter((b) => b.is_custom);
+  const presetBuildsOnly = allBuilds.filter((b) => !b.is_custom);
+  const activeBuildObj = allBuilds.find((b) => b.is_active) || null;
+  const prestigeInfo = g.prestige || { count: g.xp_snapshot?.prestige_level || 0, kept_skills: [], tier7_skills: [] };
+  const branchAllocMap = g.branch_allocated_points || {};
+  const BRANCH_ALLOC_DEFS = [
+    ["cunning", "기교"],
+    ["physiology", "신체"],
+    ["survival", "생존"],
+    ["arms", "근접 전투"],
+    ["martial", "총기술"],
+  ];
+
+  const branchAllocBarHtml = `
+    <div class="panel" style="margin-bottom:14px; border-color:rgba(56,189,248,0.35)">
+      <div class="panel-header" style="margin-bottom:8px">
+        <div>
+          <h2 class="panel-title">내 캐릭터 숙련 초기 세팅 · 5계열 할당된 포인트</h2>
+          <div class="muted" style="font-size:12px">
+            이미 레벨이 오른 캐릭터라면 인게임 <strong>숙련(해골) 화면</strong>에서 각 계열(기교·신체·생존·근접 전투·총기술)에 마우스를 올린 채 <kbd>[</kbd> 키를 눌러 <code>할당된 포인트</code>를 스캔하거나 아래에 직접 입력해 두세요.
+          </div>
+        </div>
+        <button type="button" class="btn btn-primary btn-sm" id="btn-go-mastery-planner" style="flex-shrink:0">🧩 숙련 플래너에서 내 트리 만들기 →</button>
+      </div>
+      <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(150px, 1fr)); gap:8px; margin-bottom:8px">
+        ${BRANCH_ALLOC_DEFS.map(([bk, bko]) => {
+          const brObj = (g.mastery_plan?.branches || []).find((b) => b.branch === bk);
+          const scanned = Number(brObj?.invested_points || 0);
+          const alloc = branchAllocMap[bk] ?? "";
+          const needsScan = alloc !== "" && Number(alloc) > scanned;
+          return `
+            <div style="padding:8px 10px; border:1px solid ${needsScan ? "rgba(251,191,36,0.45)" : "var(--border)"}; border-radius:8px; background:var(--bg-1)">
+              <div class="row-between" style="margin-bottom:4px">
+                <strong style="font-size:12.5px">${esc(bko)}</strong>
+                <span class="muted mono" style="font-size:11px">스캔 ${scanned}pt</span>
+              </div>
+              <div style="display:flex; align-items:center; gap:6px">
+                <input type="number" min="0" max="91" class="text-input mono" data-branch-alloc-input="${bk}" value="${esc(alloc)}" placeholder="할당 pt" style="width:100%; font-size:12px; padding:4px 6px" />
+              </div>
+              ${needsScan ? `<div style="font-size:10.5px; color:#FDE68A; margin-top:3px">▸ 세부 탭에서 [ 스캔 필요</div>` : ""}
+            </div>
+          `;
+        }).join("")}
+      </div>
+      <div class="toolbar" style="gap:8px; flex-wrap:wrap">
+        <button type="button" class="btn btn-ghost btn-sm" id="btn-save-branch-alloc">5계열 할당 포인트 저장</button>
+        <span class="muted" style="font-size:11.5px">세부 스킬은 각 계열 탭 안에서 <kbd>[</kbd> 키를 누르거나 <strong>5. 숙련 플래너</strong>에서 직접 입력할 수 있습니다.</span>
+      </div>
+    </div>
+  `;
+
+  const prestigeKeptSet = new Set(prestigeInfo.kept_skills || []);
+  const tier7List = prestigeInfo.tier7_skills || [];
+  const prestigeTier7Html = tier7List.length
     ? `
-      <div class="map-selector-row" style="margin-bottom:8px">${renderBuildCard(activeBuildObj)}</div>
-      ${
-        otherPrimaryBuilds.length
-          ? `<details>
-               <summary class="muted" style="cursor:pointer; user-select:none; font-size:12px; padding:4px 2px">
-                 다른 육성 아키타입(${otherPrimaryBuilds.length}종 · 파밍/운반/근접/사격/생존) 비교 및 전환 펼치기
-               </summary>
-               <div class="map-selector-row" style="margin-top:8px">${otherPrimaryBuilds.map(renderBuildCard).join("")}</div>
-             </details>`
-          : ""
-      }
-    `
-    : "";
-  const legacyBuildCards = archetypeBuilds.length && legacyOrCustomBuilds.length
-    ? `
-      <details style="margin-bottom:14px">
-        <summary class="muted" style="cursor:pointer; font-size:12px; padding:4px 2px">기존 기본 비전투 프리셋 / 커스텀 빌드 (${legacyOrCustomBuilds.length}종) 펼쳐 보기</summary>
-        <div class="map-selector-row" style="margin-top:8px">${legacyOrCustomBuilds.map(renderBuildCard).join("")}</div>
+      <details style="margin-top:8px; padding-top:8px; border-top:1px solid rgba(255,255,255,0.08)" ${prestigeKeptSet.size ? "open" : ""}>
+        <summary style="cursor:pointer; font-size:12px; color:#FDE68A; font-weight:700">
+          ★ 프레스티지 영구 계승 7티어 스킬 선택 (현재 ${prestigeKeptSet.size}개 · Lv.100 초기화 후 Lv.1부터 0pt 영구 유지)
+        </summary>
+        <div class="muted" style="font-size:11px; margin:4px 0 6px">프레스티지로 유지 중인 7티어 스킬을 체크하면 숙련 플래너 91pt 예산에서 0pt로 처리되고 티어 잠금이 자동 해제됩니다.</div>
+        <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(175px, 1fr)); gap:5px; max-height:165px; overflow:auto">
+          ${tier7List
+            .map(
+              (t7) => `
+              <label style="display:flex; align-items:center; gap:5px; padding:4px 7px; border-radius:6px; border:1px solid ${t7.kept ? "#FBBF24" : "var(--border)"}; background:${t7.kept ? "rgba(251,191,36,0.12)" : "var(--bg-1)"}; font-size:11.5px; cursor:pointer">
+                <input type="checkbox" data-prestige-t7="${esc(t7.skill_id)}" ${t7.kept ? "checked" : ""} />
+                <span><strong>${esc(t7.name_ko.split("(")[0].trim())}</strong> <span class="muted">(${esc(t7.branch_ko)})</span></span>
+              </label>
+            `
+            )
+            .join("")}
+        </div>
+        <div class="toolbar" style="margin-top:6px; gap:6px">
+          <button type="button" class="btn btn-primary btn-sm" id="btn-save-prestige-t7">프레스티지 계승 스킬 저장</button>
+        </div>
       </details>
     `
     : "";
+
+  const buildCards = `
+    ${
+      activeBuildObj
+        ? `<div class="row-between" style="margin-bottom:8px; gap:8px; flex-wrap:wrap">
+             <span class="badge badge-essential">활성 계획: ${esc(activeBuildObj.name)}${activeBuildObj.is_custom ? " (내 커스텀)" : " (참고 프리셋)"}</span>
+             <button type="button" class="btn btn-ghost btn-sm" id="btn-clear-active-build" style="color:var(--red)">활성 계획 해제 (빈 상태로)</button>
+           </div>
+           <div class="map-selector-row" style="margin-bottom:8px">${renderBuildCard(activeBuildObj)}</div>`
+        : `<div style="padding:10px 12px; border-radius:8px; border:1px dashed rgba(56,189,248,0.45); background:rgba(56,189,248,0.06); margin-bottom:8px; font-size:12.5px">
+             <strong>현재 활성 숙련 계획: 미설정</strong> — 사람마다 원하는 육성이 다르므로 기본 추천 스킬을 강제로 채우지 않습니다.<br/>
+             <span class="muted">좌측 <strong>[5. 숙련 플래너]</strong>에서 나만의 트리를 직접 만들어 저장하거나, 아래에서 참고 프리셋을 선택해 적용할 수 있습니다.</span>
+           </div>`
+    }
+    ${
+      customBuildsOnly.length
+        ? `<div style="margin-bottom:8px">
+             <div class="muted" style="font-size:11.5px; margin-bottom:4px">내 커스텀 숙련 트리 (${customBuildsOnly.length}종)</div>
+             <div class="map-selector-row">${customBuildsOnly.map(renderBuildCard).join("")}</div>
+           </div>`
+        : ""
+    }
+    ${
+      presetBuildsOnly.length
+        ? `<details>
+             <summary class="muted" style="cursor:pointer; user-select:none; font-size:12px; padding:4px 2px">
+               참고용 커뮤니티 추천 프리셋 펼쳐 보기 (${presetBuildsOnly.length}종 · 선택 시에만 적용)
+             </summary>
+             <div class="map-selector-row" style="margin-top:8px">${presetBuildsOnly.map(renderBuildCard).join("")}</div>
+           </details>`
+        : ""
+    }
+  `;
+  const legacyBuildCards = "";
 
   const mustPicks = g.universal_must_picks || [];
   const mustPicksDoneCnt = mustPicks.filter((u) => u.completed).length;
@@ -695,10 +780,11 @@ export function renderGrowthView(root, ctx) {
         </div>
         <div class="toolbar" style="margin-top:8px; gap:6px; flex-wrap:wrap">
           <label class="muted" style="font-size:12px">레벨 <input id="xp-lvl-in" class="text-input mono" type="number" min="1" max="100" value="${xp.level ?? g.profile?.character_level ?? 1}" style="width:68px; margin-left:4px" /></label>
-          <label class="muted" style="font-size:12px">프레스티지 <input id="xp-prest-in" class="text-input mono" type="number" min="0" max="99" value="${xp.prestige_level ?? 0}" style="width:60px; margin-left:4px" /></label>
+          <label class="muted" style="font-size:12px">프레스티지 <input id="xp-prest-in" class="text-input mono" type="number" min="0" max="99" value="${prestigeInfo.count ?? xp.prestige_level ?? 0}" style="width:60px; margin-left:4px" /></label>
           <button type="button" class="btn btn-ghost btn-sm" id="btn-save-xp">저장</button>
           <span class="muted" style="font-size:11px; margin-left:auto">인게임 <kbd>[</kbd> 키로 능력·숙련·경험치·직업 통합 동기화</span>
         </div>
+        ${prestigeTier7Html}
       </div>
 
       <div class="panel">
@@ -716,20 +802,20 @@ export function renderGrowthView(root, ctx) {
       </div>
     </div>
 
-    ${mustPickBannerHtml}
-    ${survivalMetaWeaponPanelHtml}
+    ${branchAllocBarHtml}
 
     <div class="panel" style="margin-bottom:14px">
       <div class="panel-header" style="margin-bottom:8px">
         <div>
-          <h2 class="panel-title">활성 육성 방향성 아키타입 (★ 현행 생존 메타 우선 · 한정 파밍 · 양손/한손 특화)</h2>
-          <div class="muted" style="font-size:12px">방향과 상단 [선호 무기]를 선택하면 인게임 <kbd>[</kbd> 숙련(해골·세부) 오버레이 순위와 단계별 로드맵이 즉시 전환됩니다.</div>
+          <h2 class="panel-title">내 숙련 계획 (기본 빈 상태 · 직접 설계 또는 참고 프리셋 선택)</h2>
+          <div class="muted" style="font-size:12px">계획을 저장하거나 선택하면 인게임 <kbd>[</kbd> 숙련(해골·세부) 오버레이에 내 목표 순서가 표시됩니다.</div>
         </div>
-        <button type="button" class="btn btn-primary btn-sm" id="btn-go-mastery-planner" style="flex-shrink:0">🧩 커스텀 숙련 플래너 →</button>
       </div>
       <div>${buildCards}</div>
     </div>
     ${legacyBuildCards}
+    ${hasActivePlan ? survivalMetaWeaponPanelHtml : ""}
+    ${hasActivePlan ? mustPickBannerHtml : ""}
 
     <div class="panel" style="margin-bottom:14px">
       <div class="panel-header">
@@ -832,6 +918,49 @@ export function renderGrowthView(root, ctx) {
 
   root.querySelector("#btn-go-mastery-planner")?.addEventListener("click", () => {
     if (switchView) switchView("planner");
+  });
+
+  root.querySelector("#btn-save-branch-alloc")?.addEventListener("click", async () => {
+    try {
+      const branches = {};
+      root.querySelectorAll("[data-branch-alloc-input]").forEach((inp) => {
+        const raw = inp.value.trim();
+        if (raw !== "") branches[inp.dataset.branchAllocInput] = Number(raw);
+      });
+      const res = await api.saveBranchAllocated({ branches });
+      state.growth = res.growth;
+      toast("5계열 할당 포인트를 저장했습니다.");
+      renderView();
+    } catch (err) {
+      toast(err.message, "err");
+    }
+  });
+
+  root.querySelector("#btn-save-prestige-t7")?.addEventListener("click", async () => {
+    try {
+      const kept_skills = [];
+      root.querySelectorAll("[data-prestige-t7]:checked").forEach((chk) => {
+        kept_skills.push(chk.dataset.prestigeT7);
+      });
+      const count = Math.max(Number(document.getElementById("xp-prest-in")?.value || 0), kept_skills.length);
+      const res = await api.savePrestige({ count, kept_skills });
+      state.growth = res.growth;
+      await loadCoreState();
+      toast(`프레스티지 P${count} · 7티어 영구 계승 ${kept_skills.length}종 저장 완료`);
+      renderView();
+    } catch (err) {
+      toast(err.message, "err");
+    }
+  });
+
+  root.querySelector("#btn-clear-active-build")?.addEventListener("click", async () => {
+    try {
+      state.growth = await api.setActiveBuild("");
+      toast("활성 숙련 계획을 비웠습니다 (기본 추천 미적용).");
+      renderView();
+    } catch (err) {
+      toast(err.message, "err");
+    }
   });
 
   root.querySelector("#btn-mf-sync")?.addEventListener("click", async (ev) => {
