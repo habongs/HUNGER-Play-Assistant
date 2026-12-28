@@ -335,24 +335,45 @@ pub fn spawn_http_server(
                     continue;
                 }
 
-                // Map PNG binary route (`/api/maps/<id>/image`)
+                // Map image binary route (`/api/maps/<id>/image`) — disk override -> materialized embedded -> direct RAM
                 if method == Method::Get && path.starts_with("/api/maps/") && path.ends_with("/image")
                 {
                     let segs: Vec<&str> = path.split('/').collect();
                     if segs.len() >= 5 {
                         let mid = url_decode(segs[3]);
-                        let img_opt = {
+                        let (img_opt, emb_opt) = {
                             let st = store.lock().unwrap();
-                            st.resolve_map_image_path(&mid)
+                            (
+                                st.resolve_map_image_path(&mid),
+                                st.get_embedded_map_image_bytes(&mid),
+                            )
                         };
+                        let cc = Header::from_bytes(
+                            &b"Cache-Control"[..],
+                            &b"public, max-age=86400"[..],
+                        )
+                        .unwrap();
                         if let Some(img_path) = img_opt {
                             if let Ok(bytes) = fs::read(&img_path) {
-                                let ct =
-                                    Header::from_bytes(&b"Content-Type"[..], &b"image/png"[..])
-                                        .unwrap();
-                                let _ = req.respond(Response::from_data(bytes).with_header(ct));
+                                let ct = Header::from_bytes(
+                                    &b"Content-Type"[..],
+                                    mime_for_path(&img_path),
+                                )
+                                .unwrap();
+                                let _ = req.respond(
+                                    Response::from_data(bytes).with_header(ct).with_header(cc),
+                                );
                                 continue;
                             }
+                        }
+                        if let Some((bytes, mime)) = emb_opt {
+                            let ct = Header::from_bytes(&b"Content-Type"[..], mime).unwrap();
+                            let _ = req.respond(
+                                Response::from_data(bytes.to_vec())
+                                    .with_header(ct)
+                                    .with_header(cc),
+                            );
+                            continue;
                         }
                     }
                     let _ = req.respond(json_response(404, &json!({"error": "지도 이미지 없음"})));

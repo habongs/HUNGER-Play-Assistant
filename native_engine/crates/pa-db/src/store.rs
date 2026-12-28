@@ -4,6 +4,7 @@
 //! `HA_*` tables preserved, personal tables never overwritten, English canonical `item_id` PK).
 
 use std::collections::{HashMap, HashSet};
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
 
@@ -18,7 +19,7 @@ use crate::recommend::{
     evaluate_item, localize_hover_verdict, EvalInput, ItemEvaluation, QuestNeedDetail,
 };
 
-pub const ENGINE_VERSION: &str = "4.8.6-native";
+pub const ENGINE_VERSION: &str = "4.8.7-native";
 pub const FEEDBACK_EMAIL: &str = "gasigogi14@gmail.com";
 pub const FEEDBACK_DISCORD: &str = "thirty30.";
 
@@ -3408,8 +3409,9 @@ impl NativeStore {
             "map_id": mid,
             "name_ko": name_ko,
             "name_en": name_en,
-            "has_image": self.resolve_map_image_path(&mid).is_some(),
-            "image_url": format!("/api/maps/{mid}/image"),
+            "has_image": self.resolve_map_image_path(&mid).is_some()
+                || self.get_embedded_map_image_bytes(&mid).is_some(),
+            "image_url": format!("/api/maps/{mid}/image?v={}", ENGINE_VERSION),
             "dungeons": dungeons_val,
             "floors": floors_val,
             "dungeon_tactical_pins": dungeon_tactical_pins,
@@ -3566,34 +3568,100 @@ impl NativeStore {
             .into_iter()
             .find(|(id, _, _)| id == &mid)
             .map(|(_, _, en)| en)?;
-        let fname_en = format!("{name_en}.png");
-        let fname_id = format!("{mid}.png");
-        let mut candidates = vec![
-            self.workspace_root.join("Import").join("지도").join(&fname_en),
-            self.workspace_root.join("Import").join("지도").join(&fname_id),
+        let fnames = [
+            format!("{name_en}.png"),
+            format!("{mid}.png"),
+            format!("{name_en}.jpg"),
+            format!("{mid}.jpg"),
+            format!("{name_en}.webp"),
+            format!("{mid}.webp"),
         ];
+        let mut candidates: Vec<PathBuf> = Vec::new();
+        for fnm in &fnames {
+            candidates.push(self.workspace_root.join("Import").join("지도").join(fnm));
+        }
         if let Some(db_dir) = self.db_path.parent() {
-            candidates.push(db_dir.join("maps").join(&fname_id));
-            candidates.push(db_dir.join("maps").join(&fname_en));
+            for fnm in &fnames {
+                candidates.push(db_dir.join("maps").join(fnm));
+            }
         }
         if let Some(la) = std::env::var_os("LOCALAPPDATA") {
-            let la_maps = PathBuf::from(la).join("HungerLocalAssistant").join("maps");
-            candidates.push(la_maps.join(&fname_id));
-            candidates.push(la_maps.join(&fname_en));
+            let dir_name = if self.spec.storage_dir_name.trim().is_empty() {
+                format!("PlayAssistant_{}", self.spec.game_id)
+            } else {
+                self.spec.storage_dir_name.clone()
+            };
+            let la_maps = PathBuf::from(la).join(dir_name).join("maps");
+            for fnm in &fnames {
+                candidates.push(la_maps.join(fnm));
+            }
         }
         if let Ok(exe_p) = std::env::current_exe() {
             let mut cur = exe_p.parent();
             for _ in 0..4 {
                 if let Some(dir) = cur {
-                    candidates.push(dir.join("Import").join("지도").join(&fname_en));
-                    candidates.push(dir.join("Import").join("지도").join(&fname_id));
+                    for fnm in &fnames {
+                        candidates.push(dir.join("Import").join("지도").join(fnm));
+                    }
                     cur = dir.parent();
                 } else {
                     break;
                 }
             }
         }
-        candidates.into_iter().find(|p| p.is_file())
+        if let Some(found) = candidates.into_iter().find(|p| p.is_file()) {
+            return Some(found);
+        }
+
+        // Clean-PC Standalone Fallback: materialize embedded full-res map asset from EXE RAM once
+        // into `<db_dir>/maps/<mid>.<ext>` so BOTH Web UI `/api/maps/<id>/image` AND in-game
+        // `M` MapAutoDetector work 100% offline with zero external folders!
+        for ext in ["jpg", "png", "webp"] {
+            let emb_key = format!("map_assets/{}/{mid}.{ext}", self.spec.game_id);
+            if let Some(bytes) = crate::game_pack::get_embedded_asset(&emb_key) {
+                let target_dir = self
+                    .db_path
+                    .parent()
+                    .map(|p| p.join("maps"))
+                    .unwrap_or_else(|| std::env::temp_dir().join("PlayAssistant_maps"));
+                let _ = fs::create_dir_all(&target_dir);
+                let out_path = target_dir.join(format!("{mid}.{ext}"));
+                if out_path.is_file()
+                    && fs::metadata(&out_path)
+                        .map(|m| m.len() == bytes.len() as u64)
+                        .unwrap_or(false)
+                {
+                    return Some(out_path);
+                }
+                let tmp_path = target_dir.join(format!(
+                    "{mid}.{ext}.tmp.{}",
+                    std::process::id()
+                ));
+                if fs::write(&tmp_path, bytes).is_ok() {
+                    if fs::rename(&tmp_path, &out_path).is_ok() || out_path.is_file() {
+                        let _ = fs::remove_file(&tmp_path);
+                        return Some(out_path);
+                    }
+                    let _ = fs::remove_file(&tmp_path);
+                }
+            }
+        }
+        None
+    }
+
+    pub fn get_embedded_map_image_bytes(&self, map_id: &str) -> Option<(&'static [u8], &'static [u8])> {
+        let mid = map_id.trim().to_lowercase();
+        for (ext, mime) in [
+            ("jpg", &b"image/jpeg"[..]),
+            ("png", &b"image/png"[..]),
+            ("webp", &b"image/webp"[..]),
+        ] {
+            let emb_key = format!("map_assets/{}/{mid}.{ext}", self.spec.game_id);
+            if let Some(bytes) = crate::game_pack::get_embedded_asset(&emb_key) {
+                return Some((bytes, mime));
+            }
+        }
+        None
     }
 
     pub fn save_map_pin_override(

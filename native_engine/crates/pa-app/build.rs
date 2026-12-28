@@ -44,6 +44,33 @@ fn collect_files(base_root: &Path, sub: &str, out: &mut Vec<(String, PathBuf)>) 
     }
 }
 
+fn collect_map_assets(map_assets_root: &Path, out: &mut Vec<(String, PathBuf)>) {
+    fn walk(base: &Path, cur: &Path, out: &mut Vec<(String, PathBuf)>) {
+        let Ok(entries) = fs::read_dir(cur) else { return };
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if p.is_dir() {
+                walk(base, &p, out);
+            } else if p.is_file() {
+                if let Ok(rel) = p.strip_prefix(base) {
+                    let rel_s = rel.to_string_lossy().replace('\\', "/");
+                    let low = rel_s.to_ascii_lowercase();
+                    if low.ends_with(".jpg")
+                        || low.ends_with(".jpeg")
+                        || low.ends_with(".webp")
+                        || low.ends_with(".png")
+                    {
+                        out.push((format!("map_assets/{rel_s}"), p));
+                    }
+                }
+            }
+        }
+    }
+    if map_assets_root.is_dir() {
+        walk(map_assets_root, map_assets_root, out);
+    }
+}
+
 fn main() {
     let manifest_dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap());
     let repo_root = manifest_dir
@@ -69,13 +96,16 @@ fn main() {
         let _ = res.compile();
     }
 
-    // 2. Pack `web_ui/` & `games/` JSON/JS/HTML/CSS assets into single zlib-compressed blob
+    // 2. Pack `web_ui/`, `games/` JSON/JS/HTML/CSS, & staged `build/map_assets/` JPEGs into single zlib blob
     println!("cargo:rerun-if-changed={}", repo_root.join("web_ui").display());
     println!("cargo:rerun-if-changed={}", repo_root.join("games").display());
+    let map_assets_dir = repo_root.join("build").join("map_assets");
+    println!("cargo:rerun-if-changed={}", map_assets_dir.display());
 
     let mut files = Vec::new();
     collect_files(repo_root, "web_ui", &mut files);
     collect_files(repo_root, "games", &mut files);
+    collect_map_assets(&map_assets_dir, &mut files);
     files.sort_by(|a, b| a.0.cmp(&b.0));
 
     let out_dir = PathBuf::from(env::var("OUT_DIR").unwrap());

@@ -37,8 +37,58 @@ def find_cargo() -> Path:
     raise FileNotFoundError("Rust cargo.exe not found. Run SETUP_NATIVE_RUST.bat first.")
 
 
+def stage_embedded_map_assets() -> int:
+    """Convert local `Import/지도/*.png` (gitignored) into crisp JPEG assets under `build/map_assets/<game_id>/`
+    so `pa-app/build.rs` embeds all main expedition maps directly inside standalone `PlayAssistant.exe`!
+    Guarantees clean user PCs NEVER see broken map images in Web UI or miss in-game `M` map tracking.
+    """
+    from PIL import Image
+
+    out_root = ROOT / "build" / "map_assets"
+    staged = 0
+    for spec_dir in sorted((ROOT / "games").iterdir()):
+        if not spec_dir.is_dir() or spec_dir.name.startswith("_"):
+            continue
+        guides_path = spec_dir / "data" / "map_guides.json"
+        if not guides_path.is_file():
+            continue
+        try:
+            guides = json.loads(guides_path.read_text(encoding="utf-8"))
+        except Exception:
+            continue
+        exp_maps = guides.get("expedition_maps") or {}
+        if not isinstance(exp_maps, dict):
+            continue
+        gid = spec_dir.name
+        dst_dir = out_root / gid
+        for mid, meta in exp_maps.items():
+            if not isinstance(meta, dict):
+                continue
+            name_en = str(meta.get("name_en") or "").strip()
+            candidates = [
+                ROOT / "Import" / "지도" / f"{name_en}.png",
+                ROOT / "Import" / "지도" / f"{mid}.png",
+                ROOT / "Import" / "지도" / f"{name_en}.jpg",
+                ROOT / "Import" / "지도" / f"{mid}.jpg",
+            ]
+            src = next((p for p in candidates if p.is_file()), None)
+            if src is None:
+                continue
+            dst_dir.mkdir(parents=True, exist_ok=True)
+            dst = dst_dir / f"{mid}.jpg"
+            if dst.is_file() and dst.stat().st_mtime >= src.stat().st_mtime and dst.stat().st_size > 50_000:
+                staged += 1
+                continue
+            with Image.open(src) as im:
+                im.convert("RGB").save(dst, format="JPEG", quality=74, optimize=True, progressive=True)
+            staged += 1
+    return staged
+
+
 def build_pure_native_executables(*, build_setup: bool = True) -> dict:
     ico_path = ensure_exe_icon_file(ROOT / "build" / "play_assistant.ico")
+    staged_maps = stage_embedded_map_assets()
+    print(f"[0/3] Staged {staged_maps} embedded expedition map JPEG assets (build/map_assets/)")
     cargo = find_cargo()
     manifest_toml = ROOT / "native_engine" / "Cargo.toml"
 

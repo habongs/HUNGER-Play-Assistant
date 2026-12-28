@@ -1190,3 +1190,22 @@ PASS: Standalone Packaging, 4-Pack CLI Smoke & Live Deployed Port 39421 Verifica
 - Live Installed Port `39421`: `GET /api/health` -> `version=4.8.6-native, port=39421, lang=ko`.
 NOT YET LIVE-VERIFIED IN REAL GAMEPLAY:
 - Live in-game `F5` scan on Journal Tab 4 (`완료한 시간제한 퀘스트`) & right-side HUD tracker after finishing a daily quest, and live in-raid hover swap/drop cards comparing against the real on-screen bag grid (`18/18`).
+
+v4.8.7-native — Clean-PC Embedded Expedition Map Images (Web UI `퀘스트 & 지도` 404 Fix & In-Game `M` MapAutoDetector Offline Materialization) Verification (2026-12-28 KST)
+PASS: 7-Crate Pure-Rust Release Tests (`0` errors, `0` warnings, `0` forbidden game-domain words):
+- `cargo test --release --manifest-path native_engine/Cargo.toml`: **43/43 Rust release tests & benchmarks PASS** (`pa-app` 4/4, `pa-capture` 1/1, `pa-compositor` 3/3, `pa-db` 17/17, `pa-vision` 18/18 [15 unit + 3 bench]).
+PASS: Python & Phase C Clean-PC Live Binary Suites (`17/17 PASS`):
+- `python -m compileall -q -l .`: PASS.
+- `test_v480_i18n_port_and_feedback` (6/6 — C# installer `4.8.7` `--self-test` PASS), `test_native_sidecar_engine` (4/4 — 0 forbidden game-domain words across all `.rs` files), `test_schema` (2/2): **12/12 PASS**.
+- `test_phase_c_pure_native_engine` against freshly built `dist/PlayAssistant.exe`: **5/5 PASS** (`15.218 s`):
+  * `test_4_zero_folder_portable_playassistant_exe_runs_from_empty_directory` verified from an EMPTY directory + EMPTY `LOCALAPPDATA` (zero `Import/지도`, zero pre-existing maps) that ALL 3 expedition maps (`jacques_bridge`, `sarlat_farm`, `sombre_forest`) return `has_image=True`, `GET /api/maps/<id>/image` `200 OK`, `> 100 KB`, valid JPEG/PNG magic bytes, and atomic materialization to `<db_dir>/maps/`.
+PASS: Standalone Packaging, 4-Pack CLI Smoke & Live Deployed Port 39421 Verification:
+- Build staging: `[0/3] Staged 3 embedded expedition map JPEG assets (build/map_assets/)` (gitignored; zero `.jpg`/`.png` tracked in Git).
+- `dist/PlayAssistant.exe`: **9.95 MB** (`10,437,120 bytes`, `< 10 MB` budget WITH all 3 full-res expedition maps + ~300 starter icons + 908 items embedded, SHA-256 `F57FC8BB6A204CC221CE81D99D3C017A734F3DE563A08C9419DA2181B54DA6CF`, `version = "4.8.7-native"`).
+- `dist/PlayAssistant_Native_Setup.exe`: **6.10 MB** (`6,392,832 bytes`, SHA-256 `F458F8995888D364462979CE99A9650AEC9793E69C33DEBE21E0205F90B5E037`).
+- `dist/Uninstall_PlayAssistant.exe`: **0.04 MB** (`45,056 bytes`, SHA-256 `05415C53A3800A122A820FEA1EFD8B4B3CD7E28C58FB160A87EE7631A07DE922`).
+- `dist/PlayAssistant_v4.8.7_Release.zip`: **12.13 MB** (`12,716,298 bytes`, SHA-256 `F0F05801C7272306AAA0BDA9C7F311A8C82B992A044CF4E743EFC6AC60D9C89D`; 5 audited public files).
+- Isolated 4-Pack CLI Smoke Tests: `hunger(0)`, `tarkov(0)`, `tactical_fps(0)`, `absent_game_pack(1)`.
+- Live Installed Port `39421`: `GET /api/health` -> `version=4.8.7-native, port=39421`; `GET /api/maps/{jacques_bridge,sarlat_farm,sombre_forest}/pins` (`has_image=True`, `image_url=/api/maps/<id>/image?v=4.8.7-native`) and image binary endpoints all `200 OK`.
+NOT YET LIVE-VERIFIED ON EXTERNAL CLEAN USER PC:
+- External user clean-PC visual check of `퀘스트 & 지도` Web UI and live in-game `M` `MapAutoDetector` zoom/pan tracking using materialized JPEG references.

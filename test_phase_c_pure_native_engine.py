@@ -770,6 +770,23 @@ class PhaseB2AndPhaseCNativeEngineTests(unittest.TestCase):
                     self.assertEqual(r_js.status, 200)
                 with urllib.request.urlopen(f"{base}/api/briefing", timeout=2) as r_br:
                     self.assertEqual(r_br.status, 200)
+                # v4.8.7 regression guard: ALL 3 main expedition map images MUST load 200 OK
+                # from an empty folder + empty LOCALAPPDATA (zero broken map images on clean PCs!)
+                for mid in ("jacques_bridge", "sarlat_farm", "sombre_forest"):
+                    with urllib.request.urlopen(f"{base}/api/maps/{mid}/pins", timeout=3) as r_mp:
+                        mp_json = json.loads(r_mp.read().decode("utf-8"))
+                        self.assertTrue(
+                            mp_json.get("has_image"),
+                            f"Clean-PC empty dir expected has_image=True for {mid}",
+                        )
+                    with urllib.request.urlopen(f"{base}/api/maps/{mid}/image", timeout=3) as r_im:
+                        self.assertEqual(r_im.status, 200)
+                        im_bytes = r_im.read()
+                        self.assertGreater(len(im_bytes), 100_000, f"Map image {mid} unexpectedly tiny")
+                        self.assertTrue(
+                            im_bytes[:2] == b"\xff\xd8" or im_bytes[:4] == b"\x89PNG" or im_bytes[:4] == b"RIFF",
+                            f"Map image {mid} invalid magic bytes",
+                        )
                 req_quit = urllib.request.Request(f"{base}/api/system/shutdown", data=b"{}", method="POST")
                 with urllib.request.urlopen(req_quit, timeout=2):
                     pass

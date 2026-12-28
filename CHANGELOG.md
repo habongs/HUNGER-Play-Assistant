@@ -1,5 +1,15 @@
 # 변경 이력
 
+## v4.8.7-native (클린 PC 원정 지도 3종 EXE 내장·자동 구체화 — 404 깨진 지도 & 인게임 `M` 지도 감지 복구) — 2026-12-28
+
+- **원정 지도 3종(`자크 다리`·`사를라 농장`·`어두운 숲`) 빌드 스테이징 & 단일 `PlayAssistant.exe` 내장 (`build_tools/build_native_exe.py`, `native_engine/crates/pa-app/build.rs`)**:
+  - 기존에는 개발 PC의 로컬 `Import/지도/*.png`에만 의존하고 `pa-app/build.rs`가 이미지를 임베딩하지 않아, 타 사용자 클린 PC에서 `퀘스트 & 지도` 탭의 3대 메인 지도가 404 깨진 이미지(검은 바탕 위 핀만 표시)로 보이고 인게임 `M` 지도 자동 감지 참조 이미지도 비어 있던 근본 버그를 수정했습니다.
+  - `build_native_exe.py`의 `stage_embedded_map_assets()`가 `games/*/data/map_guides.json`에 선언된 지도를 고화질 최적화 JPEG(`q=74`, 3종 합계 `~885 KB`, `.gitignore` 보호 `build/map_assets/<game_id>/<map_id>.jpg` · Git 바이너리 미유입)로 스테이징하고, `pa-app/build.rs`가 `embedded_assets.zlib`에 압축 내장합니다(`PlayAssistant.exe` `9.95 MB < 10 MB`).
+- **클린 PC 자동 구체화, RAM 직접 폴백 & 브라우저 404 캐시 무효화 (`native_engine/crates/pa-db/src/store.rs`, `native_engine/crates/pa-app/src/http_api.rs`, `test_phase_c_pure_native_engine.py`)**:
+  - `store.rs::resolve_map_image_path()`가 로컬 사용자 커스텀 PNG/JPG/WebP 오버라이드를 우선 존중하되, 클린 PC에서는 EXE 내장 지도를 `<db_dir>/maps/<map_id>.jpg`로 1회 원자적 구체화해 웹 UI(`/api/maps/<id>/image`)와 인게임 `M` `MapAutoDetector`(Windows 내장 `BitmapDecoder` JPEG 네이티브 디코드) 양쪽을 외부 폴더 없이 100% 오프라인으로 복구합니다.
+  - 쓰기 불가 경로에서도 깨지지 않도록 `http_api.rs`에 `get_embedded_map_image_bytes` RAM 직접 응답·정확한 `mime_for_path()`·`Cache-Control`을 추가하고, `image_url`에 `?v=4.8.7-native` 버전 쿼리를 부여해 구버전에서 404가 캐시된 브라우저도 즉시 정상 표시되도록 보장합니다.
+  - `test_phase_c_pure_native_engine.py::test_4_zero_folder_portable_playassistant_exe_runs_from_empty_directory`에 빈 폴더·빈 `LOCALAPPDATA` 클린 PC 환경에서 3종 지도 전부 `has_image=True`, `200 OK`, `> 100 KB`, 유효 JPEG/PNG 매직 바이트 회귀 검증을 영구 추가했습니다.
+
 ## v4.8.6-native (일지 4개 탭 `완료한 시간제한 퀘스트` · 카드 초록 체크마크 · 우측 추적기 사라진 일퀘 자동 완료 정리 & 창고 미스캔 무관 실시간 화면 가방 기준 획득/스택/교체/버리기 판정) — 2026-12-28
 
 - **일지 4개 탭(`[!] [✓] [⏳] [⏳✓]`) 시간제한 퀘스트 진행/완료 판별 & 우측 추적기 완료 자동 정리 (`pa-vision/src/quest_scan.rs`, `pa-db/src/logistics_extra.rs`)**:
