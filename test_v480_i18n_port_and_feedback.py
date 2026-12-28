@@ -26,8 +26,8 @@ REPO_ROOT = Path(__file__).resolve().parent
 
 class V480I18nPortAndFeedbackTests(unittest.TestCase):
     def test_version_and_default_port_39421(self) -> None:
-        self.assertEqual((REPO_ROOT / "VERSION").read_text(encoding="utf-8").strip(), "4.8.7")
-        self.assertEqual(APP_VERSION, "4.8.7")
+        self.assertEqual((REPO_ROOT / "VERSION").read_text(encoding="utf-8").strip(), "4.8.8")
+        self.assertEqual(APP_VERSION, "4.8.8")
         self.assertEqual(game_pack.DEFAULT_PORT, 39421)
         self.assertEqual(game_pack.LEGACY_DEFAULT_PORT, 4173)
         self.assertEqual(FEEDBACK_EMAIL, "gasigogi14@gmail.com")
@@ -81,7 +81,7 @@ class V480I18nPortAndFeedbackTests(unittest.TestCase):
                 try:
                     svc = AssistantAPIService(store, launcher_config_path=cfg_path)
                     h = svc.health()
-                    self.assertEqual(h["version"], "4.8.7")
+                    self.assertEqual(h["version"], "4.8.8")
                     self.assertEqual(h["port"], 39421)
                     self.assertEqual(h["ui_language"], "ko")
                     self.assertEqual(h["feedback"]["email"], "gasigogi14@gmail.com")
@@ -155,7 +155,7 @@ class V480I18nPortAndFeedbackTests(unittest.TestCase):
         self.assertIn("pub fn localize_tier_badge", rec_rs)
         self.assertIn("pub fn localize_hover_verdict", rec_rs)
         self.assertIn("pub fn evaluate_full_bag_swap_lang", rec_rs)
-        self.assertIn('pub const ENGINE_VERSION: &str = "4.8.7-native";', st_rs)
+        self.assertIn('pub const ENGINE_VERSION: &str = "4.8.8-native";', st_rs)
         self.assertIn('pub const FEEDBACK_EMAIL: &str = "gasigogi14@gmail.com";', st_rs)
         self.assertIn('pub const FEEDBACK_DISCORD: &str = "thirty30.";', st_rs)
         self.assertIn('"--lang"', main_rs)
@@ -201,7 +201,7 @@ class V480I18nPortAndFeedbackTests(unittest.TestCase):
             self.assertEqual(st_res.returncode, 0, f"stdout={st_res.stdout} stderr={st_res.stderr}")
             payload = json.loads(st_res.stdout.strip())
             self.assertTrue(payload["ok"])
-            self.assertEqual(payload["version"], "4.8.7")
+            self.assertEqual(payload["version"], "4.8.8")
             self.assertEqual(payload["port"], 39421)
             self.assertEqual(payload["languages"], ["ko", "en", "zh", "ja"])
             self.assertTrue(payload["has_main_exe"])

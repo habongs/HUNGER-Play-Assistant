@@ -403,6 +403,7 @@ export function renderMasteryPlannerSection(state, growth, esc, { standalone = f
         </select>
         <input id="mp-color-hex" type="color" value="${esc(mp.colorHex || "#38BDF8")}" title="오버레이 강조 색상" style="width:34px; height:30px; padding:2px; border-radius:6px; border:1px solid var(--border); background:var(--bg-0); cursor:pointer" />
         <button type="button" class="btn btn-ghost btn-sm" id="btn-mp-from-live" title="현재 내 캐릭터가 인게임에서 찍어둔 스킬 상태에서 이어서 계획">📥 인게임 스캔 스킬 불러오기</button>
+        <button type="button" class="btn btn-ghost btn-sm" id="btn-mp-reset-live" style="color:var(--red)" title="잘못 스캔된 인게임 스킬 기록(현N)을 모두 0으로 초기화합니다">🧹 스캔 스킬 초기화</button>
         <select id="sel-mp-load-preset" class="select-input" style="font-size:11.5px; width:auto; max-width:210px" title="참고용 추천 프리셋이 필요할 때만 선택해 불러옵니다">
           <option value="">참고 프리셋 불러오기 (선택)...</option>
           ${presetBuilds
@@ -642,6 +643,16 @@ export function bindMasteryPlannerEvents(root, ctx) {
     mp.seq = seq;
     toast(`현재 인게임 보유 스킬 ${seq.length}pt를 불러왔습니다. 이어서 다음 포인트를 찍어 보세요!`);
     renderView();
+  });
+  root.querySelector("#btn-mp-reset-live")?.addEventListener("click", async () => {
+    try {
+      const res = await api.resetScannedSkills("");
+      state.growth = res.growth;
+      toast(`스캔된 인게임 스킬 기록 ${res.cleared_count ?? 0}건을 0으로 초기화했습니다.`);
+      renderView();
+    } catch (err) {
+      toast(err.message, "err");
+    }
   });
   root.querySelector("#btn-mp-copy-code")?.addEventListener("click", async () => {
     const { steps } = evaluatePlannerSequence(mp.seq, skillMap);

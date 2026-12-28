@@ -910,6 +910,20 @@ fn dispatch_api(
             drop(st);
             dispatch_api(&Method::Get, "/api/growth", q, body, store, overlay, on_quit)
         }
+        (&Method::Post, "/api/growth/skills/reset") => {
+            let st = store.lock().unwrap();
+            if !st.spec.supports("growth") {
+                return (403, json!({"error": "현재 게임 팩은 숙련 스킬 기능을 지원하지 않습니다.", "supported": false, "capability": "growth"}));
+            }
+            let br_opt = body
+                .get("branch")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let cleared = st.reset_user_skill_ranks(br_opt);
+            let g = st.build_full_growth_json();
+            (200, json!({"ok": true, "cleared_count": cleared, "growth": g}))
+        }
         (&Method::Get, "/api/professions") | (&Method::Get, "/api/professions/materials") => {
             let st = store.lock().unwrap();
             if !st.spec.supports("professions") {

@@ -63,6 +63,7 @@ export const api = {
   savePrestige: (payload) => request("POST", "/api/growth/prestige", payload),
   saveBranchAllocated: (payload) => request("POST", "/api/growth/branch-allocated", payload),
   setSkillRank: (skill_id, rank) => request("PATCH", "/api/growth/skill", { skill_id, rank }),
+  resetScannedSkills: (branch = "") => request("POST", "/api/growth/skills/reset", { branch }),
   recordQuote: (payload) => request("POST", "/api/economy/quotes", payload),
   shopStatus: () => request("GET", "/api/economy/shop-status"),
   raids: (limit = 40) => request("GET", `/api/economy/raids?limit=${encodeURIComponent(limit)}`),

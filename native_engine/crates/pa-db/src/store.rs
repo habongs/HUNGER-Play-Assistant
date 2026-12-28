@@ -19,7 +19,7 @@ use crate::recommend::{
     evaluate_item, localize_hover_verdict, EvalInput, ItemEvaluation, QuestNeedDetail,
 };
 
-pub const ENGINE_VERSION: &str = "4.8.7-native";
+pub const ENGINE_VERSION: &str = "4.8.8-native";
 pub const FEEDBACK_EMAIL: &str = "gasigogi14@gmail.com";
 pub const FEEDBACK_DISCORD: &str = "thirty30.";
 
@@ -5657,6 +5657,15 @@ impl NativeStore {
     }
 
     pub fn set_skill_ranks_batch(&self, scanned: &[(String, i64)], monotonic: bool) -> usize {
+        self.set_skill_ranks_batch_with_exact_zeros(scanned, &HashSet::new(), monotonic)
+    }
+
+    pub fn set_skill_ranks_batch_with_exact_zeros(
+        &self,
+        scanned: &[(String, i64)],
+        exact_zeros: &HashSet<String>,
+        monotonic: bool,
+    ) -> usize {
         if scanned.is_empty() {
             return 0;
         }
@@ -5665,7 +5674,7 @@ impl NativeStore {
         let mut updated = 0usize;
         for (sid, rk) in scanned {
             let mut next_rk = (*rk).max(0);
-            if monotonic {
+            if monotonic && !(next_rk == 0 && exact_zeros.contains(sid)) {
                 if let Some(&old_rk) = prev.get(sid) {
                     if old_rk > next_rk {
                         next_rk = old_rk;
@@ -5685,6 +5694,46 @@ impl NativeStore {
             self.bump_revision();
         }
         updated
+    }
+
+    pub fn reset_user_skill_ranks(&self, branch: Option<&str>) -> usize {
+        let pid = self.active_profile().profile_id;
+        let br_clean = branch.map(|s| s.trim().to_lowercase()).unwrap_or_default();
+        let deleted = if br_clean.is_empty() {
+            self.conn
+                .execute("DELETE FROM HA_UserSkill WHERE profile_id=?1", params![pid])
+                .unwrap_or(0)
+        } else {
+            let mut sids: Vec<String> = Vec::new();
+            for key in ["seed_skills", "all_tree_skills"] {
+                if let Some(arr) = self.bundle.growth_seed.get(key).and_then(Value::as_array) {
+                    for sk in arr {
+                        if sk.get("branch").and_then(Value::as_str) == Some(br_clean.as_str()) {
+                            if let Some(sid) = sk.get("skill_id").and_then(Value::as_str) {
+                                if !sids.iter().any(|x| x == sid) {
+                                    sids.push(sid.to_string());
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            let mut cnt = 0usize;
+            for sid in sids {
+                cnt += self
+                    .conn
+                    .execute(
+                        "DELETE FROM HA_UserSkill WHERE profile_id=?1 AND skill_id=?2",
+                        params![pid, sid],
+                    )
+                    .unwrap_or(0);
+            }
+            cnt
+        };
+        if deleted > 0 {
+            self.bump_revision();
+        }
+        deleted
     }
 
     pub fn set_equipped_professions_list(&self, profs: &[(String, i64)]) {
@@ -6805,6 +6854,24 @@ mod tests {
         let (sq2, _, tt2, _) = store.load_all_learned_vision_blobs();
         assert!(!sq2.contains("ID_Test_A"));
         assert!(!tt2.contains("ID_Test_A"));
+
+        // 5. Exact-zero confirmation heals phantom scanned ranks even under monotonic=true,
+        //    and `reset_user_skill_ranks` wipes scanned ranks cleanly (branch-scoped or all)
+        store.set_skill_ranks_batch(&[("sk_t1".into(), 4), ("sk_t7".into(), 1)], true);
+        let pid = store.active_profile().profile_id;
+        assert_eq!(store.user_skill_ranks_map(pid).get("sk_t1").copied(), Some(4));
+        // Non-exact 0 stays protected by monotonic=true
+        store.set_skill_ranks_batch_with_exact_zeros(&[("sk_t1".into(), 0)], &HashSet::new(), true);
+        assert_eq!(store.user_skill_ranks_map(pid).get("sk_t1").copied(), Some(4));
+        // Confirmed exact 0/M heals phantom 4 -> 0 automatically
+        let mut ez = HashSet::new();
+        ez.insert("sk_t1".to_string());
+        store.set_skill_ranks_batch_with_exact_zeros(&[("sk_t1".into(), 0)], &ez, true);
+        assert_eq!(store.user_skill_ranks_map(pid).get("sk_t1").copied(), Some(0));
+        // Full reset clears remaining scanned rows
+        let cleared = store.reset_user_skill_ranks(None);
+        assert!(cleared >= 1);
+        assert!(store.user_skill_ranks_map(pid).is_empty());
 
         drop(store);
         let _ = std::fs::remove_dir_all(&tmp_dir);

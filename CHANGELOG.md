@@ -1,5 +1,17 @@
 # 변경 이력
 
+## v4.8.8-native (숙련 `0/M` 타일 오인식·가짜 만렙 제거 · `할당 0pt`/티어 잠금 가드 & `0/M` 자가치유 · 1클릭 스캔 스킬 초기화 & 직업 `[` 자동 저장 안내 명확화) — 2026-12-28
+
+- **안 찍은 `0/M` 숙련 타일 가짜 랭크(`1~5`/`5/5`) 원천 차단 (`native_engine/crates/pa-vision/src/growth_scan.rs`)**:
+  - `match_badge_digit_glyph()`에서 고채도 일러스트/따뜻한 테두리(`is_invested`)일 때 `0` 매칭을 금지하던 분기(`if is_invested && d == 0 { continue; }`)를 제거하고, `'4'` 가로막대가 없는 속빈 `'0'`은 항상 `0`으로 판정하도록 수정했습니다.
+  - `classify_mastery_tile()`에서 숫자 검출 실패 시 `gold_ratio >= 0.20`만으로 `max_rank`(`5/5`)를 임의 생성하던 폴백을 삭제하고, 색상/글리프 불일치 시 4× 반전 `N/M` WinRT OCR로 교차 검증해 명시적 `0/M`이 색상 추정보다 최우선하도록 개선했습니다(단위 테스트 `colorful_uninvested_zero_tile_never_fabricates_positive_or_max_rank` 추가).
+- **`할당 포인트 0pt`/티어 잠금 가드 & `0/M` 확정 시 자동 하향 자가치유 (`pa-vision/src/growth_scan.rs`, `pa-db/src/store.rs`)**:
+  - 알려진 계열 `allocated_points`가 `0pt`이거나 상위 티어 요구 포인트 미만일 때 비프레스티지 스킬의 가짜 양수 랭크 저장을 원천 차단했습니다.
+  - `store.set_skill_ranks_batch_with_exact_zeros()`를 도입해 빨간 자물쇠·확정 `0/M` OCR/속빈 `'0'` 타일은 일반 `[` 스캔(`monotonic=true`)에서도 기존 잘못 저장된 랭크를 `0`으로 자동 하향 정정합니다.
+- **1클릭 스캔 스킬 초기화 API/UI & 직업 `[` 자동 저장 완료 토스트 명확화 (`pa-db/src/store.rs`, `pa-app/src/http_api.rs`, `web_ui/{api.js,views/growth_view.js,mastery_planner_ui.js,i18n.js}`)**:
+  - `POST /api/growth/skills/reset`(`store.reset_user_skill_ranks`) 및 웹 `캐릭터 & 성장`·`숙련 플래너` 1클릭 `🧹 스캔된 인게임 스킬 초기화` 버튼(4개국어)을 추가했습니다.
+  - 직업 `[` 스캔 결과 토스트에 영문 키 대신 선언적 한글 직업명과 `"직업 N개 자동 저장 완료 (별도 저장 불필요): ..."` 문구를 표시하고, 웹 직업 패널 안내도 수동 수정용임을 명확히 표기했습니다.
+
 ## v4.8.7-native (클린 PC 원정 지도 3종 EXE 내장·자동 구체화 — 404 깨진 지도 & 인게임 `M` 지도 감지 복구) — 2026-12-28
 
 - **원정 지도 3종(`자크 다리`·`사를라 농장`·`어두운 숲`) 빌드 스테이징 & 단일 `PlayAssistant.exe` 내장 (`build_tools/build_native_exe.py`, `native_engine/crates/pa-app/build.rs`)**:

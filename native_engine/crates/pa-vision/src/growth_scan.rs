@@ -1092,14 +1092,18 @@ fn match_badge_digit_glyph(crop: &[u8], nw: usize, nh: usize, max_rank: i64, is_
         *v *= vinv;
     }
 
-    // Evaluate all valid digits `0..=max_rank` on glyph shape so low-saturation sepia/crimson/steel tiles
-    // (`arms` / `martial`) are never forced to `0` when their badge clearly displays `1..5`!
+    // Even when a tile has colorful artwork (`is_invested == true`), an unmistakable hollow `'0'`
+    // without a `'4'` crossbar MUST be recognized as `0` instead of forced into `1..5`!
+    let crossbar4: f32 = b[7 * 8..9 * 8].iter().sum::<f32>() / 16.0;
+    if hollow_zero && ctr_ratio <= 0.24 && !(max_rank >= 4 && crossbar4 >= 0.72) {
+        return Some(0);
+    }
+
+    // Evaluate all valid digits `0..=max_rank` on glyph shape so neither low-saturation combat
+    // tiles (`1..5`) nor high-saturation uninvested tiles (`0`) are biased by border/art color!
     let mut best: Option<(f32, i64)> = None;
     for &(d, rows) in &DIGIT_PATTERNS_12X8 {
         if d > max_rank.min(5) {
-            continue;
-        }
-        if is_invested && d == 0 {
             continue;
         }
         if !is_invested && hollow_zero && ctr_ratio <= 0.26 && d != 0 {
@@ -1154,10 +1158,16 @@ fn match_badge_digit_glyph(crop: &[u8], nw: usize, nh: usize, max_rank: i64, is_
     best.map(|(_, d)| d)
 }
 
-/// Classify a single Mastery sub-tree tile `(rank_opt, selection_ring_ratio, valid_tile)`.
-fn classify_mastery_tile(tile_bgr: &[u8], tw: usize, th: usize, max_rank: i64) -> (Option<i64>, f32, bool) {
+/// Classify a single Mastery sub-tree tile
+/// `(rank_opt, selection_ring_ratio, valid_tile, exact_zero_confirmed)`.
+fn classify_mastery_tile(
+    tile_bgr: &[u8],
+    tw: usize,
+    th: usize,
+    max_rank: i64,
+) -> (Option<i64>, f32, bool, bool) {
     if tw < 32 || th < 32 || tile_bgr.len() < tw * th * 3 {
-        return (None, 0.0, false);
+        return (None, 0.0, false, false);
     }
     let bw = ((tw as f32 * 0.06).round() as usize).clamp(4, 8);
     let sel_bw = (bw / 2).max(2);
@@ -1203,7 +1213,7 @@ fn classify_mastery_tile(tile_bgr: &[u8], tw: usize, th: usize, max_rank: i64) -
     let p90 = ring_v.get((ring_v.len() * 9) / 10).copied().unwrap_or(0) as f32;
     let p15 = all_v.get((all_v.len() * 15) / 100).copied().unwrap_or(0) as f32;
     if (p90 - p15) < 16.0 {
-        return (None, 0.0, false);
+        return (None, 0.0, false, false);
     }
 
     let gold_ratio = gold_cnt as f32 / (ring_n.max(1) as f32);
@@ -1228,11 +1238,12 @@ fn classify_mastery_tile(tile_bgr: &[u8], tw: usize, th: usize, max_rank: i64) -
             }
         }
         if tr_n > 0 && (red_cnt as f32 / tr_n as f32) >= 0.035 {
-            return (Some(0), sel_ratio, true);
+            return (Some(0), sel_ratio, true, true);
         }
     }
 
     // Bottom-right white `N/M` badge numerator (`x = 54%..97% tw`, `y = 72%..97% th`)
+    let mut glyph_rk: Option<i64> = None;
     let bx0 = (tw * 54) / 100;
     let bx1 = ((tw * 97) / 100).min(tw);
     let by0 = (th * 72) / 100;
@@ -1305,41 +1316,51 @@ fn classify_mastery_tile(tile_bgr: &[u8], tw: usize, th: usize, max_rank: i64) -
                 sub[r * nw..(r + 1) * nw].copy_from_slice(&white[(ny + r) * bw_b + nx..(ny + r) * bw_b + nx + nw]);
             }
             if let Some(d) = match_badge_digit_glyph(&sub, nw, nh, max_rank, is_invested) {
-                return (Some(d.min(max_rank)), sel_ratio, true);
+                glyph_rk = Some(d.min(max_rank));
             }
         }
     }
 
-    // Tight 4x inverted badge OCR fallback before falling back to 0 on low-saturation invested tiles!
-    if let Some(bbgr) = crop_bgr(tile_bgr, tw, th, tw * 52 / 100, th * 70 / 100, tw * 46 / 100, th * 28 / 100) {
-        let bw2 = tw * 46 / 100;
-        let bh2 = th * 28 / 100;
-        let bg = bgr_to_gray(&bbgr, bw2, bh2);
-        let (inv, uw, uh) = gray_inverted_stretched_bgr(&bg, bw2, bh2, 4, 180, 10);
-        if let Ok(lines) = recognize_bgr_winrt_lines(&inv, uw, uh, "en-US") {
-            let joined = lines.join(" ");
-            if let Ok(re) = Regex::new(r"(\d)\s*/\s*(\d)") {
-                if let Some(cap) = re.captures(&joined) {
-                    let cv = cap[1].parse::<i64>().unwrap_or(-1);
-                    let mv = cap[2].parse::<i64>().unwrap_or(-1);
-                    if mv == max_rank && (0..=max_rank).contains(&cv) {
-                        return (Some(cv), sel_ratio, true);
+    // Fast path: clearly uninvested tile reading `0`
+    if glyph_rk == Some(0) && !is_invested {
+        return (Some(0), sel_ratio, true, true);
+    }
+
+    // Tight 4x inverted `N/M` OCR verification whenever glyph matching missed OR color/glyph disagree
+    // OR a positive rank lacks a strong invested gold border — explicit `0/M` OCR ALWAYS wins over color!
+    let need_ocr_verify = glyph_rk.is_none()
+        || (glyph_rk == Some(0) && is_invested)
+        || glyph_rk.is_some_and(|v| v > 0 && (!is_invested || (r_sat < 68.0 && gold_ratio < 0.28)));
+    if need_ocr_verify {
+        if let Some(bbgr) = crop_bgr(tile_bgr, tw, th, tw * 52 / 100, th * 70 / 100, tw * 46 / 100, th * 28 / 100) {
+            let bw2 = tw * 46 / 100;
+            let bh2 = th * 28 / 100;
+            let bg = bgr_to_gray(&bbgr, bw2, bh2);
+            let (inv, uw, uh) = gray_inverted_stretched_bgr(&bg, bw2, bh2, 4, 180, 10);
+            if let Ok(lines) = recognize_bgr_winrt_lines(&inv, uw, uh, "en-US") {
+                let joined = lines.join(" ");
+                if let Ok(re) = Regex::new(r"(\d)\s*/\s*(\d)") {
+                    if let Some(cap) = re.captures(&joined) {
+                        let cv = cap[1].parse::<i64>().unwrap_or(-1);
+                        let mv = cap[2].parse::<i64>().unwrap_or(-1);
+                        if mv == max_rank && (0..=max_rank).contains(&cv) {
+                            return (Some(cv), sel_ratio, true, cv == 0);
+                        }
                     }
                 }
             }
         }
     }
 
-    if gold_ratio >= 0.20 {
-        return (Some(max_rank), sel_ratio, true);
+    if let Some(d) = glyph_rk {
+        return (Some(d), sel_ratio, true, d == 0);
     }
+
+    // NEVER fabricate `max_rank` (`5/5`) purely from warm border pixels when no digit was readable!
     if !is_invested {
-        return (Some(0), sel_ratio, true);
+        return (Some(0), sel_ratio, true, false);
     }
-    if max_rank <= 1 {
-        return (Some(1), sel_ratio, true);
-    }
-    (None, sel_ratio, true)
+    (None, sel_ratio, true, false)
 }
 
 /// 2nd-stage Mastery rank verifier using right-panel description arrow (`15% → 20%`)
@@ -1885,18 +1906,32 @@ pub fn scan_and_persist_growth_screen_with_boxes(
         if prof_ctx {
             prof_hits.sort_by_key(|(_, lv, y)| (std::cmp::Reverse(*lv), *y));
             let chosen: Vec<(String, i64)> = prof_hits.into_iter().take(2).map(|(k, l, _)| (k, l)).collect();
+            let prof_meta_map = store
+                .bundle
+                .profession_and_cosmetics
+                .get("professions")
+                .and_then(Value::as_object);
+            let prof_disp = |k: &str| -> String {
+                prof_meta_map
+                    .and_then(|m| m.get(k))
+                    .and_then(|v| v.get("short_ko").or_else(|| v.get("name_ko")))
+                    .and_then(Value::as_str)
+                    .map(String::from)
+                    .unwrap_or_else(|| k.to_string())
+            };
             if persist {
                 store.set_equipped_professions_list(&chosen);
                 for (pk, lv) in &chosen {
-                    updates.push(format!("{pk} Lv.{lv} 동기화"));
+                    updates.push(format!("{} Lv.{lv} 자동 저장", prof_disp(pk)));
                 }
             }
             let gstate = store.build_full_growth_json();
             let desc = chosen
                 .iter()
-                .map(|(k, l)| format!("{k} Lv.{l}"))
+                .map(|(k, l)| format!("{} Lv.{l}", prof_disp(k)))
                 .collect::<Vec<_>>()
                 .join(" + ");
+            let n_chosen = chosen.len();
             return NativeGrowthScanResult {
                 screen_kind: "profession".into(),
                 detected_branch: None,
@@ -1911,7 +1946,7 @@ pub fn scan_and_persist_growth_screen_with_boxes(
                 scanned_professions: chosen,
                 scanned_skill_ranks: HashMap::new(),
                 updates_applied: updates,
-                status_message: format!("직업 슬롯 동기화 완료: {desc}"),
+                status_message: format!("직업 {n_chosen}개 자동 저장 완료 (별도 저장 불필요): {desc}"),
                 growth_state: gstate,
                 cosmetic_detail: None,
             };
@@ -2060,13 +2095,13 @@ pub fn scan_and_persist_growth_screen_with_boxes(
 
             // Pre-classify tiles & check bright selection ring anchor
             let mut best_sel: Option<(f32, usize, ScreenRect)> = None;
-            let mut raw_tile_cls: Vec<Vec<(Option<i64>, f32, bool)>> = Vec::with_capacity(tile_rows.len());
+            let mut raw_tile_cls: Vec<Vec<(Option<i64>, f32, bool, bool)>> = Vec::with_capacity(tile_rows.len());
             for (ri, rboxes) in tile_rows.iter().enumerate() {
                 let mut r_vec = Vec::with_capacity(rboxes.len());
                 for rc in rboxes {
                     let cls = crop_bgr(bgr, w, h, rc.x as usize, rc.y as usize, rc.w as usize, rc.h as usize)
                         .map(|tb| classify_mastery_tile(&tb, rc.w as usize, rc.h as usize, 5))
-                        .unwrap_or((None, 0.0, false));
+                        .unwrap_or((None, 0.0, false, false));
                     if cls.2 && best_sel.is_none_or(|(bs, _, _)| cls.1 > bs) {
                         best_sel = Some((cls.1, ri, *rc));
                     }
@@ -2100,6 +2135,7 @@ pub fn scan_and_persist_growth_screen_with_boxes(
 
             let mut node_boxes: HashMap<String, ScreenRect> = HashMap::new();
             let mut scanned_ranks: HashMap<String, i64> = HashMap::new();
+            let mut exact_zeros: HashSet<String> = HashSet::new();
 
             for (ri, rboxes) in tile_rows.iter().enumerate() {
                 let tier = tier_nums.get(ri).copied().unwrap_or(ri as i64 + 1);
@@ -2152,19 +2188,23 @@ pub fn scan_and_persist_growth_screen_with_boxes(
                     let Some(sid) = sid_opt else { continue };
                     let Some(sk) = all_skills.get(&sid) else { continue };
                     let max_r = sk.get("max_rank").and_then(Value::as_i64).unwrap_or(5);
-                    let (rk_opt, _, valid) = if max_r == 5 {
+                    let (rk_opt, _, valid, is_exact_zero) = if max_r == 5 {
                         raw_tile_cls[ri][ci]
                     } else {
                         crop_bgr(bgr, w, h, rc.x as usize, rc.y as usize, rc.w as usize, rc.h as usize)
                             .map(|tb| classify_mastery_tile(&tb, rc.w as usize, rc.h as usize, max_r))
-                            .unwrap_or((None, 0.0, false))
+                            .unwrap_or((None, 0.0, false, false))
                     };
                     if !valid {
                         continue;
                     }
                     node_boxes.insert(sid.clone(), *rc);
                     if let Some(rk) = rk_opt {
-                        scanned_ranks.insert(sid, rk.clamp(0, max_r));
+                        let clamped = rk.clamp(0, max_r);
+                        if clamped == 0 && is_exact_zero {
+                            exact_zeros.insert(sid.clone());
+                        }
+                        scanned_ranks.insert(sid, clamped);
                     }
                 }
             }
@@ -2179,8 +2219,12 @@ pub fn scan_and_persist_growth_screen_with_boxes(
                                 if sel_r >= 0.12 {
                                     node_boxes.insert(hsid.clone(), h_rc);
                                     if let Some(tb) = crop_bgr(bgr, w, h, h_rc.x as usize, h_rc.y as usize, h_rc.w as usize, h_rc.h as usize) {
-                                        if let (Some(rk), _, true) = classify_mastery_tile(&tb, h_rc.w as usize, h_rc.h as usize, max_r) {
-                                            scanned_ranks.insert(hsid.clone(), rk.clamp(0, max_r));
+                                        if let (Some(rk), _, true, is_ez) = classify_mastery_tile(&tb, h_rc.w as usize, h_rc.h as usize, max_r) {
+                                            let clamped = rk.clamp(0, max_r);
+                                            if clamped == 0 && is_ez {
+                                                exact_zeros.insert(hsid.clone());
+                                            }
+                                            scanned_ranks.insert(hsid.clone(), clamped);
                                         }
                                     }
                                 }
@@ -2189,9 +2233,44 @@ pub fn scan_and_persist_growth_screen_with_boxes(
                         let right_desc = right_boxes.iter().map(|b| b.text.as_str()).collect::<Vec<_>>().join(" ");
                         let scaling_map = store.bundle.growth_seed.get("skill_per_rank_scaling").and_then(Value::as_object);
                         if let Some(desc_rk) = infer_rank_from_right_description(hsid, &right_desc, max_r, scaling_map) {
-                            scanned_ranks.insert(hsid.clone(), desc_rk.clamp(0, max_r));
+                            let clamped = desc_rk.clamp(0, max_r);
+                            if clamped > 0 {
+                                exact_zeros.remove(hsid);
+                            }
+                            scanned_ranks.insert(hsid.clone(), clamped);
                         }
                     }
+                }
+            }
+
+            // Guard against phantom positive ranks using known branch allocated_points & tier gates!
+            let active_pid = store.active_profile().profile_id;
+            let known_branch_alloc = store
+                .get_branch_allocated_points(active_pid)
+                .get(br)
+                .copied();
+            let (_, prestige_kept_vec) = store.get_prestige_state(active_pid);
+            let prestige_kept_set: HashSet<String> = prestige_kept_vec.into_iter().collect();
+            if let Some(alloc_pts) = known_branch_alloc {
+                let mut guarded = 0usize;
+                for (sid, rk) in scanned_ranks.iter_mut() {
+                    if *rk <= 0 || prestige_kept_set.contains(sid) {
+                        continue;
+                    }
+                    let tier_n = all_skills
+                        .get(sid)
+                        .and_then(|v| v.get("tier"))
+                        .and_then(Value::as_i64)
+                        .unwrap_or(1);
+                    let need_bp = (tier_n - 1).max(0) * 5;
+                    if alloc_pts == 0 || alloc_pts < need_bp {
+                        *rk = 0;
+                        exact_zeros.insert(sid.clone());
+                        guarded += 1;
+                    }
+                }
+                if guarded > 0 {
+                    updates.push(format!("할당 {alloc_pts}pt 기준 미투자 {guarded}종 오판 차단"));
                 }
             }
 
@@ -2204,19 +2283,29 @@ pub fn scan_and_persist_growth_screen_with_boxes(
                     }
                 }
                 let rank_vec: Vec<(String, i64)> = scanned_ranks.iter().map(|(k, &v)| (k.clone(), v)).collect();
-                let chg = store.set_skill_ranks_batch(&rank_vec, monotonic_ranks && !body_text.contains("초기화하시겠습니까"));
+                let chg = store.set_skill_ranks_batch_with_exact_zeros(
+                    &rank_vec,
+                    &exact_zeros,
+                    monotonic_ranks && !body_text.contains("초기화하시겠습니까"),
+                );
                 if chg > 0 {
-                    updates.push(format!("스킬 {chg}종 랭크 갱신"));
+                    updates.push(format!("스킬 {chg}종 랭크 동기화"));
                 }
             }
 
+            let pos_cnt = scanned_ranks.values().filter(|&&v| v > 0).count();
             let gstate = store.build_full_growth_json();
             let br_ko = branch_defs
                 .iter()
                 .find(|(bk, _, _)| bk == br)
                 .map(|(_, ko, _)| ko.as_str())
                 .unwrap_or(br.as_str());
-            let bname = gstate["mastery_plan"]["build_name"].as_str().unwrap_or("");
+            let bname = gstate["mastery_plan"]["build_name"].as_str().unwrap_or("미설정");
+            let upd_suffix = if updates.is_empty() {
+                String::new()
+            } else {
+                format!(" · {}", updates.join(" / "))
+            };
             return NativeGrowthScanResult {
                 screen_kind: "mastery_branch".into(),
                 detected_branch: Some(br.clone()),
@@ -2231,7 +2320,7 @@ pub fn scan_and_persist_growth_screen_with_boxes(
                 scanned_professions: Vec::new(),
                 scanned_skill_ranks: scanned_ranks,
                 updates_applied: updates,
-                status_message: format!("[{br_ko}] 타일 스캔 완료 · {bname}"),
+                status_message: format!("[{br_ko}] 타일 스캔 완료 (투자 {pos_cnt}종 · {bname}){upd_suffix}"),
                 growth_state: gstate,
                 cosmetic_detail: None,
             };
@@ -2371,5 +2460,98 @@ pub fn scan_and_persist_growth_screen_with_boxes(
         status_message: "현재 활성 아키타입 성장 로드맵 요약 표시 (숙련·경험치·능력·직업·외형·샤토 제작 탭에서 [ 키로 정밀 스캔)".into(),
         growth_state: gstate,
         cosmetic_detail: None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn colorful_uninvested_zero_tile_never_fabricates_positive_or_max_rank() {
+        let (tw, th) = (96usize, 96usize);
+        // 1) Colorful artwork (`art_s > 90`) + warm golden border (`gold_ratio > 0.4`) with clear hollow `'0'` badge
+        let mut bgr = vec![0u8; tw * th * 3];
+        for r in 0..th {
+            for c in 0..tw {
+                let o = (r * tw + c) * 3;
+                if r < 6 || r >= th - 6 || c < 6 || c >= tw - 6 {
+                    // Warm gold border (B=30, G=165, R=210)
+                    bgr[o] = 30;
+                    bgr[o + 1] = 165;
+                    bgr[o + 2] = 210;
+                } else {
+                    // Saturated colorful interior artwork (B=30, G=120, R=180)
+                    bgr[o] = 30;
+                    bgr[o + 1] = 120;
+                    bgr[o + 2] = 180;
+                }
+            }
+        }
+        // Dark badge background box in bottom-right (`x=52..94, y=68..94`)
+        for r in 68..94 {
+            for c in 52..94 {
+                let o = (r * tw + c) * 3;
+                bgr[o] = 18;
+                bgr[o + 1] = 18;
+                bgr[o + 2] = 18;
+            }
+        }
+        // Draw crisp white hollow `'0'` numerator inside `(bx0=51..93, by0=69..93)` -> mid_x ~ 42% of badge box
+        let ox = 66usize;
+        let oy = 73usize;
+        for dr in 0..10usize {
+            for dc in 0..7usize {
+                let is_ring = dr == 0 || dr == 9 || dc == 0 || dc == 6;
+                if is_ring {
+                    let o = ((oy + dr) * tw + (ox + dc)) * 3;
+                    bgr[o] = 245;
+                    bgr[o + 1] = 245;
+                    bgr[o + 2] = 245;
+                }
+            }
+        }
+        let (rk, _, valid, exact_zero) = classify_mastery_tile(&bgr, tw, th, 5);
+        assert!(valid, "tile should be detected as valid");
+        assert_eq!(rk, Some(0), "colorful 0/5 tile with hollow '0' must NEVER be forced to 1..5!");
+        assert!(exact_zero, "hollow '0' must mark exact_zero=true for downward self-healing");
+
+        // 2) Warm golden border with NO readable badge digit must return None (NEVER fabricate 5/5 max_rank!)
+        for r in 68..94 {
+            for c in 52..94 {
+                let o = (r * tw + c) * 3;
+                bgr[o] = 18;
+                bgr[o + 1] = 18;
+                bgr[o + 2] = 18;
+            }
+        }
+        let (rk_nodigit, _, valid2, _) = classify_mastery_tile(&bgr, tw, th, 5);
+        assert!(valid2);
+        assert_eq!(rk_nodigit, None, "unreadable warm-border tile must return None instead of fabricating max_rank=5!");
+
+        // 3) Locked crimson padlock tile on dark grey tile -> Some(0), exact_zero=true
+        let mut locked = vec![40u8; tw * th * 3];
+        for r in 0..th {
+            for c in 0..tw {
+                let o = (r * tw + c) * 3;
+                if r < 5 || r >= th - 5 || c < 5 || c >= tw - 5 {
+                    locked[o] = 105;
+                    locked[o + 1] = 105;
+                    locked[o + 2] = 105;
+                }
+            }
+        }
+        for r in 10..24 {
+            for c in 72..86 {
+                let o = (r * tw + c) * 3;
+                locked[o] = 25;
+                locked[o + 1] = 35;
+                locked[o + 2] = 210;
+            }
+        }
+        let (rk_lock, _, valid3, ez_lock) = classify_mastery_tile(&locked, tw, th, 5);
+        assert!(valid3);
+        assert_eq!(rk_lock, Some(0));
+        assert!(ez_lock);
     }
 }

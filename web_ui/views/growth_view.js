@@ -111,6 +111,7 @@ export function renderGrowthView(root, ctx) {
       </div>
       <div class="toolbar" style="gap:8px; flex-wrap:wrap">
         <button type="button" class="btn btn-ghost btn-sm" id="btn-save-branch-alloc">5계열 할당 포인트 저장</button>
+        <button type="button" class="btn btn-ghost btn-sm" id="btn-reset-scanned-skills" style="color:var(--red)" title="잘못 스캔된 인게임 스킬 랭크 기록(현N)을 모두 0으로 초기화합니다">🧹 스캔된 인게임 스킬 초기화</button>
         <span class="muted" style="font-size:11.5px">세부 스킬은 각 계열 탭 안에서 <kbd>[</kbd> 키를 누르거나 <strong>5. 숙련 플래너</strong>에서 직접 입력할 수 있습니다.</span>
       </div>
     </div>
@@ -846,7 +847,7 @@ export function renderGrowthView(root, ctx) {
     <div class="panel" style="margin-bottom:14px">
       <div class="panel-header">
         <h2 class="panel-title">내 직업 (2슬롯 · 채집 + 제작) & 재료 연동</h2>
-        <span class="muted" style="font-size:12px">인게임 직업 탭 <kbd>[</kbd> 자동 스캔 · 설정에서 제작 재료 자동 보호 가능</span>
+        <span class="muted" style="font-size:12px">인게임 직업 탭 <kbd>[</kbd> 키 한 번이면 자동 저장·반영됩니다 (아래 버튼은 수동 수정용)</span>
       </div>
       ${profListHtml}
       <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(260px, 1fr)); gap:8px; margin-top:10px">
@@ -930,6 +931,17 @@ export function renderGrowthView(root, ctx) {
       const res = await api.saveBranchAllocated({ branches });
       state.growth = res.growth;
       toast("5계열 할당 포인트를 저장했습니다.");
+      renderView();
+    } catch (err) {
+      toast(err.message, "err");
+    }
+  });
+
+  root.querySelector("#btn-reset-scanned-skills")?.addEventListener("click", async () => {
+    try {
+      const res = await api.resetScannedSkills("");
+      state.growth = res.growth;
+      toast(`스캔된 인게임 스킬 기록 ${res.cleared_count ?? 0}건을 0으로 초기화했습니다.`);
       renderView();
     } catch (err) {
       toast(err.message, "err");

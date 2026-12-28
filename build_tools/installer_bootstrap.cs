@@ -1,4 +1,4 @@
-// Native Win32/.NET Single-File Dark Tactical Setup & Prerequisite Bootstrapper (v4.8.7)
+// Native Win32/.NET Single-File Dark Tactical Setup & Prerequisite Bootstrapper (v4.8.8)
 // Multi-language (KO / EN / ZH-CN / JA), Port 39421 (with legacy 4173 upgrade handoff).
 // Compiles directly with built-in Windows .NET Framework 4.x csc.exe (C# 5 compatible, zero external SDKs).
 
@@ -22,8 +22,8 @@ using Microsoft.Win32;
 [assembly: AssemblyDescription("Play Assistant Single-File Installer & Prerequisite Bootstrapper")]
 [assembly: AssemblyCompany("Play Assistant Local Project")]
 [assembly: AssemblyProduct("Play Assistant")]
-[assembly: AssemblyVersion("4.8.7.0")]
-[assembly: AssemblyFileVersion("4.8.7.0")]
+[assembly: AssemblyVersion("4.8.8.0")]
+[assembly: AssemblyFileVersion("4.8.8.0")]
 
 namespace PlayAssistantInstaller
 {
@@ -37,7 +37,7 @@ namespace PlayAssistantInstaller
         public bool AutoInstallOcr = true;
         public bool LaunchAfterInstall = true;
         public string InstallDir = "";
-        public string AppVersion = "4.8.7";
+        public string AppVersion = "4.8.8";
         public int Port = 39421;
         public int LegacyPort = 4173;
         public string UiLanguage = "";
@@ -319,17 +319,17 @@ namespace PlayAssistantInstaller
                 Assembly asm = Assembly.GetExecutingAssembly();
                 using (Stream s = asm.GetManifestResourceStream(VersionResourceName))
                 {
-                    if (s == null) return "4.8.7";
+                    if (s == null) return "4.8.8";
                     using (StreamReader sr = new StreamReader(s, Encoding.UTF8))
                     {
                         string v = sr.ReadToEnd().Trim();
-                        return string.IsNullOrEmpty(v) ? "4.8.7" : v;
+                        return string.IsNullOrEmpty(v) ? "4.8.8" : v;
                     }
                 }
             }
             catch
             {
-                return "4.8.7";
+                return "4.8.8";
             }
         }
 

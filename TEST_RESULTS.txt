@@ -1209,3 +1209,23 @@ PASS: Standalone Packaging, 4-Pack CLI Smoke & Live Deployed Port 39421 Verifica
 - Live Installed Port `39421`: `GET /api/health` -> `version=4.8.7-native, port=39421`; `GET /api/maps/{jacques_bridge,sarlat_farm,sombre_forest}/pins` (`has_image=True`, `image_url=/api/maps/<id>/image?v=4.8.7-native`) and image binary endpoints all `200 OK`.
 NOT YET LIVE-VERIFIED ON EXTERNAL CLEAN USER PC:
 - External user clean-PC visual check of `퀘스트 & 지도` Web UI and live in-game `M` `MapAutoDetector` zoom/pan tracking using materialized JPEG references.
+
+v4.8.8-native — Mastery `0/M` Anti-Fabrication & Exact-Zero Self-Healing, Branch `allocated_points` Guard, 1-Click Scanned Skills Reset & Clear Profession Auto-Save Toast Verification (2026-12-28 KST)
+PASS: 7-Crate Pure-Rust Release Tests (`0` errors, `0` warnings, `0` forbidden game-domain words):
+- `cargo test --release --manifest-path native_engine/Cargo.toml`: **44/44 Rust release tests & benchmarks PASS** (`pa-app` 4/4, `pa-capture` 1/1, `pa-compositor` 3/3, `pa-db` 17/17, `pa-vision` 19/19 [16 unit + 3 bench]).
+  * `pa-vision` NEW `growth_scan::tests::colorful_uninvested_zero_tile_never_fabricates_positive_or_max_rank`: verified colorful-artwork/warm-border `0/5` hollow-zero tile returns `Some(0)` with `exact_zero=true`, warm-border unreadable tile returns `None` (NEVER fabricates `5/5`), and locked crimson-padlock tile returns `Some(0)` with `exact_zero=true`.
+  * `pa-db` EXPANDED `store::tests::test_blank_default_mastery_prestige_allocated_and_starter_icons`: verified `set_skill_ranks_batch_with_exact_zeros` heals phantom `4 -> 0` on confirmed `exact_zero` while keeping non-exact monotonic protection, and `reset_user_skill_ranks` clears scanned rows cleanly.
+PASS: Python, Phase C Clean-PC Binary & Isolated Reset API E2E Suites (`17/17 PASS` + Headless Reset E2E):
+- `python -m compileall -q -l .`: PASS.
+- `test_v480_i18n_port_and_feedback` (6/6 — C# installer `4.8.8` `--self-test` PASS), `test_native_sidecar_engine` (4/4 — 0 forbidden game-domain words across all `.rs` files), `test_schema` (2/2): **12/12 PASS**.
+- `test_phase_c_pure_native_engine` against freshly built `dist/PlayAssistant.exe`: **5/5 PASS** (`11.335 s`, including empty-dir 3-map embedded JPEG E2E).
+- Isolated Headless HTTP E2E (`--headless --port 39497 --db <temp>`): `PATCH /api/growth/skill` (`5`) -> `POST /api/growth/skills/reset` -> `cleared=1`, `post=null`, `ok=True` (zero modification to real live user DB).
+PASS: Standalone Packaging, 4-Pack CLI Smoke & Live Deployed Port 39421 Verification:
+- `dist/PlayAssistant.exe`: **9.96 MB** (`10,448,896 bytes`, `< 10 MB` budget, SHA-256 `2260910E7C03ABBAD0E0681ADE124FD78469B815A15F3BBE80C926FC1E696E40`, `version = "4.8.8-native"`).
+- `dist/PlayAssistant_Native_Setup.exe`: **6.10 MB** (`6,399,488 bytes`, SHA-256 `B466EEE96F53F5EA2CC2DEA23403B61FCCEC915D0996C19D595FFC146B32BBCA`).
+- `dist/Uninstall_PlayAssistant.exe`: **0.04 MB** (`45,056 bytes`, SHA-256 `C2677DA280C86F1292A4F6163ACE5303EE1992CE8B612315BF871F348D0C0892`).
+- `dist/PlayAssistant_v4.8.8_Release.zip`: **12.14 MB** (`12,729,294 bytes`, SHA-256 `6C698267C51355346AD3EA8EE6A35BAD19AA7F9C5C9EFB00CA8B49AC27897592`; 5 audited public files).
+- Isolated 4-Pack CLI Smoke Tests: `hunger(0)`, `tarkov(0)`, `tactical_fps(0)`, `absent_game_pack(1)`.
+- Live Installed Port `39421`: `GET /api/health` -> `version=4.8.8-native, port=39421, game=hunger`.
+NOT YET LIVE-VERIFIED IN REAL GAMEPLAY ON EXTERNAL USER PC:
+- Live in-game `[` scan on QHD/HDR Mastery sub-tree tabs and Profession tab across old/new Korean patch variants.
