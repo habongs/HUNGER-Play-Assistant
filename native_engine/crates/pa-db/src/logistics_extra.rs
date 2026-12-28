@@ -291,6 +291,23 @@ impl NativeStore {
         observed_updates: &[(String, String, String)], // (quest_id, proposed_status, evidence)
         source: &str,
     ) -> Result<Value, String> {
+        self.apply_scanned_quests_batch_with_scope(observed_updates, source, "generic")
+    }
+
+    /// Scope-aware quest sync commit:
+    /// - `"journal_timed_completed"` / `"journal_completed"`: marks observed quests (and any legacy
+    ///   English-duplicate rows with the same canonical title) as `completed`.
+    /// - `"journal_timed_active"`: activates observed timed quests AND reconciles any previously
+    ///   `in_progress`/`pinned` repeatable (`daily`/`weekly`/timed) quests NOT on this active tab to `completed`.
+    /// - `"field_tracker"`: activates observed quests AND when `1 <= observed <= 5` (clear non-overflowed
+    ///   HUD tracker), reconciles previously auto-synced (`manual_confirmed=0`) repeatable quests that
+    ///   vanished from the live right-side tracker to `completed` (1-click undoable via `HA_QuestChangeLog`).
+    pub fn apply_scanned_quests_batch_with_scope(
+        &self,
+        observed_updates: &[(String, String, String)],
+        source: &str,
+        sync_scope: &str,
+    ) -> Result<Value, String> {
         self.ensure_extra_logistics_schema();
         let pid = self.active_profile().profile_id;
         let batch_id = format!(
@@ -331,13 +348,94 @@ impl NativeStore {
             }
         }
 
+        // Build alias -> canonical quest_id map + repeatable quest set from `map_guides.json`
+        let strip_title = |raw: &str| -> String {
+            let mut s = raw.trim();
+            if let (Some(0), Some(end)) = (s.find('['), s.find(']')) {
+                s = s[end + 1..].trim();
+            }
+            if let Some(dot) = s.find('·') {
+                let after = s[dot + '·'.len_utf8()..].trim();
+                if !after.is_empty() {
+                    return after.to_string();
+                }
+            }
+            s.to_string()
+        };
+        let mut alias_to_canon: HashMap<String, String> = HashMap::new();
+        let mut repeatable_qids: HashSet<String> = HashSet::new();
+        if let Some(pins) = self
+            .bundle
+            .map_guides
+            .get("quest_map_pins")
+            .and_then(Value::as_array)
+        {
+            for p in pins {
+                let qid = p.get("quest_id").and_then(Value::as_str).unwrap_or("").trim();
+                if qid.is_empty() {
+                    continue;
+                }
+                let cad = p.get("cadence").and_then(Value::as_str).unwrap_or("");
+                let is_rep = qid.starts_with("[일간]")
+                    || qid.starts_with("[주간]")
+                    || qid.starts_with("[월간]")
+                    || matches!(cad, "일간" | "주간" | "월간" | "일일" | "daily" | "weekly" | "monthly");
+                if is_rep {
+                    repeatable_qids.insert(qid.to_string());
+                }
+                for tok in [
+                    Some(qid),
+                    Some(strip_title(qid).as_str()),
+                    p.get("title_ko").and_then(Value::as_str),
+                    p.get("title_en").and_then(Value::as_str),
+                ]
+                .into_iter()
+                .flatten()
+                {
+                    let nk = crate::store::normalize_lookup_key(tok);
+                    if nk.len() >= 2 {
+                        alias_to_canon.entry(nk).or_insert_with(|| qid.to_string());
+                    }
+                }
+            }
+        }
+        let is_repeatable_qid = |qid: &str| -> bool {
+            if qid.starts_with("[일간]")
+                || qid.starts_with("[주간]")
+                || qid.starts_with("[월간]")
+                || repeatable_qids.contains(qid)
+            {
+                return true;
+            }
+            let nk = crate::store::normalize_lookup_key(&strip_title(qid));
+            alias_to_canon
+                .get(&nk)
+                .is_some_and(|c| repeatable_qids.contains(c))
+        };
+        let canonicalize_qid = |qid: &str| -> String {
+            let nk = crate::store::normalize_lookup_key(&strip_title(qid));
+            alias_to_canon
+                .get(&nk)
+                .cloned()
+                .unwrap_or_else(|| qid.to_string())
+        };
+
         let mut applied = Vec::new();
         let mut skipped = Vec::new();
+        let mut reconciled_completed_count = 0usize;
+        let mut observed_canon_active: HashSet<String> = HashSet::new();
+        let mut completed_canon_set: HashSet<String> = HashSet::new();
+
         for (qid, next_st, ev) in observed_updates {
+            let c_qid = canonicalize_qid(qid);
+            if next_st == "completed" {
+                completed_canon_set.insert(c_qid.clone());
+            } else {
+                observed_canon_active.insert(c_qid.clone());
+            }
+
             let is_story_once = (story_chain_qids.contains(qid.as_str()) || qid.starts_with("[메인]"))
-                && !qid.starts_with("[일간]")
-                && !qid.starts_with("[주간]")
-                && !qid.starts_with("[월간]");
+                && !is_repeatable_qid(qid);
             if let Some((prev_st, manual)) = cur_map.get(qid) {
                 if prev_st == next_st {
                     continue;
@@ -371,6 +469,7 @@ impl NativeStore {
                  VALUES(?1, ?2, ?3, 0, ?4, datetime('now'))",
                 params![pid, qid, next_st, source],
             );
+            cur_map.insert(qid.clone(), (next_st.clone(), false));
             applied.push(json!({
                 "quest_id": qid,
                 "before_status": prev_opt,
@@ -378,6 +477,113 @@ impl NativeStore {
                 "evidence": ev,
             }));
         }
+
+        // Propagate `completed` to any legacy/English-duplicate DB rows referring to the same canonical quest!
+        if !completed_canon_set.is_empty() {
+            let dup_qids: Vec<(String, String)> = cur_map
+                .iter()
+                .filter_map(|(db_qid, (st, _))| {
+                    if st != "completed" && completed_canon_set.contains(&canonicalize_qid(db_qid)) {
+                        Some((db_qid.clone(), st.clone()))
+                    } else {
+                        None
+                    }
+                })
+                .collect();
+            for (db_qid, prev_st) in dup_qids {
+                let ev = "동일 퀘스트 영문/별칭 중복 항목 완료 동기화";
+                let _ = self.conn.execute(
+                    "INSERT INTO HA_QuestChangeLog(batch_id, profile_id, entity_type, entity_id, before_json, after_json, evidence, source)
+                     VALUES(?1, ?2, 'quest', ?3, ?4, ?5, ?6, ?7)",
+                    params![
+                        batch_id,
+                        pid,
+                        db_qid,
+                        json!({"status": prev_st}).to_string(),
+                        json!({"status": "completed"}).to_string(),
+                        ev,
+                        source,
+                    ],
+                );
+                let _ = self.conn.execute(
+                    "INSERT OR REPLACE INTO HA_UserQuestProgress(profile_id, quest_id, status, manual_confirmed, last_source, updated_at)
+                     VALUES(?1, ?2, 'completed', 0, ?3, datetime('now'))",
+                    params![pid, db_qid, source],
+                );
+                cur_map.insert(db_qid.clone(), ("completed".into(), false));
+                reconciled_completed_count += 1;
+                applied.push(json!({
+                    "quest_id": db_qid,
+                    "before_status": prev_st,
+                    "after_status": "completed",
+                    "evidence": ev,
+                }));
+            }
+        }
+
+        // Reconcile vanished repeatable (daily/weekly/timed) quests on:
+        //  (A) Journal Tab 3 (`journal_timed_active`) — authoritative list of active timed quests!
+        //  (B) Field Right-Side Tracker (`field_tracker`) when `1 <= observed <= 5` (clear non-overflowed HUD)
+        let should_reconcile_vanished_timed = sync_scope == "journal_timed_active"
+            || (sync_scope == "field_tracker"
+                && !observed_updates.is_empty()
+                && observed_updates.len() <= 5);
+        if should_reconcile_vanished_timed {
+            let vanished_timed: Vec<(String, String)> = cur_map
+                .iter()
+                .filter_map(|(db_qid, (st, manual))| {
+                    if !matches!(st.as_str(), "in_progress" | "pinned" | "satisfied" | "ready_to_turn_in") {
+                        return None;
+                    }
+                    if !is_repeatable_qid(db_qid) {
+                        return None;
+                    }
+                    // On right-side field tracker, respect manually-pinned repeatable entries
+                    if sync_scope == "field_tracker" && *manual {
+                        return None;
+                    }
+                    let c_db = canonicalize_qid(db_qid);
+                    if observed_canon_active.contains(&c_db) {
+                        return None;
+                    }
+                    Some((db_qid.clone(), st.clone()))
+                })
+                .collect();
+
+            let ev_reason = if sync_scope == "journal_timed_active" {
+                "일지 진행 중 시간제한 탭에 없는 일퀘/주퀘 자동 완료 처리"
+            } else {
+                "우측 추적기에서 사라진 시간제한(일일/주간) 퀘스트 자동 완료 처리"
+            };
+            for (db_qid, prev_st) in vanished_timed {
+                let _ = self.conn.execute(
+                    "INSERT INTO HA_QuestChangeLog(batch_id, profile_id, entity_type, entity_id, before_json, after_json, evidence, source)
+                     VALUES(?1, ?2, 'quest', ?3, ?4, ?5, ?6, ?7)",
+                    params![
+                        batch_id,
+                        pid,
+                        db_qid,
+                        json!({"status": prev_st}).to_string(),
+                        json!({"status": "completed"}).to_string(),
+                        ev_reason,
+                        source,
+                    ],
+                );
+                let _ = self.conn.execute(
+                    "INSERT OR REPLACE INTO HA_UserQuestProgress(profile_id, quest_id, status, manual_confirmed, last_source, updated_at)
+                     VALUES(?1, ?2, 'completed', 0, ?3, datetime('now'))",
+                    params![pid, db_qid, source],
+                );
+                reconciled_completed_count += 1;
+                applied.push(json!({
+                    "quest_id": db_qid,
+                    "before_status": prev_st,
+                    "after_status": "completed",
+                    "evidence": ev_reason,
+                }));
+            }
+        }
+
         if !applied.is_empty() {
             self.bump_revision();
         }
@@ -385,6 +591,7 @@ impl NativeStore {
             "ok": true,
             "batch_id": batch_id,
             "applied_count": applied.len(),
+            "reconciled_completed_count": reconciled_completed_count,
             "applied": applied,
             "skipped": skipped,
         }))

@@ -14,8 +14,9 @@ pub use game_pack::{
     GameSpec, LauncherConfig, PackRulesSpec, DEFAULT_PORT, LEGACY_DEFAULT_PORT,
 };
 pub use recommend::{
-    evaluate_full_bag_swap, evaluate_full_bag_swap_lang, evaluate_item, localize_hover_verdict,
-    localize_tier_badge, EvalInput, FullBagSwapVerdict, ItemEvaluation, QuestNeedDetail,
+    evaluate_full_bag_swap, evaluate_full_bag_swap_lang, evaluate_item, evaluate_live_bag_swap_lang,
+    localize_hover_verdict, localize_tier_badge, EvalInput, FullBagSwapVerdict, ItemEvaluation,
+    LiveBagContext, LiveBagSlotInput, QuestNeedDetail,
 };
 pub use store::{
     build_item_decision_json, normalize_lookup_key, parse_expected_profile_id,

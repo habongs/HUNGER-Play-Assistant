@@ -21,8 +21,9 @@ use pa_capture::{DxgiCaptureStatus, DxgiRoiCapturer};
 use pa_compositor::canvas::{GlyphMaskCache, NativeCanvas, Rgba};
 use pa_compositor::{CompositorBackendMode, NativeCompositor, SpritePlacement};
 use pa_db::{
-    evaluate_full_bag_swap_lang, localize_hover_verdict, localize_tier_badge, DeclaredMapDef,
-    GameSpec, ItemEvaluation, NativeStore, PlayerMapPos, StitchedMirrorCell, StitchedMirrorGrid,
+    evaluate_full_bag_swap_lang, evaluate_live_bag_swap_lang, localize_hover_verdict,
+    localize_tier_badge, DeclaredMapDef, GameSpec, ItemEvaluation, LiveBagContext,
+    LiveBagSlotInput, NativeStore, PlayerMapPos, StitchedMirrorCell, StitchedMirrorGrid,
     UnknownPatchCacheEntry,
 };
 use pa_protocol::{AffinityPolicy, CaptureRoiSpec, ScreenRect};
@@ -31,10 +32,11 @@ use pa_vision::{
     detect_inventory_grids, encode_bgr_bmp_data_url, finalize_quest_sync_into_store,
     find_highlighted_slot_and_tooltip, find_visible_game_window_bounds, get_cursor_screen_pos,
     get_game_window_visibility_state, heading_to_cardinal_ko, is_system_cursor_showing,
-    parchment_roi_warmth_ratio, recognize_bgr_winrt_boxes, recognize_bgr_winrt_lines,
-    scan_and_persist_growth_screen_with_boxes, scan_quests_frame_with_catalog, upscale_bgr_2x,
-    CompassPanoramaDetector, DetectedMapView, MapAutoDetector, MapViewCamera,
-    NativeGrowthScanResult, NativeIconLibrary, NativeQuestSyncResult, QuestScanCatalog,
+    parchment_roi_warmth_ratio, read_slot_quantity, recognize_bgr_winrt_boxes,
+    recognize_bgr_winrt_lines, scan_and_persist_growth_screen_with_boxes,
+    scan_quests_frame_with_catalog, upscale_bgr_2x, CompassPanoramaDetector, DetectedMapView,
+    MapAutoDetector, MapViewCamera, NativeGrowthScanResult, NativeIconLibrary,
+    NativeQuestSyncResult, QuestScanCatalog,
 };
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -2690,6 +2692,9 @@ fn spawn_vision_worker_thread(
             let mut full_buf: Vec<u8> = Vec::new();
             let mut icon_lib: Option<NativeIconLibrary> = None;
             let mut loaded_game_id = String::new();
+            // Real-time on-screen live bag snapshot `(captured_at, capacity, used, bag_rect, slots: (rect, item_id, qty))`
+            // Enables instant raid keep/stack/swap/drop verdicts with ZERO stash scan or mid-raid F4 dependency!
+            let mut live_bag_cache: Option<(Instant, usize, usize, ScreenRect, Vec<(ScreenRect, String, i64)>)> = None;
 
             let ensure_icon_lib = |icon_lib: &mut Option<NativeIconLibrary>,
                                    loaded_game_id: &mut String,
@@ -3010,9 +3015,31 @@ fn spawn_vision_worker_thread(
                                 }
                                 let scan = detect_inventory_grids(&fbgr, fw, fh, &spec.vision, false);
                                 let mut raw_hits: Vec<(ScreenRect, String)> = Vec::new();
+                                let mut live_bag_slots: Vec<(ScreenRect, String, i64)> = Vec::new();
+                                let mut live_bag_bounds: Option<ScreenRect> = None;
                                 if !scan.grids.is_empty() {
                                     if let Some(ref lib) = icon_lib {
                                         for g in &scan.grids {
+                                            let is_bag_grid = g.region == "bag";
+                                            if is_bag_grid {
+                                                for cell in &g.cells {
+                                                    live_bag_bounds = Some(match live_bag_bounds {
+                                                        None => cell.rect,
+                                                        Some(b) => {
+                                                            let x0 = b.x.min(cell.rect.x);
+                                                            let y0 = b.y.min(cell.rect.y);
+                                                            let x1 = (b.x + b.w).max(cell.rect.x + cell.rect.w);
+                                                            let y1 = (b.y + b.h).max(cell.rect.y + cell.rect.h);
+                                                            ScreenRect {
+                                                                x: x0,
+                                                                y: y0,
+                                                                w: x1 - x0,
+                                                                h: y1 - y0,
+                                                            }
+                                                        }
+                                                    });
+                                                }
+                                            }
                                             for cell in &g.cells {
                                                 if cell.empty || cell.occluded {
                                                     continue;
@@ -3037,10 +3064,43 @@ fn spawn_vision_worker_thread(
                                                 if m.uncertain {
                                                     continue;
                                                 }
+                                                if is_bag_grid {
+                                                    let qty = read_slot_quantity(
+                                                        &patch,
+                                                        cell.rect.w as usize,
+                                                        cell.rect.h as usize,
+                                                    )
+                                                    .0
+                                                    .unwrap_or(1)
+                                                    .max(1);
+                                                    live_bag_slots.push((
+                                                        cell.rect,
+                                                        m.item_id.clone(),
+                                                        qty,
+                                                    ));
+                                                }
                                                 raw_hits.push((cell.rect, m.item_id));
                                             }
                                         }
                                     }
+                                    if let (Some(b_cap), Some(b_rc)) =
+                                        (scan.bag_capacity, live_bag_bounds)
+                                    {
+                                        let b_used = scan
+                                            .bag_used
+                                            .unwrap_or(live_bag_slots.len())
+                                            .max(live_bag_slots.len())
+                                            .min(b_cap);
+                                        live_bag_cache = Some((
+                                            Instant::now(),
+                                            b_cap,
+                                            b_used,
+                                            b_rc,
+                                            live_bag_slots,
+                                        ));
+                                    }
+                                } else {
+                                    live_bag_cache = None;
                                 }
                                 let mut marks = Vec::new();
                                 if !raw_hits.is_empty() {
@@ -3268,6 +3328,24 @@ fn spawn_vision_worker_thread(
                                     }
 
                                     if let Some(iid) = matched_id {
+                                        let hovered_qty: i64 = slot_patch
+                                            .as_ref()
+                                            .and_then(|sp| {
+                                                read_slot_quantity(
+                                                    sp,
+                                                    det.slot_rect.w as usize,
+                                                    det.slot_rect.h as usize,
+                                                )
+                                                .0
+                                            })
+                                            .unwrap_or(1)
+                                            .max(1);
+                                        let rel_slot = ScreenRect {
+                                            x: (roi.x - bounds.x) + det.slot_rect.x,
+                                            y: (roi.y - bounds.y) + det.slot_rect.y,
+                                            w: det.slot_rect.w,
+                                            h: det.slot_rect.h,
+                                        };
                                         let eval_opt: Option<(
                                             ItemEvaluation,
                                             String,
@@ -3305,7 +3383,18 @@ fn spawn_vision_worker_thread(
                                                     .unwrap_or_else(|| iid.clone());
                                                 let (badge_disp, headline_disp, detail_disp) =
                                                     localize_hover_verdict(&ev, &disp_name, &ui_lang);
-                                                let slot_str = if stack > 1 {
+                                                let slot_str = if hovered_qty > 1 {
+                                                    let cur_val = st.spec.format_currency_lang(
+                                                        ev.unit_price * hovered_qty,
+                                                        &ui_lang,
+                                                    );
+                                                    match ui_lang.as_str() {
+                                                        "en" => format!(" · ×{hovered_qty} = {cur_val}"),
+                                                        "zh" => format!(" · ×{hovered_qty} = {cur_val}"),
+                                                        "ja" => format!(" · ×{hovered_qty} = {cur_val}"),
+                                                        _ => format!(" · ×{hovered_qty} 합계 {cur_val}"),
+                                                    }
+                                                } else if stack > 1 {
                                                     let full_val = st.spec.format_currency_lang(
                                                         ev.unit_price * stack,
                                                         &ui_lang,
@@ -3337,14 +3426,90 @@ fn spawn_vision_worker_thread(
                                                         (it.id.clone(), n)
                                                     })
                                                     .collect();
-                                                let swap_ln = evaluate_full_bag_swap_lang(
-                                                    &ev,
-                                                    &evals,
-                                                    &names,
-                                                    |v| st.spec.format_currency_lang(v, &ui_lang),
-                                                    &ui_lang,
-                                                )
-                                                .map(|sv| (sv.label_ko, sv.color_hex));
+                                                let stacks_by_id: HashMap<String, i64> = st
+                                                    .cached_items
+                                                    .iter()
+                                                    .map(|it| (it.id.clone(), it.stack.max(1)))
+                                                    .collect();
+
+                                                // LIVE ON-SCREEN BAG FIRST (zero stash scan / zero mid-raid F4 dependency!)
+                                                let live_swap = live_bag_cache
+                                                    .as_ref()
+                                                    .filter(|(ts, _, _, _, _)| {
+                                                        ts.elapsed() <= Duration::from_secs(8)
+                                                    })
+                                                    .and_then(|(_, bcap, bused, brc, bslots)| {
+                                                        let mut hov_in_bag =
+                                                            rects_overlap_px(rel_slot, *brc, 6);
+                                                        let mut sl_inputs: Vec<LiveBagSlotInput> =
+                                                            Vec::with_capacity(bslots.len() + 1);
+                                                        let mut matched_hov_slot = false;
+                                                        for (src, sid, sqty) in bslots {
+                                                            let is_h =
+                                                                rects_overlap_px(rel_slot, *src, 8);
+                                                            if is_h {
+                                                                hov_in_bag = true;
+                                                                matched_hov_slot = true;
+                                                            }
+                                                            sl_inputs.push(LiveBagSlotInput {
+                                                                item_id: sid.clone(),
+                                                                qty: if is_h {
+                                                                    hovered_qty
+                                                                } else {
+                                                                    *sqty
+                                                                },
+                                                                max_stack: stacks_by_id
+                                                                    .get(sid)
+                                                                    .copied()
+                                                                    .unwrap_or(1),
+                                                                is_hovered: is_h,
+                                                            });
+                                                        }
+                                                        if hov_in_bag && !matched_hov_slot {
+                                                            sl_inputs.push(LiveBagSlotInput {
+                                                                item_id: iid.clone(),
+                                                                qty: hovered_qty,
+                                                                max_stack: stack,
+                                                                is_hovered: true,
+                                                            });
+                                                        }
+                                                        let ctx = LiveBagContext {
+                                                            capacity: *bcap,
+                                                            used: *bused,
+                                                            hovered_in_bag: hov_in_bag,
+                                                            hovered_qty,
+                                                            hovered_max_stack: stack,
+                                                            slots: sl_inputs,
+                                                        };
+                                                        evaluate_live_bag_swap_lang(
+                                                            &ev,
+                                                            &ctx,
+                                                            &evals,
+                                                            &names,
+                                                            |v| {
+                                                                st.spec.format_currency_lang(
+                                                                    v, &ui_lang,
+                                                                )
+                                                            },
+                                                            &ui_lang,
+                                                        )
+                                                    });
+
+                                                let swap_ln = live_swap
+                                                    .or_else(|| {
+                                                        evaluate_full_bag_swap_lang(
+                                                            &ev,
+                                                            &evals,
+                                                            &names,
+                                                            |v| {
+                                                                st.spec.format_currency_lang(
+                                                                    v, &ui_lang,
+                                                                )
+                                                            },
+                                                            &ui_lang,
+                                                        )
+                                                    })
+                                                    .map(|sv| (sv.label_ko, sv.color_hex));
                                                 (
                                                     ev,
                                                     badge_disp,
@@ -3965,7 +4130,7 @@ pub fn spawn_native_overlay_thread(
                                     let _ = cfg.compact_verdict;
                                     let c_sc = ui_sc.clamp(1.0, 1.75);
                                     let has_swap = h.swap_line.is_some();
-                                    let cw = ((if has_swap { 408.0 } else { 376.0 }) * c_sc).round() as i32;
+                                    let cw = ((if has_swap { 446.0 } else { 376.0 }) * c_sc).round() as i32;
                                     let ch = ((if has_swap { 112.0 } else { 92.0 }) * c_sc).round() as i32;
                                     let pad = (10.0 * c_sc).round() as i32;
                                     let f_head = (13.0 * c_sc).round() as i32;

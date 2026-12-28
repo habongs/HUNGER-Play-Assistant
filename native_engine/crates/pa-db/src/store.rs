@@ -18,7 +18,7 @@ use crate::recommend::{
     evaluate_item, localize_hover_verdict, EvalInput, ItemEvaluation, QuestNeedDetail,
 };
 
-pub const ENGINE_VERSION: &str = "4.8.5-native";
+pub const ENGINE_VERSION: &str = "4.8.6-native";
 pub const FEEDBACK_EMAIL: &str = "gasigogi14@gmail.com";
 pub const FEEDBACK_DISCORD: &str = "thirty30.";
 

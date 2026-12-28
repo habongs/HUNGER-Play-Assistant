@@ -559,6 +559,358 @@ pub fn localize_hover_verdict(
     (badge, headline, detail)
 }
 
+#[derive(Clone, Debug)]
+pub struct LiveBagSlotInput {
+    pub item_id: String,
+    pub qty: i64,
+    pub max_stack: i64,
+    pub is_hovered: bool,
+}
+
+#[derive(Clone, Debug)]
+pub struct LiveBagContext {
+    pub capacity: usize,
+    pub used: usize,
+    pub hovered_in_bag: bool,
+    pub hovered_qty: i64,
+    pub hovered_max_stack: i64,
+    pub slots: Vec<LiveBagSlotInput>,
+}
+
+/// Real-time On-Screen Bag-First Keep / Stack / Swap / Drop Evaluator (`v4.8.6`).
+///
+/// Works 100% from the live `bag` grid currently visible on screen — ZERO dependency on the
+/// player having scanned their Chateau stash (`stash_qty == None` works cleanly!) and ZERO need
+/// to press `F4 → Shift+F4` mid-raid. Compares true per-slot value (`unit_price * live_qty`)
+/// plus stack-merge opportunity (`qty < max_stack` = 0 extra slots).
+pub fn evaluate_live_bag_swap_lang<F>(
+    hovered: &ItemEvaluation,
+    live_bag: &LiveBagContext,
+    all_evals: &std::collections::HashMap<String, ItemEvaluation>,
+    name_lookup: &std::collections::HashMap<String, String>,
+    format_currency: F,
+    lang: &str,
+) -> Option<FullBagSwapVerdict>
+where
+    F: Fn(i64) -> String,
+{
+    if live_bag.capacity == 0 && live_bag.slots.is_empty() {
+        return None;
+    }
+    let l = crate::game_pack::normalize_ui_language(lang);
+    let h_rank = priority_rank_for_swap(hovered);
+    let h_qty = live_bag.hovered_qty.max(1);
+    let h_slot_val = hovered.unit_price.saturating_mul(h_qty);
+    let h_val_fmt = format_currency(h_slot_val);
+    let cap = live_bag.capacity.max(live_bag.used);
+    let used = live_bag.used.min(cap);
+    let free = cap.saturating_sub(used);
+
+    let is_protected_in_bag = |ev: &ItemEvaluation| -> bool {
+        ev.locked
+            || ev.active_quest_unknown
+            || ev.active_quest_missing > 0
+            || ev.tier == "protected"
+            || ev.future_quest_missing > 0
+            || ev.is_cosmetic_needed
+            || ev.is_profession_needed
+    };
+
+    // Find lowest-priority, lowest true-slot-value safely-droppable slot currently in the LIVE bag
+    let mut worst_other: Option<(&LiveBagSlotInput, &ItemEvaluation, i32, i64)> = None;
+    let mut worst_any: Option<(&LiveBagSlotInput, &ItemEvaluation, i32, i64)> = None;
+    let mut can_stack_merge = false;
+    for sl in &live_bag.slots {
+        let Some(ev) = all_evals.get(&sl.item_id) else { continue };
+        if !live_bag.hovered_in_bag
+            && sl.item_id == hovered.item_id
+            && sl.max_stack > 1
+            && sl.qty.max(1) < sl.max_stack
+        {
+            can_stack_merge = true;
+        }
+        if is_protected_in_bag(ev) {
+            continue;
+        }
+        let rk = priority_rank_for_swap(ev);
+        let sval = ev.unit_price.saturating_mul(sl.qty.max(1));
+        let better_any = match worst_any {
+            None => true,
+            Some((_, _, prk, pval)) => rk < prk || (rk == prk && sval < pval),
+        };
+        if better_any {
+            worst_any = Some((sl, ev, rk, sval));
+        }
+        if !sl.is_hovered && sl.item_id != hovered.item_id {
+            let better_other = match worst_other {
+                None => true,
+                Some((_, _, prk, pval)) => rk < prk || (rk == prk && sval < pval),
+            };
+            if better_other {
+                worst_other = Some((sl, ev, rk, sval));
+            }
+        }
+    }
+
+    // Case A: Hovering an item ALREADY INSIDE your LIVE on-screen bag
+    if live_bag.hovered_in_bag {
+        if is_protected_in_bag(hovered) {
+            let lbl = match l {
+                "en" => format!("Keep in Bag ({used}/{cap}) · Quest/Material protected"),
+                "zh" => format!("务必保留 ({used}/{cap}) · 任务/材料保护"),
+                "ja" => format!("保管必須 ({used}/{cap}) · クエスト/素材保護"),
+                _ => format!("보관 필수 (가방 {used}/{cap}칸 · 퀘스트/재료 보호)"),
+            };
+            return Some(FullBagSwapVerdict {
+                action: "keep_bag".into(),
+                replace_item_id: None,
+                replace_name_ko: None,
+                net_value_delta: 0,
+                label_ko: lbl,
+                color_hex: "#53F291".into(),
+            });
+        }
+        let is_cheapest_drop = worst_any
+            .is_some_and(|(wsl, _, wrk, wval)| wsl.is_hovered || (h_rank <= wrk && h_slot_val <= wval));
+        if is_cheapest_drop {
+            let lbl = match l {
+                "en" => format!("Top Drop Candidate (lowest bag slot {h_val_fmt} · {used}/{cap})"),
+                "zh" => format!("优先丢弃候选（背包最低格 {h_val_fmt} · {used}/{cap}）"),
+                "ja" => format!("処分候補1位（バッグ最安枠 {h_val_fmt} · {used}/{cap}）"),
+                _ => format!("버리기 1순위 후보 (현재 가방 최저가 {h_val_fmt} · {used}/{cap}칸)"),
+            };
+            return Some(FullBagSwapVerdict {
+                action: "drop_candidate".into(),
+                replace_item_id: Some(hovered.item_id.clone()),
+                replace_name_ko: name_lookup.get(&hovered.item_id).cloned(),
+                net_value_delta: 0,
+                label_ko: lbl,
+                color_hex: "#FBBF24".into(),
+            });
+        }
+        if let Some((csl, _, _, cval)) = worst_other {
+            let cname = name_lookup
+                .get(&csl.item_id)
+                .cloned()
+                .unwrap_or_else(|| csl.item_id.clone());
+            let cval_s = format_currency(cval);
+            let lbl = match l {
+                "en" => format!("In Bag ({h_val_fmt}) · Drop '{cname}' ({cval_s}) first"),
+                "zh" => format!("背包内 ({h_val_fmt}) · 满包优先丢 '{cname}' ({cval_s})"),
+                "ja" => format!("バッグ内 ({h_val_fmt}) · 満杯時は '{cname}' ({cval_s}) を先に処分"),
+                _ => format!("가방 보관 중 ({h_val_fmt}) · 정리 시 '{cname}'({cval_s}) 먼저 비우기"),
+            };
+            return Some(FullBagSwapVerdict {
+                action: "keep_bag".into(),
+                replace_item_id: Some(csl.item_id.clone()),
+                replace_name_ko: Some(cname),
+                net_value_delta: h_slot_val - cval,
+                label_ko: lbl,
+                color_hex: "#94A3B8".into(),
+            });
+        }
+        let lbl = match l {
+            "en" => format!("In Bag ({used}/{cap}) · Slot value {h_val_fmt}"),
+            "zh" => format!("背包内 ({used}/{cap}) · 单格价值 {h_val_fmt}"),
+            "ja" => format!("バッグ内 ({used}/{cap}) · 枠価値 {h_val_fmt}"),
+            _ => format!("가방 보관 중 ({used}/{cap}칸 · 슬롯 가치 {h_val_fmt})"),
+        };
+        return Some(FullBagSwapVerdict {
+            action: "keep_bag".into(),
+            replace_item_id: None,
+            replace_name_ko: None,
+            net_value_delta: 0,
+            label_ko: lbl,
+            color_hex: "#94A3B8".into(),
+        });
+    }
+
+    // Case B: Hovering an item OUTSIDE your live bag (field crate / corpse / shop / stash)
+    if can_stack_merge {
+        let lbl = match l {
+            "en" => format!("Stack into existing bag slot (0 extra slots · +{h_val_fmt})"),
+            "zh" => format!("可堆叠进背包已有格（不占新格 · +{h_val_fmt}）"),
+            "ja" => format!("既存バッグ枠にスタック可（追加枠0 · +{h_val_fmt}）"),
+            _ => format!("기존 가방 스택에 합치기 가능 (칸 소모 0 · +{h_val_fmt})"),
+        };
+        return Some(FullBagSwapVerdict {
+            action: "stack".into(),
+            replace_item_id: None,
+            replace_name_ko: None,
+            net_value_delta: h_slot_val,
+            label_ko: lbl,
+            color_hex: "#53F291".into(),
+        });
+    }
+
+    if free > 0 {
+        if h_rank >= 48 {
+            let lbl = match l {
+                "en" => format!("Loot! {free} bag slots free ({used}/{cap})"),
+                "zh" => format!("直接拾取！背包余 {free} 格 ({used}/{cap})"),
+                "ja" => format!("回収推奨！バッグ空き{free}枠 ({used}/{cap})"),
+                _ => format!("바로 획득 추천! 가방 여유 {free}칸 ({used}/{cap})"),
+            };
+            return Some(FullBagSwapVerdict {
+                action: "loot_free".into(),
+                replace_item_id: None,
+                replace_name_ko: None,
+                net_value_delta: h_slot_val,
+                label_ko: lbl,
+                color_hex: "#53F291".into(),
+            });
+        }
+        let lbl = match l {
+            "en" => format!("Bag free {free} ({used}/{cap}) · {h_val_fmt} (loot if wanted)"),
+            "zh" => format!("背包余 {free} 格 ({used}/{cap}) · {h_val_fmt}（有空可拿）"),
+            "ja" => format!("バッグ空き{free}枠 ({used}/{cap}) · {h_val_fmt}（余裕時回収）"),
+            _ => format!("가방 여유 {free}칸 ({used}/{cap}) · 슬롯 {h_val_fmt} (여유 시 챙김)"),
+        };
+        return Some(FullBagSwapVerdict {
+            action: "loot_free".into(),
+            replace_item_id: None,
+            replace_name_ko: None,
+            net_value_delta: h_slot_val,
+            label_ko: lbl,
+            color_hex: "#94A3B8".into(),
+        });
+    }
+
+    // Bag is FULL (`used >= cap`): compare directly against the cheapest droppable LIVE bag slot!
+    if let Some((csl, _, c_rank, c_val)) = worst_other {
+        let cand_name = name_lookup
+            .get(&csl.item_id)
+            .cloned()
+            .unwrap_or_else(|| csl.item_id.clone());
+        let c_val_fmt = format_currency(cval_safe(c_val));
+        let delta = h_slot_val - c_val;
+        if h_rank > c_rank && h_rank >= 58 {
+            let reason_tag = if hovered.active_quest_missing > 0 || hovered.active_quest_unknown {
+                match l {
+                    "en" => "Quest",
+                    "zh" => "任务优先",
+                    "ja" => "クエスト",
+                    _ => "퀘스트 우선",
+                }
+            } else if hovered.is_cosmetic_needed {
+                match l {
+                    "en" => "Skin Mat",
+                    "zh" => "外观材料",
+                    "ja" => "外見素材",
+                    _ => "외형 재료",
+                }
+            } else if hovered.future_quest_missing > 0 {
+                match l {
+                    "en" => "Future Quest",
+                    "zh" => "后续任务",
+                    "ja" => "今後クエスト",
+                    _ => "미래 의뢰",
+                }
+            } else if hovered.is_profession_needed {
+                match l {
+                    "en" => "Prof Mat",
+                    "zh" => "职业材料",
+                    "ja" => "職業素材",
+                    _ => "직업 재료",
+                }
+            } else {
+                match l {
+                    "en" => "Protected",
+                    "zh" => "保护目标",
+                    "ja" => "保護対象",
+                    _ => "보호 우선",
+                }
+            };
+            let delta_txt = if delta >= 0 {
+                format!("+{}", format_currency(delta))
+            } else {
+                format!("-{}", format_currency(-delta))
+            };
+            let lbl = match l {
+                "en" => format!("Swap: drop '{cand_name}' ({c_val_fmt}) → Loot ({reason_tag} · {delta_txt})"),
+                "zh" => format!("替换推荐：丢 '{cand_name}'({c_val_fmt}) 拿此物 ({reason_tag} · {delta_txt})"),
+                "ja" => format!("入替推奨：'{cand_name}'({c_val_fmt}) を捨てて回収 ({reason_tag} · {delta_txt})"),
+                _ => format!("교체 추천: 가방 '{cand_name}'({c_val_fmt}) 버리고 획득 ({reason_tag} · {delta_txt})"),
+            };
+            return Some(FullBagSwapVerdict {
+                action: "swap".into(),
+                replace_item_id: Some(csl.item_id.clone()),
+                replace_name_ko: Some(cand_name),
+                net_value_delta: delta,
+                label_ko: lbl,
+                color_hex: "#53F291".into(),
+            });
+        }
+        if h_rank >= c_rank && delta > 0 {
+            let d_fmt = format_currency(delta);
+            let lbl = match l {
+                "en" => format!("Swap: drop '{cand_name}' ({c_val_fmt}) → +{d_fmt} profit"),
+                "zh" => format!("替换推荐：丢 '{cand_name}'({c_val_fmt}) 净赚 +{d_fmt}"),
+                "ja" => format!("入替推奨：'{cand_name}'({c_val_fmt}) と交換 (+{d_fmt} 利益)"),
+                _ => format!("교체 추천: 가방 '{cand_name}'({c_val_fmt}) 버리고 획득 (+{d_fmt} 이득)"),
+            };
+            return Some(FullBagSwapVerdict {
+                action: "swap".into(),
+                replace_item_id: Some(csl.item_id.clone()),
+                replace_name_ko: Some(cand_name),
+                net_value_delta: delta,
+                label_ko: lbl,
+                color_hex: "#53B4FF".into(),
+            });
+        }
+        let lbl = match l {
+            "en" => format!("Skip: worth less than bag '{cand_name}' ({c_val_fmt})"),
+            "zh" => format!("建议跳过：低于背包最低 '{cand_name}'({c_val_fmt})"),
+            "ja" => format!("スルー推奨：バッグ最安 '{cand_name}'({c_val_fmt}) 未満"),
+            _ => format!("패스 권장: 가방 최저가 '{cand_name}'({c_val_fmt})보다 가치 낮음"),
+        };
+        return Some(FullBagSwapVerdict {
+            action: "drop_pass".into(),
+            replace_item_id: None,
+            replace_name_ko: None,
+            net_value_delta: delta,
+            label_ko: lbl,
+            color_hex: "#94A3B8".into(),
+        });
+    }
+
+    if h_rank >= 58 {
+        let lbl = match l {
+            "en" => format!("Bag full of protected items ({used}/{cap}) · Decide manually"),
+            "zh" => format!("背包全是保护/必需品 ({used}/{cap}) · 请手动斟酌"),
+            "ja" => format!("バッグ内は保護品のみ ({used}/{cap}) · 手動判断"),
+            _ => format!("가방 전체 보호·필수품 ({used}/{cap}칸) · 직접 교체 판단 필요"),
+        };
+        return Some(FullBagSwapVerdict {
+            action: "no_safe_swap".into(),
+            replace_item_id: None,
+            replace_name_ko: None,
+            net_value_delta: 0,
+            label_ko: lbl,
+            color_hex: "#FBBF24".into(),
+        });
+    }
+    let lbl = match l {
+        "en" => format!("Bag full of protected items ({used}/{cap}) · Skip"),
+        "zh" => format!("背包全是保护品 ({used}/{cap}) · 建议跳过"),
+        "ja" => format!("バッグ内は保護品のみ ({used}/{cap}) · スルー推奨"),
+        _ => format!("가방 전체 보호품 ({used}/{cap}칸) · 패스 권장"),
+    };
+    Some(FullBagSwapVerdict {
+        action: "drop_pass".into(),
+        replace_item_id: None,
+        replace_name_ko: None,
+        net_value_delta: 0,
+        label_ko: lbl,
+        color_hex: "#94A3B8".into(),
+    })
+}
+
+#[inline]
+fn cval_safe(v: i64) -> i64 {
+    v.max(0)
+}
+
 /// Evaluate whether a hovered/found item should be picked up by swapping out a lower-priority
 /// or cheaper safely-disposable item currently in the player's bag (using remembered stash data).
 pub fn evaluate_full_bag_swap<F>(
@@ -876,5 +1228,108 @@ mod i18n_tests {
         let (b_ja, h_ja, _) = localize_hover_verdict(&ev, "Fresh Egg", "ja");
         assert_eq!(b_ja, "後");
         assert!(h_ja.contains("今後クエスト"));
+    }
+
+    #[test]
+    fn test_live_bag_swap_works_with_zero_stash_and_stack_values() {
+        let mk_eval = |id: &str, ko: &str, price: i64, q_req: Option<i64>| -> ItemEvaluation {
+            let qs = if let Some(rq) = q_req {
+                vec![QuestNeedDetail {
+                    quest_id: "[일간] 테스트".into(),
+                    title_ko: "테스트".into(),
+                    status: "in_progress".into(),
+                    required_qty: rq,
+                    submitted_qty: 0,
+                    remaining_need: rq,
+                }]
+            } else {
+                Vec::new()
+            };
+            evaluate_item(EvalInput {
+                item_id: id,
+                name_ko: ko,
+                category: "Materials",
+                base_price: price,
+                best_trader_price: None,
+                stash_qty: None, // Clean PC: NEVER scanned stash!
+                bag_qty: None,
+                safe_pocket_qty: 0,
+                locked: false,
+                personal_target: None,
+                recipe_known: false,
+                active_quests: qs,
+                active_unknown: false,
+                future_quests: Vec::new(),
+                cosmetic_need_qty: 0,
+                cosmetic_blueprint: false,
+                cosmetic_note: String::new(),
+                profession_need: false,
+                profession_note: String::new(),
+                protect_prof_mats: true,
+                high_price: 1000,
+            })
+        };
+
+        let ev_cheap = mk_eval("ID_Scrap", "고철", 50, None);
+        let ev_stack_herbs = mk_eval("ID_Herb", "약초", 40, None); // x5 stack = 200c > 50c!
+        let ev_good = mk_eval("ID_Gold", "금괴", 600, None);
+        let ev_quest = mk_eval("ID_QuestItem", "임무품", 10, Some(2));
+        let mut evals = std::collections::HashMap::new();
+        for e in [&ev_cheap, &ev_stack_herbs, &ev_good, &ev_quest] {
+            evals.insert(e.item_id.clone(), e.clone());
+        }
+        let names: std::collections::HashMap<String, String> = [
+            ("ID_Scrap".into(), "고철".into()),
+            ("ID_Herb".into(), "약초".into()),
+            ("ID_Gold".into(), "금괴".into()),
+            ("ID_QuestItem".into(), "임무품".into()),
+        ]
+        .into_iter()
+        .collect();
+
+        // Full 18/18 live bag with 1x 고철(50동) and 5x 약초(200동): hovering 금괴(600동) must drop 고철(50동), NOT 약초(200동)!
+        let bag_full = LiveBagContext {
+            capacity: 18,
+            used: 18,
+            hovered_in_bag: false,
+            hovered_qty: 1,
+            hovered_max_stack: 1,
+            slots: vec![
+                LiveBagSlotInput { item_id: "ID_Herb".into(), qty: 5, max_stack: 10, is_hovered: false },
+                LiveBagSlotInput { item_id: "ID_Scrap".into(), qty: 1, max_stack: 5, is_hovered: false },
+            ],
+        };
+        let sv = evaluate_live_bag_swap_lang(&ev_good, &bag_full, &evals, &names, |v| format!("{v}동"), "ko")
+            .expect("swap verdict");
+        assert_eq!(sv.action, "swap");
+        assert_eq!(sv.replace_item_id.as_deref(), Some("ID_Scrap"));
+        assert_eq!(sv.net_value_delta, 550);
+
+        // Hovering 약초 while bag already has 5/10 약초 -> stack merge (0 extra slots!) even when 18/18 full!
+        let sv_stack = evaluate_live_bag_swap_lang(&ev_stack_herbs, &bag_full, &evals, &names, |v| format!("{v}동"), "ko")
+            .expect("stack verdict");
+        assert_eq!(sv_stack.action, "stack");
+
+        // Hovering 퀘스트 임무품 (only 10동!) -> still beats 고철(50동) by quest priority!
+        let sv_q = evaluate_live_bag_swap_lang(&ev_quest, &bag_full, &evals, &names, |v| format!("{v}동"), "ko")
+            .expect("quest swap verdict");
+        assert_eq!(sv_q.action, "swap");
+        assert_eq!(sv_q.replace_item_id.as_deref(), Some("ID_Scrap"));
+
+        // Hovering 고철 INSIDE the live bag -> flagged as #1 drop candidate!
+        let bag_inside = LiveBagContext {
+            capacity: 18,
+            used: 18,
+            hovered_in_bag: true,
+            hovered_qty: 1,
+            hovered_max_stack: 5,
+            slots: vec![
+                LiveBagSlotInput { item_id: "ID_Herb".into(), qty: 5, max_stack: 10, is_hovered: false },
+                LiveBagSlotInput { item_id: "ID_Scrap".into(), qty: 1, max_stack: 5, is_hovered: true },
+            ],
+        };
+        let sv_drop = evaluate_live_bag_swap_lang(&ev_cheap, &bag_inside, &evals, &names, |v| format!("{v}동"), "ko")
+            .expect("drop candidate");
+        assert_eq!(sv_drop.action, "drop_candidate");
     }
 }

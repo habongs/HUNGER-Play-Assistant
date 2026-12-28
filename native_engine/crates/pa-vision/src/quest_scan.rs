@@ -22,7 +22,7 @@ pub struct NativeQuestSyncResult {
     pub message: String,
     pub status_message: String,
     pub screen_type: String, // "journal" | "field_tracker" | "not_detected"
-    pub journal_tab: String, // "active" | "completed"
+    pub journal_tab: String, // "active" | "completed" | "timed_active" | "timed_completed"
     pub observed_count: usize,
     pub matched_count: usize,
     pub applied_count: usize,
@@ -939,10 +939,21 @@ fn match_observed_title(
 
     let mut scored: Vec<(f32, &QuestCatalogEntry)> = Vec::with_capacity(catalog.entries.len());
     for entry in &catalog.entries {
-        let mut t_score = jamo_seq_similarity(&obs_ja, &to_jamo(&entry.title_ko).chars().collect::<Vec<_>>());
+        let ent_jamo = to_jamo(&entry.title_ko);
+        let mut t_score = jamo_seq_similarity(&obs_ja, &ent_jamo.chars().collect::<Vec<_>>());
         for al_jm in &entry.aliases_jamo {
             let jb: Vec<char> = al_jm.chars().collect();
             t_score = t_score.max(jamo_seq_similarity(&obs_ja, &jb));
+        }
+        // Scrolling marquee left-clipping tolerance (e.g. `: 전리품`, `두장이의 부탁`) when giver matches!
+        if !giver_canon.is_empty()
+            && !entry.giver_canon.is_empty()
+            && entry.giver_canon == giver_canon
+            && obs_jamo_str.chars().count() >= 5
+            && (ent_jamo.ends_with(&obs_jamo_str)
+                || entry.aliases_jamo.iter().any(|a| a.ends_with(&obs_jamo_str)))
+        {
+            t_score = t_score.max(0.84);
         }
         if en_obs_ja.len() >= 4 && !entry.title_en.is_empty() {
             let ceb: Vec<char> = normalize_lookup_key(&entry.title_en).chars().collect();
@@ -1122,6 +1133,106 @@ fn parse_left_card_lines(raw_lines: &[String], npc_map: &HashMap<String, String>
     (gr, tr)
 }
 
+/// Detect the unmistakable bright-green completion checkmark circle (`✓`) on the right edge
+/// of a Journal quest card (present on BOTH Tab 2 `완료한 퀘스트` and Tab 4 `완료한 시간제한 퀘스트`).
+fn card_has_green_checkmark(
+    bgr: &[u8],
+    fw: usize,
+    fh: usize,
+    cx: usize,
+    cy: usize,
+    cw: usize,
+    ch: usize,
+) -> bool {
+    if cw < 40 || ch < 16 || cx + cw > fw || cy + ch > fh || bgr.len() < fw * fh * 3 {
+        return false;
+    }
+    let rx0 = cx + (cw * 72) / 100;
+    let rx1 = (cx + cw).min(fw);
+    let mut green_px = 0usize;
+    for y in cy..(cy + ch).min(fh) {
+        for x in rx0..rx1 {
+            let o = (y * fw + x) * 3;
+            let b = bgr[o] as i32;
+            let g = bgr[o + 1] as i32;
+            let r = bgr[o + 2] as i32;
+            if g >= 135 && (g - r) >= 22 && (g - b) >= 16 {
+                green_px += 1;
+            }
+        }
+    }
+    let min_px = ((ch * ch) / 280).clamp(14, 90);
+    green_px >= min_px
+}
+
+/// Classify the 4-icon top-left Journal tab strip `[!] [✓] [⏳] [⏳✓]` by text + 4-quarter brightness.
+fn classify_journal_4_tab_header(hstrip: &[u8], sw: usize, sh: usize, hjoined: &str) -> String {
+    let low = hjoined.to_lowercase();
+    let has_done = low.contains("완료") || low.contains("completed") || low.contains("finished");
+    let has_timed = low.contains("시간제한")
+        || low.contains("시간 제한")
+        || low.contains("일일")
+        || low.contains("주간")
+        || low.contains("timed")
+        || low.contains("daily")
+        || low.contains("weekly");
+    if has_done && has_timed {
+        return "timed_completed".into();
+    }
+    if has_done {
+        return "completed".into();
+    }
+    if has_timed {
+        return "timed_active".into();
+    }
+    // 4-quarter icon box brightness fallback on right 42% of header (`Q0:[!] Q1:[✓] Q2:[⏳] Q3:[⏳✓]`)
+    let rx_s = (sw * 56) / 100;
+    let rw_t = sw.saturating_sub(rx_s);
+    if rw_t >= 48 && hstrip.len() >= sw * sh * 3 {
+        let q_w = rw_t / 4;
+        if q_w >= 10 {
+            let mut q_p95 = [0i32; 4];
+            let mut q_green = [0usize; 4];
+            for qi in 0..4 {
+                let x0 = rx_s + qi * q_w;
+                let x1 = if qi == 3 { sw } else { (x0 + q_w).min(sw) };
+                let mut lumas = Vec::with_capacity(sh * (x1 - x0));
+                for r in 0..sh {
+                    for c in x0..x1 {
+                        let o = (r * sw + c) * 3;
+                        let b = hstrip[o] as i32;
+                        let g = hstrip[o + 1] as i32;
+                        let rv = hstrip[o + 2] as i32;
+                        lumas.push(((b * 29 + g * 150 + rv * 77) >> 8) as u8);
+                        if g >= 145 && (g - rv) >= 16 {
+                            q_green[qi] += 1;
+                        }
+                    }
+                }
+                lumas.sort_unstable();
+                q_p95[qi] = lumas.get((lumas.len() * 95) / 100).copied().unwrap_or(0) as i32;
+            }
+            let (best_q, &best_v) = q_p95
+                .iter()
+                .enumerate()
+                .max_by_key(|(_, &v)| v)
+                .unwrap_or((0, &0));
+            let mut sorted_v = q_p95;
+            sorted_v.sort_unstable();
+            let second_v = sorted_v[2];
+            if best_v >= 145 && (best_v - second_v >= 28 || q_green[best_q] >= 12) {
+                return match best_q {
+                    1 => "completed".into(),
+                    2 => "timed_active".into(),
+                    3 => "timed_completed".into(),
+                    _ => "active".into(),
+                };
+            }
+        }
+    }
+    "active".into()
+}
+
 /// Lock-free pure vision & WinRT OCR pass! Runs completely outside `store.lock()`!
 pub fn scan_quests_frame_with_catalog(
     bgr: &[u8],
@@ -1157,12 +1268,12 @@ pub fn scan_quests_frame_with_catalog(
     if let Some((px, py, pw, ph)) = find_journal_parchment_box(bgr, w, h) {
         screen_type = "journal".into();
 
-        // 1A. Detect `[!]` active vs `[✓]` completed tab on top-left list header
+        // 1A. Detect 4-tab Journal header: `[!]` active / `[✓]` completed / `[⏳]` timed_active / `[⏳✓]` timed_completed
         let hx0 = (w * 2) / 100;
-        let hx1 = px.saturating_sub((w * 3) / 100).max(hx0 + 44);
-        let hy0 = py.saturating_sub((h * 45) / 1000);
-        let hy1 = (py + (h * 15) / 1000).min(h);
-        if hy1 > hy0 + 12 && hx1 > hx0 + 40 {
+        let hx1 = px.saturating_sub((w * 12) / 1000).max(hx0 + 60);
+        let hy0 = py.saturating_sub((h * 60) / 1000);
+        let hy1 = (py + (h * 25) / 1000).min(h);
+        if hy1 > hy0 + 12 && hx1 > hx0 + 48 {
             if let Some(hstrip) = crop_bgr(bgr, w, h, hx0, hy0, hx1 - hx0, hy1 - hy0) {
                 let sw = hx1 - hx0;
                 let sh = hy1 - hy0;
@@ -1174,35 +1285,7 @@ pub fn scan_quests_frame_with_catalog(
                         .join(" ")
                         .to_lowercase();
                 }
-                if hjoined.contains("완료") || hjoined.contains("completed") || hjoined.contains("finished") {
-                    journal_tab = "completed".into();
-                } else if !hjoined.contains("진행") && !hjoined.contains("active") {
-                    // Brightness toggle fallback on right end (`[!] | [✓]`)
-                    let rx_s = (sw * 68) / 100;
-                    let rw_t = sw.saturating_sub(rx_s);
-                    if rw_t >= 24 {
-                        let mid = rx_s + rw_t / 2;
-                        let mut l_vals = Vec::new();
-                        let mut r_vals = Vec::new();
-                        for r in 0..sh {
-                            for c in rx_s..mid {
-                                let o = (r * sw + c) * 3;
-                                l_vals.push(((hstrip[o] as u32 * 29 + hstrip[o + 1] as u32 * 150 + hstrip[o + 2] as u32 * 77) >> 8) as u8);
-                            }
-                            for c in mid..sw {
-                                let o = (r * sw + c) * 3;
-                                r_vals.push(((hstrip[o] as u32 * 29 + hstrip[o + 1] as u32 * 150 + hstrip[o + 2] as u32 * 77) >> 8) as u8);
-                            }
-                        }
-                        l_vals.sort_unstable();
-                        r_vals.sort_unstable();
-                        let lp90 = l_vals.get(l_vals.len() * 9 / 10).copied().unwrap_or(0) as i32;
-                        let rp90 = r_vals.get(r_vals.len() * 9 / 10).copied().unwrap_or(0) as i32;
-                        if rp90 - lp90 >= 35 {
-                            journal_tab = "completed".into();
-                        }
-                    }
-                }
+                journal_tab = classify_journal_4_tab_header(&hstrip, sw, sh, &hjoined);
             }
         }
 
@@ -1282,10 +1365,15 @@ pub fn scan_quests_frame_with_catalog(
             }
         }
 
-        // 1D. Segment left stacked quest cards (`76%` left text zone excluding hourglass/difficulty icons + 3x contrast-stretched inverted OCR!)
+        // 1D. Segment left stacked quest cards (`77%` left text zone + green checkmark circle detection on right `28%`!)
         let cards = segment_journal_left_cards(bgr, w, h, px);
-        for (cx, cy, cw, ch) in cards {
-            let text_w = if cw < 120 { cw } else { ((cw * 76) / 100).max(80) };
+        let mut green_card_hits = 0usize;
+        for &(cx, cy, cw, ch) in &cards {
+            let card_done = card_has_green_checkmark(bgr, w, h, cx, cy, cw, ch);
+            if card_done {
+                green_card_hits += 1;
+            }
+            let text_w = if cw < 120 { cw } else { ((cw * 77) / 100).max(80) };
             if let Some(ccrop) = crop_bgr(bgr, w, h, cx, cy, text_w, ch) {
                 let inv_lines = ocr_crop_lines(&ccrop, text_w, ch, 3, true);
                 let (mut g_raw, mut t_raw) = parse_left_card_lines(&inv_lines, &catalog.npc_canon_map);
@@ -1302,7 +1390,30 @@ pub fn scan_quests_frame_with_catalog(
                     }
                 }
                 if t_raw.chars().count() >= 2 {
-                    raw_obs.push((t_raw, g_raw, journal_tab.clone()));
+                    let eff_tab = if card_done {
+                        if journal_tab.starts_with("timed") {
+                            "timed_completed".to_string()
+                        } else {
+                            "completed".to_string()
+                        }
+                    } else {
+                        journal_tab.clone()
+                    };
+                    raw_obs.push((t_raw, g_raw, eff_tab));
+                }
+            }
+        }
+        // Green checkmark circles on left cards are an ironclad visual guarantee of a Completed tab!
+        if !cards.is_empty() && green_card_hits * 2 >= cards.len() {
+            if journal_tab == "timed_active" {
+                journal_tab = "timed_completed".into();
+            } else if journal_tab == "active" {
+                journal_tab = "completed".into();
+            }
+            // Upgrade the center parchment observation (`raw_obs[0]`) to completed too
+            for obs in &mut raw_obs {
+                if obs.2 == "active" || obs.2 == "timed_active" {
+                    obs.2 = journal_tab.clone();
                 }
             }
         }
@@ -1395,7 +1506,7 @@ pub fn scan_quests_frame_with_catalog(
     for (title_raw, giver_raw, tab) in &raw_obs {
         if let Some((qid, title_ko, sc)) = match_observed_title(title_raw, giver_raw, catalog) {
             if seen_qids.insert(qid.clone()) {
-                let next_st = if tab == "completed" {
+                let next_st = if tab == "completed" || tab == "timed_completed" {
                     "completed".to_string()
                 } else {
                     "in_progress".to_string()
@@ -1422,10 +1533,12 @@ pub fn scan_quests_frame_with_catalog(
         warnings.push("일지(J) 또는 우측 퀘스트 추적기가 보이는 화면에서 F5를 눌러 주세요.".into());
     }
 
-    let screen_ko = match screen_type.as_str() {
-        "journal" if journal_tab == "completed" => "일지(완료 탭)",
-        "journal" => "일지(진행 탭)",
-        "field_tracker" => "우측 추적기",
+    let screen_ko = match (screen_type.as_str(), journal_tab.as_str()) {
+        ("journal", "timed_completed") => "일지(완료한 시간제한 퀘스트)",
+        ("journal", "timed_active") => "일지(진행 중 시간제한 퀘스트)",
+        ("journal", "completed") => "일지(완료 탭)",
+        ("journal", _) => "일지(진행 탭)",
+        ("field_tracker", _) => "우측 추적기",
         _ => "퀘스트 미감지",
     };
     let ok = !matched_qids.is_empty();
@@ -1463,23 +1576,45 @@ pub fn finalize_quest_sync_into_store(
     store: &mut NativeStore,
     apply: bool,
 ) -> NativeQuestSyncResult {
+    let sync_scope = match (res.screen_type.as_str(), res.journal_tab.as_str()) {
+        ("journal", "timed_completed") => "journal_timed_completed",
+        ("journal", "timed_active") => "journal_timed_active",
+        ("journal", "completed") => "journal_completed",
+        ("journal", _) => "journal_active",
+        ("field_tracker", _) => "field_tracker",
+        _ => "generic",
+    };
     if apply && !matched_qids.is_empty() {
-        if let Ok(db_res) = store.apply_scanned_quests_batch(matched_qids, "native_f5_ocr") {
+        if let Ok(db_res) =
+            store.apply_scanned_quests_batch_with_scope(matched_qids, "native_f5_ocr", sync_scope)
+        {
             let applied_cnt = db_res["applied_count"].as_u64().unwrap_or(0) as usize;
+            let reconciled_cnt = db_res["reconciled_completed_count"].as_u64().unwrap_or(0) as usize;
             res.applied_count = applied_cnt;
             res.batch_id = db_res["batch_id"].as_str().unwrap_or("").to_string();
             res.changes = db_res["applied"].as_array().cloned().unwrap_or_default();
-            let screen_ko = match res.screen_type.as_str() {
-                "journal" if res.journal_tab == "completed" => "일지(완료 탭)",
-                "journal" => "일지(진행 탭)",
-                "field_tracker" => "우측 추적기",
+            let screen_ko = match (res.screen_type.as_str(), res.journal_tab.as_str()) {
+                ("journal", "timed_completed") => "일지(완료한 시간제한 퀘스트)",
+                ("journal", "timed_active") => "일지(진행 중 시간제한 퀘스트)",
+                ("journal", "completed") => "일지(완료 탭)",
+                ("journal", _) => "일지(진행 탭)",
+                ("field_tracker", _) => "우측 추적기",
                 _ => "퀘스트 스캔",
             };
-            let msg = format!(
-                "[F5 {screen_ko}] 퀘스트 {}건 인식 · 신규 변경 {}건 동기화 완료",
-                matched_qids.len(),
-                applied_cnt
-            );
+            let msg = if reconciled_cnt > 0 {
+                format!(
+                    "[F5 {screen_ko}] {}건 인식 · 변경 {}건 (완료 일퀘 {}건 자동 정리)",
+                    matched_qids.len(),
+                    applied_cnt,
+                    reconciled_cnt
+                )
+            } else {
+                format!(
+                    "[F5 {screen_ko}] 퀘스트 {}건 인식 · 신규 변경 {}건 동기화 완료",
+                    matched_qids.len(),
+                    applied_cnt
+                )
+            };
             res.message = msg.clone();
             res.status_message = msg;
         }
@@ -1580,6 +1715,56 @@ mod tests {
         let matched = match_observed_title("구두 수선 (Cobbler Task)", "상인A", &cat)
             .expect("bilingual title must resolve");
         assert_eq!(matched.0, "[일간] 상인A · 구두 수선");
+
+        // Test 4-tab header classification (text + 4-quarter brightness + green checkmark circle)
+        assert_eq!(classify_journal_4_tab_header(&[], 200, 30, "완료한 시간제한 퀘스트"), "timed_completed");
+        assert_eq!(classify_journal_4_tab_header(&[], 200, 30, "시간제한 퀘스트"), "timed_active");
+        assert_eq!(classify_journal_4_tab_header(&[], 200, 30, "완료한 퀘스트"), "completed");
+        let mut hstrip = vec![24u8; 240 * 32 * 3];
+        // Light up Q3 (4th icon: `[⏳✓]`) brightly with green tint
+        for y in 6..26 {
+            for x in 216..236 {
+                let o = (y * 240 + x) * 3;
+                hstrip[o] = 195;
+                hstrip[o + 1] = 240;
+                hstrip[o + 2] = 195;
+            }
+        }
+        assert_eq!(classify_journal_4_tab_header(&hstrip, 240, 32, ""), "timed_completed");
+
+        // Test green checkmark circle on right edge of card
+        let mut card = vec![18u8; 300 * 60 * 3];
+        for y in 20..40 {
+            for x in 255..275 {
+                let o = (y * 300 + x) * 3;
+                card[o] = 120;
+                card[o + 1] = 225;
+                card[o + 2] = 115;
+            }
+        }
+        assert!(card_has_green_checkmark(&card, 300, 60, 0, 0, 300, 60));
+
+        // Test field_tracker reconciliation: vanished daily quest auto-completes + English duplicate cleans up!
+        store
+            .apply_scanned_quests_batch_with_scope(
+                &[
+                    ("[일간] 상인A · Cobbler Task".into(), "in_progress".into(), "legacy".into()),
+                    ("[메인] 스토리 테스트".into(), "in_progress".into(), "story".into()),
+                ],
+                "test_seed",
+                "generic",
+            )
+            .expect("seed");
+        let rec_res = store
+            .apply_scanned_quests_batch_with_scope(
+                &[("[메인] 스토리 테스트".into(), "in_progress".into(), "hud".into())],
+                "native_f5_ocr",
+                "field_tracker",
+            )
+            .expect("reconcile");
+        assert_eq!(rec_res["reconciled_completed_count"].as_u64(), Some(1));
+        let pins_after = store.build_map_pins_json("zone_alpha");
+        assert_eq!(pins_after["pins"].as_array().map(Vec::len), Some(0));
 
         drop(store);
         let _ = std::fs::remove_dir_all(&tmp_dir);

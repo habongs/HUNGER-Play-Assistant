@@ -1171,3 +1171,22 @@ PASS: Standalone Packaging, Uninstaller Exposure, 4-Pack CLI Smoke & Isolated Cl
 NOT YET LIVE-VERIFIED IN REAL GAMEPLAY / PHYSICAL QHD MONITOR:
 - Physical QHD (`2560x1440`) monitor live gameplay verification of `full_slot` border stability (`직`/`스`/`Q!`) and `Tab`/`Esc`/`I`/`W`/`A`/`S`/`D` instant dismiss + 160ms transparent verify re-scan.
 - Live in-game `[` scan verification on the `직업` tab (both older and newer Korean patches) and Mastery Skull branch hover (`N 할당된 포인트`).
+
+v4.8.6-native — 4-Tab Timed Quest Completion (`완료한 시간제한 퀘스트` + Card Green Checkmark + Right-Tracker Vanished Daily Reconciliation) & Live On-Screen Bag-First Swap/Drop Evaluator (Zero Stash Dependency) Verification (2026-12-28 KST)
+PASS: 7-Crate Pure-Rust Release Tests (`0` errors, `0` warnings, `0` forbidden game-domain words):
+- `cargo test --release --manifest-path native_engine/Cargo.toml`: **43/43 Rust release tests & benchmarks PASS** (`pa-app` 4/4, `pa-capture` 1/1, `pa-compositor` 3/3, `pa-db` 17/17, `pa-vision` 18/18 [15 unit + 3 bench]).
+  * `pa-vision` UPDATED `quest_scan_catalog_deduplicates_english_item_tags_to_canonical_korean_quest_id`: verified 4-tab Journal header text & 4-quarter icon brightness classification (`timed_completed`, `timed_active`, `completed`, `active`), card green checkmark circle detector (`card_has_green_checkmark`), and `field_tracker` vanished daily quest auto-completion + English duplicate row cleanup.
+  * `pa-db` NEW `recommend::i18n_tests::test_live_bag_swap_works_with_zero_stash_and_stack_values`: verified `evaluate_live_bag_swap_lang` with `stash_qty: None` (never scanned stash!), true stack-value (`unit_price * live_qty`) comparison, stack-merge (`0` extra slots even when 18/18 full), quest priority override, and inside-bag `#1 drop_candidate` flagging.
+PASS: Python & Phase C Live Binary Suites (`17/17 PASS`):
+- `python -m compileall -q -l .`: PASS.
+- `test_v480_i18n_port_and_feedback` (6/6 — C# installer `4.8.6` `--self-test` PASS), `test_native_sidecar_engine` (4/4 — 0 forbidden game-domain words across all `.rs` files), `test_schema` (2/2): **12/12 PASS**.
+- `test_phase_c_pure_native_engine` against freshly built `dist/PlayAssistant.exe`: **5/5 PASS** (`11.530 s`).
+PASS: Standalone Packaging, 4-Pack CLI Smoke & Live Deployed Port 39421 Verification:
+- `dist/PlayAssistant.exe`: **9.08 MB** (`< 10 MB` budget, SHA-256 `9F0DAC64CA06DE122FB32DCFBEDCE58CFFCDA5BAD13635CB03B7BC591122C227`, `version = "4.8.6-native"`).
+- `dist/PlayAssistant_Native_Setup.exe`: **5.23 MB** (SHA-256 `4F63684AF9BE1C383699DF4703AA80BFB931BCDAECB7C2B69785179DD0E433B3`).
+- `dist/Uninstall_PlayAssistant.exe`: **0.04 MB** (SHA-256 `8B654C7D13F765F89BA77913F035E3EF580B55F0C4DEBB4ACA9DB7358DE2B247`).
+- `dist/PlayAssistant_v4.8.6_Release.zip`: **10.39 MB** (SHA-256 `45805772B87CB524752A316851A45130394BB5D2B4E2EB792AABF3C128A6E212`; 5 audited public files).
+- Isolated 4-Pack CLI Smoke Tests: `hunger(0)`, `tarkov(0)`, `tactical_fps(0)`, `absent_game_pack(1)`.
+- Live Installed Port `39421`: `GET /api/health` -> `version=4.8.6-native, port=39421, lang=ko`.
+NOT YET LIVE-VERIFIED IN REAL GAMEPLAY:
+- Live in-game `F5` scan on Journal Tab 4 (`완료한 시간제한 퀘스트`) & right-side HUD tracker after finishing a daily quest, and live in-raid hover swap/drop cards comparing against the real on-screen bag grid (`18/18`).
