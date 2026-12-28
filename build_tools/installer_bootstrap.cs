@@ -1,4 +1,4 @@
-// Native Win32/.NET Single-File Dark Tactical Setup & Prerequisite Bootstrapper (v4.8.9)
+// Native Win32/.NET Single-File Dark Tactical Setup & Prerequisite Bootstrapper (v4.8.10)
 // Multi-language (KO / EN / ZH-CN / JA), Port 39421 (with legacy 4173 upgrade handoff).
 // Compiles directly with built-in Windows .NET Framework 4.x csc.exe (C# 5 compatible, zero external SDKs).
 
@@ -22,8 +22,8 @@ using Microsoft.Win32;
 [assembly: AssemblyDescription("Play Assistant Single-File Installer & Prerequisite Bootstrapper")]
 [assembly: AssemblyCompany("Play Assistant Local Project")]
 [assembly: AssemblyProduct("Play Assistant")]
-[assembly: AssemblyVersion("4.8.9.0")]
-[assembly: AssemblyFileVersion("4.8.9.0")]
+[assembly: AssemblyVersion("4.8.10.0")]
+[assembly: AssemblyFileVersion("4.8.10.0")]
 
 namespace PlayAssistantInstaller
 {
@@ -34,11 +34,12 @@ namespace PlayAssistantInstaller
         public bool Uninstall;
         public bool CreateDesktopShortcut = true;
         public bool CreateStartMenuAndRegistry = true;
-        public bool AutoInstallOcr = true;
+        // Default FALSE: never block or trigger UAC/Windows Update DISM before installing PlayAssistant.exe!
+        public bool AutoInstallOcr = false;
         public bool LaunchAfterInstall = true;
         public bool UninstallDryRun = false;
         public string InstallDir = "";
-        public string AppVersion = "4.8.9";
+        public string AppVersion = "4.8.10";
         public int Port = 39421;
         public int LegacyPort = 4173;
         public string UiLanguage = "";
@@ -97,9 +98,10 @@ namespace PlayAssistantInstaller
                 case "btn_browse": return "변경...";
                 case "chk_desktop": return "바탕화면에 'Play Assistant' 실행 아이콘 만들기";
                 case "chk_start": return "시작 메뉴 및 Windows '설치된 앱(프로그램 제거)'에 등록";
-                case "chk_ocr": return "누락된 Windows OCR 언어 기능 자동 설치 (누락 시에만 실행)";
+                case "chk_ocr": return "(선택) 설치 후 Windows OCR 언어팩 추가 시도 — 관리자·업데이트 필요 (체크 안 해도 설치됨)";
+                case "chk_ocr_ready": return "✔ 선택한 언어의 Windows OCR이 이미 준비되어 추가 설치가 필요 없습니다";
                 case "chk_launch": return "설치 완료 후 즉시 Play Assistant 실행";
-                case "prog_ready": return "[설치 및 시작]을 누르면 수 초 내로 설치가 완료됩니다.";
+                case "prog_ready": return "[설치 및 시작]을 누르면 관리자 권한 없이 1~2초 내로 설치가 완료됩니다.";
                 case "btn_install": return "설치 및 시작";
                 case "btn_cancel": return "취소";
                 case "browse_desc": return "Play Assistant를 설치할 폴더를 선택하세요.";
@@ -111,9 +113,9 @@ namespace PlayAssistantInstaller
                 case "upg_running": return "ℹ 실행 중인 이전 버전 감지됨 — 안전 종료 후 무중단 업데이트 (개인 데이터 보존)";
                 case "upg_exists": return "ℹ 기존 설치 폴더 감지됨 — 최신 파일로 덮어쓰기 업데이트 (개인 DB 보존)";
                 case "upg_clean": return "✔ 신규 클린 설치 준비 완료";
-                case "ocr_skip": return "ℹ Windows OCR 사전 확인 생략 — 설치 후 설정에서 확인 가능";
-                case "ocr_ok": return "✔ Windows OCR 언어 기능: {0} 모두 준비됨";
-                case "ocr_missing": return "⚠ Windows OCR 미설치 감지: {0} (아래 자동 설치 체크 시 함께 설치)";
+                case "ocr_skip": return "ℹ Windows OCR 사전 확인 생략 — 지금 바로 설치·실행 가능";
+                case "ocr_ok": return "✔ Windows OCR 준비 완료: {0} (영문·숫자 겸용)";
+                case "ocr_optional_info": return "ℹ Windows OCR 언어팩 미감지({0}) — 지금 바로 설치·실행 가능 (아이콘·지도·나침반 즉시 동작)";
                 case "err_dir_title": return "설치 경로 오류";
                 case "err_dir_msg": return "설치할 폴더 경로를 입력하세요.";
                 case "done_title": return "설치 완료";
@@ -153,9 +155,10 @@ namespace PlayAssistantInstaller
                 case "btn_browse": return "Browse...";
                 case "chk_desktop": return "Create 'Play Assistant' Desktop shortcut";
                 case "chk_start": return "Register Start Menu shortcut & Windows 'Installed Apps' uninstaller";
-                case "chk_ocr": return "Auto-install missing Windows OCR language pack (only if missing)";
+                case "chk_ocr": return "(Optional) Try adding Windows OCR pack after install — needs Admin/Update (not required to install)";
+                case "chk_ocr_ready": return "✔ Windows OCR for the selected language is already installed";
                 case "chk_launch": return "Launch Play Assistant immediately after installation";
-                case "prog_ready": return "Click [Install & Launch] to finish setup in a few seconds.";
+                case "prog_ready": return "Click [Install & Launch] to finish setup in 1–2 seconds (no Admin required).";
                 case "btn_install": return "Install & Launch";
                 case "btn_cancel": return "Cancel";
                 case "browse_desc": return "Select a folder to install Play Assistant.";
@@ -167,9 +170,9 @@ namespace PlayAssistantInstaller
                 case "upg_running": return "ℹ Running instance detected — graceful shutdown & seamless upgrade (data preserved)";
                 case "upg_exists": return "ℹ Existing install detected — overwrite update (personal DB preserved)";
                 case "upg_clean": return "✔ Ready for clean installation";
-                case "ocr_skip": return "ℹ Windows OCR pre-check skipped — check in Settings after install";
+                case "ocr_skip": return "ℹ Windows OCR pre-check skipped — ready to install & run immediately";
                 case "ocr_ok": return "✔ Windows OCR Ready: {0}";
-                case "ocr_missing": return "⚠ Missing Windows OCR: {0} (check Auto-Install below to add automatically)";
+                case "ocr_optional_info": return "ℹ Windows OCR pack not detected ({0}) — installs & runs immediately (icons/maps/compass work right away)";
                 case "err_dir_title": return "Invalid Folder";
                 case "err_dir_msg": return "Please enter an installation directory path.";
                 case "done_title": return "Installation Complete";
@@ -209,9 +212,10 @@ namespace PlayAssistantInstaller
                 case "btn_browse": return "浏览...";
                 case "chk_desktop": return "在桌面创建 'Play Assistant' 快捷方式";
                 case "chk_start": return "添加到开始菜单和 Windows 已安装应用（支持卸载）";
-                case "chk_ocr": return "自动安装缺失的 Windows OCR 语言包（仅缺失时运行）";
+                case "chk_ocr": return "（可选）安装后尝试后台添加 Windows OCR 语言包（需管理员权限，不勾选也可直接安装）";
+                case "chk_ocr_ready": return "✔ 当前所选语言的 Windows OCR 已就绪，无需额外安装";
                 case "chk_launch": return "安装完成后立即启动 Play Assistant";
-                case "prog_ready": return "点击 [安装并启动]，几秒钟即可完成部署。";
+                case "prog_ready": return "点击 [安装并启动]，无需管理员权限，1~2 秒即可完成安装。";
                 case "btn_install": return "安装并启动";
                 case "btn_cancel": return "取消";
                 case "browse_desc": return "请选择 Play Assistant 的安装目录。";
@@ -223,9 +227,9 @@ namespace PlayAssistantInstaller
                 case "upg_running": return "ℹ 检测到旧版本正在运行 — 将安全关闭并无损覆盖更新（数据保留）";
                 case "upg_exists": return "ℹ 检测到已有安装目录 — 将覆盖更新程序文件（个人数据保留）";
                 case "upg_clean": return "✔ 已就绪，可进行全新安装";
-                case "ocr_skip": return "ℹ 已跳过 OCR 预检 — 安装后可在设置中查看";
+                case "ocr_skip": return "ℹ 已跳过 OCR 预检 — 可直接安装并运行";
                 case "ocr_ok": return "✔ Windows OCR 已就绪：{0}";
-                case "ocr_missing": return "⚠ 未安装 Windows OCR：{0}（勾选下方自动安装可一并补齐）";
+                case "ocr_optional_info": return "ℹ 未检测到 Windows OCR 语言包({0}) — 仍可直接安装运行（图标/地图/罗盘立即可用）";
                 case "err_dir_title": return "路径错误";
                 case "err_dir_msg": return "请输入有效的安装目录路径。";
                 case "done_title": return "安装完成";
@@ -265,9 +269,10 @@ namespace PlayAssistantInstaller
                 case "btn_browse": return "変更...";
                 case "chk_desktop": return "デスクトップに 'Play Assistant' ショートカットを作成";
                 case "chk_start": return "スタートメニューおよび Windows「インストール済みアプリ」に登録";
-                case "chk_ocr": return "不足している Windows OCR 言語機能を自動インストール（不足時のみ）";
+                case "chk_ocr": return "（任意）インストール後に Windows OCR 言語パック追加を試行（管理者権限必要・未チェックでも即導入可能）";
+                case "chk_ocr_ready": return "✔ 選択した言語の Windows OCR は既に準備完了しています";
                 case "chk_launch": return "インストール完了後に Play Assistant を起動";
-                case "prog_ready": return "[インストールして開始] を押すと数秒でセットアップが完了します。";
+                case "prog_ready": return "[インストールして開始] を押すと管理者権限不要で1〜2秒で完了します。";
                 case "btn_install": return "インストールして開始";
                 case "btn_cancel": return "キャンセル";
                 case "browse_desc": return "Play Assistant のインストール先フォルダを選択してください。";
@@ -279,9 +284,9 @@ namespace PlayAssistantInstaller
                 case "upg_running": return "ℹ 起動中の旧バージョンを検出 — 安全終了後にシームレス更新（データ保持）";
                 case "upg_exists": return "ℹ 既存フォルダを検出 — 最新版へ上書き更新（個人DB保持）";
                 case "upg_clean": return "✔ 新規クリーンインストールの準備完了";
-                case "ocr_skip": return "ℹ Windows OCR 事前チェックを省略 — インストール後に設定から確認可能";
+                case "ocr_skip": return "ℹ Windows OCR 事前チェック省略 — このまま即インストール・起動可能";
                 case "ocr_ok": return "✔ Windows OCR 準備完了: {0}";
-                case "ocr_missing": return "⚠ Windows OCR 未導入: {0}（下の自動インストールONで同時導入）";
+                case "ocr_optional_info": return "ℹ Windows OCR 言語パック未検出({0}) — このまま即インストール・起動可能（アイコン/地図/コンパス動作）";
                 case "err_dir_title": return "パスエラー";
                 case "err_dir_msg": return "インストール先フォルダを入力してください。";
                 case "done_title": return "インストール完了";
@@ -330,17 +335,17 @@ namespace PlayAssistantInstaller
                 Assembly asm = Assembly.GetExecutingAssembly();
                 using (Stream s = asm.GetManifestResourceStream(VersionResourceName))
                 {
-                    if (s == null) return "4.8.9";
+                    if (s == null) return "4.8.10";
                     using (StreamReader sr = new StreamReader(s, Encoding.UTF8))
                     {
                         string v = sr.ReadToEnd().Trim();
-                        return string.IsNullOrEmpty(v) ? "4.8.9" : v;
+                        return string.IsNullOrEmpty(v) ? "4.8.10" : v;
                     }
                 }
             }
             catch
             {
-                return "4.8.9";
+                return "4.8.10";
             }
         }
 
@@ -510,6 +515,51 @@ namespace PlayAssistantInstaller
             hasZh = false;
             hasJa = false;
             tagsSummary = "";
+
+            // 1) Fast (< 2ms), zero-PowerShell read-only check of Windows Component Based Servicing (CBS) Registry!
+            try
+            {
+                using (RegistryKey hklm64 = RegistryKey.OpenBaseKey(RegistryHive.LocalMachine, RegistryView.Registry64))
+                using (RegistryKey cbs = hklm64.OpenSubKey(@"SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\Packages"))
+                {
+                    if (cbs != null)
+                    {
+                        string[] subNames = cbs.GetSubKeyNames();
+                        if (subNames != null && subNames.Length > 0)
+                        {
+                            checkedOk = true;
+                            List<string> foundTags = new List<string>();
+                            for (int i = 0; i < subNames.Length; i++)
+                            {
+                                string sn = subNames[i];
+                                if (sn.IndexOf("LanguageFeatures-OCR-", StringComparison.OrdinalIgnoreCase) < 0) continue;
+                                using (RegistryKey pkg = cbs.OpenSubKey(sn))
+                                {
+                                    if (pkg == null) continue;
+                                    object stObj = pkg.GetValue("CurrentState");
+                                    int st = 0;
+                                    if (stObj != null)
+                                    {
+                                        try { st = Convert.ToInt32(stObj, CultureInfo.InvariantCulture); } catch { st = 0; }
+                                    }
+                                    // CBS CurrentState: 112 (0x70) = Installed, 96 (0x60) = InstallPending
+                                    if (st != 112 && st != 96) continue;
+                                }
+                                string low = sn.ToLowerInvariant();
+                                if (low.IndexOf("-ocr-ko-", StringComparison.Ordinal) >= 0) { hasKo = true; if (!foundTags.Contains("ko-KR")) foundTags.Add("ko-KR"); }
+                                if (low.IndexOf("-ocr-en-", StringComparison.Ordinal) >= 0) { hasEn = true; if (!foundTags.Contains("en-US")) foundTags.Add("en-US"); }
+                                if (low.IndexOf("-ocr-zh-", StringComparison.Ordinal) >= 0) { hasZh = true; if (!foundTags.Contains("zh-CN")) foundTags.Add("zh-CN"); }
+                                if (low.IndexOf("-ocr-ja-", StringComparison.Ordinal) >= 0) { hasJa = true; if (!foundTags.Contains("ja-JP")) foundTags.Add("ja-JP"); }
+                            }
+                            tagsSummary = string.Join(",", foundTags.ToArray());
+                            if (foundTags.Count > 0) return;
+                        }
+                    }
+                }
+            }
+            catch { }
+
+            // 2) Fallback: query WinRT OcrEngine::AvailableRecognizerLanguages via PowerShell (short 2.5s cap)
             try
             {
                 string psCmd =
@@ -524,25 +574,72 @@ namespace PlayAssistantInstaller
                 psi.RedirectStandardError = true;
                 using (Process proc = Process.Start(psi))
                 {
-                    string stdout = proc.StandardOutput.ReadToEnd().Trim();
-                    proc.WaitForExit(4500);
-                    checkedOk = (proc.ExitCode == 0);
-                    tagsSummary = stdout;
-                    if (!string.IsNullOrEmpty(stdout))
+                    if (proc != null && proc.WaitForExit(2500))
                     {
-                        string[] parts = stdout.Split(new char[] { ',' }, StringSplitOptions.RemoveEmptyEntries);
-                        foreach (string raw in parts)
+                        string stdout = proc.StandardOutput.ReadToEnd().Trim();
+                        checkedOk = (proc.ExitCode == 0);
+                        tagsSummary = stdout;
+                        if (!string.IsNullOrEmpty(stdout))
                         {
-                            string t = raw.Trim().ToLowerInvariant();
-                            if (t == "ko" || t.StartsWith("ko-")) hasKo = true;
-                            if (t == "en" || t.StartsWith("en-")) hasEn = true;
-                            if (t == "zh" || t.StartsWith("zh-")) hasZh = true;
-                            if (t == "ja" || t.StartsWith("ja-")) hasJa = true;
+                            string[] parts = stdout.Split(new char[] { ',' }, StringSplitOptions.RemoveEmptyEntries);
+                            foreach (string raw in parts)
+                            {
+                                string t = raw.Trim().ToLowerInvariant();
+                                if (t == "ko" || t.StartsWith("ko-")) hasKo = true;
+                                if (t == "en" || t.StartsWith("en-")) hasEn = true;
+                                if (t == "zh" || t.StartsWith("zh-")) hasZh = true;
+                                if (t == "ja" || t.StartsWith("ja-")) hasJa = true;
+                            }
                         }
                     }
                 }
             }
             catch { }
+        }
+
+        /// Evaluate whether the user's selected UI language already has its primary Windows OCR engine ready.
+        /// IMPORTANT: On Korean/Chinese/Japanese Windows PCs, `ko-KR`/`zh-CN`/`ja-JP` OCR ALREADY recognizes
+        /// ASCII English & digits and `pa-vision` falls back automatically — so NEVER falsely flag missing `en-US`!
+        public static void EvaluateOcrForLanguage(
+            string lang,
+            bool hasKo,
+            bool hasEn,
+            bool hasZh,
+            bool hasJa,
+            out bool primaryReady,
+            out string primaryTag,
+            out string readySummary)
+        {
+            string l = I18n.NormalizeLang(lang);
+            List<string> ready = new List<string>();
+            if (hasKo) ready.Add("ko-KR");
+            if (hasEn) ready.Add("en-US");
+            if (hasZh) ready.Add("zh-CN");
+            if (hasJa) ready.Add("ja-JP");
+            readySummary = string.Join(" · ", ready.ToArray());
+
+            if (l == "ko") { primaryReady = hasKo; primaryTag = "ko-KR"; }
+            else if (l == "zh") { primaryReady = hasZh; primaryTag = "zh-CN"; }
+            else if (l == "ja") { primaryReady = hasJa; primaryTag = "ja-JP"; }
+            else { primaryReady = hasEn || hasKo || hasZh || hasJa; primaryTag = "en-US"; }
+        }
+
+        public static float ComputeSafeDpiScale(int baseW, int baseH, float rawDpi, int workW, int workH)
+        {
+            float s = rawDpi / 96.0f;
+            if (s < 1.0f) s = 1.0f;
+            if (s > 2.25f) s = 2.25f;
+            if (workW > 400 && baseW > 0)
+            {
+                float maxW = (workW - 36.0f) / (float)baseW;
+                if (maxW >= 0.85f && s > maxW) s = maxW;
+            }
+            if (workH > 400 && baseH > 0)
+            {
+                float maxH = (workH - 56.0f) / (float)baseH;
+                if (maxH >= 0.85f && s > maxH) s = maxH;
+            }
+            return s;
         }
 
         public static bool DetectAppBrowser(string lang, out string browserLabel)
@@ -569,28 +666,28 @@ namespace PlayAssistantInstaller
             return false;
         }
 
-        public static void TryInstallMissingOcrCapabilities(bool needKo, bool needEn, bool needZh, bool needJa, string lang, Action<string> log)
+        /// Non-blocking optional post-install Windows OCR capability starter.
+        /// NEVER blocks Setup completion or PlayAssistant.exe launch, and NEVER uses hidden elevated PowerShell.
+        public static void TryStartOptionalOcrInstallAsync(string primaryTag, string lang, Action<string> log)
         {
-            List<string> cmds = new List<string>();
-            if (needKo) cmds.Add("Add-WindowsCapability -Online -Name 'Language.OCR~~~ko-KR~0.0.1.0' | Out-Null");
-            if (needEn) cmds.Add("Add-WindowsCapability -Online -Name 'Language.OCR~~~en-US~0.0.1.0' | Out-Null");
-            if (needZh) cmds.Add("Add-WindowsCapability -Online -Name 'Language.OCR~~~zh-CN~0.0.1.0' | Out-Null");
-            if (needJa) cmds.Add("Add-WindowsCapability -Online -Name 'Language.OCR~~~ja-JP~0.0.1.0' | Out-Null");
-            if (cmds.Count == 0) return;
+            string capName = "";
+            if (primaryTag == "ko-KR") capName = "Language.OCR~~~ko-KR~0.0.1.0";
+            else if (primaryTag == "en-US") capName = "Language.OCR~~~en-US~0.0.1.0";
+            else if (primaryTag == "zh-CN") capName = "Language.OCR~~~zh-CN~0.0.1.0";
+            else if (primaryTag == "ja-JP") capName = "Language.OCR~~~ja-JP~0.0.1.0";
+            if (string.IsNullOrEmpty(capName)) return;
 
-            string joined = string.Join("; ", cmds.ToArray());
             if (log != null) log(I18n.T(lang, "st_ocr_inst"));
             try
             {
+                string psCmd = "Write-Host 'Windows OCR (" + primaryTag + ") installing via Windows Update...'; " +
+                               "Add-WindowsCapability -Online -Name '" + capName + "' | Out-Null";
                 ProcessStartInfo psi = new ProcessStartInfo("powershell.exe",
-                    "-NoProfile -ExecutionPolicy Bypass -Command \"" + joined + "\"");
+                    "-NoProfile -Command \"" + psCmd + "\"");
                 psi.Verb = "runas";
                 psi.UseShellExecute = true;
-                psi.WindowStyle = ProcessWindowStyle.Hidden;
-                using (Process p = Process.Start(psi))
-                {
-                    if (p != null) p.WaitForExit(120000);
-                }
+                psi.WindowStyle = ProcessWindowStyle.Normal;
+                Process.Start(psi);
             }
             catch { }
         }
@@ -627,14 +724,43 @@ namespace PlayAssistantInstaller
                         if (string.Equals(norm, "Uninstall_PlayAssistant.exe", StringComparison.OrdinalIgnoreCase)) hasUninstaller = true;
                     }
                 }
-                bool ok = count >= 2 && hasMainExe && hasUninstaller;
+                InstallerOptions defOpts = new InstallerOptions();
+                bool koOnlyReady;
+                string koTag, koSummary;
+                EvaluateOcrForLanguage("ko", true, false, false, false, out koOnlyReady, out koTag, out koSummary);
+                bool koMissingNonBlocking;
+                string koMissTag, koMissSummary;
+                EvaluateOcrForLanguage("ko", false, false, false, false, out koMissingNonBlocking, out koMissTag, out koMissSummary);
+
+                // Verify high-DPI layout scaling keeps [Install & Launch] button (y=488, h=34 => bottom 522 <= 544) strictly inside ClientSize across 100%~200% & 1366x768!
+                bool dpiOk = true;
+                float[,] dpiCases = new float[,]
+                {
+                    { 96f, 1920f, 1040f },
+                    { 120f, 1920f, 1040f },
+                    { 144f, 2560f, 1400f },
+                    { 192f, 3840f, 2100f },
+                    { 144f, 1366f, 728f }
+                };
+                for (int c = 0; c < 5; c++)
+                {
+                    float sc = ComputeSafeDpiScale(588, 544, dpiCases[c, 0], (int)dpiCases[c, 1], (int)dpiCases[c, 2]);
+                    int clientH = (int)Math.Round(544 * sc);
+                    int btnBottom = (int)Math.Round(488 * sc) + (int)Math.Round(34 * sc);
+                    if (btnBottom > clientH || clientH > (int)dpiCases[c, 2]) dpiOk = false;
+                }
+
+                bool ok = count >= 2 && hasMainExe && hasUninstaller && !defOpts.AutoInstallOcr && koOnlyReady && !koMissingNonBlocking && dpiOk;
                 Console.WriteLine(string.Format(
-                    "{{\"ok\":{0},\"version\":\"{1}\",\"port\":39421,\"languages\":[\"ko\",\"en\",\"zh\",\"ja\"],\"payload_entries\":{2},\"has_main_exe\":{3},\"has_uninstaller\":{4},\"uncompressed_bytes\":{5}}}",
+                    "{{\"ok\":{0},\"version\":\"{1}\",\"port\":39421,\"languages\":[\"ko\",\"en\",\"zh\",\"ja\"],\"payload_entries\":{2},\"has_main_exe\":{3},\"has_uninstaller\":{4},\"auto_install_ocr_default\":{5},\"ko_without_en_ready\":{6},\"dpi_scale_bounds_ok\":{7},\"uncompressed_bytes\":{8}}}",
                     ok ? "true" : "false",
                     version,
                     count,
                     hasMainExe ? "true" : "false",
                     hasUninstaller ? "true" : "false",
+                    defOpts.AutoInstallOcr ? "true" : "false",
+                    koOnlyReady ? "true" : "false",
+                    dpiOk ? "true" : "false",
                     totalUncompressed
                 ));
                 return ok ? 0 : 1;
@@ -710,24 +836,7 @@ namespace PlayAssistantInstaller
             if (progress != null) progress(4, I18n.T(lang, "st_checking"));
             RequestGracefulShutdown(opts.Port, opts.LegacyPort, installDir, lang, delegate(string m) { if (progress != null) progress(8, m); });
 
-            if (!opts.Silent && opts.AutoInstallOcr)
-            {
-                bool ok, hasKo, hasEn, hasZh, hasJa;
-                string tags;
-                CheckWindowsOcr(out ok, out hasKo, out hasEn, out hasZh, out hasJa, out tags);
-                if (ok)
-                {
-                    bool needKo = (lang == "ko") && !hasKo;
-                    bool needEn = !hasEn;
-                    bool needZh = (lang == "zh") && !hasZh;
-                    bool needJa = (lang == "ja") && !hasJa;
-                    if (needKo || needEn || needZh || needJa)
-                    {
-                        TryInstallMissingOcrCapabilities(needKo, needEn, needZh, needJa, lang, delegate(string m) { if (progress != null) progress(14, m); });
-                    }
-                }
-            }
-
+            // ALWAYS extract & install PlayAssistant.exe FIRST (zero UAC, zero Windows Update DISM delay!)
             Directory.CreateDirectory(installDir);
             string rootPrefix = NormalizeDirPrefix(installDir);
 
@@ -809,6 +918,22 @@ namespace PlayAssistantInstaller
                     CreateShortcut(uninstLnk, uninstallerExe, installDir, "Uninstall Play Assistant");
                 }
                 RegisterUninstallerRegistry(installDir, mainExe, File.Exists(uninstallerExe) ? uninstallerExe : mainExe, opts.AppVersion, totalExtractedBytes);
+            }
+
+            // Optional post-install OCR capability starter (runs ONLY if user explicitly checked _chkOcr,
+            // ONLY if the primary language OCR is genuinely missing, and NEVER blocks finish/launch!)
+            if (!opts.Silent && opts.AutoInstallOcr)
+            {
+                bool ok, hasKo, hasEn, hasZh, hasJa;
+                string tags;
+                CheckWindowsOcr(out ok, out hasKo, out hasEn, out hasZh, out hasJa, out tags);
+                bool primaryReady;
+                string primaryTag, readySummary;
+                EvaluateOcrForLanguage(lang, hasKo, hasEn, hasZh, hasJa, out primaryReady, out primaryTag, out readySummary);
+                if (!primaryReady)
+                {
+                    TryStartOptionalOcrInstallAsync(primaryTag, lang, delegate(string m) { if (progress != null) progress(98, m); });
+                }
             }
 
             if (progress != null) progress(100, I18n.T(lang, "st_done"));
@@ -1261,6 +1386,22 @@ namespace PlayAssistantInstaller
         private readonly Color _fg = Color.FromArgb(234, 242, 246);
         private readonly Color _muted = Color.FromArgb(152, 174, 186);
         private readonly Color _accent = Color.FromArgb(83, 242, 145);
+        private readonly float _dpiScale;
+
+        private int S(int v)
+        {
+            return (int)Math.Round(v * _dpiScale);
+        }
+
+        private Point Pt(int x, int y)
+        {
+            return new Point(S(x), S(y));
+        }
+
+        private Size Sz(int w, int h)
+        {
+            return new Size(S(w), S(h));
+        }
 
         public SetupWizardForm(InstallerOptions opts)
         {
@@ -1274,15 +1415,30 @@ namespace PlayAssistantInstaller
                 _opts.UiLanguage = I18n.NormalizeLang(_opts.UiLanguage);
             }
 
+            float rawDpi = 96.0f;
+            try
+            {
+                using (Graphics g = Graphics.FromHwnd(IntPtr.Zero))
+                {
+                    if (g.DpiX > 48.0f) rawDpi = g.DpiX;
+                }
+            }
+            catch { }
+            Rectangle workArea = Screen.PrimaryScreen != null ? Screen.PrimaryScreen.WorkingArea : new Rectangle(0, 0, 1920, 1040);
+            try { workArea = Screen.FromPoint(Cursor.Position).WorkingArea; } catch { }
+            _dpiScale = InstallerCore.ComputeSafeDpiScale(588, 544, rawDpi, workArea.Width, workArea.Height);
+
             Color bg = Color.FromArgb(14, 22, 27);
 
-            ClientSize = new Size(580, 540);
+            SuspendLayout();
+            AutoScaleMode = AutoScaleMode.None;
+            Font = new Font("Segoe UI", 9.0f, FontStyle.Regular);
+            ClientSize = Sz(588, 544);
             FormBorderStyle = FormBorderStyle.FixedDialog;
             MaximizeBox = false;
             StartPosition = FormStartPosition.CenterScreen;
             BackColor = bg;
             ForeColor = _fg;
-            Font = new Font("Segoe UI", 9.0f, FontStyle.Regular);
 
             try
             {
@@ -1294,28 +1450,28 @@ namespace PlayAssistantInstaller
             _lblKicker = new Label();
             _lblKicker.ForeColor = _accent;
             _lblKicker.Font = new Font("Consolas", 8.5f, FontStyle.Bold);
-            _lblKicker.Location = new Point(22, 16);
+            _lblKicker.Location = Pt(22, 14);
             _lblKicker.AutoSize = true;
             Controls.Add(_lblKicker);
 
             _lblTitle = new Label();
-            _lblTitle.Font = new Font("Segoe UI", 14.5f, FontStyle.Bold);
+            _lblTitle.Font = new Font("Segoe UI", 14.0f, FontStyle.Bold);
             _lblTitle.ForeColor = _fg;
-            _lblTitle.Location = new Point(20, 34);
+            _lblTitle.Location = Pt(20, 32);
             _lblTitle.AutoSize = true;
             Controls.Add(_lblTitle);
 
             _lblSub = new Label();
             _lblSub.ForeColor = _muted;
-            _lblSub.Location = new Point(22, 66);
-            _lblSub.Size = new Size(536, 20);
+            _lblSub.Location = Pt(22, 64);
+            _lblSub.Size = Sz(544, 22);
             Controls.Add(_lblSub);
 
             // 4-Language Selector Row (KO / EN / ZH-CN / JA)
             _lblLangCaption = new Label();
             _lblLangCaption.ForeColor = _muted;
-            _lblLangCaption.Location = new Point(22, 94);
-            _lblLangCaption.Size = new Size(140, 24);
+            _lblLangCaption.Location = Pt(22, 92);
+            _lblLangCaption.Size = Sz(142, 26);
             _lblLangCaption.TextAlign = ContentAlignment.MiddleLeft;
             Controls.Add(_lblLangCaption);
 
@@ -1326,7 +1482,7 @@ namespace PlayAssistantInstaller
                 { "zh", "简体中文" },
                 { "ja", "日本語" }
             };
-            int lx = 166;
+            int lx = 168;
             for (int i = 0; i < 4; i++)
             {
                 string code = langDefs[i, 0];
@@ -1335,8 +1491,8 @@ namespace PlayAssistantInstaller
                 lb.Text = lbl;
                 lb.Tag = code;
                 lb.FlatStyle = FlatStyle.Flat;
-                lb.Location = new Point(lx, 92);
-                lb.Size = new Size(94, 26);
+                lb.Location = Pt(lx, 91);
+                lb.Size = Sz(94, 27);
                 lb.Click += delegate(object s, EventArgs ev)
                 {
                     if (_installing) return;
@@ -1351,47 +1507,47 @@ namespace PlayAssistantInstaller
             // Prerequisite panel
             Panel prePanel = new Panel();
             prePanel.BackColor = _panelBg;
-            prePanel.Location = new Point(22, 128);
-            prePanel.Size = new Size(536, 114);
+            prePanel.Location = Pt(22, 126);
+            prePanel.Size = Sz(544, 122);
             prePanel.BorderStyle = BorderStyle.FixedSingle;
             Controls.Add(prePanel);
 
             _lblPreTitle = new Label();
             _lblPreTitle.Font = new Font("Segoe UI", 9.25f, FontStyle.Bold);
             _lblPreTitle.ForeColor = _fg;
-            _lblPreTitle.Location = new Point(12, 8);
+            _lblPreTitle.Location = Pt(12, 7);
             _lblPreTitle.AutoSize = true;
             prePanel.Controls.Add(_lblPreTitle);
 
             _lblCore = new Label();
             _lblCore.ForeColor = _accent;
-            _lblCore.Location = new Point(12, 32);
-            _lblCore.Size = new Size(512, 18);
+            _lblCore.Location = Pt(12, 31);
+            _lblCore.Size = Sz(520, 21);
             prePanel.Controls.Add(_lblCore);
 
             _lblOcrStatus = new Label();
             _lblOcrStatus.ForeColor = _muted;
-            _lblOcrStatus.Location = new Point(12, 54);
-            _lblOcrStatus.Size = new Size(512, 18);
+            _lblOcrStatus.Location = Pt(12, 53);
+            _lblOcrStatus.Size = Sz(520, 21);
             prePanel.Controls.Add(_lblOcrStatus);
 
             _lblBrowserStatus = new Label();
             _lblBrowserStatus.ForeColor = _muted;
-            _lblBrowserStatus.Location = new Point(12, 74);
-            _lblBrowserStatus.Size = new Size(512, 18);
+            _lblBrowserStatus.Location = Pt(12, 75);
+            _lblBrowserStatus.Size = Sz(520, 21);
             prePanel.Controls.Add(_lblBrowserStatus);
 
             _lblUpgradeStatus = new Label();
             _lblUpgradeStatus.ForeColor = _muted;
-            _lblUpgradeStatus.Location = new Point(12, 92);
-            _lblUpgradeStatus.Size = new Size(512, 18);
+            _lblUpgradeStatus.Location = Pt(12, 97);
+            _lblUpgradeStatus.Size = Sz(520, 21);
             prePanel.Controls.Add(_lblUpgradeStatus);
 
             // Install Path
             _lblDirCaption = new Label();
             _lblDirCaption.ForeColor = _muted;
-            _lblDirCaption.Location = new Point(22, 254);
-            _lblDirCaption.Size = new Size(536, 18);
+            _lblDirCaption.Location = Pt(22, 256);
+            _lblDirCaption.Size = Sz(544, 21);
             Controls.Add(_lblDirCaption);
 
             _dirBox = new TextBox();
@@ -1399,8 +1555,8 @@ namespace PlayAssistantInstaller
             _dirBox.BackColor = _panelBg;
             _dirBox.ForeColor = _fg;
             _dirBox.BorderStyle = BorderStyle.FixedSingle;
-            _dirBox.Location = new Point(22, 276);
-            _dirBox.Size = new Size(444, 25);
+            _dirBox.Location = Pt(22, 279);
+            _dirBox.Size = Sz(452, 26);
             Controls.Add(_dirBox);
 
             _btnBrowse = new Button();
@@ -1408,26 +1564,26 @@ namespace PlayAssistantInstaller
             _btnBrowse.BackColor = _panelBg;
             _btnBrowse.ForeColor = _fg;
             _btnBrowse.FlatAppearance.BorderColor = _borderCol;
-            _btnBrowse.Location = new Point(474, 274);
-            _btnBrowse.Size = new Size(84, 27);
+            _btnBrowse.Location = Pt(482, 277);
+            _btnBrowse.Size = Sz(84, 28);
             _btnBrowse.Click += OnBrowseClick;
             Controls.Add(_btnBrowse);
 
-            // Options checkboxes
-            _chkDesktop = MakeCheck(opts.CreateDesktopShortcut, 314);
-            _chkStartMenu = MakeCheck(opts.CreateStartMenuAndRegistry, 340);
-            _chkOcr = MakeCheck(opts.AutoInstallOcr, 366);
-            _chkLaunch = MakeCheck(opts.LaunchAfterInstall, 392);
+            // Options checkboxes (AutoInstallOcr defaults to FALSE!)
+            _chkDesktop = MakeCheck(opts.CreateDesktopShortcut, 315);
+            _chkStartMenu = MakeCheck(opts.CreateStartMenuAndRegistry, 342);
+            _chkOcr = MakeCheck(opts.AutoInstallOcr, 369);
+            _chkLaunch = MakeCheck(opts.LaunchAfterInstall, 396);
 
             _lblProgress = new Label();
             _lblProgress.ForeColor = _muted;
-            _lblProgress.Location = new Point(22, 428);
-            _lblProgress.Size = new Size(536, 18);
+            _lblProgress.Location = Pt(22, 430);
+            _lblProgress.Size = Sz(544, 21);
             Controls.Add(_lblProgress);
 
             _progressBar = new ProgressBar();
-            _progressBar.Location = new Point(22, 452);
-            _progressBar.Size = new Size(536, 16);
+            _progressBar.Location = Pt(22, 455);
+            _progressBar.Size = Sz(544, 16);
             _progressBar.Minimum = 0;
             _progressBar.Maximum = 100;
             _progressBar.Value = 0;
@@ -1439,8 +1595,8 @@ namespace PlayAssistantInstaller
             _btnInstall.BackColor = Color.FromArgb(24, 128, 76);
             _btnInstall.ForeColor = Color.White;
             _btnInstall.FlatAppearance.BorderColor = _accent;
-            _btnInstall.Location = new Point(316, 484);
-            _btnInstall.Size = new Size(150, 34);
+            _btnInstall.Location = Pt(320, 488);
+            _btnInstall.Size = Sz(154, 34);
             _btnInstall.Click += OnInstallClick;
             Controls.Add(_btnInstall);
 
@@ -1449,11 +1605,12 @@ namespace PlayAssistantInstaller
             _btnCancel.BackColor = _panelBg;
             _btnCancel.ForeColor = _fg;
             _btnCancel.FlatAppearance.BorderColor = _borderCol;
-            _btnCancel.Location = new Point(474, 484);
-            _btnCancel.Size = new Size(84, 34);
+            _btnCancel.Location = Pt(482, 488);
+            _btnCancel.Size = Sz(84, 34);
             _btnCancel.Click += delegate { if (!_installing) Close(); };
             Controls.Add(_btnCancel);
 
+            ResumeLayout(false);
             AcceptButton = _btnInstall;
             ApplyLanguage();
             Shown += delegate { BeginPrerequisiteProbe(); };
@@ -1463,8 +1620,8 @@ namespace PlayAssistantInstaller
         {
             CheckBox cb = new CheckBox();
             cb.Checked = isChecked;
-            cb.Location = new Point(24, y);
-            cb.Size = new Size(532, 22);
+            cb.Location = Pt(24, y);
+            cb.Size = Sz(542, 24);
             Controls.Add(cb);
             return cb;
         }
@@ -1541,22 +1698,31 @@ namespace PlayAssistantInstaller
                 return;
             }
 
-            List<string> missing = new List<string>();
-            List<string> ready = new List<string>();
-            if (_probeHasEn) ready.Add("en-US"); else missing.Add("en-US");
-            if (l == "ko") { if (_probeHasKo) ready.Add("ko-KR"); else missing.Add("ko-KR"); }
-            if (l == "zh") { if (_probeHasZh) ready.Add("zh-CN"); else missing.Add("zh-CN"); }
-            if (l == "ja") { if (_probeHasJa) ready.Add("ja-JP"); else missing.Add("ja-JP"); }
+            bool primaryReady;
+            string primaryTag, readySummary;
+            InstallerCore.EvaluateOcrForLanguage(l, _probeHasKo, _probeHasEn, _probeHasZh, _probeHasJa, out primaryReady, out primaryTag, out readySummary);
 
-            if (missing.Count == 0)
+            if (primaryReady)
             {
-                _lblOcrStatus.Text = string.Format(I18n.T(l, "ocr_ok"), string.Join(" · ", ready.ToArray()));
+                string disp = string.IsNullOrEmpty(readySummary) ? primaryTag : readySummary;
+                _lblOcrStatus.Text = string.Format(I18n.T(l, "ocr_ok"), disp);
                 _lblOcrStatus.ForeColor = _accent;
+                if (!_installing)
+                {
+                    _chkOcr.Checked = false;
+                    _chkOcr.Enabled = false;
+                    _chkOcr.Text = I18n.T(l, "chk_ocr_ready");
+                }
             }
             else
             {
-                _lblOcrStatus.Text = string.Format(I18n.T(l, "ocr_missing"), string.Join(", ", missing.ToArray()));
-                _lblOcrStatus.ForeColor = Color.FromArgb(251, 191, 36);
+                _lblOcrStatus.Text = string.Format(I18n.T(l, "ocr_optional_info"), primaryTag);
+                _lblOcrStatus.ForeColor = Color.FromArgb(56, 189, 248);
+                if (!_installing)
+                {
+                    _chkOcr.Enabled = true;
+                    _chkOcr.Text = I18n.T(l, "chk_ocr");
+                }
             }
         }
 

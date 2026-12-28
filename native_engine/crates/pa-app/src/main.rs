@@ -168,7 +168,8 @@ fn run_smoke_test(cli: &CliArgs) -> i32 {
     let (sq_cnt, wide_cnt) = lib.template_counts();
     let evals = st.evaluate_all_items();
 
-    // Smoke-test WinRT in-memory OCR on a tiny synthetic blank bitmap
+    // Smoke-test WinRT in-memory OCR on a tiny synthetic blank bitmap (non-fatal on OCR-less OS images)
+    let ocr_langs = pa_vision::available_winrt_ocr_languages();
     let blank = vec![0u8; 64 * 24 * 3];
     let winrt_ocr_ok = recognize_bgr_winrt_lines(&blank, 64, 24, "ko").is_ok();
     let web_ui_ok = (root.join("web_ui").join("index.html").is_file()
@@ -176,7 +177,7 @@ fn run_smoke_test(cli: &CliArgs) -> i32 {
         || (get_embedded_asset("web_ui/index.html").is_some()
             && get_embedded_asset("web_ui/app.js").is_some());
 
-    let ok = !pack_ids.is_empty() && web_ui_ok && winrt_ocr_ok;
+    let ok = !pack_ids.is_empty() && web_ui_ok;
     let report = json!({
         "ok": ok,
         "engine_version": ENGINE_VERSION,
@@ -191,6 +192,7 @@ fn run_smoke_test(cli: &CliArgs) -> i32 {
         "learned_square_templates": sq_cnt,
         "learned_wide_templates": wide_cnt,
         "winrt_ocr_ready": winrt_ocr_ok,
+        "winrt_ocr_languages": ocr_langs,
         "web_ui_ready": web_ui_ok,
     });
     println!("{report}");

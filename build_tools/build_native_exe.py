@@ -301,7 +301,8 @@ def build_pure_native_executables(*, build_setup: bool = True) -> dict:
   1) 실행 및 제거 방법 (택 1)
      - 권장(설치형): PlayAssistant_Native_Setup.exe 실행
        → 설치 첫 화면에서 언어 선택 (한국어 / English / 简体中文 / 日本語)
-       → Windows OCR 자동 점검 · 바탕화면 아이콘 생성 · 시작 메뉴 & Windows 제거기 등록
+       → 관리자 권한·Windows 업데이트 대기 없이 1~2초 내 즉시 설치 (Windows OCR이 없는 PC에서도 설치 차단 없음!)
+       → 바탕화면 아이콘 생성 · 시작 메뉴 & Windows 제거기 등록
        → 기존 버전 덮어쓰기 설치 시 창고·퀘스트·프로필 100% 유지 (포트 4173→39421 자동 전환)
        → 설치형 제거: Windows [설정 → 설치된 앱 → Play Assistant 제거] 또는
          시작 메뉴 'Play Assistant Uninstall' 실행 (설치기가 만든 앱 파일만 안전 정리·개인 DB 보존)

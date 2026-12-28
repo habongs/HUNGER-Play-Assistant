@@ -1250,3 +1250,19 @@ PASS: Standalone Packaging, 4-Pack CLI Smoke & Live Deployed Port 39421 Verifica
 - Live Installed Port `39421`: `PlayAssistant_Native_Setup.exe --silent --skip-ocr-install --no-launch --lang ko` (`ExitCode=0`), `INSTALL_MANIFEST.json` written to `%LOCALAPPDATA%\Programs\PlayAssistant\INSTALL_MANIFEST.json`, `GET /api/health` -> `version=4.8.9-native, port=39421, game=hunger, total_active_items=908`.
 NOT YET MEASURED / LIVE-VERIFIED IN REAL GAMEPLAY:
 - Live PresentMon / CapFrameX A/B frame-time (`1% Low` / `p99`) comparison during HUNGER DX12 gameplay, and physical QHD (`2560x1440`) monitor live gameplay verification.
+
+v4.8.10-native — Setup Wizard Windows OCR False-Alarm & 120s DISM Freeze Elimination, High-DPI Layout Scaling & Real WinRT OCR Preflight Verification (2026-12-28 KST)
+PASS: 7-Crate Pure-Rust Release Tests & Python/Installer Suites (`46/46` Rust + `17/17` Python/Phase C, `0` warnings):
+- `cargo test --release --manifest-path native_engine/Cargo.toml`: **46/46 PASS**.
+- `test_v480_i18n_port_and_feedback` (`6/6 PASS` in `2.506 s` total with `test_native_sidecar_engine` + `test_schema`):
+  * C# installer `4.8.10` `--self-test` verified `auto_install_ocr_default == False`, `ko_without_en_ready == True` (Korean Windows without `en-US` OCR never raises a false missing warning), `dpi_scale_bounds_ok == True` (96/120/144/192 DPI & `1366x768` laptop screen bounds keep `[Install & Launch]` inside `ClientSize`), zero `"Windows OCR 미설치 감지"` / `WaitForExit(120000)` strings, and `--uninstall-dry-run` safety checks PASS.
+- `test_phase_c_pure_native_engine`: **5/5 PASS** (`9.640 s`).
+PASS: Standalone Packaging, 4-Pack CLI Smoke & Fast Default Silent Upgrade Verification:
+- `dist/PlayAssistant.exe`: **10.00 MB** (`10,484,224 bytes` < `10,485,760 bytes` 10 MiB budget, SHA-256 `00888178ACED0AC7E18F6774DC91D99E3450DAB8A203B607BEDAC507A64E6DC4`, `version = "4.8.10-native"`).
+- `dist/PlayAssistant_Native_Setup.exe`: **6.13 MB** (`6,430,208 bytes`, SHA-256 `92D5AE0C7DC32D47F7B0F694E50CD950055EDE9EEA22167D8C77AD41515E42B0`).
+- `dist/Uninstall_PlayAssistant.exe`: **0.05 MB** (`53,760 bytes`, SHA-256 `1C65341BD7A95BFCE70F95CBB7222EFEE5A00AB6F2B2E3E8AE834D213AE68372`).
+- `dist/PlayAssistant_v4.8.10_Release.zip`: **12.16 MB** (`12,753,290 bytes`, SHA-256 `1570D13857C426F7CC55ABC3258EF9191CE70324AA4637A57CDB647AC5F2CEF3`; 4 audited public files).
+- Isolated 4-Pack CLI Smoke Tests: `hunger(0)`, `tarkov(0)`, `tactical_fps(0)`, `absent_game_pack(1)`.
+- Default Silent Upgrade WITHOUT `--skip-ocr-install` (`PlayAssistant_Native_Setup.exe --silent --no-launch --lang ko`): `ExitCode=0` in **`2,039 ms` (`2.04 s`)**, `GET /api/health` -> `4.8.10-native`, `GET /api/preflight` -> `ocr_languages=["en-US","ko","zh-Hans-CN"]`.
+NOT YET MEASURED / LIVE-VERIFIED IN REAL GAMEPLAY:
+- Live PresentMon / CapFrameX A/B frame-time (`1% Low` / `p99`) comparison during HUNGER DX12 gameplay, and physical QHD (`2560x1440`) monitor live gameplay verification.

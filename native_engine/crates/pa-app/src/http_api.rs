@@ -2095,16 +2095,24 @@ fn dispatch_api(
         (&Method::Get, "/api/preflight") => {
             let st = store.lock().unwrap();
             let tel = overlay.telemetry.lock().unwrap().clone();
+            let ocr_langs = pa_vision::available_winrt_ocr_languages();
+            let ocr_ready = !ocr_langs.is_empty();
+            let ocr_detail = if ocr_ready {
+                format!("실시간 판독 준비 완료 ({})", ocr_langs.join(", "))
+            } else {
+                "Windows OCR 언어팩 미감지 — 아이콘·지도·나침반은 즉시 동작하며, 텍스트 스캔(F5/[)은 Windows 설정 > 시간 및 언어 > 언어 및 지역에서 한국어 언어팩(광학 문자 인식) 추가 시 활성화됩니다.".to_string()
+            };
             (
                 200,
                 json!({
                     "ok": true,
                     "version": ENGINE_VERSION,
+                    "ocr_languages": ocr_langs,
                     "checks": [
                         {"id": "native_rust", "ok": true, "status": "ok", "label": "순수 네이티브 Rust 엔진", "detail": "Python / GIL 의존성 0개 · 인프로세스 Win32 ARGB 오버레이"},
                         {"id": "sqlite_wal", "ok": true, "status": "ok", "label": "SQLite WAL 데이터베이스", "detail": format!("활성 품목 {}종 로드됨", st.total_active_items())},
                         {"id": "learned_icons", "ok": true, "status": "ok", "label": "학습된 아이콘 템플릿", "detail": format!("일반 {}건 · 무기 {}건", tel.learned_square_templates, tel.learned_wide_templates)},
-                        {"id": "winrt_ocr", "ok": true, "status": "ok", "label": "Windows WinRT 인메모리 OCR", "detail": "한국어/영어 실시간 판독 준비 완료"},
+                        {"id": "winrt_ocr", "ok": ocr_ready, "status": if ocr_ready { "ok" } else { "warn" }, "label": "Windows WinRT 인메모리 OCR", "detail": ocr_detail},
                     ]
                 }),
             )

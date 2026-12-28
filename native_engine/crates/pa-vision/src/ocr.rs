@@ -22,6 +22,23 @@ pub struct OcrTextBox {
     pub h: i32,
 }
 
+/// Query installed Windows WinRT OCR recognizer language tags (`ko`, `en-US`, etc.) in `< 0.1ms`
+/// without spawning PowerShell. Returns an empty `Vec` on stripped OS builds without OCR packs.
+pub fn available_winrt_ocr_languages() -> Vec<String> {
+    let mut out = Vec::new();
+    if let Ok(langs) = OcrEngine::AvailableRecognizerLanguages() {
+        for l in langs {
+            if let Ok(tag) = l.LanguageTag() {
+                let s = tag.to_string().trim().to_string();
+                if !s.is_empty() && !out.contains(&s) {
+                    out.push(s);
+                }
+            }
+        }
+    }
+    out
+}
+
 /// Decode any PNG/JPEG file into a grayscale `[0..255]` buffer resized to `(dst_w, dst_h)` via Windows WIC.
 pub fn decode_image_file_gray_resized(
     path: &Path,

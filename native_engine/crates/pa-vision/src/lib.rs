@@ -27,8 +27,8 @@ pub use matcher::{
     NativeIconLibrary,
 };
 pub use ocr::{
-    decode_image_file_gray_resized, recognize_bgr_winrt_boxes, recognize_bgr_winrt_lines,
-    OcrTextBox,
+    available_winrt_ocr_languages, decode_image_file_gray_resized, recognize_bgr_winrt_boxes,
+    recognize_bgr_winrt_lines, OcrTextBox,
 };
 pub use ops::{
     compute_75byte_signature, find_visible_game_window_bounds, get_active_game_window_bounds,

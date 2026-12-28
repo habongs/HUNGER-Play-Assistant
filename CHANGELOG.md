@@ -1,5 +1,16 @@
 # 변경 이력
 
+## v4.8.10-native (설치 마법사 `Windows OCR 미설치 감지` 허위 경고 · `Add-WindowsCapability` 120초 멈춤 · 고배율 DPI 버튼 잘림 근본 해결 — 관리자 권한 없이 1~2초 즉시 설치) — 2026-12-28
+
+- **한국어 Windows(`en-US` OCR 미설치) 허위 경고 및 본체 설치 전 120초 DISM 멈춤 제거 (`build_tools/installer_bootstrap.cs`)**:
+  - 일반 한국어 Windows PC(`ko-KR` OCR 기본 탑재, `en-US` 언어팩 미설치)에서도 무조건 `en-US` 누락을 검사해 `⚠ Windows OCR 미설치 감지: en-US` 경고를 띄우고, 기본 체크(`AutoInstallOcr = true`) 상태로 `[설치 및 시작]` 클릭 시 `PlayAssistant.exe` 압축 해제 전에 관리자 권한(`runas` 숨김 PowerShell) + `Add-WindowsCapability -Online`을 최대 120초 동기 대기하며 `14%`에서 멈추던 설치 차단 버그를 수정했습니다.
+  - Windows CBS 레지스트리(`LanguageFeatures-OCR-*`, `CurrentState == 112`) `<2ms` 무-PowerShell 즉시 판독을 우선 적용하고, 선택한 UI 언어(`ko`→`ko-KR`, `en`→`en-US`, `zh`→`zh-CN`, `ja`→`ja-JP`)만 준비되어 있으면 즉시 `✔ Windows OCR 준비 완료`로 판정합니다(`ko-KR` WinRT OCR이 영문/숫자를 겸용하며 `pa-vision/src/ocr.rs`가 `TryCreateFromUserProfileLanguages()`로 자동 폴백).
+  - `AutoInstallOcr` 기본값을 `false`(해제)로 변경하고, Windows OCR 언어팩이 전혀 없는 트윅/경량 Windows PC에서도 항상 `PlayAssistant.exe` 본체·바탕화면 아이콘·제거기 등록을 관리자 권한 없이 1~2초 내 100% 먼저 완료하도록 순서를 역전했습니다(사용자가 선택 옵션을 직접 체크한 경우에만 설치 완료 후 비동기로 언어팩 추가를 시작하며 본체 실행을 절대 막지 않음).
+- **고배율(`125%` / `150%` / `200%` QHD·4K) 및 `1366×768` 노트북 모니터 설치 창 DPI 스케일링 (`build_tools/installer_bootstrap.cs`)**:
+  - `SetProcessDPIAware()` 환경에서 고정 96-DPI 픽셀 좌표로 인해 고배율 모니터에서 글자 겹침이나 하단 `[설치 및 시작]` 버튼 잘림이 발생하지 않도록 `ComputeSafeDpiScale`(모니터 `WorkingArea` 상한 클램핑 포함) 기반 전 컨트롤 비례 스케일링을 적용했습니다(`--self-test` 5개 해상도/DPI 경계 검증 통과).
+- **실시간 WinRT OCR 언어 목록 진단 연동 (`pa-vision/src/{ocr.rs,lib.rs}`, `pa-app/src/{http_api.rs,main.rs}`)**:
+  - `available_winrt_ocr_languages()`를 추가해 `/api/preflight`가 실제 설치된 WinRT OCR 언어 태그를 반환하고, OCR 미탑재 OS에서도 `--smoke-test` 및 아이콘·지도·나침반 기능이 정상 구동되도록 보강했습니다.
+
 ## v4.8.9-native (`PlayAssistant-4.8.8` 정밀 감사 P0/P1 전수 해결: 안전 제거기 매니페스트 보호 · 직업 부분 관측 원자적 보존 · 숙련 보유 스킬 1포인트 개별 증감 `[− / +]` & 좌·우클릭 · 압축 해제 패치 폴더 깊이 8 탐색 · 손상 지도 캐시 폴백 · 지연 툴팁 재시도 & 정직한 상태 표기) — 2026-12-28
 
 - **[P0-1] 제거기 사용자 폴더 오삭제 위험 원천 봉쇄 (`build_tools/{installer_bootstrap.cs,build_native_exe.py}`)**:
