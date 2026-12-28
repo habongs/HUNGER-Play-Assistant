@@ -1,0 +1,62 @@
+ZIP 86E7D604DB204B4DF0B33ABAC3C6A8D6DB8917BD8B22843EF67B47ED6F6F5D84
+contents ['BUILD_TRUST_MANIFEST.json', 'PlayAssistant.exe', 'PlayAssistant_Native_Setup.exe', '사용설명서.txt']
+inner ['PlayAssistant.exe', 'Uninstall_PlayAssistant.exe']
+verified PlayAssistant.exe 10481664 0AB2BD211B8D0D20ED5659748D7D983E8D4C5A57CD3C19C4D5DDB460A3505A47
+verified PlayAssistant_Native_Setup.exe 6424576 561039C0BE1A32A27E0946ECCB4877A0C0EC2B9B0604DA6BB3073A77D7AF4A5C
+verified Uninstall_PlayAssistant.exe 50688 59974F75165C8E47E110B5E94321B483F805764B75753E4BE9375B5238B5CC33
+dry-run portable 2 False unverified_install_dir_missing_manifest_and_registry [] untouched True
+dry-run clean 0 True  ['INSTALL_MANIFEST.json', 'PlayAssistant.exe', 'Uninstall_PlayAssistant.exe'] untouched True
+dry-run mixed 0 True  ['BUILD_TRUST_MANIFEST.json', 'INSTALL_MANIFEST.json', 'PlayAssistant.exe', 'PlayAssistant.ico', 'Uninstall_PlayAssistant.exe', 'VERSION.txt'] untouched True
+dry-run moved 0 True  ['INSTALL_MANIFEST.json', 'PlayAssistant.exe', 'Uninstall_PlayAssistant.exe'] untouched True
+dry-run no-list 0 True  ['INSTALL_MANIFEST.json', 'PlayAssistant.exe', 'Uninstall_PlayAssistant.exe'] untouched True
+dry-run empty-list 0 True  ['INSTALL_MANIFEST.json', 'PlayAssistant.exe', 'Uninstall_PlayAssistant.exe'] untouched True
+dry-run no-core 0 True  ['BUILD_TRUST_MANIFEST.json', 'INSTALL_MANIFEST.json', 'PlayAssistant.exe', 'PlayAssistant.ico', 'Uninstall_PlayAssistant.exe', 'VERSION.txt'] untouched True
+dry-run 한글 설치 폴더 0 True  ['INSTALL_MANIFEST.json', 'PlayAssistant.exe', 'Uninstall_PlayAssistant.exe'] untouched True
+starter 908 square 292 wide 21 legacy 299 union 352 excluded only legacy 21 upper 331
+category Ammunition with visuals / all 4 6
+category Armor with visuals / all 10 13
+category ArmorPatches with visuals / all 4 5
+category Artwork with visuals / all 0 6
+category Bags with visuals / all 19 30
+category Drink with visuals / all 9 12
+category Food with visuals / all 12 20
+category Generic with visuals / all 191 246
+category Herbal with visuals / all 14 19
+category Keys with visuals / all 4 13
+category LoreItems with visuals / all 14 70
+category Maps with visuals / all 3 20
+category Mechanisms with visuals / all 2 2
+category Medicine with visuals / all 10 27
+category Money with visuals / all 1 4
+category Quest with visuals / all 0 18
+category Recipes with visuals / all 16 292
+category Spice with visuals / all 6 12
+category Tools with visuals / all 4 9
+category Trinkets with visuals / all 0 11
+category Trophies with visuals / all 8 15
+category Weapons with visuals / all 21 58
+health 200 4.8.9-native True
+clean {'all,price>0,ko': (908, 863, 908), 'canonical': (0,), 'loc_mode,hash_len': (None, None)}
+picker .locres auto 200 {'ok': True, 'variant': 'korean', 'entries': 11398, 'matched': 908, 'changed': 0, 'error': None} {'all,price>0,ko': (908, 863, 908), 'canonical': (0,), 'loc_mode,hash_len': ('korean', 64)}
+picker .locres auto 200 {'ok': True, 'variant': 'bilingual', 'entries': 11398, 'matched': 908, 'changed': 0, 'error': None} {'all,price>0,ko': (908, 863, 908), 'canonical': (0,), 'loc_mode,hash_len': ('bilingual', 64)}
+picker .zip korean 200 {'ok': True, 'variant': 'korean', 'entries': 11398, 'matched': 908, 'changed': 0, 'error': None} {'all,price>0,ko': (908, 863, 908), 'canonical': (0,), 'loc_mode,hash_len': ('korean', 64)}
+picker .zip bilingual 200 {'ok': True, 'variant': 'bilingual', 'entries': 11398, 'matched': 908, 'changed': 0, 'error': None} {'all,price>0,ko': (908, 863, 908), 'canonical': (0,), 'loc_mode,hash_len': ('bilingual', 64)}
+bad locres 400 {'all,price>0,ko': (908, 863, 908), 'canonical': (0,), 'loc_mode,hash_len': ('bilingual', 64)}
+baseline ([('scavenger', 40, 'outfitter', 72)], [('outfitter', 72), ('scavenger', 40)])
+professions {'professions': [{'name': 'outfitter'}]} 200 ([('scavenger', 40, 'outfitter', 72)], [('outfitter', 72), ('scavenger', 40)])
+professions {'professions': [{'name': 'outfitter', 'level': 73}]} 200 ([('scavenger', 40, 'outfitter', 73)], [('outfitter', 73), ('scavenger', 40)])
+professions {'professions': [{'name': 'outfitter'}, {'name': 'outfitter'}]} 400 ([('scavenger', 40, 'outfitter', 72)], [('outfitter', 72), ('scavenger', 40)])
+professions {'professions': [{'name': 'blacksmith', 'level': 25}]} 409 ([('scavenger', 40, 'outfitter', 72)], [('outfitter', 72), ('scavenger', 40)])
+professions {'professions': [{}]} 200 ([('', 1, '', 1)], [])
+professions {} 200 ([('', 1, '', 1)], [])
+professions {'professions': []} 200 ([('', 1, '', 1)], [])
+professions {'professions': [{'name': 'scavenger', 'level': 0}]} 200 ([('scavenger', 1, 'outfitter', 72)], [('outfitter', 72), ('scavenger', 1)])
+extra professions {'professions': [{'name': 'cook', 'level': 25}]} 409 ([('scavenger', 40, 'outfitter', 72)], [('outfitter', 72), ('scavenger', 40)])
+extra professions {'professions': [{'name': 'scavenger'}, {'name': '수색꾼'}]} 200 ([('scavenger', 40, '수색꾼', 1)], [('scavenger', 40), ('수색꾼', 1)])
+extra professions {'secondary_profession': 'outfitter', 'secondary_prof_level': 73} 200 ([('outfitter', 73, '', 1)], [('outfitter', 73)])
+extra professions {'professions': [], 'clear_all': True} 200 ([('', 1, '', 1)], [])
+ui prior ['scavenger', 'outfitter']
+ui duplicate 1 warning False ([('scavenger', 40, '', 1)], [('scavenger', 40)])
+ui level '' ['{"professions":[{"name":"scavenger","level":1},{"name":"outfitter","level":72}],"replace_slots":true}'] ([('scavenger', 1, 'outfitter', 72)], [('outfitter', 72), ('scavenger', 1)])
+ui level '0' ['{"professions":[{"name":"scavenger","level":0},{"name":"outfitter","level":72}],"replace_slots":true}'] ([('scavenger', 1, 'outfitter', 72)], [('outfitter', 72), ('scavenger', 1)])
+ui level '41' ['{"professions":[{"name":"scavenger","level":41},{"name":"outfitter","level":72}],"replace_slots":true}'] ([('scavenger', 41, 'outfitter', 72)], [('outfitter', 72), ('scavenger', 41)])

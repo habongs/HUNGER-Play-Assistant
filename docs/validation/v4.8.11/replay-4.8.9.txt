@@ -1,0 +1,177 @@
+4.8.9 embedded blob 9217552 byte-for-byte matches to 4.8.9:
+games/hunger/data/starter_icon_templates.json 2105106 2f9ced9e6bcec27add644c62405c25eeba8dbdc68fc6ff8c18923c30a0d16571 True
+games/hunger/data/starter_items.json 435241 5a418ab4fec4c4cbda1da3c883c47b28a9a92718f857b300881834a8f870f250 True
+web_ui/views/growth_view.js 65104 ab1b220060f6ee989624be9dad67a4bd480cbc505646345056f4723b70afd789 True
+4.8.11 embedded blob 9107535 byte-for-byte matches to 4.8.9:
+games/hunger/data/starter_icon_templates.json 2105106 2f9ced9e6bcec27add644c62405c25eeba8dbdc68fc6ff8c18923c30a0d16571 True
+games/hunger/data/starter_items.json 435241 5a418ab4fec4c4cbda1da3c883c47b28a9a92718f857b300881834a8f870f250 True
+web_ui/views/growth_view.js 65104 ab1b220060f6ee989624be9dad67a4bd480cbc505646345056f4723b70afd789 False
+samples 71 Counter({(1920, 1080): 71})
+grid 0 1920 standalone_inventory 1 1 0
+hover 0 1920 slot=80x80 OCR=false ID=Some("ID_Ammunition_01_Crude") price=Some(3)
+grid 0 2560 standalone_inventory 1 1 0
+hover 0 2560 slot=106x106 OCR=false ID=Some("ID_Ammunition_01_Crude") price=Some(3)
+grid 1 1920 none 0 0 0
+grid 1 2560 none 0 0 0
+grid 2 1920 none 0 0 0
+grid 2 2560 none 0 0 0
+grid 3 1920 none 0 0 0
+grid 3 2560 none 0 0 0
+grid 4 1920 none 0 0 0
+grid 4 2560 none 0 0 0
+grid 5 1920 none 0 0 0
+grid 5 2560 none 0 0 0
+grid 6 1920 none 0 0 0
+grid 6 2560 none 0 0 0
+grid 7 1920 none 0 0 0
+grid 7 2560 none 0 0 0
+grid 8 1920 none 0 0 0
+grid 8 2560 none 0 0 0
+grid 9 1920 none 0 0 0
+grid 9 2560 none 0 0 0
+grid 10 1920 none 0 0 0
+grid 10 2560 none 0 0 0
+grid 11 1920 none 0 0 0
+grid 11 2560 none 0 0 0
+grid 12 1920 field_container 35 0 0
+grid 12 2560 field_container 35 0 0
+grid 13 1920 field_container 36 0 0
+grid 13 2560 field_container 33 0 0
+grid 14 1920 field_container 35 0 0
+grid 14 2560 field_container 35 0 0
+grid 15 1920 none 0 0 0
+grid 15 2560 none 0 0 0
+grid 16 1920 field_container 35 0 0
+grid 16 2560 field_container 35 0 0
+grid 17 1920 field_container 35 0 0
+grid 17 2560 field_container 35 0 0
+grid 18 1920 field_container 30 0 0
+grid 18 2560 field_container 30 0 0
+grid 19 1920 stash_split 76 76 0
+grid 19 2560 stash_split 72 71 0
+grid 20 1920 stash_split 79 79 0
+grid 20 2560 stash_split 76 75 0
+grid 21 1920 stash_split 86 86 0
+grid 21 2560 stash_split 85 84 0
+grid 22 1920 stash_split 81 81 0
+grid 22 2560 stash_split 80 79 0
+grid 23 1920 stash_split 83 83 0
+grid 23 2560 stash_split 81 80 0
+grid 24 1920 stash_split 77 76 0
+grid 24 2560 stash_split 72 71 0
+grid 25 1920 stash_split 79 79 0
+grid 25 2560 stash_split 74 73 0
+grid 26 1920 stash_split 75 75 0
+grid 26 2560 stash_split 72 71 0
+grid 27 1920 stash_split 79 79 0
+grid 27 2560 stash_split 71 69 0
+grid 28 1920 stash_split 79 79 0
+grid 28 2560 stash_split 74 73 0
+grid 29 1920 stash_split 90 90 0
+grid 29 2560 stash_split 90 89 0
+grid 30 1920 stash_split 82 82 0
+grid 30 2560 stash_split 77 76 0
+grid 31 1920 stash_split 77 76 0
+grid 31 2560 stash_split 72 72 0
+grid 32 1920 stash_split 82 82 0
+grid 32 2560 stash_split 83 82 0
+grid 33 1920 stash_split 83 83 0
+grid 33 2560 stash_split 80 79 0
+grid 34 1920 stash_split 88 88 0
+grid 34 2560 stash_split 89 88 0
+grid 35 1920 stash_split 85 85 0
+grid 35 2560 stash_split 86 85 0
+grid 36 1920 stash_split 78 77 0
+grid 36 2560 stash_split 74 74 0
+grid 37 1920 stash_split 82 81 0
+grid 37 2560 stash_split 77 77 0
+grid 38 1920 stash_split 77 77 0
+grid 38 2560 stash_split 76 75 0
+grid 39 1920 stash_split 92 92 0
+grid 39 2560 stash_split 92 91 0
+grid 40 1920 stash_split 86 86 0
+grid 40 2560 stash_split 85 84 0
+grid 41 1920 stash_split 88 88 0
+grid 41 2560 stash_split 86 85 0
+grid 42 1920 stash_split 80 80 0
+grid 42 2560 stash_split 78 77 0
+grid 43 1920 stash_split 79 79 0
+grid 43 2560 stash_split 75 75 0
+grid 44 1920 stash_split 79 79 0
+grid 44 2560 stash_split 74 74 0
+grid 45 1920 stash_split 76 76 0
+grid 45 2560 stash_split 72 72 0
+grid 46 1920 stash_split 92 92 0
+grid 46 2560 stash_split 92 91 0
+grid 47 1920 stash_split 92 92 0
+grid 47 2560 stash_split 92 91 0
+grid 48 1920 stash_split 77 77 0
+grid 48 2560 stash_split 77 77 0
+grid 49 1920 stash_split 78 78 0
+grid 49 2560 stash_split 74 74 0
+grid 50 1920 stash_split 82 82 0
+grid 50 2560 stash_split 82 81 0
+grid 51 1920 stash_split 84 84 0
+grid 51 2560 stash_split 84 83 0
+grid 52 1920 stash_split 86 86 0
+grid 52 2560 stash_split 86 85 0
+grid 53 1920 stash_split 82 82 0
+grid 53 2560 stash_split 82 82 0
+grid 54 1920 stash_split 88 88 0
+grid 54 2560 stash_split 88 87 0
+grid 55 1920 stash_split 89 89 0
+grid 55 2560 stash_split 90 89 0
+grid 56 1920 stash_split 92 92 0
+grid 56 2560 stash_split 92 91 0
+grid 57 1920 none 0 0 0
+grid 57 2560 field_container 5 0 0
+grid 58 1920 stash_split 92 92 0
+grid 58 2560 stash_split 92 91 0
+grid 59 1920 stash_split 80 80 0
+grid 59 2560 stash_split 80 80 0
+grid 60 1920 stash_split 73 73 0
+grid 60 2560 stash_split 73 71 1
+grid 61 1920 stash_split 77 77 0
+grid 61 2560 stash_split 77 77 0
+grid 62 1920 stash_split 80 80 0
+grid 62 2560 stash_split 80 80 0
+grid 63 1920 stash_split 89 0 0
+grid 63 2560 stash_split 89 0 0
+grid 64 1920 none 0 0 0
+grid 64 2560 none 0 0 0
+grid 65 1920 stash_split 72 0 0
+grid 65 2560 stash_split 72 0 0
+grid 66 1920 weapon_locker 9 8 0
+grid 66 2560 weapon_locker 9 9 0
+grid 67 1920 weapon_locker 9 9 0
+grid 67 2560 weapon_locker 9 9 0
+grid 68 1920 none 0 0 0
+grid 68 2560 field_container 9 0 0
+grid 69 1920 weapon_locker 9 9 0
+grid 69 2560 weapon_locker 9 9 0
+box 70 1920 weapon_locker ScreenRect { x: 50, y: 206, w: 164, h: 80 } wide=true best=Some(("ID_Weap_Pistol_Rare01", 0.79404986, true))
+box 70 1920 weapon_locker ScreenRect { x: 218, y: 206, w: 164, h: 80 } wide=true best=None
+box 70 1920 weapon_locker ScreenRect { x: 386, y: 206, w: 164, h: 80 } wide=true best=Some(("ID_Weap_2HMelee_Uncommon01", 0.81457025, true))
+box 70 1920 weapon_locker ScreenRect { x: 554, y: 206, w: 164, h: 80 } wide=true best=Some(("ID_Weap_2HMelee_Uncommon01", 0.81354785, true))
+box 70 1920 weapon_locker ScreenRect { x: 722, y: 206, w: 164, h: 80 } wide=true best=Some(("ID_Weap_Rifle_Uncommon01", 0.8649241, false))
+box 70 1920 bag ScreenRect { x: 1016, y: 529, w: 80, h: 80 } wide=false best=Some(("ID_Ammunition_01_Crude", 0.89516526, false))
+grid 70 1920 weapon_locker 21 15 0
+hover 70 1920 slot=165x80 OCR=true ID=Some("ID_Weap_2HMelee_Common01") price=Some(248)
+vertical_offset_px -3 wide_count 20 returned 0 accepted 0
+vertical_offset_px -2 wide_count 20 returned 0 accepted 0
+vertical_offset_px -1 wide_count 20 returned 0 accepted 0
+vertical_offset_px 0 wide_count 20 returned 0 accepted 0
+vertical_offset_px 1 wide_count 20 returned 14 accepted 2
+vertical_offset_px 2 wide_count 20 returned 17 accepted 14
+vertical_offset_px 3 wide_count 20 returned 17 accepted 14
+vertical_offset_px 4 wide_count 20 returned 16 accepted 1
+vertical_offset_px 5 wide_count 20 returned 0 accepted 0
+box 70 2560 weapon_locker ScreenRect { x: 66, y: 272, w: 219, h: 107 } wide=true best=None
+box 70 2560 weapon_locker ScreenRect { x: 290, y: 272, w: 219, h: 107 } wide=true best=None
+box 70 2560 weapon_locker ScreenRect { x: 514, y: 272, w: 219, h: 107 } wide=true best=None
+box 70 2560 weapon_locker ScreenRect { x: 738, y: 272, w: 219, h: 107 } wide=true best=None
+box 70 2560 weapon_locker ScreenRect { x: 962, y: 272, w: 219, h: 107 } wide=true best=None
+box 70 2560 bag ScreenRect { x: 1354, y: 704, w: 107, h: 107 } wide=false best=Some(("ID_Ammunition_01_Crude", 0.9513526, false))
+grid 70 2560 weapon_locker 21 1 0
+hover 70 2560 slot=217x106 OCR=true ID=Some("ID_Weap_2HMelee_Common01") price=Some(248)
+exit 0

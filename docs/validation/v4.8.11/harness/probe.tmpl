@@ -1,0 +1,78 @@
+use pa_vision::*;
+use pa_db::NativeStore;
+use pa_protocol::ScreenRect;
+use std::{env,io::{Read,stdin},path::PathBuf,sync::Mutex};
+@@CROP@@
+@@RARITY@@
+#[test]
+fn replay() {
+let root=PathBuf::from(env::var("PROBE_ROOT").unwrap());
+let db=root.parent().unwrap().join("db").join(format!("replay{}.sqlite3",std::process::id()));
+assert!(!db.exists());
+let st=NativeStore::open_for_game(&root,"hunger",Some(&db)).unwrap();
+let spec=st.spec.clone();
+let (sq,wd,ti,ic)=st.load_all_learned_vision_blobs();
+let lib=NativeIconLibrary::from_spec_and_all_blobs(&spec.vision,&sq,&wd,&ti,&ic);
+let icon_lib=Some(&lib);
+let store=Mutex::new(st);
+let mut reader=stdin().lock();
+let mut pix=vec![0u8;1920*1080*3];
+loop{
+ let mut meta=[0u8;12]; if reader.read_exact(&mut meta).is_err(){break;}
+ let num=|i:usize|i32::from_le_bytes(meta[i..i+4].try_into().unwrap());
+ let id=num(0);let x=num(4);let y=num(8);reader.read_exact(&mut pix).unwrap();
+ for (w,h) in [(1920usize,1080usize),(2560,1440)] {
+ let bounds=ScreenRect{x:0,y:0,w:w as i32,h:h as i32};
+ let full=resize_bgr_area(&pix,1920,1080,w,h);
+ let g=detect_inventory_grids(&full,w,h,&spec.vision,true);
+ if id==70 && w==2560 {
+ for dy in -3..=5 {
+ let(mut cnt,mut accepted,mut returned)=(0,0,0);
+ for cell in g.grids.iter().flat_map(|gr|gr.cells.iter()).filter(|c|!c.empty && !c.occluded && c.is_wide){
+ let mut rect=cell.rect;rect.y+=dy;cnt+=1;
+ if let Some(b)=crop_bgr_subrect(&full,w,h,rect) {
+ if let Some(m)=lib.match_patch(&b,rect.w as usize,rect.h as usize) {returned+=1;if !m.uncertain && m.score>=0.785 {accepted+=1;}}
+ }}
+ println!("vertical_offset_px {dy} wide_count {cnt} returned {returned} accepted {accepted}");
+ }
+ }
+ let(mut n,mut ok,mut scroll)=(0usize,0usize,0usize);
+ for grid in &g.grids { for cell in &grid.cells {
+ if cell.empty||cell.occluded {continue;}
+ n+=1;
+ if let Some(b)=crop_bgr_subrect(&full,w,h,cell.rect){
+ if [66,67,69,70].contains(&id) {
+ if w==2560 && cell.is_wide {
+ for dx in [-2,-1,0,1,2] {
+ let mut r=cell.rect;r.x+=dx;
+ let cut=crop_bgr_subrect(&full,w,h,r).unwrap();
+ let alt=lib.match_patch(&cut,r.w as usize,r.h as usize);
+ println!("xprobe,{id},{},{},{},{},{dx},{},{},{},{},{}",cell.row,cell.col,r.x,r.y,
+ alt.as_ref().map_or("",|m|m.item_id.as_str()),alt.as_ref().map_or(String::new(),|m|m.score.to_string()),
+ alt.as_ref().map_or(String::new(),|m|m.margin.to_string()),alt.as_ref().map_or(String::new(),|m|m.uncertain.to_string()),
+ alt.as_ref().map_or(false,|m|!m.ambiguous_scroll && !m.uncertain && m.score>=0.785));
+ }}
+
+ let obs=lib.match_patch(&b,cell.rect.w as usize,cell.rect.h as usize);
+ println!("cell,{id},{w},{},{},{},{},{},{},{},{},{},{},{},{}",cell.region,cell.row,cell.col,cell.rect.x,cell.rect.y,cell.rect.w,cell.rect.h,cell.is_wide,
+ obs.as_ref().map_or("",|m|m.item_id.as_str()),obs.as_ref().map_or(String::new(),|m|m.score.to_string()),
+ obs.as_ref().map_or(String::new(),|m|m.uncertain.to_string()),obs.as_ref().map_or(false,|m|!m.ambiguous_scroll && !m.uncertain && m.score>=0.785));
+ }
+ if let Some(m)=lib.match_patch(&b,cell.rect.w as usize,cell.rect.h as usize){
+ if m.ambiguous_scroll{scroll+=1;}else if !m.uncertain&&m.score>=0.785{ok+=1;}
+ }}
+ }}
+ println!("grid {id} {w} {} {n} {ok} {scroll}",g.screen_type);
+ if x<0 || y<0 {continue;}
+ let cursor=((x as f64*w as f64/1920.).round() as i32,(y as f64*h as f64/1080.).round() as i32);
+ @@ROI@@
+ if let Some(roi_bgr)=crop_bgr_subrect(&full,w,h,roi){
+ @@PRED@@
+ let ev=store.lock().unwrap().evaluate_all_items();
+ let val=matched_id.as_ref().and_then(|i|ev.get(i)).map(|q|q.unit_price);
+ println!("hover {id} {w} slot={}x{} OCR={} ID={:?} price={:?}",det.slot_rect.w,det.slot_rect.h,from_ocr,matched_id,val);
+ }else {println!("hover {id} {w} no_slot_or_tooltip");}
+ }
+ }
+}
+}

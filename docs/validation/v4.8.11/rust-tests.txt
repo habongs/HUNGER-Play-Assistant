@@ -1,0 +1,17 @@
+pa-vision
+running 6 tests
+test grid::tests::test_hover_slot_and_tooltip_at_qhd_ultrawide_and_4k ... ok
+test compass::tests::test_compass_detects_qhd_korean_and_4k_english_thick_hairlines ... ok
+test grid::tests::qhd_1440p_fractional_1px_hairline_stash_lattice_no_flicker ... ok
+test grid::tests::test_detect_inventory_grids_at_qhd_2560x1440 ... ok
+test grid::tests::qhd_2560x1440_wide_weapon_locker_snaps_to_true_hairline ... ok
+test grid::tests::bright_parchment_map_never_false_triggers_stash_lattice ... ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 13 filtered out; finished in 1.52s
+
+pa-db
+running 2 tests
+test locres_native::tests::discovers_depth7_unpacked_dual_variant_patch_dir ... ok
+test store::tests::test_v489_partial_profession_preserve_corrupt_map_and_single_skill_step ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 6 filtered out; finished in 0.06s
