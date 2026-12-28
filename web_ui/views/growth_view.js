@@ -1105,16 +1105,27 @@ export function renderGrowthView(root, ctx) {
 
   root.querySelector("#btn-save-prof")?.addEventListener("click", async () => {
     try {
-      const n1 = document.getElementById("prof-slot1-name").value;
-      const l1 = Number(document.getElementById("prof-slot1-lvl").value || 1);
-      const n2 = document.getElementById("prof-slot2-name").value;
-      const l2 = Number(document.getElementById("prof-slot2-lvl").value || 1);
+      const n1 = (document.getElementById("prof-slot1-name")?.value || "").trim();
+      const l1 = Math.max(1, Math.min(300, Math.round(Number(document.getElementById("prof-slot1-lvl")?.value || 1))));
+      const n2 = (document.getElementById("prof-slot2-name")?.value || "").trim();
+      const l2 = Math.max(1, Math.min(300, Math.round(Number(document.getElementById("prof-slot2-lvl")?.value || 1))));
+      if (n1 && n2 && n1 === n2) {
+        toast("동일한 직업을 주 직업과 보조 직업에 중복 지정할 수 없습니다. 서로 다른 직업을 선택하세요.", "err");
+        return;
+      }
       const professions = [];
       if (n1) professions.push({ name: n1, level: l1 });
-      if (n2 && n2 !== n1) professions.push({ name: n2, level: l2 });
-      const res = await api.saveProfession({ professions, replace_slots: true });
+      if (n2) professions.push({ name: n2, level: l2 });
+      const payload = professions.length
+        ? { professions, replace_slots: true }
+        : { professions: [], replace_slots: true, clear_all: true };
+      const res = await api.saveProfession(payload);
       state.growth = res.growth;
-      toast(`직업 ${professions.length}개 저장 완료 · 재료 추천과 숙련 시너지에 즉시 반영됩니다.`);
+      toast(
+        professions.length
+          ? `직업 ${professions.length}개 저장 완료 · 재료 추천과 숙련 시너지에 즉시 반영됩니다.`
+          : "장착 직업을 모두 해제했습니다."
+      );
       renderView();
     } catch (err) {
       toast(err.message, "err");

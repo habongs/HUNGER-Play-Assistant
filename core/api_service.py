@@ -136,9 +136,9 @@ from recommendation import DEFAULT_PRICE, evaluate_disposal_plan, evaluate_item
 from stash_planner import get_stash_config, plan_stash_cleanup, save_stash_config
 
 try:
-    APP_VERSION = (Path(__file__).resolve().parent.parent / "VERSION").read_text(encoding="utf-8").strip() or "4.8.10"
+    APP_VERSION = (Path(__file__).resolve().parent.parent / "VERSION").read_text(encoding="utf-8").strip() or "4.8.11"
 except OSError:
-    APP_VERSION = "4.8.10"
+    APP_VERSION = "4.8.11"
 
 FEEDBACK_EMAIL = "gasigogi14@gmail.com"
 FEEDBACK_DISCORD = "thirty30."
@@ -344,6 +344,7 @@ class AssistantAPIService(PlatformAndSafetyAPIMixin):
             ui_lang = normalize_ui_language(raw_lang or lcfg.ui_language)
             return {
                 "status": "ok",
+                "product": "play_assistant",
                 "version": APP_VERSION,
                 "db_revision": rev,
                 "ui_language": ui_lang,

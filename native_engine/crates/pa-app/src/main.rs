@@ -118,8 +118,10 @@ fn is_play_assistant_listening(port: u16) -> bool {
         return false;
     }
     resp.contains("200 OK")
-        && (resp.contains("\"architecture\"")
-            || (resp.contains("\"game\"") && resp.contains("\"version\"")))
+        && (resp.contains("\"play_assistant\"")
+            || resp.contains("\"pure_rust_native_phase_c\"")
+            || resp.contains("\"native_phase_c\"")
+            || resp.contains("\"app_title_prefix\""))
 }
 
 /// Gracefully hand off port `39421` (or legacy `4173`) ONLY if a verified Play Assistant instance is listening.

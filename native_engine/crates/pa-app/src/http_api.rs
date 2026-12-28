@@ -939,39 +939,124 @@ fn dispatch_api(
                 .get("replace_slots")
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
-            if let Some(arr) = body.get("professions").and_then(Value::as_array) {
-                let mut obs: Vec<pa_db::ProfessionObs> = Vec::new();
-                let mut seen_names = std::collections::HashSet::new();
-                for p in arr.iter().take(2) {
-                    let nm = p
-                        .get("name")
-                        .and_then(Value::as_str)
-                        .unwrap_or("")
-                        .trim()
-                        .to_lowercase();
-                    if nm.is_empty() {
-                        continue;
+            let clear_all = body
+                .get("clear_all")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+
+            // Build optional canonical profession lookup map when the active game pack defines professions
+            let defined_profs = st
+                .bundle
+                .profession_and_cosmetics
+                .get("professions")
+                .and_then(Value::as_object);
+            let resolve_prof_name = |raw_nm: &str| -> Option<String> {
+                let clean = raw_nm.trim().to_lowercase();
+                if clean.is_empty() {
+                    return None;
+                }
+                let Some(pmap) = defined_profs.filter(|m| !m.is_empty()) else {
+                    return Some(clean);
+                };
+                if pmap.contains_key(&clean) {
+                    return Some(clean);
+                }
+                for (canon_id, meta) in pmap {
+                    for k in ["name_en", "name_ko", "short_ko"] {
+                        if meta
+                            .get(k)
+                            .and_then(Value::as_str)
+                            .is_some_and(|s| s.trim().eq_ignore_ascii_case(&clean))
+                        {
+                            return Some(canon_id.clone());
+                        }
                     }
-                    if !seen_names.insert(nm.clone()) {
+                    if let Some(als) = meta.get("aliases").and_then(Value::as_array) {
+                        if als
+                            .iter()
+                            .filter_map(Value::as_str)
+                            .any(|s| s.trim().eq_ignore_ascii_case(&clean))
+                        {
+                            return Some(canon_id.clone());
+                        }
+                    }
+                }
+                None
+            };
+            let parse_opt_level = |v_opt: Option<&Value>| -> Result<Option<i64>, (u16, Value)> {
+                match v_opt {
+                    None | Some(Value::Null) => Ok(None),
+                    Some(v) => match v.as_i64() {
+                        Some(lv) if (1..=300).contains(&lv) => Ok(Some(lv)),
+                        _ => Err((
+                            400,
+                            json!({"ok": false, "error": "직업 레벨은 1~300 범위의 정수여야 합니다."}),
+                        )),
+                    },
+                }
+            };
+
+            if let Some(prof_val) = body.get("professions") {
+                let Some(arr) = prof_val.as_array() else {
+                    return (
+                        400,
+                        json!({"ok": false, "error": "professions 필드는 배열이어야 합니다."}),
+                    );
+                };
+                if arr.len() > 2 {
+                    return (
+                        400,
+                        json!({"ok": false, "error": "직업은 최대 2개 슬롯까지만 지정할 수 있습니다."}),
+                    );
+                }
+                if arr.is_empty() {
+                    if !clear_all {
                         return (
                             400,
-                            json!({"ok": false, "error": "동일한 직업을 2개 슬롯에 중복 지정할 수 없습니다."}),
+                            json!({"ok": false, "error": "빈 직업 배열 요청은 거부되었습니다. 전체 장착 해제는 clear_all=true를 함께 전달하세요."}),
                         );
                     }
-                    let lv_opt = p
-                        .get("level")
-                        .and_then(Value::as_i64)
-                        .map(|v| v.clamp(1, 300));
-                    obs.push(pa_db::ProfessionObs {
-                        name: nm,
-                        level: lv_opt,
-                    });
-                }
-                if obs.is_empty() {
                     if let Err(e) = st.apply_profession_observations(&[], true) {
                         return (500, json!({"ok": false, "error": e}));
                     }
                 } else {
+                    let mut obs: Vec<pa_db::ProfessionObs> = Vec::new();
+                    let mut seen_names = std::collections::HashSet::new();
+                    for p in arr {
+                        let Some(p_obj) = p.as_object() else {
+                            return (
+                                400,
+                                json!({"ok": false, "error": "각 직업 항목은 객체({name, level})여야 합니다."}),
+                            );
+                        };
+                        let raw_nm = p_obj.get("name").and_then(Value::as_str).unwrap_or("").trim();
+                        if raw_nm.is_empty() {
+                            return (
+                                400,
+                                json!({"ok": false, "error": "직업 이름(name)이 비어 있습니다."}),
+                            );
+                        }
+                        let Some(nm) = resolve_prof_name(raw_nm) else {
+                            return (
+                                400,
+                                json!({"ok": false, "error": format!("알 수 없는 직업 이름입니다: '{raw_nm}'")}),
+                            );
+                        };
+                        if !seen_names.insert(nm.clone()) {
+                            return (
+                                400,
+                                json!({"ok": false, "error": "동일한 직업을 2개 슬롯에 중복 지정할 수 없습니다."}),
+                            );
+                        }
+                        let lv_opt = match parse_opt_level(p_obj.get("level")) {
+                            Ok(v) => v,
+                            Err(err_resp) => return err_resp,
+                        };
+                        obs.push(pa_db::ProfessionObs {
+                            name: nm,
+                            level: lv_opt,
+                        });
+                    }
                     match st.apply_profession_observations(&obs, replace_slots) {
                         Ok(pa_db::ProfessionSaveOutcome::Updated(_)) => {}
                         Ok(pa_db::ProfessionSaveOutcome::HeldThirdProfession {
@@ -996,20 +1081,52 @@ fn dispatch_api(
                     }
                 }
             } else {
-                let p1 = body
+                let has_legacy_keys = body.get("primary_profession").is_some()
+                    || body.get("secondary_profession").is_some();
+                if !has_legacy_keys && !clear_all {
+                    return (
+                        400,
+                        json!({"ok": false, "error": "변경할 직업 정보(professions 배열 또는 primary_profession)가 없습니다."}),
+                    );
+                }
+                let p1_raw = body
                     .get("primary_profession")
                     .and_then(Value::as_str)
                     .unwrap_or("")
-                    .trim()
-                    .to_lowercase();
-                let l1 = body.get("primary_prof_level").and_then(Value::as_i64);
-                let p2 = body
+                    .trim();
+                let l1 = match parse_opt_level(body.get("primary_prof_level")) {
+                    Ok(v) => v,
+                    Err(err_resp) => return err_resp,
+                };
+                let p2_raw = body
                     .get("secondary_profession")
                     .and_then(Value::as_str)
                     .unwrap_or("")
-                    .trim()
-                    .to_lowercase();
-                let l2 = body.get("secondary_prof_level").and_then(Value::as_i64);
+                    .trim();
+                let l2 = match parse_opt_level(body.get("secondary_prof_level")) {
+                    Ok(v) => v,
+                    Err(err_resp) => return err_resp,
+                };
+                let p1 = if p1_raw.is_empty() {
+                    String::new()
+                } else if let Some(c) = resolve_prof_name(p1_raw) {
+                    c
+                } else {
+                    return (
+                        400,
+                        json!({"ok": false, "error": format!("알 수 없는 주 직업입니다: '{p1_raw}'")}),
+                    );
+                };
+                let p2 = if p2_raw.is_empty() {
+                    String::new()
+                } else if let Some(c) = resolve_prof_name(p2_raw) {
+                    c
+                } else {
+                    return (
+                        400,
+                        json!({"ok": false, "error": format!("알 수 없는 보조 직업입니다: '{p2_raw}'")}),
+                    );
+                };
                 if !p1.is_empty() && p1 == p2 {
                     return (
                         400,
@@ -1022,6 +1139,12 @@ fn dispatch_api(
                 }
                 if !p2.is_empty() {
                     obs.push(pa_db::ProfessionObs { name: p2, level: l2 });
+                }
+                if obs.is_empty() && !clear_all {
+                    return (
+                        400,
+                        json!({"ok": false, "error": "전체 직업 장착 해제는 clear_all=true를 함께 전달하세요."}),
+                    );
                 }
                 if let Err(e) = st.apply_profession_observations(&obs, true) {
                     return (400, json!({"ok": false, "error": e}));

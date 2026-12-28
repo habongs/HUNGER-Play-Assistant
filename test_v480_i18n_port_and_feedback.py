@@ -26,8 +26,8 @@ REPO_ROOT = Path(__file__).resolve().parent
 
 class V480I18nPortAndFeedbackTests(unittest.TestCase):
     def test_version_and_default_port_39421(self) -> None:
-        self.assertEqual((REPO_ROOT / "VERSION").read_text(encoding="utf-8").strip(), "4.8.10")
-        self.assertEqual(APP_VERSION, "4.8.10")
+        self.assertEqual((REPO_ROOT / "VERSION").read_text(encoding="utf-8").strip(), "4.8.11")
+        self.assertEqual(APP_VERSION, "4.8.11")
         self.assertEqual(game_pack.DEFAULT_PORT, 39421)
         self.assertEqual(game_pack.LEGACY_DEFAULT_PORT, 4173)
         self.assertEqual(FEEDBACK_EMAIL, "gasigogi14@gmail.com")
@@ -81,7 +81,8 @@ class V480I18nPortAndFeedbackTests(unittest.TestCase):
                 try:
                     svc = AssistantAPIService(store, launcher_config_path=cfg_path)
                     h = svc.health()
-                    self.assertEqual(h["version"], "4.8.10")
+                    self.assertEqual(h["version"], "4.8.11")
+                    self.assertEqual(h["product"], "play_assistant")
                     self.assertEqual(h["port"], 39421)
                     self.assertEqual(h["ui_language"], "ko")
                     self.assertEqual(h["feedback"]["email"], "gasigogi14@gmail.com")
@@ -155,7 +156,7 @@ class V480I18nPortAndFeedbackTests(unittest.TestCase):
         self.assertIn("pub fn localize_tier_badge", rec_rs)
         self.assertIn("pub fn localize_hover_verdict", rec_rs)
         self.assertIn("pub fn evaluate_full_bag_swap_lang", rec_rs)
-        self.assertIn('pub const ENGINE_VERSION: &str = "4.8.10-native";', st_rs)
+        self.assertIn('pub const ENGINE_VERSION: &str = "4.8.11-native";', st_rs)
         self.assertIn('pub const FEEDBACK_EMAIL: &str = "gasigogi14@gmail.com";', st_rs)
         self.assertIn('pub const FEEDBACK_DISCORD: &str = "thirty30.";', st_rs)
         self.assertIn('"--lang"', main_rs)
@@ -201,7 +202,7 @@ class V480I18nPortAndFeedbackTests(unittest.TestCase):
             self.assertEqual(st_res.returncode, 0, f"stdout={st_res.stdout} stderr={st_res.stderr}")
             payload = json.loads(st_res.stdout.strip())
             self.assertTrue(payload["ok"])
-            self.assertEqual(payload["version"], "4.8.10")
+            self.assertEqual(payload["version"], "4.8.11")
             self.assertEqual(payload["port"], 39421)
             self.assertEqual(payload["languages"], ["ko", "en", "zh", "ja"])
             self.assertTrue(payload["has_main_exe"])
@@ -235,21 +236,24 @@ class V480I18nPortAndFeedbackTests(unittest.TestCase):
             self.assertEqual(bad_plan["files_to_delete"], [])
             self.assertTrue((unverified / "user_notes.txt").is_file())
 
-            # (b) Verified managed install dir with valid INSTALL_MANIFEST.json targets ONLY owned files,
-            #     leaving user_notes.txt 100% untouched!
+            # (b) Verified managed install dir with valid INSTALL_MANIFEST.json targets ONLY manifest-listed
+            #     `owned_files` (NEVER merging unrelated `VERSION.txt`, `PlayAssistant.ico`, `BUILD_TRUST_MANIFEST.json`!),
+            #     and rejects `moved` (install_dir mismatch) and `no-list` (missing owned_files) manifests!
             managed = Path(td) / "Programs" / "PlayAssistant"
             managed.mkdir(parents=True)
             shutil.copy2(uninst_exe, managed / "Uninstall_PlayAssistant.exe")
             (managed / "PlayAssistant.exe").write_bytes(b"MZ_MANAGED")
             (managed / "user_notes.txt").write_text("NEVER_DELETE_USER_DATA", encoding="utf-8")
+            for extra_same_name in ("VERSION.txt", "PlayAssistant.ico", "BUILD_TRUST_MANIFEST.json"):
+                (managed / extra_same_name).write_text("KEEP_UNRELATED_FILE", encoding="utf-8")
             (managed / "INSTALL_MANIFEST.json").write_text(
                 json.dumps(
                     {
                         "schema": "play_assistant.install_manifest.v1",
                         "managed_by": "PlayAssistant_Native_Setup",
-                        "version": "4.8.9",
+                        "version": "4.8.11",
                         "install_dir": str(managed.resolve()),
-                        "installed_files": [
+                        "owned_files": [
                             "PlayAssistant.exe",
                             "Uninstall_PlayAssistant.exe",
                             "INSTALL_MANIFEST.json",
@@ -267,10 +271,60 @@ class V480I18nPortAndFeedbackTests(unittest.TestCase):
             self.assertEqual(dr_ok.returncode, 0, f"stdout={dr_ok.stdout} stderr={dr_ok.stderr}")
             ok_plan = json.loads(dr_ok.stdout.strip())
             self.assertTrue(ok_plan["ok"])
-            planned_names = {Path(p).name for p in ok_plan["files_to_delete"]}
-            self.assertNotIn("user_notes.txt", planned_names)
-            self.assertIn("PlayAssistant.exe", planned_names)
-            self.assertIn("INSTALL_MANIFEST.json", planned_names)
+            planned_names = sorted(Path(p).name for p in ok_plan["files_to_delete"])
+            self.assertEqual(
+                planned_names,
+                ["INSTALL_MANIFEST.json", "PlayAssistant.exe", "Uninstall_PlayAssistant.exe"],
+            )
+
+            # (c) `moved` manifest (install_dir points elsewhere) MUST be rejected!
+            moved = Path(td) / "MovedDir"
+            moved.mkdir()
+            shutil.copy2(uninst_exe, moved / "Uninstall_PlayAssistant.exe")
+            (moved / "PlayAssistant.exe").write_bytes(b"MZ_MOVED")
+            (moved / "INSTALL_MANIFEST.json").write_text(
+                json.dumps(
+                    {
+                        "managed_by": "PlayAssistant_Native_Setup",
+                        "version": "4.8.11",
+                        "install_dir": str((Path(td) / "OtherInstall").resolve()),
+                        "owned_files": ["PlayAssistant.exe", "Uninstall_PlayAssistant.exe", "INSTALL_MANIFEST.json"],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            dr_moved = subprocess.run(
+                [str(moved / "Uninstall_PlayAssistant.exe"), "--uninstall-dry-run", "--install-dir", str(moved)],
+                capture_output=True,
+                text=True,
+                timeout=20,
+            )
+            self.assertNotEqual(dr_moved.returncode, 0)
+            self.assertFalse(json.loads(dr_moved.stdout.strip())["ok"])
+
+            # (d) `no-list` manifest (missing owned_files) MUST be rejected!
+            nolist = Path(td) / "NoListDir"
+            nolist.mkdir()
+            shutil.copy2(uninst_exe, nolist / "Uninstall_PlayAssistant.exe")
+            (nolist / "PlayAssistant.exe").write_bytes(b"MZ_NOLIST")
+            (nolist / "INSTALL_MANIFEST.json").write_text(
+                json.dumps(
+                    {
+                        "managed_by": "PlayAssistant_Native_Setup",
+                        "version": "4.8.11",
+                        "install_dir": str(nolist.resolve()),
+                    }
+                ),
+                encoding="utf-8",
+            )
+            dr_nolist = subprocess.run(
+                [str(nolist / "Uninstall_PlayAssistant.exe"), "--uninstall-dry-run", "--install-dir", str(nolist)],
+                capture_output=True,
+                text=True,
+                timeout=20,
+            )
+            self.assertNotEqual(dr_nolist.returncode, 0)
+            self.assertFalse(json.loads(dr_nolist.stdout.strip())["ok"])
 
 
 if __name__ == "__main__":

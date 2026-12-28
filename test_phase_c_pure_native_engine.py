@@ -28,6 +28,7 @@ import sys
 import tempfile
 import time
 import unittest
+import urllib.error
 import urllib.parse
 import urllib.request
 
@@ -253,6 +254,32 @@ class PhaseB2AndPhaseCNativeEngineTests(unittest.TestCase):
                 )
                 with urllib.request.urlopen(req_prof, timeout=2.5) as r_pr:
                     self.assertEqual(r_pr.status, 200)
+
+                # v4.8.11 regression guard: malformed/empty/out-of-range/duplicate POST /api/professions
+                # MUST return 400 and preserve equipped ("scavenger" 20, "outfitter" 15) untouched!
+                for bad_prof_body in (
+                    {},
+                    {"professions": []},
+                    {"professions": [{}]},
+                    {"professions": [{"name": "scavenger"}, {"name": "scavenger"}]},
+                    {"professions": [{"name": "scavenger", "level": 0}]},
+                    {"professions": [{"name": "nonexistent_prof_xyz", "level": 10}]},
+                ):
+                    req_bad = urllib.request.Request(
+                        f"{base}/api/professions",
+                        data=json.dumps(bad_prof_body).encode("utf-8"),
+                        headers={"Content-Type": "application/json"},
+                        method="POST",
+                    )
+                    with self.assertRaises(urllib.error.HTTPError) as ctx_bad:
+                        urllib.request.urlopen(req_bad, timeout=2.5)
+                    self.assertEqual(ctx_bad.exception.code, 400, f"Expected 400 for {bad_prof_body}")
+                with urllib.request.urlopen(f"{base}/api/profiles", timeout=2.5) as r_pchk:
+                    act_p = json.loads(r_pchk.read().decode("utf-8"))["active"]
+                    self.assertEqual(act_p["primary_profession"], "scavenger")
+                    self.assertEqual(act_p["primary_prof_level"], 20)
+                    self.assertEqual(act_p["secondary_profession"], "outfitter")
+                    self.assertEqual(act_p["secondary_prof_level"], 15)
 
                 with urllib.request.urlopen(f"{base}/api/items?limit=500", timeout=3.0) as r_all:
                     all_items = json.loads(r_all.read().decode("utf-8")).get("items", [])

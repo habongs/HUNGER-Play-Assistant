@@ -733,10 +733,14 @@ impl BorderPrefixMaps {
                     .max(gray[yn2 * w + x]);
                 let idn = gray[yd * w + x];
                 let iup = gray[yu * w + x];
-                if (b >= 22 && idn <= 68 && b as i32 - idn as i32 >= 8) || b >= 140 {
+                if (b >= 22 && idn <= 68 && b as i32 - idn as i32 >= 8)
+                    || (b >= 140 && idn <= 118 && b as i32 - idn as i32 >= 12)
+                {
                     at += 1;
                 }
-                if (b >= 22 && iup <= 68 && b as i32 - iup as i32 >= 8) || b >= 140 {
+                if (b >= 22 && iup <= 68 && b as i32 - iup as i32 >= 8)
+                    || (b >= 140 && iup <= 118 && b as i32 - iup as i32 >= 12)
+                {
                     ab += 1;
                 }
                 top_p[base + x + 1] = at;
@@ -765,10 +769,14 @@ impl BorderPrefixMaps {
                     .max(gray[y * w + xn2]);
                 let irt = gray[y * w + xr];
                 let ilt = gray[y * w + xl];
-                if (b >= 22 && irt <= 68 && b as i32 - irt as i32 >= 8) || b >= 140 {
+                if (b >= 22 && irt <= 68 && b as i32 - irt as i32 >= 8)
+                    || (b >= 140 && irt <= 118 && b as i32 - irt as i32 >= 12)
+                {
                     al += 1;
                 }
-                if (b >= 22 && ilt <= 68 && b as i32 - ilt as i32 >= 8) || b >= 140 {
+                if (b >= 22 && ilt <= 68 && b as i32 - ilt as i32 >= 8)
+                    || (b >= 140 && ilt <= 118 && b as i32 - ilt as i32 >= 12)
+                {
                     ar += 1;
                 }
                 left_p[base + y + 1] = al;
@@ -1015,6 +1023,56 @@ fn rect_overlap_frac(cell: ScreenRect, panel: ScreenRect) -> f32 {
         return 0.0;
     }
     ((ix2 - ix1) * (iy2 - iy1)) as f32 / ((cell.w * cell.h) as f32)
+}
+
+/// Measure undilated 1-2px border hairline contrast against the inner dark frame margin (`inw` px inward).
+/// Centers QHD/4K lattice coordinates onto the true hairline peak rather than the `-2px` leading edge of `dilate5`.
+fn raw_cell_border_contrast(
+    gray: &[u8],
+    w: usize,
+    h: usize,
+    sx: i32,
+    sy: i32,
+    cw: i32,
+    ch: i32,
+    inw: usize,
+) -> f32 {
+    if sx < 2 || sy < 2 || cw < 16 || ch < 16 || (sx + cw) as usize >= w - 1 || (sy + ch) as usize >= h - 1 {
+        return -999.0;
+    }
+    let x0 = sx as usize;
+    let y0 = sy as usize;
+    let wu = cw as usize;
+    let hu = ch as usize;
+    let in_d = inw.clamp(2, (hu / 4).max(2));
+    let mx = (wu / 10).max(4);
+    let my = (hu / 10).max(4);
+    let mut diff_sum = 0i32;
+    let mut cnt = 0i32;
+
+    let by = y0 + hu - 2;
+    for xx in ((x0 + mx)..(x0 + wu.saturating_sub(mx))).step_by(4) {
+        let bt = gray[y0 * w + xx].max(gray[(y0 + 1) * w + xx]) as i32;
+        let it = gray[(y0 + in_d) * w + xx] as i32;
+        let bb = gray[by * w + xx].max(gray[(by + 1) * w + xx]) as i32;
+        let ib = gray[(by.saturating_sub(in_d)) * w + xx] as i32;
+        diff_sum += (bt - it) + (bb - ib);
+        cnt += 2;
+    }
+    let rx = x0 + wu - 2;
+    for yy in ((y0 + my)..(y0 + hu.saturating_sub(my))).step_by(4) {
+        let bl = gray[yy * w + x0].max(gray[yy * w + x0 + 1]) as i32;
+        let il = gray[yy * w + x0 + in_d] as i32;
+        let br = gray[yy * w + rx].max(gray[yy * w + rx + 1]) as i32;
+        let ir = gray[yy * w + rx.saturating_sub(in_d)] as i32;
+        diff_sum += (bl - il) + (br - ir);
+        cnt += 2;
+    }
+    if cnt == 0 {
+        -999.0
+    } else {
+        (diff_sum as f32) / (cnt as f32)
+    }
 }
 
 fn inspect_cell_occupancy_and_qty(
@@ -1546,7 +1604,8 @@ fn detect_left_lattice(
                     continue;
                 }
 
-                // Estimate lattice origin `(ox, oy)` from valid points
+                // Estimate lattice origin `(ox, oy)` from valid points, then snap `(ox, oy)` onto
+                // the true undilated 1px border hairline peak (eliminates `dilate5` -2px leading-edge bias at QHD/4K!)
                 let mut ox_list: Vec<i32> = comp
                     .iter()
                     .map(|&(r, c)| valid[&(r, c)].0 - (c - min_c) * pitch_x)
@@ -1557,8 +1616,58 @@ fn detect_left_lattice(
                     .collect();
                 ox_list.sort_unstable();
                 oy_list.sort_unstable();
-                let ox = ox_list[ox_list.len() / 2];
-                let oy = oy_list[oy_list.len() / 2];
+                let base_ox = ox_list[ox_list.len() / 2];
+                let base_oy = oy_list[oy_list.len() / 2];
+
+                let h_img = gray.len() / w.max(1);
+                let inw_ref = ((cell_h as f32 * 0.05).round() as usize).clamp(2, 10);
+                let sample_pts: Vec<(i32, i32)> = comp.iter().copied().take(16).collect();
+                let mut ox = base_ox;
+                let mut oy = base_oy;
+                let mut best_raw_sc = f32::NEG_INFINITY;
+                for dy in -3..=3 {
+                    for dx in -3..=3 {
+                        let mut acc = 0.0f32;
+                        for &(r, c) in &sample_pts {
+                            let sx = base_ox + dx + (c - min_c) * pitch_x;
+                            let sy = base_oy + dy + (r - min_r) * pitch_y;
+                            acc += raw_cell_border_contrast(gray, w, h_img, sx, sy, cell_w, cell_h, inw_ref);
+                        }
+                        if acc > best_raw_sc {
+                            best_raw_sc = acc;
+                            ox = base_ox + dx;
+                            oy = base_oy + dy;
+                        }
+                    }
+                }
+
+                // Reject non-inventory bright backgrounds (e.g. open sepia parchment maps or daylight terrain):
+                // real inventory/stash/container panels have dark UI gutters/inner margins (`median luma <= 88`).
+                let mut frame_lumas: Vec<u8> = Vec::with_capacity(sample_pts.len() * 4);
+                let in_m = inw_ref.clamp(2, 6) as i32;
+                let gut_x = ((pitch_x - cell_w) / 2).max(1);
+                let gut_y = ((pitch_y - cell_h) / 2).max(1);
+                for &(r, c) in &sample_pts {
+                    let sx = ox + (c - min_c) * pitch_x;
+                    let sy = oy + (r - min_r) * pitch_y;
+                    for &(px, py) in &[
+                        (sx + in_m, sy + in_m),
+                        (sx + cell_w - 1 - in_m, sy + in_m),
+                        (sx - gut_x, sy + cell_h / 2),
+                        (sx + cell_w / 2, sy - gut_y),
+                    ] {
+                        if px >= 0 && py >= 0 && (px as usize) < w && (py as usize) < h_img {
+                            frame_lumas.push(gray[(py as usize) * w + (px as usize)]);
+                        }
+                    }
+                }
+                if !frame_lumas.is_empty() {
+                    frame_lumas.sort_unstable();
+                    let med_bg_luma = frame_lumas[frame_lumas.len() / 2];
+                    if med_bg_luma > 88 {
+                        continue;
+                    }
+                }
 
                 let region = if is_wide {
                     "weapon_locker"
@@ -1575,7 +1684,40 @@ fn detect_left_lattice(
                         let gc = min_c + cc as i32;
                         let def_x = ox + (cc as i32) * pitch_x;
                         let def_y = oy + (rr as i32) * pitch_y;
-                        let (fx, fy) = valid.get(&(gr, gc)).copied().unwrap_or((def_x, def_y));
+                        let is_valid_cell = valid.contains_key(&(gr, gc));
+                        let (fx, fy) = if is_valid_cell {
+                            // Local ±1px raw hairline snap handles fractional QHD/4K pitch rounding cleanly
+                            let mut bx = def_x;
+                            let mut by = def_y;
+                            let mut bsc = raw_cell_border_contrast(
+                                gray, w, h_img, def_x, def_y, cell_w, cell_h, inw_ref,
+                            );
+                            for ldy in -1..=1 {
+                                for ldx in -1..=1 {
+                                    if ldx == 0 && ldy == 0 {
+                                        continue;
+                                    }
+                                    let sc = raw_cell_border_contrast(
+                                        gray,
+                                        w,
+                                        h_img,
+                                        def_x + ldx,
+                                        def_y + ldy,
+                                        cell_w,
+                                        cell_h,
+                                        inw_ref,
+                                    );
+                                    if sc > bsc + 0.35 {
+                                        bsc = sc;
+                                        bx = def_x + ldx;
+                                        by = def_y + ldy;
+                                    }
+                                }
+                            }
+                            (bx, by)
+                        } else {
+                            (def_x, def_y)
+                        };
                         let rc = ScreenRect {
                             x: fx,
                             y: fy,
@@ -2010,5 +2152,170 @@ mod tests {
         assert_eq!(stash.cols, 10, "all 10 fractional QHD columns must be detected");
         assert_eq!(stash.rows, 5, "all 5 fractional QHD rows must be detected");
         assert_eq!(scan.stash_used, Some(4));
+    }
+
+    #[test]
+    fn bright_parchment_map_never_false_triggers_stash_lattice() {
+        let vspec = VisionSpec::default();
+        for &(w, h) in &[(1920usize, 1080usize), (2560usize, 1440usize)] {
+            let mut bgr = vec![0u8; w * h * 3];
+            // Warm sepia map paper (`luma ~ 145..170`) with dark map hatching / road lines
+            for y in 0..h {
+                for x in 0..w {
+                    let o = (y * w + x) * 3;
+                    let road = (x % 112 == 0) || (y % 112 == 0);
+                    if road {
+                        bgr[o] = 95;
+                        bgr[o + 1] = 104;
+                        bgr[o + 2] = 112;
+                    } else {
+                        bgr[o] = 148;
+                        bgr[o + 1] = 162;
+                        bgr[o + 2] = 170;
+                    }
+                }
+            }
+            let scan = detect_inventory_grids(&bgr, w, h, &vspec, false);
+            assert_eq!(
+                scan.screen_type, "none",
+                "Sepia parchment map at {w}x{h} must never be misclassified as stash_split"
+            );
+            assert!(scan.grids.is_empty());
+        }
+    }
+
+    #[test]
+    fn qhd_2560x1440_wide_weapon_locker_snaps_to_true_hairline() {
+        let fw = 1920usize;
+        let fh = 1080usize;
+        let vspec = VisionSpec::default();
+        let mut fhd = vec![16u8; fw * fh * 3];
+
+        // 5x4 wide weapon locker at FHD (`x0=50, y0=206, cell=164x80, pitch=168x84`)
+        for r in 0..4usize {
+            for c in 0..5usize {
+                let sx = 50 + c * 168;
+                let sy = 206 + r * 84;
+                for x in sx..(sx + 164) {
+                    for &y in &[sy, sy + 79] {
+                        let o = (y * fw + x) * 3;
+                        fhd[o] = 72;
+                        fhd[o + 1] = 86;
+                        fhd[o + 2] = 78;
+                    }
+                }
+                for y in sy..(sy + 80) {
+                    for &x in &[sx, sx + 163] {
+                        let o = (y * fw + x) * 3;
+                        fhd[o] = 72;
+                        fhd[o + 1] = 86;
+                        fhd[o + 2] = 78;
+                    }
+                }
+                // Distinct diagonal weapon silhouette inside cell
+                for k in 14..66usize {
+                    let wy = sy + k;
+                    let wx = sx + 22 + k * 2;
+                    for dy in 0..3 {
+                        for dx in 0..4 {
+                            let o = ((wy + dy) * fw + (wx + dx)) * 3;
+                            fhd[o] = 90 + (c as u8) * 20;
+                            fhd[o + 1] = 155 + (r as u8) * 18;
+                            fhd[o + 2] = 205;
+                        }
+                    }
+                }
+            }
+        }
+
+        let qhd = crate::ops::resize_bgr_area(&fhd, fw, fh, 2560, 1440);
+        let scan_qhd = detect_inventory_grids(&qhd, 2560, 1440, &vspec, false);
+        assert_eq!(scan_qhd.screen_type, "weapon_locker");
+        let wg = scan_qhd
+            .grids
+            .iter()
+            .find(|g| g.region == "weapon_locker")
+            .expect("QHD weapon_locker grid");
+        assert_eq!((wg.cols, wg.rows), (5, 4));
+        let row0_y = wg.cells[0].rect.y;
+        // True scaled y0 is `206 * 1440 / 1080 = 274.67` -> MUST snap to 274..=275 (not 272!)
+        assert!(
+            (274..=276).contains(&row0_y),
+            "Expected QHD wide row0 y in 274..=276, got {row0_y}"
+        );
+    }
+
+    #[test]
+    fn env_diag_qhd_samples_replay_if_set() {
+        let Ok(samples_dir) = std::env::var("PA_DIAG_SAMPLES_DIR") else {
+            return;
+        };
+        let Ok(templates_path) = std::env::var("PA_DIAG_TEMPLATES_JSON") else {
+            return;
+        };
+        let vspec = VisionSpec::default();
+        let raw_json = std::fs::read_to_string(&templates_path).expect("read templates");
+        let val: serde_json::Value = serde_json::from_str(&raw_json).expect("parse templates");
+        let sq_s = serde_json::to_string(&val["square_templates"]).unwrap();
+        let wd_s = serde_json::to_string(&val["wide_templates"]).unwrap();
+        let ti_s = serde_json::to_string(&val["tooltip_75b"]).unwrap();
+        let lib = crate::matcher::NativeIconLibrary::from_spec_and_all_blobs(&vspec, &sq_s, &wd_s, &ti_s, "{}");
+
+        let mut dirs: Vec<std::path::PathBuf> = std::fs::read_dir(&samples_dir)
+            .unwrap()
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.is_dir())
+            .collect();
+        dirs.sort();
+        let mut frames = Vec::new();
+        for d in dirs {
+            for fnm in ["frame.png", "frame.jpg"] {
+                let fp = d.join(fnm);
+                if fp.is_file() {
+                    frames.push(fp);
+                }
+            }
+        }
+        for &idx in &[19usize, 27, 63, 65, 70] {
+            if idx >= frames.len() {
+                continue;
+            }
+            let (bgr1080, fw, fh) = crate::ocr::decode_image_file_bgr(&frames[idx]).unwrap();
+            for &(tw, th) in &[(1920usize, 1080usize), (2560usize, 1440usize)] {
+                let img = if fw == tw && fh == th {
+                    bgr1080.clone()
+                } else {
+                    crate::ops::resize_bgr_area(&bgr1080, fw, fh, tw, th)
+                };
+                let g = detect_inventory_grids(&img, tw, th, &vspec, true);
+                let mut occ_n = 0usize;
+                let mut ok_n = 0usize;
+                for gr in &g.grids {
+                    for cell in &gr.cells {
+                        if cell.empty || cell.occluded {
+                            continue;
+                        }
+                        occ_n += 1;
+                        let x0 = cell.rect.x as usize;
+                        let y0 = cell.rect.y as usize;
+                        let cw = cell.rect.w as usize;
+                        let ch = cell.rect.h as usize;
+                        let mut patch = vec![0u8; cw * ch * 3];
+                        for r in 0..ch {
+                            let so = ((y0 + r) * tw + x0) * 3;
+                            patch[r * cw * 3..(r + 1) * cw * 3].copy_from_slice(&img[so..so + cw * 3]);
+                        }
+                        if let Some(m) = lib.match_patch(&patch, cw, ch) {
+                            if !m.ambiguous_scroll && !m.uncertain && m.score >= 0.785 {
+                                ok_n += 1;
+                            }
+                        }
+                    }
+                }
+                let r0 = g.grids.first().and_then(|gr| gr.cells.first()).map(|c| c.rect.y).unwrap_or(-1);
+                println!("DIAG_SAMPLE idx={idx} res={tw}x{th} screen={} occ={occ_n} ok={ok_n} r0_y={r0}", g.screen_type);
+            }
+        }
     }
 }

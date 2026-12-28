@@ -76,11 +76,15 @@ def stage_embedded_map_assets() -> int:
                 continue
             dst_dir.mkdir(parents=True, exist_ok=True)
             dst = dst_dir / f"{mid}.jpg"
-            if dst.is_file() and dst.stat().st_mtime >= src.stat().st_mtime and dst.stat().st_size > 50_000:
+            if (
+                dst.is_file()
+                and dst.stat().st_mtime >= src.stat().st_mtime
+                and 50_000 < dst.stat().st_size <= 265_000
+            ):
                 staged += 1
                 continue
             with Image.open(src) as im:
-                im.convert("RGB").save(dst, format="JPEG", quality=74, optimize=True, progressive=True)
+                im.convert("RGB").save(dst, format="JPEG", quality=68, optimize=True, progressive=True)
             staged += 1
     return staged
 

@@ -1,4 +1,4 @@
-// Native Win32/.NET Single-File Dark Tactical Setup & Prerequisite Bootstrapper (v4.8.10)
+// Native Win32/.NET Single-File Dark Tactical Setup & Prerequisite Bootstrapper (v4.8.11)
 // Multi-language (KO / EN / ZH-CN / JA), Port 39421 (with legacy 4173 upgrade handoff).
 // Compiles directly with built-in Windows .NET Framework 4.x csc.exe (C# 5 compatible, zero external SDKs).
 
@@ -22,8 +22,8 @@ using Microsoft.Win32;
 [assembly: AssemblyDescription("Play Assistant Single-File Installer & Prerequisite Bootstrapper")]
 [assembly: AssemblyCompany("Play Assistant Local Project")]
 [assembly: AssemblyProduct("Play Assistant")]
-[assembly: AssemblyVersion("4.8.10.0")]
-[assembly: AssemblyFileVersion("4.8.10.0")]
+[assembly: AssemblyVersion("4.8.11.0")]
+[assembly: AssemblyFileVersion("4.8.11.0")]
 
 namespace PlayAssistantInstaller
 {
@@ -39,7 +39,7 @@ namespace PlayAssistantInstaller
         public bool LaunchAfterInstall = true;
         public bool UninstallDryRun = false;
         public string InstallDir = "";
-        public string AppVersion = "4.8.10";
+        public string AppVersion = "4.8.11";
         public int Port = 39421;
         public int LegacyPort = 4173;
         public string UiLanguage = "";
@@ -315,14 +315,10 @@ namespace PlayAssistantInstaller
         public const string VersionResourceName = "PlayAssistantVersion.txt";
         public const string UninstallRegSubKey = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\PlayAssistant";
         public const string InstallManifestFileName = "INSTALL_MANIFEST.json";
-        public static readonly string[] KnownManagedFileNames = new string[]
+        public static readonly string[] LegacyOnlyBinaryNames = new string[]
         {
             "PlayAssistant.exe",
-            "Uninstall_PlayAssistant.exe",
-            "PlayAssistant.ico",
-            "VERSION.txt",
-            "BUILD_TRUST_MANIFEST.json",
-            "INSTALL_MANIFEST.json"
+            "Uninstall_PlayAssistant.exe"
         };
 
         [DllImport("user32.dll")]
@@ -335,17 +331,17 @@ namespace PlayAssistantInstaller
                 Assembly asm = Assembly.GetExecutingAssembly();
                 using (Stream s = asm.GetManifestResourceStream(VersionResourceName))
                 {
-                    if (s == null) return "4.8.10";
+                    if (s == null) return "4.8.11";
                     using (StreamReader sr = new StreamReader(s, Encoding.UTF8))
                     {
                         string v = sr.ReadToEnd().Trim();
-                        return string.IsNullOrEmpty(v) ? "4.8.10" : v;
+                        return string.IsNullOrEmpty(v) ? "4.8.11" : v;
                     }
                 }
             }
             catch
             {
-                return "4.8.10";
+                return "4.8.11";
             }
         }
 
@@ -429,9 +425,10 @@ namespace PlayAssistantInstaller
                         using (StreamReader sr = new StreamReader(s, Encoding.UTF8))
                         {
                             string body = sr.ReadToEnd();
-                            return body.IndexOf("\"game\"", StringComparison.OrdinalIgnoreCase) >= 0
-                                || body.IndexOf("\"architecture\"", StringComparison.OrdinalIgnoreCase) >= 0
-                                || body.IndexOf("\"overlay\"", StringComparison.OrdinalIgnoreCase) >= 0;
+                            return body.IndexOf("\"play_assistant\"", StringComparison.OrdinalIgnoreCase) >= 0
+                                || body.IndexOf("\"pure_rust_native_phase_c\"", StringComparison.OrdinalIgnoreCase) >= 0
+                                || body.IndexOf("\"native_phase_c\"", StringComparison.OrdinalIgnoreCase) >= 0
+                                || body.IndexOf("\"app_title_prefix\"", StringComparison.OrdinalIgnoreCase) >= 0;
                         }
                     }
                 }
@@ -1044,33 +1041,83 @@ namespace PlayAssistantInstaller
             return false;
         }
 
-        public static bool TryReadValidInstallManifest(string dir, out List<string> ownedRelFiles)
+        public static bool TryReadValidInstallManifest(string dir, out List<string> ownedRelFiles, out string manifestError)
         {
             ownedRelFiles = new List<string>();
+            manifestError = "";
             try
             {
                 string mfPath = Path.Combine(dir, InstallManifestFileName);
-                if (!File.Exists(mfPath)) return false;
-                string raw = File.ReadAllText(mfPath, Encoding.UTF8);
-                if (raw.IndexOf("\"PlayAssistant_Native_Setup\"", StringComparison.Ordinal) < 0) return false;
-                Match mArr = Regex.Match(raw, "\"owned_files\"\\s*:\\s*\\[(.*?)\\]", RegexOptions.Singleline);
-                if (mArr.Success)
+                if (!File.Exists(mfPath))
                 {
-                    MatchCollection items = Regex.Matches(mArr.Groups[1].Value, "\"([^\"]+)\"");
-                    foreach (Match it in items)
+                    manifestError = "manifest_not_found";
+                    return false;
+                }
+                string raw = File.ReadAllText(mfPath, Encoding.UTF8);
+                if (raw.IndexOf("\"PlayAssistant_Native_Setup\"", StringComparison.Ordinal) < 0)
+                {
+                    manifestError = "manifest_unrecognized_manager";
+                    return false;
+                }
+
+                // 1) Strictly verify `install_dir` inside manifest matches `dir` (blocks moved/copied manifests!)
+                Match mDir = Regex.Match(raw, "\"install_dir\"\\s*:\\s*\"((?:\\\\.|[^\"])*)\"");
+                if (!mDir.Success)
+                {
+                    manifestError = "manifest_missing_install_dir";
+                    return false;
+                }
+                string rawDir = mDir.Groups[1].Value.Replace("\\\\", "\\").Replace("\\/", "/").Trim();
+                if (string.IsNullOrEmpty(rawDir))
+                {
+                    manifestError = "manifest_empty_install_dir";
+                    return false;
+                }
+                string mfPrefix = NormalizeDirPrefix(rawDir);
+                string candPrefix = NormalizeDirPrefix(dir);
+                if (!string.Equals(mfPrefix, candPrefix, StringComparison.OrdinalIgnoreCase))
+                {
+                    manifestError = "manifest_install_dir_mismatch";
+                    return false;
+                }
+
+                // 2) Require explicit `owned_files` array containing at least 1 core binary (`PlayAssistant.exe` / `Uninstall_PlayAssistant.exe`)
+                Match mArr = Regex.Match(raw, "\"owned_files\"\\s*:\\s*\\[(.*?)\\]", RegexOptions.Singleline);
+                if (!mArr.Success)
+                {
+                    manifestError = "manifest_missing_owned_files";
+                    return false;
+                }
+                bool hasCoreExe = false;
+                MatchCollection items = Regex.Matches(mArr.Groups[1].Value, "\"([^\"]+)\"");
+                foreach (Match it in items)
+                {
+                    string rel = it.Groups[1].Value.Trim().Replace('\\', '/');
+                    if (!string.IsNullOrEmpty(rel)
+                        && rel.IndexOf("..", StringComparison.Ordinal) < 0
+                        && !Path.IsPathRooted(rel))
                     {
-                        string rel = it.Groups[1].Value.Trim().Replace('\\', '/');
-                        if (!string.IsNullOrEmpty(rel) && rel.IndexOf("..", StringComparison.Ordinal) < 0)
+                        if (!ownedRelFiles.Contains(rel)) ownedRelFiles.Add(rel);
+                        if (string.Equals(rel, "PlayAssistant.exe", StringComparison.OrdinalIgnoreCase)
+                            || string.Equals(rel, "Uninstall_PlayAssistant.exe", StringComparison.OrdinalIgnoreCase))
                         {
-                            if (!ownedRelFiles.Contains(rel)) ownedRelFiles.Add(rel);
+                            hasCoreExe = true;
                         }
                     }
                 }
+                if (!hasCoreExe)
+                {
+                    ownedRelFiles.Clear();
+                    manifestError = "manifest_empty_owned_files";
+                    return false;
+                }
                 if (!ownedRelFiles.Contains(InstallManifestFileName)) ownedRelFiles.Add(InstallManifestFileName);
-                return ownedRelFiles.Count > 0;
+                return true;
             }
             catch
             {
+                ownedRelFiles.Clear();
+                manifestError = "manifest_parse_error";
                 return false;
             }
         }
@@ -1105,38 +1152,71 @@ namespace PlayAssistantInstaller
             try { selfDir = Path.GetDirectoryName(Path.GetFullPath(Application.ExecutablePath)); } catch { }
 
             List<string> manifestFiles = new List<string>();
+            string mfErr = "";
+            bool hasValidManifest = false;
             bool verified = false;
 
             if (!string.IsNullOrEmpty(opts.InstallDir))
             {
                 string cand = Path.GetFullPath(opts.InstallDir);
-                bool matchesReg = !string.IsNullOrEmpty(regLoc) &&
-                    string.Equals(NormalizeDirPrefix(cand), NormalizeDirPrefix(regLoc), StringComparison.OrdinalIgnoreCase);
-                bool hasManifest = TryReadValidInstallManifest(cand, out manifestFiles);
-                if (matchesReg || hasManifest)
+                bool mfExistsOnDisk = File.Exists(Path.Combine(cand, InstallManifestFileName));
+                if (mfExistsOnDisk)
                 {
+                    if (!TryReadValidInstallManifest(cand, out manifestFiles, out mfErr))
+                    {
+                        resolvedDir = cand;
+                        rejectReason = mfErr;
+                        return false;
+                    }
+                    hasValidManifest = true;
                     resolvedDir = cand;
                     verified = true;
                 }
                 else
                 {
-                    resolvedDir = cand;
-                    rejectReason = "unverified_install_dir_missing_manifest_and_registry";
-                    return false;
+                    bool matchesReg = !string.IsNullOrEmpty(regLoc) &&
+                        string.Equals(NormalizeDirPrefix(cand), NormalizeDirPrefix(regLoc), StringComparison.OrdinalIgnoreCase);
+                    if (matchesReg)
+                    {
+                        resolvedDir = cand;
+                        verified = true;
+                    }
+                    else
+                    {
+                        resolvedDir = cand;
+                        rejectReason = "unverified_install_dir_missing_manifest_and_registry";
+                        return false;
+                    }
                 }
             }
             else
             {
-                // 1) If selfDir itself has a valid INSTALL_MANIFEST.json written by Setup, use selfDir
-                if (!string.IsNullOrEmpty(selfDir) && TryReadValidInstallManifest(selfDir, out manifestFiles))
+                // 1) If selfDir has INSTALL_MANIFEST.json on disk, validate it strictly (never fall through on corrupt/moved manifest!)
+                if (!string.IsNullOrEmpty(selfDir) && File.Exists(Path.Combine(selfDir, InstallManifestFileName)))
                 {
+                    if (!TryReadValidInstallManifest(selfDir, out manifestFiles, out mfErr))
+                    {
+                        resolvedDir = selfDir;
+                        rejectReason = mfErr;
+                        return false;
+                    }
+                    hasValidManifest = true;
                     resolvedDir = selfDir;
                     verified = true;
                 }
                 // 2) Otherwise check Windows Registry InstallLocation (registered by Setup)
                 else if (!string.IsNullOrEmpty(regLoc) && Directory.Exists(regLoc))
                 {
-                    TryReadValidInstallManifest(regLoc, out manifestFiles);
+                    if (File.Exists(Path.Combine(regLoc, InstallManifestFileName)))
+                    {
+                        if (!TryReadValidInstallManifest(regLoc, out manifestFiles, out mfErr))
+                        {
+                            resolvedDir = regLoc;
+                            rejectReason = mfErr;
+                            return false;
+                        }
+                        hasValidManifest = true;
+                    }
                     resolvedDir = regLoc;
                     verified = true;
                 }
@@ -1146,7 +1226,16 @@ namespace PlayAssistantInstaller
                     string defDir = Path.GetFullPath(DefaultInstallDir());
                     if (Directory.Exists(defDir) && File.Exists(Path.Combine(defDir, "Uninstall_PlayAssistant.exe")))
                     {
-                        TryReadValidInstallManifest(defDir, out manifestFiles);
+                        if (File.Exists(Path.Combine(defDir, InstallManifestFileName)))
+                        {
+                            if (!TryReadValidInstallManifest(defDir, out manifestFiles, out mfErr))
+                            {
+                                resolvedDir = defDir;
+                                rejectReason = mfErr;
+                                return false;
+                            }
+                            hasValidManifest = true;
+                        }
                         resolvedDir = defDir;
                         verified = true;
                     }
@@ -1170,11 +1259,11 @@ namespace PlayAssistantInstaller
             }
 
             string prefix = NormalizeDirPrefix(resolvedDir);
-            List<string> allowedRel = new List<string>(manifestFiles);
-            foreach (string km in KnownManagedFileNames)
-            {
-                if (!allowedRel.Contains(km)) allowedRel.Add(km);
-            }
+            // Strictly delete ONLY `manifestFiles` when manifest-backed (NEVER merge unrelated VERSION.txt / .ico / BUILD_TRUST_MANIFEST.json!).
+            // Legacy pre-4.8.9 installs without any manifest delete ONLY the 2 core binaries (`PlayAssistant.exe`, `Uninstall_PlayAssistant.exe`).
+            List<string> allowedRel = hasValidManifest
+                ? new List<string>(manifestFiles)
+                : new List<string>(LegacyOnlyBinaryNames);
             foreach (string rel in allowedRel)
             {
                 string cleanRel = rel.Replace('/', Path.DirectorySeparatorChar);
@@ -1287,6 +1376,9 @@ namespace PlayAssistantInstaller
                 }
             }
 
+            // Prune any now-empty parent subdirectories of manifest-owned files (deepest-first, non-recursive!)
+            CleanupEmptyOwnedParentDirs(filesToDelete, installDir);
+
             // ONLY remove installDir if it is completely empty (NEVER recursive delete — preserves 100% of any user files!)
             if (delayedFiles.Count == 0)
             {
@@ -1307,6 +1399,40 @@ namespace PlayAssistantInstaller
                     installDir.Replace("\\", "\\\\"), filesToDelete.Count));
             }
             return 0;
+        }
+
+        private static void CleanupEmptyOwnedParentDirs(List<string> ownedFiles, string installDir)
+        {
+            try
+            {
+                string rootPrefix = NormalizeDirPrefix(installDir);
+                List<string> candidateDirs = new List<string>();
+                foreach (string f in ownedFiles)
+                {
+                    string cur = Path.GetDirectoryName(Path.GetFullPath(f));
+                    while (!string.IsNullOrEmpty(cur) &&
+                           cur.StartsWith(rootPrefix, StringComparison.OrdinalIgnoreCase))
+                    {
+                        bool seen = false;
+                        foreach (string existing in candidateDirs)
+                        {
+                            if (string.Equals(existing, cur, StringComparison.OrdinalIgnoreCase))
+                            {
+                                seen = true;
+                                break;
+                            }
+                        }
+                        if (!seen) candidateDirs.Add(cur);
+                        cur = Path.GetDirectoryName(cur);
+                    }
+                }
+                candidateDirs.Sort(delegate(string a, string b) { return b.Length.CompareTo(a.Length); });
+                foreach (string subDir in candidateDirs)
+                {
+                    TryRemoveDirIfEmpty(subDir);
+                }
+            }
+            catch { }
         }
 
         private static void TryRemoveDirIfEmpty(string dir)

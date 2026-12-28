@@ -297,7 +297,7 @@ export function renderBriefingView(root, ctx) {
     const btn = ev.currentTarget;
     btn.disabled = true;
     try {
-      const res = await api.onboardingAutoImport({ fallback_starter: true, mode: "korean" });
+      const res = await api.onboardingAutoImport({ fallback_starter: true, mode: "auto" });
       toast(res.message || "자동 데이터 온보딩을 완료했습니다.");
       if (ctx.loadCoreState) await ctx.loadCoreState();
       if (ctx.loadCurrentViewData) await ctx.loadCurrentViewData();
@@ -320,7 +320,7 @@ export function renderBriefingView(root, ctx) {
         reader.onerror = () => reject(new Error("파일을 읽는 중 오류가 발생했습니다."));
         reader.readAsDataURL(file);
       });
-      const res = await api.onboardingUpload({ filename: file.name, content_base64: b64, kind: "auto", mode: "korean" });
+      const res = await api.onboardingUpload({ filename: file.name, content_base64: b64, kind: "auto", mode: "auto" });
       toast(res.message || `'${file.name}' 가져오기를 완료했습니다.`);
       if (ctx.loadCoreState) await ctx.loadCoreState();
       if (ctx.loadCurrentViewData) await ctx.loadCurrentViewData();

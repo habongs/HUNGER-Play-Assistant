@@ -1273,7 +1273,7 @@ pub fn teach_unknown_mirror_patch(
 
     let teach_outcome = {
         let st = store.lock().unwrap();
-        st.learn_hover_template_outcome(iid, &enc_t, is_w)
+        st.learn_hover_template_outcome_ex(iid, &enc_t, is_w, true)
     };
     overlay.reload_templates.store(true, Ordering::Release);
 
@@ -1297,7 +1297,7 @@ pub fn teach_unknown_mirror_patch(
 
     let mut st = store.lock().unwrap();
     let updated_cells = st.apply_taught_unknown_patch(pk, iid, &matched_others);
-    let (teach_status, teach_msg) = match teach_outcome {
+    let (teach_status, teach_msg) = match &teach_outcome {
         pa_db::TeachTemplateOutcome::Saved => (
             "saved",
             format!("'{item_name_ko}' 아이콘 영구 학습 및 저장 완료! 미러 보드 {updated_cells}칸 및 인게임 오버레이에 반영되었습니다."),
@@ -1305,6 +1305,18 @@ pub fn teach_unknown_mirror_patch(
         pa_db::TeachTemplateOutcome::AlreadyLearned => (
             "already_learned",
             format!("'{item_name_ko}'은(는) 이미 학습된 아이콘입니다. 현재 미러 보드 {updated_cells}칸에 즉시 반영했습니다."),
+        ),
+        pa_db::TeachTemplateOutcome::ReboundConflict(prev_id) => (
+            "rebound_conflict",
+            format!("기존 잘못 연결된 아이콘({prev_id})을 '{item_name_ko}'(으)로 정정해 영구 저장했습니다! 미러 보드 {updated_cells}칸에 반영되었습니다."),
+        ),
+        pa_db::TeachTemplateOutcome::ConflictHeld(prev_id) => (
+            "conflict_screen_only",
+            if prev_id == "shared_scroll_artwork" {
+                format!("'{item_name_ko}'은(는) 공용 양피지 도안 그림을 공유하므로 이번 화면({updated_cells}칸)에만 반영했습니다 (인게임 마우스 호버 시 제목 OCR로 정확히 구분됩니다).")
+            } else {
+                format!("동일한 아이콘 그림이 이미 다른 품목({prev_id})과 충돌하여 이번 화면({updated_cells}칸)에만 반영했습니다.")
+            },
         ),
         pa_db::TeachTemplateOutcome::LimitReached | pa_db::TeachTemplateOutcome::Invalid => (
             "applied_screen_only",
@@ -1316,7 +1328,10 @@ pub fn teach_unknown_mirror_patch(
         "item_id": iid,
         "item_name_ko": item_name_ko,
         "teach_status": teach_status,
-        "persisted": matches!(teach_outcome, pa_db::TeachTemplateOutcome::Saved),
+        "persisted": matches!(
+            teach_outcome,
+            pa_db::TeachTemplateOutcome::Saved | pa_db::TeachTemplateOutcome::ReboundConflict(_)
+        ),
         "updated_cells": updated_cells,
         "message": teach_msg,
         "mirror_board": st.mirror_board.clone(),
@@ -2000,19 +2015,49 @@ fn render_growth_scan_canvas(
                 Rgba::from_hex("#081217", 240),
                 Some((Rgba::from_hex(bcol, 240), 2)),
             );
-            let head = match res.screen_kind.as_str() {
+            let (head, head_col) = match res.screen_kind.as_str() {
                 "xp" => {
-                    let lv = res
-                        .scanned_level
-                        .unwrap_or_else(|| res.growth_state["profile"]["character_level"].as_i64().unwrap_or(1));
                     let p = res.growth_state["xp_snapshot"]["prestige_level"].as_i64().unwrap_or(0);
-                    format!("경험치 · 레벨 동기화 완료 (Lv.{lv} · 프레스티지 {p})")
+                    if let Some(lv) = res.scanned_level {
+                        (
+                            format!("경험치 · 레벨 동기화 완료 (Lv.{lv} · 프레스티지 {p})"),
+                            "#53F291",
+                        )
+                    } else {
+                        let old_lv = res.growth_state["profile"]["character_level"].as_i64().unwrap_or(1);
+                        (
+                            format!("경험치 확인 · 레벨 미판독 (기존 Lv.{old_lv} 유지 · 프레스티지 {p})"),
+                            "#FBBF24",
+                        )
+                    }
                 }
-                "profession" => "직업 슬롯 동기화 완료 (창고·루팅 '직' 배지 즉시 반영)".to_string(),
-                "ability" => "캐릭터 능력 · 육성 로드맵 확인".to_string(),
-                _ => format!("[성장 가이드] {bname}"),
+                "profession" => {
+                    if res.status_message.contains("보호됨")
+                        || res.status_message.contains("보류")
+                        || res.updates_applied.is_empty()
+                    {
+                        (
+                            "직업 교체 보류 · 기존 2슬롯 보호됨 (대시보드에서 선택)".to_string(),
+                            "#FBBF24",
+                        )
+                    } else if res.updates_applied.len() < 2
+                        || res.updates_applied.iter().any(|u| u.contains("유지"))
+                    {
+                        (
+                            "직업 일부 판독 반영 · 기존 슬롯/레벨 유지됨 ('직' 배지 반영)".to_string(),
+                            "#7DD3FC",
+                        )
+                    } else {
+                        (
+                            "직업 2슬롯 동기화 완료 (창고·루팅 '직' 배지 즉시 반영)".to_string(),
+                            "#53F291",
+                        )
+                    }
+                }
+                "ability" => ("캐릭터 능력 · 육성 로드맵 확인".to_string(), "#53F291"),
+                _ => (format!("[성장 가이드] {bname}"), "#53F291"),
             };
-            cv.draw_text(cx0 + 12, cy0 + 8, &head, 13, true, Rgba::from_hex("#53F291", 255));
+            cv.draw_text(cx0 + 12, cy0 + 8, &head, 13, true, Rgba::from_hex(head_col, 255));
 
             if res.screen_kind == "xp" {
                 let xp_obj = &res.growth_state["xp_snapshot"];

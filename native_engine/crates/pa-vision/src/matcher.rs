@@ -557,20 +557,26 @@ fn parse_legacy_icon_map(json_str: &str) -> Vec<LegacySigEntry> {
     out
 }
 
-fn shift_patch_80(bgr80: &[u8], dx: i32, dy: i32) -> Vec<u8> {
-    let mut out = vec![0u8; 80 * 80 * 3];
-    for y in 0..80i32 {
-        let sy = (y - dy).clamp(0, 79) as usize;
-        for x in 0..80i32 {
-            let sx = (x - dx).clamp(0, 79) as usize;
-            let so = (sy * 80 + sx) * 3;
-            let doff = ((y as usize) * 80 + (x as usize)) * 3;
-            out[doff] = bgr80[so];
-            out[doff + 1] = bgr80[so + 1];
-            out[doff + 2] = bgr80[so + 2];
+fn shift_patch_rect(bgr: &[u8], w: usize, h: usize, dx: i32, dy: i32) -> Vec<u8> {
+    let mut out = vec![0u8; w * h * 3];
+    let w_i = w as i32;
+    let h_i = h as i32;
+    for y in 0..h_i {
+        let sy = (y - dy).clamp(0, h_i - 1) as usize;
+        for x in 0..w_i {
+            let sx = (x - dx).clamp(0, w_i - 1) as usize;
+            let so = (sy * w + sx) * 3;
+            let doff = ((y as usize) * w + (x as usize)) * 3;
+            out[doff] = bgr[so];
+            out[doff + 1] = bgr[so + 1];
+            out[doff + 2] = bgr[so + 2];
         }
     }
     out
+}
+
+fn shift_patch_80(bgr80: &[u8], dx: i32, dy: i32) -> Vec<u8> {
+    shift_patch_rect(bgr80, 80, 80, dx, dy)
 }
 
 fn is_scroll_item_id(id: &str) -> bool {
@@ -773,12 +779,18 @@ impl NativeIconLibrary {
             if self.wide_templates.is_empty() {
                 return None;
             }
-            let resized = resize_bgr_area(bgr, w, h, self.wide_w, self.wide_h);
+            // Canonical 164x80 normalization + fallback-only ±2..3px shift recovery for QHD/4K wide slots
+            let patch_wide = if w == 164 && h == 80 {
+                bgr[..164 * 80 * 3].to_vec()
+            } else {
+                resize_bgr_area(bgr, w, h, 164, 80)
+            };
+            let resized = resize_bgr_area(&patch_wide, 164, 80, self.wide_w, self.wide_h);
             let (q_raw, q_unit) =
                 extract_fused_features(&resized, self.wide_w, self.wide_h, &self.wide_mask)?;
             let mut scores: HashMap<&str, (f32, f32)> = HashMap::new();
             let mut raw_dots: HashMap<&str, f32> = HashMap::new();
-            let (_, chroma_rej) = Self::score_bank(
+            let (center_raw_dot, chroma_rej) = Self::score_bank(
                 &self.wide_templates,
                 &q_raw,
                 &q_unit,
@@ -789,6 +801,29 @@ impl NativeIconLibrary {
             );
             if chroma_rej {
                 self.stat_chroma_rejects.fetch_add(1, AtomicOrdering::Relaxed);
+            }
+            let best_unshifted = scores.values().map(|v| v.0).fold(0.0f32, f32::max);
+            if best_unshifted >= 0.86 {
+                self.stat_center_hits.fetch_add(1, AtomicOrdering::Relaxed);
+            } else if center_raw_dot >= 0.20 && !(best_unshifted < 0.72 && chroma_rej) {
+                self.stat_shift_retries.fetch_add(1, AtomicOrdering::Relaxed);
+                for &(dx, dy) in &[(0, -2), (0, 2), (-2, 0), (2, 0), (0, -3), (0, 3)] {
+                    let sh_w = shift_patch_rect(&patch_wide, 164, 80, dx, dy);
+                    let sh_res = resize_bgr_area(&sh_w, 164, 80, self.wide_w, self.wide_h);
+                    if let Some((sr, su)) =
+                        extract_fused_features(&sh_res, self.wide_w, self.wide_h, &self.wide_mask)
+                    {
+                        let _ = Self::score_bank(
+                            &self.wide_templates,
+                            &sr,
+                            &su,
+                            is_hover,
+                            0.010,
+                            &mut scores,
+                            &mut raw_dots,
+                        );
+                    }
+                }
             }
             return self.finalize_ranked_scores(scores, &raw_dots);
         }

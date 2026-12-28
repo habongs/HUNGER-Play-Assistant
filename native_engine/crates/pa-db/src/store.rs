@@ -19,7 +19,7 @@ use crate::recommend::{
     evaluate_item, localize_hover_verdict, EvalInput, ItemEvaluation, QuestNeedDetail,
 };
 
-pub const ENGINE_VERSION: &str = "4.8.10-native";
+pub const ENGINE_VERSION: &str = "4.8.11-native";
 pub const FEEDBACK_EMAIL: &str = "gasigogi14@gmail.com";
 pub const FEEDBACK_DISCORD: &str = "thirty30.";
 
@@ -38,10 +38,12 @@ pub enum ProfessionSaveOutcome {
     },
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TeachTemplateOutcome {
     Saved,
     AlreadyLearned,
+    ReboundConflict(String),
+    ConflictHeld(String),
     LimitReached,
     Invalid,
 }
@@ -2702,6 +2704,7 @@ impl NativeStore {
         let port = load_launcher_config().port;
         json!({
             "status": "ok",
+            "product": "play_assistant",
             "version": ENGINE_VERSION,
             "db_revision": rev,
             "ui_language": ui_lang,
@@ -4286,9 +4289,22 @@ impl NativeStore {
         encoded_t: &str,
         is_wide: bool,
     ) -> TeachTemplateOutcome {
-        if item_id.trim().is_empty() || encoded_t.trim().is_empty() {
+        self.learn_hover_template_outcome_ex(item_id, encoded_t, is_wide, false)
+    }
+
+    pub fn learn_hover_template_outcome_ex(
+        &self,
+        item_id: &str,
+        encoded_t: &str,
+        is_wide: bool,
+        manual_override: bool,
+    ) -> TeachTemplateOutcome {
+        let iid = item_id.trim();
+        let enc = encoded_t.trim();
+        if iid.is_empty() || enc.is_empty() {
             return TeachTemplateOutcome::Invalid;
         }
+        let is_shared_scroll = iid.starts_with("ID_Rec_") || iid.starts_with("ID_Lore_");
         let key = if is_wide {
             "vision_v2.wide_templates.v1"
         } else {
@@ -4297,18 +4313,39 @@ impl NativeStore {
         let mut arr: Vec<Value> =
             serde_json::from_str(&self.get_setting(key, "[]")).unwrap_or_default();
         let mut same_id_cnt = 0usize;
-        for row in &arr {
-            if row.get("t").and_then(Value::as_str) == Some(encoded_t) {
-                return TeachTemplateOutcome::AlreadyLearned;
-            }
-            if row.get("id").and_then(Value::as_str) == Some(item_id) {
+        let mut conflict_idx: Option<(usize, String)> = None;
+        for (idx, row) in arr.iter().enumerate() {
+            let row_id = row.get("id").and_then(Value::as_str).unwrap_or("");
+            if row_id == iid {
                 same_id_cnt += 1;
             }
+            if row.get("t").and_then(Value::as_str) == Some(enc) {
+                if row_id == iid {
+                    return TeachTemplateOutcome::AlreadyLearned;
+                }
+                conflict_idx = Some((idx, row_id.to_string()));
+                break;
+            }
+        }
+        if let Some((c_idx, prev_id)) = conflict_idx {
+            let prev_is_scroll = prev_id.starts_with("ID_Rec_") || prev_id.starts_with("ID_Lore_");
+            if manual_override && !is_shared_scroll && !prev_is_scroll {
+                arr[c_idx] = json!({"id": iid, "t": enc});
+                if let Ok(serialized) = serde_json::to_string(&arr) {
+                    self.set_setting(key, &serialized);
+                    return TeachTemplateOutcome::ReboundConflict(prev_id);
+                }
+            }
+            return TeachTemplateOutcome::ConflictHeld(prev_id);
+        }
+        if is_shared_scroll {
+            // Shared recipe/lore scroll artwork collides across hundreds of blueprints; rely on hover OCR
+            return TeachTemplateOutcome::ConflictHeld("shared_scroll_artwork".into());
         }
         if same_id_cnt >= 4 {
             return TeachTemplateOutcome::LimitReached;
         }
-        arr.push(json!({"id": item_id, "t": encoded_t}));
+        arr.push(json!({"id": iid, "t": enc}));
         if let Ok(serialized) = serde_json::to_string(&arr) {
             self.set_setting(key, &serialized);
             return TeachTemplateOutcome::Saved;
@@ -7245,18 +7282,26 @@ mod tests {
         store.set_skill_rank_single("sk_step", 0);
         assert!(!store.user_skill_ranks_map(pid).contains_key("sk_step"));
 
-        // 4. `learn_hover_template_outcome` distinguishes `Saved` vs `AlreadyLearned`
+        // 4. `learn_hover_template_outcome_ex` distinguishes `Saved`, `AlreadyLearned`, `ConflictHeld`, and `ReboundConflict`
         store
             .conn
             .execute(
-                "INSERT INTO items(id, en, ko, base_ko, active) VALUES('ID_Sample', 'Sample', '표본', '표본', 1)",
+                "INSERT INTO items(id, en, ko, base_ko, active) VALUES('ID_Sample', 'Sample', '표본', '표본', 1), ('ID_Other', 'Other', '다른품목', '다른품목', 1)",
                 [],
             )
             .unwrap();
         let o1 = store.learn_hover_template_outcome("ID_Sample", "AAAA11112222333344445555", false);
         let o2 = store.learn_hover_template_outcome("ID_Sample", "AAAA11112222333344445555", false);
+        // Passive hover with same template bytes for a DIFFERENT item_id must report ConflictHeld (never AlreadyLearned!)
+        let o3 = store.learn_hover_template_outcome("ID_Other", "AAAA11112222333344445555", false);
+        // Manual `?` teach (`manual_override = true`) rebinds the conflicting template to the user-confirmed item_id!
+        let o4 = store.learn_hover_template_outcome_ex("ID_Other", "AAAA11112222333344445555", false, true);
+        let o5 = store.learn_hover_template_outcome("ID_Other", "AAAA11112222333344445555", false);
         assert_eq!(o1, TeachTemplateOutcome::Saved);
         assert_eq!(o2, TeachTemplateOutcome::AlreadyLearned);
+        assert_eq!(o3, TeachTemplateOutcome::ConflictHeld("ID_Sample".into()));
+        assert_eq!(o4, TeachTemplateOutcome::ReboundConflict("ID_Sample".into()));
+        assert_eq!(o5, TeachTemplateOutcome::AlreadyLearned);
 
         drop(store);
         let _ = std::fs::remove_dir_all(&tmp_dir);

@@ -1,5 +1,21 @@
 # 변경 이력
 
+## v4.8.11-native (`PlayAssistant-4.8.9` 정밀 재검증 전수 해결: 제거기 명세 경로·소유 목록 엄격 검증 · 대시보드 직업 중복 선택 유실/빈 요청 400 차단 · QHD 가로 무기 보관함 원시 테두리 피크 정렬 & 지도 양피지 창고 오인식 차단 · 아이콘 타 ID 충돌 감지/정정 · 제품 전용 포트 표식) — 2026-12-29
+
+- **[P0-1] 제거기 `INSTALL_MANIFEST.json` 경로 일치·명세 소유 목록 엄격 검증 및 명세 외 동명 파일 보호 (`build_tools/installer_bootstrap.cs`)**:
+  - `TryReadValidInstallManifest`가 `INSTALL_MANIFEST.json`의 `install_dir`과 실제 대상 폴더 일치를 대조해 다른 경로의 명세(`moved`)를 거부하고, `owned_files` 배열 및 핵심 실행파일 항목이 누락된 명세(`no-list`)도 거부하도록 강화했습니다.
+  - 명세가 존재하는 설치 폴더에서는 `KnownManagedFileNames`(`VERSION.txt`·`PlayAssistant.ico`·`BUILD_TRUST_MANIFEST.json`)를 임의로 합치지 않고 명세에 기록된 설치 파일만 삭제해 사용자 동명 파일(`mixed`)을 100% 보존합니다(`test_v480_i18n_port_and_feedback.py` 5종 dry-run 전수 검증).
+- **[P0-2] 대시보드 직업 중복 선택 슬롯 유실 차단 · API 경계 `400` 검증 · 인게임 지속 카드 상태 구분 (`web_ui/views/growth_view.js`, `pa-app/src/{http_api.rs,overlay_runtime.rs}`)**:
+  - `growth_view.js`에서 주/보조 직업에 동일 직업을 선택하고 저장할 때 두 번째 항목을 조용히 빼고 1개만 `replace_slots: true`로 전송해 기존 보조 직업을 소실시키던 버그를 차단(즉시 경고 토스트 및 전송 거부, 전체 해제는 `clear_all: true` 명시)했습니다.
+  - `POST /api/professions`에서 빈 객체(`{}`), `clear_all: true` 없는 빈 배열(`{"professions":[]}`), 이름 누락 항목(`[{}]`), 미등록 직업명, 범위 밖 레벨(`level: 0` 등 `1..=300` 외 값)을 모두 `400 Bad Request`로 거부하고 두 테이블을 보존합니다.
+  - 인게임 `[` 성장 오버레이 지속 카드 제목이 저장 결과에 맞춰 `동기화 완료` / `일부 판독 반영(기존 슬롯/레벨 유지)` / `레벨 미판독(기존 Lv 유지)` / `교체 보류(기존 2슬롯 보호)`를 정확히 구분 표시합니다.
+- **[P1-1] QHD(`2560×1440`) 가로 무기 보관함(`2:1`)·창고 원시 테두리 피크 정렬 & 양피지 지도 창고 오인식 차단 (`pa-vision/src/{grid.rs,matcher.rs}`)**:
+  - `BorderPrefixMaps::build`의 무조건적 `|| b >= 140` 조건을 내측 프레임 대비(`idn <= 118 && b - idn >= 12`) 조건부로 교체하고 격자 배경 밝기 상한(`median <= 88`)을 추가해, 고휘도 양피지 지도(`#63`, `#65`)가 `stash_split`으로 오인되던 현상(`89칸 → 0칸`)을 완전 차단했습니다.
+  - `detect_left_lattice`가 `dilate5`로 인해 `-2px` 선행 모서리(`y=272`)로 쏠리던 격자 원점과 각 셀 좌표를 비팽창 원시 1px 테두리 대비 피크(`raw_cell_border_contrast`)로 정밀 정렬(`y=274`)하고, `matcher.rs`의 가로 무기 매칭도 초기 매칭 실패 시에만 `164×80` 기준 `±2~3px` 소폭 위치 보정을 수행하도록 개선했습니다(무기 보관함 표본 `#70` `2560×1440` 확대 입력 확정 `1칸 → 13칸` 복구).
+- **[P1-2] 아이콘 타 품목 충돌 감지·수동 정정 · 제품 전용 `/api/health` 표식 · 온보딩 기본 모드 통일 (`pa-db/src/store.rs`, `pa-app/src/main.rs`, `core/api_service.py`, `web_ui/views/briefing_view.js`, `build_tools/build_native_exe.py`)**:
+  - `learn_hover_template_outcome_ex`가 기존 템플릿의 `item_id`까지 대조해 타 품목과 동일 이미지일 때 자동 학습은 `ConflictHeld`로 보호하고, 사용자 수동 `?` 지정(`manual_override=true`)은 비도안 충돌을 새 품목으로 재연결(`ReboundConflict`)하여 안내합니다.
+  - `/api/health`에 `"product": "play_assistant"` 전용 표식을 추가하고 `main.rs` 및 설치기가 제품 전용 표식 확인 후에만 기존 인스턴스 종료를 요청하며, 출격 브리핑과 설정 서랍의 패치 가져오기 기본 모드를 `"auto"`로 통일하고 내장 지도 JPEG 최적화를 통해 `PlayAssistant.exe` 크기를 `9.91 MB`로 경량화했습니다.
+
 ## v4.8.10-native (설치 마법사 `Windows OCR 미설치 감지` 허위 경고 · `Add-WindowsCapability` 120초 멈춤 · 고배율 DPI 버튼 잘림 근본 해결 — 관리자 권한 없이 1~2초 즉시 설치) — 2026-12-28
 
 - **한국어 Windows(`en-US` OCR 미설치) 허위 경고 및 본체 설치 전 120초 DISM 멈춤 제거 (`build_tools/installer_bootstrap.cs`)**:
