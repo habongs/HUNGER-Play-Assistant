@@ -19,7 +19,7 @@ use crate::recommend::{
     evaluate_item, localize_hover_verdict, EvalInput, ItemEvaluation, QuestNeedDetail,
 };
 
-pub const ENGINE_VERSION: &str = "4.8.15-native";
+pub const ENGINE_VERSION: &str = "4.8.16-native";
 pub const FEEDBACK_EMAIL: &str = "gasigogi14@gmail.com";
 pub const FEEDBACK_DISCORD: &str = "thirty30.";
 
@@ -421,6 +421,7 @@ pub struct NativeStore {
     next_temp_id: i64,
     pub active_map_id: String,
     pub player_positions: HashMap<String, PlayerMapPos>,
+    pub confirmed_open_beacons: HashMap<String, (Vec<String>, u64)>,
     pub stash_sync_place: String,
     pub stash_sync_pages: usize,
     pub stash_sync_profile_id: i64,
@@ -592,6 +593,12 @@ impl NativeStore {
             .and_then(Value::as_object)
             .and_then(|m| m.keys().next().cloned())
             .unwrap_or_else(|| "default_map".into());
+        // Purge any legacy v4.8.15 single-beacon `.v1` scale keys so unverified 1-beacon scales never persist
+        let _ = conn.execute(
+            "DELETE FROM settings WHERE k LIKE 'map.calibrated_scale.%.v1'",
+            [],
+        );
+
         let mut store = Self {
             conn,
             db_path,
@@ -609,6 +616,7 @@ impl NativeStore {
             next_temp_id: 1,
             active_map_id: default_map_id,
             player_positions: HashMap::new(),
+            confirmed_open_beacons: HashMap::new(),
             stash_sync_place: "stash".into(),
             stash_sync_pages: 0,
             stash_sync_profile_id: 0,
@@ -2961,54 +2969,133 @@ impl NativeStore {
         out
     }
 
-    /// Returns the effective full-map meter scale for `map_id` (calibrated HUD scale if persisted
-    /// within `[350.0, 3000.0]`, falling back to `spec.rules.map_scale_meters`).
+    /// Returns `Some(scale_m)` only when `map_id` has a verified multi-beacon `.v2` calibrated scale.
+    pub fn calibrated_map_scale_entry(&self, map_id: &str) -> Option<f64> {
+        let mid = map_id.trim();
+        if mid.is_empty() {
+            return None;
+        }
+        let key = format!("map.calibrated_scale_v2.{mid}");
+        self.get_setting(&key, "")
+            .trim()
+            .parse::<f64>()
+            .ok()
+            .filter(|v| (450.0..=2500.0).contains(v))
+    }
+
+    pub fn has_calibrated_map_scale(&self, map_id: &str) -> bool {
+        self.calibrated_map_scale_entry(map_id).is_some()
+    }
+
+    /// Returns the effective full-map meter scale for `map_id` (verified multi-beacon `.v2` scale
+    /// if persisted within `[450.0, 2500.0]`, falling back to `spec.rules.map_scale_meters`).
     pub fn effective_map_scale_meters(&self, map_id: &str) -> f64 {
         let base = if self.spec.rules.map_scale_meters > 10.0 {
             self.spec.rules.map_scale_meters
         } else {
             1000.0
         };
-        let mid = map_id.trim();
-        if mid.is_empty() {
-            return base;
-        }
-        let key = format!("map.calibrated_scale.{mid}.v1");
-        let raw = self.get_setting(&key, "");
-        if let Ok(v) = raw.trim().parse::<f64>() {
-            if (350.0..=3000.0).contains(&v) {
-                return v;
-            }
-        }
-        base
+        self.calibrated_map_scale_entry(map_id).unwrap_or(base)
     }
 
-    /// Smoothly blends and persists an auto-calibrated map meter scale observed from in-game HUD beacons.
-    /// Writes to SQLite `settings` only when the smoothed scale shifts by `>= 3.0m`.
-    pub fn record_calibrated_map_scale(&self, map_id: &str, observed_scale_m: f64) -> f64 {
+    /// Persists a multi-sample verified multi-beacon map meter scale (`map.calibrated_scale_v2.<map_id>`).
+    /// NEVER called from single-beacon observations. Writes to SQLite only when shifted by `>= 5.0m`.
+    pub fn record_verified_multi_beacon_map_scale(
+        &self,
+        map_id: &str,
+        verified_scale_m: f64,
+    ) -> f64 {
         let mid = map_id.trim();
         let cur = self.effective_map_scale_meters(mid);
-        if mid.is_empty() || !(350.0..=3000.0).contains(&observed_scale_m) {
+        if mid.is_empty() || !(450.0..=2500.0).contains(&verified_scale_m) {
             return cur;
         }
-        let key = format!("map.calibrated_scale.{mid}.v1");
-        let has_prior = self
-            .get_setting(&key, "")
-            .trim()
-            .parse::<f64>()
-            .ok()
-            .is_some_and(|v| (350.0..=3000.0).contains(&v));
-        let blended = if has_prior {
-            cur * 0.72 + observed_scale_m * 0.28
-        } else {
-            cur * 0.35 + observed_scale_m * 0.65
+        let key = format!("map.calibrated_scale_v2.{mid}");
+        let prior = self.calibrated_map_scale_entry(mid);
+        let blended = match prior {
+            Some(p) => p * 0.65 + verified_scale_m * 0.35,
+            None => verified_scale_m,
         };
-        if !has_prior || (blended - cur).abs() >= 3.0 {
+        if prior.is_none() || (blended - cur).abs() >= 5.0 {
             self.set_setting(&key, &format!("{blended:.1}"));
             blended
         } else {
             cur
         }
+    }
+
+    /// Resets calibrated map scale(s) back to declarative `spec.rules.map_scale_meters`.
+    /// Pass `None` or `Some("all")` to reset all maps, or `Some(map_id)` to reset one map.
+    pub fn reset_calibrated_map_scale(&self, map_id: Option<&str>) -> usize {
+        let count = match map_id.map(str::trim).filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("all")) {
+            Some(mid) => {
+                let k2 = format!("map.calibrated_scale_v2.{mid}");
+                let k1 = format!("map.calibrated_scale.{mid}.v1");
+                self.conn
+                    .execute("DELETE FROM settings WHERE k=?1 OR k=?2", params![k2, k1])
+                    .unwrap_or(0)
+            }
+            None => self
+                .conn
+                .execute(
+                    "DELETE FROM settings WHERE k LIKE 'map.calibrated_scale%'",
+                    [],
+                )
+                .unwrap_or(0),
+        };
+        if count > 0 {
+            self.bump_revision();
+        }
+        count
+    }
+
+    /// Records extraction beacon IDs visually confirmed open during the active raid on `map_id`.
+    pub fn record_confirmed_open_beacons(
+        &mut self,
+        map_id: &str,
+        beacon_ids: &[String],
+        now_epoch_sec: u64,
+    ) {
+        let mid = map_id.trim();
+        if mid.is_empty() || beacon_ids.is_empty() {
+            return;
+        }
+        let entry = self
+            .confirmed_open_beacons
+            .entry(mid.to_string())
+            .or_insert_with(|| (Vec::new(), now_epoch_sec));
+        // If previous raid observation is > 30 minutes old, start fresh for the new raid
+        if now_epoch_sec.saturating_sub(entry.1) > 1800 {
+            entry.0.clear();
+        }
+        for bid in beacon_ids {
+            if !bid.is_empty() && !entry.0.contains(bid) {
+                entry.0.push(bid.clone());
+            }
+        }
+        entry.1 = now_epoch_sec;
+    }
+
+    pub fn clear_confirmed_open_beacons(&mut self, map_id: &str) {
+        let mid = map_id.trim();
+        if mid.is_empty() {
+            self.confirmed_open_beacons.clear();
+        } else {
+            self.confirmed_open_beacons.remove(mid);
+        }
+    }
+
+    pub fn active_confirmed_open_beacon_ids(
+        &self,
+        map_id: &str,
+        now_epoch_sec: u64,
+    ) -> Vec<String> {
+        let mid = map_id.trim();
+        self.confirmed_open_beacons
+            .get(mid)
+            .filter(|(ids, ts)| !ids.is_empty() && now_epoch_sec.saturating_sub(*ts) <= 1800)
+            .map(|(ids, _)| ids.clone())
+            .unwrap_or_default()
     }
 
     pub fn build_briefing_json(&self) -> Value {

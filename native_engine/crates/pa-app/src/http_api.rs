@@ -1570,6 +1570,27 @@ fn dispatch_api(
                 }),
             )
         }
+        (&Method::Post, "/api/maps/calibrated-scale/reset")
+        | (&Method::Delete, "/api/maps/calibrated-scale") => {
+            let st = store.lock().unwrap();
+            let mid_opt = body
+                .get("map_id")
+                .and_then(Value::as_str)
+                .or_else(|| q.get("map_id").map(String::as_str));
+            let deleted = st.reset_calibrated_map_scale(mid_opt);
+            let cur_mid = mid_opt
+                .filter(|s| !s.trim().is_empty() && !s.eq_ignore_ascii_case("all"))
+                .unwrap_or(&st.active_map_id);
+            (
+                200,
+                json!({
+                    "ok": true,
+                    "deleted": deleted,
+                    "map_id": cur_mid,
+                    "effective_scale_meters": st.effective_map_scale_meters(cur_mid),
+                }),
+            )
+        }
         (&Method::Post, "/api/maps/bookmarks") => {
             let st = store.lock().unwrap();
             let mid = body

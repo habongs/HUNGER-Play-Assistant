@@ -3896,8 +3896,18 @@ impl NativeStore {
             if let Some(&last_idx) = best_order.last() {
                 let ln = &nodes[last_idx];
                 let ref_beacons = self.map_reference_beacons(&mid);
+                let now_ep = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_secs())
+                    .unwrap_or(0);
+                let confirmed_open_ids = self.active_confirmed_open_beacon_ids(&mid, now_ep);
+                let has_confirmed_open = !confirmed_open_ids.is_empty();
                 let mut best_ex: Option<(f64, Value)> = None;
                 for b in &ref_beacons {
+                    let is_open = confirmed_open_ids.contains(&b.beacon_id);
+                    if has_confirmed_open && !is_open {
+                        continue;
+                    }
                     let d = leg_cost((ln.nx, ln.ny, ln.floor_idx), (b.nx, b.ny, 0));
                     if best_ex.as_ref().map_or(true, |(bd, _)| d < *bd) {
                         let lbl = if b.label.trim().is_empty() {
@@ -3908,11 +3918,18 @@ impl NativeStore {
                         best_ex = Some((
                             d,
                             json!({
+                                "beacon_id": b.beacon_id,
                                 "label": lbl,
                                 "nx": (b.nx * 10000.0).round() / 10000.0,
                                 "ny": (b.ny * 10000.0).round() / 10000.0,
                                 "floor_id": "surface",
                                 "leg_meters": d.round() as i64,
+                                "open_confirmed": is_open,
+                                "status_ko": if is_open {
+                                    "현재 개방 확인됨"
+                                } else {
+                                    "후보 지점(개방 미확인)"
+                                },
                             }),
                         ));
                     }

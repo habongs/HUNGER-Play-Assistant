@@ -1345,3 +1345,18 @@ PASS: 7-Crate Pure-Rust Release Tests (`57/57` PASS, `0` errors, `0` warnings, `
 PASS: Python Architecture Domain-Purity, Syntax & C# Installer Suites (`11/11` PASS).
 NOT YET LIVE-VERIFIED IN REAL GAMEPLAY:
 - Home gaming PC `build_tools/build_native_exe.py` packaging (`PlayAssistant_v4.8.15_Release.zip`), live multi-phase raid (`5min` 1st extract -> 2nd/3rd extract) walking feel, and PresentMon frame-time A/B.
+
+v4.8.16-native — Full Resolution of `v4.8.15` Mathematical Audit Findings (Decoupled Heading / Polar Position / Multi-Sample Scale Estimators, Parallax-Bounded Translation Separation, Zero 1-Beacon DB Scale Poisoning, `0 / 2,111` Zero-False-Match 38-Beacon Verification, Jump Quarantine & Top-Right `M-지도확인필요` Alert) (2026-12-29 KST)
+PASS: 7-Crate Pure-Rust Release Tests (`59/59` PASS, `0` errors, `0` warnings, `0` forbidden game-domain words):
+- `cargo test --release --manifest-path native_engine/Cargo.toml`: **59/59 PASS** (`pa-app` 8/8, `pa-capture` 1/1, `pa-compositor` 3/3, `pa-db` 19/19, `pa-vision` 28/28 [25 unit + 3 bench; full compass strip detection median verified `< 2.8 ms`]).
+  * `pa-app` NEW `overlay_runtime::tests::test_v4816_lateral_walk_never_fabricates_camera_rotation_and_tracks_20m_east_move`:
+    - Reproduced Audit P0-1 (`100m` South of extraction facing `0°`, strafing `20m` East over `4.0s` without rotating camera -> `rel_deg = -11.31°`): verified 4s sky-washed-out walk refuses to fabricate `+11.31°` camera rotation (`None`), while cardinal-visible frames preserve `heading = 0.00°` and track Eastward translation cleanly.
+  * `pa-app` NEW `overlay_runtime::tests::test_v4816_short_horizon_glare_and_high_conf_harmonic_slip_rescue`:
+    - Verified short-horizon (`<= 600ms`, parallax `<= 2.0°`) momentary glare rescue (`18.0°`) and medium-high confidence (`0.46 < 0.52`) `+45°` harmonic-slip rejection.
+  * `pa-app` NEW `overlay_runtime::tests::test_v4816_no_1beacon_scale_poison_multi_sample_3beacon_cal_jump_quarantine_and_raid_reset`:
+    - Verified Audit P0-2 (`200m -> 150m` walk `20s` after `M` map check with 1 beacon emits `None` for scale calibration), verified `6s` asynchronous beacon pair is rejected, verified 5-sample (`>= 2.2s`) simultaneous multi-beacon convergence calibrates `1250m` (`<= 12m` error) and position (`<= 6m` error), verified `> 40m` sudden jump is quarantined (`needs_map_check_alert = true`), and verified `>= 25s` lobby gap resets tracks on same-map re-entry.
+  * `pa-app` NEW `overlay_runtime::tests::test_v4816_zero_false_matches_across_all_bundled_map_beacons_at_uncalibrated_1250m_scale`:
+    - Ran the compiled Rust solver across all 38 declarative extraction points (`true_scale = 1250m` vs `default = 1000m`, `prior_pos = None`, `scale_is_calibrated = false`): **`0 / 2,111` (`0.000%`) 2-beacon false matches** (`557` unambiguous locks) and **`0 / 2,111` (`0.000%`) 3-beacon (`Cunning`) false matches** (`1,871` unambiguous locks).
+PASS: `docs/validation/v4.8.11/verify.py` (`142` grid rows, `9` offsets, `192` locker cells, `220` X probes, `8` dry-run checks) + Python/C# Architecture & Locked-Uninstaller Suites (`11/11` PASS).
+NOT YET LIVE-VERIFIED IN REAL GAMEPLAY:
+- Home gaming PC `build_tools/build_native_exe.py` packaging (`PlayAssistant_v4.8.16_Release.zip`), `docs/validation/v4.8.11/harness/run.py . 4.8.16 release|replay|repeat` on local 71-frame sample set, live raid strafing/turning feel, and PresentMon frame-time A/B (`0%` drop-frame gate is a live target, not inferred from zero-upload architecture alone).

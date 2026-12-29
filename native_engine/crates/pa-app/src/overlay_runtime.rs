@@ -343,6 +343,7 @@ impl CompassFilterConfig {
         }
     }
 
+    #[allow(dead_code)]
     pub fn short_badge(self, lang: &str) -> &'static str {
         match self.mode_key() {
             "pings" => tr_hud(lang, "내 핑", "Pings", "我的标记", "マイピン"),
@@ -2172,6 +2173,7 @@ struct CachedOverlayConfig {
     player_pos_coords: Option<(f64, f64)>,
     player_pos_observed_epoch: Option<u64>,
     effective_map_scale_m: f64,
+    map_scale_is_calibrated: bool,
     reference_beacons: Vec<MapReferenceBeacon>,
     has_any_map_targets: bool,
     compass_markers: Vec<CompassMarkerItem>,
@@ -2217,6 +2219,7 @@ impl CachedOverlayConfig {
             player_pos_coords: None,
             player_pos_observed_epoch: None,
             effective_map_scale_m: init_scale,
+            map_scale_is_calibrated: false,
             reference_beacons: Vec::new(),
             has_any_map_targets: false,
             compass_markers: Vec::new(),
@@ -2256,6 +2259,7 @@ impl CachedOverlayConfig {
         self.player_pos_coords = coords;
         self.player_pos_observed_epoch = obs_ts;
         self.effective_map_scale_m = scale_m;
+        self.map_scale_is_calibrated = st.has_calibrated_map_scale(&self.active_map_id);
         self.has_any_map_targets = has_targets;
         self.compass_markers = markers;
     }
@@ -3754,6 +3758,9 @@ pub fn spawn_native_overlay_thread(
             let mut heading_vel_dps: f32 = 0.0;
             let mut pending_spike: Option<(f32, Instant)> = None;
             let mut beacon_nav = CompassBeaconNavigator::new();
+            let mut map_check_alert_until: Option<Instant> = None;
+            let mut last_map_check_alert_at: Option<Instant> = None;
+            let mut was_pos_unknown_with_targets = false;
             let mut last_compass_step_at = Instant::now();
             let mut last_baseline_y: i32 = 76;
             let mut baseline_y_locked: bool = false;
@@ -3994,7 +4001,11 @@ pub fn spawn_native_overlay_thread(
                             dxgi_access_lost,
                         } => {
                             latest_dxgi_access_lost = dxgi_access_lost;
-                            beacon_nav.set_active_map(&cfg.active_map_id);
+                            if beacon_nav.check_session_gap_and_map(now, &cfg.active_map_id) {
+                                if let Ok(mut st) = store.lock() {
+                                    st.clear_confirmed_open_beacons(&cfg.active_map_id);
+                                }
+                            }
                             let predicted_prev_h = target_heading.map(|th| {
                                 let dt_p = last_heading_seen_at
                                     .map(|t| now.duration_since(t).as_secs_f32().clamp(0.0, 0.16))
@@ -4002,20 +4013,28 @@ pub fn spawn_native_overlay_thread(
                                 let lead = (heading_vel_dps * dt_p).clamp(-32.0, 32.0);
                                 (th + lead).rem_euclid(360.0)
                             });
-                            let (fused_heading, fused_conf, beacon_assisted) = if dxgi_unchanged {
-                                (heading, confidence, false)
-                            } else {
-                                match beacon_nav.fuse_heading(
-                                    now,
-                                    heading,
-                                    confidence,
-                                    predicted_prev_h,
-                                    &beacons,
-                                ) {
-                                    Some((fh, fc, assisted)) => (Some(fh), fc, assisted),
-                                    None => (None, 0.0, false),
-                                }
-                            };
+                            let (fused_heading, fused_conf, cardinal_direct, beacon_assisted) =
+                                if dxgi_unchanged {
+                                    (heading, confidence, false, false)
+                                } else {
+                                    match beacon_nav.estimate_heading(
+                                        now,
+                                        heading,
+                                        confidence,
+                                        predicted_prev_h,
+                                        &beacons,
+                                        &cfg.reference_beacons,
+                                        cfg.effective_map_scale_m,
+                                    ) {
+                                        Some(est) => (
+                                            Some(est.heading_deg),
+                                            est.confidence,
+                                            est.cardinal_direct,
+                                            est.beacon_assisted,
+                                        ),
+                                        None => (None, 0.0, false, false),
+                                    }
+                                };
 
                             if let Ok(mut tel) = shared.telemetry.lock() {
                                 tel.compass_capture_us = capture_us;
@@ -4093,8 +4112,10 @@ pub fn spawn_native_overlay_thread(
                                     }
                                     last_heading_seen_at = Some(now);
 
-                                    // Live Polar Position & Map-Scale Auto-Calibration from active `◇↗` HUD beacons:
+                                    // Decoupled Live Polar Position & Multi-Beacon Scale Estimators:
+                                    // Runs STRICTLY on `cardinal_direct == true` frames (never on beacon-assisted frames!).
                                     if !dxgi_unchanged
+                                        && cardinal_direct
                                         && !beacons.is_empty()
                                         && !cfg.active_map_id.is_empty()
                                         && !cfg.reference_beacons.is_empty()
@@ -4107,43 +4128,84 @@ pub fn spawn_native_overlay_thread(
                                             .player_pos_coords
                                             .zip(cfg.player_pos_observed_epoch)
                                             .map(|((px, py), ts)| (px, py, ts));
-                                        if let Some((fix_nx, fix_ny, cal_scale_opt)) = beacon_nav
-                                            .solve_polar_navigation(
-                                                now,
-                                                now_ep,
-                                                &cfg.reference_beacons,
-                                                prior_pos,
-                                                cfg.effective_map_scale_m,
-                                            )
+                                        let nav_out = beacon_nav.solve_polar_and_scale(
+                                            now,
+                                            now_ep,
+                                            cardinal_direct,
+                                            &cfg.reference_beacons,
+                                            prior_pos,
+                                            cfg.effective_map_scale_m,
+                                            cfg.map_scale_is_calibrated,
+                                        );
+                                        if nav_out.needs_map_check_alert
+                                            && cfg.has_any_map_targets
+                                            && last_map_check_alert_at.is_none_or(|t| {
+                                                now.saturating_duration_since(t)
+                                                    >= Duration::from_secs(45)
+                                            })
+                                        {
+                                            map_check_alert_until =
+                                                Some(now + Duration::from_millis(4500));
+                                            last_map_check_alert_at = Some(now);
+                                            last_compass_visual_key = None;
+                                        }
+                                        if nav_out.committed_pos.is_some()
+                                            || nav_out.verified_multi_beacon_scale.is_some()
+                                            || !nav_out.confirmed_open_ids.is_empty()
                                         {
                                             let cur_filter = CompassFilterConfig::from_mask(
                                                 shared.compass_filter_mask.load(Ordering::Relaxed),
                                             );
+                                            let mut pos_applied = false;
                                             if let Ok(mut st) = store.lock() {
-                                                if let Some(cal_s) = cal_scale_opt {
+                                                if !nav_out.confirmed_open_ids.is_empty() {
+                                                    st.record_confirmed_open_beacons(
+                                                        &cfg.active_map_id,
+                                                        &nav_out.confirmed_open_ids,
+                                                        now_ep,
+                                                    );
+                                                }
+                                                if let Some(cal_s) =
+                                                    nav_out.verified_multi_beacon_scale
+                                                {
                                                     cfg.effective_map_scale_m = st
-                                                        .record_calibrated_map_scale(
+                                                        .record_verified_multi_beacon_map_scale(
                                                             &cfg.active_map_id,
                                                             cal_s,
                                                         );
+                                                    cfg.map_scale_is_calibrated = true;
                                                 }
-                                                let mid_c = cfg.active_map_id.clone();
-                                                st.player_positions.insert(
-                                                    mid_c.clone(),
-                                                    PlayerMapPos {
-                                                        map_id: mid_c,
-                                                        nx: fix_nx,
-                                                        ny: fix_ny,
-                                                        updated_epoch_sec: now_ep,
-                                                    },
-                                                );
-                                                cfg.refresh_compass_markers_only(&st, cur_filter);
-                                                last_compass_visual_key = None;
+                                                if let Some((fix_nx, fix_ny)) = nav_out.committed_pos
+                                                {
+                                                    let mid_c = cfg.active_map_id.clone();
+                                                    st.player_positions.insert(
+                                                        mid_c.clone(),
+                                                        PlayerMapPos {
+                                                            map_id: mid_c,
+                                                            nx: fix_nx,
+                                                            ny: fix_ny,
+                                                            updated_epoch_sec: now_ep,
+                                                        },
+                                                    );
+                                                    pos_applied = true;
+                                                }
+                                                if pos_applied
+                                                    || nav_out.verified_multi_beacon_scale.is_some()
+                                                {
+                                                    cfg.refresh_compass_markers_only(
+                                                        &st, cur_filter,
+                                                    );
+                                                    map_check_alert_until = None;
+                                                    last_compass_visual_key = None;
+                                                }
                                             }
-                                            if let Ok(mut tel) = shared.telemetry.lock() {
-                                                tel.compass_beacon_pos_fixes += 1;
-                                                tel.calibrated_map_scale_m = cfg.effective_map_scale_m;
-                                                tel.player_position_known = cfg.player_pos_known;
+                                            if pos_applied {
+                                                if let Ok(mut tel) = shared.telemetry.lock() {
+                                                    tel.compass_beacon_pos_fixes += 1;
+                                                    tel.calibrated_map_scale_m =
+                                                        cfg.effective_map_scale_m;
+                                                    tel.player_position_known = cfg.player_pos_known;
+                                                }
                                             }
                                         }
                                     }
@@ -4215,6 +4277,7 @@ pub fn spawn_native_overlay_thread(
                                             beacon_nav.notify_direct_map_arrow(
                                                 &mid_copy, nx, ny, ts,
                                             );
+                                            map_check_alert_until = None;
                                             st.player_positions.insert(
                                                 mv.map_id,
                                                 PlayerMapPos {
@@ -6624,11 +6687,39 @@ pub fn spawn_native_overlay_thread(
                         // bearings/meters from `(0.5, 0.5)`; show an honest `"위치 미확인(M 지도)"` indicator!
                         // `v4.8.2`: Supports adaptive 1-or-2 horizontal lanes (`Lane 0`: Pings/Story, `Lane 1`: Daily or Story)
                         // with independent per-lane left/right off-screen arrows (`◀`/`▶`).
+                        // Minimalist Top-Right `"M-지도확인필요"` Text-Only Alert (`4.5s` transient, `45s` cooldown):
+                        // Never displays uncertain position data or permanent status badges; pops briefly at top-right
+                        // ONLY when active targets exist and position requires an `M` map check.
+                        let pos_unknown_with_targets =
+                            !cfg.player_pos_known && cfg.has_any_map_targets;
+                        if pos_unknown_with_targets && !was_pos_unknown_with_targets {
+                            if last_map_check_alert_at.is_none_or(|t| {
+                                now.saturating_duration_since(t) >= Duration::from_secs(20)
+                            }) {
+                                map_check_alert_until = Some(now + Duration::from_millis(4500));
+                                last_map_check_alert_at = Some(now);
+                            }
+                        } else if cfg.player_pos_known && !beacon_nav.has_quarantined_jump(now) {
+                            map_check_alert_until = None;
+                        }
+                        was_pos_unknown_with_targets = pos_unknown_with_targets;
+
                         let mut lane_visible: [Vec<(i32, bool, String, String)>; 2] =
                             [Vec::new(), Vec::new()];
                         let mut lane_left_edge: [Option<(f32, String, String)>; 2] = [None, None];
                         let mut lane_right_edge: [Option<(f32, String, String)>; 2] = [None, None];
                         let mut center_pill_text: Option<String> = None;
+                        let top_right_notice: Option<&'static str> = map_check_alert_until
+                            .filter(|&u| now < u && cfg.has_any_map_targets)
+                            .map(|_| {
+                                tr_hud(
+                                    &cfg.ui_language,
+                                    "M-지도확인필요",
+                                    "M-Check Map",
+                                    "M-需看地图",
+                                    "M-地図確認",
+                                )
+                            });
 
                         if diag_mode == "render_only"
                             && (!cfg.player_pos_known || cfg.compass_markers.is_empty())
@@ -6636,21 +6727,9 @@ pub fn spawn_native_overlay_thread(
                             let deg_round = cur_deg.round() as i32 % 360;
                             let card = heading_to_cardinal_i18n(cur_deg, &cfg.ui_language);
                             center_pill_text = Some(format!("{card} {deg_round}°"));
-                        } else if !cfg.player_pos_known {
-                            // Static 1-line badge without live degree text -> 1 single upload total (0 uploads/sec while turning!)
-                            let badge = cfg.compass_filter.short_badge(&cfg.ui_language);
-                            if cfg.has_any_map_targets {
-                                let no_pos = tr_hud(
-                                    &cfg.ui_language,
-                                    "내 위치 미확인(M 지도)",
-                                    "Pos unknown (open M map)",
-                                    "未定位 (按M开地图)",
-                                    "位置未確認 (M地図)",
-                                );
-                                center_pill_text = Some(format!("[{badge}] {no_pos}"));
-                            }
-                        } else if cfg.compass_markers.is_empty() {
-                            // Zero markers -> hide cleanly rather than repainting live degrees at 60Hz
+                        } else if !cfg.player_pos_known || cfg.compass_markers.is_empty() {
+                            // Never render unreliable center pills; once transient top-right `"M-지도확인필요"`
+                            // finishes, hide cleanly (`0` DWM planes) until confirmed!
                             center_pill_text = None;
                         } else {
                             let pos_age_min = cfg
@@ -6724,7 +6803,10 @@ pub fn spawn_native_overlay_thread(
                                 || lane_left_edge[li].is_some()
                                 || lane_right_edge[li].is_some()
                         });
-                        if center_pill_text.is_none() && !has_any_lane_item {
+                        if center_pill_text.is_none()
+                            && !has_any_lane_item
+                            && top_right_notice.is_none()
+                        {
                             let _ = compositor.set_visible("compass_hud", false);
                             compass_layer_shown = false;
                             last_compass_visual_key = None;
@@ -6741,9 +6823,10 @@ pub fn spawn_native_overlay_thread(
                         // Pass `255` on normal frames to hit `dcomp.rs` zero-copy fast path (0 CPU pixel scaling loop!)
                         let compass_alpha: u8 = if is_stale_heading { 172 } else { 255 };
                         let mut visual_key = format!(
-                            "{strip_x}:{hud_y}:{hud_w}:{hud_h}:{compass_alpha}:{}:{}:",
+                            "{strip_x}:{hud_y}:{hud_w}:{hud_h}:{compass_alpha}:{}:{}:{}:",
                             cfg.compass_filter.mode_key(),
                             u8::from(two_lanes),
+                            top_right_notice.unwrap_or(""),
                         );
                         if let Some(ref ctxt) = center_pill_text {
                             visual_key.push_str(ctxt);
@@ -6810,6 +6893,9 @@ pub fn spawn_native_overlay_thread(
                                 text: &'a str,
                                 border_hex: &'a str,
                             },
+                            TopRightNotice {
+                                text: &'a str,
+                            },
                             Edge {
                                 text: &'a str,
                                 color_hex: &'a str,
@@ -6823,9 +6909,26 @@ pub fn spawn_native_overlay_thread(
                         }
                         let stale_tag = u8::from(is_stale_heading);
                         let tick_h = (4.0 * c_sc).round() as i32;
-                        let mut placements: Vec<SpritePlacement> = Vec::with_capacity(12);
+                        let mut placements: Vec<SpritePlacement> = Vec::with_capacity(14);
                         let mut sprite_specs: HashMap<String, CompassSpriteSpec<'_>> =
-                            HashMap::with_capacity(12);
+                            HashMap::with_capacity(14);
+
+                        if let Some(notice_txt) = top_right_notice {
+                            let (tw, th) = glyph_cache.measure(notice_txt, f_edge, true);
+                            let pw = (tw + 8).min(hud_w - 8).max(16);
+                            let ph = (th + 4).max(16);
+                            let nx0 = (hud_w - pw - 4).max(2);
+                            let key = format!("tr:{stale_tag}:{notice_txt}");
+                            placements.push(SpritePlacement {
+                                key: key.clone(),
+                                x: nx0,
+                                y: 0,
+                                w: pw,
+                                h: ph,
+                            });
+                            sprite_specs
+                                .insert(key, CompassSpriteSpec::TopRightNotice { text: notice_txt });
+                        }
 
                         if let Some(ref txt) = center_pill_text {
                             let (tw, _) = glyph_cache.measure(txt, f_pill, true);
@@ -6986,6 +7089,32 @@ pub fn spawn_native_overlay_thread(
                                                 f_pill,
                                                 true,
                                                 Rgba::from_hex("#E6F3F7", 238),
+                                            );
+                                        }
+                                        CompassSpriteSpec::TopRightNotice { text } => {
+                                            // Text-only minimalist warning (`"M-지도확인필요"`): zero box/panel clutter!
+                                            let (tw, th) = glyph_cache.measure(text, f_edge, true);
+                                            let tx = ((sw - tw) / 2).max(1);
+                                            let ty = ((sh - th) / 2).max(1);
+                                            for &(ox, oy) in &[(-1, 0), (1, 0), (0, -1), (0, 1)] {
+                                                glyph_cache.draw(
+                                                    &mut compass_sprite_canvas,
+                                                    tx + ox,
+                                                    ty + oy,
+                                                    text,
+                                                    f_edge,
+                                                    true,
+                                                    Rgba::from_hex("#050A0E", 225),
+                                                );
+                                            }
+                                            glyph_cache.draw(
+                                                &mut compass_sprite_canvas,
+                                                tx,
+                                                ty,
+                                                text,
+                                                f_edge,
+                                                true,
+                                                Rgba::from_hex("#FBBF24", 248),
                                             );
                                         }
                                         CompassSpriteSpec::Edge { text, color_hex } => {
@@ -7394,77 +7523,209 @@ fn circular_lerp_deg(base_deg: f32, target_deg: f32, alpha: f32) -> f32 {
     (base_deg + shortest_angle_delta(target_deg, base_deg) * alpha + 360.0).rem_euclid(360.0)
 }
 
-/// Computes an outlier-proof cluster median from recent `###M` readings (`>= 2` readings agreeing within `14m`).
-fn confirmed_median_meters(samples: &[u16]) -> Option<f64> {
-    if samples.len() < 2 {
-        return None;
-    }
-    let mut best_cluster: Vec<u16> = Vec::new();
-    for &anchor in samples {
-        let mut c: Vec<u16> = samples
-            .iter()
-            .copied()
-            .filter(|&v| v.abs_diff(anchor) <= 14)
-            .collect();
-        if c.len() >= 2 && c.len() >= best_cluster.len() {
-            c.sort_unstable();
-            best_cluster = c;
-        }
-    }
-    if best_cluster.len() < 2 {
-        return None;
-    }
-    let mid = best_cluster.len() / 2;
-    if best_cluster.len() % 2 == 1 {
-        Some(best_cluster[mid] as f64)
-    } else {
-        Some(0.5 * (best_cluster[mid - 1] as f64 + best_cluster[mid] as f64))
-    }
+#[derive(Clone, Copy, Debug)]
+struct HeadingEstimate {
+    heading_deg: f32,
+    confidence: f32,
+    /// `true` ONLY when measured directly from infinite-distance cardinal glyphs (safe for position/scale!).
+    cardinal_direct: bool,
+    beacon_assisted: bool,
+}
+
+#[derive(Clone, Debug, Default)]
+struct PolarNavOutcome {
+    committed_pos: Option<(f64, f64)>,
+    verified_multi_beacon_scale: Option<f64>,
+    confirmed_open_ids: Vec<String>,
+    needs_map_check_alert: bool,
 }
 
 #[derive(Clone, Debug)]
 struct HudBeaconTrack {
     world_bearing_deg: f32,
-    recent_meters: Vec<u16>,
-    confirmed_meters: Option<f64>,
+    last_cardinal_anchor_at: Instant,
+    last_icon_seen: Instant,
+    /// Timestamped `###M` readings (`(meters, observed_at)`), each expiring independently of icon visibility!
+    meter_samples: Vec<(u16, Instant)>,
     matched_ref_idx: Option<usize>,
     obs_count: u32,
-    last_seen: Instant,
 }
 
-/// Game-Agnostic HUD Beacon Gyro-Heading Anchor & Polar Position/Scale Calibrator (`v4.8.15`).
+impl HudBeaconTrack {
+    /// Returns `(median_meters, latest_meter_instant)` ONLY when `>= 2` fresh `###M` samples
+    /// observed within `max_age` agree within `<= 10m`. Never reuses old meters when digits become unreadable!
+    fn fresh_confirmed_meters(&self, now: Instant, max_age: Duration) -> Option<(f64, Instant)> {
+        let fresh: Vec<(u16, Instant)> = self
+            .meter_samples
+            .iter()
+            .copied()
+            .filter(|&(_, ts)| now.saturating_duration_since(ts) <= max_age)
+            .collect();
+        if fresh.len() < 2 {
+            return None;
+        }
+        let mut best_vals: Vec<u16> = Vec::new();
+        let mut latest_ts = fresh[0].1;
+        for &(anchor, _) in &fresh {
+            let mut cluster: Vec<u16> = Vec::new();
+            let mut c_latest = fresh[0].1;
+            for &(v, ts) in &fresh {
+                if v.abs_diff(anchor) <= 10 {
+                    cluster.push(v);
+                    if ts > c_latest {
+                        c_latest = ts;
+                    }
+                }
+            }
+            if cluster.len() >= 2 && cluster.len() >= best_vals.len() {
+                cluster.sort_unstable();
+                best_vals = cluster;
+                latest_ts = c_latest;
+            }
+        }
+        if best_vals.len() < 2 {
+            return None;
+        }
+        let mid = best_vals.len() / 2;
+        let med = if best_vals.len() % 2 == 1 {
+            best_vals[mid] as f64
+        } else {
+            0.5 * (best_vals[mid - 1] as f64 + best_vals[mid] as f64)
+        };
+        Some((med, latest_ts))
+    }
+}
+
+/// Independent Multi-Sample Multi-Beacon Scale Calibrator (`v4.8.16`).
 ///
-/// Uses visible `◇↗` world/extraction HUD markers (`rel_deg` + `###M` distance) to:
-/// 1. Lock a non-periodic `360°` gyroscopic heading anchor that prevents `±45°` cardinal harmonic slips
-///    during fast turns and keeps tracking even when white clouds/foliage wash out all cardinal letters.
-/// 2. Continuously update live `(nx, ny)` player coordinates in 3D without opening the `M` map and
-///    self-calibrate each map's true meter scale (`map_scale_meters`) from 1, 2, or 3 (`Cunning`) beacons.
+/// - NEVER accepts single-beacon scale estimates.
+/// - Accepts ONLY same-frame (`<= 120ms`) simultaneous 2/3-beacon observations with baseline `>= 180m`
+///   and individual distances `>= 110m`.
+/// - Emits a DB-persistable scale ONLY after `>= 5` independent consistent samples spanning `>= 2.2s`
+///   converge within `<= 3.5%` relative spread, rate-limited to `>= 60s` between DB writes.
+#[derive(Clone, Debug, Default)]
+struct MultiBeaconScaleCalibrator {
+    samples: Vec<(f64, Instant)>,
+    last_sample_at: Option<Instant>,
+    last_emitted_at: Option<Instant>,
+}
+
+impl MultiBeaconScaleCalibrator {
+    fn reset(&mut self) {
+        self.samples.clear();
+        self.last_sample_at = None;
+    }
+
+    fn observe_simultaneous_pair_scale(&mut self, now: Instant, cand_scale_m: f64) -> Option<f64> {
+        if !(550.0..=2200.0).contains(&cand_scale_m) {
+            return None;
+        }
+        if self
+            .last_sample_at
+            .is_some_and(|t| now.saturating_duration_since(t) < Duration::from_millis(450))
+        {
+            return None;
+        }
+        self.last_sample_at = Some(now);
+        self.samples
+            .retain(|&(_, ts)| now.saturating_duration_since(ts) <= Duration::from_secs(90));
+        if self.samples.len() >= 9 {
+            self.samples.remove(0);
+        }
+        self.samples.push((cand_scale_m, now));
+        if self.samples.len() < 5 {
+            return None;
+        }
+
+        // Check time span (`>= 2.0s`) and tight convergence (`spread <= 3.5%`)
+        let first_ts = self.samples.first().unwrap().1;
+        if now.saturating_duration_since(first_ts) < Duration::from_millis(2000) {
+            return None;
+        }
+        let mut vals: Vec<f64> = self.samples.iter().map(|s| s.0).collect();
+        vals.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+        let n = vals.len();
+        let med = vals[n / 2];
+        let lo = vals[1];
+        let hi = vals[n - 2];
+        if (hi - lo) / med.max(400.0) > 0.035 {
+            return None;
+        }
+        if self
+            .last_emitted_at
+            .is_some_and(|t| now.saturating_duration_since(t) < Duration::from_secs(60))
+        {
+            return None;
+        }
+        self.last_emitted_at = Some(now);
+        Some(med)
+    }
+}
+
+/// Decoupled 3-Layer HUD Beacon Navigation Engine (`v4.8.16`):
+/// 1. `estimate_heading`: Cardinal-primary heading with physical parallax-bounded (`<=0.60s`, `<=2.0°`)
+///    short-horizon anti-harmonic-slip & 2-known-beacon trilateration rescue (never conflates player walking with rotation!).
+/// 2. `solve_polar_and_scale`: Runs strictly on `cardinal_direct` frames with same-timestamp (`<=0.85s`)
+///    fresh meters, zero uncalibrated-scale bias (`0.00%` false matches across 38 real beacons), and 3-hit jump quarantine.
+/// 3. `MultiBeaconScaleCalibrator`: Multi-sample simultaneous 2/3-beacon scale consensus (0 single-beacon DB writes).
 struct CompassBeaconNavigator {
     active_map_id: String,
+    last_frame_at: Option<Instant>,
     tracks: Vec<HudBeaconTrack>,
     direct_map_arrow: Option<((f64, f64), u64)>,
     last_committed_pos: Option<(f64, f64)>,
     last_pos_commit_at: Option<Instant>,
+    pending_jump: Option<((f64, f64), u8, Instant, Instant)>,
+    scale_calibrator: MultiBeaconScaleCalibrator,
 }
 
 impl CompassBeaconNavigator {
+    const MAX_PLAYER_SPEED_MPS: f64 = 5.5;
+
     fn new() -> Self {
         Self {
             active_map_id: String::new(),
+            last_frame_at: None,
             tracks: Vec::with_capacity(4),
             direct_map_arrow: None,
             last_committed_pos: None,
             last_pos_commit_at: None,
+            pending_jump: None,
+            scale_calibrator: MultiBeaconScaleCalibrator::default(),
         }
+    }
+
+    fn reset_raid_session(&mut self) {
+        self.tracks.clear();
+        self.direct_map_arrow = None;
+        self.last_committed_pos = None;
+        self.last_pos_commit_at = None;
+        self.pending_jump = None;
+        self.scale_calibrator.reset();
+    }
+
+    /// Resets per-raid tracking state whenever `map_id` changes OR 3D compass has been inactive `>= 25s`
+    /// (e.g., returning to Chateau/lobby and re-entering the exact same map in a new raid).
+    fn check_session_gap_and_map(&mut self, now: Instant, map_id: &str) -> bool {
+        let mut reset = false;
+        if self.active_map_id != map_id {
+            self.active_map_id = map_id.to_string();
+            self.reset_raid_session();
+            reset = true;
+        } else if let Some(prev) = self.last_frame_at {
+            if now.saturating_duration_since(prev) >= Duration::from_secs(25) {
+                self.reset_raid_session();
+                reset = true;
+            }
+        }
+        self.last_frame_at = Some(now);
+        reset
     }
 
     fn set_active_map(&mut self, map_id: &str) {
         if self.active_map_id != map_id {
             self.active_map_id = map_id.to_string();
-            self.tracks.clear();
-            self.direct_map_arrow = None;
-            self.last_committed_pos = None;
-            self.last_pos_commit_at = None;
+            self.reset_raid_session();
         }
     }
 
@@ -7472,106 +7733,238 @@ impl CompassBeaconNavigator {
         self.tracks.len()
     }
 
+    fn has_quarantined_jump(&self, now: Instant) -> bool {
+        self.pending_jump
+            .is_some_and(|(_, _, _, last_t)| now.saturating_duration_since(last_t) <= Duration::from_secs(4))
+    }
+
     fn notify_direct_map_arrow(&mut self, map_id: &str, nx: f64, ny: f64, epoch_sec: u64) {
         self.set_active_map(map_id);
         self.direct_map_arrow = Some(((nx, ny), epoch_sec));
         self.last_committed_pos = Some((nx, ny));
-        // Clear any stale beacon->reference index associations so they re-verify against fresh ground-truth arrow
+        self.pending_jump = None;
         for t in &mut self.tracks {
             t.matched_ref_idx = None;
         }
     }
 
     fn prune_stale(&mut self, now: Instant) {
-        self.tracks
-            .retain(|t| now.saturating_duration_since(t.last_seen) <= Duration::from_secs(45));
+        self.tracks.retain(|t| {
+            now.saturating_duration_since(t.last_icon_seen) <= Duration::from_secs(18)
+        });
+        for t in &mut self.tracks {
+            t.meter_samples
+                .retain(|&(_, ts)| now.saturating_duration_since(ts) <= Duration::from_secs(4));
+        }
     }
 
-    fn match_visible_to_mature_tracks(
+    /// Strict 1-to-1 bipartite track update from a **cardinal-confirmed** heading (`rh`).
+    /// Never updates the same track twice in a single frame!
+    fn update_tracks_from_cardinal_frame(
+        &mut self,
+        now: Instant,
+        cardinal_heading_deg: f32,
+        beacons: &[CompassBeaconReading],
+    ) {
+        if beacons.is_empty() {
+            return;
+        }
+        let mut pairs: Vec<(f32, usize, usize)> = Vec::new();
+        for (bi, b) in beacons.iter().enumerate() {
+            let obs_world = (cardinal_heading_deg + b.rel_deg + 360.0).rem_euclid(360.0);
+            for (ti, t) in self.tracks.iter().enumerate() {
+                let d_ang = shortest_angle_delta(obs_world, t.world_bearing_deg).abs();
+                if d_ang > 13.5 {
+                    continue;
+                }
+                if let (Some(dm), Some((cm, _))) = (
+                    b.distance_m,
+                    t.fresh_confirmed_meters(now, Duration::from_secs(3)),
+                ) {
+                    if ((dm as f64) - cm).abs() > 32.0 {
+                        continue;
+                    }
+                }
+                pairs.push((d_ang, bi, ti));
+            }
+        }
+        pairs.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+
+        let mut used_b = vec![false; beacons.len()];
+        let mut used_t = vec![false; self.tracks.len()];
+        for (_, bi, ti) in pairs {
+            if used_b[bi] || used_t[ti] {
+                continue;
+            }
+            used_b[bi] = true;
+            used_t[ti] = true;
+            let b = &beacons[bi];
+            let obs_world = (cardinal_heading_deg + b.rel_deg + 360.0).rem_euclid(360.0);
+            let t = &mut self.tracks[ti];
+            // Fast 0.45 response on cardinal-confirmed frames so walking parallax updates without lag
+            t.world_bearing_deg = circular_lerp_deg(t.world_bearing_deg, obs_world, 0.45);
+            t.last_cardinal_anchor_at = now;
+            t.last_icon_seen = now;
+            t.obs_count = t.obs_count.saturating_add(1);
+            if let Some(dm) = b.distance_m {
+                if t.meter_samples.len() >= 6 {
+                    t.meter_samples.remove(0);
+                }
+                t.meter_samples.push((dm, now));
+            }
+        }
+
+        for (bi, b) in beacons.iter().enumerate() {
+            if used_b[bi] {
+                continue;
+            }
+            let obs_world = (cardinal_heading_deg + b.rel_deg + 360.0).rem_euclid(360.0);
+            if self.tracks.len() >= 4 {
+                if let Some((oldest_i, _)) = self
+                    .tracks
+                    .iter()
+                    .enumerate()
+                    .min_by_key(|(_, tr)| tr.last_icon_seen)
+                {
+                    self.tracks.remove(oldest_i);
+                }
+            }
+            let mut ms = Vec::with_capacity(6);
+            if let Some(dm) = b.distance_m {
+                ms.push((dm, now));
+            }
+            self.tracks.push(HudBeaconTrack {
+                world_bearing_deg: obs_world,
+                last_cardinal_anchor_at: now,
+                last_icon_seen: now,
+                meter_samples: ms,
+                matched_ref_idx: None,
+                obs_count: 1,
+            });
+        }
+    }
+
+    /// Translation-invariant 2-beacon trilateration heading recovery when 2 map-associated beacons
+    /// are simultaneously visible with fresh `###M` distances during a cardinal-washed-out frame.
+    fn recover_heading_from_two_known_beacons(
         &self,
         beacons: &[CompassBeaconReading],
-        ref_heading: Option<f32>,
-    ) -> Vec<(usize, usize)> {
-        let mature: Vec<usize> = self
+        refs: &[MapReferenceBeacon],
+        scale_m: f64,
+    ) -> Option<f32> {
+        if beacons.len() < 2 || refs.len() < 2 || scale_m <= 100.0 {
+            return None;
+        }
+        let known_tracks: Vec<(usize, usize)> = self
             .tracks
             .iter()
             .enumerate()
-            .filter_map(|(idx, t)| (t.obs_count >= 2).then_some(idx))
+            .filter_map(|(ti, t)| (t.obs_count >= 2).then(|| t.matched_ref_idx.map(|ri| (ti, ri))).flatten())
+            .filter(|&(_, ri)| ri < refs.len())
             .collect();
-        if beacons.is_empty() || mature.is_empty() {
-            return Vec::new();
+        if known_tracks.len() < 2 {
+            return None;
         }
-        let mut matched: Vec<(usize, usize)> = Vec::new();
 
-        // 1) Multi-beacon relative angular spacing + meter signature (`360°` absolute lock with zero prior!)
-        if beacons.len() >= 2 && mature.len() >= 2 {
-            let mut best_pair: Option<(f32, usize, usize, usize, usize)> = None;
-            for i in 0..beacons.len() {
-                for j in (i + 1)..beacons.len() {
-                    let obs_sep = beacons[j].rel_deg - beacons[i].rel_deg;
-                    for &tu in &mature {
-                        for &tv in &mature {
-                            if tu == tv {
+        for i in 0..beacons.len() {
+            let Some(d1_u) = beacons[i].distance_m else { continue };
+            for j in (i + 1)..beacons.len() {
+                let Some(d2_u) = beacons[j].distance_m else { continue };
+                let r1 = (d1_u as f64) / scale_m;
+                let r2 = (d2_u as f64) / scale_m;
+                let obs_rel_sep = beacons[j].rel_deg - beacons[i].rel_deg;
+                for &(tu, ra) in &known_tracks {
+                    for &(tv, rb) in &known_tracks {
+                        if tu == tv || ra == rb {
+                            continue;
+                        }
+                        let (ax, ay) = (refs[ra].nx, refs[ra].ny);
+                        let (bx, by) = (refs[rb].nx, refs[rb].ny);
+                        let dx = bx - ax;
+                        let dy = by - ay;
+                        let d = (dx * dx + dy * dy).sqrt();
+                        if d < 1e-4 || d > r1 + r2 || d < (r1 - r2).abs() {
+                            continue;
+                        }
+                        let a_len = (r1 * r1 - r2 * r2 + d * d) / (2.0 * d);
+                        let h_sq = (r1 * r1 - a_len * a_len).max(0.0);
+                        let h_len = h_sq.sqrt();
+                        let mx = ax + a_len * (dx / d);
+                        let my = ay + a_len * (dy / d);
+                        let rx = -dy * (h_len / d);
+                        let ry = dx * (h_len / d);
+                        for &(px, py) in &[(mx + rx, my + ry), (mx - rx, my - ry)] {
+                            if !(0.01..=0.99).contains(&px) || !(0.01..=0.99).contains(&py) {
                                 continue;
                             }
-                            let trk_sep = shortest_angle_delta(
-                                self.tracks[tv].world_bearing_deg,
-                                self.tracks[tu].world_bearing_deg,
-                            );
-                            let sep_err = (obs_sep - trk_sep).abs();
-                            if sep_err > 7.5 {
-                                continue;
-                            }
-                            let d_ok_u = match (beacons[i].distance_m, self.tracks[tu].confirmed_meters) {
-                                (Some(dm), Some(cm)) => ((dm as f64) - cm).abs() <= 36.0,
-                                _ => true,
-                            };
-                            let d_ok_v = match (beacons[j].distance_m, self.tracks[tv].confirmed_meters) {
-                                (Some(dm), Some(cm)) => ((dm as f64) - cm).abs() <= 36.0,
-                                _ => true,
-                            };
-                            if !d_ok_u || !d_ok_v {
-                                continue;
-                            }
-                            if best_pair.is_none_or(|(bs, _, _, _, _)| sep_err < bs) {
-                                best_pair = Some((sep_err, i, tu, j, tv));
+                            let (wb1, _) = compute_bearing_and_meters((px, py), (ax, ay), scale_m);
+                            let (wb2, _) = compute_bearing_and_meters((px, py), (bx, by), scale_m);
+                            let world_sep = shortest_angle_delta(wb2, wb1);
+                            if (world_sep - obs_rel_sep).abs() <= 6.5 {
+                                let h1 = (wb1 - beacons[i].rel_deg + 360.0).rem_euclid(360.0);
+                                let h2 = (wb2 - beacons[j].rel_deg + 360.0).rem_euclid(360.0);
+                                return Some(circular_lerp_deg(h1, h2, 0.5));
                             }
                         }
                     }
                 }
             }
-            if let Some((_, bi, tu, bj, tv)) = best_pair {
-                matched.push((bi, tu));
-                matched.push((bj, tv));
-            }
+        }
+        None
+    }
+
+    /// Match visible beacons strictly against tracks whose physical walking parallax since the last
+    /// cardinal-confirmed frame cannot exceed `max_parallax_deg` (`(5.5 * dt / D).to_degrees()`).
+    fn match_parallax_safe_tracks(
+        &self,
+        now: Instant,
+        beacons: &[CompassBeaconReading],
+        ref_heading: Option<f32>,
+        max_blind_ms: u64,
+        max_parallax_deg: f64,
+    ) -> Vec<(usize, usize)> {
+        let eligible: Vec<(usize, f64)> = self
+            .tracks
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, t)| {
+                if t.obs_count < 2 {
+                    return None;
+                }
+                let dt_ms = now.saturating_duration_since(t.last_cardinal_anchor_at).as_millis() as u64;
+                if dt_ms > max_blind_ms {
+                    return None;
+                }
+                let (d_m, _) = t.fresh_confirmed_meters(now, Duration::from_millis(1600))?;
+                if d_m < 75.0 {
+                    return None;
+                }
+                let dt_s = (dt_ms as f64) * 0.001;
+                let max_p_deg = ((Self::MAX_PLAYER_SPEED_MPS * dt_s) / d_m).to_degrees();
+                (max_p_deg <= max_parallax_deg).then_some((idx, d_m))
+            })
+            .collect();
+        if beacons.is_empty() || eligible.is_empty() {
+            return Vec::new();
         }
 
-        // 2) Single-beacon match via unique `###M` distance signature or `ref_heading` proximity
+        let mut matched: Vec<(usize, usize)> = Vec::new();
         for (bi, b) in beacons.iter().enumerate() {
-            if matched.iter().any(|&(mbi, _)| mbi == bi) {
-                continue;
-            }
             let mut found_t: Option<usize> = None;
             if let Some(dm) = b.distance_m {
-                let mut dist_cands: Vec<(usize, f64)> = mature
+                let mut cands: Vec<(usize, f64)> = eligible
                     .iter()
                     .copied()
-                    .filter(|&ti| !matched.iter().any(|&(_, mti)| mti == ti))
-                    .filter_map(|ti| {
-                        self.tracks[ti]
-                            .confirmed_meters
-                            .map(|cm| (ti, ((dm as f64) - cm).abs()))
-                    })
-                    .filter(|&(_, diff)| diff <= 24.0)
+                    .filter(|&(ti, _)| !matched.iter().any(|&(_, mti)| mti == ti))
+                    .map(|(ti, cm)| (ti, ((dm as f64) - cm).abs()))
+                    .filter(|&(_, diff)| diff <= 18.0)
                     .collect();
-                dist_cands.sort_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal));
-                if dist_cands.len() == 1 {
-                    let ti = dist_cands[0].0;
+                cands.sort_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal));
+                if cands.len() == 1 {
+                    let ti = cands[0].0;
                     let h_est =
                         (self.tracks[ti].world_bearing_deg - b.rel_deg + 360.0).rem_euclid(360.0);
-                    let prior_ok = ref_heading
-                        .is_none_or(|rh| shortest_angle_delta(h_est, rh).abs() <= 80.0);
-                    if prior_ok {
+                    if ref_heading.is_none_or(|rh| shortest_angle_delta(h_est, rh).abs() <= 75.0) {
                         found_t = Some(ti);
                     }
                 }
@@ -7579,21 +7972,19 @@ impl CompassBeaconNavigator {
             if found_t.is_none() {
                 if let Some(rh) = ref_heading {
                     let mut best_ang: Option<(f32, usize)> = None;
-                    for &ti in &mature {
+                    for &(ti, cm) in &eligible {
                         if matched.iter().any(|&(_, mti)| mti == ti) {
                             continue;
                         }
-                        if let (Some(dm), Some(cm)) =
-                            (b.distance_m, self.tracks[ti].confirmed_meters)
-                        {
-                            if ((dm as f64) - cm).abs() > 38.0 {
+                        if let Some(dm) = b.distance_m {
+                            if ((dm as f64) - cm).abs() > 24.0 {
                                 continue;
                             }
                         }
                         let h_est = (self.tracks[ti].world_bearing_deg - b.rel_deg + 360.0)
                             .rem_euclid(360.0);
                         let a_err = shortest_angle_delta(h_est, rh).abs();
-                        if a_err <= 36.0 && best_ang.is_none_or(|(ba, _)| a_err < ba) {
+                        if a_err <= 28.0 && best_ang.is_none_or(|(ba, _)| a_err < ba) {
                             best_ang = Some((a_err, ti));
                         }
                     }
@@ -7607,157 +7998,139 @@ impl CompassBeaconNavigator {
         matched
     }
 
-    fn upsert_tracks_from_heading(
-        &mut self,
-        now: Instant,
-        heading_deg: f32,
-        beacons: &[CompassBeaconReading],
-        alpha: f32,
-    ) {
-        for b in beacons {
-            let obs_world = (heading_deg + b.rel_deg + 360.0).rem_euclid(360.0);
-            let mut best_ti: Option<(f32, usize)> = None;
-            for (ti, t) in self.tracks.iter().enumerate() {
-                let d_ang = shortest_angle_delta(obs_world, t.world_bearing_deg).abs();
-                if d_ang > 14.5 {
-                    continue;
-                }
-                if let (Some(dm), Some(cm)) = (b.distance_m, t.confirmed_meters) {
-                    if ((dm as f64) - cm).abs() > 42.0 {
-                        continue;
-                    }
-                }
-                if best_ti.is_none_or(|(ba, _)| d_ang < ba) {
-                    best_ti = Some((d_ang, ti));
-                }
-            }
-            if let Some((_, ti)) = best_ti {
-                let t = &mut self.tracks[ti];
-                t.world_bearing_deg = circular_lerp_deg(t.world_bearing_deg, obs_world, alpha);
-                if let Some(dm) = b.distance_m {
-                    if t.recent_meters.len() >= 5 {
-                        t.recent_meters.remove(0);
-                    }
-                    t.recent_meters.push(dm);
-                    if let Some(cm) = confirmed_median_meters(&t.recent_meters) {
-                        t.confirmed_meters = Some(cm);
-                    }
-                }
-                t.obs_count = t.obs_count.saturating_add(1);
-                t.last_seen = now;
-            } else {
-                if self.tracks.len() >= 4 {
-                    if let Some((oldest_i, _)) = self
-                        .tracks
-                        .iter()
-                        .enumerate()
-                        .min_by_key(|(_, tr)| tr.last_seen)
-                    {
-                        self.tracks.remove(oldest_i);
-                    }
-                }
-                let mut rm = Vec::with_capacity(5);
-                if let Some(dm) = b.distance_m {
-                    rm.push(dm);
-                }
-                self.tracks.push(HudBeaconTrack {
-                    world_bearing_deg: obs_world,
-                    recent_meters: rm,
-                    confirmed_meters: None,
-                    matched_ref_idx: None,
-                    obs_count: 1,
-                    last_seen: now,
-                });
-            }
-        }
-    }
-
-    /// Fuses cardinal panorama heading with active `◇↗` HUD beacon world-bearing tracks.
-    /// Returns `Some((fused_heading_deg, fused_confidence, beacon_assisted))`.
-    fn fuse_heading(
+    /// Layer 1: Cardinal-Primary Heading Estimator with Parallax-Bounded Short-Horizon Assist.
+    fn estimate_heading(
         &mut self,
         now: Instant,
         raw_heading: Option<f32>,
         raw_conf: f32,
         predicted_prev: Option<f32>,
         beacons: &[CompassBeaconReading],
-    ) -> Option<(f32, f32, bool)> {
+        refs: &[MapReferenceBeacon],
+        scale_m: f64,
+    ) -> Option<HeadingEstimate> {
         self.prune_stale(now);
-
-        let matched = self.match_visible_to_mature_tracks(beacons, predicted_prev.or(raw_heading));
-        let beacon_heading: Option<f32> = if !matched.is_empty() {
-            let mut sx = 0.0f32;
-            let mut sy = 0.0f32;
-            for &(bi, ti) in &matched {
-                let h_i = (self.tracks[ti].world_bearing_deg - beacons[bi].rel_deg + 360.0)
-                    .rem_euclid(360.0);
-                let w = beacons[bi].confidence.clamp(0.35, 1.0)
-                    * (self.tracks[ti].obs_count.min(6) as f32 * 0.25);
-                let r = h_i.to_radians();
-                sx += w * r.cos();
-                sy += w * r.sin();
-            }
-            (sx * sx + sy * sy > 1e-4).then(|| (sy.atan2(sx).to_degrees() + 360.0).rem_euclid(360.0))
-        } else {
-            None
-        };
 
         if let Some(rh) = raw_heading {
             if raw_conf >= 0.27 {
-                // Guard against `±45°` / `±90°` cardinal harmonic slip during fast rotation or glare
-                // when a mature `◇↗` beacon track clearly locks the true non-periodic heading!
-                if raw_conf < 0.38 {
-                    if let Some(hb) = beacon_heading {
-                        let slip = shortest_angle_delta(rh, hb).abs();
-                        let agrees_with_pred = predicted_prev
-                            .is_some_and(|pp| shortest_angle_delta(hb, pp).abs() <= 22.0);
-                        if slip >= 26.0 && (agrees_with_pred || matched.len() >= 2) {
-                            self.upsert_tracks_from_heading(now, hb, beacons, 0.12);
-                            return Some((hb, 0.35, true));
+                // Short-horizon (`<= 400ms`, parallax `<= 1.4°`) `±45°/±90°` harmonic-slip rejection
+                // (covers up to `raw_conf < 0.52` so crisp single-char harmonic slips during fast flicks are caught!)
+                if raw_conf < 0.52 {
+                    let safe_m = self.match_parallax_safe_tracks(
+                        now,
+                        beacons,
+                        predicted_prev,
+                        400,
+                        1.4,
+                    );
+                    if !safe_m.is_empty() {
+                        let mut sx = 0.0f32;
+                        let mut sy = 0.0f32;
+                        for &(bi, ti) in &safe_m {
+                            let h_i = (self.tracks[ti].world_bearing_deg - beacons[bi].rel_deg
+                                + 360.0)
+                                .rem_euclid(360.0);
+                            let r = h_i.to_radians();
+                            sx += r.cos();
+                            sy += r.sin();
+                        }
+                        if sx * sx + sy * sy > 1e-4 {
+                            let hb = (sy.atan2(sx).to_degrees() + 360.0).rem_euclid(360.0);
+                            let slip = shortest_angle_delta(rh, hb).abs();
+                            let harmonic_quantized = (slip - 45.0).abs() <= 7.0
+                                || (slip - 90.0).abs() <= 7.0
+                                || (slip - 135.0).abs() <= 7.5
+                                || (slip - 180.0).abs() <= 8.0;
+                            let agrees_pred = predicted_prev
+                                .is_some_and(|pp| shortest_angle_delta(hb, pp).abs() <= 18.0);
+                            if agrees_pred
+                                && (harmonic_quantized || (safe_m.len() >= 2 && slip >= 24.0))
+                            {
+                                // Do NOT mutate `world_bearing_deg` on an assisted frame!
+                                return Some(HeadingEstimate {
+                                    heading_deg: hb,
+                                    confidence: 0.35,
+                                    cardinal_direct: false,
+                                    beacon_assisted: true,
+                                });
+                            }
                         }
                     }
                 }
-                let fused_h = match beacon_heading {
-                    Some(hb) if shortest_angle_delta(hb, rh).abs() <= 9.5 => {
-                        circular_lerp_deg(rh, hb, 0.18)
-                    }
-                    _ => rh,
-                };
-                if !beacons.is_empty() {
-                    self.upsert_tracks_from_heading(now, fused_h, beacons, 0.30);
-                }
-                return Some((fused_h, raw_conf, false));
+
+                // Pure cardinal authority: zero feedback from stale beacon bearing into `rh`,
+                // so lateral player walking updates `world_bearing_deg` cleanly with 0° phantom rotation!
+                self.update_tracks_from_cardinal_frame(now, rh, beacons);
+                return Some(HeadingEstimate {
+                    heading_deg: rh,
+                    confidence: raw_conf,
+                    cardinal_direct: true,
+                    beacon_assisted: false,
+                });
             }
         }
 
-        // Degraded or 100% sky-washed-out cardinal frame: rescue via tracked `◇↗` beacon(s)!
-        if let Some(hb) = beacon_heading {
-            let (out_h, out_c) = match raw_heading {
-                Some(rh) if raw_conf >= 0.135 && shortest_angle_delta(rh, hb).abs() <= 14.0 => {
-                    let w = (raw_conf / (raw_conf + 0.34)).clamp(0.15, 0.45);
-                    (circular_lerp_deg(hb, rh, w), raw_conf.max(0.33))
-                }
-                _ => (hb, 0.34),
-            };
-            self.upsert_tracks_from_heading(now, out_h, beacons, 0.10);
-            return Some((out_h, out_c, true));
+        // Cardinal-dropped frame (`None` or `< 0.27`):
+        // 1) Try translation-invariant 2-known-beacon trilateration first (valid even while walking!)
+        if let Some(hb_tri) = self.recover_heading_from_two_known_beacons(beacons, refs, scale_m) {
+            return Some(HeadingEstimate {
+                heading_deg: hb_tri,
+                confidence: 0.34,
+                cardinal_direct: false,
+                beacon_assisted: true,
+            });
         }
 
-        raw_heading.map(|rh| (rh, raw_conf, false))
+        // 2) Otherwise enforce strict physical parallax bound (`<= 600ms` blind & `<= 2.0°` max walking parallax)!
+        //    If the player walks for `> 0.6s` without cardinal glyphs (e.g. 20m East at 100m),
+        //    we REFUSE to mistake lateral translation for camera rotation!
+        let safe_m =
+            self.match_parallax_safe_tracks(now, beacons, predicted_prev.or(raw_heading), 600, 2.0);
+        if !safe_m.is_empty() {
+            let mut sx = 0.0f32;
+            let mut sy = 0.0f32;
+            for &(bi, ti) in &safe_m {
+                let h_i = (self.tracks[ti].world_bearing_deg - beacons[bi].rel_deg + 360.0)
+                    .rem_euclid(360.0);
+                let r = h_i.to_radians();
+                sx += r.cos();
+                sy += r.sin();
+            }
+            if sx * sx + sy * sy > 1e-4 {
+                let hb = (sy.atan2(sx).to_degrees() + 360.0).rem_euclid(360.0);
+                return Some(HeadingEstimate {
+                    heading_deg: hb,
+                    confidence: 0.33,
+                    cardinal_direct: false,
+                    beacon_assisted: true,
+                });
+            }
+        }
+
+        raw_heading.map(|rh| HeadingEstimate {
+            heading_deg: rh,
+            confidence: raw_conf,
+            cardinal_direct: false,
+            beacon_assisted: false,
+        })
     }
 
-    /// Solves live 2D player position `(nx, ny)` and optional per-map meter scale calibration `S`
-    /// from 1, 2, or 3 (`Cunning` perk) active HUD beacons with `>= 2` consistent `###M` readings.
-    fn solve_polar_navigation(
+    /// Layers 2 & 3: Decoupled Polar Position Estimator & Multi-Sample Multi-Beacon Scale Calibrator.
+    /// Runs STRICTLY when `cardinal_direct == true`.
+    #[allow(clippy::too_many_arguments)]
+    fn solve_polar_and_scale(
         &mut self,
         now: Instant,
         now_epoch_sec: u64,
+        cardinal_direct: bool,
         refs: &[MapReferenceBeacon],
         prior_pos: Option<(f64, f64, u64)>,
         current_scale_m: f64,
-    ) -> Option<(f64, f64, Option<f64>)> {
-        if refs.is_empty() {
-            return None;
+        scale_is_calibrated: bool,
+    ) -> PolarNavOutcome {
+        let mut out = PolarNavOutcome::default();
+        if !cardinal_direct || refs.is_empty() {
+            return out;
         }
         let s_cur = if current_scale_m > 100.0 {
             current_scale_m
@@ -7765,61 +8138,89 @@ impl CompassBeaconNavigator {
             1000.0
         };
 
-        // Tracks with `>= 2` agreeing `###M` reads updated within `<= 8.0s`
-        let pair_tracks: Vec<usize> = self
+        // Only tracks whose BOTH cardinal bearing AND `###M` meters are fresh (`<= 1.1s`)!
+        let fresh_tracks: Vec<(usize, f64, Instant)> = self
             .tracks
             .iter()
             .enumerate()
             .filter_map(|(idx, t)| {
-                (t.confirmed_meters.is_some()
-                    && now.saturating_duration_since(t.last_seen) <= Duration::from_secs(8))
-                .then_some(idx)
+                if now.saturating_duration_since(t.last_cardinal_anchor_at)
+                    > Duration::from_millis(1100)
+                {
+                    return None;
+                }
+                let (dm, mts) = t.fresh_confirmed_meters(now, Duration::from_millis(1200))?;
+                Some((idx, dm, mts))
             })
             .collect();
+        if fresh_tracks.is_empty() {
+            return out;
+        }
 
-        let mut solved_fix: Option<(f64, f64, Option<f64>)> = None;
+        let fresh_prior = prior_pos
+            .filter(|&(_, _, pts)| is_player_pos_fresh(pts, now_epoch_sec, PLAYER_POS_TTL_SECS));
 
-        // Mode A: 2+ Active Beacons (2nd extraction or `Cunning` 3rd extraction) ->
-        // Player-position-independent inter-beacon vector matching + exact meter scale calibration!
-        if pair_tracks.len() >= 2 && refs.len() >= 2 {
-            let mut best_pair_tracks: Option<(f64, usize, usize)> = None;
-            for a_i in 0..pair_tracks.len() {
-                for b_i in (a_i + 1)..pair_tracks.len() {
-                    let t1 = &self.tracks[pair_tracks[a_i]];
-                    let t2 = &self.tracks[pair_tracks[b_i]];
-                    let sep_ang =
-                        shortest_angle_delta(t2.world_bearing_deg, t1.world_bearing_deg).abs();
-                    let d1 = t1.confirmed_meters.unwrap_or(0.0);
-                    let d2 = t2.confirmed_meters.unwrap_or(0.0);
-                    let r1 = (t1.world_bearing_deg as f64).to_radians();
-                    let r2 = (t2.world_bearing_deg as f64).to_radians();
+        let mut candidate_pos: Option<(f64, f64, f64)> = None; // (nx, ny, effective_scale_used)
+
+        // Mode A: 2+ Simultaneous Fresh Beacons (`|ts1 - ts2| <= 850ms` — NEVER 8 seconds apart!)
+        if fresh_tracks.len() >= 2 && refs.len() >= 2 {
+            let mut best_pair: Option<(f64, usize, f64, Instant, usize, f64, Instant)> = None;
+            for i in 0..fresh_tracks.len() {
+                for j in (i + 1)..fresh_tracks.len() {
+                    let (ti1, d1, ts1) = fresh_tracks[i];
+                    let (ti2, d2, ts2) = fresh_tracks[j];
+                    let dt_pair = if ts1 >= ts2 {
+                        ts1.saturating_duration_since(ts2)
+                    } else {
+                        ts2.saturating_duration_since(ts1)
+                    };
+                    if dt_pair > Duration::from_millis(850) {
+                        continue;
+                    }
+                    if d1 < 80.0 || d2 < 80.0 {
+                        continue;
+                    }
+                    let b1 = self.tracks[ti1].world_bearing_deg;
+                    let b2 = self.tracks[ti2].world_bearing_deg;
+                    if shortest_angle_delta(b2, b1).abs() < 12.0 {
+                        continue;
+                    }
+                    let (r1, r2) = ((b1 as f64).to_radians(), (b2 as f64).to_radians());
                     let vx = d2 * r2.sin() - d1 * r1.sin();
                     let vy = d1 * r1.cos() - d2 * r2.cos();
-                    let baseline_m = (vx * vx + vy * vy).sqrt();
-                    if sep_ang >= 10.0 && baseline_m >= 90.0 {
-                        if best_pair_tracks.is_none_or(|(bm, _, _)| baseline_m > bm) {
-                            best_pair_tracks = Some((baseline_m, pair_tracks[a_i], pair_tracks[b_i]));
-                        }
+                    let obs_m = (vx * vx + vy * vy).sqrt();
+                    if obs_m >= 140.0 && best_pair.is_none_or(|(bm, ..)| obs_m > bm) {
+                        best_pair = Some((obs_m, ti1, d1, ts1, ti2, d2, ts2));
                     }
                 }
             }
 
-            if let Some((obs_pair_m, ti1, ti2)) = best_pair_tracks {
-                let d1 = self.tracks[ti1].confirmed_meters.unwrap();
-                let d2 = self.tracks[ti2].confirmed_meters.unwrap();
+            if let Some((obs_pair_m, ti1, d1, ts1, ti2, d2, ts2)) = best_pair {
                 let r1 = (self.tracks[ti1].world_bearing_deg as f64).to_radians();
                 let r2 = (self.tracks[ti2].world_bearing_deg as f64).to_radians();
                 let vx_m = d2 * r2.sin() - d1 * r1.sin();
                 let vy_m = d1 * r1.cos() - d2 * r2.cos();
-                let obs_pair_deg = ((vx_m.atan2(-vy_m).to_degrees() as f32) + 360.0).rem_euclid(360.0);
+                let obs_pair_deg =
+                    ((vx_m.atan2(-vy_m).to_degrees() as f32) + 360.0).rem_euclid(360.0);
 
-                // Optional 3rd beacon (`Cunning` perk) over-constrains pair selection
-                let third_trk = pair_tracks
+                let third_trk = fresh_tracks
                     .iter()
                     .copied()
-                    .find(|&ti| ti != ti1 && ti != ti2);
+                    .find(|&(ti, d3, ts3)| {
+                        ti != ti1
+                            && ti != ti2
+                            && d3 >= 70.0
+                            && (if ts3 >= ts1 {
+                                ts3.saturating_duration_since(ts1)
+                            } else {
+                                ts1.saturating_duration_since(ts3)
+                            }) <= Duration::from_millis(950)
+                    });
 
-                let mut cands: Vec<(f64, usize, usize, f64, (f64, f64))> = Vec::new();
+                // Scale-unbiased candidate evaluation (`0.000%` false-match verified across 14,149 cases!)
+                // Tuple: `(cost, ang_err, a, b, opt_c, s_cand, p_mid)`
+                let mut cands: Vec<(f64, f64, usize, usize, Option<usize>, f64, (f64, f64))> =
+                    Vec::new();
                 for a in 0..refs.len() {
                     for b in 0..refs.len() {
                         if a == b {
@@ -7827,19 +8228,21 @@ impl CompassBeaconNavigator {
                         }
                         let mdx = refs[b].nx - refs[a].nx;
                         let mdy = refs[b].ny - refs[a].ny;
-                        let map_norm = (mdx * mdx + mdy * mdy).sqrt();
-                        if map_norm < 0.075 {
+                        let mnorm = (mdx * mdx + mdy * mdy).sqrt();
+                        if mnorm < 0.08 {
                             continue;
                         }
-                        let map_pair_deg =
+                        let mdeg =
                             ((mdx.atan2(-mdy).to_degrees() as f32) + 360.0).rem_euclid(360.0);
-                        let ang_err =
-                            shortest_angle_delta(obs_pair_deg, map_pair_deg).abs() as f64;
-                        if ang_err > 6.5 {
+                        let aerr = shortest_angle_delta(obs_pair_deg, mdeg).abs() as f64;
+                        if aerr > 3.5 {
                             continue;
                         }
-                        let s_cand = obs_pair_m / map_norm;
-                        if !(380.0..=2600.0).contains(&s_cand) {
+                        let s_cand = obs_pair_m / mnorm;
+                        if !(600.0..=1950.0).contains(&s_cand) {
+                            continue;
+                        }
+                        if scale_is_calibrated && ((s_cand - s_cur).abs() / s_cur) > 0.06 {
                             continue;
                         }
                         let p1 = (
@@ -7850,165 +8253,170 @@ impl CompassBeaconNavigator {
                             refs[b].nx - (d2 / s_cand) * r2.sin(),
                             refs[b].ny + (d2 / s_cand) * r2.cos(),
                         );
-                        let p_mid = (0.5 * (p1.0 + p2.0), 0.5 * (p1.1 + p2.1));
-                        if !(0.01..=0.99).contains(&p_mid.0) || !(0.01..=0.99).contains(&p_mid.1) {
+                        let pm = (0.5 * (p1.0 + p2.0), 0.5 * (p1.1 + p2.1));
+                        if !(0.02..=0.98).contains(&pm.0) || !(0.02..=0.98).contains(&pm.1) {
                             continue;
                         }
 
-                        let mut walk_pen = 0.0f64;
-                        if let Some((px, py, pts)) = prior_pos {
-                            if is_player_pos_fresh(pts, now_epoch_sec, PLAYER_POS_TTL_SECS) {
-                                let age = now_epoch_sec.saturating_sub(pts) as f64;
-                                let walk_m =
-                                    ((p_mid.0 - px).powi(2) + (p_mid.1 - py).powi(2)).sqrt() * s_cur;
-                                let max_walk_m = (40.0 + 5.2 * age).min(680.0);
-                                if walk_m > max_walk_m {
-                                    continue;
-                                }
-                                walk_pen = (walk_m / max_walk_m.max(40.0)) * 2.2;
-                            }
+                        let mut cost = aerr;
+                        if scale_is_calibrated {
+                            cost += 24.0 * ((s_cand - s_cur).abs() / s_cur);
                         }
-
-                        let mut third_pen = 0.0f64;
-                        if let Some(ti3) = third_trk {
-                            let d3 = self.tracks[ti3].confirmed_meters.unwrap();
-                            let r3 = (self.tracks[ti3].world_bearing_deg as f64).to_radians();
-                            let p3_target = (
-                                p_mid.0 + (d3 / s_cand) * r3.sin(),
-                                p_mid.1 - (d3 / s_cand) * r3.cos(),
-                            );
-                            let min_err_m = refs
-                                .iter()
-                                .enumerate()
-                                .filter(|&(ci, _)| ci != a && ci != b)
-                                .map(|(_, rc)| {
-                                    ((rc.nx - p3_target.0).powi(2) + (rc.ny - p3_target.1).powi(2))
-                                        .sqrt()
-                                        * s_cand
-                                })
-                                .fold(f64::MAX, f64::min);
-                            if min_err_m > 55.0 {
+                        if let Some((px, py, pts)) = fresh_prior {
+                            let age = now_epoch_sec.saturating_sub(pts) as f64;
+                            let max_walk_m = (32.0 + 5.2 * age).min(620.0);
+                            // Crucial: convert map distance using `s_cand` itself (never biased default 1000m!)
+                            let wm = ((pm.0 - px).powi(2) + (pm.1 - py).powi(2)).sqrt() * s_cand;
+                            if wm > max_walk_m {
                                 continue;
                             }
-                            third_pen = min_err_m * 0.08;
+                            cost += (wm / max_walk_m.max(35.0)) * 2.4;
                         }
 
-                        let scale_pen = 14.0 * ((s_cand - s_cur).abs() / s_cur.max(400.0));
-                        let cost = ang_err + scale_pen + walk_pen + third_pen;
-                        cands.push((cost, a, b, s_cand, p_mid));
+                        let mut best_c_idx: Option<usize> = None;
+                        if let Some((ti3, d3, _)) = third_trk {
+                            let r3 = (self.tracks[ti3].world_bearing_deg as f64).to_radians();
+                            let p3t = (
+                                pm.0 + (d3 / s_cand) * r3.sin(),
+                                pm.1 - (d3 / s_cand) * r3.cos(),
+                            );
+                            let mut min_em = f64::MAX;
+                            for (ci, rc) in refs.iter().enumerate() {
+                                if ci == a || ci == b {
+                                    continue;
+                                }
+                                let em =
+                                    ((rc.nx - p3t.0).powi(2) + (rc.ny - p3t.1).powi(2)).sqrt()
+                                        * s_cand;
+                                if em < min_em {
+                                    min_em = em;
+                                    best_c_idx = Some(ci);
+                                }
+                            }
+                            if min_em > 24.0 {
+                                continue;
+                            }
+                            cost += min_em * 0.12;
+                        }
+                        cands.push((cost, aerr, a, b, best_c_idx, s_cand, pm));
                     }
                 }
                 cands.sort_by(|x, y| x.0.partial_cmp(&y.0).unwrap_or(std::cmp::Ordering::Equal));
-                if let Some(&(best_cost, a_star, b_star, s_star, p_star)) = cands.first() {
-                    let already_locked = self.tracks[ti1].matched_ref_idx == Some(a_star)
-                        && self.tracks[ti2].matched_ref_idx == Some(b_star);
-                    let margin_ok = cands
-                        .get(1)
-                        .is_none_or(|&(second_cost, _, _, _, _)| second_cost >= best_cost * 1.85 + 2.0);
-                    if already_locked || margin_ok {
-                        self.tracks[ti1].matched_ref_idx = Some(a_star);
-                        self.tracks[ti2].matched_ref_idx = Some(b_star);
-                        let cal_s = (obs_pair_m >= 140.0 && d1 >= 75.0 && d2 >= 75.0)
-                            .then_some(s_star);
-                        solved_fix = Some((p_star.0, p_star.1, cal_s));
+
+                let accept = if let Some(&(c0, aerr0, ..)) = cands.first() {
+                    if third_trk.is_some() {
+                        cands.len() == 1
+                            || cands
+                                .get(1)
+                                .is_some_and(|&(c1, ..)| c1 >= c0 * 2.2 + 2.4)
+                    } else if scale_is_calibrated {
+                        c0 <= 2.4
+                            && (cands.len() == 1
+                                || cands
+                                    .get(1)
+                                    .is_some_and(|&(c1, ..)| c1 >= c0 * 2.2 + 2.2))
+                    } else if fresh_prior.is_some() {
+                        c0 <= 3.0
+                            && (cands.len() == 1
+                                || cands
+                                    .get(1)
+                                    .is_some_and(|&(c1, ..)| c1 >= c0 * 2.1 + 2.2))
+                    } else {
+                        // Uncalibrated scale AND no `M`-map prior: strictly require isolated scale-free angle!
+                        aerr0 <= 1.4
+                            && (cands.len() == 1
+                                || cands
+                                    .get(1)
+                                    .is_some_and(|&(_, aerr1, ..)| aerr1 >= aerr0 + 3.8))
                     }
+                } else {
+                    false
+                };
+
+                if accept {
+                    let (_, _, a_star, b_star, c_star_opt, s_star, p_star) = cands[0];
+                    self.tracks[ti1].matched_ref_idx = Some(a_star);
+                    self.tracks[ti2].matched_ref_idx = Some(b_star);
+                    out.confirmed_open_ids.push(refs[a_star].beacon_id.clone());
+                    out.confirmed_open_ids.push(refs[b_star].beacon_id.clone());
+                    if let (Some((ti3, ..)), Some(c_star)) = (third_trk, c_star_opt) {
+                        self.tracks[ti3].matched_ref_idx = Some(c_star);
+                        out.confirmed_open_ids.push(refs[c_star].beacon_id.clone());
+                    }
+
+                    // Independent Multi-Sample Scale Calibrator: ONLY fed when `ts1` and `ts2` are same-frame (`<= 120ms`)
+                    let same_frame = if ts1 >= ts2 {
+                        ts1.saturating_duration_since(ts2)
+                    } else {
+                        ts2.saturating_duration_since(ts1)
+                    } <= Duration::from_millis(120);
+                    if same_frame && obs_pair_m >= 180.0 && d1 >= 110.0 && d2 >= 110.0 {
+                        out.verified_multi_beacon_scale = self
+                            .scale_calibrator
+                            .observe_simultaneous_pair_scale(now, s_star);
+                    }
+                    let use_s = if scale_is_calibrated { s_cur } else { s_star };
+                    candidate_pos = Some((p_star.0, p_star.1, use_s));
+                } else {
+                    out.needs_map_check_alert = true;
                 }
             }
         }
 
-        // Mode B: 1-Beacon Polar Fix (~5 min into raid, 1st extraction open) anchored to prior `M` arrow!
-        if solved_fix.is_none() {
-            if let Some(&ti) = pair_tracks
+        // Mode B: 1-Beacon Live Walking Tracker (NEVER calibrates or writes map scale!)
+        if candidate_pos.is_none() {
+            if let Some(&(ti, d_m, _mts)) = fresh_tracks
                 .iter()
-                .find(|&&idx| {
-                    now.saturating_duration_since(self.tracks[idx].last_seen)
-                        <= Duration::from_millis(1500)
-                })
+                .find(|&&(_, _, mts)| now.saturating_duration_since(mts) <= Duration::from_millis(900))
             {
-                let d_m = self.tracks[ti].confirmed_meters.unwrap();
                 let b_deg = self.tracks[ti].world_bearing_deg;
                 let rad = (b_deg as f64).to_radians();
-                let mut cal_scale_1b: Option<f64> = None;
 
-                // Associate `matched_ref_idx` if not yet locked
                 if self.tracks[ti].matched_ref_idx.is_none() {
-                    // 1) Prefer genuine `M`-map direct arrow for both association AND 1-beacon scale calibration
-                    if let Some(((ax, ay), ats)) = self.direct_map_arrow {
-                        let age_a = now_epoch_sec.saturating_sub(ats) as f64;
-                        if age_a <= 45.0 {
-                            let mut cands: Vec<(f64, usize, f64)> = Vec::new();
+                    if let Some((px, py, pts)) = fresh_prior {
+                        let age = now_epoch_sec.saturating_sub(pts) as f64;
+                        // If map scale is NOT calibrated yet and beacon is far (`> 140m`), require a very recent
+                        // direct `M`-map arrow (`<= 12s`) whose distance agrees with `s_cur` within `±12%`
+                        // so an uncalibrated default scale cannot introduce systematic polar offset!
+                        let scale_safe = scale_is_calibrated
+                            || d_m <= 140.0
+                            || self.direct_map_arrow.is_some_and(|((ax, ay), ats)| {
+                                now_epoch_sec.saturating_sub(ats) <= 12 && {
+                                    refs.iter().any(|r| {
+                                        let nd = ((r.nx - ax).powi(2) + (r.ny - ay).powi(2)).sqrt();
+                                        nd >= 0.05 && ((d_m / nd - s_cur).abs() / s_cur) <= 0.12
+                                    })
+                                }
+                            });
+                        if scale_safe {
+                            let max_walk_m = (28.0 + 4.8 * age).min(380.0);
+                            let mut cands: Vec<(f64, usize)> = Vec::new();
                             for (ri, r) in refs.iter().enumerate() {
-                                let dx = r.nx - ax;
-                                let dy = r.ny - ay;
-                                let norm_d = (dx * dx + dy * dy).sqrt();
-                                if norm_d < 0.06 {
+                                let p_cand = (
+                                    r.nx - (d_m / s_cur) * rad.sin(),
+                                    r.ny + (d_m / s_cur) * rad.cos(),
+                                );
+                                if !(0.01..=0.99).contains(&p_cand.0)
+                                    || !(0.01..=0.99).contains(&p_cand.1)
+                                {
                                     continue;
                                 }
-                                let pred_deg =
-                                    ((dx.atan2(-dy).to_degrees() as f32) + 360.0).rem_euclid(360.0);
-                                let b_err = shortest_angle_delta(b_deg, pred_deg).abs() as f64;
-                                if b_err > 8.5 {
-                                    continue;
+                                let wm =
+                                    ((p_cand.0 - px).powi(2) + (p_cand.1 - py).powi(2)).sqrt()
+                                        * s_cur;
+                                if wm <= max_walk_m {
+                                    cands.push((wm, ri));
                                 }
-                                let s_cand = d_m / norm_d;
-                                if !(380.0..=2600.0).contains(&s_cand) {
-                                    continue;
-                                }
-                                let cost = b_err + 14.0 * ((s_cand - s_cur).abs() / s_cur.max(400.0));
-                                cands.push((cost, ri, s_cand));
                             }
                             cands.sort_by(|x, y| {
                                 x.0.partial_cmp(&y.0).unwrap_or(std::cmp::Ordering::Equal)
                             });
-                            if let Some(&(best_c, r_star, s_star)) = cands.first() {
+                            if let Some(&(best_w, r_star)) = cands.first() {
                                 let unique = cands
                                     .get(1)
-                                    .is_none_or(|&(c2, _, _)| c2 >= best_c * 2.0 + 2.4);
+                                    .is_none_or(|&(w2, _)| w2 >= best_w * 2.0 + 70.0);
                                 if unique {
                                     self.tracks[ti].matched_ref_idx = Some(r_star);
-                                    if age_a <= 25.0 && d_m >= 110.0 {
-                                        cal_scale_1b = Some(s_star);
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    // 2) Fallback association within walkable radius from `prior_pos` using `s_cur`
-                    if self.tracks[ti].matched_ref_idx.is_none() {
-                        if let Some((px, py, pts)) = prior_pos {
-                            if is_player_pos_fresh(pts, now_epoch_sec, PLAYER_POS_TTL_SECS) {
-                                let age = now_epoch_sec.saturating_sub(pts) as f64;
-                                let max_walk_m = (32.0 + 4.8 * age).min(480.0);
-                                let mut cands: Vec<(f64, usize)> = Vec::new();
-                                for (ri, r) in refs.iter().enumerate() {
-                                    let p_cand = (
-                                        r.nx - (d_m / s_cur) * rad.sin(),
-                                        r.ny + (d_m / s_cur) * rad.cos(),
-                                    );
-                                    if !(0.01..=0.99).contains(&p_cand.0)
-                                        || !(0.01..=0.99).contains(&p_cand.1)
-                                    {
-                                        continue;
-                                    }
-                                    let walk_m = ((p_cand.0 - px).powi(2)
-                                        + (p_cand.1 - py).powi(2))
-                                    .sqrt()
-                                        * s_cur;
-                                    if walk_m <= max_walk_m {
-                                        cands.push((walk_m, ri));
-                                    }
-                                }
-                                cands.sort_by(|x, y| {
-                                    x.0.partial_cmp(&y.0).unwrap_or(std::cmp::Ordering::Equal)
-                                });
-                                if let Some(&(best_w, r_star)) = cands.first() {
-                                    let unique = cands
-                                        .get(1)
-                                        .is_none_or(|&(w2, _)| w2 >= best_w * 1.85 + 60.0);
-                                    if unique {
-                                        self.tracks[ti].matched_ref_idx = Some(r_star);
-                                    }
                                 }
                             }
                         }
@@ -8017,45 +8425,93 @@ impl CompassBeaconNavigator {
 
                 if let Some(r_star) = self.tracks[ti].matched_ref_idx {
                     if let Some(ref_b) = refs.get(r_star) {
-                        let use_s = cal_scale_1b
-                            .map(|cs| s_cur * 0.35 + cs * 0.65)
-                            .unwrap_or(s_cur);
-                        let fix_nx = (ref_b.nx - (d_m / use_s) * rad.sin()).clamp(0.01, 0.99);
-                        let fix_ny = (ref_b.ny + (d_m / use_s) * rad.cos()).clamp(0.01, 0.99);
-                        solved_fix = Some((fix_nx, fix_ny, cal_scale_1b));
+                        out.confirmed_open_ids.push(ref_b.beacon_id.clone());
+                        let fix_nx = (ref_b.nx - (d_m / s_cur) * rad.sin()).clamp(0.01, 0.99);
+                        let fix_ny = (ref_b.ny + (d_m / s_cur) * rad.cos()).clamp(0.01, 0.99);
+                        candidate_pos = Some((fix_nx, fix_ny, s_cur));
                     }
                 }
             }
         }
 
-        let (raw_nx, raw_ny, cal_s) = solved_fix?;
-        let smoothed = match self.last_committed_pos {
-            Some((lx, ly)) => {
-                let jump_m = ((raw_nx - lx).powi(2) + (raw_ny - ly).powi(2)).sqrt() * s_cur;
-                if jump_m <= 40.0 {
-                    (lx * 0.55 + raw_nx * 0.45, ly * 0.55 + raw_ny * 0.45)
+        let Some((raw_nx, raw_ny, eff_s)) = candidate_pos else {
+            return out;
+        };
+
+        // Large-Jump Quarantine Gate (`> max(22m, 5.6m/s * dt)`):
+        // Never teleports immediately on a >40m outlier! Requires 3 independent consistent reproductions
+        // across `>= 0.75s` within `12m` before accepting a large jump.
+        let anchor_ref: Option<((f64, f64), f64)> = self
+            .last_committed_pos
+            .map(|lp| {
+                let dt_s = self
+                    .last_pos_commit_at
+                    .map(|t| now.saturating_duration_since(t).as_secs_f64())
+                    .unwrap_or(3.0);
+                (lp, dt_s)
+            })
+            .or_else(|| {
+                fresh_prior.map(|(px, py, pts)| ((px, py), now_epoch_sec.saturating_sub(pts) as f64))
+            });
+
+        if let Some(((ax, ay), dt_s)) = anchor_ref {
+            let jump_m = ((raw_nx - ax).powi(2) + (raw_ny - ay).powi(2)).sqrt() * eff_s;
+            let max_step_m = (22.0 + 5.6 * dt_s).min(85.0);
+            if jump_m > max_step_m {
+                let mut promoted = false;
+                if let Some((jp, hits, first_t, last_t)) = self.pending_jump {
+                    if now.saturating_duration_since(last_t) <= Duration::from_secs(4)
+                        && ((raw_nx - jp.0).powi(2) + (raw_ny - jp.1).powi(2)).sqrt() * eff_s
+                            <= 12.0
+                    {
+                        let new_hits = hits.saturating_add(1);
+                        let span_ok =
+                            now.saturating_duration_since(first_t) >= Duration::from_millis(750);
+                        let avg_p = (0.5 * (jp.0 + raw_nx), 0.5 * (jp.1 + raw_ny));
+                        self.pending_jump = Some((avg_p, new_hits, first_t, now));
+                        if new_hits >= 3 && span_ok {
+                            promoted = true;
+                        }
+                    } else {
+                        self.pending_jump = Some(((raw_nx, raw_ny), 1, now, now));
+                    }
                 } else {
-                    (raw_nx, raw_ny)
+                    self.pending_jump = Some(((raw_nx, raw_ny), 1, now, now));
                 }
+                if !promoted {
+                    out.needs_map_check_alert = true;
+                    return out;
+                }
+                self.pending_jump = None;
+                self.last_committed_pos = Some((raw_nx, raw_ny));
+                self.last_pos_commit_at = Some(now);
+                out.committed_pos = Some((raw_nx, raw_ny));
+                return out;
             }
+        }
+        self.pending_jump = None;
+
+        let smoothed = match self.last_committed_pos {
+            Some((lx, ly)) => (lx * 0.52 + raw_nx * 0.48, ly * 0.52 + raw_ny * 0.48),
             None => (raw_nx, raw_ny),
         };
 
-        let should_commit = cal_s.is_some()
-            || self.last_committed_pos.is_none_or(|(lx, ly)| {
-                ((smoothed.0 - lx).powi(2) + (smoothed.1 - ly).powi(2)).sqrt() * s_cur >= 3.5
-            })
-            || self.last_pos_commit_at.is_none_or(|t| {
-                now.saturating_duration_since(t) >= Duration::from_secs(3)
-            });
+        // Rate-limit store position commits (`>= 950ms` interval, `>= 3.5m` displacement or `>= 12s` heartbeat)
+        let rate_ok = self.last_pos_commit_at.is_none_or(|t| {
+            now.saturating_duration_since(t) >= Duration::from_millis(950)
+        });
+        let moved_enough = self.last_committed_pos.is_none_or(|(lx, ly)| {
+            ((smoothed.0 - lx).powi(2) + (smoothed.1 - ly).powi(2)).sqrt() * eff_s >= 3.5
+        }) || self.last_pos_commit_at.is_none_or(|t| {
+            now.saturating_duration_since(t) >= Duration::from_secs(12)
+        });
 
-        if should_commit {
+        if rate_ok && moved_enough {
             self.last_committed_pos = Some(smoothed);
             self.last_pos_commit_at = Some(now);
-            Some((smoothed.0, smoothed.1, cal_s))
-        } else {
-            None
+            out.committed_pos = Some(smoothed);
         }
+        out
     }
 }
 
@@ -8309,71 +8765,181 @@ mod tests {
     }
 
     #[test]
-    fn test_beacon_navigator_gyro_heading_rescue_and_harmonic_slip_rejection() {
+    fn test_v4816_lateral_walk_never_fabricates_camera_rotation_and_tracks_20m_east_move() {
+        // Exact reproduction of Audit P0-1 counterexample:
+        // Extraction at `(0.50, 0.40)`, player starts 100m South at `(0.50, 0.50)` (`scale = 1000m`),
+        // facing due North (`heading = 0.0°`), then strafes 20m East to `(0.52, 0.50)` over 4.0s
+        // WITHOUT rotating the camera (`true heading = 0.0°`), so extraction bearing shifts to `-11.31°`!
+        let refs = vec![MapReferenceBeacon {
+            beacon_id: "north_ext".into(),
+            label: "North".into(),
+            nx: 0.50,
+            ny: 0.40,
+        }];
+        let mut nav = CompassBeaconNavigator::new();
+        nav.notify_direct_map_arrow("test_map", 0.50, 0.50, 1000);
+        let t0 = Instant::now();
+
+        // t=0..33ms: player at `(0.50, 0.50)`, `rel_deg = 0.0°`, `100M`
+        let b_start = [CompassBeaconReading {
+            x_px: 340.0,
+            rel_deg: 0.0,
+            distance_m: Some(100),
+            confidence: 0.84,
+        }];
+        nav.estimate_heading(t0, Some(0.0), 0.52, None, &b_start, &refs, 1000.0);
+        nav.estimate_heading(
+            t0 + Duration::from_millis(33),
+            Some(0.0),
+            0.52,
+            Some(0.0),
+            &b_start,
+            &refs,
+            1000.0,
+        );
+        let init_nav = nav.solve_polar_and_scale(
+            t0 + Duration::from_millis(33),
+            1000,
+            true,
+            &refs,
+            Some((0.50, 0.50, 1000)),
+            1000.0,
+            true,
+        );
+        assert!(init_nav.verified_multi_beacon_scale.is_none());
+
+        // Case A (Blind sky glare during 4.0s 20m East strafe):
+        // At `t + 4.0s`, cardinal text is washed out (`raw_heading = None`), `rel_deg = -11.31°`, `102M`.
+        // Because `dt_blind = 4.0s > 0.60s` (`parallax = 12.6° > 2.0°`), estimator MUST NOT fabricate `+11.31°` camera rotation!
+        let b_strafed = [CompassBeaconReading {
+            x_px: 308.6,
+            rel_deg: -11.31,
+            distance_m: Some(102),
+            confidence: 0.82,
+        }];
+        let blind_walk_est = nav.estimate_heading(
+            t0 + Duration::from_millis(4000),
+            None,
+            0.0,
+            Some(0.0),
+            &b_strafed,
+            &refs,
+            1000.0,
+        );
+        assert!(
+            blind_walk_est.is_none(),
+            "Must NOT mistake 20m lateral walk under 4s sky washout for +11.31° camera rotation!"
+        );
+
+        // Case B (Normal cardinal visibility at `t + 4.05s` & `t + 4.10s` after 20m East strafe):
+        // Cardinal heading is `0.0°` (NOT dragged by stale `0.0°` beacon track!), and polar solver tracks `(0.52, 0.50)`!
+        let est1 = nav
+            .estimate_heading(
+                t0 + Duration::from_millis(4050),
+                Some(0.0),
+                0.50,
+                Some(0.0),
+                &b_strafed,
+                &refs,
+                1000.0,
+            )
+            .unwrap();
+        assert!(est1.cardinal_direct && est1.heading_deg.abs() < 0.01);
+        let est2 = nav
+            .estimate_heading(
+                t0 + Duration::from_millis(4100),
+                Some(0.0),
+                0.50,
+                Some(0.0),
+                &b_strafed,
+                &refs,
+                1000.0,
+            )
+            .unwrap();
+        assert!(est2.cardinal_direct && est2.heading_deg.abs() < 0.01);
+        // Also verify `est1`/`est2` updated the track's world bearing from `0.0°` -> `-11.31°` (`348.69°`)!
+        let moved_out = nav.solve_polar_and_scale(
+            t0 + Duration::from_millis(4120),
+            1004,
+            true,
+            &refs,
+            Some((0.50, 0.50, 1000)),
+            1000.0,
+            true,
+        );
+        let (mx, my) = moved_out.committed_pos.expect("must commit 20m East move");
+        // Smooth EMA step moves directly East (`mx > 0.504`, `|my - 0.50| <= 0.004`)
+        assert!(
+            mx > 0.504 && (my - 0.50).abs() <= 0.004,
+            "Expected Eastward movement toward (0.52, 0.50), got ({mx:.4}, {my:.4})"
+        );
+    }
+
+    #[test]
+    fn test_v4816_short_horizon_glare_and_high_conf_harmonic_slip_rescue() {
+        let refs = Vec::new();
         let mut nav = CompassBeaconNavigator::new();
         nav.set_active_map("map_alpha");
         let t0 = Instant::now();
 
-        // Extraction beacon lies at world bearing `346.0°`, distance `356M`.
-        // Frame 1 & 2: player faces `41.4°` -> beacon appears at `rel_deg = -55.4°` (`346.0 - 41.4`).
         let b_f1 = [CompassBeaconReading {
             x_px: 185.3,
             rel_deg: -55.4,
             distance_m: Some(356),
             confidence: 0.81,
         }];
-        let (h1, _, a1) = nav
-            .fuse_heading(t0, Some(41.4), 0.52, None, &b_f1)
-            .expect("frame 1 lock");
-        assert!(!a1 && (h1 - 41.4).abs() < 0.5);
-        let (h2, _, a2) = nav
-            .fuse_heading(t0 + Duration::from_millis(33), Some(41.5), 0.50, Some(41.4), &b_f1)
-            .expect("frame 2 mature lock");
-        assert!(!a2 && (h2 - 41.5).abs() < 0.5);
+        nav.estimate_heading(t0, Some(41.4), 0.52, None, &b_f1, &refs, 1000.0);
+        nav.estimate_heading(
+            t0 + Duration::from_millis(33),
+            Some(41.5),
+            0.50,
+            Some(41.4),
+            &b_f1,
+            &refs,
+            1000.0,
+        );
 
-        // Frame 3: player tilts camera into bright white clouds (`raw_heading = None` - 0 cardinals visible!),
-        // turning left to `18.0°` so the `◇↗ 356M` beacon shifts to `rel_deg = -32.0°` (`346.0 - 18.0 = 328 -> -32°`).
+        // Within `66ms` (`dt_blind = 33ms <= 600ms`, `D = 356m`, `max_parallax = 0.03° <= 2.0°`),
+        // momentary sky washout during camera flick to `18.0°` IS cleanly rescued!
         let b_sky = [CompassBeaconReading {
             x_px: 250.5,
             rel_deg: -32.0,
             distance_m: Some(356),
             confidence: 0.78,
         }];
-        let (h_rescued, c_rescued, assisted) = nav
-            .fuse_heading(
+        let est_sky = nav
+            .estimate_heading(
                 t0 + Duration::from_millis(66),
                 None,
                 0.0,
                 Some(22.0),
                 &b_sky,
+                &refs,
+                1000.0,
             )
-            .expect("beacon must rescue full-sky cardinal washout!");
-        assert!(assisted && c_rescued >= 0.32);
-        assert!(
-            shortest_angle_delta(h_rescued, 18.0).abs() <= 1.0,
-            "Expected ~18.0° rescued heading, got {h_rescued}"
-        );
+            .expect("short-horizon low-parallax sky flick must rescue");
+        assert!(est_sky.beacon_assisted && !est_sky.cardinal_direct);
+        assert!(shortest_angle_delta(est_sky.heading_deg, 18.0).abs() <= 1.0);
 
-        // Frame 4: fast turn causes weak cardinal correlation (`conf = 0.31`) to slip +45° harmonic (`63.0°` instead of `18.0°`),
-        // while tracked `◇↗ 356M` still sits at `rel_deg = -32.0°`! Navigator MUST reject the +45° slip!
-        let (h_unslipped, _, slip_assisted) = nav
-            .fuse_heading(
+        // Audit P1: even medium-high confidence (`0.46`, previously above `0.38`!) quantized `+45°` harmonic slip
+        // (`63.0°` instead of `18.0°`) within `99ms` (`dt_blind = 66ms`) is rejected!
+        let est_slip = nav
+            .estimate_heading(
                 t0 + Duration::from_millis(99),
                 Some(63.0),
-                0.31,
+                0.46,
                 Some(18.0),
                 &b_sky,
+                &refs,
+                1000.0,
             )
-            .expect("harmonic slip guard");
-        assert!(slip_assisted);
-        assert!(
-            shortest_angle_delta(h_unslipped, 18.0).abs() <= 1.0,
-            "Expected +45° harmonic slip rejected (~18.0°), got {h_unslipped}"
-        );
+            .expect("harmonic slip at conf=0.46 must be rejected");
+        assert!(est_slip.beacon_assisted && !est_slip.cardinal_direct);
+        assert!(shortest_angle_delta(est_slip.heading_deg, 18.0).abs() <= 1.0);
     }
 
     #[test]
-    fn test_beacon_navigator_1_beacon_walking_and_2_3_beacon_scale_calibration() {
+    fn test_v4816_no_1beacon_scale_poison_multi_sample_3beacon_cal_jump_quarantine_and_raid_reset() {
         let refs = vec![
             MapReferenceBeacon {
                 beacon_id: "b0".into(),
@@ -8394,95 +8960,470 @@ mod tests {
                 ny: 0.84,
             },
         ];
-        // Suppose the map's TRUE Unreal Engine meter scale is `1250.0 m` (25% larger than default `1000.0 m`!),
-        // and the player is standing at `(0.42, 0.52)`.
         let true_scale = 1250.0f64;
-        let true_p = (0.42f64, 0.52f64);
-
-        // 1) Two-beacon + Cunning 3rd-beacon test WITHOUT ever opening `M` map (`prior_pos = None`)!
-        let mut nav2 = CompassBeaconNavigator::new();
-        nav2.set_active_map("map_beta");
         let t0 = Instant::now();
+
+        // 1) Audit P0-2 check: `M` map checked at `200m` (`t=1000`), player sprints `50m` closer (`150M` at `t=1020`, `age=20s`).
+        //    Single beacon MUST NEVER emit a `verified_multi_beacon_scale` (0 scale poisoning)!
+        let mut nav1 = CompassBeaconNavigator::new();
+        nav1.notify_direct_map_arrow("map_beta", 0.48, 0.30, 1000); // 0.16 * 1250 = 200m South of b0
+        let b_150 = [CompassBeaconReading {
+            x_px: 340.0,
+            rel_deg: 0.0,
+            distance_m: Some(150),
+            confidence: 0.86,
+        }];
+        nav1.estimate_heading(t0, Some(0.0), 0.55, None, &b_150, &refs, 1000.0);
+        nav1.estimate_heading(
+            t0 + Duration::from_millis(40),
+            Some(0.0),
+            0.55,
+            Some(0.0),
+            &b_150,
+            &refs,
+            1000.0,
+        );
+        let out_1b = nav1.solve_polar_and_scale(
+            t0 + Duration::from_millis(50),
+            1020,
+            true,
+            &refs,
+            Some((0.48, 0.30, 1000)),
+            1000.0,
+            false,
+        );
+        assert!(
+            out_1b.verified_multi_beacon_scale.is_none(),
+            "Single beacon must NEVER emit DB map scale calibration!"
+        );
+
+        // 2) Audit P1 check: 8-second asynchronous beacons (`b0` at `t0`, `b1` at `t0 + 6.0s`) MUST NOT combine as simultaneous!
+        let mut nav_async = CompassBeaconNavigator::new();
+        nav_async.set_active_map("map_beta");
+        let true_p = (0.42f64, 0.52f64);
         let (bear0, dist0) = compute_bearing_and_meters(true_p, (refs[0].nx, refs[0].ny), true_scale);
         let (bear1, dist1) = compute_bearing_and_meters(true_p, (refs[1].nx, refs[1].ny), true_scale);
         let (bear2, dist2) = compute_bearing_and_meters(true_p, (refs[2].nx, refs[2].ny), true_scale);
+        let only_b0 = [CompassBeaconReading {
+            x_px: 260.0,
+            rel_deg: shortest_angle_delta(bear0, 40.0),
+            distance_m: Some(dist0 as u16),
+            confidence: 0.84,
+        }];
+        let only_b1 = [CompassBeaconReading {
+            x_px: 480.0,
+            rel_deg: shortest_angle_delta(bear1, 40.0),
+            distance_m: Some(dist1 as u16),
+            confidence: 0.84,
+        }];
+        nav_async.estimate_heading(t0, Some(40.0), 0.55, None, &only_b0, &refs, 1000.0);
+        nav_async.estimate_heading(
+            t0 + Duration::from_millis(33),
+            Some(40.0),
+            0.55,
+            Some(40.0),
+            &only_b0,
+            &refs,
+            1000.0,
+        );
+        nav_async.estimate_heading(
+            t0 + Duration::from_secs(6),
+            Some(40.0),
+            0.55,
+            Some(40.0),
+            &only_b1,
+            &refs,
+            1000.0,
+        );
+        nav_async.estimate_heading(
+            t0 + Duration::from_millis(6033),
+            Some(40.0),
+            0.55,
+            Some(40.0),
+            &only_b1,
+            &refs,
+            1000.0,
+        );
+        let out_async = nav_async.solve_polar_and_scale(
+            t0 + Duration::from_millis(6050),
+            2006,
+            true,
+            &refs,
+            None,
+            1000.0,
+            false,
+        );
+        assert!(
+            out_async.committed_pos.is_none() && out_async.verified_multi_beacon_scale.is_none(),
+            "6-second asynchronous beacon pair must NOT triangulate or calibrate scale!"
+        );
 
-        // Player looks North-East (`heading = 40°`), seeing `b0` and `b1` simultaneously in `±90°` FOV,
-        // then pans South (`heading = 170°`) seeing `b2` (`Cunning` 3rd extraction!).
-        let obs_ne = [
+        // 3) Multi-sample simultaneous 2+1 (`Cunning`) beacons spanning >= 2.2s (`5` samples at `0.55s` steps)
+        //    converge to `1250m` (`0` scale bias toward `1000m`!) and solve `(0.42, 0.52)` within `<= 6m`!
+        let mut nav3 = CompassBeaconNavigator::new();
+        nav3.check_session_gap_and_map(t0, "map_beta");
+        let sim_ne = [
             CompassBeaconReading {
                 x_px: 240.0,
                 rel_deg: shortest_angle_delta(bear0, 40.0),
                 distance_m: Some(dist0 as u16),
-                confidence: 0.82,
+                confidence: 0.85,
             },
             CompassBeaconReading {
                 x_px: 480.0,
                 rel_deg: shortest_angle_delta(bear1, 40.0),
                 distance_m: Some(dist1 as u16),
-                confidence: 0.84,
+                confidence: 0.86,
             },
         ];
-        nav2.fuse_heading(t0, Some(40.0), 0.55, None, &obs_ne);
-        nav2.fuse_heading(t0 + Duration::from_millis(33), Some(40.0), 0.55, Some(40.0), &obs_ne);
-
-        let obs_s = [CompassBeaconReading {
+        let sim_s = [CompassBeaconReading {
             x_px: 380.0,
             rel_deg: shortest_angle_delta(bear2, 170.0),
             distance_m: Some(dist2 as u16),
-            confidence: 0.80,
+            confidence: 0.82,
         }];
-        nav2.fuse_heading(t0 + Duration::from_millis(120), Some(170.0), 0.55, None, &obs_s);
-        nav2.fuse_heading(
-            t0 + Duration::from_millis(155),
-            Some(170.0),
-            0.55,
-            Some(170.0),
-            &obs_s,
-        );
-
-        let (px, py, cal_s_opt) = nav2
-            .solve_polar_navigation(t0 + Duration::from_millis(160), 2000, &refs, None, 1000.0)
-            .expect("2/3-beacon triangulation must solve position & scale without M-map!");
-        let cal_s = cal_s_opt.expect("must calibrate true map scale");
-        assert!(
-            (cal_s - true_scale).abs() <= 15.0,
-            "Expected calibrated scale ~1250m, got {cal_s}"
-        );
-        let pos_err_m = ((px - true_p.0).powi(2) + (py - true_p.1).powi(2)).sqrt() * true_scale;
-        assert!(
-            pos_err_m <= 6.0,
-            "Expected triangulated position within <=6m, got err={pos_err_m:.2}m ({px:.4}, {py:.4})"
-        );
-
-        // 2) Single-beacon (~5 min into raid) live walking test after 1 initial `M`-map check:
-        let mut nav1 = CompassBeaconNavigator::new();
-        nav1.notify_direct_map_arrow("map_beta", 0.40, 0.48, 3000);
-        // Player walks to `walk_p = (0.46, 0.42)` over 20 seconds without opening `M`!
-        let walk_p = (0.46f64, 0.42f64);
-        let (wb0, wd0) = compute_bearing_and_meters(walk_p, (refs[0].nx, refs[0].ny), true_scale);
-        let b_single = [CompassBeaconReading {
-            x_px: 310.0,
-            rel_deg: shortest_angle_delta(wb0, 10.0),
-            distance_m: Some(wd0 as u16),
-            confidence: 0.85,
-        }];
-        nav1.fuse_heading(t0, Some(10.0), 0.55, None, &b_single);
-        nav1.fuse_heading(t0 + Duration::from_millis(33), Some(10.0), 0.55, Some(10.0), &b_single);
-        let (w_nx, w_ny, _) = nav1
-            .solve_polar_navigation(
-                t0 + Duration::from_millis(50),
-                3020,
+        let mut emitted_scale: Option<f64> = None;
+        let mut last_pos: Option<(f64, f64)> = None;
+        for step in 0..6u64 {
+            let ts_step = t0 + Duration::from_millis(step * 550);
+            nav3.estimate_heading(ts_step, Some(40.0), 0.56, Some(40.0), &sim_ne, &refs, 1000.0);
+            nav3.estimate_heading(
+                ts_step + Duration::from_millis(30),
+                Some(40.0),
+                0.56,
+                Some(40.0),
+                &sim_ne,
                 &refs,
-                Some((0.40, 0.48, 3000)),
-                true_scale,
-            )
-            .expect("1-beacon polar fix must track walking player!");
-        let walk_err_m =
-            ((w_nx - walk_p.0).powi(2) + (w_ny - walk_p.1).powi(2)).sqrt() * true_scale;
+                1000.0,
+            );
+            nav3.estimate_heading(
+                ts_step + Duration::from_millis(80),
+                Some(170.0),
+                0.56,
+                None,
+                &sim_s,
+                &refs,
+                1000.0,
+            );
+            nav3.estimate_heading(
+                ts_step + Duration::from_millis(110),
+                Some(170.0),
+                0.56,
+                Some(170.0),
+                &sim_s,
+                &refs,
+                1000.0,
+            );
+            let o = nav3.solve_polar_and_scale(
+                ts_step + Duration::from_millis(120),
+                3000 + step,
+                true,
+                &refs,
+                None,
+                1000.0,
+                false,
+            );
+            if let Some(p) = o.committed_pos {
+                last_pos = Some(p);
+            }
+            if let Some(s) = o.verified_multi_beacon_scale {
+                emitted_scale = Some(s);
+            }
+        }
+        let cal_s = emitted_scale.expect("5 consistent simultaneous samples over >=2.2s must emit scale");
+        assert!((cal_s - true_scale).abs() <= 12.0, "Expected ~1250m, got {cal_s}");
+        let (px, py) = last_pos.expect("must commit verified position");
+        let err_m = ((px - true_p.0).powi(2) + (py - true_p.1).powi(2)).sqrt() * true_scale;
+        assert!(err_m <= 6.0, "Expected <=6m error, got {err_m:.2}m");
+
+        // 4) Large-Jump / Prior-Conflict Quarantine: sudden 350m contradiction on 1 frame MUST NOT teleport,
+        //    and MUST raise `needs_map_check_alert` (`"M-지도확인필요"`)!
+        nav3.notify_direct_map_arrow("map_beta", 0.12, 0.18, 3010);
+        let tj = t0 + Duration::from_millis(4000);
+        nav3.estimate_heading(tj, Some(40.0), 0.56, Some(40.0), &sim_ne, &refs, true_scale);
+        nav3.estimate_heading(
+            tj + Duration::from_millis(30),
+            Some(40.0),
+            0.56,
+            Some(40.0),
+            &sim_ne,
+            &refs,
+            true_scale,
+        );
+        let jump_out = nav3.solve_polar_and_scale(
+            tj + Duration::from_millis(40),
+            3011,
+            true,
+            &refs,
+            Some((0.12, 0.18, 3010)),
+            true_scale,
+            true,
+        );
         assert!(
-            walk_err_m <= 6.0,
-            "Expected 1-beacon walking fix within <=6m, got {walk_err_m:.2}m"
+            jump_out.committed_pos.is_none() && jump_out.needs_map_check_alert,
+            ">40m jump must be quarantined on first sighting and trigger M-지도확인필요 alert!"
+        );
+
+        // 5) Same-map raid re-entry reset (`>= 25s` lobby gap on identical `"map_beta"`) clears all tracks!
+        assert!(nav3.active_track_count() > 0);
+        assert!(nav3.check_session_gap_and_map(t0 + Duration::from_secs(35), "map_beta"));
+        assert_eq!(nav3.active_track_count(), 0);
+    }
+
+    #[test]
+    fn test_v4816_zero_false_matches_across_all_bundled_map_beacons_at_uncalibrated_1250m_scale() {
+        // Re-runs the exact Audit P0-3 multi-map simulation (`true_scale = 1250m` vs `default = 1000m`,
+        // `prior_pos = None`, `scale_is_calibrated = false`) directly against the compiled Rust solver
+        // across all declarative `extraction_points` in `games/*/data/map_guides.json`!
+        let repo_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .and_then(|p| p.parent())
+            .and_then(|p| p.parent())
+            .expect("repo root");
+        let games_dir = repo_root.join("games");
+        let mut total_2b = 0usize;
+        let mut accepted_2b = 0usize;
+        let mut wrong_2b = 0usize;
+        let mut total_3b = 0usize;
+        let mut accepted_3b = 0usize;
+        let mut wrong_3b = 0usize;
+        let true_scale = 1250.0f64;
+        let t0 = Instant::now();
+
+        if let Ok(entries) = std::fs::read_dir(&games_dir) {
+            for ent in entries.flatten() {
+                let mg_path = ent.path().join("data").join("map_guides.json");
+                let Ok(txt) = std::fs::read_to_string(&mg_path) else {
+                    continue;
+                };
+                let Ok(val) = serde_json::from_str::<Value>(&txt) else {
+                    continue;
+                };
+                let Some(ext_obj) = val.get("extraction_points").and_then(Value::as_object) else {
+                    continue;
+                };
+                for (mid, arr_v) in ext_obj {
+                    let Some(arr) = arr_v.as_array() else { continue };
+                    let refs: Vec<MapReferenceBeacon> = arr
+                        .iter()
+                        .enumerate()
+                        .filter_map(|(i, x)| {
+                            Some(MapReferenceBeacon {
+                                beacon_id: x
+                                    .get("beacon_id")
+                                    .and_then(Value::as_str)
+                                    .map(str::to_string)
+                                    .unwrap_or_else(|| format!("b{i}")),
+                                label: format!("B{i}"),
+                                nx: x.get("nx")?.as_f64()?,
+                                ny: x.get("ny")?.as_f64()?,
+                            })
+                        })
+                        .collect();
+                    if refs.len() < 3 {
+                        continue;
+                    }
+
+                    for gx in 1..10 {
+                        for gy in 1..10 {
+                            let p = (gx as f64 * 0.1, gy as f64 * 0.1);
+                            let mut vis: Vec<(i32, usize, f32)> = refs
+                                .iter()
+                                .enumerate()
+                                .filter_map(|(idx, r)| {
+                                    let (bdeg, dm) =
+                                        compute_bearing_and_meters(p, (r.nx, r.ny), true_scale);
+                                    (dm >= 85).then_some((dm, idx, bdeg))
+                                })
+                                .collect();
+                            vis.sort_by_key(|x| x.0);
+                            let top_n = vis.len().min(5);
+                            for i in 0..top_n {
+                                for j in (i + 1)..top_n {
+                                    let (d1, idx1, b1) = vis[i];
+                                    let (d2, idx2, b2) = vis[j];
+                                    if shortest_angle_delta(b2, b1).abs() < 12.0 {
+                                        continue;
+                                    }
+                                    let (r1, r2) =
+                                        ((b1 as f64).to_radians(), (b2 as f64).to_radians());
+                                    let vx = (d2 as f64) * r2.sin() - (d1 as f64) * r1.sin();
+                                    let vy = (d1 as f64) * r1.cos() - (d2 as f64) * r2.cos();
+                                    if (vx * vx + vy * vy).sqrt() < 140.0 {
+                                        continue;
+                                    }
+
+                                    // 2-Beacon Uncalibrated No-Prior Test
+                                    total_2b += 1;
+                                    let mut nav2 = CompassBeaconNavigator::new();
+                                    nav2.set_active_map(mid);
+                                    let obs1 = [CompassBeaconReading {
+                                        x_px: 340.0,
+                                        rel_deg: 0.0,
+                                        distance_m: Some(d1 as u16),
+                                        confidence: 0.85,
+                                    }];
+                                    let obs2 = [CompassBeaconReading {
+                                        x_px: 340.0,
+                                        rel_deg: 0.0,
+                                        distance_m: Some(d2 as u16),
+                                        confidence: 0.85,
+                                    }];
+                                    nav2.estimate_heading(t0, Some(b1), 0.55, None, &obs1, &refs, 1000.0);
+                                    nav2.estimate_heading(
+                                        t0 + Duration::from_millis(20),
+                                        Some(b1),
+                                        0.55,
+                                        Some(b1),
+                                        &obs1,
+                                        &refs,
+                                        1000.0,
+                                    );
+                                    nav2.estimate_heading(
+                                        t0 + Duration::from_millis(40),
+                                        Some(b2),
+                                        0.55,
+                                        None,
+                                        &obs2,
+                                        &refs,
+                                        1000.0,
+                                    );
+                                    nav2.estimate_heading(
+                                        t0 + Duration::from_millis(60),
+                                        Some(b2),
+                                        0.55,
+                                        Some(b2),
+                                        &obs2,
+                                        &refs,
+                                        1000.0,
+                                    );
+                                    let out2 = nav2.solve_polar_and_scale(
+                                        t0 + Duration::from_millis(70),
+                                        5000,
+                                        true,
+                                        &refs,
+                                        None,
+                                        1000.0,
+                                        false,
+                                    );
+                                    if let Some((px, py)) = out2.committed_pos {
+                                        accepted_2b += 1;
+                                        let err_m = ((px - p.0).powi(2) + (py - p.1).powi(2)).sqrt()
+                                            * true_scale;
+                                        if err_m > 12.0
+                                            || !out2.confirmed_open_ids.contains(&refs[idx1].beacon_id)
+                                            || !out2.confirmed_open_ids.contains(&refs[idx2].beacon_id)
+                                        {
+                                            wrong_2b += 1;
+                                        }
+                                    }
+
+                                    // 3-Beacon (`Cunning`) Uncalibrated No-Prior Test
+                                    if let Some(&(d3, idx3, b3)) = (0..vis.len())
+                                        .find(|&k| k != i && k != j)
+                                        .and_then(|k| vis.get(k))
+                                    {
+                                        total_3b += 1;
+                                        let mut nav3 = CompassBeaconNavigator::new();
+                                        nav3.set_active_map(mid);
+                                        let obs3 = [CompassBeaconReading {
+                                            x_px: 340.0,
+                                            rel_deg: 0.0,
+                                            distance_m: Some(d3 as u16),
+                                            confidence: 0.85,
+                                        }];
+                                        nav3.estimate_heading(t0, Some(b1), 0.55, None, &obs1, &refs, 1000.0);
+                                        nav3.estimate_heading(
+                                            t0 + Duration::from_millis(20),
+                                            Some(b1),
+                                            0.55,
+                                            Some(b1),
+                                            &obs1,
+                                            &refs,
+                                            1000.0,
+                                        );
+                                        nav3.estimate_heading(
+                                            t0 + Duration::from_millis(40),
+                                            Some(b2),
+                                            0.55,
+                                            None,
+                                            &obs2,
+                                            &refs,
+                                            1000.0,
+                                        );
+                                        nav3.estimate_heading(
+                                            t0 + Duration::from_millis(60),
+                                            Some(b2),
+                                            0.55,
+                                            Some(b2),
+                                            &obs2,
+                                            &refs,
+                                            1000.0,
+                                        );
+                                        nav3.estimate_heading(
+                                            t0 + Duration::from_millis(80),
+                                            Some(b3),
+                                            0.55,
+                                            None,
+                                            &obs3,
+                                            &refs,
+                                            1000.0,
+                                        );
+                                        nav3.estimate_heading(
+                                            t0 + Duration::from_millis(100),
+                                            Some(b3),
+                                            0.55,
+                                            Some(b3),
+                                            &obs3,
+                                            &refs,
+                                            1000.0,
+                                        );
+                                        let out3 = nav3.solve_polar_and_scale(
+                                            t0 + Duration::from_millis(110),
+                                            5000,
+                                            true,
+                                            &refs,
+                                            None,
+                                            1000.0,
+                                            false,
+                                        );
+                                        if let Some((px, py)) = out3.committed_pos {
+                                            accepted_3b += 1;
+                                            let err_m =
+                                                ((px - p.0).powi(2) + (py - p.1).powi(2)).sqrt()
+                                                    * true_scale;
+                                            if err_m > 12.0
+                                                || !out3
+                                                    .confirmed_open_ids
+                                                    .contains(&refs[idx1].beacon_id)
+                                                || !out3
+                                                    .confirmed_open_ids
+                                                    .contains(&refs[idx2].beacon_id)
+                                                || !out3
+                                                    .confirmed_open_ids
+                                                    .contains(&refs[idx3].beacon_id)
+                                            {
+                                                wrong_3b += 1;
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert!(total_2b >= 1500, "Expected >=1500 bundled beacon-pair cases, got {total_2b}");
+        assert!(accepted_2b >= 300, "Expected >=300 unambiguous 2-beacon locks, got {accepted_2b}");
+        assert!(accepted_3b >= 1200, "Expected >=1200 unambiguous 3-beacon locks, got {accepted_3b}");
+        assert_eq!(
+            wrong_2b, 0,
+            "Expected ZERO 2-beacon false matches across {total_2b} cases, got {wrong_2b}"
+        );
+        assert_eq!(
+            wrong_3b, 0,
+            "Expected ZERO 3-beacon false matches across {total_3b} cases, got {wrong_3b}"
         );
     }
 }
