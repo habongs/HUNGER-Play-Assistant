@@ -780,8 +780,9 @@ export async function renderSettingsDrawer({
             <select id="set-compositor-backend" class="select-input" style="margin-top:4px; width:100%">
               ${(ov.compositor_backend_options || [
                 { key: "auto", label: "GPU DirectComposition + D3D11 (권장)" },
-                { key: "dcomp_d3d11", label: "GPU DirectComposition 강제" },
-                { key: "gdi_layered", label: "GDI Layered 호환 모드 (A/B 비교용)" },
+                { key: "dcomp_d3d11", label: "GPU DirectComposition 강제 (WS_EX_LAYERED 제외)" },
+                { key: "dcomp_layered", label: "GPU DirectComposition + WS_EX_LAYERED (커널 클릭통과 A/B용)" },
+                { key: "gdi_layered", label: "GDI Layered 호환 모드 (UpdateLayeredWindow A/B용)" },
               ])
                 .map(
                   (opt) =>
@@ -794,9 +795,13 @@ export async function renderSettingsDrawer({
             상단 나침반 캡처 백엔드
             <select id="set-capture-backend" class="select-input" style="margin-top:4px; width:100%">
               ${(ov.capture_backend_options || [
-                { key: "auto", label: "GPU DXGI Desktop Duplication (권장)" },
-                { key: "dxgi_duplication", label: "DXGI Duplication 우선" },
-                { key: "gdi_bitblt", label: "GDI BitBlt 호환 모드 (A/B 비교용)" },
+                { key: "auto", label: "GPU DXGI Desktop Duplication (기본 · 즉시 반환)" },
+                { key: "dxgi_duplication", label: "DXGI Duplication (즉시 ReleaseFrame)" },
+                { key: "dxgi_duplication_hold", label: "DXGI Duplication (MS 권장: 다음 획득 직전 ReleaseFrame)" },
+                { key: "dxgi_acquire_only", label: "DXGI 진단: 획득·반환만 (GPU 복사·Map 생략)" },
+                { key: "dxgi_copy_no_map", label: "DXGI 진단: GPU 영역 복사까지만 (CPU Map 생략)" },
+                { key: "gdi_bitblt", label: "GDI BitBlt 바탕화면 DC (A/B 비교용)" },
+                { key: "gdi_window_dc", label: "GDI BitBlt 게임 창 DC (GetDC(hwnd) A/B 비교용)" },
               ])
                 .map(
                   (opt) =>
@@ -817,18 +822,30 @@ export async function renderSettingsDrawer({
             hudDiag?.telemetry
               ? `<div id="hud-self-profiler-box" style="padding:8px 10px; margin-bottom:10px; border-radius:8px; background:var(--bg-1); border:1px solid var(--border)">
                   <div class="row-between" style="margin-bottom:5px; gap:6px; flex-wrap:wrap">
-                    <strong style="font-size:11.5px; color:var(--text-0)">📊 HUD 자가 성능 프로파일러</strong>
-                    <span class="mono" style="font-size:10.5px; color:var(--green)">${esc(hudDiag.telemetry.governor_state || "nominal")} (${hudDiag.telemetry.compass_poll_ms ?? 32}ms)</span>
+                    <strong style="font-size:11.5px; color:var(--text-0)">📊 HUD 자가 성능 프로파일러 (v4.8.21 비겹침 P99)</strong>
+                    <span class="mono" style="font-size:10.5px; color:var(--green)">${esc(hudDiag.telemetry.governor_state || "nominal")} (${hudDiag.telemetry.compass_poll_ms ?? 33}ms)</span>
                   </div>
-                  <div class="muted mono" id="hud-prof-stats" style="font-size:11px; line-height:1.5; margin-bottom:7px">
+                  <div class="muted mono" id="hud-prof-stats" style="font-size:11px; line-height:1.55; margin-bottom:7px">
                     합성: <strong style="color:var(--green)">${esc(hudDiag.telemetry.compositor_backend || "dcomp_d3d11")}</strong> ·
                     캡처: <strong style="color:var(--accent)">${esc(hudDiag.telemetry.capture_backend || "dxgi_duplication")}</strong> ·
+                    DXGI세션: <strong>${hudDiag.telemetry.dxgi_duplication_active ? (hudDiag.telemetry.dxgi_holding_frame ? "ON(Hold)" : "ON") : "OFF"}</strong> ·
                     모드: <strong>${esc(hudDiag.hud_diag_mode || "full")}</strong><br/>
-                    캡처 ${hudDiag.telemetry.compass_capture_us ?? 0}µs · 검출 ${hudDiag.telemetry.compass_detect_us ?? 0}µs · 렌더 ${hudDiag.telemetry.compass_render_us ?? 0}µs · 제출 ${hudDiag.telemetry.compass_submit_us ?? 0}µs (EMA ${hudDiag.telemetry.compass_ema_total_us ?? 0}µs)<br/>
-                    DXGI 생략 ${hudDiag.telemetry.compass_dxgi_unchanged_skips ?? 0}회 · 페이스 생략 ${hudDiag.telemetry.compass_rate_limited_skips ?? 0}회 · 가버너 절전 ${hudDiag.telemetry.governor_throttle_count ?? 0}회
+                    최근(µs): 캡처 ${hudDiag.telemetry.compass_capture_us ?? 0} · 검출 ${hudDiag.telemetry.compass_detect_us ?? 0} · 렌더 ${hudDiag.telemetry.compass_render_us ?? 0} · 제출 ${hudDiag.telemetry.compass_submit_us ?? 0} · E2E ${hudDiag.telemetry.compass_e2e_last_us ?? 0}<br/>
+                    P99(µs): 캡처 ${hudDiag.telemetry.compass_capture_p99_us ?? 0}(${hudDiag.telemetry.compass_capture_samples ?? 0}건) · 검출 ${hudDiag.telemetry.compass_detect_p99_us ?? 0} · 렌더 ${hudDiag.telemetry.compass_render_p99_us ?? 0} · 제출 ${hudDiag.telemetry.compass_submit_p99_us ?? 0} · E2E ${hudDiag.telemetry.compass_e2e_p99_us ?? 0}<br/>
+                    업로드 ${hudDiag.telemetry.compass_sprite_uploads ?? 0} · 이동 ${hudDiag.telemetry.compass_sprite_moves ?? 0} · Commit ${hudDiag.telemetry.compass_dcomp_commits ?? 0} · DXGI생략 ${hudDiag.telemetry.compass_dxgi_unchanged_skips ?? 0} · 절전 ${hudDiag.telemetry.governor_throttle_count ?? 0}
+                  </div>
+                  <div style="display:flex; gap:12px; flex-wrap:wrap; margin-bottom:7px; font-size:11px">
+                    <label style="display:flex; align-items:center; gap:5px; cursor:pointer">
+                      <input type="checkbox" id="chk-hud-diag-beacon" ${hudDiag.telemetry.beacon_detect_enabled !== false ? "checked" : ""} />
+                      <span>탈출구 비콘(◇↗+###M) 판독</span>
+                    </label>
+                    <label style="display:flex; align-items:center; gap:5px; cursor:pointer">
+                      <input type="checkbox" id="chk-hud-diag-polar" ${hudDiag.telemetry.polar_calibration_enabled !== false ? "checked" : ""} />
+                      <span>극좌표 위치·축척 자동보정</span>
+                    </label>
                   </div>
                   <div class="chip-row" style="gap:4px; flex-wrap:wrap">
-                    ${["full", "off", "capture_only", "render_only", "compass_only"]
+                    ${["full", "off", "capture_only", "detect_only", "render_static", "render_only", "compass_only"]
                       .map(
                         (m) =>
                           `<button type="button" class="btn ${(hudDiag.hud_diag_mode || "full") === m ? "btn-primary" : "btn-ghost"} btn-sm" data-hud-diag-mode="${m}" style="font-size:10.5px; padding:2px 7px">${m}</button>`
@@ -945,6 +962,24 @@ export async function renderSettingsDrawer({
           toast(err.message, "err");
         }
       });
+    });
+    document.getElementById("chk-hud-diag-beacon")?.addEventListener("change", async (ev) => {
+      try {
+        await api.setHudDiagnostics({ beacon_detect_enabled: Boolean(ev.target.checked), reset_counters: true });
+        toast(`탈출구 비콘 판독: ${ev.target.checked ? "ON" : "OFF"}`);
+        await reopenSelf();
+      } catch (err) {
+        toast(err.message, "err");
+      }
+    });
+    document.getElementById("chk-hud-diag-polar")?.addEventListener("change", async (ev) => {
+      try {
+        await api.setHudDiagnostics({ polar_calibration_enabled: Boolean(ev.target.checked), reset_counters: true });
+        toast(`극좌표 위치·축척 자동보정: ${ev.target.checked ? "ON" : "OFF"}`);
+        await reopenSelf();
+      } catch (err) {
+        toast(err.message, "err");
+      }
     });
     document.getElementById("btn-hud-trigger-peek")?.addEventListener("click", async () => {
       try {

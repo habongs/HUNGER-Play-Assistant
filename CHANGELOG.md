@@ -1,5 +1,22 @@
 # 변경 이력
 
+## v4.8.21-native (`PlayAssistant-4.8.20-HUD` 상단 HUD 프레임 드랍 개발 인계 1~5번 전수 구현: DXGI 지연 `ReleaseFrame` 및 하위 단계 분리 · 정적/이동·`WS_EX_LAYERED` 합성 분리 · `detect_only` 모드 및 비콘/위치보정 독립 토글 · 비겹침 단계별 `P50/P95/P99`/E2E 계측 · 회전 추종 지연 단축) — 2026-12-29
+
+- **[1. 화면 복제 경로 하위 단계 분리 & Microsoft 권장 지연 `ReleaseFrame`] (`native_engine/crates/pa-capture/src/{dxgi.rs,lib.rs}`, `native_engine/crates/pa-app/src/{overlay_runtime.rs,http_api.rs}`)**:
+  - `DxgiRoiCapturer`에 `DxgiReleasePolicy::BeforeNextAcquire`(`dxgi_duplication_hold`)를 추가해 `CopySubresourceRegion` 직후 `ID3D11Texture2D` 참조만 즉시 해제하고 복제 프레임 잠금은 다음 `AcquireNextFrame` 직전까지 유지(유휴 `<=200ms`·모드 전환·오류·`reset()`·`Drop` 시 즉시 `ReleaseFrame()` 보장)하여 33~66ms 대기 구간 동안 OS의 매 프레임 바탕화면 복사 비용을 줄일 수 있는 시험군을 마련했습니다.
+  - 기존 즉시 반환(`dxgi_duplication`), 획득·반환 단독(`dxgi_acquire_only`), GPU 복사 단독(`dxgi_copy_no_map`), 바탕화면 GDI(`gdi_bitblt`), 게임 창 클라이언트 DC(`gdi_window_dc`)를 분리해 병목 지점을 즉시 특정할 수 있게 했습니다.
+- **[2. 합성 경로 및 정적/이동 표시 분리] (`native_engine/crates/pa-compositor/src/{dcomp.rs,lib.rs}`, `native_engine/crates/pa-app/src/overlay_runtime.rs`)**:
+  - `DCompSpriteLayer` 및 `DCompLayer`의 `DComposition::Commit()` 횟수(`compass_dcomp_commits`)를 `uploads`·`moves`와 독립 집계하고, `dcomp_d3d11`(`WS_EX_LAYERED` 제외)·`dcomp_layered`(`WS_EX_LAYERED` 포함 커널 클릭통과)·`gdi_layered` 백엔드를 런타임 전환 가능하도록 확장했습니다.
+  - 회전 표시(`render_only`, `24°/s`) 외에 고정 방위에서 실제 다중 마커 스프라이트 평면만 유지하는 정적 표시(`render_static`, 초기 업로드 후 `0 Commit`) 진단 모드를 추가했습니다.
+- **[3. `detect_only` 진단 모드 및 비콘·극좌표 보정 독립 토글 + 적분영상/무분기 SIMD 최적화] (`native_engine/crates/pa-vision/src/compass.rs`, `native_engine/crates/pa-app/src/{http_api.rs,overlay_runtime.rs}`, `web_ui/settings_drawer.js`)**:
+  - 동일 폴링 주기에서 캡처·방위 판독만 수행하고 HUD 표시를 완전 차단하는 `detect_only` 모드를 추가하고, `capture_only`/`detect_only`에서도 `compass_visible=false` 및 폴링·백엔드 상태가 매 틱 정확히 갱신되도록 수정했습니다.
+  - 탈출구 비콘(`◇↗+###M`) 판독(`beacon_detect_enabled`)과 극좌표 위치·축척 자동보정(`polar_calibration_enabled`)을 독립적으로 켜고 끌 수 있게 하고, 비콘 탐색에 `f64` 적분영상 `O(1)` 에너지 사전 게이트와 글리프 상관 루프의 무분기 SIMD 벡터화를 적용했습니다.
+- **[4. 렌더·제출 중복 집계 제거 & 단조 `job_seq` 기반 단계별 `P50/P95/P99`·E2E 계측] (`native_engine/crates/pa-app/src/overlay_runtime.rs`, `tools/record_hud_diag.py`)**:
+  - 스프라이트 캐시 미스 클로저의 CPU 래스터라이징 시간을 `submit_us`에서 차감해 `render_us`와 `submit_us`의 중복 집계를 완전 제거했습니다.
+  - 캡처 작업마다 단조 `job_seq`와 `captured_at` 시각을 부여해 `capture`·`detect`·`e2e_capture_to_submit`을 작업당 1회씩만 집계(60Hz 보간 제출에서 이전 캡처 비용 재합산 제거)하고, 5개 단계별 `samples / last / p50 / p95 / p99 / max (µs)`를 메모리에 기록하며 기존 `record_hud.py` 호환 기록 도구 `tools/record_hud_diag.py`를 추가했습니다.
+- **[5. 상단 나침반 자체 추종 지연 단축] (`native_engine/crates/pa-app/src/overlay_runtime.rs`)**:
+  - 각도 변화량에 따른 속도 적응형 보간 이득(`k = 26 → 66`)을 적용해 정지 중 미세 떨림 억제력을 유지하면서 카메라 회전 시 90% 계단 응답 시간을 이론상 `~89ms`에서 `~35ms` 수준으로 단축했습니다.
+
 ## v4.8.20-native (`v4.8.18` 독립 코드 리뷰 후속 안정화: `[P0]` 안전 주머니 신뢰도·수량 OCR 불확실성 종단 관리 · `[P1]` 개인 목표·잠금 보유 보호↔외부 추가 획득 우선순위 분리 · `[P1]` 레거시 창고 DB 보수적 신뢰도 판정 및 복원 — `T26`~`T32` 수정 전 실패/수정 후 통과 및 `T01`~`T25` 재검증) — 2026-12-29
 
 - **[P0] 안전 주머니(`Safe Pocket`) 창고 동급 신뢰도 관리 및 수량 OCR 불확실성 보존 (`native_engine/crates/pa-db/src/{recommend.rs,store.rs,lib.rs}`, `native_engine/crates/pa-app/src/overlay_runtime.rs`, `docs/validation/v4.8.20/README.md`)**:

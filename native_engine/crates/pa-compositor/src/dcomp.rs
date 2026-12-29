@@ -120,11 +120,20 @@ pub struct DCompLayer {
     pub uploaded_seq: u64,
     pub uploads: u64,
     pub moves: u64,
+    pub commits: u64,
     scaled_scratch: Vec<u8>,
 }
 
 impl DCompLayer {
     pub unsafe fn create(ctx: &DCompContext, layer_id: &str) -> Result<Self, String> {
+        Self::create_with_layered_flag(ctx, layer_id, layer_needs_2d_wheel_passthrough(layer_id))
+    }
+
+    pub unsafe fn create_with_layered_flag(
+        ctx: &DCompContext,
+        layer_id: &str,
+        include_ws_ex_layered: bool,
+    ) -> Result<Self, String> {
         let cls: Vec<u16> = OsStr::new("STATIC")
             .encode_wide()
             .chain(core::iter::once(0))
@@ -134,15 +143,14 @@ impl DCompLayer {
             .chain(core::iter::once(0))
             .collect();
         // Pure `WS_EX_NOREDIRECTIONBITMAP` for 3D non-interactive HUDs (`compass_hud`, `hotkey_hud`)
-        // to preserve Hardware MPO / Independent Flip over DX12; include `WS_EX_LAYERED` ONLY on
-        // 2D cursor-visible overlays (`full_slot`, `hover_*`, `map_*`, etc.) where mouse wheel
-        // and cursor pass-through across inventory grids is required.
+        // to preserve Hardware MPO / Independent Flip over DX12; include `WS_EX_LAYERED` on 2D
+        // cursor-visible overlays (or when `dcomp_layered` A/B mode explicitly tests win32k click-through).
         let mut ex_style = WS_EX_NOACTIVATE
             | WS_EX_NOREDIRECTIONBITMAP
             | WS_EX_TOOLWINDOW
             | WS_EX_TRANSPARENT
             | WS_EX_TOPMOST;
-        if layer_needs_2d_wheel_passthrough(layer_id) {
+        if include_ws_ex_layered {
             ex_style |= WS_EX_LAYERED;
         }
         let hwnd = CreateWindowExW(
@@ -195,6 +203,7 @@ impl DCompLayer {
             uploaded_seq: 0,
             uploads: 0,
             moves: 0,
+            commits: 0,
             scaled_scratch: Vec::new(),
         })
     }
@@ -326,6 +335,7 @@ impl DCompLayer {
             self.opacity = opacity;
             self.uploaded_seq = seq;
             self.uploads += 1;
+            self.commits += 1;
         }
 
         if visible && !self.visible {
@@ -440,10 +450,20 @@ pub struct DCompSpriteLayer {
     pub applied_affinity: u32,
     pub uploads: u64,
     pub moves: u64,
+    pub commits: u64,
+    pub force_ws_ex_layered: bool,
 }
 
 impl DCompSpriteLayer {
     pub unsafe fn create(ctx: &DCompContext, layer_id: &str) -> Result<Self, String> {
+        Self::create_with_layered_flag(ctx, layer_id, layer_needs_2d_wheel_passthrough(layer_id))
+    }
+
+    pub unsafe fn create_with_layered_flag(
+        ctx: &DCompContext,
+        layer_id: &str,
+        include_ws_ex_layered: bool,
+    ) -> Result<Self, String> {
         let cls: Vec<u16> = OsStr::new("STATIC")
             .encode_wide()
             .chain(core::iter::once(0))
@@ -452,13 +472,13 @@ impl DCompSpriteLayer {
             .encode_wide()
             .chain(core::iter::once(0))
             .collect();
-        // Pure DirectComposition MPO window (NO `WS_EX_LAYERED`!)
+        // Pure DirectComposition MPO window (NO `WS_EX_LAYERED` by default; optional in `dcomp_layered` A/B mode)
         let mut ex_style = WS_EX_NOACTIVATE
             | WS_EX_NOREDIRECTIONBITMAP
             | WS_EX_TOOLWINDOW
             | WS_EX_TRANSPARENT
             | WS_EX_TOPMOST;
-        if layer_needs_2d_wheel_passthrough(layer_id) {
+        if include_ws_ex_layered {
             ex_style |= WS_EX_LAYERED;
         }
         let hwnd = CreateWindowExW(
@@ -508,6 +528,8 @@ impl DCompSpriteLayer {
             applied_affinity: u32::MAX,
             uploads: 0,
             moves: 0,
+            commits: 0,
+            force_ws_ex_layered: include_ws_ex_layered,
         })
     }
 
@@ -716,6 +738,7 @@ impl DCompSpriteLayer {
             ctx.dcomp_device
                 .Commit()
                 .map_err(|e| format!("DComposition::Commit(sprite) failed: {e}"))?;
+            self.commits += 1;
             if any_moved && new_uploads == 0 {
                 self.moves += 1;
             }

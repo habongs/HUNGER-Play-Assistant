@@ -45,6 +45,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 pub enum CompositorBackendMode {
     Auto,
     DCompD3D11,
+    DCompLayered,
     GdiLayered,
 }
 
@@ -52,6 +53,7 @@ impl CompositorBackendMode {
     pub fn parse(s: &str) -> Self {
         match s.trim().to_ascii_lowercase().as_str() {
             "dcomp" | "dcomp_d3d11" | "d3d11" | "gpu" => Self::DCompD3D11,
+            "dcomp_layered" => Self::DCompLayered,
             "gdi" | "gdi_layered" | "layered" => Self::GdiLayered,
             _ => Self::Auto,
         }
@@ -61,6 +63,7 @@ impl CompositorBackendMode {
         match self {
             Self::Auto => "auto",
             Self::DCompD3D11 => "dcomp_d3d11",
+            Self::DCompLayered => "dcomp_layered",
             Self::GdiLayered => "gdi_layered",
         }
     }
@@ -387,7 +390,13 @@ impl LayerImpl {
     fn backend_name(&self) -> &'static str {
         match self {
             Self::DComp(_) => "dcomp_d3d11",
-            Self::DCompSprite(_) => "dcomp_sprite",
+            Self::DCompSprite(l) => {
+                if l.force_ws_ex_layered {
+                    "dcomp_layered"
+                } else {
+                    "dcomp_sprite"
+                }
+            }
             Self::Gdi(_) => "gdi_layered",
         }
     }
@@ -414,8 +423,10 @@ pub struct SpritePresentOutcome {
     pub hwnd: u64,
     pub effective_affinity: u32,
     pub new_uploads: u64,
+    pub new_commit: bool,
     pub total_uploads: u64,
     pub total_moves: u64,
+    pub total_commits: u64,
     pub backend: &'static str,
 }
 
@@ -462,7 +473,11 @@ impl NativeCompositor {
 
     pub fn active_backend_name(&self) -> &'static str {
         if self.preferred_mode != CompositorBackendMode::GdiLayered && self.dcomp.is_some() {
-            "dcomp_d3d11"
+            if self.preferred_mode == CompositorBackendMode::DCompLayered {
+                "dcomp_layered"
+            } else {
+                "dcomp_d3d11"
+            }
         } else {
             "gdi_layered"
         }
@@ -656,10 +671,16 @@ impl NativeCompositor {
         }
         unsafe {
             if self.want_dcomp() {
-                if !matches!(self.layers.get(layer_id), Some(LayerImpl::DCompSprite(_))) {
+                let want_layered = self.preferred_mode == CompositorBackendMode::DCompLayered
+                    || dcomp::layer_needs_2d_wheel_passthrough(layer_id);
+                let needs_recreate = match self.layers.get(layer_id) {
+                    Some(LayerImpl::DCompSprite(sl)) => sl.force_ws_ex_layered != want_layered,
+                    _ => true,
+                };
+                if needs_recreate {
                     self.layers.remove(layer_id);
                     let ctx = self.dcomp.as_ref().unwrap();
-                    match DCompSpriteLayer::create(ctx, layer_id) {
+                    match DCompSpriteLayer::create_with_layered_flag(ctx, layer_id, want_layered) {
                         Ok(sl) => {
                             self.layers
                                 .insert(layer_id.to_string(), LayerImpl::DCompSprite(sl));
@@ -682,14 +703,20 @@ impl NativeCompositor {
                         &self.active_rois,
                         &mut render_sprite,
                     ) {
-                        Ok((new_uploads, _dirty)) => {
+                        Ok((new_uploads, dirty)) => {
                             return Ok(SpritePresentOutcome {
                                 hwnd: sl.hwnd as usize as u64,
                                 effective_affinity: sl.applied_affinity,
                                 new_uploads,
+                                new_commit: dirty,
                                 total_uploads: sl.uploads,
                                 total_moves: sl.moves,
-                                backend: "dcomp_sprite",
+                                total_commits: sl.commits,
+                                backend: if sl.force_ws_ex_layered {
+                                    "dcomp_layered"
+                                } else {
+                                    "dcomp_sprite"
+                                },
                             });
                         }
                         Err(e) => {
@@ -773,8 +800,10 @@ impl NativeCompositor {
                 hwnd: gl.hwnd as usize as u64,
                 effective_affinity: gl.applied_affinity,
                 new_uploads: u64::from(uploaded),
+                new_commit: uploaded,
                 total_uploads: gl.uploads,
                 total_moves: gl.moves,
+                total_commits: gl.uploads,
                 backend: "gdi_layered",
             })
         }

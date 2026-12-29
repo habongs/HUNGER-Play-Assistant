@@ -2056,14 +2056,19 @@ fn dispatch_api(
                 "compositor_backend": st.get_setting("overlay.compositor_backend.v1", "auto"),
                 "compositor_backend_options": [
                     {"key": "auto", "label": "GPU DirectComposition + D3D11 (권장 · MPO 프레임 무손실)"},
-                    {"key": "dcomp_d3d11", "label": "GPU DirectComposition 강제"},
-                    {"key": "gdi_layered", "label": "GDI Layered 호환 모드 (A/B 비교용)"},
+                    {"key": "dcomp_d3d11", "label": "GPU DirectComposition 강제 (WS_EX_LAYERED 제외)"},
+                    {"key": "dcomp_layered", "label": "GPU DirectComposition + WS_EX_LAYERED (커널 클릭통과 A/B용)"},
+                    {"key": "gdi_layered", "label": "GDI Layered 호환 모드 (UpdateLayeredWindow A/B용)"},
                 ],
                 "capture_backend": st.get_setting("overlay.capture_backend.v1", "auto"),
                 "capture_backend_options": [
-                    {"key": "auto", "label": "GPU DXGI Desktop Duplication (권장 · BitBlt 제거)"},
-                    {"key": "dxgi_duplication", "label": "DXGI Duplication 우선"},
-                    {"key": "gdi_bitblt", "label": "GDI BitBlt 호환 모드 (A/B 비교용)"},
+                    {"key": "auto", "label": "GPU DXGI Desktop Duplication (기본 · 즉시 반환)"},
+                    {"key": "dxgi_duplication", "label": "DXGI Duplication (즉시 ReleaseFrame)"},
+                    {"key": "dxgi_duplication_hold", "label": "DXGI Duplication (MS 권장: 다음 획득 직전 ReleaseFrame)"},
+                    {"key": "dxgi_acquire_only", "label": "DXGI 진단: 획득·반환만 (GPU 복사·Map 생략)"},
+                    {"key": "dxgi_copy_no_map", "label": "DXGI 진단: GPU 영역 복사까지만 (CPU Map 생략)"},
+                    {"key": "gdi_bitblt", "label": "GDI BitBlt 바탕화면 DC (A/B 비교용)"},
+                    {"key": "gdi_window_dc", "label": "GDI BitBlt 게임 창 DC (GetDC(hwnd) A/B 비교용)"},
                 ],
                 "compass_mode": "sidecar",
                 "compass_mode_options": ["sidecar"],
@@ -2251,14 +2256,22 @@ fn dispatch_api(
             }
             if let Some(cb) = body.get("compositor_backend").and_then(Value::as_str) {
                 let norm = match cb.trim().to_ascii_lowercase().as_str() {
-                    "dcomp_d3d11" | "gdi_layered" => cb.trim().to_ascii_lowercase(),
+                    "dcomp_d3d11" | "dcomp_layered" | "gdi_layered" => {
+                        cb.trim().to_ascii_lowercase()
+                    }
                     _ => "auto".to_string(),
                 };
                 st.set_setting("overlay.compositor_backend.v1", &norm);
             }
             if let Some(capb) = body.get("capture_backend").and_then(Value::as_str) {
                 let norm = match capb.trim().to_ascii_lowercase().as_str() {
-                    "dxgi_duplication" | "gdi_bitblt" => capb.trim().to_ascii_lowercase(),
+                    "dxgi_duplication"
+                    | "dxgi_duplication_hold"
+                    | "dxgi_acquire_only"
+                    | "dxgi_acquire_only_hold"
+                    | "dxgi_copy_no_map"
+                    | "gdi_bitblt"
+                    | "gdi_window_dc" => capb.trim().to_ascii_lowercase(),
                     _ => "auto".to_string(),
                 };
                 st.set_setting("overlay.capture_backend.v1", &norm);
@@ -2296,7 +2309,10 @@ fn dispatch_api(
             (200, json!({"ok": true, "total": 0, "samples": []}))
         }
         (&Method::Get, "/api/diagnostics/hud") => {
-            let tel = overlay.telemetry.lock().unwrap().clone();
+            let mut tel = overlay.telemetry.lock().unwrap().clone();
+            tel.beacon_detect_enabled = overlay.beacon_detect_enabled.load(Ordering::Relaxed);
+            tel.polar_calibration_enabled =
+                overlay.polar_calibration_enabled.load(Ordering::Relaxed);
             let mode = overlay
                 .hud_diag_mode
                 .lock()
@@ -2308,7 +2324,15 @@ fn dispatch_api(
                     "engine": "pure_rust_phase_c_inprocess",
                     "python_gil": false,
                     "hud_diag_mode": mode,
-                    "supported_modes": ["full", "off", "capture_only", "render_only", "compass_only"],
+                    "supported_modes": [
+                        "full",
+                        "off",
+                        "capture_only",
+                        "detect_only",
+                        "render_static",
+                        "render_only",
+                        "compass_only"
+                    ],
                     "telemetry": tel,
                 }),
             )
@@ -2322,7 +2346,13 @@ fn dispatch_api(
                 let norm = m.trim().to_lowercase();
                 if !matches!(
                     norm.as_str(),
-                    "full" | "off" | "capture_only" | "render_only" | "compass_only"
+                    "full"
+                        | "off"
+                        | "capture_only"
+                        | "detect_only"
+                        | "render_static"
+                        | "render_only"
+                        | "compass_only"
                 ) {
                     return (
                         400,
@@ -2336,23 +2366,51 @@ fn dispatch_api(
                     tel.hud_diag_mode = norm;
                 }
             }
+            if let Some(be) = body.get("beacon_detect_enabled").and_then(Value::as_bool) {
+                overlay.beacon_detect_enabled.store(be, Ordering::Relaxed);
+                if let Ok(mut tel) = overlay.telemetry.lock() {
+                    tel.beacon_detect_enabled = be;
+                }
+            }
+            if let Some(pe) = body
+                .get("polar_calibration_enabled")
+                .and_then(Value::as_bool)
+            {
+                overlay
+                    .polar_calibration_enabled
+                    .store(pe, Ordering::Relaxed);
+                if let Ok(mut tel) = overlay.telemetry.lock() {
+                    tel.polar_calibration_enabled = pe;
+                }
+            }
             if body.get("trigger_peek").and_then(Value::as_bool) == Some(true) {
                 overlay.peek_trigger_gen.fetch_add(1, Ordering::AcqRel);
             }
             if body.get("reset_counters").and_then(Value::as_bool) == Some(true) {
+                overlay.reset_stats_gen.fetch_add(1, Ordering::AcqRel);
                 if let Ok(mut tel) = overlay.telemetry.lock() {
                     tel.compass_frames = 0;
                     tel.compass_sprite_uploads = 0;
                     tel.compass_sprite_moves = 0;
+                    tel.compass_dcomp_commits = 0;
                     tel.compass_skipped_unchanged = 0;
                     tel.compass_dxgi_unchanged_skips = 0;
                     tel.compass_rate_limited_skips = 0;
                     tel.compass_hidden_empty_fov = 0;
                     tel.compass_submit_failures = 0;
+                    tel.compass_capture_samples = 0;
+                    tel.compass_detect_samples = 0;
                     tel.compass_capture_us = 0;
                     tel.compass_detect_us = 0;
                     tel.compass_render_us = 0;
                     tel.compass_submit_us = 0;
+                    tel.compass_e2e_last_us = 0;
+                    tel.compass_capture_p99_us = 0;
+                    tel.compass_detect_p99_us = 0;
+                    tel.compass_render_p99_us = 0;
+                    tel.compass_submit_p99_us = 0;
+                    tel.compass_e2e_p99_us = 0;
+                    tel.compass_stage_stats = Default::default();
                     tel.compass_beacon_heading_assists = 0;
                     tel.compass_beacon_pos_fixes = 0;
                     tel.governor_throttle_count = 0;

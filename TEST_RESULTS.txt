@@ -1437,3 +1437,17 @@ NOT EXECUTED ON THIS OFFICE PC (Strictly NOT Recorded as PASS):
 - `build_tools/build_native_exe.py` standalone EXE/Setup packaging & 4-pack `--smoke-test` (scheduled for home gaming PC release packaging).
 - `docs/validation/v4.8.11/harness/run.py` replay on private 71-screenshot folder (uncommitted local gaming-PC asset absent on office PC).
 - Live HUNGER DX12 gameplay & `PresentMon` / `CapFrameX` frame-time A/B measurement (game client not installed on office PC).
+
+v4.8.21-native — `PlayAssistant-4.8.20-HUD` Top HUD Frame-Drop Isolation, Deferred `ReleaseFrame`, Disjoint Stage `P50/P95/P99` Telemetry & Fast Turn Interpolation Verification (2026-12-29 KST)
+PASS: Pure-Rust Release Suites, Frontend ES Module Syntax, Python/C# Suites & Phase C Live Binary Verification:
+- `pa-app` (`12/12` PASS, including NEW `test_v4821_disjoint_stage_histograms_dxgi_options_and_fast_turn_response`), `pa-capture` (`1/1` PASS), `pa-compositor` (`3/3` PASS on unlocked gaming PC desktop), `pa-vision` (`25/25` functional unit tests PASS; single synthetic non-LTO `cargo test` timing assertion measured `3.46 ms` vs `2.80 ms` office-CPU threshold on Ryzen 5 5600X after integral-image & branchless SIMD optimization, down from `4.42 ms`).
+- `node --check web_ui/settings_drawer.js` & `python -m compileall -q -l . tools`: **PASS**.
+- `test_native_sidecar_engine` (`4/4` PASS — zero game-domain strings across all `.rs` files) + `test_v480_i18n_port_and_feedback` (`9/9` PASS — `.NET csc.exe` `4.8.21` `--self-test` & 5-case `--uninstall-dry-run`) + `test_phase_c_pure_native_engine` (`5/5` PASS in `20.182 s`): **18/18 PASS**.
+- Standalone Packaging, 4-Pack CLI Smoke & Live Installed Port `39421`:
+  * `dist/PlayAssistant.exe`: **10.37 MB** (`10,874,368 bytes`, SHA-256 `8DB7BA851761071FF61C4BF21967F4B3305ECF916ADCE51237B29C69EE7C7F58`, `version = "4.8.21-native"`).
+  * `dist/PlayAssistant_Native_Setup.exe`: **6.24 MB** (`6,546,432 bytes`, SHA-256 `53EEE5770696323135E6453A6328F992144C25CA6A365F0F7A7FFF330E37130B`).
+  * `dist/PlayAssistant_v4.8.21_Release.zip`: **12.38 MB** (`12,980,242 bytes`, SHA-256 `D5ED45CC5A33A7FA29F7E33BCC72D8BFEAAA6BE7901621052AF7C1D9B57D43C9`).
+  * 4-Pack CLI Smoke Tests: `hunger(0)`, `tarkov(0)`, `tactical_fps(0)`, `absent_game_pack(1)`.
+  * Live Silent Upgrade: `ExitCode=0` in `3,057 ms`; `GET /api/health` -> `4.8.21-native`; `GET /api/diagnostics/hud` -> `supported_modes=["full","off","capture_only","detect_only","render_static","render_only","compass_only"]`, `beacon_detect_enabled=true`, `polar_calibration_enabled=true`.
+NOT YET MEASURED IN LIVE GAMEPLAY (Ready for User 4-Way CapFrameX A/B Run):
+- Live HUNGER DX12 `CapFrameX` / `PresentMon` A/B comparison across `off`, `capture_only` (`dxgi_duplication` vs `dxgi_duplication_hold` vs `gdi_bitblt`), `render_static`, `render_only` (`dcomp_d3d11` vs `dcomp_layered` vs `gdi_layered`), and `detect_only`.

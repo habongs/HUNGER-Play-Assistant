@@ -399,47 +399,38 @@ fn eval_glyph_col(
     for yi in 0..ny {
         let mut win = [0.0f32; GLYPH_W * GLYPH_H];
         let mut sum28 = 0.0f32;
+        let mut sum_sq28 = 0.0f32;
         let mut sum20 = 0.0f32;
+        let mut sum_sq20 = 0.0f32;
         for gy in 0..GLYPH_H {
             let row_off = (yi + gy) * target_w + xi;
             let win_off = gy * GLYPH_W;
-            for gx in 0..GLYPH_W {
-                let val = feat_img[row_off + gx];
-                win[win_off + gx] = val;
+            let src_row = &feat_img[row_off..row_off + GLYPH_W];
+            let dst_row = &mut win[win_off..win_off + GLYPH_W];
+            dst_row.copy_from_slice(src_row);
+            for (gx, &val) in dst_row.iter().enumerate() {
                 sum28 += val;
+                sum_sq28 += val * val;
                 if (BIG_X0..BIG_X1).contains(&gx) {
                     sum20 += val;
+                    sum_sq20 += val * val;
                 }
             }
         }
-        let mean28 = sum28 / cnt28;
-        let mean20 = sum20 / cnt20;
-        let mut sq28 = 0.0f32;
-        let mut sq20 = 0.0f32;
-        for gy in 0..GLYPH_H {
-            let win_off = gy * GLYPH_W;
-            for gx in 0..GLYPH_W {
-                let v = win[win_off + gx];
-                let d28 = v - mean28;
-                sq28 += d28 * d28;
-                if (BIG_X0..BIG_X1).contains(&gx) {
-                    let d20 = v - mean20;
-                    sq20 += d20 * d20;
-                }
-            }
-        }
+        let sq28 = (sum_sq28 - (sum28 * sum28) / cnt28).max(0.0);
+        let sq20 = (sum_sq20 - (sum20 * sum20) / cnt20).max(0.0);
         if sq28 < 4.5 && sq20 < 3.6 {
             continue;
         }
         let inv28 = 1.0 / sq28.max(4.0).sqrt();
         let inv20 = 1.0 / sq20.max(3.5).sqrt();
 
+        // Branchless 16-lane dot product unlocks LLVM SIMD auto-vectorization (eliminates branch
+        // misprediction stalls on textured outdoor tree/cloud backgrounds).
         let mut dots = [0.0f32; 16];
         for (&w_val, g16) in win.iter().zip(packed_glyphs.iter()) {
-            if w_val != 0.0 {
-                for k in 0..16 {
-                    dots[k] += w_val * g16[k];
-                }
+            for k in 0..16 {
+                dots[k] += w_val * g16[k];
             }
         }
         for k in 0..8 {
@@ -1246,35 +1237,55 @@ impl CompassPanoramaDetector {
             resize_f32_area(&icon_neutral_1x, sw, ih, canon_w, CANON_IH)
         };
 
+        // Build `f64` integral images (`sat_sum`, `sat_sq`) over `canon_band` (`~998x24`) so
+        // `sq >= 5600.0` energy rejection executes in `O(1)` (4 additions instead of 1,012 float ops)!
+        let sat_stride = canon_w + 1;
+        let mut sat_sum = vec![0.0f64; (CANON_IH + 1) * sat_stride];
+        let mut sat_sq = vec![0.0f64; (CANON_IH + 1) * sat_stride];
+        for y in 0..CANON_IH {
+            let mut row_s = 0.0f64;
+            let mut row_q = 0.0f64;
+            let band_row = &canon_band[y * canon_w..(y + 1) * canon_w];
+            let prev_off = y * sat_stride;
+            let cur_off = (y + 1) * sat_stride;
+            for x in 0..canon_w {
+                let v = band_row[x] as f64;
+                row_s += v;
+                row_q += v * v;
+                sat_sum[cur_off + x + 1] = sat_sum[prev_off + x + 1] + row_s;
+                sat_sq[cur_off + x + 1] = sat_sq[prev_off + x + 1] + row_q;
+            }
+        }
+
         let max_x = canon_w - BEACON_TMPL_W - 4;
+        let n_px_f64 = (BEACON_TMPL_W * BEACON_TMPL_H) as f64;
         let eval_x = |xi: usize| -> f32 {
             let mut best = -1.0f32;
-            let n_px = (BEACON_TMPL_W * BEACON_TMPL_H) as f32;
+            let x1 = xi + BEACON_TMPL_W;
             for yi in 0..=(CANON_IH - BEACON_TMPL_H) {
-                let mut sum = 0.0f32;
-                for ty in 0..BEACON_TMPL_H {
-                    let roff = (yi + ty) * canon_w + xi;
-                    for tx in 0..BEACON_TMPL_W {
-                        sum += canon_band[roff + tx];
-                    }
+                let y1 = yi + BEACON_TMPL_H;
+                let tl = yi * sat_stride + xi;
+                let tr = yi * sat_stride + x1;
+                let bl = y1 * sat_stride + xi;
+                let br = y1 * sat_stride + x1;
+                let sum = sat_sum[br] + sat_sum[tl] - sat_sum[tr] - sat_sum[bl];
+                let sum_q = sat_sq[br] + sat_sq[tl] - sat_sq[tr] - sat_sq[bl];
+                let sq_f64 = sum_q - (sum * sum) / n_px_f64;
+                if sq_f64 < 5600.0 {
+                    continue;
                 }
-                let mean = sum / n_px;
-                let mut sq = 0.0f32;
+                // `beacon_tmpl` is zero-mean unit-norm: `sum((I - mean) * T) == sum(I * T)`!
                 let mut dot = 0.0f32;
                 for ty in 0..BEACON_TMPL_H {
                     let roff = (yi + ty) * canon_w + xi;
                     let toff = ty * BEACON_TMPL_W;
                     for tx in 0..BEACON_TMPL_W {
-                        let d = canon_band[roff + tx] - mean;
-                        sq += d * d;
-                        dot += d * self.beacon_tmpl[toff + tx];
+                        dot += canon_band[roff + tx] * self.beacon_tmpl[toff + tx];
                     }
                 }
-                if sq >= 5600.0 {
-                    let ncc = dot / sq.sqrt();
-                    if ncc > best {
-                        best = ncc;
-                    }
+                let ncc = dot / (sq_f64 as f32).sqrt();
+                if ncc > best {
+                    best = ncc;
                 }
             }
             best
@@ -1452,6 +1463,30 @@ impl CompassPanoramaDetector {
         strip_y_offset: i32,
         prev_heading: Option<f32>,
     ) -> CompassFrameObservation {
+        self.detect_frame_opts(
+            strip_bgr,
+            sw,
+            sh,
+            full_w,
+            full_h,
+            strip_y_offset,
+            prev_heading,
+            true,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn detect_frame_opts(
+        &self,
+        strip_bgr: &[u8],
+        sw: usize,
+        sh: usize,
+        full_w: i32,
+        full_h: i32,
+        strip_y_offset: i32,
+        prev_heading: Option<f32>,
+        detect_beacons: bool,
+    ) -> CompassFrameObservation {
         let s_factor = ((full_w as f32 / 1920.0).min(full_h as f32 / 1080.0)).clamp(0.55, 2.2);
         let px_per_deg = (FULL_360_CANON / 360.0 / CANON_SCALE) * s_factor;
         let empty_obs = CompassFrameObservation {
@@ -1576,17 +1611,21 @@ impl CompassPanoramaDetector {
         }
         let baseline_y = strip_y_offset + best_r as i32;
         let caret_x = detect_center_caret_x(strip_bgr, sw, sh, best_r, s_factor);
-        let beacons = self.detect_compass_beacons(
-            strip_bgr,
-            sw,
-            sh,
-            best_r,
-            s_factor,
-            caret_x,
-            px_per_deg,
-            line_confirmed,
-            best_score.max(0.0),
-        );
+        let beacons = if detect_beacons {
+            self.detect_compass_beacons(
+                strip_bgr,
+                sw,
+                sh,
+                best_r,
+                s_factor,
+                caret_x,
+                px_per_deg,
+                line_confirmed,
+                best_score.max(0.0),
+            )
+        } else {
+            Vec::new()
+        };
 
         // 2. Crop glyph band strictly ABOVE the horizontal line (`best_r - 43*s .. best_r - 1*s`),
         //    extract 1.0x bilateral outlined strokes (`..##..`), downsample to 0.5x, and apply `box2x2 - box9x9`!

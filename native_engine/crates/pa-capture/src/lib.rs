@@ -4,7 +4,9 @@
 //! - Fallback / Full-Screen-Exclude path (`NativeRoiCapturer`): Persistent GDI DIB `SRCCOPY`.
 
 pub mod dxgi;
-pub use dxgi::{DxgiCaptureStatus, DxgiRoiCapturer};
+pub use dxgi::{
+    DxgiCaptureOptions, DxgiCaptureStatus, DxgiReleasePolicy, DxgiRoiCapturer, DxgiSubPhaseMode,
+};
 
 use std::collections::HashMap;
 use std::ffi::OsStr;
