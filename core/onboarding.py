@@ -437,12 +437,29 @@ def import_uploaded_file_base64(
             parts.append(f"아이템 DB {imported_items}종 등록")
         if patch_result is not None:
             parts.append(f"한글 번역 {patch_result.get('matched', 0)}종 매핑 ({patch_result.get('changed', 0)}종 갱신)")
+        summary_txt = " · ".join(parts) or "가져오기 완료"
+        manual_path = f"[직접 선택한 파일] {clean_name}"
+        if patch_result is not None:
+            try:
+                store.set("loc_source", clean_name)
+                store.set("loc_selected_path", manual_path)
+                store.set("loc_selected_name", clean_name)
+                store.set("loc_selected_entry", "")
+                store.set("loc_origin", "manual_upload")
+                store.set("loc_last_summary", summary_txt)
+            except Exception:
+                pass
         return {
             "ok": True,
             "filename": clean_name,
+            "selected_path": manual_path,
+            "selected_name": clean_name,
+            "selected_entry": "",
+            "selected_origin": "manual_upload",
+            "summary": summary_txt,
             "imported_items": imported_items,
             "patch": patch_result,
-            "message": " · ".join(parts) or "가져오기 완료",
+            "message": summary_txt,
         }
     finally:
         tmp_path.unlink(missing_ok=True)
@@ -456,10 +473,51 @@ def auto_onboard_local_data(
     extra_steam_dirs: list[Path] | None = None,
     fallback_starter: bool = True,
     mode: str = "korean",
+    prefer_path: str | Path | None = None,
 ) -> dict[str, Any]:
     """1-click automatic onboarding using local Downloads/Desktop/Steam files or built-in starter seed."""
     active = spec or get_active_game_spec()
-    clean_mode = mode if mode in ("korean", "bilingual") else "korean"
+    clean_mode = "bilingual" if mode == "bilingual" else "korean"
+
+    if prefer_path:
+        target = Path(prefer_path)
+        if not target.is_file():
+            raise ValueError(f"선택한 파일을 찾을 수 없습니다: {target}")
+        ext = target.suffix.lower()
+        imported_items_p: int | None = None
+        patch_res_p: dict[str, Any] | None = None
+        if ext == ".json":
+            imported_items_p = smart_import_items(store, target)
+            summary_p = f"아이템 DB {imported_items_p}종 등록"
+        else:
+            if ext == ".zip":
+                zinfo = _inspect_zip_candidate(target)
+                if zinfo["has_items_db"]:
+                    imported_items_p = smart_import_items(store, target)
+            req_mode = "bilingual" if (mode == "auto" and ext == ".zip") else clean_mode
+            patch_res_p = store.import_patch(target, mode=req_mode)
+            summary_p = f"{patch_res_p.get('matched', 0)}종 매칭 · {patch_res_p.get('changed', 0)}종 명칭 갱신"
+            store.set("loc_source", str(target))
+            store.set("loc_selected_path", str(target))
+            store.set("loc_selected_name", target.name)
+            store.set("loc_selected_entry", "")
+            store.set("loc_origin", "manual_path")
+            store.set("loc_last_summary", summary_p)
+        cur_cnt = int(store.db.execute("SELECT COUNT(*) FROM items WHERE active=1").fetchone()[0])
+        return {
+            "ok": True,
+            "active_item_count": cur_cnt,
+            "imported_items": imported_items_p,
+            "patch": patch_res_p,
+            "patch_source": target.name,
+            "selected_path": str(target),
+            "selected_name": target.name,
+            "selected_entry": "",
+            "selected_origin": "manual_path",
+            "summary": summary_p,
+            "message": f"'{target.name}' 적용 완료: {summary_p}",
+        }
+
     detected = detect_local_data_candidates(
         spec=active,
         search_dirs=search_dirs,
@@ -471,6 +529,10 @@ def auto_onboard_local_data(
     items_source = ""
     patch_result: dict[str, Any] | None = None
     patch_source = ""
+    selected_path = ""
+    selected_name = ""
+    selected_origin = ""
+    summary_txt = ""
     notes: list[str] = []
 
     current_count = int(store.db.execute("SELECT COUNT(*) FROM items WHERE active=1").fetchone()[0])
@@ -480,6 +542,9 @@ def auto_onboard_local_data(
         cand = detected["items_candidates"][0]
         imported_items = smart_import_items(store, Path(cand["path"]))
         items_source = cand["name"]
+        selected_path = str(cand["path"])
+        selected_name = str(cand["name"])
+        selected_origin = "auto_file"
         current_count = imported_items
         notes.append(f"로컬 '{cand['name']}'에서 아이템 {imported_items}종을 불러왔습니다.")
     elif current_count == 0 and fallback_starter and detected["has_starter_catalog"]:
@@ -496,8 +561,23 @@ def auto_onboard_local_data(
         patch_list = list(detected["patch_candidates"]) + list(detected["steam_locres"])
         for pc in patch_list:
             try:
-                patch_result = store.import_patch(Path(pc["path"]), mode=clean_mode)
+                req_mode = "bilingual" if (mode == "auto" and pc.get("bilingual")) else clean_mode
+                patch_result = store.import_patch(Path(pc["path"]), mode=req_mode)
                 patch_source = pc["name"]
+                selected_path = str(pc["path"])
+                selected_name = (
+                    "Game.locres (스팀 설치본)"
+                    if pc.get("source") == "steam_installed"
+                    else str(pc["name"])
+                )
+                selected_origin = "steam" if pc.get("source") == "steam_installed" else "auto_file"
+                summary_txt = f"{patch_result.get('matched', 0)}종 매칭 · {patch_result.get('changed', 0)}종 명칭 갱신"
+                store.set("loc_source", selected_path)
+                store.set("loc_selected_path", selected_path)
+                store.set("loc_selected_name", selected_name)
+                store.set("loc_selected_entry", "")
+                store.set("loc_origin", selected_origin)
+                store.set("loc_last_summary", summary_txt)
                 notes.append(
                     f"'{pc['name']}' 번역 {patch_result.get('matched', 0)}종을 연결했습니다 "
                     f"({patch_result.get('changed', 0)}종 한글화)."
@@ -520,6 +600,11 @@ def auto_onboard_local_data(
         "items_source": items_source,
         "patch": patch_result,
         "patch_source": patch_source,
+        "selected_path": selected_path,
+        "selected_name": selected_name,
+        "selected_entry": "",
+        "selected_origin": selected_origin,
+        "summary": summary_txt,
         "notes": notes,
         "message": " ".join(notes),
     }

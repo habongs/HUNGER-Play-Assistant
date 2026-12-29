@@ -405,19 +405,36 @@ class PlatformAndSafetyAPIMixin:
             item_cnt = int(
                 self.store.db.execute("SELECT COUNT(*) FROM items WHERE active=1").fetchone()[0]
             )
-            has_loc = bool(self.store.get("loc_hash", ""))
+            loc_hash = str(self.store.get("loc_hash", "") or "")
+            loc_source = str(self.store.get("loc_source", "") or "")
+            loc_mode = str(self.store.get("loc_mode", "") or "")
+            loc_sel_path = str(self.store.get("loc_selected_path", "") or loc_source)
+            loc_sel_name = str(self.store.get("loc_selected_name", "") or (Path(loc_source).name if loc_source else ""))
+            loc_sel_entry = str(self.store.get("loc_selected_entry", "") or "")
+            loc_origin = str(self.store.get("loc_origin", "") or "")
+            loc_summary = str(self.store.get("loc_last_summary", "") or "")
+            has_loc = bool(loc_hash or loc_source)
             detected = detect_local_data_candidates(
                 spec=self.spec,
                 include_ocr_check=include_ocr_check,
             )
             detected["active_item_count"] = item_cnt
             detected["has_localization"] = has_loc
+            detected["loc_connected"] = has_loc
+            detected["loc_source"] = loc_source
+            detected["loc_mode"] = loc_mode
+            detected["loc_selected_path"] = loc_sel_path
+            detected["loc_selected_name"] = loc_sel_name
+            detected["loc_selected_entry"] = loc_sel_entry
+            detected["loc_origin"] = loc_origin
+            detected["loc_last_summary"] = loc_summary
             return detected
 
     def run_auto_onboarding(self, body: dict[str, Any] | None = None) -> dict[str, Any]:
         payload = body if isinstance(body, dict) else {}
         fallback_starter = bool(payload.get("fallback_starter", True))
-        mode = str(payload.get("mode") or "korean").strip().lower()
+        mode = str(payload.get("mode") or "auto").strip().lower()
+        prefer_path = str(payload.get("path") or "").strip() or None
         with self._lock:
             self._sync_external()
             return auto_onboard_local_data(
@@ -425,6 +442,7 @@ class PlatformAndSafetyAPIMixin:
                 spec=self.spec,
                 fallback_starter=fallback_starter,
                 mode=mode,
+                prefer_path=prefer_path,
             )
 
     def upload_onboarding_file(self, body: dict[str, Any] | None = None) -> dict[str, Any]:

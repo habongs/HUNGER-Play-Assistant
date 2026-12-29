@@ -38,8 +38,13 @@ export function renderBriefingView(root, ctx) {
             return `<button type="button" class="chip ${active ? "active" : ""}" data-brief-lang="${lg.code}" data-no-i18n="1" style="padding:4px 11px; font-size:12px; ${active ? "border-color:var(--green); color:var(--green); font-weight:700" : ""}">${esc(lg.native)}</button>`;
           }).join("")}
         </div>
-        <div class="chip-row" style="gap:8px; align-items:center">
+        <div class="chip-row" style="gap:8px; align-items:center; flex-wrap:wrap">
           <span class="muted mono" style="font-size:11px" data-no-i18n="1">127.0.0.1:${esc(localPort)}</span>
+          ${
+            state.overlaySettings?.onboarding_dismissed
+              ? `<button type="button" class="btn btn-ghost btn-sm" id="btn-reopen-onboarding" style="border-color:rgba(83,242,145,0.38); color:#86EFAC">${esc(t("brief.reopen_onboard"))}</button>`
+              : ""
+          }
           <button type="button" class="btn btn-ghost btn-sm" id="btn-brief-feedback" style="border-color:rgba(251,191,36,0.42); color:#FDE68A">${esc(t("brief.feedback_btn"))}</button>
         </div>
       </div>
@@ -180,6 +185,153 @@ export function renderBriefingView(root, ctx) {
   const curPreset = state.overlaySettings?.ux_preset || "smart";
   const totalItems = state.health?.runtime?.total_active_items ?? 0;
 
+  const obStatus = state.onboardingStatus;
+  const obRes = state.onboardingResult;
+  const ovSet = state.overlaySettings || {};
+  const locConnected = Boolean(
+    (obRes && obRes.ok && (obRes.selected_path || obRes.source)) ||
+      obStatus?.loc_connected ||
+      ovSet.loc_connected ||
+      ovSet.loc_source
+  );
+  const locModeActive =
+    (obRes?.ok && obRes?.variant) || obStatus?.loc_mode || ovSet.loc_mode || "";
+  const variantLabel =
+    locModeActive === "bilingual"
+      ? "한영 병기"
+      : locModeActive === "korean"
+        ? "한글 전용"
+        : obRes?.variant_label || obStatus?.loc_variant_label || "";
+  const selectedPath =
+    (obRes?.ok && obRes?.selected_path) ||
+    obStatus?.loc_selected_path ||
+    ovSet.loc_selected_path ||
+    obStatus?.loc_source ||
+    ovSet.loc_source ||
+    "";
+  const rawSelectedName =
+    (obRes?.ok && obRes?.selected_name) ||
+    obStatus?.loc_selected_name ||
+    ovSet.loc_selected_name ||
+    "";
+  const selectedName =
+    rawSelectedName ||
+    (selectedPath ? selectedPath.split(/[\\/]/).pop() || selectedPath : "");
+  const selectedEntry =
+    (obRes?.ok && obRes?.selected_entry) ||
+    obStatus?.loc_selected_entry ||
+    ovSet.loc_selected_entry ||
+    "";
+  const summaryLine =
+    (obRes?.ok && (obRes?.summary || obRes?.message)) ||
+    obStatus?.loc_last_summary ||
+    ovSet.loc_last_summary ||
+    "";
+  const lastAutoErr = obRes && obRes.ok === false ? String(obRes.error || "") : "";
+  const curModeSel = state.onboardingMode || (locModeActive === "korean" ? "korean" : locModeActive === "bilingual" ? "bilingual" : "auto");
+
+  // Build deduplicated selectable candidate list from Steam + Downloads/Desktop so the user can see & switch in 1 click
+  const candidateOptions = [];
+  const seenCandPaths = new Set();
+  for (const s of obStatus?.steam_locres || []) {
+    if (!s?.path || seenCandPaths.has(s.path)) continue;
+    seenCandPaths.add(s.path);
+    const vTxt = s.variant_label || (s.is_patched ? "한글패치 감지" : "영문 원본");
+    candidateOptions.push({
+      path: s.path,
+      patched: Boolean(s.is_patched),
+      label: `[스팀 · ${vTxt}] ${s.path}`,
+    });
+  }
+  for (const p of obStatus?.patch_candidates || []) {
+    if (!p?.path || seenCandPaths.has(p.path)) continue;
+    seenCandPaths.add(p.path);
+    const vars = Array.isArray(p.variants) && p.variants.length
+      ? p.variants.map((v) => (v === "bilingual" ? "한영 병기" : v === "korean" ? "한글" : v)).join("/")
+      : p.variant_label || (p.kind === "zip" ? "ZIP" : "locres");
+    candidateOptions.push({
+      path: p.path,
+      patched: true,
+      label: `[${vars}] ${p.name || p.path}`,
+    });
+  }
+  const actionableCandidates = candidateOptions.filter((c) => c.patched);
+
+  const step1BadgeHtml = lastAutoErr
+    ? `<span class="badge badge-quest">! 자동 감지 확인 필요</span>`
+    : locConnected
+      ? `<span class="badge badge-essential">✓ 연결됨${variantLabel ? ` · ${esc(variantLabel)}` : ""}</span>`
+      : `<span class="badge badge-neutral">미연결 · 기본 내장명 ${totalItems}종</span>`;
+
+  const step1StatusBoxHtml = (() => {
+    if (lastAutoErr) {
+      return `
+        <div class="onboard-file-box is-warn" id="onboard-selected-file-box">
+          <div style="font-weight:700; color:#FDE68A">⚠ 자동 감지 실패: ${esc(lastAutoErr)}</div>
+          ${
+            locConnected && selectedName
+              ? `<div class="muted" style="margin-top:3px">기존 연결 파일 유지 중: <strong style="color:var(--text-0)">${esc(selectedName)}</strong> (<span class="mono">${esc(selectedPath)}</span>)</div>`
+              : `<div class="muted" style="margin-top:3px">아래 <strong>[파일 직접 선택]</strong> 버튼으로 다운로드한 한글패치 <code>.zip</code> 또는 <code>Game.locres</code>를 지정해 주세요.</div>`
+          }
+        </div>
+      `;
+    }
+    if (locConnected && (selectedName || selectedPath)) {
+      return `
+        <div class="onboard-file-box is-ok" id="onboard-selected-file-box">
+          <div style="display:flex; align-items:center; justify-content:space-between; gap:6px; flex-wrap:wrap">
+            <span style="color:#86EFAC; font-weight:700">✓ 선택된 파일: <strong style="color:var(--text-0)">${esc(selectedName || selectedPath)}</strong></span>
+            ${variantLabel ? `<span class="badge badge-essential" style="font-size:10.5px">${esc(variantLabel)}</span>` : ""}
+          </div>
+          ${
+            selectedPath
+              ? `<div class="muted mono" style="margin-top:3px; font-size:11px; word-break:break-all">경로: ${esc(selectedPath)}</div>`
+              : ""
+          }
+          ${
+            selectedEntry
+              ? `<div class="muted mono" style="margin-top:2px; font-size:11px; word-break:break-all">ZIP 내부 적용본: ${esc(selectedEntry)}</div>`
+              : ""
+          }
+          ${
+            summaryLine
+              ? `<div style="margin-top:3px; color:var(--text-1)">적용 결과: ${esc(summaryLine)}</div>`
+              : ""
+          }
+          <div class="muted" style="margin-top:3px; font-size:11px">잘못된 파일이 선택됐다면 아래 목록이나 <strong>[다른 파일 직접 선택]</strong>으로 즉시 바꿀 수 있습니다.</div>
+        </div>
+      `;
+    }
+    return `
+      <div class="onboard-file-box" id="onboard-selected-file-box">
+        <div style="color:var(--text-1)">
+          ${
+            actionableCandidates.length > 0
+              ? `이 PC에서 한글패치 후보 <strong style="color:var(--green)">${actionableCandidates.length}건</strong> 감지됨 — <strong>[자동 감지]</strong>를 누르거나 아래 목록에서 바로 선택하세요.`
+              : `스팀 설치 폴더·다운로드·바탕화면의 한글패치(<code>.zip</code> / <code>Game.locres</code>)를 찾아 어떤 파일이 적용됐는지 바로 표시합니다.`
+          }
+        </div>
+      </div>
+    `;
+  })();
+
+  const candidateSwitcherHtml =
+    actionableCandidates.length > 0
+      ? `
+        <div style="display:flex; gap:6px; width:100%; align-items:center; flex-wrap:wrap; margin-top:2px">
+          <select id="sel-onboard-candidate" class="select-input" style="flex:1 1 210px; min-width:0; height:29px; font-size:11.5px" title="PC에서 감지된 한글패치 후보 중 원하는 파일을 직접 골라 적용합니다">
+            ${actionableCandidates
+              .map((c) => {
+                const isCur = selectedPath && c.path === selectedPath;
+                return `<option value="${esc(c.path)}" ${isCur ? "selected" : ""}>${isCur ? "✓ [현재 적용] " : ""}${esc(c.label)}</option>`;
+              })
+              .join("")}
+          </select>
+          <button type="button" class="btn btn-ghost btn-sm" id="btn-onboard-apply-candidate" style="flex-shrink:0">이 파일로 변경</button>
+        </div>
+      `
+      : "";
+
   const migrationBannerHtml = showMigrationPrompt
     ? `
       <div class="panel" style="margin-bottom:12px; padding:10px 14px; border-color:var(--border-strong); background:rgba(33,31,26,0.94)">
@@ -207,21 +359,30 @@ export function renderBriefingView(root, ctx) {
           </div>
           <button type="button" class="btn btn-primary btn-sm" id="btn-dismiss-onboarding">게임 시작 준비 완료 ✓</button>
         </div>
-        <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(220px, 1fr)); gap:10px">
-          <div class="chain-step-row" style="flex-direction:column; align-items:flex-start; gap:6px; padding:10px">
-            <strong>✓ 1. 한글패치 연결 (${totalItems}종 준비됨)</strong>
-            <div class="muted" style="font-size:11.5px">사용 중인 한글패치(.locres / .zip)를 1번만 연결하면 번역명이 자동 일치합니다.</div>
-            <div class="chip-row" style="gap:6px; flex-wrap:wrap">
-              <button type="button" class="btn btn-primary btn-sm" id="btn-onboard-auto">${esc(t("brief.onboard_auto"))}</button>
-              <button type="button" class="btn btn-ghost btn-sm" id="btn-onboard-pick">${esc(t("brief.onboard_pick"))}</button>
+        <div class="onboard-grid">
+          <div class="chain-step-row" style="flex-direction:column; align-items:flex-start; gap:7px; padding:11px">
+            <div class="row-between" style="width:100%; gap:6px; flex-wrap:wrap">
+              <strong>1. 한글패치 연결 (${totalItems}종 카탈로그)</strong>
+              ${step1BadgeHtml}
+            </div>
+            ${step1StatusBoxHtml}
+            <div class="chip-row" style="gap:6px; flex-wrap:wrap; width:100%; align-items:center">
+              <select id="sel-onboard-mode" class="select-input" style="width:auto; min-width:142px; height:29px; font-size:11.5px" title="ZIP 내부에 한글 전용판과 한영 병기판이 함께 있을 때 선택할 버전">
+                <option value="auto" ${curModeSel === "auto" ? "selected" : ""}>자동 (한영 병기 우선)</option>
+                <option value="bilingual" ${curModeSel === "bilingual" ? "selected" : ""}>한영 병기판 (권장)</option>
+                <option value="korean" ${curModeSel === "korean" ? "selected" : ""}>한글 전용판</option>
+              </select>
+              <button type="button" class="btn ${locConnected ? "btn-ghost" : "btn-primary"} btn-sm" id="btn-onboard-auto">${locConnected ? "다시 자동 감지" : esc(t("brief.onboard_auto"))}</button>
+              <button type="button" class="btn btn-ghost btn-sm" id="btn-onboard-pick" style="${locConnected || lastAutoErr ? "border-color:rgba(56,189,248,0.48); color:#7DD3FC" : ""}">${locConnected ? "다른 파일 직접 선택 (.zip/.locres)" : esc(t("brief.onboard_pick"))}</button>
               <input type="file" id="inp-onboard-file" accept=".json,.zip,.locres" style="display:none" />
             </div>
+            ${candidateSwitcherHtml}
           </div>
-          <div class="chain-step-row" style="flex-direction:column; align-items:flex-start; gap:4px; padding:10px">
+          <div class="chain-step-row" style="flex-direction:column; align-items:flex-start; gap:4px; padding:11px">
             <strong>✓ 2. 캐릭터 · 퀘스트 1키 동기화</strong>
             <div class="muted" style="font-size:11.5px">일지에서 <kbd>F5</kbd>(퀘스트), 숙련/직업/외형 화면에서 <kbd>[</kbd>, 창고에서 <kbd>F4</kbd>만 누르면 끝납니다.</div>
           </div>
-          <div class="chain-step-row" style="flex-direction:column; align-items:flex-start; gap:6px; padding:10px">
+          <div class="chain-step-row" style="flex-direction:column; align-items:flex-start; gap:6px; padding:11px">
             <strong>✓ 3. 인게임 오버레이 표시 방식</strong>
             <div class="chip-row" style="gap:5px; flex-wrap:wrap">
               ${[
@@ -348,6 +509,19 @@ export function renderBriefingView(root, ctx) {
       toast(err.message, "err");
     }
   });
+  root.querySelector("#btn-reopen-onboarding")?.addEventListener("click", async () => {
+    try {
+      const [res, obSt] = await Promise.all([
+        api.updateOverlaySettings({ onboarding_dismissed: false }),
+        api.onboardingStatus(false).catch(() => null),
+      ]);
+      state.overlaySettings = res.settings;
+      if (obSt) state.onboardingStatus = obSt;
+      renderView();
+    } catch (err) {
+      toast(err.message, "err");
+    }
+  });
   root.querySelector("#btn-dismiss-onboarding")?.addEventListener("click", async () => {
     try {
       const res = await api.updateOverlaySettings({ onboarding_dismissed: true });
@@ -357,17 +531,51 @@ export function renderBriefingView(root, ctx) {
       toast(err.message, "err");
     }
   });
+  root.querySelector("#sel-onboard-mode")?.addEventListener("change", (ev) => {
+    state.onboardingMode = ev.currentTarget.value || "auto";
+  });
+  const refreshOnboardingAfterImport = async (res) => {
+    state.onboardingResult = { ...res, ok: true };
+    const obSt = await api.onboardingStatus(false).catch(() => null);
+    if (obSt) state.onboardingStatus = obSt;
+    if (ctx.loadCoreState) await ctx.loadCoreState();
+    if (ctx.loadCurrentViewData) await ctx.loadCurrentViewData();
+    renderView();
+  };
   root.querySelector("#btn-onboard-auto")?.addEventListener("click", async (ev) => {
+    const btn = ev.currentTarget;
+    const modeVal = root.querySelector("#sel-onboard-mode")?.value || state.onboardingMode || "auto";
+    state.onboardingMode = modeVal;
+    btn.disabled = true;
+    try {
+      const res = await api.onboardingAutoImport({ fallback_starter: true, mode: modeVal });
+      toast(res.message || "자동 감지로 한글패치를 연결했습니다.");
+      await refreshOnboardingAfterImport(res);
+    } catch (err) {
+      state.onboardingResult = { ok: false, error: err.message || "자동 감지에 실패했습니다." };
+      const obSt = await api.onboardingStatus(false).catch(() => null);
+      if (obSt) state.onboardingStatus = obSt;
+      toast(err.message, "err");
+      renderView();
+    } finally {
+      btn.disabled = false;
+    }
+  });
+  root.querySelector("#btn-onboard-apply-candidate")?.addEventListener("click", async (ev) => {
+    const chosenPath = root.querySelector("#sel-onboard-candidate")?.value || "";
+    if (!chosenPath) return;
+    const modeVal = root.querySelector("#sel-onboard-mode")?.value || state.onboardingMode || "auto";
+    state.onboardingMode = modeVal;
     const btn = ev.currentTarget;
     btn.disabled = true;
     try {
-      const res = await api.onboardingAutoImport({ fallback_starter: true, mode: "auto" });
-      toast(res.message || "자동 데이터 온보딩을 완료했습니다.");
-      if (ctx.loadCoreState) await ctx.loadCoreState();
-      if (ctx.loadCurrentViewData) await ctx.loadCurrentViewData();
-      renderView();
+      const res = await api.onboardingAutoImport({ path: chosenPath, mode: modeVal });
+      toast(res.message || "선택한 한글패치 파일로 변경했습니다.");
+      await refreshOnboardingAfterImport(res);
     } catch (err) {
+      state.onboardingResult = { ok: false, error: err.message || "선택한 파일 적용에 실패했습니다." };
       toast(err.message, "err");
+      renderView();
     } finally {
       btn.disabled = false;
     }
@@ -377,6 +585,8 @@ export function renderBriefingView(root, ctx) {
   fileInp?.addEventListener("change", async () => {
     const file = fileInp.files?.[0];
     if (!file) return;
+    const modeVal = root.querySelector("#sel-onboard-mode")?.value || state.onboardingMode || "auto";
+    state.onboardingMode = modeVal;
     try {
       const b64 = await new Promise((resolve, reject) => {
         const reader = new FileReader();
@@ -384,13 +594,13 @@ export function renderBriefingView(root, ctx) {
         reader.onerror = () => reject(new Error("파일을 읽는 중 오류가 발생했습니다."));
         reader.readAsDataURL(file);
       });
-      const res = await api.onboardingUpload({ filename: file.name, content_base64: b64, kind: "auto", mode: "auto" });
+      const res = await api.onboardingUpload({ filename: file.name, content_base64: b64, kind: "auto", mode: modeVal });
       toast(res.message || `'${file.name}' 가져오기를 완료했습니다.`);
-      if (ctx.loadCoreState) await ctx.loadCoreState();
-      if (ctx.loadCurrentViewData) await ctx.loadCurrentViewData();
-      renderView();
+      await refreshOnboardingAfterImport(res);
     } catch (err) {
+      state.onboardingResult = { ok: false, error: err.message || "파일 가져오기에 실패했습니다." };
       toast(err.message, "err");
+      renderView();
     } finally {
       fileInp.value = "";
     }

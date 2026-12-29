@@ -1,4 +1,4 @@
-// Native Win32/.NET Single-File Dark Tactical Setup & Prerequisite Bootstrapper (v4.8.18)
+// Native Win32/.NET Single-File Dark Tactical Setup & Prerequisite Bootstrapper (v4.8.19)
 // Multi-language (KO / EN / ZH-CN / JA), Port 39421 (with legacy 4173 upgrade handoff).
 // Compiles directly with built-in Windows .NET Framework 4.x csc.exe (C# 5 compatible, zero external SDKs).
 
@@ -22,8 +22,8 @@ using Microsoft.Win32;
 [assembly: AssemblyDescription("Play Assistant Single-File Installer & Prerequisite Bootstrapper")]
 [assembly: AssemblyCompany("Play Assistant Local Project")]
 [assembly: AssemblyProduct("Play Assistant")]
-[assembly: AssemblyVersion("4.8.18.0")]
-[assembly: AssemblyFileVersion("4.8.18.0")]
+[assembly: AssemblyVersion("4.8.19.0")]
+[assembly: AssemblyFileVersion("4.8.19.0")]
 
 namespace PlayAssistantInstaller
 {
@@ -39,7 +39,7 @@ namespace PlayAssistantInstaller
         public bool LaunchAfterInstall = true;
         public bool UninstallDryRun = false;
         public string InstallDir = "";
-        public string AppVersion = "4.8.18";
+        public string AppVersion = "4.8.19";
         public int Port = 39421;
         public int LegacyPort = 4173;
         public string UiLanguage = "";
@@ -331,17 +331,17 @@ namespace PlayAssistantInstaller
                 Assembly asm = Assembly.GetExecutingAssembly();
                 using (Stream s = asm.GetManifestResourceStream(VersionResourceName))
                 {
-                    if (s == null) return "4.8.18";
+                    if (s == null) return "4.8.19";
                     using (StreamReader sr = new StreamReader(s, Encoding.UTF8))
                     {
                         string v = sr.ReadToEnd().Trim();
-                        return string.IsNullOrEmpty(v) ? "4.8.18" : v;
+                        return string.IsNullOrEmpty(v) ? "4.8.19" : v;
                     }
                 }
             }
             catch
             {
-                return "4.8.18";
+                return "4.8.19";
             }
         }
 
@@ -729,7 +729,7 @@ namespace PlayAssistantInstaller
                 string koMissTag, koMissSummary;
                 EvaluateOcrForLanguage("ko", false, false, false, false, out koMissingNonBlocking, out koMissTag, out koMissSummary);
 
-                // Verify high-DPI layout scaling keeps [Install & Launch] button (y=488, h=34 => bottom 522 <= 544) strictly inside ClientSize across 100%~200% & 1366x768!
+                // Verify high-DPI layout scaling keeps [Install & Launch] button (y=550, h=42 => bottom 592 <= 624) strictly inside ClientSize (660x624) across 100%~200% & 1366x768!
                 bool dpiOk = true;
                 float[,] dpiCases = new float[,]
                 {
@@ -741,9 +741,9 @@ namespace PlayAssistantInstaller
                 };
                 for (int c = 0; c < 5; c++)
                 {
-                    float sc = ComputeSafeDpiScale(588, 544, dpiCases[c, 0], (int)dpiCases[c, 1], (int)dpiCases[c, 2]);
-                    int clientH = (int)Math.Round(544 * sc);
-                    int btnBottom = (int)Math.Round(488 * sc) + (int)Math.Round(34 * sc);
+                    float sc = ComputeSafeDpiScale(660, 624, dpiCases[c, 0], (int)dpiCases[c, 1], (int)dpiCases[c, 2]);
+                    int clientH = (int)Math.Round(624 * sc);
+                    int btnBottom = (int)Math.Round(550 * sc) + (int)Math.Round(42 * sc);
                     if (btnBottom > clientH || clientH > (int)dpiCases[c, 2]) dpiOk = false;
                 }
 
@@ -1575,7 +1575,10 @@ namespace PlayAssistantInstaller
         private readonly Color _fg = Color.FromArgb(234, 242, 246);
         private readonly Color _muted = Color.FromArgb(152, 174, 186);
         private readonly Color _accent = Color.FromArgb(83, 242, 145);
+        private const int BaseCanvasWidth = 660;
+        private const int BaseCanvasHeight = 624;
         private readonly float _dpiScale;
+        private readonly float _fontPtRatio;
 
         private int S(int v)
         {
@@ -1590,6 +1593,12 @@ namespace PlayAssistantInstaller
         private Size Sz(int w, int h)
         {
             return new Size(S(w), S(h));
+        }
+
+        private Font MakeFont(string family, float basePt, FontStyle style)
+        {
+            float pt = Math.Max(7.5f, basePt * _fontPtRatio);
+            return new Font(family, pt, style);
         }
 
         public SetupWizardForm(InstallerOptions opts)
@@ -1615,14 +1624,15 @@ namespace PlayAssistantInstaller
             catch { }
             Rectangle workArea = Screen.PrimaryScreen != null ? Screen.PrimaryScreen.WorkingArea : new Rectangle(0, 0, 1920, 1040);
             try { workArea = Screen.FromPoint(Cursor.Position).WorkingArea; } catch { }
-            _dpiScale = InstallerCore.ComputeSafeDpiScale(588, 544, rawDpi, workArea.Width, workArea.Height);
+            _dpiScale = InstallerCore.ComputeSafeDpiScale(BaseCanvasWidth, BaseCanvasHeight, rawDpi, workArea.Width, workArea.Height);
+            _fontPtRatio = (rawDpi > 48.0f) ? Math.Min(1.0f, (_dpiScale * 96.0f) / rawDpi) : 1.0f;
 
             Color bg = Color.FromArgb(14, 22, 27);
 
             SuspendLayout();
             AutoScaleMode = AutoScaleMode.None;
-            Font = new Font("Segoe UI", 9.0f, FontStyle.Regular);
-            ClientSize = Sz(588, 544);
+            Font = MakeFont("Segoe UI", 9.0f, FontStyle.Regular);
+            ClientSize = Sz(BaseCanvasWidth, BaseCanvasHeight);
             FormBorderStyle = FormBorderStyle.FixedDialog;
             MaximizeBox = false;
             StartPosition = FormStartPosition.CenterScreen;
@@ -1638,29 +1648,29 @@ namespace PlayAssistantInstaller
 
             _lblKicker = new Label();
             _lblKicker.ForeColor = _accent;
-            _lblKicker.Font = new Font("Consolas", 8.5f, FontStyle.Bold);
-            _lblKicker.Location = Pt(22, 14);
+            _lblKicker.Font = MakeFont("Consolas", 8.5f, FontStyle.Bold);
+            _lblKicker.Location = Pt(24, 16);
             _lblKicker.AutoSize = true;
             Controls.Add(_lblKicker);
 
             _lblTitle = new Label();
-            _lblTitle.Font = new Font("Segoe UI", 14.0f, FontStyle.Bold);
+            _lblTitle.Font = MakeFont("Segoe UI", 14.0f, FontStyle.Bold);
             _lblTitle.ForeColor = _fg;
-            _lblTitle.Location = Pt(20, 32);
+            _lblTitle.Location = Pt(22, 36);
             _lblTitle.AutoSize = true;
             Controls.Add(_lblTitle);
 
             _lblSub = new Label();
             _lblSub.ForeColor = _muted;
-            _lblSub.Location = Pt(22, 64);
-            _lblSub.Size = Sz(544, 22);
+            _lblSub.Location = Pt(24, 70);
+            _lblSub.Size = Sz(612, 24);
             Controls.Add(_lblSub);
 
             // 4-Language Selector Row (KO / EN / ZH-CN / JA)
             _lblLangCaption = new Label();
             _lblLangCaption.ForeColor = _muted;
-            _lblLangCaption.Location = Pt(22, 92);
-            _lblLangCaption.Size = Sz(142, 26);
+            _lblLangCaption.Location = Pt(24, 102);
+            _lblLangCaption.Size = Sz(150, 30);
             _lblLangCaption.TextAlign = ContentAlignment.MiddleLeft;
             Controls.Add(_lblLangCaption);
 
@@ -1671,7 +1681,7 @@ namespace PlayAssistantInstaller
                 { "zh", "简体中文" },
                 { "ja", "日本語" }
             };
-            int lx = 168;
+            int lx = 180;
             for (int i = 0; i < 4; i++)
             {
                 string code = langDefs[i, 0];
@@ -1680,8 +1690,8 @@ namespace PlayAssistantInstaller
                 lb.Text = lbl;
                 lb.Tag = code;
                 lb.FlatStyle = FlatStyle.Flat;
-                lb.Location = Pt(lx, 91);
-                lb.Size = Sz(94, 27);
+                lb.Location = Pt(lx, 102);
+                lb.Size = Sz(108, 30);
                 lb.Click += delegate(object s, EventArgs ev)
                 {
                     if (_installing) return;
@@ -1690,53 +1700,53 @@ namespace PlayAssistantInstaller
                 };
                 Controls.Add(lb);
                 _langButtons[code] = lb;
-                lx += 99;
+                lx += 116;
             }
 
             // Prerequisite panel
             Panel prePanel = new Panel();
             prePanel.BackColor = _panelBg;
-            prePanel.Location = Pt(22, 126);
-            prePanel.Size = Sz(544, 122);
+            prePanel.Location = Pt(24, 142);
+            prePanel.Size = Sz(612, 138);
             prePanel.BorderStyle = BorderStyle.FixedSingle;
             Controls.Add(prePanel);
 
             _lblPreTitle = new Label();
-            _lblPreTitle.Font = new Font("Segoe UI", 9.25f, FontStyle.Bold);
+            _lblPreTitle.Font = MakeFont("Segoe UI", 9.25f, FontStyle.Bold);
             _lblPreTitle.ForeColor = _fg;
-            _lblPreTitle.Location = Pt(12, 7);
+            _lblPreTitle.Location = Pt(14, 9);
             _lblPreTitle.AutoSize = true;
             prePanel.Controls.Add(_lblPreTitle);
 
             _lblCore = new Label();
             _lblCore.ForeColor = _accent;
-            _lblCore.Location = Pt(12, 31);
-            _lblCore.Size = Sz(520, 21);
+            _lblCore.Location = Pt(14, 35);
+            _lblCore.Size = Sz(582, 23);
             prePanel.Controls.Add(_lblCore);
 
             _lblOcrStatus = new Label();
             _lblOcrStatus.ForeColor = _muted;
-            _lblOcrStatus.Location = Pt(12, 53);
-            _lblOcrStatus.Size = Sz(520, 21);
+            _lblOcrStatus.Location = Pt(14, 60);
+            _lblOcrStatus.Size = Sz(582, 23);
             prePanel.Controls.Add(_lblOcrStatus);
 
             _lblBrowserStatus = new Label();
             _lblBrowserStatus.ForeColor = _muted;
-            _lblBrowserStatus.Location = Pt(12, 75);
-            _lblBrowserStatus.Size = Sz(520, 21);
+            _lblBrowserStatus.Location = Pt(14, 85);
+            _lblBrowserStatus.Size = Sz(582, 23);
             prePanel.Controls.Add(_lblBrowserStatus);
 
             _lblUpgradeStatus = new Label();
             _lblUpgradeStatus.ForeColor = _muted;
-            _lblUpgradeStatus.Location = Pt(12, 97);
-            _lblUpgradeStatus.Size = Sz(520, 21);
+            _lblUpgradeStatus.Location = Pt(14, 110);
+            _lblUpgradeStatus.Size = Sz(582, 23);
             prePanel.Controls.Add(_lblUpgradeStatus);
 
             // Install Path
             _lblDirCaption = new Label();
             _lblDirCaption.ForeColor = _muted;
-            _lblDirCaption.Location = Pt(22, 256);
-            _lblDirCaption.Size = Sz(544, 21);
+            _lblDirCaption.Location = Pt(24, 292);
+            _lblDirCaption.Size = Sz(612, 22);
             Controls.Add(_lblDirCaption);
 
             _dirBox = new TextBox();
@@ -1744,8 +1754,8 @@ namespace PlayAssistantInstaller
             _dirBox.BackColor = _panelBg;
             _dirBox.ForeColor = _fg;
             _dirBox.BorderStyle = BorderStyle.FixedSingle;
-            _dirBox.Location = Pt(22, 279);
-            _dirBox.Size = Sz(452, 26);
+            _dirBox.Location = Pt(24, 317);
+            _dirBox.Size = Sz(510, 28);
             Controls.Add(_dirBox);
 
             _btnBrowse = new Button();
@@ -1753,39 +1763,39 @@ namespace PlayAssistantInstaller
             _btnBrowse.BackColor = _panelBg;
             _btnBrowse.ForeColor = _fg;
             _btnBrowse.FlatAppearance.BorderColor = _borderCol;
-            _btnBrowse.Location = Pt(482, 277);
-            _btnBrowse.Size = Sz(84, 28);
+            _btnBrowse.Location = Pt(542, 315);
+            _btnBrowse.Size = Sz(94, 30);
             _btnBrowse.Click += OnBrowseClick;
             Controls.Add(_btnBrowse);
 
             // Options checkboxes (AutoInstallOcr defaults to FALSE!)
-            _chkDesktop = MakeCheck(opts.CreateDesktopShortcut, 315);
-            _chkStartMenu = MakeCheck(opts.CreateStartMenuAndRegistry, 342);
-            _chkOcr = MakeCheck(opts.AutoInstallOcr, 369);
-            _chkLaunch = MakeCheck(opts.LaunchAfterInstall, 396);
+            _chkDesktop = MakeCheck(opts.CreateDesktopShortcut, 356);
+            _chkStartMenu = MakeCheck(opts.CreateStartMenuAndRegistry, 387);
+            _chkOcr = MakeCheck(opts.AutoInstallOcr, 418);
+            _chkLaunch = MakeCheck(opts.LaunchAfterInstall, 449);
 
             _lblProgress = new Label();
             _lblProgress.ForeColor = _muted;
-            _lblProgress.Location = Pt(22, 430);
-            _lblProgress.Size = Sz(544, 21);
+            _lblProgress.Location = Pt(24, 488);
+            _lblProgress.Size = Sz(612, 22);
             Controls.Add(_lblProgress);
 
             _progressBar = new ProgressBar();
-            _progressBar.Location = Pt(22, 455);
-            _progressBar.Size = Sz(544, 16);
+            _progressBar.Location = Pt(24, 514);
+            _progressBar.Size = Sz(612, 18);
             _progressBar.Minimum = 0;
             _progressBar.Maximum = 100;
             _progressBar.Value = 0;
             Controls.Add(_progressBar);
 
             _btnInstall = new Button();
-            _btnInstall.Font = new Font("Segoe UI", 9.5f, FontStyle.Bold);
+            _btnInstall.Font = MakeFont("Segoe UI", 9.5f, FontStyle.Bold);
             _btnInstall.FlatStyle = FlatStyle.Flat;
             _btnInstall.BackColor = Color.FromArgb(24, 128, 76);
             _btnInstall.ForeColor = Color.White;
             _btnInstall.FlatAppearance.BorderColor = _accent;
-            _btnInstall.Location = Pt(320, 488);
-            _btnInstall.Size = Sz(154, 34);
+            _btnInstall.Location = Pt(354, 550);
+            _btnInstall.Size = Sz(180, 42);
             _btnInstall.Click += OnInstallClick;
             Controls.Add(_btnInstall);
 
@@ -1794,8 +1804,8 @@ namespace PlayAssistantInstaller
             _btnCancel.BackColor = _panelBg;
             _btnCancel.ForeColor = _fg;
             _btnCancel.FlatAppearance.BorderColor = _borderCol;
-            _btnCancel.Location = Pt(482, 488);
-            _btnCancel.Size = Sz(84, 34);
+            _btnCancel.Location = Pt(542, 550);
+            _btnCancel.Size = Sz(94, 42);
             _btnCancel.Click += delegate { if (!_installing) Close(); };
             Controls.Add(_btnCancel);
 
@@ -1809,8 +1819,8 @@ namespace PlayAssistantInstaller
         {
             CheckBox cb = new CheckBox();
             cb.Checked = isChecked;
-            cb.Location = Pt(24, y);
-            cb.Size = Sz(542, 24);
+            cb.Location = Pt(26, y);
+            cb.Size = Sz(610, 28);
             Controls.Add(cb);
             return cb;
         }

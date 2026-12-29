@@ -73,16 +73,18 @@ def run_native_launch_hub(
 
     root.title("Play Assistant · 게임 선택 및 안티치트 안전 고지")
     root.configure(bg=BG_0)
-    root.geometry("760x585")
-    root.minsize(680, 540)
+    root.minsize(720, 560)
 
-    # Center on primary screen
+    # Center on primary screen with generous height & taskbar clearance so bottom buttons never clip
     root.update_idletasks()
     sw = root.winfo_screenwidth() or 1920
     sh = root.winfo_screenheight() or 1080
-    px = max(20, (sw - 760) // 2)
-    py = max(20, (sh - 585) // 2)
-    root.geometry(f"760x585+{px}+{py}")
+    win_w = min(880, max(740, sw - 64))
+    win_h = min(700, max(580, sh - 88))
+    wrap_w = max(620, win_w - 84)
+    px = max(20, (sw - win_w) // 2)
+    py = max(18, (max(win_h, sh - 44) - win_h) // 2)
+    root.geometry(f"{win_w}x{win_h}+{px}+{py}")
 
     selected_var = tk.StringVar(value=default_gid)
     accept_var = tk.BooleanVar(value=False)
@@ -93,8 +95,8 @@ def run_native_launch_hub(
     result_holder: list[NativeHubDecision] = []
 
     # Header
-    hdr = tk.Frame(root, bg=BG_1, padx=20, pady=14, highlightthickness=1, highlightbackground=BORDER)
-    hdr.pack(fill="x")
+    hdr = tk.Frame(root, bg=BG_1, padx=22, pady=15, highlightthickness=1, highlightbackground=BORDER)
+    hdr.pack(side="top", fill="x")
     tk.Label(
         hdr,
         text="MULTI-GAME PLAY ASSISTANT · SAFETY GATE",
@@ -117,18 +119,54 @@ def run_native_launch_hub(
         font=("맑은 고딕", 9),
     ).pack(anchor="w", pady=(2, 0))
 
-    body = tk.Frame(root, bg=BG_0, padx=20, pady=12)
-    body.pack(fill="both", expand=True)
+    # Pack footer (`side="bottom"`) BEFORE `body` (`expand=True`) so Tkinter never squeezes or clips bottom buttons!
+    footer = tk.Frame(root, bg=BG_1, padx=22, pady=14, highlightthickness=1, highlightbackground=BORDER)
+    footer.pack(fill="x", side="bottom")
+
+    tk.Label(footer, textvariable=status_var, bg=BG_1, fg=RED, font=("맑은 고딕", 9, "bold")).pack(side="left")
+
+    btn_start = tk.Button(
+        footer,
+        text="동의 후 시작",
+        bg=ACCENT,
+        fg="#04111D",
+        activebackground=GREEN,
+        activeforeground="#04111D",
+        relief="flat",
+        font=("맑은 고딕", 10, "bold"),
+        padx=20,
+        pady=7,
+        cursor="hand2",
+    )
+    btn_start.pack(side="right")
+
+    btn_cancel = tk.Button(
+        footer,
+        text="종료",
+        bg=BG_2,
+        fg=FG_1,
+        activebackground=BORDER,
+        activeforeground=FG_0,
+        relief="flat",
+        font=("맑은 고딕", 9),
+        padx=16,
+        pady=7,
+        cursor="hand2",
+    )
+    btn_cancel.pack(side="right", padx=(0, 8))
+
+    body = tk.Frame(root, bg=BG_0, padx=22, pady=14)
+    body.pack(side="top", fill="both", expand=True)
 
     tk.Label(body, text="1. 실행할 게임 선택", bg=BG_0, fg=FG_1, font=("맑은 고딕", 9, "bold")).pack(anchor="w")
 
-    cards_row = tk.Frame(body, bg=BG_0, pady=6)
+    cards_row = tk.Frame(body, bg=BG_0, pady=8)
     cards_row.pack(fill="x")
 
     card_widgets: dict[str, tk.Frame] = {}
 
-    safety_frame = tk.Frame(body, bg=BG_1, padx=14, pady=10, highlightthickness=1, highlightbackground=ACCENT)
-    safety_frame.pack(fill="x", pady=(6, 10))
+    safety_frame = tk.Frame(body, bg=BG_1, padx=16, pady=12, highlightthickness=1, highlightbackground=ACCENT)
+    safety_frame.pack(fill="x", pady=(6, 12))
 
     safety_title_var = tk.StringVar()
     safety_mode_var = tk.StringVar()
@@ -148,7 +186,7 @@ def run_native_launch_hub(
         fg=FG_1,
         justify="left",
         anchor="w",
-        wraplength=685,
+        wraplength=wrap_w,
         font=("맑은 고딕", 9),
     ).pack(fill="x", pady=(6, 4))
 
@@ -159,11 +197,11 @@ def run_native_launch_hub(
         fg=FG_2,
         justify="left",
         anchor="w",
-        wraplength=685,
+        wraplength=wrap_w,
         font=("맑은 고딕", 8),
     ).pack(fill="x")
 
-    consent_frame = tk.Frame(body, bg=BG_2, padx=12, pady=8, highlightthickness=1, highlightbackground=BORDER)
+    consent_frame = tk.Frame(body, bg=BG_2, padx=14, pady=10, highlightthickness=1, highlightbackground=BORDER)
     consent_frame.pack(fill="x")
 
     tk.Checkbutton(
@@ -177,7 +215,7 @@ def run_native_launch_hub(
         activeforeground=FG_0,
         font=("맑은 고딕", 9, "bold"),
         anchor="w",
-    ).pack(fill="x", pady=1)
+    ).pack(fill="x", pady=2)
 
     tk.Checkbutton(
         consent_frame,
@@ -190,7 +228,7 @@ def run_native_launch_hub(
         activeforeground=FG_0,
         font=("맑은 고딕", 9),
         anchor="w",
-    ).pack(fill="x", pady=1)
+    ).pack(fill="x", pady=2)
 
     tk.Checkbutton(
         consent_frame,
@@ -203,42 +241,7 @@ def run_native_launch_hub(
         activeforeground=FG_0,
         font=("맑은 고딕", 9),
         anchor="w",
-    ).pack(fill="x", pady=1)
-
-    footer = tk.Frame(root, bg=BG_1, padx=20, pady=10, highlightthickness=1, highlightbackground=BORDER)
-    footer.pack(fill="x", side="bottom")
-
-    tk.Label(footer, textvariable=status_var, bg=BG_1, fg=RED, font=("맑은 고딕", 9, "bold")).pack(side="left")
-
-    btn_start = tk.Button(
-        footer,
-        text="동의 후 시작",
-        bg=ACCENT,
-        fg="#04111D",
-        activebackground=GREEN,
-        activeforeground="#04111D",
-        relief="flat",
-        font=("맑은 고딕", 10, "bold"),
-        padx=18,
-        pady=5,
-        cursor="hand2",
-    )
-    btn_start.pack(side="right")
-
-    btn_cancel = tk.Button(
-        footer,
-        text="종료",
-        bg=BG_2,
-        fg=FG_1,
-        activebackground=BORDER,
-        activeforeground=FG_0,
-        relief="flat",
-        font=("맑은 고딕", 9),
-        padx=14,
-        pady=5,
-        cursor="hand2",
-    )
-    btn_cancel.pack(side="right", padx=(0, 8))
+    ).pack(fill="x", pady=2)
 
     def _select_game(gid: str) -> None:
         selected_var.set(gid)

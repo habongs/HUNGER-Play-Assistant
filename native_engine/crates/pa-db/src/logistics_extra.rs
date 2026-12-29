@@ -2778,6 +2778,13 @@ impl NativeStore {
                 .execute("UPDATE items SET ko = base_ko WHERE base_ko != '' AND ko != base_ko", [])
                 .unwrap_or(0);
             self.set_setting("loc_hash", "");
+            self.set_setting("loc_source", "");
+            self.set_setting("loc_mode", "");
+            self.set_setting("loc_selected_path", "");
+            self.set_setting("loc_selected_name", "");
+            self.set_setting("loc_selected_entry", "");
+            self.set_setting("loc_origin", "");
+            self.set_setting("loc_last_summary", "");
         } else {
             let target_sha: Option<String> = body
                 .get("target_sha")

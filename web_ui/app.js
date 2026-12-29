@@ -45,6 +45,7 @@ const state = {
   selectedPinIdx: 0, calibratingPin: null, growth: null, overlaySettings: null, samples: null,
   preflight: null, gamePacks: null, drawerMode: null, selectedItemId: null, drawerProfileId: null,
   activeProfileId: null, lastDbRevision: null,
+  onboardingStatus: null, onboardingResult: null, onboardingMode: "auto",
 };
 
 function esc(v) {
@@ -266,12 +267,15 @@ async function loadCoreState() {
 
 async function loadCurrentViewData() {
   if (state.view === "briefing") {
-    const [briefData, cleanupData] = await Promise.all([
+    const needOnboardStatus = !state.overlaySettings?.onboarding_dismissed && !state.onboardingStatus;
+    const [briefData, cleanupData, onboardData] = await Promise.all([
       api.briefing(),
       api.stashCleanup(),
+      needOnboardStatus ? api.onboardingStatus(false).catch(() => null) : Promise.resolve(state.onboardingStatus),
     ]);
     state.briefing = briefData;
     state.stashCleanup = cleanupData;
+    if (onboardData) state.onboardingStatus = onboardData;
     if (!state.selectedBriefingMap) {
       state.selectedBriefingMap = briefData.recommended_map_id || "jacques_bridge";
     }

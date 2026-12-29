@@ -55,6 +55,45 @@ fn has_hangul(s: &str) -> bool {
     s.chars().any(|c| ('\u{AC00}'..='\u{D7A3}').contains(&c))
 }
 
+/// Extract a clean file basename from a full disk path or annotated source label.
+fn extract_display_basename(path_or_label: &str) -> String {
+    let trimmed = path_or_label.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let without_variant = if let Some(idx) = trimmed.rfind(" (") {
+        let tail = &trimmed[idx..];
+        if tail.ends_with(')') && !tail.contains('\\') && !tail.contains('/') {
+            &trimmed[..idx]
+        } else {
+            trimmed
+        }
+    } else {
+        trimmed
+    };
+    let unwrapped = if let (Some(lp), Some(rp)) = (without_variant.find('('), without_variant.rfind(')')) {
+        if lp < rp {
+            let inner = &without_variant[lp + 1..rp];
+            if inner.contains('\\') || inner.contains('/') {
+                inner
+            } else {
+                without_variant
+            }
+        } else {
+            without_variant
+        }
+    } else {
+        without_variant
+    };
+    let stripped = unwrapped.strip_prefix("[직접 선택한 파일] ").unwrap_or(unwrapped);
+    Path::new(stripped)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or(stripped)
+        .to_string()
+}
+
 /// Standard IEEE CRC32 over UTF-32-LE code units — exact match to UE `FCrc::StrCrc32` /
 /// `FTextLocalizationResource::HashString`.
 pub fn ue_str_crc32(text: &str) -> u32 {
@@ -1118,6 +1157,29 @@ impl NativeStore {
         let loc_mode = self.get_setting("loc_mode", "");
         let loc_source = self.get_setting("loc_source", "");
         let loc_hash = self.get_setting("loc_hash", "");
+        let raw_sel_path = self.get_setting("loc_selected_path", "");
+        let raw_sel_name = self.get_setting("loc_selected_name", "");
+        let loc_selected_entry = self.get_setting("loc_selected_entry", "");
+        let loc_origin = self.get_setting("loc_origin", "");
+        let loc_last_summary = self.get_setting("loc_last_summary", "");
+        let loc_selected_path = if !raw_sel_path.is_empty() {
+            raw_sel_path
+        } else {
+            loc_source.clone()
+        };
+        let loc_selected_name = if !raw_sel_name.is_empty() {
+            raw_sel_name
+        } else if !loc_source.is_empty() {
+            extract_display_basename(&loc_source)
+        } else {
+            String::new()
+        };
+        let loc_connected = !loc_source.is_empty() || !loc_hash.is_empty();
+        let loc_variant_label = if loc_mode == "bilingual" || loc_mode == "korean" {
+            variant_label_ko(&loc_mode).to_string()
+        } else {
+            String::new()
+        };
         let translated_cnt: i64 = self
             .conn
             .query_row(
@@ -1133,8 +1195,15 @@ impl NativeStore {
             "active_item_count": active_cnt,
             "translated_item_count": translated_cnt,
             "has_starter_catalog": true,
+            "loc_connected": loc_connected,
             "loc_mode": loc_mode,
+            "loc_variant_label": loc_variant_label,
             "loc_source": loc_source,
+            "loc_selected_path": loc_selected_path,
+            "loc_selected_name": loc_selected_name,
+            "loc_selected_entry": loc_selected_entry,
+            "loc_origin": loc_origin,
+            "loc_last_summary": loc_last_summary,
             "loc_hash_short": loc_hash.chars().take(10).collect::<String>(),
             "steam_libraries_scanned": steam_libs.len(),
             "items_candidates": items_out,
@@ -1488,9 +1557,18 @@ impl NativeStore {
         } else {
             "korean"
         };
+        let sel_name = extract_display_basename(source_label);
+        let summary = format!(
+            "{matched}종 매칭 · {changed}종 명칭 갱신 (사전 {dict_updated}건 동기화)"
+        );
         self.set_setting("loc_hash", &digest);
         self.set_setting("loc_mode", eff_mode);
         self.set_setting("loc_source", source_label);
+        self.set_setting("loc_selected_path", source_label);
+        self.set_setting("loc_selected_name", &sel_name);
+        self.set_setting("loc_selected_entry", "");
+        self.set_setting("loc_origin", "direct");
+        self.set_setting("loc_last_summary", &summary);
         self.refresh_catalog_cache();
         self.bump_revision();
 
@@ -1498,6 +1576,11 @@ impl NativeStore {
         Ok(json!({
             "ok": true,
             "source": source_label,
+            "selected_path": source_label,
+            "selected_name": sel_name,
+            "selected_entry": "",
+            "selected_origin": "direct",
+            "summary": summary,
             "variant": detected_variant,
             "variant_label": v_lbl,
             "entries": records_vec.len(),
@@ -1533,8 +1616,15 @@ impl NativeStore {
         let cands = extract_zip_locres_candidates(zip_bytes)?;
         if cands.is_empty() {
             if items_imported > 0 {
+                let sel_name = extract_display_basename(source_label);
+                let summary = format!("아이템 카탈로그 {items_imported}종 반영");
                 return Ok(json!({
                     "ok": true,
+                    "source": source_label,
+                    "selected_path": source_label,
+                    "selected_name": sel_name,
+                    "selected_entry": "items_db.json",
+                    "summary": summary,
                     "imported_items": items_imported,
                     "active_item_count": self.total_active_items(),
                     "message": format!("ZIP에서 아이템 카탈로그 {items_imported}종을 가져왔습니다."),
@@ -1560,9 +1650,16 @@ impl NativeStore {
         };
 
         let bi_index_bytes = bi_cand.map(|c| c.bytes.as_slice());
-        let label = format!("{source_label} ({})", variant_label_ko(&chosen.variant));
+        let clean_name = extract_display_basename(source_label);
+        let label = format!("{clean_name} ({})", variant_label_ko(&chosen.variant));
         let mut res = self.apply_locres_bytes(&chosen.bytes, bi_index_bytes, want, &label)?;
+        self.set_setting("loc_selected_path", source_label);
+        self.set_setting("loc_selected_name", &clean_name);
+        self.set_setting("loc_selected_entry", &chosen.entry_name);
         if let Some(obj) = res.as_object_mut() {
+            obj.insert("selected_path".into(), json!(source_label));
+            obj.insert("selected_name".into(), json!(clean_name));
+            obj.insert("selected_entry".into(), json!(chosen.entry_name));
             obj.insert(
                 "available_variants".into(),
                 json!(cands.iter().map(|c| c.variant.clone()).collect::<Vec<_>>()),
@@ -1655,6 +1752,27 @@ impl NativeStore {
         Ok(count)
     }
 
+    fn finalize_selected_file_meta(
+        &self,
+        mut res: Value,
+        selected_path: &str,
+        selected_name: &str,
+        origin: &str,
+        persist_loc_settings: bool,
+    ) -> Value {
+        if persist_loc_settings {
+            self.set_setting("loc_selected_path", selected_path);
+            self.set_setting("loc_selected_name", selected_name);
+            self.set_setting("loc_origin", origin);
+        }
+        if let Some(obj) = res.as_object_mut() {
+            obj.insert("selected_path".into(), json!(selected_path));
+            obj.insert("selected_name".into(), json!(selected_name));
+            obj.insert("selected_origin".into(), json!(origin));
+        }
+        res
+    }
+
     /// Auto-detect and import from Steam libraries (`C:`..`Z:`) or Downloads/Desktop candidates.
     pub fn onboarding_auto_import(&mut self, body: &Value) -> Result<Value, String> {
         let mode = body
@@ -1691,7 +1809,15 @@ impl NativeStore {
                     .and_then(|c| c.get("path").and_then(Value::as_str))
                     .and_then(|bp| fs::read(bp).ok());
                 let raw = fs::read(chosen_path).map_err(|e| format!("파일 읽기 실패: {e}"))?;
-                return self.apply_locres_bytes(&raw, bi_bytes.as_deref(), &mode, chosen_path);
+                let res = self.apply_locres_bytes(&raw, bi_bytes.as_deref(), &mode, chosen_path)?;
+                let disp_name = extract_display_basename(chosen_path);
+                return Ok(self.finalize_selected_file_meta(
+                    res,
+                    chosen_path,
+                    &disp_name,
+                    "manual_path",
+                    true,
+                ));
             }
             if !p.is_file() {
                 return Err(format!("선택한 파일을 찾을 수 없습니다: {p_str}"));
@@ -1702,7 +1828,15 @@ impl NativeStore {
                 .unwrap_or(p_str)
                 .to_string();
             let raw = fs::read(&p).map_err(|e| format!("파일 읽기 실패: {e}"))?;
-            return self.import_uploaded_bytes(&fname, &raw, "auto", &mode);
+            let is_json_only = fname.to_ascii_lowercase().ends_with(".json");
+            let res = self.import_uploaded_bytes(p_str, &raw, "auto", &mode)?;
+            return Ok(self.finalize_selected_file_meta(
+                res,
+                p_str,
+                &fname,
+                "manual_path",
+                !is_json_only,
+            ));
         }
 
         let status = self.build_onboarding_status_json();
@@ -1727,7 +1861,19 @@ impl NativeStore {
         if let Some(sp) = steam_pick {
             if let Some(p_str) = sp.get("path").and_then(Value::as_str) {
                 let raw = fs::read(p_str).map_err(|e| format!("스팀 Game.locres 읽기 실패: {e}"))?;
-                return self.apply_locres_bytes(&raw, None, &mode, &format!("스팀 설치본 ({p_str})"));
+                let res = self.apply_locres_bytes(
+                    &raw,
+                    None,
+                    &mode,
+                    &format!("스팀 설치본 ({p_str})"),
+                )?;
+                return Ok(self.finalize_selected_file_meta(
+                    res,
+                    p_str,
+                    "Game.locres (스팀 설치본)",
+                    "steam",
+                    true,
+                ));
             }
         }
 
@@ -1748,17 +1894,32 @@ impl NativeStore {
                 let fname = pc
                     .get("name")
                     .and_then(Value::as_str)
-                    .unwrap_or("patch.zip");
+                    .unwrap_or_else(|| p_str);
+                let disp_name = extract_display_basename(fname);
                 let raw = fs::read(p_str).map_err(|e| format!("패치 파일 읽기 실패: {e}"))?;
-                if fname.to_ascii_lowercase().ends_with(".locres") {
+                if disp_name.to_ascii_lowercase().ends_with(".locres") {
                     let bi_sibling = patch_list
                         .iter()
                         .find(|c| c.get("variant").and_then(Value::as_str) == Some("bilingual"))
                         .and_then(|c| c.get("path").and_then(Value::as_str))
                         .and_then(|bp| fs::read(bp).ok());
-                    return self.apply_locres_bytes(&raw, bi_sibling.as_deref(), &mode, p_str);
+                    let res = self.apply_locres_bytes(&raw, bi_sibling.as_deref(), &mode, p_str)?;
+                    return Ok(self.finalize_selected_file_meta(
+                        res,
+                        p_str,
+                        &disp_name,
+                        "auto_file",
+                        true,
+                    ));
                 }
-                return self.import_uploaded_bytes(fname, &raw, "auto", &mode);
+                let res = self.import_uploaded_bytes(p_str, &raw, "auto", &mode)?;
+                return Ok(self.finalize_selected_file_meta(
+                    res,
+                    p_str,
+                    &disp_name,
+                    "auto_file",
+                    true,
+                ));
             }
         }
 
@@ -1800,11 +1961,18 @@ impl NativeStore {
         }
         if is_json {
             let cnt = self.import_items_json_bytes(raw)?;
+            let clean_name = extract_display_basename(filename);
+            let summary = format!("아이템 카탈로그 {cnt}종 반영");
             return Ok(json!({
                 "ok": true,
+                "source": filename,
+                "selected_path": filename,
+                "selected_name": clean_name,
+                "selected_entry": "",
+                "summary": summary,
                 "imported_items": cnt,
                 "active_item_count": self.total_active_items(),
-                "message": format!("'{filename}'에서 아이템 {cnt}종을 가져왔습니다."),
+                "message": format!("'{clean_name}'에서 아이템 {cnt}종을 가져왔습니다."),
             }));
         }
         Err(format!(
@@ -1827,7 +1995,17 @@ impl NativeStore {
         if raw.is_empty() {
             return Err("업로드 파일이 비어 있습니다.".into());
         }
-        self.import_uploaded_bytes(filename, &raw, kind, mode)
+        let clean_name = extract_display_basename(filename);
+        let is_json_only = clean_name.to_ascii_lowercase().ends_with(".json");
+        let res = self.import_uploaded_bytes(&clean_name, &raw, kind, mode)?;
+        let manual_label = format!("[직접 선택한 파일] {clean_name}");
+        Ok(self.finalize_selected_file_meta(
+            res,
+            &manual_label,
+            &clean_name,
+            "manual_upload",
+            !is_json_only,
+        ))
     }
 }
 
@@ -2026,6 +2204,99 @@ mod tests {
         assert!(found.iter().any(|v| v["variant"].as_str() == Some("korean")));
         assert!(found.iter().any(|v| v["variant"].as_str() == Some("bilingual")));
 
+        let _ = fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn auto_import_and_candidate_switch_expose_selected_file_metadata() {
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "pa_v4819_selected_file_meta_test_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&tmp_dir);
+        fs::create_dir_all(&tmp_dir).unwrap();
+
+        let db_path = tmp_dir.join("meta_test.sqlite3");
+        let spec_dir = tmp_dir.join("games").join("generic_test");
+        fs::create_dir_all(&spec_dir).unwrap();
+        fs::write(
+            spec_dir.join("game_spec.json"),
+            r#"{"game_id":"generic_test","display_name":"Generic Test"}"#,
+        )
+        .unwrap();
+        let mut st = NativeStore::open_for_game(&tmp_dir, "generic_test", Some(&db_path)).expect("open store");
+
+        // Insert two synthetic game-agnostic items so UE hash matching succeeds on any GamePack
+        let _ = st.conn.execute(
+            "INSERT OR REPLACE INTO items(id, en, ko, base_ko, category, rarity, price, stack, tier, quests, active)
+             VALUES('IT_FLASK', 'Iron Flask', '기본 물병', '기본 물병', 'Misc', 'Common', 100, 1, 'C', '[]', 1),
+                   ('IT_LEAF', 'Silver Leaf', '기본 잎', '기본 잎', 'Misc', 'Common', 80, 5, 'C', '[]', 1)",
+            [],
+        );
+        st.refresh_catalog_cache();
+
+        // Fresh DB must default `onboarding.dismissed.v1` to "0" (Quick Setup visible on first launch!)
+        assert_eq!(st.get_setting("onboarding.dismissed.v1", "0"), "0");
+
+        let h1 = ue_str_crc32("Iron Flask");
+        let h2 = ue_str_crc32("Silver Leaf");
+        let ko_loc = build_compact_v1_locres(&[("", "K1", h1, "강철 물병"), ("", "K2", h2, "은빛 잎")]);
+        let bi_loc = build_compact_v1_locres(&[
+            ("", "K1", h1, "강철 물병 (Iron Flask)"),
+            ("", "K2", h2, "은빛 잎 (Silver Leaf)"),
+        ]);
+        let zip_a = tmp_dir.join("Patch_Alpha_v1.zip");
+        let zip_b = tmp_dir.join("Patch_Beta_v2.zip");
+        fs::write(
+            &zip_a,
+            build_test_zip(&[
+                (b"korean/Game.locres", &ko_loc, true),
+                (b"bilingual/Game.locres", &bi_loc, true),
+            ]),
+        )
+        .unwrap();
+        fs::write(
+            &zip_b,
+            build_test_zip(&[(b"korean_only/Game.locres", &ko_loc, true)]),
+        )
+        .unwrap();
+
+        let zip_a_str = zip_a.to_string_lossy().to_string();
+        let res_a = st
+            .onboarding_auto_import(&json!({ "path": zip_a_str, "mode": "auto" }))
+            .expect("import zip_a");
+        assert_eq!(res_a["selected_path"].as_str(), Some(zip_a_str.as_str()));
+        assert_eq!(res_a["selected_name"].as_str(), Some("Patch_Alpha_v1.zip"));
+        assert_eq!(res_a["selected_entry"].as_str(), Some("bilingual/Game.locres"));
+        assert_eq!(res_a["variant"].as_str(), Some("bilingual"));
+
+        let status_a = st.build_onboarding_status_json();
+        assert_eq!(status_a["loc_connected"].as_bool(), Some(true));
+        assert_eq!(status_a["loc_selected_path"].as_str(), Some(zip_a_str.as_str()));
+        assert_eq!(status_a["loc_selected_name"].as_str(), Some("Patch_Alpha_v1.zip"));
+        assert_eq!(status_a["loc_selected_entry"].as_str(), Some("bilingual/Game.locres"));
+        assert!(
+            status_a["loc_last_summary"]
+                .as_str()
+                .unwrap_or("")
+                .contains("매칭"),
+            "summary must describe matched items"
+        );
+
+        // Switching to a second candidate updates every persisted metadata field cleanly
+        let zip_b_str = zip_b.to_string_lossy().to_string();
+        let res_b = st
+            .onboarding_auto_import(&json!({ "path": zip_b_str, "mode": "korean" }))
+            .expect("switch to zip_b");
+        assert_eq!(res_b["selected_path"].as_str(), Some(zip_b_str.as_str()));
+        assert_eq!(res_b["selected_name"].as_str(), Some("Patch_Beta_v2.zip"));
+        assert_eq!(res_b["selected_entry"].as_str(), Some("korean_only/Game.locres"));
+
+        let status_b = st.build_onboarding_status_json();
+        assert_eq!(status_b["loc_selected_path"].as_str(), Some(zip_b_str.as_str()));
+        assert_eq!(status_b["loc_selected_name"].as_str(), Some("Patch_Beta_v2.zip"));
+
+        drop(st);
         let _ = fs::remove_dir_all(&tmp_dir);
     }
 }

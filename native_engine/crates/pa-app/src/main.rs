@@ -295,9 +295,22 @@ fn main() {
         )
     };
 
+    let (init_w, init_h) = if let Some(mon) = event_loop.primary_monitor() {
+        let scale = mon.scale_factor().max(1.0);
+        let logical_w = (mon.size().width as f64) / scale;
+        let logical_h = (mon.size().height as f64) / scale;
+        // Leave generous room (~76 logical px) for the Windows taskbar & window frame so bottom buttons never clip
+        let max_w = (logical_w - 48.0).max(960.0);
+        let max_h = (logical_h - 76.0).max(620.0);
+        (1380.0_f64.min(max_w), 920.0_f64.min(max_h))
+    } else {
+        (1340.0, 880.0)
+    };
+
     let window = WindowBuilder::new()
         .with_title(title)
-        .with_inner_size(LogicalSize::new(1280.0, 860.0))
+        .with_inner_size(LogicalSize::new(init_w, init_h))
+        .with_min_inner_size(LogicalSize::new(960.0, 620.0))
         .build(&event_loop)
         .expect("Failed to create native window");
 

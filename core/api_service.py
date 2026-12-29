@@ -136,9 +136,9 @@ from recommendation import DEFAULT_PRICE, evaluate_disposal_plan, evaluate_item
 from stash_planner import get_stash_config, plan_stash_cleanup, save_stash_config
 
 try:
-    APP_VERSION = (Path(__file__).resolve().parent.parent / "VERSION").read_text(encoding="utf-8").strip() or "4.8.18"
+    APP_VERSION = (Path(__file__).resolve().parent.parent / "VERSION").read_text(encoding="utf-8").strip() or "4.8.19"
 except OSError:
-    APP_VERSION = "4.8.18"
+    APP_VERSION = "4.8.19"
 
 FEEDBACK_EMAIL = "gasigogi14@gmail.com"
 FEEDBACK_DISCORD = "thirty30."
@@ -2103,6 +2103,14 @@ class AssistantAPIService(PlatformAndSafetyAPIMixin):
                 "capture_visible": capture_visible,
                 "protect_prof_mats": protect_prof_mats,
                 "onboarding_dismissed": onboarding_dismissed,
+                "loc_connected": bool(self.store.get("loc_source", "") or self.store.get("loc_hash", "")),
+                "loc_source": str(self.store.get("loc_source", "") or ""),
+                "loc_mode": str(self.store.get("loc_mode", "") or ""),
+                "loc_selected_path": str(self.store.get("loc_selected_path", "") or self.store.get("loc_source", "") or ""),
+                "loc_selected_name": str(self.store.get("loc_selected_name", "") or ""),
+                "loc_selected_entry": str(self.store.get("loc_selected_entry", "") or ""),
+                "loc_origin": str(self.store.get("loc_origin", "") or ""),
+                "loc_last_summary": str(self.store.get("loc_last_summary", "") or ""),
                 "radial_key": radial_key,
                 "radial_key_options": [
                     {"key": k, "label": v["label"], "short": v["short"], "kind": v.get("kind", "keyboard")}

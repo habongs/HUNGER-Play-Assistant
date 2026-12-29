@@ -1405,3 +1405,16 @@ PASS: Frontend ES Module Syntax, Python API Parity & C# Locked-Uninstaller Suite
 - (1) Arithmetic Buffer Estimate: `-99.74%` (`91.24 MB -> 0.24 MB`) is the theoretical `full_slot` BGRA buffer byte transfer ratio for 4 markers across initial scan + 10 hover moves at FHD/4K — NOT live-game GPU utilization or FPS gain.
 - (2) Automated Benchmark Measurements (Office PC `--release`): identical `FullSlotScanned` re-uploads `0 B` (`full_slot_skipped_identical` verified), `20x` `Alt` detail toggles execute `0` screen captures and `0` WinRT OCR calls, `100+` Focus Mode hover transitions highlight `<= 1` partner slot with `0 B` `full_slot` upload (`SW_HIDE`/`SW_SHOW`), warm CPU canvas render `p50 < 1.5 ms`.
 - (3) Live Game Environment Measurements: **NOT EXECUTED / UNVERIFIED** on office PC (no HUNGER client or 71-image private sample folder present; scheduled for home gaming PC `build_native_exe.py`, `harness/run.py`, and `PresentMon` / `CapFrameX` A/B verification).
+
+v4.8.19-native — Spacious Unclippable Initial Window / Game-Selection Hub / Setup Wizard (`660x624`) & Quick Setup Auto-Detect Selected-File Path Visibility + 1-Click Candidate/File Switching (2026-12-29 KST)
+PASS: 7-Crate Pure-Rust Release Tests (`69/69` PASS, `0` errors, `0` warnings, `0` forbidden game-domain words):
+- `cargo test --release --manifest-path native_engine/Cargo.toml`: **69/69 PASS** (`pa-app` 10/10, `pa-capture` 1/1, `pa-compositor` 3/3, `pa-db` 26/26 [15 lib + 11 integration], `pa-vision` 29/29 [26 unit + 3 bench]).
+  * `pa-db` NEW `locres_native::tests::auto_import_and_candidate_switch_expose_selected_file_metadata`:
+    - Verified fresh install DB defaults `onboarding.dismissed.v1` to `"0"` (Quick Setup shown on first launch) while existing user DB migration sets `"1"`.
+    - Verified `onboarding_auto_import` records and returns exact full disk path (`selected_path` / `loc_selected_path`), clean filename (`selected_name` / `loc_selected_name`), internal ZIP member (`selected_entry` / `loc_selected_entry` = `"bilingual/Game.locres"`), variant (`"bilingual"`), and match summary (`loc_last_summary`).
+    - Verified switching to a second candidate ZIP (`Patch_Beta_v2.zip` in `"korean"` mode) updates `selected_path`, `selected_name`, `selected_entry`, and `build_onboarding_status_json()` atomically.
+PASS: Frontend ES Module Syntax, Python Onboarding/Sidecar Purity & C# Setup Wizard (`660x624`) Self-Test (`16/16` PASS):
+- `node --check` on `web_ui/{app.js,hub.js,i18n.js,settings_drawer.js,views/briefing_view.js,views/stash_view.js}` + `python -m compileall -q -l . core build_tools`: PASS.
+- `test_native_sidecar_engine` (`4/4`) + `test_v480_i18n_port_and_feedback` (`9/9`, including `.NET csc.exe` `4.8.19` compile & `--self-test` verifying `660x624` `SetupWizardForm` button bounds `[y=550, h=42 => 592 <= 624]` across `96~192 DPI` & `1366x768`, Tkinter `footer` pre-body pack order, CSS `.hub-dialog` `940px`/`flex-shrink:0` layout, and Quick Setup selected-file UI/API roundtrip) + `test_v300_installer_onboarding_and_shortcut` (`3/3`): **16/16 PASS**.
+NOT EXECUTED ON OFFICE PC (Scheduled for Home Gaming PC Packaging & Live Check):
+- `build_tools/build_native_exe.py` standalone release packaging (`PlayAssistant_v4.8.19_Release.zip` + 4-pack `--smoke-test`) and live HUNGER gameplay PresentMon A/B.

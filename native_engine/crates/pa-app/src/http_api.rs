@@ -1927,6 +1927,15 @@ fn dispatch_api(
                 {"key": "zh", "label": "简体中文 (Chinese)"},
                 {"key": "ja", "label": "日本語 (Japanese)"},
             ]);
+            let loc_source = st.get_setting("loc_source", "");
+            let loc_hash = st.get_setting("loc_hash", "");
+            let loc_connected = !loc_source.is_empty() || !loc_hash.is_empty();
+            let raw_loc_sel_path = st.get_setting("loc_selected_path", "");
+            let loc_selected_path = if raw_loc_sel_path.is_empty() {
+                loc_source.clone()
+            } else {
+                raw_loc_sel_path
+            };
             let payload = json!({
                 "ux_preset": st.get_setting("overlay.ux_preset.v1", "smart"),
                 "ux_preset_options": [
@@ -1961,7 +1970,15 @@ fn dispatch_api(
                 "future_alpha_pct": fut,
                 "ui_language": st.ui_language(),
                 "ui_language_options": ui_lang_opts,
-                "onboarding_dismissed": st.get_setting("onboarding.dismissed.v1", "1") == "1",
+                "onboarding_dismissed": st.get_setting("onboarding.dismissed.v1", "0") == "1",
+                "loc_connected": loc_connected,
+                "loc_source": loc_source,
+                "loc_mode": st.get_setting("loc_mode", ""),
+                "loc_selected_path": loc_selected_path,
+                "loc_selected_name": st.get_setting("loc_selected_name", ""),
+                "loc_selected_entry": st.get_setting("loc_selected_entry", ""),
+                "loc_origin": st.get_setting("loc_origin", ""),
+                "loc_last_summary": st.get_setting("loc_last_summary", ""),
                 "hover_compact": st.get_setting("hover.compact_verdict.v1", "1") != "0",
                 "hover_skin": st.get_setting("overlay.hover_skin.v1", "parchment"),
                 "hover_skin_options": [

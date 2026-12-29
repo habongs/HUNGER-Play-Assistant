@@ -20,7 +20,7 @@ use crate::recommend::{
     QuestNeedDetail, StockConfidence, StockTrustContext,
 };
 
-pub const ENGINE_VERSION: &str = "4.8.18-native";
+pub const ENGINE_VERSION: &str = "4.8.19-native";
 pub const FEEDBACK_EMAIL: &str = "gasigogi14@gmail.com";
 pub const FEEDBACK_DISCORD: &str = "thirty30.";
 
@@ -1413,6 +1413,7 @@ impl NativeStore {
             self.set_setting_if_missing("overlay.detail_hold_key.v1", "alt");
             self.set_setting_if_missing("overlay.help_hold_key.v1", "alt_slash");
             self.set_setting_if_missing("overlay.smart_migration_prompt.v1", "0");
+            self.set_setting_if_missing("onboarding.dismissed.v1", "0");
         } else {
             self.set_setting_if_missing("overlay.ux_preset.v1", "detailed");
             self.set_setting_if_missing("overlay.slot_display_mode.v1", "detailed");
@@ -1428,6 +1429,7 @@ impl NativeStore {
             self.set_setting_if_missing("overlay.detail_hold_key.v1", "alt");
             self.set_setting_if_missing("overlay.help_hold_key.v1", "alt_slash");
             self.set_setting_if_missing("overlay.smart_migration_prompt.v1", "1");
+            self.set_setting_if_missing("onboarding.dismissed.v1", "1");
         }
         self.bump_revision();
     }
@@ -3859,7 +3861,7 @@ impl NativeStore {
             },
             "maps": map_cards,
             "shortage_items": missing_items,
-            "onboarding_dismissed": self.get_setting("onboarding.dismissed.v1", "1") == "1",
+            "onboarding_dismissed": self.get_setting("onboarding.dismissed.v1", "0") == "1",
         })
     }
 

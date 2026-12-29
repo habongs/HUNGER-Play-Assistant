@@ -28,8 +28,8 @@ REPO_ROOT = Path(__file__).resolve().parent
 
 class V480I18nPortAndFeedbackTests(unittest.TestCase):
     def test_version_and_default_port_39421(self) -> None:
-        self.assertEqual((REPO_ROOT / "VERSION").read_text(encoding="utf-8").strip(), "4.8.18")
-        self.assertEqual(APP_VERSION, "4.8.18")
+        self.assertEqual((REPO_ROOT / "VERSION").read_text(encoding="utf-8").strip(), "4.8.19")
+        self.assertEqual(APP_VERSION, "4.8.19")
         self.assertEqual(game_pack.DEFAULT_PORT, 39421)
         self.assertEqual(game_pack.LEGACY_DEFAULT_PORT, 4173)
         self.assertEqual(FEEDBACK_EMAIL, "gasigogi14@gmail.com")
@@ -83,7 +83,7 @@ class V480I18nPortAndFeedbackTests(unittest.TestCase):
                 try:
                     svc = AssistantAPIService(store, launcher_config_path=cfg_path)
                     h = svc.health()
-                    self.assertEqual(h["version"], "4.8.18")
+                    self.assertEqual(h["version"], "4.8.19")
                     self.assertEqual(h["product"], "play_assistant")
                     self.assertEqual(h["port"], 39421)
                     self.assertEqual(h["ui_language"], "ko")
@@ -158,7 +158,7 @@ class V480I18nPortAndFeedbackTests(unittest.TestCase):
         self.assertIn("pub fn localize_tier_badge", rec_rs)
         self.assertIn("pub fn localize_hover_verdict", rec_rs)
         self.assertIn("pub fn evaluate_full_bag_swap_lang", rec_rs)
-        self.assertIn('pub const ENGINE_VERSION: &str = "4.8.18-native";', st_rs)
+        self.assertIn('pub const ENGINE_VERSION: &str = "4.8.19-native";', st_rs)
         self.assertIn('pub const FEEDBACK_EMAIL: &str = "gasigogi14@gmail.com";', st_rs)
         self.assertIn('pub const FEEDBACK_DISCORD: &str = "thirty30.";', st_rs)
         self.assertIn('"--lang"', main_rs)
@@ -204,7 +204,7 @@ class V480I18nPortAndFeedbackTests(unittest.TestCase):
             self.assertEqual(st_res.returncode, 0, f"stdout={st_res.stdout} stderr={st_res.stderr}")
             payload = json.loads(st_res.stdout.strip())
             self.assertTrue(payload["ok"])
-            self.assertEqual(payload["version"], "4.8.18")
+            self.assertEqual(payload["version"], "4.8.19")
             self.assertEqual(payload["port"], 39421)
             self.assertEqual(payload["languages"], ["ko", "en", "zh", "ja"])
             self.assertTrue(payload["has_main_exe"])
@@ -528,6 +528,54 @@ class V480I18nPortAndFeedbackTests(unittest.TestCase):
             )
             res = subprocess.run([node_bin, "--input-type=module", "-e", js_code], capture_output=True, text=True, timeout=15)
             self.assertEqual(res.returncode, 0, f"i18n localizedBadge check failed: {res.stdout} {res.stderr}")
+
+    def test_v4819_hub_sizing_and_quick_setup_selected_file_visibility(self) -> None:
+        css = (REPO_ROOT / "web_ui" / "styles.css").read_text(encoding="utf-8")
+        brief_js = (REPO_ROOT / "web_ui" / "views" / "briefing_view.js").read_text(encoding="utf-8")
+        tk_hub = (REPO_ROOT / "core" / "launch_hub_tk.py").read_text(encoding="utf-8")
+        cs_inst = (REPO_ROOT / "build_tools" / "installer_bootstrap.cs").read_text(encoding="utf-8")
+
+        # 1) Hub & Setup sizing guarantees (zero bottom button clipping)
+        self.assertIn("width: min(940px, 94vw);", css)
+        self.assertIn("max-height: min(880px, calc(100vh - 32px));", css)
+        self.assertIn("BaseCanvasWidth = 660", cs_inst)
+        self.assertIn("BaseCanvasHeight = 624", cs_inst)
+        self.assertLess(
+            tk_hub.index('footer.pack(fill="x", side="bottom")'),
+            tk_hub.index('body.pack(side="top", fill="both", expand=True)'),
+            "Tkinter launch hub must pack bottom footer BEFORE expandable body so bottom buttons never clip!",
+        )
+
+        # 2) Quick Setup selected file display & 1-click file switching controls
+        self.assertIn("onboard-selected-file-box", brief_js)
+        self.assertIn("sel-onboard-candidate", brief_js)
+        self.assertIn("btn-onboard-apply-candidate", brief_js)
+        self.assertIn("btn-reopen-onboarding", brief_js)
+        self.assertIn("선택된 파일:", brief_js)
+
+        # 3) Python onboarding status & overlay settings expose selected file metadata
+        with tempfile.TemporaryDirectory() as td:
+            db_path = Path(td) / "v4819_onboard.sqlite3"
+            cfg_path = Path(td) / "launcher_config.json"
+            with mock.patch.object(game_pack, "default_launcher_config_path", return_value=cfg_path):
+                st = Store(str(db_path))
+                try:
+                    svc = AssistantAPIService(st, launcher_config_path=cfg_path)
+                    ob0 = svc.get_onboarding_status(include_ocr_check=False)
+                    self.assertFalse(ob0["loc_connected"])
+                    st.set("loc_source", r"C:\Users\tester\Downloads\Sample_Patch.zip")
+                    st.set("loc_selected_path", r"C:\Users\tester\Downloads\Sample_Patch.zip")
+                    st.set("loc_selected_name", "Sample_Patch.zip")
+                    st.set("loc_last_summary", "908종 매칭 · 890종 명칭 갱신")
+                    ob1 = svc.get_onboarding_status(include_ocr_check=False)
+                    self.assertTrue(ob1["loc_connected"])
+                    self.assertEqual(ob1["loc_selected_name"], "Sample_Patch.zip")
+                    self.assertEqual(ob1["loc_selected_path"], r"C:\Users\tester\Downloads\Sample_Patch.zip")
+                    ov1 = svc.get_overlay_settings()
+                    self.assertTrue(ov1["loc_connected"])
+                    self.assertEqual(ov1["loc_selected_name"], "Sample_Patch.zip")
+                finally:
+                    st.db.close()
 
 
 if __name__ == "__main__":

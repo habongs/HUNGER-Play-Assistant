@@ -1,5 +1,17 @@
 # 변경 이력
 
+## v4.8.19-native (초기 창·게임 선택 허브·설치 마법사 여유 크기 확장[하단 잘림 영구 제거] & 퀵 셋업 한글패치 자동 감지 선택 파일명·전체 경로·ZIP 내부 엔트리 상시 표시 및 1클릭 후보/파일 전환) — 2026-12-29
+
+- **[UX-1] 초기 실행 창 · 게임 선택 허브 · 단일 파일 설치 마법사 여유 크기 확장 및 하단 버튼 잘림 해결 (`native_engine/crates/pa-app/src/main.rs`, `web_ui/styles.css`, `core/launch_hub_tk.py`, `build_tools/installer_bootstrap.cs`)**:
+  - 네이티브 WebView2 초기 창을 고정 `1280×860`에서 모니터 해상도·DPI 배율 및 Windows 작업표시줄 여백(`76px` 확보)을 반영한 `1380×920`(소형/고배율 화면 자동 안전 클램핑, 최소 `960×620`)으로 확장했습니다.
+  - 웹 게임 선택 및 안티치트 안전 고지 허브(`.hub-dialog`)를 `940px` 너비 · `min(880px, calc(100vh - 32px))` 높이로 넓히고 `.hub-header`/`.hub-footer`에 `flex-shrink: 0`과 `.hub-body`에 `flex: 1 1 auto; min-height: 0`을 적용해 하단 `[동의 후 HUNGER 시작]` 버튼이 어떤 배율에서도 밀려 잘리지 않도록 고정했습니다.
+  - 데스크톱 Tkinter 사전 실행 게임 선택 허브(`core/launch_hub_tk.py`)의 창 크기를 `760×585 → 880×700`(화면 높이 안전 클램핑)으로 넓히고, 하단 `footer`(`side="bottom"`)를 `body`(`expand=True`)보다 먼저 패킹해 고배율 폰트에서 하단 버튼 줄이 압축·절단되던 원인을 제거했습니다.
+  - 단일 파일 설치 마법사(`SetupWizardForm` in `build_tools/installer_bootstrap.cs`) 기본 캔버스를 `588×544 → 660×624`로 확장하고 DPI 비례 폰트 보정(`MakeFont`), 체크박스 행간(`31px`, 높이 `28px`), 하단 `[설치 및 실행]` 버튼 크기(`180×42`, 하단 여백 `32px`)를 넉넉하게 확보했습니다(`csc.exe --self-test` `100%~200%` 및 `1366×768` 경계 검증 통과).
+- **[UX-2] 퀵 셋업(`QUICK SETUP`) 한글패치 자동 감지 성공·실패 및 실제 선택된 파일·경로 투명 표시 & 1클릭 파일 변경 (`native_engine/crates/pa-db/src/{locres_native.rs,store.rs,logistics_extra.rs}`, `native_engine/crates/pa-app/src/http_api.rs`, `core/{onboarding.py,api_platform_mixin.py,api_service.py}`, `web_ui/{app.js,i18n.js,views/briefing_view.js}`)**:
+  - 신규 설치 DB에서 Rust 백엔드가 `onboarding.dismissed.v1` 기본값을 `"1"`(숨김)로 반환하던 불일치를 `"0"`(표시)으로 바로잡고(기존 사용자 DB는 `"1"` 유지), 퀵 셋업을 닫은 뒤에도 출격 브리핑 상단 `[⚙ 초기 설정 · 한패 확인]` 버튼으로 언제든 다시 열어 확인할 수 있도록 했습니다.
+  - 자동 감지(`onboarding_auto_import`) 및 파일 가져오기(`onboarding_upload`) 시 실제 선택된 전체 파일 경로(`loc_selected_path`), 파일명(`loc_selected_name`), ZIP 내부 `Game.locres` 엔트리(`loc_selected_entry`), 번역판 종류(`한영 병기`/`한글 전용`), 매칭·갱신 요약(`loc_last_summary`)을 SQLite에 영구 기록하고 `/api/onboarding/*` 및 `/api/settings/overlay`로 즉시 노출합니다(`원본 기본명 초기화` 시 해당 메타데이터도 함께 초기화).
+  - 퀵 셋업 1단계 카드에서 미연결 상태의 고정 `✓` 문구를 제거해 실제 상태(`미연결 · 기본 내장명 908종` / `✓ 연결됨 · 한영 병기` / `! 자동 감지 확인 필요`)를 정직하게 표시하고, 카드 내부 상태 박스에 **선택된 파일명 · 전체 경로 · ZIP 내부 적용본 · 매칭 결과(또는 실패 사유)**를 상시 보여주며, 잘못된 파일이 선택됐을 때 감지된 후보 파일 드롭다운(`[이 파일로 변경]`), 번역판 선택(`자동`/`한영 병기`/`한글 전용`), `[다른 파일 직접 선택 (.zip/.locres)]`으로 즉시 교체할 수 있습니다(`69/69` Rust 릴리스 + `16/16` Python/C#/온보딩 통과).
+
 ## v4.8.18-native (안정성 개선 및 `Live Bag First` 재고 판단 체계 확립: 창고 미스캔 무의존 6단계 실시간 가방 우선 판단 · 이벤트 기반 `StockConfidence` 6상태 & 4종 불확실성 독립 안전 처리 · 정지 커서/비동기 도착 역전/세션 경계 실시간 무효화 · 단일·복수·부분 스택 합치기 정밀 용량 계산 · Focus Mode `0ms` 잔상 제거 & 정지 화면 `1.8s` 실격자 재검증 · 동일 슬롯 `full_slot` 재업로드 `0 B` 억제 & 3계층 성능 지표 분리) — 2026-12-29
 
 - **[원칙 명문화] `Live Bag First` 및 관리 부담 제로 원칙 제정 (`AGENTS.md`, `docs/validation/v4.8.18/README.md`)**:
