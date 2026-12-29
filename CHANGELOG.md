@@ -1,5 +1,22 @@
 # 변경 이력
 
+## v4.8.13-native (`docs/validation/v4.8.12_IMPROVEMENT_REPORT.md` 도출 P0/P1 전수 구현: 대시보드 전 숫자 입력폼 덮어쓰기 차단 & 성장·직업 API `400` 패리티 · QHD 가로 무기 슬롯 `±1px` 사각지대 및 `score_bank` 색차 역전 해결 · 격자 행/열 공선 합의 스냅 · 밝은 아이콘 창고 내부 셀 복원 · QHD 야외 `field_container` 오인식 차단 · 제거기 잠금 파일 5회 지연 재시도 & 검증 하네스 범용화) — 2026-12-29
+
+- **[P0-1] 대시보드 숫자 입력폼 공란/`0` 덮어쓰기 전수 차단 및 `/api/growth/xp`·`/api/growth/prestige` `400` 경계 검증 (`web_ui/views/{growth_view.js,stash_view.js}`, `web_ui/settings_drawer.js`, `pa-app/src/http_api.rs`, `core/api_service.py`)**:
+  - `growth_view.js`의 `#btn-save-xp`(`1..=100` / `0..=99`) 및 `#btn-save-prestige-t7`(`0..=99`), `settings_drawer.js`의 `#btn-create-prof`(`1..=100`), `stash_view.js`의 `#btn-cl-apply`(용량·목표 여유 칸)에 남아 있던 `Number(val || 1)` / `|| 0` 강제 치환을 제거하고 `parseStrictInt`/`parseCapInt` 검증으로 통일했습니다.
+  - `POST /api/growth/xp` 및 `POST /api/growth/prestige`가 빈 요청(`{}`)이나 범위 외/잘못된 타입 값을 조용히 무시하고 `200 OK`를 반환하던 문제를 `400 Bad Request` 거부로 보강했습니다.
+- **[P0-2] QHD 가로 무기함 Y축 `±1px` 사각지대 절벽(`14/20 → 3/20`) 해소 및 `score_bank` 색차(`cdiff`) 덮어쓰기 역전 수정 (`native_engine/crates/pa-vision/src/matcher.rs`)**:
+  - `match_wide_core` 폴백 시프트에 1차 `±1px`(`(0,-1),(0,1),(-1,0),(1,0)`, 페널티 `0.005`)를 추가해 `offsets.csv`의 `dy = -1, +2` 오프셋 사각지대 급락을 제거하고, 미확정 가로 슬롯 합의도 X/Y 양축 3위치 동일 ID 합의로 확장했습니다.
+  - `score_bank`가 `(best_combined, best_cdiff, best_sole_cdiff_le15_combined)`를 함께 추적해 `cdiff > 15.0`인 미세 고점 시프트가 유효한 `cdiff <= 15.0` 통과 시프트를 덮어써 `uncertain=true`로 탈락시키던 역전 현상을 해결했습니다(단위 테스트 2종 추가).
+- **[P1-1 / P1-2 / P1-3] 격자 행·열 공선 합의 스냅 · 창고 밝은 아이콘 내부 셀 복원 · QHD 야외 `field_container` 오인식 차단 (`native_engine/crates/pa-vision/src/grid.rs`)**:
+  - 개별 셀 독립 `±1px` 스냅을 행 단위 Y 합의(`row_y`) + 열 단위 X 합의(`col_x`)로 교체해 같은 행/열의 좌표 일관성을 보장하고 개별 아트워크에 의한 1px 끌림을 제거했습니다.
+  - 확정된 `stash` 격자 내부에서 툴팁 겹침이 없고 상하·좌우 유효 이웃에 둘러싸인 밝은 아이콘 셀(`border_sides_count >= 2` 또는 원시 대비 `>= 3.5`)이 `occluded: true`로 누락되던 문제를 복원했습니다.
+  - 우측 가방 랜드마크(`has_right_bag`) 없이 QHD `dilate5`에서 검출된 소형 `field_container`에 어두운 UI 거터(`med_bg_luma <= 52`)·원시 1px 테두리 대비(`avg_raw_sc >= 10.0`)·강한 테두리 비율(`>= 0.60`) 2차 검증을 적용해 야외 장면 오인식을 차단했습니다(단위 테스트 3종 추가).
+- **[P1-4 / P1-5 / P2-2] 직업 API `clear_all` 모순 방어·Python 카탈로그 패리티 · 제거기 잠금 파일 재시도 · 검증 하네스 범용화 (`http_api.rs`, `core/api_service.py`, `build_tools/installer_bootstrap.cs`, `docs/validation/v4.8.11/harness/*`)**:
+  - `POST /api/professions`에서 `clear_all=true`와 직업/레벨 동시 전달 모순 요청을 `400`으로 거부하고, Python `api_service.py`에도 공식 직업 카탈로그 검증 및 한글 별칭 정규화(`scavenger` ↔ `수색꾼`)를 적용했습니다.
+  - 제거기(`PerformUninstall`)에 동기 4회(`150ms`) + 지연 `cmd.exe` 5회 재시도 루프, 소유 하위 폴더 비재귀 정리, 파일 삭제 완료 후 레지스트리 제거 순서를 적용하고 실제 배타 잠금(`CreateFileW` 공유 0) 실제거 회귀 테스트를 추가했습니다.
+  - `docs/validation/v4.8.11/harness/{run.py,release.py,replay.py}`가 기존 `4.8.9`/`4.8.11` 재현성을 100% 유지하면서 `4.8.13+` 임의 버전 및 마커 기반 추출도 지원하도록 확장했습니다.
+
 ## v4.8.12-native (`docs/validation/v4.8.11` 잔여 3건 후속 수정: 대시보드 직업 레벨 빈칸/`0` `Lv.1` 덮어쓰기 차단 · 구형 `POST /api/professions` 부분 요청 시 주 직업 보존 · QHD 격자 원점 `BTreeSet` 결정론적 표본 추출 & 미확정 가로 무기 슬롯 한정 `±1px` 동일 ID 합의 복구) — 2026-12-29
 
 - **[우선 수정 1] 대시보드 직업 기술 레벨 빈칸/`0`/비정수 입력 시 `Lv.1` 덮어쓰기 원천 차단 (`web_ui/views/growth_view.js`)**:

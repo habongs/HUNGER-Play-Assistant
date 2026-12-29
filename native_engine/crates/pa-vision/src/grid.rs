@@ -840,6 +840,41 @@ impl BorderPrefixMaps {
     }
 
     #[inline]
+    fn border_sides_count(&self, sx: i32, sy: i32, cw: i32, ch: i32) -> usize {
+        if sx < 2 || sy < 2 || (sx + cw) as usize >= self.w - 1 || (sy + ch) as usize >= self.h - 1 {
+            return 0;
+        }
+        let x = sx as usize;
+        let y = sy as usize;
+        let wu = cw as usize;
+        let hu = ch as usize;
+        let mx = (wu / 14).max(3);
+        let my = (hu / 14).max(3);
+        let span_x = wu.saturating_sub(2 * mx).max(6);
+        let span_y = hu.saturating_sub(2 * my).max(6);
+        let min_ratio = if self.scale >= 1.20 { 0.50 } else { 0.56 };
+
+        let tr = (self.top_p[y * (self.w + 1) + x + mx + span_x]
+            - self.top_p[y * (self.w + 1) + x + mx]) as f32
+            / (span_x as f32);
+        let by = y + hu - 2;
+        let br = (self.bot_p[by * (self.w + 1) + x + mx + span_x]
+            - self.bot_p[by * (self.w + 1) + x + mx]) as f32
+            / (span_x as f32);
+        let lr = (self.left_p[x * (self.h + 1) + y + my + span_y]
+            - self.left_p[x * (self.h + 1) + y + my]) as f32
+            / (span_y as f32);
+        let rx = x + wu - 2;
+        let rr = (self.right_p[rx * (self.h + 1) + y + my + span_y]
+            - self.right_p[rx * (self.h + 1) + y + my]) as f32
+            / (span_y as f32);
+        usize::from(tr >= min_ratio)
+            + usize::from(br >= min_ratio)
+            + usize::from(lr >= min_ratio)
+            + usize::from(rr >= min_ratio)
+    }
+
+    #[inline]
     fn cell_ok_near(&self, sx: i32, sy: i32, cw: i32, ch: i32) -> Option<(i32, i32, f32)> {
         let (ok, sc) = self.cell_ok(sx, sy, cw, ch);
         if ok {
@@ -1415,12 +1450,13 @@ pub fn detect_inventory_grids(
 
     // 3. Left-Panel Lattice (`stash`, `weapon_locker`, `field_container`, `shop`)
     if !bag_is_left {
+        let has_right_bag = grids.iter().any(|g| g.region == "bag");
         let lx1 = ((w as f32 * 0.52) as i32).min(w as i32 - 4);
         let ly0 = (h as f32 * 0.11) as i32;
         let ly1 = (h as f32 * 0.93) as i32;
 
         if let Some(sq_grid) = detect_left_lattice(
-            bgr, &gray, w, &maps, lx1, ly0, ly1, sw, sw, pitch, pitch, false, tip_rect, read_qty,
+            bgr, &gray, w, &maps, lx1, ly0, ly1, sw, sw, pitch, pitch, false, tip_rect, read_qty, has_right_bag,
         ) {
             if sq_grid.cols >= 8 {
                 let used = sq_grid.cells.iter().filter(|c| !c.empty && !c.occluded).count();
@@ -1443,6 +1479,7 @@ pub fn detect_inventory_grids(
                     true,
                     tip_rect,
                     read_qty,
+                    has_right_bag,
                 );
                 if let Some(wg) = wide_opt.filter(|g| g.cols >= 4 && g.cells.len() >= 8) {
                     let used = wg.cells.iter().filter(|c| !c.empty && !c.occluded).count();
@@ -1467,6 +1504,7 @@ pub fn detect_inventory_grids(
             true,
             tip_rect,
             read_qty,
+            has_right_bag,
         ) {
             if wg.cols >= 3 && wg.cells.len() >= 6 {
                 let used = wg.cells.iter().filter(|c| !c.empty && !c.occluded).count();
@@ -1507,6 +1545,7 @@ fn detect_left_lattice(
     is_wide: bool,
     tip_rect: Option<ScreenRect>,
     read_qty: bool,
+    has_right_bag: bool,
 ) -> Option<DetectedSlotGrid> {
     let lx0 = 8i32;
     if lx1 - lx0 < cell_w * 2 || ly1 - ly0 < cell_h * 2 || pitch_x <= 10 || pitch_y <= 10 {
@@ -1669,9 +1708,10 @@ fn detect_left_lattice(
                         }
                     }
                 }
+                let mut med_bg_luma = 0u8;
                 if !frame_lumas.is_empty() {
                     frame_lumas.sort_unstable();
-                    let med_bg_luma = frame_lumas[frame_lumas.len() / 2];
+                    med_bg_luma = frame_lumas[frame_lumas.len() / 2];
                     if med_bg_luma > 88 {
                         continue;
                     }
@@ -1685,56 +1725,143 @@ fn detect_left_lattice(
                     "field_container"
                 };
 
+                // Guard against QHD `dilate5` outdoor 3D texture false-positives (e.g. stone/wood 3x3 patterns
+                // when NO right-side player bag landmark is open on screen):
+                // Real standalone UI panels have dark gutters (`med_bg_luma <= 52`), sharp 1-2px hairline
+                // contrast (`avg_raw_sc >= 10.0`), and strong border coverage (`sc >= 0.60`).
+                if region == "field_container" && !has_right_bag {
+                    let avg_raw_sc = best_raw_sc / (sample_pts.len().max(1) as f32);
+                    let strong_hits = sample_pts
+                        .iter()
+                        .filter(|&&(r, c)| {
+                            let sx = ox + (c - min_c) * pitch_x;
+                            let sy = oy + (r - min_r) * pitch_y;
+                            maps.cell_ok_near(sx, sy, cell_w, cell_h)
+                                .is_some_and(|(_, _, sc)| sc >= 0.60)
+                        })
+                        .count();
+                    if med_bg_luma > 52
+                        || avg_raw_sc < 10.0
+                        || strong_hits * 5 < sample_pts.len() * 3
+                    {
+                        continue;
+                    }
+                }
+
+                // Row-wise and column-wise collinear ±1px hairline consensus snap:
+                // Tracks fractional QHD/4K pitch rounding cleanly while ensuring every cell in row `rr`
+                // shares the exact same `y` and every cell in col `cc` shares the exact same `x`
+                // (eliminates single-cell artwork border pull such as col 4 drifting to x=721 on row 2).
+                let mut row_y = Vec::with_capacity(n_rows);
+                for rr in 0..n_rows {
+                    let gr = min_r + rr as i32;
+                    let def_y = oy + (rr as i32) * pitch_y;
+                    let valid_cols: Vec<usize> = (0..n_cols)
+                        .filter(|&cc| valid.contains_key(&(gr, min_c + cc as i32)))
+                        .collect();
+                    if valid_cols.is_empty() {
+                        row_y.push(def_y);
+                    } else {
+                        let inv_n = 1.0 / (valid_cols.len() as f32);
+                        let eval_dy = |ldy: i32| -> f32 {
+                            valid_cols
+                                .iter()
+                                .map(|&cc| {
+                                    let sx = ox + (cc as i32) * pitch_x;
+                                    raw_cell_border_contrast(
+                                        gray,
+                                        w,
+                                        h_img,
+                                        sx,
+                                        def_y + ldy,
+                                        cell_w,
+                                        cell_h,
+                                        inw_ref,
+                                    )
+                                })
+                                .sum::<f32>()
+                                * inv_n
+                        };
+                        let mut best_y = def_y;
+                        let mut best_sc = eval_dy(0);
+                        for ldy in [-1, 1] {
+                            let sc = eval_dy(ldy);
+                            if sc > best_sc + 0.35 {
+                                best_sc = sc;
+                                best_y = def_y + ldy;
+                            }
+                        }
+                        row_y.push(best_y);
+                    }
+                }
+
+                let mut col_x = Vec::with_capacity(n_cols);
+                for cc in 0..n_cols {
+                    let gc = min_c + cc as i32;
+                    let def_x = ox + (cc as i32) * pitch_x;
+                    let valid_rows: Vec<usize> = (0..n_rows)
+                        .filter(|&rr| valid.contains_key(&(min_r + rr as i32, gc)))
+                        .collect();
+                    if valid_rows.is_empty() {
+                        col_x.push(def_x);
+                    } else {
+                        let inv_n = 1.0 / (valid_rows.len() as f32);
+                        let eval_dx = |ldx: i32| -> f32 {
+                            valid_rows
+                                .iter()
+                                .map(|&rr| {
+                                    raw_cell_border_contrast(
+                                        gray,
+                                        w,
+                                        h_img,
+                                        def_x + ldx,
+                                        row_y[rr],
+                                        cell_w,
+                                        cell_h,
+                                        inw_ref,
+                                    )
+                                })
+                                .sum::<f32>()
+                                * inv_n
+                        };
+                        let mut best_x = def_x;
+                        let mut best_sc = eval_dx(0);
+                        for ldx in [-1, 1] {
+                            let sc = eval_dx(ldx);
+                            if sc > best_sc + 0.35 {
+                                best_sc = sc;
+                                best_x = def_x + ldx;
+                            }
+                        }
+                        col_x.push(best_x);
+                    }
+                }
+
                 let mut cells = Vec::with_capacity(n_rows * n_cols);
                 for rr in 0..n_rows {
                     for cc in 0..n_cols {
                         let gr = min_r + rr as i32;
                         let gc = min_c + cc as i32;
-                        let def_x = ox + (cc as i32) * pitch_x;
-                        let def_y = oy + (rr as i32) * pitch_y;
-                        let is_valid_cell = valid.contains_key(&(gr, gc));
-                        let (fx, fy) = if is_valid_cell {
-                            // Local ±1px raw hairline snap handles fractional QHD/4K pitch rounding cleanly
-                            let mut bx = def_x;
-                            let mut by = def_y;
-                            let mut bsc = raw_cell_border_contrast(
-                                gray, w, h_img, def_x, def_y, cell_w, cell_h, inw_ref,
-                            );
-                            for ldy in -1..=1 {
-                                for ldx in -1..=1 {
-                                    if ldx == 0 && ldy == 0 {
-                                        continue;
-                                    }
-                                    let sc = raw_cell_border_contrast(
-                                        gray,
-                                        w,
-                                        h_img,
-                                        def_x + ldx,
-                                        def_y + ldy,
-                                        cell_w,
-                                        cell_h,
-                                        inw_ref,
-                                    );
-                                    if sc > bsc + 0.35 {
-                                        bsc = sc;
-                                        bx = def_x + ldx;
-                                        by = def_y + ldy;
-                                    }
-                                }
-                            }
-                            (bx, by)
-                        } else {
-                            (def_x, def_y)
-                        };
                         let rc = ScreenRect {
-                            x: fx,
-                            y: fy,
+                            x: col_x[cc],
+                            y: row_y[rr],
                             w: cell_w,
                             h: cell_h,
                         };
                         let overlaps_tip = tip_rect.is_some_and(|tr| rect_overlap_frac(rc, tr) >= 0.08);
                         let is_valid_cell = valid.contains_key(&(gr, gc));
-                        if overlaps_tip || !is_valid_cell {
+                        // Restore genuine interior `stash` cells where a bright white/gold icon touched 1-2 inner
+                        // edges (`idn > 118`), preventing false `occluded: true` drops on unoccluded stash items!
+                        let restored_bright_interior = !is_valid_cell
+                            && !overlaps_tip
+                            && region == "stash"
+                            && (valid.contains_key(&(gr, gc - 1)) || valid.contains_key(&(gr, gc + 1)))
+                            && (valid.contains_key(&(gr - 1, gc)) || valid.contains_key(&(gr + 1, gc)))
+                            && (maps.border_sides_count(rc.x, rc.y, cell_w, cell_h) >= 2
+                                || raw_cell_border_contrast(
+                                    gray, w, h_img, rc.x, rc.y, cell_w, cell_h, inw_ref,
+                                ) >= 3.5);
+                        if overlaps_tip || (!is_valid_cell && !restored_bright_interior) {
                             cells.push(DetectedSlotCell {
                                 rect: rc,
                                 row: rr,
@@ -2251,6 +2378,134 @@ mod tests {
             (274..=276).contains(&row0_y),
             "Expected QHD wide row0 y in 274..=276, got {row0_y}"
         );
+        // Collinear row/col invariant: every cell in row `r` shares identical `y` and col `c` shares identical `x`!
+        for r in 0..wg.rows {
+            let y_ref = wg.cells[r * wg.cols].rect.y;
+            for c in 0..wg.cols {
+                assert_eq!(wg.cells[r * wg.cols + c].rect.y, y_ref, "Row {r} Y must be collinear");
+            }
+        }
+        for c in 0..wg.cols {
+            let x_ref = wg.cells[c].rect.x;
+            for r in 0..wg.rows {
+                assert_eq!(wg.cells[r * wg.cols + c].rect.x, x_ref, "Col {c} X must be collinear");
+            }
+        }
+    }
+
+    #[test]
+    fn stash_interior_bright_icon_cell_is_restored_and_not_occluded() {
+        let w = 1920usize;
+        let h = 1080usize;
+        let vspec = VisionSpec::default();
+        let mut bgr = vec![16u8; w * h * 3];
+        let x0 = 52usize;
+        let y0 = 180usize;
+        let pitch = 84usize;
+        let sw = 80usize;
+
+        for r in 0..4usize {
+            for c in 0..10usize {
+                let sx = x0 + c * pitch;
+                let sy = y0 + r * pitch;
+                for x in sx..(sx + sw) {
+                    for &y in &[sy, sy + sw - 1] {
+                        let o = (y * w + x) * 3;
+                        bgr[o] = 80;
+                        bgr[o + 1] = 92;
+                        bgr[o + 2] = 84;
+                    }
+                }
+                for y in sy..(sy + sw) {
+                    for &x in &[sx, sx + sw - 1] {
+                        let o = (y * w + x) * 3;
+                        bgr[o] = 80;
+                        bgr[o + 1] = 92;
+                        bgr[o + 2] = 84;
+                    }
+                }
+                // Cell (1, 4): bright white/gold item fills up to 2px inside top & left borders (`idn > 118`),
+                // which previously caused `cell_ok` to fail and falsely mark the cell `occluded: true`!
+                if r == 1 && c == 4 {
+                    for y in (sy + 1)..(sy + sw - 12) {
+                        for x in (sx + 1)..(sx + sw - 12) {
+                            let o = (y * w + x) * 3;
+                            bgr[o] = 195;
+                            bgr[o + 1] = 215;
+                            bgr[o + 2] = 230;
+                        }
+                    }
+                } else {
+                    for y in (sy + 20)..(sy + sw - 20) {
+                        for x in (sx + 20)..(sx + sw - 20) {
+                            let o = (y * w + x) * 3;
+                            bgr[o] = 55;
+                            bgr[o + 1] = 165;
+                            bgr[o + 2] = 205;
+                        }
+                    }
+                }
+            }
+        }
+
+        let scan = detect_inventory_grids(&bgr, w, h, &vspec, false);
+        assert_eq!(scan.screen_type, "stash_split");
+        let stash = scan.grids.iter().find(|g| g.region == "stash").unwrap();
+        let target = stash
+            .cells
+            .iter()
+            .find(|c| c.row == 1 && c.col == 4)
+            .expect("cell (1,4)");
+        assert!(
+            !target.occluded && !target.empty,
+            "Bright-icon interior stash cell must not be marked occluded"
+        );
+        assert_eq!(scan.stash_used, Some(40));
+    }
+
+    #[test]
+    fn qhd_outdoor_3x3_texture_without_bag_never_false_triggers_field_container() {
+        let w = 2560usize;
+        let h = 1440usize;
+        let vspec = VisionSpec::default();
+        // Dusk outdoor stone/timber background (`luma ~ 64`, no player bag landmark on right)
+        let mut bgr = vec![64u8; w * h * 3];
+        let pitch = 112usize;
+        let sw = 107usize;
+        let x0 = 180usize;
+        let y0 = 320usize;
+        for r in 0..3usize {
+            for c in 0..3usize {
+                let sx = x0 + c * pitch;
+                let sy = y0 + r * pitch;
+                for x in sx..(sx + sw) {
+                    for &y in &[sy, sy + sw - 1] {
+                        if x % 2 == 0 {
+                            let o = (y * w + x) * 3;
+                            bgr[o] = 78;
+                            bgr[o + 1] = 80;
+                            bgr[o + 2] = 82;
+                        }
+                    }
+                }
+                for y in sy..(sy + sw) {
+                    for &x in &[sx, sx + sw - 1] {
+                        if y % 2 == 0 {
+                            let o = (y * w + x) * 3;
+                            bgr[o] = 78;
+                            bgr[o + 1] = 80;
+                            bgr[o + 2] = 82;
+                        }
+                    }
+                }
+            }
+        }
+        let scan = detect_inventory_grids(&bgr, w, h, &vspec, false);
+        assert_eq!(
+            scan.screen_type, "none",
+            "Outdoor QHD 3x3 texture without bag landmark must not false-trigger field_container"
+        );
+        assert!(scan.grids.is_empty());
     }
 
     #[test]

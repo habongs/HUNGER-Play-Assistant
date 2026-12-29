@@ -298,6 +298,26 @@ class PhaseB2AndPhaseCNativeEngineTests(unittest.TestCase):
                     self.assertEqual(act_p2["secondary_profession"], "outfitter")
                     self.assertEqual(act_p2["secondary_prof_level"], 18)
 
+                # v4.8.13 regression guard: contradictory clear_all + level & invalid POST /api/growth/xp return 400!
+                for bad_ep, bad_payload in (
+                    ("/api/professions", {"clear_all": True, "primary_prof_level": 45}),
+                    ("/api/professions", {"professions": [{"name": "scavenger", "level": 10}], "clear_all": True}),
+                    ("/api/growth/xp", {}),
+                    ("/api/growth/xp", {"level": 0}),
+                    ("/api/growth/xp", {"level": 101}),
+                    ("/api/growth/xp", {"prestige_level": -1}),
+                    ("/api/growth/xp", {"xp_pct": 150}),
+                ):
+                    req_bad4813 = urllib.request.Request(
+                        f"{base}{bad_ep}",
+                        data=json.dumps(bad_payload).encode("utf-8"),
+                        headers={"Content-Type": "application/json"},
+                        method="POST",
+                    )
+                    with self.assertRaises(urllib.error.HTTPError) as ctx_4813:
+                        urllib.request.urlopen(req_bad4813, timeout=2.5)
+                    self.assertEqual(ctx_4813.exception.code, 400, f"Expected 400 for {bad_ep} {bad_payload}")
+
                 with urllib.request.urlopen(f"{base}/api/items?limit=500", timeout=3.0) as r_all:
                     all_items = json.loads(r_all.read().decode("utf-8")).get("items", [])
                     if len(all_items) >= 50:

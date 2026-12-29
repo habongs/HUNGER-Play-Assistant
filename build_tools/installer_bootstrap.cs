@@ -1,4 +1,4 @@
-// Native Win32/.NET Single-File Dark Tactical Setup & Prerequisite Bootstrapper (v4.8.12)
+// Native Win32/.NET Single-File Dark Tactical Setup & Prerequisite Bootstrapper (v4.8.13)
 // Multi-language (KO / EN / ZH-CN / JA), Port 39421 (with legacy 4173 upgrade handoff).
 // Compiles directly with built-in Windows .NET Framework 4.x csc.exe (C# 5 compatible, zero external SDKs).
 
@@ -22,8 +22,8 @@ using Microsoft.Win32;
 [assembly: AssemblyDescription("Play Assistant Single-File Installer & Prerequisite Bootstrapper")]
 [assembly: AssemblyCompany("Play Assistant Local Project")]
 [assembly: AssemblyProduct("Play Assistant")]
-[assembly: AssemblyVersion("4.8.12.0")]
-[assembly: AssemblyFileVersion("4.8.12.0")]
+[assembly: AssemblyVersion("4.8.13.0")]
+[assembly: AssemblyFileVersion("4.8.13.0")]
 
 namespace PlayAssistantInstaller
 {
@@ -39,7 +39,7 @@ namespace PlayAssistantInstaller
         public bool LaunchAfterInstall = true;
         public bool UninstallDryRun = false;
         public string InstallDir = "";
-        public string AppVersion = "4.8.12";
+        public string AppVersion = "4.8.13";
         public int Port = 39421;
         public int LegacyPort = 4173;
         public string UiLanguage = "";
@@ -331,17 +331,17 @@ namespace PlayAssistantInstaller
                 Assembly asm = Assembly.GetExecutingAssembly();
                 using (Stream s = asm.GetManifestResourceStream(VersionResourceName))
                 {
-                    if (s == null) return "4.8.12";
+                    if (s == null) return "4.8.13";
                     using (StreamReader sr = new StreamReader(s, Encoding.UTF8))
                     {
                         string v = sr.ReadToEnd().Trim();
-                        return string.IsNullOrEmpty(v) ? "4.8.12" : v;
+                        return string.IsNullOrEmpty(v) ? "4.8.13" : v;
                     }
                 }
             }
             catch
             {
-                return "4.8.12";
+                return "4.8.13";
             }
         }
 
@@ -1340,6 +1340,44 @@ namespace PlayAssistantInstaller
             RemoveShortcutIfTargetingDir(startLnk, installDir);
             RemoveShortcutIfTargetingDir(uninstLnk, installDir);
 
+            string selfExe = Path.GetFullPath(Application.ExecutablePath);
+            string mainExePath = Path.GetFullPath(Path.Combine(installDir, "PlayAssistant.exe"));
+            List<string> delayedFiles = new List<string>();
+            bool nonSelfLockedRemains = false;
+            foreach (string f in filesToDelete)
+            {
+                if (string.Equals(f, selfExe, StringComparison.OrdinalIgnoreCase))
+                {
+                    delayedFiles.Add(f);
+                    continue;
+                }
+                bool deletedSync = false;
+                for (int attempt = 0; attempt < 4; attempt++)
+                {
+                    try
+                    {
+                        if (!File.Exists(f))
+                        {
+                            deletedSync = true;
+                            break;
+                        }
+                        File.Delete(f);
+                        deletedSync = !File.Exists(f);
+                        if (deletedSync) break;
+                    }
+                    catch
+                    {
+                        if (attempt < 3) Thread.Sleep(150);
+                    }
+                }
+                if (!deletedSync)
+                {
+                    delayedFiles.Add(f);
+                    nonSelfLockedRemains = true;
+                }
+            }
+
+            bool regMatchesInstallDir = false;
             try
             {
                 using (RegistryKey key = Registry.CurrentUser.OpenSubKey(UninstallRegSubKey))
@@ -1350,30 +1388,18 @@ namespace PlayAssistantInstaller
                         if (!string.IsNullOrEmpty(regLoc) &&
                             string.Equals(NormalizeDirPrefix(regLoc), NormalizeDirPrefix(installDir), StringComparison.OrdinalIgnoreCase))
                         {
-                            Registry.CurrentUser.DeleteSubKeyTree(UninstallRegSubKey, false);
+                            regMatchesInstallDir = true;
                         }
                     }
                 }
             }
             catch { }
 
-            string selfExe = Path.GetFullPath(Application.ExecutablePath);
-            List<string> delayedFiles = new List<string>();
-            foreach (string f in filesToDelete)
+            // Delete Uninstall registry key synchronously ONLY when all non-self files were already deleted;
+            // if a core binary is still locked, defer registry removal until delayed cleanup deletes `PlayAssistant.exe`.
+            if (regMatchesInstallDir && !nonSelfLockedRemains)
             {
-                if (string.Equals(f, selfExe, StringComparison.OrdinalIgnoreCase))
-                {
-                    delayedFiles.Add(f);
-                    continue;
-                }
-                try
-                {
-                    if (File.Exists(f)) File.Delete(f);
-                }
-                catch
-                {
-                    delayedFiles.Add(f);
-                }
+                try { Registry.CurrentUser.DeleteSubKeyTree(UninstallRegSubKey, false); } catch { }
             }
 
             // Prune any now-empty parent subdirectories of manifest-owned files (deepest-first, non-recursive!)
@@ -1386,7 +1412,14 @@ namespace PlayAssistantInstaller
             }
             else
             {
-                ScheduleDelayedOwnedFileAndEmptyDirCleanup(delayedFiles, installDir);
+                List<string> ownedSubDirs = CollectOwnedParentDirsDeepestFirst(filesToDelete, installDir);
+                ScheduleDelayedOwnedFileAndEmptyDirCleanup(
+                    delayedFiles,
+                    ownedSubDirs,
+                    installDir,
+                    regMatchesInstallDir && nonSelfLockedRemains,
+                    mainExePath
+                );
             }
 
             if (!opts.Silent)
@@ -1401,12 +1434,12 @@ namespace PlayAssistantInstaller
             return 0;
         }
 
-        private static void CleanupEmptyOwnedParentDirs(List<string> ownedFiles, string installDir)
+        private static List<string> CollectOwnedParentDirsDeepestFirst(List<string> ownedFiles, string installDir)
         {
+            List<string> candidateDirs = new List<string>();
             try
             {
                 string rootPrefix = NormalizeDirPrefix(installDir);
-                List<string> candidateDirs = new List<string>();
                 foreach (string f in ownedFiles)
                 {
                     string cur = Path.GetDirectoryName(Path.GetFullPath(f));
@@ -1427,6 +1460,16 @@ namespace PlayAssistantInstaller
                     }
                 }
                 candidateDirs.Sort(delegate(string a, string b) { return b.Length.CompareTo(a.Length); });
+            }
+            catch { }
+            return candidateDirs;
+        }
+
+        private static void CleanupEmptyOwnedParentDirs(List<string> ownedFiles, string installDir)
+        {
+            try
+            {
+                List<string> candidateDirs = CollectOwnedParentDirsDeepestFirst(ownedFiles, installDir);
                 foreach (string subDir in candidateDirs)
                 {
                     TryRemoveDirIfEmpty(subDir);
@@ -1449,17 +1492,37 @@ namespace PlayAssistantInstaller
             catch { }
         }
 
-        private static void ScheduleDelayedOwnedFileAndEmptyDirCleanup(List<string> ownedFiles, string dir)
+        private static void ScheduleDelayedOwnedFileAndEmptyDirCleanup(
+            List<string> ownedFiles,
+            List<string> ownedSubDirsDeepestFirst,
+            string dir,
+            bool deleteRegAfterMainGone,
+            string mainExePath
+        )
         {
             try
             {
-                StringBuilder cmd = new StringBuilder("/c ping 127.0.0.1 -n 2 >nul");
+                // 5-pass retry loop (~5s total) handles transient OS/AV/shutdown locks on `PlayAssistant.exe` & `selfExe`
+                StringBuilder cmd = new StringBuilder("/c for /L %i in (1,1,5) do @(ping 127.0.0.1 -n 2 >nul");
                 foreach (string f in ownedFiles)
                 {
-                    cmd.Append(" & del /f /q \"").Append(f).Append("\" 2>nul");
+                    cmd.Append(" & if exist \"").Append(f).Append("\" del /f /q \"").Append(f).Append("\" >nul 2>nul");
+                }
+                cmd.Append(")");
+                if (ownedSubDirsDeepestFirst != null)
+                {
+                    foreach (string sub in ownedSubDirsDeepestFirst)
+                    {
+                        cmd.Append(" & rmdir \"").Append(sub).Append("\" >nul 2>nul");
+                    }
                 }
                 // `rmdir` WITHOUT `/s` strictly refuses to delete non-empty directories!
-                cmd.Append(" & rmdir \"").Append(dir).Append("\" 2>nul");
+                cmd.Append(" & rmdir \"").Append(dir).Append("\" >nul 2>nul");
+                if (deleteRegAfterMainGone && !string.IsNullOrEmpty(mainExePath))
+                {
+                    cmd.Append(" & if not exist \"").Append(mainExePath).Append("\" reg delete \"HKCU\\")
+                       .Append(UninstallRegSubKey).Append("\" /f >nul 2>nul");
+                }
                 ProcessStartInfo psi = new ProcessStartInfo("cmd.exe", cmd.ToString());
                 psi.CreateNoWindow = true;
                 psi.UseShellExecute = false;

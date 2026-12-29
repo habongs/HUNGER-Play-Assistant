@@ -953,10 +953,16 @@ export async function renderSettingsDrawer({
 
     document.getElementById("btn-create-prof").addEventListener("click", async () => {
       try {
+        const rawLvl = String(document.getElementById("np-lvl")?.value ?? "").trim();
+        const lvlNum = Number(rawLvl);
+        if (!rawLvl || !/^\d+$/.test(rawLvl) || !Number.isInteger(lvlNum) || lvlNum < 1 || lvlNum > 100) {
+          toast("초기 레벨은 1~100 사이의 정수로 입력하세요.", "err");
+          return;
+        }
         await api.createProfile({
           profile_name: document.getElementById("np-name").value.trim(),
           character_key: hasCharacters ? (document.getElementById("np-char")?.value || "") : "",
-          character_level: Number(document.getElementById("np-lvl").value || 1),
+          character_level: lvlNum,
         });
         toast("새 프로필을 생성했습니다.");
         await loadCoreState();

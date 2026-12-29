@@ -20,9 +20,11 @@ PINS = {
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("root", type=Path, help="local Git repository with private inputs")
-    parser.add_argument("version", choices=PINS)
+    parser.add_argument("version", help="release version label (e.g. 4.8.9, 4.8.11, 4.8.13)")
     parser.add_argument("mode", choices=["release", "replay", "repeat"])
+    parser.add_argument("--commit", default=None, help="optional Git commit/ref override (defaults to pinned SHA or HEAD)")
     args = parser.parse_args()
+    git_ref = args.commit or PINS.get(args.version, "HEAD")
     root = args.root.resolve(strict=True)
     if os.name != "nt" or not __debug__:
         raise SystemExit("Use Windows and Python without -O")
@@ -40,7 +42,7 @@ def main():
             (base / folder).mkdir(parents=True)
         archive = base / "source.zip"
         subprocess.run(["git", "-C", str(root), "-c", "core.autocrlf=true", "archive",
-                        "--format=zip", "--output", str(archive), PINS[args.version],
+                        "--format=zip", "--output", str(archive), git_ref,
                         "VERSION", "native_engine", "games", "web_ui", "Database"], check=True)
         with zipfile.ZipFile(archive) as z:
             z.extractall(source)

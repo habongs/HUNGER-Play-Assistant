@@ -1301,3 +1301,20 @@ PASS (Office PC Lightweight Compile & Architecture Sanity):
 - `python -m compileall -q -l .` & `test_native_sidecar_engine` + `test_v480_i18n_port_and_feedback`: PASS (`0` forbidden game-domain strings in `.rs`).
 NOT EXECUTED ON OFFICE PC (Scheduled for Home Gaming PC with Local Map PNGs, 71 Screenshots & `.locres` Archives):
 - `build_tools/build_native_exe.py` standalone release packaging (`PlayAssistant_v4.8.12_Release.zip`), `test_phase_c_pure_native_engine`, and `docs/validation/v4.8.11/harness/run.py` (`release` + `replay` + `repeat`).
+
+v4.8.13-native — Full Implementation of `docs/validation/v4.8.12_IMPROVEMENT_REPORT.md` P0/P1 Backlog & Regression Suite Verification (2026-12-29 KST)
+PASS: 7-Crate Pure-Rust Release Tests (`53/53` PASS, `0` errors, `0` warnings, `0` forbidden game-domain words):
+- `cargo test --release --manifest-path native_engine/Cargo.toml`: **53/53 PASS** (`pa-app` 4/4, `pa-capture` 1/1, `pa-compositor` 3/3, `pa-db` 19/19, `pa-vision` 26/26 [23 unit + 3 bench]).
+  * `pa-vision` NEW `matcher::tests::wide_qhd_vertical_offset_sweep_eliminates_minus1_and_plus2_dead_zone`: verified QHD `219x107` wide weapon crop confirms cleanly across ALL 9 vertical offsets `dy = -3..=+5` with zero `dy = -1 / +2` dead-zone drop.
+  * `pa-vision` NEW `matcher::tests::finalize_ranked_scores_preserves_passing_cdiff_against_higher_cdiff_shift`: verified `score_bank` preserves passing `cdiff <= 15.0` hit (`0.823, cdiff=14.4`) even when another shift scores `0.828` with `cdiff=15.4`.
+  * `pa-vision` NEW `grid::tests::stash_interior_bright_icon_cell_is_restored_and_not_occluded`: verified bright white/gold interior stash cell (`idn > 118`) surrounded by valid neighbors is restored (`occluded=false`, `stash_used=40/40`) plus row/col collinearity invariant check.
+  * `pa-vision` NEW `grid::tests::qhd_outdoor_3x3_texture_without_bag_never_false_triggers_field_container`: verified dusk outdoor QHD 3x3 texture without right-side bag landmark returns `screen_type == "none"` (`0` phantom cells).
+PASS: JS Syntax, Python API Parity & Live Locked-Binary Uninstaller Retry Tests (`11/11` PASS + `docs/validation/v4.8.11/verify.py` PASS):
+- `node --check` on `web_ui/views/growth_view.js`, `web_ui/settings_drawer.js`, `web_ui/views/stash_view.js`: PASS.
+- `python -m compileall -q -l .` & `docs/validation/v4.8.11/harness`: PASS.
+- `docs/validation/v4.8.11/verify.py`: PASS (`142` paired rows, `9` offsets, `192` locker cells, `220` X probes, `8` dry-run checks intact).
+- `test_native_sidecar_engine` (`4/4 PASS`) + `test_v480_i18n_port_and_feedback` (`7/7 PASS`):
+  * Verified live silent uninstall when `PlayAssistant.exe` is held by an exclusive Windows handle (`CreateFileW(..., dwShareMode=0)`) for `900ms`: retry loop removes `PlayAssistant.exe`, `Uninstall_PlayAssistant.exe`, `INSTALL_MANIFEST.json`, and empty owned subdir `sub/` while preserving `user_notes.txt`.
+  * Verified Python `AssistantAPIService` rejects unknown `"blacksmith"`, Korean alias duplicate `["scavenger", "수색꾼"]`, contradictory `clear_all=True` + level, and invalid `save_xp_entry` bounds (`{}`, `0`, `101`, `-1`, `120`).
+NOT EXECUTED ON OFFICE PC (Scheduled for Home Gaming PC with Local `Import/지도/*.png`, 71 Screenshots & `.locres` Archives):
+- `build_tools/build_native_exe.py` standalone release packaging (`PlayAssistant_v4.8.13_Release.zip`), `test_phase_c_pure_native_engine`, `docs/validation/v4.8.11/harness/run.py . 4.8.13 release|replay|repeat`, physical native `2560x1440` QHD monitor capture, and live PresentMon frame-time A/B.

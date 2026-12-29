@@ -833,8 +833,19 @@ fn dispatch_api(
             }
             let cnt = body
                 .get("count")
-                .or_else(|| body.get("prestige_level"))
-                .and_then(Value::as_i64);
+                .or_else(|| body.get("prestige_level"));
+            let cnt = match cnt {
+                None | Some(Value::Null) => None,
+                Some(v) => match v.as_i64() {
+                    Some(n) if (0..=99).contains(&n) => Some(n),
+                    _ => {
+                        return (
+                            400,
+                            json!({"ok": false, "error": "프레스티지 단계는 0~99 범위의 정수여야 합니다."}),
+                        );
+                    }
+                },
+            };
             let kept = body
                 .get("kept_skills")
                 .and_then(Value::as_array)
@@ -892,11 +903,52 @@ fn dispatch_api(
             if !st.spec.supports("growth") {
                 return (403, json!({"error": "현재 게임 팩은 성장/경험치 기능을 지원하지 않습니다.", "supported": false, "capability": "growth"}));
             }
-            let lvl = body.get("level").and_then(Value::as_i64);
-            let cur_xp = body.get("current_xp").and_then(Value::as_i64);
-            let nxt_xp = body.get("next_xp").and_then(Value::as_i64);
-            let xp_pct = body.get("xp_pct").and_then(Value::as_f64);
-            let prest = body.get("prestige_level").and_then(Value::as_i64);
+            let parse_bounded_i64 = |key: &str, min_v: i64, max_v: i64, label: &str| -> Result<Option<i64>, (u16, Value)> {
+                match body.get(key) {
+                    None | Some(Value::Null) => Ok(None),
+                    Some(v) => match v.as_i64() {
+                        Some(n) if (min_v..=max_v).contains(&n) => Ok(Some(n)),
+                        _ => Err((
+                            400,
+                            json!({"ok": false, "error": format!("{label} 값은 {min_v}~{max_v} 범위의 정수여야 합니다.")}),
+                        )),
+                    },
+                }
+            };
+            let lvl = match parse_bounded_i64("level", 1, 100, "레벨") {
+                Ok(v) => v,
+                Err(err) => return err,
+            };
+            let cur_xp = match parse_bounded_i64("current_xp", 0, i64::MAX / 2, "현재 경험치") {
+                Ok(v) => v,
+                Err(err) => return err,
+            };
+            let nxt_xp = match parse_bounded_i64("next_xp", 1, i64::MAX / 2, "다음 레벨 경험치") {
+                Ok(v) => v,
+                Err(err) => return err,
+            };
+            let prest = match parse_bounded_i64("prestige_level", 0, 99, "프레스티지 단계") {
+                Ok(v) => v,
+                Err(err) => return err,
+            };
+            let xp_pct = match body.get("xp_pct") {
+                None | Some(Value::Null) => None,
+                Some(v) => match v.as_f64() {
+                    Some(p) if p.is_finite() && (0.0..=100.0).contains(&p) => Some(p),
+                    _ => {
+                        return (
+                            400,
+                            json!({"ok": false, "error": "xp_pct 값은 0~100 범위의 숫자여야 합니다."}),
+                        );
+                    }
+                },
+            };
+            if lvl.is_none() && cur_xp.is_none() && nxt_xp.is_none() && prest.is_none() && xp_pct.is_none() {
+                return (
+                    400,
+                    json!({"ok": false, "error": "변경할 경험치 또는 레벨 필드를 1개 이상 지정하세요."}),
+                );
+            }
             let snap = st.save_xp_snapshot(lvl, cur_xp, nxt_xp, xp_pct, prest, "web_manual");
             let g = st.build_full_growth_json();
             (200, json!({"ok": true, "xp": snap, "growth": g}))
@@ -1020,6 +1072,12 @@ fn dispatch_api(
                         return (500, json!({"ok": false, "error": e}));
                     }
                 } else {
+                    if clear_all {
+                        return (
+                            400,
+                            json!({"ok": false, "error": "clear_all=true 요청에는 직업 항목을 함께 지정할 수 없습니다."}),
+                        );
+                    }
                     let mut obs: Vec<pa_db::ProfessionObs> = Vec::new();
                     let mut seen_names = std::collections::HashSet::new();
                     for p in arr {
@@ -1116,6 +1174,22 @@ fn dispatch_api(
                     Ok(v) => v,
                     Err(err_resp) => return err_resp,
                 };
+                if clear_all {
+                    let p1_non_empty = body
+                        .get("primary_profession")
+                        .and_then(Value::as_str)
+                        .is_some_and(|s| !s.trim().is_empty());
+                    let p2_non_empty = body
+                        .get("secondary_profession")
+                        .and_then(Value::as_str)
+                        .is_some_and(|s| !s.trim().is_empty());
+                    if p1_non_empty || p2_non_empty || l1.is_some() || l2.is_some() {
+                        return (
+                            400,
+                            json!({"ok": false, "error": "clear_all=true 요청에는 직업 이름이나 레벨을 함께 지정할 수 없습니다."}),
+                        );
+                    }
+                }
 
                 let cur = st.active_profile();
                 let cur_p1 = cur.primary_profession.trim().to_lowercase();

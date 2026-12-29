@@ -136,9 +136,9 @@ from recommendation import DEFAULT_PRICE, evaluate_disposal_plan, evaluate_item
 from stash_planner import get_stash_config, plan_stash_cleanup, save_stash_config
 
 try:
-    APP_VERSION = (Path(__file__).resolve().parent.parent / "VERSION").read_text(encoding="utf-8").strip() or "4.8.12"
+    APP_VERSION = (Path(__file__).resolve().parent.parent / "VERSION").read_text(encoding="utf-8").strip() or "4.8.13"
 except OSError:
-    APP_VERSION = "4.8.12"
+    APP_VERSION = "4.8.13"
 
 FEEDBACK_EMAIL = "gasigogi14@gmail.com"
 FEEDBACK_DISCORD = "thirty30."
@@ -1069,6 +1069,17 @@ class AssistantAPIService(PlatformAndSafetyAPIMixin):
             return {"ok": ok, "cosmetics": list_cosmetic_schemas(self.store)}
 
     def save_profession_entry(self, body: dict[str, Any]) -> dict[str, Any]:
+        from economy import _CRAFT_PROFS, _GATHER_PROFS, canonical_profession_key
+
+        known_profs = _GATHER_PROFS | _CRAFT_PROFS
+        enforce_catalog = getattr(getattr(self, "game_spec", None), "game_id", "hunger") == "hunger"
+
+        def _resolve_prof(raw_name: str) -> str:
+            canon = canonical_profession_key(raw_name).strip().lower()
+            if enforce_catalog and canon not in known_profs:
+                raise ValueError(f"알 수 없는 직업 이름입니다: '{raw_name}'")
+            return canon
+
         clear_all = bool(body.get("clear_all", False))
         replace_slots = bool(body.get("replace_slots", False))
         if isinstance(body.get("professions"), list):
@@ -1077,6 +1088,8 @@ class AssistantAPIService(PlatformAndSafetyAPIMixin):
                 raise ValueError("직업은 캐릭터당 최대 2개(채집 1 + 제작 1)까지 저장할 수 있습니다.")
             if not raw_list and not clear_all:
                 raise ValueError("빈 직업 배열 요청은 거부되었습니다. 전체 장착 해제는 clear_all=True를 함께 전달하세요.")
+            if raw_list and clear_all:
+                raise ValueError("clear_all=True 요청에는 직업 항목을 함께 지정할 수 없습니다.")
             pairs: list[tuple[str, int]] = []
             seen_names: set[str] = set()
             with self._lock:
@@ -1085,9 +1098,10 @@ class AssistantAPIService(PlatformAndSafetyAPIMixin):
                 for entry in raw_list:
                     if not isinstance(entry, dict):
                         raise ValueError("각 직업 항목은 {name, level} 객체여야 합니다.")
-                    nm = str(entry.get("name") or "").strip().lower()
-                    if not nm:
+                    raw_nm = str(entry.get("name") or "").strip()
+                    if not raw_nm:
                         raise ValueError("직업 이름(name)이 비어 있습니다.")
+                    nm = _resolve_prof(raw_nm)
                     if nm in seen_names:
                         raise ValueError("동일한 직업을 2개 슬롯에 중복 지정할 수 없습니다.")
                     seen_names.add(nm)
@@ -1121,6 +1135,12 @@ class AssistantAPIService(PlatformAndSafetyAPIMixin):
 
             l1 = _chk_opt_lvl("primary_prof_level")
             l2 = _chk_opt_lvl("secondary_prof_level")
+            if clear_all:
+                p1_ne = bool(str(body.get("primary_profession") or "").strip())
+                p2_ne = bool(str(body.get("secondary_profession") or "").strip())
+                if p1_ne or p2_ne or l1 is not None or l2 is not None:
+                    raise ValueError("clear_all=True 요청에는 직업 이름이나 레벨을 함께 지정할 수 없습니다.")
+
             with self._lock:
                 self._sync_external()
                 prof = self.store.profiles.active()
@@ -1129,15 +1149,19 @@ class AssistantAPIService(PlatformAndSafetyAPIMixin):
                 cur_p2 = str(prof.secondary_profession or "").strip().lower()
                 cur_l2 = max(1, min(300, int(prof.secondary_prof_level or 1)))
 
-                if clear_all and not ("primary_profession" in body or "secondary_profession" in body):
+                if clear_all:
                     p1, eff_l1 = "", 1
                     p2, eff_l2 = "", 1
                 else:
                     if "primary_profession" in body:
-                        p1 = str(body.get("primary_profession") or "").strip().lower()
-                        if not p1 and l1 is not None:
-                            raise ValueError("주 직업이 비어 있는 상태에서 primary_prof_level만 지정할 수 없습니다.")
-                        eff_l1 = l1 if l1 is not None else (cur_l1 if p1 == cur_p1 else 1)
+                        p1_raw = str(body.get("primary_profession") or "").strip()
+                        if not p1_raw:
+                            if l1 is not None:
+                                raise ValueError("주 직업이 비어 있는 상태에서 primary_prof_level만 지정할 수 없습니다.")
+                            p1, eff_l1 = "", 1
+                        else:
+                            p1 = _resolve_prof(p1_raw)
+                            eff_l1 = l1 if l1 is not None else (cur_l1 if p1 == cur_p1 else 1)
                     else:
                         if not cur_p1 and l1 is not None:
                             raise ValueError("장착된 주 직업이 없어 primary_prof_level만 갱신할 수 없습니다.")
@@ -1145,10 +1169,14 @@ class AssistantAPIService(PlatformAndSafetyAPIMixin):
                         eff_l1 = l1 if l1 is not None else cur_l1
 
                     if "secondary_profession" in body:
-                        p2 = str(body.get("secondary_profession") or "").strip().lower()
-                        if not p2 and l2 is not None:
-                            raise ValueError("보조 직업이 비어 있는 상태에서 secondary_prof_level만 지정할 수 없습니다.")
-                        eff_l2 = l2 if l2 is not None else (cur_l2 if p2 == cur_p2 else 1)
+                        p2_raw = str(body.get("secondary_profession") or "").strip()
+                        if not p2_raw:
+                            if l2 is not None:
+                                raise ValueError("보조 직업이 비어 있는 상태에서 secondary_prof_level만 지정할 수 없습니다.")
+                            p2, eff_l2 = "", 1
+                        else:
+                            p2 = _resolve_prof(p2_raw)
+                            eff_l2 = l2 if l2 is not None else (cur_l2 if p2 == cur_p2 else 1)
                     else:
                         if not cur_p2 and l2 is not None:
                             raise ValueError("장착된 보조 직업이 없어 secondary_prof_level만 갱신할 수 없습니다.")
@@ -1168,10 +1196,11 @@ class AssistantAPIService(PlatformAndSafetyAPIMixin):
                 self.store.invalidate_caches()
                 return {"ok": True, "growth": self.get_growth()}
 
-        name = str(body.get("name") or "").strip()
+        raw_name = str(body.get("name") or "").strip()
         level = body.get("level")
-        if not name:
+        if not raw_name:
             raise ValueError("직업명(name)을 입력하세요.")
+        name = _resolve_prof(raw_name)
         if isinstance(level, bool) or not isinstance(level, int) or not 1 <= level <= 300:
             raise ValueError("직업 레벨은 1~300 사이의 정수여야 합니다.")
         with self._lock:
@@ -1186,6 +1215,8 @@ class AssistantAPIService(PlatformAndSafetyAPIMixin):
         nxt_xp = body.get("next_xp")
         xp_pct = body.get("xp_pct")
         prestige = body.get("prestige_level")
+        if all(v is None for v in (level, cur_xp, nxt_xp, xp_pct, prestige)):
+            raise ValueError("변경할 경험치 또는 레벨 필드를 1개 이상 지정하세요.")
         if level is not None and (isinstance(level, bool) or not isinstance(level, int) or not 1 <= level <= 100):
             raise ValueError("레벨은 1~100 사이의 정수여야 합니다.")
         if cur_xp is not None and (isinstance(cur_xp, bool) or not isinstance(cur_xp, int) or cur_xp < 0):
@@ -1194,6 +1225,10 @@ class AssistantAPIService(PlatformAndSafetyAPIMixin):
             raise ValueError("next_xp는 1 이상의 정수여야 합니다.")
         if prestige is not None and (isinstance(prestige, bool) or not isinstance(prestige, int) or not 0 <= prestige <= 99):
             raise ValueError("prestige_level은 0~99 사이의 정수여야 합니다.")
+        if xp_pct is not None and (
+            isinstance(xp_pct, bool) or not isinstance(xp_pct, (int, float)) or not (0.0 <= float(xp_pct) <= 100.0)
+        ):
+            raise ValueError("xp_pct는 0~100 범위의 숫자여야 합니다.")
         with self._lock:
             self._sync_external()
             self.growth.save_xp_snapshot(

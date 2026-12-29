@@ -6,7 +6,9 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
+import time
 import unittest
 import zipfile
 from pathlib import Path
@@ -26,8 +28,8 @@ REPO_ROOT = Path(__file__).resolve().parent
 
 class V480I18nPortAndFeedbackTests(unittest.TestCase):
     def test_version_and_default_port_39421(self) -> None:
-        self.assertEqual((REPO_ROOT / "VERSION").read_text(encoding="utf-8").strip(), "4.8.12")
-        self.assertEqual(APP_VERSION, "4.8.12")
+        self.assertEqual((REPO_ROOT / "VERSION").read_text(encoding="utf-8").strip(), "4.8.13")
+        self.assertEqual(APP_VERSION, "4.8.13")
         self.assertEqual(game_pack.DEFAULT_PORT, 39421)
         self.assertEqual(game_pack.LEGACY_DEFAULT_PORT, 4173)
         self.assertEqual(FEEDBACK_EMAIL, "gasigogi14@gmail.com")
@@ -81,7 +83,7 @@ class V480I18nPortAndFeedbackTests(unittest.TestCase):
                 try:
                     svc = AssistantAPIService(store, launcher_config_path=cfg_path)
                     h = svc.health()
-                    self.assertEqual(h["version"], "4.8.12")
+                    self.assertEqual(h["version"], "4.8.13")
                     self.assertEqual(h["product"], "play_assistant")
                     self.assertEqual(h["port"], 39421)
                     self.assertEqual(h["ui_language"], "ko")
@@ -156,7 +158,7 @@ class V480I18nPortAndFeedbackTests(unittest.TestCase):
         self.assertIn("pub fn localize_tier_badge", rec_rs)
         self.assertIn("pub fn localize_hover_verdict", rec_rs)
         self.assertIn("pub fn evaluate_full_bag_swap_lang", rec_rs)
-        self.assertIn('pub const ENGINE_VERSION: &str = "4.8.12-native";', st_rs)
+        self.assertIn('pub const ENGINE_VERSION: &str = "4.8.13-native";', st_rs)
         self.assertIn('pub const FEEDBACK_EMAIL: &str = "gasigogi14@gmail.com";', st_rs)
         self.assertIn('pub const FEEDBACK_DISCORD: &str = "thirty30.";', st_rs)
         self.assertIn('"--lang"', main_rs)
@@ -202,7 +204,7 @@ class V480I18nPortAndFeedbackTests(unittest.TestCase):
             self.assertEqual(st_res.returncode, 0, f"stdout={st_res.stdout} stderr={st_res.stderr}")
             payload = json.loads(st_res.stdout.strip())
             self.assertTrue(payload["ok"])
-            self.assertEqual(payload["version"], "4.8.12")
+            self.assertEqual(payload["version"], "4.8.13")
             self.assertEqual(payload["port"], 39421)
             self.assertEqual(payload["languages"], ["ko", "en", "zh", "ja"])
             self.assertTrue(payload["has_main_exe"])
@@ -326,14 +328,89 @@ class V480I18nPortAndFeedbackTests(unittest.TestCase):
             self.assertNotEqual(dr_nolist.returncode, 0)
             self.assertFalse(json.loads(dr_nolist.stdout.strip())["ok"])
 
+            # (e) Live silent uninstall with a transiently locked PlayAssistant.exe + owned subdir:
+            #     Verifies synchronous/delayed retry loop deletes locked binary & empty owned subdir
+            #     while preserving unrelated user files!
+            live_dir = Path(td) / "LiveLockedUninstall"
+            (live_dir / "sub").mkdir(parents=True)
+            shutil.copy2(uninst_exe, live_dir / "Uninstall_PlayAssistant.exe")
+            locked_main = live_dir / "PlayAssistant.exe"
+            locked_main.write_bytes(b"MZ_LOCKED_MAIN")
+            (live_dir / "sub" / "owned_asset.dat").write_bytes(b"OWNED")
+            (live_dir / "user_notes.txt").write_text("KEEP_USER_NOTES", encoding="utf-8")
+            (live_dir / "INSTALL_MANIFEST.json").write_text(
+                json.dumps(
+                    {
+                        "schema": "play_assistant.install_manifest.v1",
+                        "managed_by": "PlayAssistant_Native_Setup",
+                        "version": "4.8.13",
+                        "install_dir": str(live_dir.resolve()),
+                        "owned_files": [
+                            "PlayAssistant.exe",
+                            "Uninstall_PlayAssistant.exe",
+                            "sub/owned_asset.dat",
+                            "INSTALL_MANIFEST.json",
+                        ],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            # Hold an exclusive Windows file lock (no FILE_SHARE_DELETE) on PlayAssistant.exe for ~900ms
+            locker_proc = subprocess.Popen(
+                [
+                    sys.executable,
+                    "-c",
+                    "import ctypes, sys, time; "
+                    "h = ctypes.windll.kernel32.CreateFileW(sys.argv[1], 0x80000000, 0, None, 3, 0, None); "
+                    "time.sleep(0.9); "
+                    "ctypes.windll.kernel32.CloseHandle(h)",
+                    str(locked_main),
+                ]
+            )
+            try:
+                time.sleep(0.15)
+                un_live = subprocess.run(
+                    [
+                        str(live_dir / "Uninstall_PlayAssistant.exe"),
+                        "--uninstall",
+                        "--silent",
+                        "--install-dir",
+                        str(live_dir),
+                    ],
+                    capture_output=True,
+                    text=True,
+                    timeout=20,
+                )
+                self.assertEqual(un_live.returncode, 0, f"stdout={un_live.stdout} stderr={un_live.stderr}")
+            finally:
+                locker_proc.wait(timeout=5)
+
+            deadline = time.time() + 6.5
+            while time.time() < deadline and (
+                locked_main.exists()
+                or (live_dir / "Uninstall_PlayAssistant.exe").exists()
+                or (live_dir / "sub").exists()
+            ):
+                time.sleep(0.25)
+            self.assertFalse(locked_main.exists(), "Locked PlayAssistant.exe must be removed by retry loop")
+            self.assertFalse((live_dir / "INSTALL_MANIFEST.json").exists())
+            self.assertFalse((live_dir / "sub").exists(), "Empty owned subdir must be pruned")
+            self.assertTrue((live_dir / "user_notes.txt").is_file(), "User file must remain untouched")
+
     def test_v4812_profession_ui_strict_level_and_partial_legacy_merge(self) -> None:
         growth_js = (REPO_ROOT / "web_ui" / "views" / "growth_view.js").read_text(encoding="utf-8")
+        settings_js = (REPO_ROOT / "web_ui" / "settings_drawer.js").read_text(encoding="utf-8")
+        stash_js = (REPO_ROOT / "web_ui" / "views" / "stash_view.js").read_text(encoding="utf-8")
+        self.assertIn("parseStrictInt", growth_js)
         self.assertIn("parseStrictProfLevel", growth_js)
         self.assertNotIn("Number(val || 1)", growth_js)
-        self.assertIn("/^\\d+$/", growth_js)
+        self.assertNotIn('Number(document.getElementById("xp-lvl-in").value || 1)', growth_js)
+        self.assertNotIn('Number(document.getElementById("xp-prest-in").value || 0)', growth_js)
+        self.assertNotIn('Number(document.getElementById("np-lvl").value || 1)', settings_js)
+        self.assertIn("parseCapInt", stash_js)
 
         with tempfile.TemporaryDirectory() as td:
-            db_path = Path(td) / "test_v4812_prof.sqlite3"
+            db_path = Path(td) / "test_v4813_prof.sqlite3"
             cfg_path = Path(td) / "launcher_config.json"
             with mock.patch.object(game_pack, "default_launcher_config_path", return_value=cfg_path):
                 store = Store(str(db_path))
@@ -356,11 +433,15 @@ class V480I18nPortAndFeedbackTests(unittest.TestCase):
                     self.assertEqual(act.secondary_profession, "outfitter")
                     self.assertEqual(act.secondary_prof_level, 73)
 
-                    # Invalid / duplicate / empty requests MUST raise ValueError and leave DB untouched!
+                    # Invalid / unknown / alias-duplicate / contradictory clear_all requests MUST raise ValueError!
                     for bad in (
                         {},
                         {"professions": []},
                         {"professions": [{"name": "scavenger", "level": 0}]},
+                        {"professions": [{"name": "blacksmith", "level": 25}]},
+                        {"professions": [{"name": "scavenger"}, {"name": "수색꾼"}]},
+                        {"professions": [{"name": "scavenger", "level": 10}], "clear_all": True},
+                        {"clear_all": True, "primary_prof_level": 45},
                         {"secondary_profession": "scavenger", "secondary_prof_level": 50},
                         {"primary_profession": "", "secondary_profession": ""},
                     ):
@@ -369,6 +450,17 @@ class V480I18nPortAndFeedbackTests(unittest.TestCase):
                     act2 = store.profiles.active()
                     self.assertEqual((act2.primary_profession, act2.primary_prof_level), ("scavenger", 40))
                     self.assertEqual((act2.secondary_profession, act2.secondary_prof_level), ("outfitter", 73))
+
+                    # XP boundary validation parity
+                    for bad_xp in (
+                        {},
+                        {"level": 0},
+                        {"level": 101},
+                        {"prestige_level": -1},
+                        {"xp_pct": 120},
+                    ):
+                        with self.assertRaises(ValueError, msg=f"Expected ValueError for XP {bad_xp}"):
+                            svc.save_xp_entry(bad_xp)
                 finally:
                     store.db.close()
 

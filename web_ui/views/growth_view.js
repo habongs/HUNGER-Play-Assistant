@@ -1033,13 +1033,30 @@ export function renderGrowthView(root, ctx) {
     });
   });
 
+  const parseStrictInt = (rawVal, min, max, fieldLabel) => {
+    const s = String(rawVal ?? "").trim();
+    if (!s || !/^\d+$/.test(s)) {
+      return { ok: false, error: `${fieldLabel} 값을 ${min}~${max} 사이의 정수로 입력하세요.` };
+    }
+    const num = Number(s);
+    if (!Number.isInteger(num) || num < min || num > max) {
+      return { ok: false, error: `${fieldLabel} 값은 ${min}~${max} 사이여야 합니다 (입력값: ${s}).` };
+    }
+    return { ok: true, value: num };
+  };
+
   root.querySelector("#btn-save-prestige-t7")?.addEventListener("click", async () => {
     try {
       const kept_skills = [];
       root.querySelectorAll("[data-prestige-t7]:checked").forEach((chk) => {
         kept_skills.push(chk.dataset.prestigeT7);
       });
-      const count = Math.max(Number(document.getElementById("xp-prest-in")?.value || 0), kept_skills.length);
+      const vp = parseStrictInt(document.getElementById("xp-prest-in")?.value, 0, 99, "프레스티지 단계");
+      if (!vp.ok) {
+        toast(vp.error, "err");
+        return;
+      }
+      const count = Math.min(99, Math.max(vp.value, kept_skills.length));
       const res = await api.savePrestige({ count, kept_skills });
       state.growth = res.growth;
       await loadCoreState();
@@ -1080,8 +1097,18 @@ export function renderGrowthView(root, ctx) {
 
   root.querySelector("#btn-save-xp")?.addEventListener("click", async () => {
     try {
-      const level = Number(document.getElementById("xp-lvl-in").value || 1);
-      const prestige_level = Number(document.getElementById("xp-prest-in").value || 0);
+      const vl = parseStrictInt(document.getElementById("xp-lvl-in")?.value, 1, 100, "캐릭터 레벨");
+      if (!vl.ok) {
+        toast(vl.error, "err");
+        return;
+      }
+      const vp = parseStrictInt(document.getElementById("xp-prest-in")?.value, 0, 99, "프레스티지 단계");
+      if (!vp.ok) {
+        toast(vp.error, "err");
+        return;
+      }
+      const level = vl.value;
+      const prestige_level = vp.value;
       const res = await api.saveXp({ level, prestige_level });
       state.growth = res.growth;
       await loadCoreState();
@@ -1106,15 +1133,8 @@ export function renderGrowthView(root, ctx) {
   root.querySelector("#btn-save-prof")?.addEventListener("click", async () => {
     try {
       const parseStrictProfLevel = (rawVal, slotLabel) => {
-        const s = String(rawVal ?? "").trim();
-        if (!s || !/^\d+$/.test(s)) {
-          return { ok: false, error: `${slotLabel} 기술 레벨을 1~300 사이의 정수로 입력하세요.` };
-        }
-        const num = Number(s);
-        if (!Number.isInteger(num) || num < 1 || num > 300) {
-          return { ok: false, error: `${slotLabel} 기술 레벨은 1~300 사이여야 합니다 (입력값: ${s}).` };
-        }
-        return { ok: true, level: num };
+        const res = parseStrictInt(rawVal, 1, 300, `${slotLabel} 기술 레벨`);
+        return res.ok ? { ok: true, level: res.value } : res;
       };
 
       const n1 = (document.getElementById("prof-slot1-name")?.value || "").trim();

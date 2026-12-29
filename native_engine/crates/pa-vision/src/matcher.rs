@@ -722,7 +722,7 @@ impl NativeIconLibrary {
         q_unit: &[f32],
         is_hover: bool,
         shift_penalty: f32,
-        scores_by_id: &mut HashMap<&'a str, (f32, f32)>,
+        scores_by_id: &mut HashMap<&'a str, (f32, f32, f32)>,
         raw_dots_by_id: &mut HashMap<&'a str, f32>,
     ) -> (f32, bool) {
         let mut max_raw_dot = -1.0f32;
@@ -757,9 +757,13 @@ impl NativeIconLibrary {
             let combined = dot - (cdiff - 8.0).max(0.0) * 0.008 - shift_penalty;
             let entry = scores_by_id
                 .entry(tmpl.item_id.as_str())
-                .or_insert((-1.0, 999.0));
+                .or_insert((-1.0, 999.0, -1.0));
             if combined > entry.0 {
-                *entry = (combined, cdiff);
+                entry.0 = combined;
+                entry.1 = cdiff;
+            }
+            if cdiff <= 15.0 && combined > entry.2 {
+                entry.2 = combined;
             }
         }
         (max_raw_dot, high_dot_chroma_rejected)
@@ -775,7 +779,7 @@ impl NativeIconLibrary {
         if self.wide_templates.is_empty() {
             return None;
         }
-        // Canonical 164x80 normalization + fallback-only ±2..3px shift recovery for QHD/4K wide slots
+        // Canonical 164x80 normalization + fallback ±1..3px shift recovery for QHD/4K wide slots
         let patch_wide = if w == 164 && h == 80 {
             bgr[..164 * 80 * 3].to_vec()
         } else {
@@ -784,7 +788,7 @@ impl NativeIconLibrary {
         let resized = resize_bgr_area(&patch_wide, 164, 80, self.wide_w, self.wide_h);
         let (q_raw, q_unit) =
             extract_fused_features(&resized, self.wide_w, self.wide_h, &self.wide_mask)?;
-        let mut scores: HashMap<&str, (f32, f32)> = HashMap::new();
+        let mut scores: HashMap<&str, (f32, f32, f32)> = HashMap::new();
         let mut raw_dots: HashMap<&str, f32> = HashMap::new();
         let (center_raw_dot, chroma_rej) = Self::score_bank(
             &self.wide_templates,
@@ -803,7 +807,8 @@ impl NativeIconLibrary {
             self.stat_center_hits.fetch_add(1, AtomicOrdering::Relaxed);
         } else if center_raw_dot >= 0.20 && !(best_unshifted < 0.72 && chroma_rej) {
             self.stat_shift_retries.fetch_add(1, AtomicOrdering::Relaxed);
-            for &(dx, dy) in &[(0, -2), (0, 2), (-2, 0), (2, 0), (0, -3), (0, 3)] {
+            // Pass 1: ±1px cardinal shifts close the QHD `dy = -1 / +2` 1.0..1.25px dead zone!
+            for &(dx, dy) in &[(0, -1), (0, 1), (-1, 0), (1, 0)] {
                 let sh_w = shift_patch_rect(&patch_wide, 164, 80, dx, dy);
                 let sh_res = resize_bgr_area(&sh_w, 164, 80, self.wide_w, self.wide_h);
                 if let Some((sr, su)) =
@@ -814,10 +819,30 @@ impl NativeIconLibrary {
                         &sr,
                         &su,
                         is_hover,
-                        0.010,
+                        0.005,
                         &mut scores,
                         &mut raw_dots,
                     );
+                }
+            }
+            let best_after_p1 = scores.values().map(|v| v.0).fold(0.0f32, f32::max);
+            if best_after_p1 < 0.86 {
+                for &(dx, dy) in &[(0, -2), (0, 2), (-2, 0), (2, 0), (0, -3), (0, 3)] {
+                    let sh_w = shift_patch_rect(&patch_wide, 164, 80, dx, dy);
+                    let sh_res = resize_bgr_area(&sh_w, 164, 80, self.wide_w, self.wide_h);
+                    if let Some((sr, su)) =
+                        extract_fused_features(&sh_res, self.wide_w, self.wide_h, &self.wide_mask)
+                    {
+                        let _ = Self::score_bank(
+                            &self.wide_templates,
+                            &sr,
+                            &su,
+                            is_hover,
+                            0.010,
+                            &mut scores,
+                            &mut raw_dots,
+                        );
+                    }
                 }
             }
         }
@@ -842,37 +867,39 @@ impl NativeIconLibrary {
             let Some(ref base_res) = base else {
                 return None;
             };
-            // Keep all already-confirmed wide slots untouched; probe native ±1px horizontal shifts
+            // Keep all already-confirmed wide slots untouched; probe native ±1px X/Y shifts
             // ONLY on unconfirmed wide slots and require strict 3-position same-ID consensus.
             if !base_res.uncertain || base_res.ambiguous_scroll {
                 return base;
             }
-            let sh_left = shift_patch_rect(bgr, w, h, 1, 0);
-            let sh_right = shift_patch_rect(bgr, w, h, -1, 0);
-            let left_opt = self.match_wide_core(&sh_left, w, h, false);
-            let right_opt = self.match_wide_core(&sh_right, w, h, false);
-            let same_id_left = left_opt
-                .as_ref()
-                .is_some_and(|m| m.item_id == base_res.item_id);
-            let same_id_right = right_opt
-                .as_ref()
-                .is_some_and(|m| m.item_id == base_res.item_id);
-            if same_id_left && same_id_right {
-                let mut best_confirmed: Option<IconMatchResult> = None;
-                for cand in [left_opt, right_opt].into_iter().flatten() {
-                    if !cand.uncertain
-                        && !cand.ambiguous_scroll
-                        && cand.item_id == base_res.item_id
-                        && cand.score >= 0.785
-                        && best_confirmed
-                            .as_ref()
-                            .is_none_or(|prev| cand.score > prev.score)
-                    {
-                        best_confirmed = Some(cand);
+            for &((dx1, dy1), (dx2, dy2)) in &[((1, 0), (-1, 0)), ((0, 1), (0, -1))] {
+                let sh_a = shift_patch_rect(bgr, w, h, dx1, dy1);
+                let sh_b = shift_patch_rect(bgr, w, h, dx2, dy2);
+                let opt_a = self.match_wide_core(&sh_a, w, h, false);
+                let opt_b = self.match_wide_core(&sh_b, w, h, false);
+                let same_a = opt_a
+                    .as_ref()
+                    .is_some_and(|m| m.item_id == base_res.item_id);
+                let same_b = opt_b
+                    .as_ref()
+                    .is_some_and(|m| m.item_id == base_res.item_id);
+                if same_a && same_b {
+                    let mut best_confirmed: Option<IconMatchResult> = None;
+                    for cand in [opt_a, opt_b].into_iter().flatten() {
+                        if !cand.uncertain
+                            && !cand.ambiguous_scroll
+                            && cand.item_id == base_res.item_id
+                            && cand.score >= 0.785
+                            && best_confirmed
+                                .as_ref()
+                                .is_none_or(|prev| cand.score > prev.score)
+                        {
+                            best_confirmed = Some(cand);
+                        }
                     }
-                }
-                if let Some(confirmed) = best_confirmed {
-                    return Some(confirmed);
+                    if let Some(confirmed) = best_confirmed {
+                        return Some(confirmed);
+                    }
                 }
             }
             return base;
@@ -914,7 +941,7 @@ impl NativeIconLibrary {
             if let Some((q_raw, q_unit)) =
                 extract_fused_features(&tmpl36, self.sq_size, self.sq_size, &self.sq_mask)
             {
-                let mut scores: HashMap<&str, (f32, f32)> = HashMap::new();
+                let mut scores: HashMap<&str, (f32, f32, f32)> = HashMap::new();
                 let mut raw_dots: HashMap<&str, f32> = HashMap::new();
                 let (center_raw_dot, center_chroma_rej) = Self::score_bank(
                     &self.sq_templates,
@@ -952,10 +979,10 @@ impl NativeIconLibrary {
                             );
                         }
                     }
-                    let is_confident = |m: &HashMap<&str, (f32, f32)>, min_sc: f32, min_mg: f32| -> bool {
+                    let is_confident = |m: &HashMap<&str, (f32, f32, f32)>, min_sc: f32, min_mg: f32| -> bool {
                         let mut top1 = 0.0f32;
                         let mut top2 = 0.0f32;
-                        for &(sc, _) in m.values() {
+                        for &(sc, _, _) in m.values() {
                             if sc > top1 {
                                 top2 = top1;
                                 top1 = sc;
@@ -1060,16 +1087,18 @@ impl NativeIconLibrary {
 
     fn finalize_ranked_scores(
         &self,
-        scores: HashMap<&str, (f32, f32)>,
+        scores: HashMap<&str, (f32, f32, f32)>,
         raw_dots: &HashMap<&str, f32>,
     ) -> Option<IconMatchResult> {
         if scores.is_empty() {
             return None;
         }
-        let mut ranked: Vec<(&str, f32, f32)> =
-            scores.into_iter().map(|(id, (sc, cd))| (id, sc, cd)).collect();
+        let mut ranked: Vec<(&str, f32, f32, f32)> = scores
+            .into_iter()
+            .map(|(id, (sc, cd, sole_sc))| (id, sc, cd, sole_sc))
+            .collect();
         ranked.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
-        let (top_id, top_score, top_cdiff) = ranked[0];
+        let (top_id, top_score, top_cdiff, top_sole_score) = ranked[0];
         if top_score < 0.72 {
             return None;
         }
@@ -1079,22 +1108,25 @@ impl NativeIconLibrary {
             .filter(|&(&id, _)| id != top_id)
             .map(|(_, &d)| d)
             .fold(0.0f32, f32::max);
+        let runner_up_floor = second_raw_dot.max(second_score);
         let margin = (top_score - second_score).max(0.0);
-        let true_margin = (top_score - second_raw_dot.max(second_score)).max(0.0);
+        let true_margin = (top_score - runner_up_floor).max(0.0);
+        let sole_true_margin = (top_sole_score - runner_up_floor).max(0.0);
         // Primary gate: standard min_ncc + min_margin.
         // Secondary gate: sole unambiguous hover-vs-unhover glow recovery using true runner-up
         // separation (`raw_dots` down to 0.55) so novel unseen shapes never false-accept (`0/64`)
         // while hover-learned real templates viewed unhovered in stash cleanly recover.
+        // Preserves `top_sole_score` (`cdiff <= 15.0`) so a slightly higher-scoring `cdiff > 15.0`
+        // shift never invalidates a passing `cdiff <= 15.0` shift of the same item.
         let standard_ok = top_score >= self.min_ncc && margin >= self.min_margin;
-        let sole_unambiguous_ok = top_score >= 0.795
-            && true_margin >= 0.135
-            && top_cdiff <= 15.0
-            && !is_scroll_item_id(top_id);
+        let sole_unambiguous_ok = !is_scroll_item_id(top_id)
+            && ((top_score >= 0.795 && true_margin >= 0.135 && top_cdiff <= 15.0)
+                || (top_sole_score >= 0.795 && sole_true_margin >= 0.135));
         let uncertain = !(standard_ok || sole_unambiguous_ok);
         let ambiguous_scroll = uncertain
             && top_score >= 0.86
             && is_scroll_item_id(top_id)
-            && ranked.get(1).is_some_and(|(sid, _, _)| is_scroll_item_id(sid));
+            && ranked.get(1).is_some_and(|(sid, _, _, _)| is_scroll_item_id(sid));
         Some(IconMatchResult {
             item_id: top_id.to_string(),
             score: top_score,
@@ -1102,5 +1134,107 @@ impl NativeIconLibrary {
             uncertain,
             ambiguous_scroll,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn make_synthetic_wide_weapon(w: usize, h: usize, variant: usize) -> Vec<u8> {
+        let mut bgr = vec![16u8; w * h * 3];
+        for y in 0..h {
+            for x in 0..w {
+                let o = (y * w + x) * 3;
+                let nx = x as f32 / (w as f32);
+                let ny = y as f32 / (h as f32);
+                let hit = match variant {
+                    0 => (ny - (0.30 + 0.36 * nx)).abs() < 0.08 && nx > 0.14 && nx < 0.86,
+                    1 => (ny - (0.68 - 0.38 * nx)).abs() < 0.08 && nx > 0.14 && nx < 0.86,
+                    2 => (ny - 0.48).abs() < 0.09 && nx > 0.16 && nx < 0.84,
+                    _ => ((nx - 0.50).powi(2) + (ny - 0.50).powi(2)).sqrt() < 0.24,
+                };
+                if hit {
+                    bgr[o] = (65 + variant * 35) as u8;
+                    bgr[o + 1] = (145 + variant * 20) as u8;
+                    bgr[o + 2] = (210 - variant * 25) as u8;
+                }
+            }
+        }
+        bgr
+    }
+
+    #[test]
+    fn wide_qhd_vertical_offset_sweep_eliminates_minus1_and_plus2_dead_zone() {
+        let vspec = VisionSpec::default();
+        let empty_lib = NativeIconLibrary::from_spec_and_blobs(&vspec, "[]", "{}");
+        let mut rows = Vec::new();
+        for idx in 0..4usize {
+            let fhd_patch = make_synthetic_wide_weapon(164, 80, idx);
+            let (b64, is_wide) = empty_lib.encode_patch_template(&fhd_patch, 164, 80).unwrap();
+            assert!(is_wide);
+            rows.push(serde_json::json!({
+                "id": format!("ID_TestWide_{idx}"),
+                "t": b64,
+            }));
+        }
+        let wide_json = serde_json::to_string(&rows).unwrap();
+        let lib = NativeIconLibrary::from_spec_and_all_blobs(&vspec, "[]", &wide_json, "{}", "{}");
+
+        // Build a full FHD frame with slot at (50, 206, 164x80), resize to QHD (2560x1440),
+        // and sweep vertical crop offsets `dy = -3..=5` around QHD `y = 274`.
+        let fw = 1920usize;
+        let fh = 1080usize;
+        let mut fhd_frame = vec![16u8; fw * fh * 3];
+        let weapon0 = make_synthetic_wide_weapon(164, 80, 0);
+        for r in 0..80usize {
+            let dst = ((206 + r) * fw + 50) * 3;
+            let src = r * 164 * 3;
+            fhd_frame[dst..dst + 164 * 3].copy_from_slice(&weapon0[src..src + 164 * 3]);
+        }
+        let qhd_frame = resize_bgr_area(&fhd_frame, fw, fh, 2560, 1440);
+        let qw = 2560usize;
+        let cw = 219usize;
+        let ch = 107usize;
+        for dy in -3..=5i32 {
+            let x0 = 67usize;
+            let y0 = (274 + dy) as usize;
+            let mut crop = vec![0u8; cw * ch * 3];
+            for r in 0..ch {
+                let src = ((y0 + r) * qw + x0) * 3;
+                crop[r * cw * 3..(r + 1) * cw * 3].copy_from_slice(&qhd_frame[src..src + cw * 3]);
+            }
+            let res = lib
+                .match_patch(&crop, cw, ch)
+                .unwrap_or_else(|| panic!("Expected match at dy={dy}"));
+            assert_eq!(res.item_id, "ID_TestWide_0", "Wrong ID at dy={dy}");
+            assert!(
+                !res.uncertain && res.score >= 0.785,
+                "Expected confirmed match at dy={dy}, got score={} uncertain={}",
+                res.score,
+                res.uncertain
+            );
+        }
+    }
+
+    #[test]
+    fn finalize_ranked_scores_preserves_passing_cdiff_against_higher_cdiff_shift() {
+        let vspec = VisionSpec::default();
+        let lib = NativeIconLibrary::from_spec_and_blobs(&vspec, "[]", "{}");
+        let mut scores: HashMap<&str, (f32, f32, f32)> = HashMap::new();
+        let mut raw_dots: HashMap<&str, f32> = HashMap::new();
+        // Shift A scored slightly higher (0.828) with cdiff=15.4 (> 15.0),
+        // while Shift B scored 0.823 with cdiff=14.4 (<= 15.0).
+        scores.insert("ID_Target", (0.828, 15.4, 0.823));
+        scores.insert("ID_Other", (0.660, 12.0, 0.660));
+        raw_dots.insert("ID_Target", 0.855);
+        raw_dots.insert("ID_Other", 0.670);
+
+        let res = lib.finalize_ranked_scores(scores, &raw_dots).unwrap();
+        assert_eq!(res.item_id, "ID_Target");
+        assert!(
+            !res.uncertain,
+            "Passing cdiff<=15.0 shift (0.823) must not be invalidated by 0.828 shift with cdiff=15.4"
+        );
     }
 }

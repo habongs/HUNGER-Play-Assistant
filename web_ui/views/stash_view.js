@@ -1016,14 +1016,29 @@ export function renderStashView(root, ctx) {
 
   root.querySelector("#btn-cl-apply")?.addEventListener("click", async () => {
     try {
-      const cap = Number(root.querySelector("#cl-cap")?.value || 114);
-      const bcap = Number(root.querySelector("#cl-bag-cap")?.value || 18);
-      const tgt = Number(root.querySelector("#cl-tgt")?.value || 10);
+      const parseCapInt = (rawVal, min, max, label) => {
+        const s = String(rawVal ?? "").trim();
+        if (!s || !/^\d+$/.test(s)) {
+          throw new Error(`${label} 값을 ${min}~${max} 사이의 정수로 입력하세요.`);
+        }
+        const n = Number(s);
+        if (!Number.isInteger(n) || n < min || n > max) {
+          throw new Error(`${label} 값은 ${min}~${max} 사이여야 합니다 (입력값: ${s}).`);
+        }
+        return n;
+      };
+      const cap = parseCapInt(root.querySelector("#cl-cap")?.value, 1, 2000, "창고 총 용량");
+      const bcap = parseCapInt(root.querySelector("#cl-bag-cap")?.value, 1, 200, "가방 용량");
+      const tgt = parseCapInt(root.querySelector("#cl-tgt")?.value, 0, 500, "목표 여유 칸");
+      const obsRaw = (root.querySelector("#cl-obs")?.value || "").trim();
+      if (obsRaw) {
+        parseCapInt(obsRaw, 0, 2000, "화면 관측 사용 칸");
+      }
       const pf = Boolean(root.querySelector("#cl-prot-future")?.checked);
       const ph = Boolean(root.querySelector("#cl-prot-high")?.checked);
       const uf = Boolean(root.querySelector("#cl-real-fp")?.checked);
       const fs = Boolean(root.querySelector("#cl-full-stack")?.checked);
-      state.stashObservedUsed = (root.querySelector("#cl-obs")?.value || "").trim();
+      state.stashObservedUsed = obsRaw;
       await api.saveStashConfig({
         capacity: cap,
         bag_capacity: bcap,

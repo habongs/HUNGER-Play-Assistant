@@ -6,12 +6,13 @@ p=Path(os.environ['PA_TEST_SANDBOX'])
 orig=Path(sys.argv[1])
 source=p/'src'
 ver=(source/'VERSION').read_text(encoding='utf-8-sig').strip()
-assert ver in ('4.8.9','4.8.11')
+assert len(ver)>=5, f'Unexpected VERSION: {ver}'
 def say(*args):print(*args,flush=True)
 def sha(blob):return hashlib.sha256(blob).hexdigest().upper()
 zipfile_path=orig/f'dist/PlayAssistant_v{ver}_Release.zip'
 say('ZIP',sha(zipfile_path.read_bytes()))
-assert sha(zipfile_path.read_bytes())==('7D415D7B496ECA3376274053A28C8627E93C759D00A5E61507E4E86D263107DF' if ver=='4.8.11' else '86E7D604DB204B4DF0B33ABAC3C6A8D6DB8917BD8B22843EF67B47ED6F6F5D84')
+if ver in ('4.8.9','4.8.11'):
+    assert sha(zipfile_path.read_bytes())==('7D415D7B496ECA3376274053A28C8627E93C759D00A5E61507E4E86D263107DF' if ver=='4.8.11' else '86E7D604DB204B4DF0B33ABAC3C6A8D6DB8917BD8B22843EF67B47ED6F6F5D84')
 with zipfile.ZipFile(zipfile_path) as z:
     manifest=json.loads(z.read('BUILD_TRUST_MANIFEST.json').decode('utf-8-sig'))
     say('contents',z.namelist())
@@ -25,7 +26,8 @@ with zipfile.ZipFile(zipfile_path) as z:
         say('verified',name,len(raw),sha(raw))
     exe=z.read('PlayAssistant.exe')
     uninst=inner.read('Uninstall_PlayAssistant.exe')
-assert sha(uninst)==('E92BDA3013867660D42B3D6096214C3B15DD656531E937323B8567008ABA9AF4' if ver=='4.8.11' else '59974F75165C8E47E110B5E94321B483F805764B75753E4BE9375B5238B5CC33')
+if ver in ('4.8.9','4.8.11'):
+    assert sha(uninst)==('E92BDA3013867660D42B3D6096214C3B15DD656531E937323B8567008ABA9AF4' if ver=='4.8.11' else '59974F75165C8E47E110B5E94321B483F805764B75753E4BE9375B5238B5CC33')
 with tempfile.TemporaryDirectory(dir=p/'env') as where:
     for case in ['portable','clean','mixed','moved','no-list','empty-list','no-core','한글 설치 폴더']:
         t=Path(where)/case
