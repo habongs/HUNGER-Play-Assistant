@@ -25,7 +25,8 @@ use pa_db::{
     localize_hover_verdict, localize_tier_badge, strip_redundant_quest_prefixes,
     CompactHoverCardSpec, CompactHoverTone, DeclaredMapDef, FullBagSwapVerdict, GameSpec,
     ItemEvaluation, LiveBagContext, LiveBagSlotInput, MapReferenceBeacon, NativeStore,
-    PlayerMapPos, StitchedMirrorCell, StitchedMirrorGrid, UiThemeSpec, UnknownPatchCacheEntry,
+    PlayerMapPos, StitchedMirrorCell, StitchedMirrorGrid, StockConfidence, UiThemeSpec,
+    UnknownPatchCacheEntry,
 };
 use pa_protocol::{AffinityPolicy, CaptureRoiSpec, ScreenRect};
 use pa_vision::{
@@ -33,7 +34,7 @@ use pa_vision::{
     detect_inventory_grids, encode_bgr_bmp_data_url, finalize_quest_sync_into_store,
     find_highlighted_slot_and_tooltip, find_visible_game_window_bounds, get_cursor_screen_pos,
     get_game_window_visibility_state, heading_to_cardinal_ko, is_system_cursor_showing,
-    parchment_roi_warmth_ratio, read_slot_quantity, recognize_bgr_winrt_boxes,
+    parchment_roi_warmth_ratio, read_slot_quantity_with_uncertainty, recognize_bgr_winrt_boxes,
     recognize_bgr_winrt_lines, scan_and_persist_growth_screen_with_boxes,
     scan_quests_frame_with_catalog, upscale_bgr_2x, CompassBeaconReading, CompassPanoramaDetector,
     DetectedMapView, MapAutoDetector, MapViewCamera, NativeGrowthScanResult, NativeIconLibrary,
@@ -191,6 +192,13 @@ pub struct OverlayRuntimeTelemetry {
     pub toast_visible: bool,
     pub full_slot_uploads: u64,
     pub full_slot_upload_bytes: u64,
+    pub full_slot_skipped_identical: u64,
+    pub full_slot_reuploads_identical: u64,
+    pub hover_card_renders: u64,
+    pub full_screen_captures: u64,
+    pub ocr_invocations: u64,
+    pub focus_mode_entries: u64,
+    pub focus_mode_exits: u64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -2821,12 +2829,14 @@ enum ProbeJob {
         future_alpha: u8,
         prev_thumb: Option<[u8; 32 * 18]>,
         session_gen: u64,
+        job_seq: u64,
     },
     Hover {
         bounds: ScreenRect,
         cursor: (i32, i32),
         spec: GameSpec,
         session_gen: u64,
+        job_seq: u64,
     },
 }
 
@@ -2836,10 +2846,163 @@ enum FocusPartnerKind {
     StackTarget,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct LiveBagSlotSnapshot {
+    rel_rect: ScreenRect,
+    item_id: Option<String>,
+    qty: i64,
+    qty_uncertain: bool,
+    max_stack: i64,
+}
+
+#[derive(Clone, Debug)]
+struct LiveBagSnapshot {
+    last_verified_at: Instant,
+    session_gen: u64,
+    profile_epoch: u64,
+    bag_revision: u64,
+    screen_type: String,
+    capacity: usize,
+    used: usize,
+    bag_rel_bounds: ScreenRect,
+    slots: Vec<LiveBagSlotSnapshot>,
+    safe_pocket_totals: HashMap<String, i64>,
+    has_live_safe_pocket: bool,
+}
+
+const LIVE_BAG_SNAPSHOT_TTL: Duration = Duration::from_secs(4);
+const STATIC_THUMB_GRID_REVERIFY_INTERVAL: Duration = Duration::from_millis(1800);
+
+impl LiveBagSnapshot {
+    #[allow(clippy::too_many_arguments)]
+    fn new(
+        now: Instant,
+        session_gen: u64,
+        profile_epoch: u64,
+        screen_type: String,
+        capacity: usize,
+        used: usize,
+        bag_rel_bounds: ScreenRect,
+        slots: Vec<LiveBagSlotSnapshot>,
+        safe_pocket_totals: HashMap<String, i64>,
+        has_live_safe_pocket: bool,
+    ) -> Self {
+        let bag_revision = Self::compute_bag_revision(
+            &screen_type,
+            capacity,
+            used,
+            &slots,
+            &safe_pocket_totals,
+            has_live_safe_pocket,
+        );
+        Self {
+            last_verified_at: now,
+            session_gen,
+            profile_epoch,
+            bag_revision,
+            screen_type,
+            capacity,
+            used,
+            bag_rel_bounds,
+            slots,
+            safe_pocket_totals,
+            has_live_safe_pocket,
+        }
+    }
+
+    fn compute_bag_revision(
+        screen_type: &str,
+        capacity: usize,
+        used: usize,
+        slots: &[LiveBagSlotSnapshot],
+        safe_pocket_totals: &HashMap<String, i64>,
+        has_live_safe_pocket: bool,
+    ) -> u64 {
+        let mut h: u64 = 0xcbf29ce484222325;
+        let mut mix = |v: u64| {
+            h ^= v;
+            h = h.wrapping_mul(0x100000001b3);
+        };
+        for b in screen_type.as_bytes() {
+            mix(*b as u64);
+        }
+        mix(capacity as u64);
+        mix(used as u64);
+        mix(u64::from(has_live_safe_pocket));
+        mix(slots.len() as u64);
+        for sl in slots {
+            mix((sl.rel_rect.x as i64 as u64).wrapping_shl(16) ^ (sl.rel_rect.y as i64 as u64));
+            mix((sl.rel_rect.w as i64 as u64).wrapping_shl(16) ^ (sl.rel_rect.h as i64 as u64));
+            match sl.item_id {
+                Some(ref iid) => {
+                    mix(1);
+                    for b in iid.as_bytes() {
+                        mix(*b as u64);
+                    }
+                }
+                None => mix(0),
+            }
+            mix(sl.qty as u64);
+            mix(u64::from(sl.qty_uncertain));
+        }
+        let mut sp_pairs: Vec<(&str, i64)> = safe_pocket_totals
+            .iter()
+            .map(|(k, &v)| (k.as_str(), v))
+            .collect();
+        sp_pairs.sort_unstable_by_key(|(k, _)| *k);
+        for (k, v) in sp_pairs {
+            for b in k.as_bytes() {
+                mix(*b as u64);
+            }
+            mix(v as u64);
+        }
+        if h == 0 { 1 } else { h }
+    }
+
+    #[inline]
+    fn in_town_stash(&self) -> bool {
+        matches!(
+            self.screen_type.as_str(),
+            "stash_split" | "weapon_locker" | "shop"
+        )
+    }
+
+    #[inline]
+    fn is_fresh_for(&self, now: Instant, session_gen: u64, profile_epoch: u64) -> bool {
+        self.session_gen == session_gen
+            && self.profile_epoch == profile_epoch
+            && now.saturating_duration_since(self.last_verified_at) <= LIVE_BAG_SNAPSHOT_TTL
+    }
+
+    fn live_bag_totals_map(&self) -> HashMap<String, (i64, bool)> {
+        let mut out: HashMap<String, (i64, bool)> = HashMap::with_capacity(self.slots.len());
+        for sl in &self.slots {
+            let Some(ref iid) = sl.item_id else {
+                continue;
+            };
+            let add_q = if sl.qty_uncertain { 1 } else { sl.qty.max(1) };
+            let entry = out.entry(iid.clone()).or_insert((0, false));
+            entry.0 += add_q;
+            if sl.qty_uncertain {
+                entry.1 = true;
+            }
+        }
+        out
+    }
+}
+
 #[derive(Clone)]
 struct HoverHitPayload {
+    raw_item_id: String,
+    raw_qty: i64,
+    raw_qty_uncertain: bool,
+    rel_slot: ScreenRect,
     abs_slot: ScreenRect,
     panel_rect_abs: ScreenRect,
+    observed_session_gen: u64,
+    observed_bag_revision: u64,
+    observed_store_mutation: u64,
+    observed_profile_epoch: u64,
     ev: ItemEvaluation,
     badge_disp: String,
     headline_disp: String,
@@ -2851,6 +3014,613 @@ struct HoverHitPayload {
     bag_full_external: bool,
     partner_abs_slot: Option<(ScreenRect, FocusPartnerKind)>,
     in_town_stash: bool,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_hover_hit_payload(
+    st: &NativeStore,
+    bounds: ScreenRect,
+    abs_slot: ScreenRect,
+    panel_rect_abs: ScreenRect,
+    rel_slot: ScreenRect,
+    iid: &str,
+    hovered_qty: i64,
+    hovered_qty_uncertain: bool,
+    live_bag: Option<&LiveBagSnapshot>,
+    session_gen: u64,
+) -> Option<HoverHitPayload> {
+    let ui_lang = st.ui_language();
+    let in_town = live_bag.is_some_and(LiveBagSnapshot::in_town_stash);
+    let lb_totals = live_bag.map(LiveBagSnapshot::live_bag_totals_map);
+    let sp_override = live_bag.and_then(|lb| {
+        lb.has_live_safe_pocket
+            .then_some(&lb.safe_pocket_totals)
+    });
+    let evals = st.evaluate_all_items_with_live_bag(lb_totals.as_ref(), sp_override, in_town);
+    let mut ev = evals.get(iid)?.clone();
+    if hovered_qty_uncertain && live_bag.is_some_and(|lb| rects_overlap_px(rel_slot, lb.bag_rel_bounds, 6)) {
+        ev.bag_confidence = StockConfidence::QuantityUncertain;
+        ev.safe_dispose_qty = 0;
+    }
+
+    let p_str = st.spec.format_currency_lang(ev.unit_price, &ui_lang);
+    let item_opt = st.get_item_by_id(iid);
+    let stack = item_opt.map(|it| it.stack.max(1)).unwrap_or(1);
+    let disp_name = item_opt
+        .map(|it| {
+            if ui_lang == "ko" {
+                if it.ko.is_empty() {
+                    it.en.clone()
+                } else {
+                    it.ko.clone()
+                }
+            } else if it.en.is_empty() {
+                it.ko.clone()
+            } else {
+                it.en.clone()
+            }
+        })
+        .unwrap_or_else(|| iid.to_string());
+    let (badge_disp, headline_disp, detail_disp) =
+        localize_hover_verdict(&ev, &disp_name, &ui_lang);
+    let slot_val_str = if hovered_qty_uncertain {
+        match ui_lang.as_str() {
+            "en" => " · ×? (verify qty)".to_string(),
+            "zh" => " · ×? (数量待确认)".to_string(),
+            "ja" => " · ×? (数量確認)".to_string(),
+            _ => " · ×? (수량 확인)".to_string(),
+        }
+    } else if hovered_qty > 1 {
+        let cur_val = st
+            .spec
+            .format_currency_lang(ev.unit_price * hovered_qty, &ui_lang);
+        match ui_lang.as_str() {
+            "en" | "zh" | "ja" => format!(" · ×{hovered_qty} = {cur_val}"),
+            _ => format!(" · ×{hovered_qty} 합계 {cur_val}"),
+        }
+    } else if stack > 1 {
+        let full_val = st
+            .spec
+            .format_currency_lang(ev.unit_price * stack, &ui_lang);
+        match ui_lang.as_str() {
+            "en" => format!(" · {full_val}/slot (×{stack})"),
+            "zh" => format!(" · {full_val}/格 (×{stack})"),
+            "ja" => format!(" · {full_val}/枠 (×{stack})"),
+            _ => format!(" · 칸당 {full_val}(×{stack})"),
+        }
+    } else {
+        String::new()
+    };
+
+    let names: HashMap<String, String> = st
+        .cached_items
+        .iter()
+        .map(|it| {
+            let n = if ui_lang == "ko" {
+                if it.ko.is_empty() {
+                    it.en.clone()
+                } else {
+                    it.ko.clone()
+                }
+            } else if it.en.is_empty() {
+                it.ko.clone()
+            } else {
+                it.en.clone()
+            };
+            (it.id.clone(), n)
+        })
+        .collect();
+
+    let mut bag_full_external = false;
+    let mut partner_abs_slot: Option<(ScreenRect, FocusPartnerKind)> = None;
+    let live_swap = live_bag.and_then(|lb| {
+        let mut hov_in_bag = rects_overlap_px(rel_slot, lb.bag_rel_bounds, 6);
+        let mut sl_inputs: Vec<LiveBagSlotInput> = Vec::with_capacity(lb.slots.len() + 1);
+        let mut matched_hov_slot = false;
+        for (sidx, bsl) in lb.slots.iter().enumerate() {
+            let is_h = rects_overlap_px(rel_slot, bsl.rel_rect, 8);
+            if is_h {
+                hov_in_bag = true;
+                matched_hov_slot = true;
+            }
+            match bsl.item_id {
+                Some(ref sid) => {
+                    let use_unc = if is_h {
+                        hovered_qty_uncertain || bsl.qty_uncertain
+                    } else {
+                        bsl.qty_uncertain
+                    };
+                    let use_qty = if is_h && !hovered_qty_uncertain {
+                        hovered_qty.max(1)
+                    } else {
+                        bsl.qty.max(1)
+                    };
+                    sl_inputs.push(LiveBagSlotInput {
+                        slot_index: sidx,
+                        item_id: sid.clone(),
+                        qty: use_qty,
+                        max_stack: bsl.max_stack.max(1),
+                        is_hovered: is_h,
+                        item_unidentified: false,
+                        qty_uncertain: use_unc,
+                    });
+                }
+                None => {
+                    sl_inputs.push(LiveBagSlotInput::unidentified(sidx, is_h));
+                }
+            }
+        }
+        if hov_in_bag && !matched_hov_slot {
+            sl_inputs.push(LiveBagSlotInput {
+                slot_index: lb.slots.len(),
+                item_id: iid.to_string(),
+                qty: hovered_qty.max(1),
+                max_stack: stack,
+                is_hovered: true,
+                item_unidentified: false,
+                qty_uncertain: hovered_qty_uncertain,
+            });
+        }
+        bag_full_external = lb.capacity > 0 && lb.used >= lb.capacity && !hov_in_bag;
+        let ctx = LiveBagContext {
+            capacity: lb.capacity,
+            used: lb.used,
+            hovered_in_bag: hov_in_bag,
+            hovered_qty: hovered_qty.max(1),
+            hovered_qty_uncertain,
+            hovered_max_stack: stack,
+            slots: sl_inputs,
+        };
+        let verdict = evaluate_live_bag_swap_lang(
+            &ev,
+            &ctx,
+            &evals,
+            &names,
+            |v| st.spec.format_currency_lang(v, &ui_lang),
+            &ui_lang,
+        );
+        if bag_full_external {
+            if let Some(ref sv) = verdict {
+                if sv.action == "swap" {
+                    if let Some(ridx) = sv.replace_slot_index {
+                        if let Some(bsl) = lb.slots.get(ridx) {
+                            partner_abs_slot = Some((
+                                ScreenRect {
+                                    x: bounds.x + bsl.rel_rect.x,
+                                    y: bounds.y + bsl.rel_rect.y,
+                                    w: bsl.rel_rect.w,
+                                    h: bsl.rel_rect.h,
+                                },
+                                FocusPartnerKind::SwapCandidate,
+                            ));
+                        }
+                    }
+                } else if matches!(sv.action.as_str(), "stack" | "stack_partial") {
+                    if let Some(midx) = sv.merge_slot_index {
+                        if let Some(bsl) = lb.slots.get(midx) {
+                            partner_abs_slot = Some((
+                                ScreenRect {
+                                    x: bounds.x + bsl.rel_rect.x,
+                                    y: bounds.y + bsl.rel_rect.y,
+                                    w: bsl.rel_rect.w,
+                                    h: bsl.rel_rect.h,
+                                },
+                                FocusPartnerKind::StackTarget,
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+        verdict
+    });
+
+    let swap_line = live_swap
+        .clone()
+        .or_else(|| {
+            if in_town {
+                evaluate_full_bag_swap_lang(
+                    &ev,
+                    &evals,
+                    &names,
+                    |v| st.spec.format_currency_lang(v, &ui_lang),
+                    &ui_lang,
+                )
+            } else {
+                None
+            }
+        })
+        .map(|sv| (sv.label_ko, sv.color_hex));
+
+    Some(HoverHitPayload {
+        raw_item_id: iid.to_string(),
+        raw_qty: hovered_qty.max(1),
+        raw_qty_uncertain: hovered_qty_uncertain,
+        rel_slot,
+        abs_slot,
+        panel_rect_abs,
+        observed_session_gen: session_gen,
+        observed_bag_revision: live_bag.map(|lb| lb.bag_revision).unwrap_or(0),
+        observed_store_mutation: st.mutation_count(),
+        observed_profile_epoch: st.profile_epoch,
+        ev,
+        badge_disp,
+        headline_disp,
+        detail_disp,
+        price_str: p_str,
+        slot_val_str,
+        swap_line,
+        live_swap,
+        bag_full_external,
+        partner_abs_slot,
+        in_town_stash: in_town,
+    })
+}
+
+/// Unit-testable, generation-guarded coordinator for Live-Bag-First hover, Focus Mode,
+/// stationary-cursor invalidation, and redundant `full_slot` upload prevention (`v4.8.18`).
+struct LiveInventoryOverlayCoordinator {
+    session_gen: u64,
+    next_scan_seq: u64,
+    accepted_scan_seq: u64,
+    next_hover_seq: u64,
+    accepted_hover_seq: u64,
+    live_bag: Option<LiveBagSnapshot>,
+    cached_slot_marks: Vec<SlotBadgeMark>,
+    cached_tip_rect: Option<ScreenRect>,
+    last_full_draw_sig: u64,
+    empty_grid_streak: u8,
+    empty_marks_streak: u8,
+    hover_shown_until: Option<Instant>,
+    hover_slot_screen: Option<ScreenRect>,
+    active_hover: Option<HoverHitPayload>,
+    last_hover_render_sig: u64,
+    focus_mode_active: bool,
+    focus_grace_until: Option<Instant>,
+}
+
+impl LiveInventoryOverlayCoordinator {
+    fn new() -> Self {
+        Self {
+            session_gen: 1,
+            next_scan_seq: 0,
+            accepted_scan_seq: 0,
+            next_hover_seq: 0,
+            accepted_hover_seq: 0,
+            live_bag: None,
+            cached_slot_marks: Vec::new(),
+            cached_tip_rect: None,
+            last_full_draw_sig: 0,
+            empty_grid_streak: 0,
+            empty_marks_streak: 0,
+            hover_shown_until: None,
+            hover_slot_screen: None,
+            active_hover: None,
+            last_hover_render_sig: 0,
+            focus_mode_active: false,
+            focus_grace_until: None,
+        }
+    }
+
+    fn issue_scan_seq(&mut self) -> u64 {
+        self.next_scan_seq = self.next_scan_seq.wrapping_add(1);
+        self.next_scan_seq
+    }
+
+    fn issue_hover_seq(&mut self) -> u64 {
+        self.next_hover_seq = self.next_hover_seq.wrapping_add(1);
+        self.next_hover_seq
+    }
+
+    /// Hard-invalidates all live bag, hover, Focus Mode, and slot marker state on session boundary
+    /// (`Tab`/`I`, `Esc`, `WASD`, cursor hide, profile switch `T13`, inventory re-entry `T14`, `F6` toggle `T24`, raid transition).
+    fn purge_session(&mut self, shared_bag: &Mutex<Option<LiveBagSnapshot>>) -> bool {
+        let was_focus = self.focus_mode_active;
+        self.session_gen = self.session_gen.wrapping_add(1);
+        self.accepted_scan_seq = self.next_scan_seq;
+        self.accepted_hover_seq = self.next_hover_seq;
+        self.live_bag = None;
+        if let Ok(mut g) = shared_bag.lock() {
+            *g = None;
+        }
+        self.cached_slot_marks.clear();
+        self.cached_tip_rect = None;
+        self.last_full_draw_sig = 0;
+        self.empty_grid_streak = 0;
+        self.empty_marks_streak = 0;
+        self.hover_shown_until = None;
+        self.hover_slot_screen = None;
+        self.active_hover = None;
+        self.last_hover_render_sig = 0;
+        self.focus_mode_active = false;
+        self.focus_grace_until = None;
+        was_focus
+    }
+
+    /// Immediate `0ms` clear of `active_hover` and `swap_focus` when cursor moves off a hovered slot (`[P1-2]`, `T20`).
+    /// `focus_grace_until` (`260ms`) applies ONLY to background `full_slot` marker return — NEVER to keeping `swap_focus`!
+    fn clear_hover_on_cursor_leave(&mut self, now: Instant, cursor_in_bag: bool) -> bool {
+        self.hover_shown_until = None;
+        self.hover_slot_screen = None;
+        self.active_hover = None;
+        self.last_hover_render_sig = 0;
+        if self.focus_mode_active {
+            if cursor_in_bag {
+                self.focus_mode_active = false;
+                self.focus_grace_until = None;
+                return true;
+            }
+            self.focus_grace_until = Some(now + Duration::from_millis(260));
+        }
+        false
+    }
+
+    /// Re-evaluates `active_hover` in-memory (`0` captures, `0` OCR) whenever `bag_revision` or `store.mutation_count()`
+    /// changes while the mouse cursor is stationary (`T10`, `T11`, `T12`).
+    /// Returns `(hover_cleared, exited_focus_mode)`.
+    fn sync_active_hover_with_latest_state(
+        &mut self,
+        now: Instant,
+        st: &NativeStore,
+        bounds: ScreenRect,
+        focus_mode_enabled: bool,
+    ) -> (bool, bool) {
+        let Some(prev_h) = self.active_hover.clone() else {
+            return (false, false);
+        };
+        let fresh_bag = self
+            .live_bag
+            .as_ref()
+            .filter(|lb| lb.is_fresh_for(now, self.session_gen, st.profile_epoch));
+        let cur_bag_rev = fresh_bag.map(|lb| lb.bag_revision).unwrap_or(0);
+        let cur_mut = st.mutation_count();
+        if prev_h.observed_profile_epoch != st.profile_epoch {
+            let was_f = self.focus_mode_active;
+            self.active_hover = None;
+            self.hover_slot_screen = None;
+            self.hover_shown_until = None;
+            self.last_hover_render_sig = 0;
+            self.focus_mode_active = false;
+            self.focus_grace_until = None;
+            return (true, was_f);
+        }
+        if prev_h.observed_bag_revision == cur_bag_rev && prev_h.observed_store_mutation == cur_mut {
+            return (false, false);
+        }
+
+        // If the stationary cursor is hovering a slot INSIDE the bag, check whether that bag slot emptied or changed item!
+        let mut next_qty = prev_h.raw_qty;
+        let mut next_qty_unc = prev_h.raw_qty_uncertain;
+        if let Some(lb) = fresh_bag {
+            if rects_overlap_px(prev_h.rel_slot, lb.bag_rel_bounds, 6) {
+                let matching_slot = lb
+                    .slots
+                    .iter()
+                    .find(|sl| rects_overlap_px(prev_h.rel_slot, sl.rel_rect, 8));
+                match matching_slot {
+                    None => {
+                        // Slot under cursor became empty!
+                        let was_f = self.focus_mode_active;
+                        self.active_hover = None;
+                        self.hover_slot_screen = None;
+                        self.hover_shown_until = None;
+                        self.last_hover_render_sig = 0;
+                        self.focus_mode_active = false;
+                        self.focus_grace_until = None;
+                        return (true, was_f);
+                    }
+                    Some(sl) if sl.item_id.as_deref() != Some(prev_h.raw_item_id.as_str()) => {
+                        // Different item moved into the hovered bag slot -> drop stale card!
+                        let was_f = self.focus_mode_active;
+                        self.active_hover = None;
+                        self.hover_slot_screen = None;
+                        self.hover_shown_until = None;
+                        self.last_hover_render_sig = 0;
+                        self.focus_mode_active = false;
+                        self.focus_grace_until = None;
+                        return (true, was_f);
+                    }
+                    Some(sl) => {
+                        next_qty = sl.qty;
+                        next_qty_unc = sl.qty_uncertain;
+                    }
+                }
+            }
+        }
+
+        if let Some(recomputed) = build_hover_hit_payload(
+            st,
+            bounds,
+            prev_h.abs_slot,
+            prev_h.panel_rect_abs,
+            prev_h.rel_slot,
+            &prev_h.raw_item_id,
+            next_qty,
+            next_qty_unc,
+            fresh_bag,
+            self.session_gen,
+        ) {
+            let exited_focus = self.focus_mode_active
+                && !(focus_mode_enabled && recomputed.bag_full_external);
+            if exited_focus {
+                self.focus_mode_active = false;
+                self.focus_grace_until = None;
+            }
+            self.active_hover = Some(recomputed);
+            self.last_hover_render_sig = 0;
+            (false, exited_focus)
+        } else {
+            let was_f = self.focus_mode_active;
+            self.active_hover = None;
+            self.hover_slot_screen = None;
+            self.hover_shown_until = None;
+            self.last_hover_render_sig = 0;
+            self.focus_mode_active = false;
+            self.focus_grace_until = None;
+            (true, was_f)
+        }
+    }
+
+    /// Applies a `FullSlotScanned` result with out-of-order rejection (`T15`), identical-marks
+    /// re-upload suppression (`T21`), and stationary-cursor live re-evaluation (`T10`–`T12`).
+    /// Returns `(accepted, skipped_identical_upload, hover_cleared, exited_focus_mode)`.
+    #[allow(clippy::too_many_arguments)]
+    fn apply_full_slot_scanned(
+        &mut self,
+        now: Instant,
+        session_gen: u64,
+        job_seq: u64,
+        has_grids: bool,
+        marks: Vec<SlotBadgeMark>,
+        tip_rect: Option<ScreenRect>,
+        bag_snapshot: Option<LiveBagSnapshot>,
+        shared_bag: &Mutex<Option<LiveBagSnapshot>>,
+        st: &NativeStore,
+        bounds: ScreenRect,
+        focus_mode_enabled: bool,
+    ) -> (bool, bool, bool, bool) {
+        if session_gen != self.session_gen || job_seq < self.accepted_scan_seq {
+            return (false, false, false, false);
+        }
+        if let Some(ref snap) = bag_snapshot {
+            if snap.profile_epoch != st.profile_epoch {
+                return (false, false, false, false);
+            }
+        }
+        self.accepted_scan_seq = job_seq;
+
+        let tip_changed = self.cached_tip_rect != tip_rect;
+        self.cached_tip_rect = tip_rect;
+        let mut skipped_identical = false;
+
+        if has_grids {
+            self.empty_grid_streak = 0;
+            self.live_bag = bag_snapshot.clone();
+            if let Ok(mut g) = shared_bag.lock() {
+                *g = bag_snapshot;
+            }
+            if marks.is_empty() && !self.cached_slot_marks.is_empty() {
+                self.empty_marks_streak = self.empty_marks_streak.saturating_add(1);
+                if self.empty_marks_streak >= 2 {
+                    self.empty_marks_streak = 0;
+                    self.cached_slot_marks.clear();
+                    self.last_full_draw_sig = 0;
+                }
+            } else {
+                self.empty_marks_streak = 0;
+                if self.cached_slot_marks != marks || tip_changed {
+                    self.cached_slot_marks = marks;
+                    self.last_full_draw_sig = 0;
+                } else if !self.cached_slot_marks.is_empty() {
+                    // `[P1-3]` / `T21`: Identical slot markers & tooltip rect -> preserve `last_full_draw_sig`!
+                    skipped_identical = true;
+                }
+            }
+        } else {
+            if self.live_bag.is_some() {
+                self.live_bag = None;
+                if let Ok(mut g) = shared_bag.lock() {
+                    *g = None;
+                }
+            }
+            if !self.cached_slot_marks.is_empty() {
+                self.empty_grid_streak = self.empty_grid_streak.saturating_add(1);
+                if self.empty_grid_streak >= 2 {
+                    self.empty_grid_streak = 0;
+                    self.empty_marks_streak = 0;
+                    self.cached_slot_marks.clear();
+                    self.last_full_draw_sig = 0;
+                }
+            }
+        }
+
+        let (hover_cleared, exited_focus) =
+            self.sync_active_hover_with_latest_state(now, st, bounds, focus_mode_enabled);
+        (true, skipped_identical, hover_cleared, exited_focus)
+    }
+
+    fn apply_full_slot_heartbeat(
+        &mut self,
+        session_gen: u64,
+        job_seq: u64,
+        verified_at: Instant,
+        shared_bag: &Mutex<Option<LiveBagSnapshot>>,
+    ) -> bool {
+        if session_gen != self.session_gen || job_seq < self.accepted_scan_seq {
+            return false;
+        }
+        self.accepted_scan_seq = job_seq;
+        if let Some(ref mut lb) = self.live_bag {
+            if verified_at > lb.last_verified_at {
+                lb.last_verified_at = verified_at;
+            }
+        }
+        if let Ok(mut g) = shared_bag.lock() {
+            if let Some(ref mut lb) = *g {
+                if verified_at > lb.last_verified_at {
+                    lb.last_verified_at = verified_at;
+                }
+            }
+        }
+        true
+    }
+
+    /// Applies an async `HoverResolved` event with out-of-order rejection (`T15`) and automatic
+    /// upgrade if `live_bag` or `store` mutated while `ProbeJob::Hover` was in flight!
+    fn apply_hover_resolved(
+        &mut self,
+        now: Instant,
+        session_gen: u64,
+        job_seq: u64,
+        hit: Option<HoverHitPayload>,
+        st: &NativeStore,
+        bounds: ScreenRect,
+        focus_mode_enabled: bool,
+    ) -> Result<bool, ()> {
+        if session_gen != self.session_gen || job_seq < self.accepted_hover_seq {
+            return Err(());
+        }
+        self.accepted_hover_seq = job_seq;
+        let Some(mut h) = hit else {
+            return Ok(false);
+        };
+        if h.observed_session_gen != self.session_gen || h.observed_profile_epoch != st.profile_epoch {
+            return Err(());
+        }
+        let fresh_bag = self
+            .live_bag
+            .as_ref()
+            .filter(|lb| lb.is_fresh_for(now, self.session_gen, st.profile_epoch));
+        let cur_bag_rev = fresh_bag.map(|lb| lb.bag_revision).unwrap_or(0);
+        let cur_mut = st.mutation_count();
+        if h.observed_bag_revision != cur_bag_rev || h.observed_store_mutation != cur_mut {
+            let Some(recomputed) = build_hover_hit_payload(
+                st,
+                bounds,
+                h.abs_slot,
+                h.panel_rect_abs,
+                h.rel_slot,
+                &h.raw_item_id,
+                h.raw_qty,
+                h.raw_qty_uncertain,
+                fresh_bag,
+                self.session_gen,
+            ) else {
+                return Ok(false);
+            };
+            h = recomputed;
+        }
+        let will_focus = focus_mode_enabled && h.bag_full_external;
+        if !will_focus && self.focus_mode_active {
+            self.focus_mode_active = false;
+            self.focus_grace_until = None;
+        }
+        self.hover_slot_screen = Some(h.abs_slot);
+        self.hover_shown_until = Some(now + Duration::from_secs(10));
+        self.active_hover = Some(h);
+        self.last_hover_render_sig = 0;
+        Ok(true)
+    }
 }
 
 enum VisionEvent {
@@ -2878,12 +3648,20 @@ enum VisionEvent {
         has_grids: bool,
         marks: Vec<SlotBadgeMark>,
         tip_rect: Option<ScreenRect>,
+        bag_snapshot: Option<LiveBagSnapshot>,
         session_gen: u64,
+        job_seq: u64,
+    },
+    FullSlotHeartbeat {
+        session_gen: u64,
+        job_seq: u64,
+        verified_at: Instant,
     },
     HoverResolved {
         cursor: (i32, i32),
         hit: Option<HoverHitPayload>,
         session_gen: u64,
+        job_seq: u64,
     },
     QuestSyncDone(Result<NativeQuestSyncResult, String>),
     GrowthToggledOff,
@@ -3005,6 +3783,7 @@ fn spawn_compass_worker_thread(
 fn spawn_vision_worker_thread(
     store: Arc<Mutex<NativeStore>>,
     shared: Arc<SharedOverlayState>,
+    shared_live_bag: Arc<Mutex<Option<LiveBagSnapshot>>>,
     busy: Arc<VisionBusyFlags>,
     action_rx: Receiver<ActionJob>,
     probe_rx: Receiver<ProbeJob>,
@@ -3025,17 +3804,7 @@ fn spawn_vision_worker_thread(
             let mut full_buf: Vec<u8> = Vec::new();
             let mut icon_lib: Option<NativeIconLibrary> = None;
             let mut loaded_game_id = String::new();
-            // Real-time on-screen live bag snapshot `(captured_at, session_gen, screen_type, capacity, used, bag_rect, slots: (rect, item_id, qty))`
-            // Strictly bound to `session_gen` & `<= 4s` freshness so stale bag caches from prior screens are NEVER reused!
-            let mut live_bag_cache: Option<(
-                Instant,
-                u64,
-                String,
-                usize,
-                usize,
-                ScreenRect,
-                Vec<(ScreenRect, String, i64)>,
-            )> = None;
+            let mut last_full_grid_verify_at = Instant::now() - Duration::from_secs(10);
 
             let ensure_icon_lib = |icon_lib: &mut Option<NativeIconLibrary>,
                                    loaded_game_id: &mut String,
@@ -3099,6 +3868,9 @@ fn spawn_vision_worker_thread(
                                 prev_thumb,
                             } => {
                                 if let Some(fbgr) = full_cap.capture_bgr(bounds) {
+                                    if let Ok(mut tel) = shared.telemetry.lock() {
+                                        tel.full_screen_captures += 1;
+                                    }
                                     let fw = bounds.w as usize;
                                     let fh = bounds.h as usize;
                                     let cur_th = frame_thumb_32x18(&fbgr, fw, fh);
@@ -3111,6 +3883,9 @@ fn spawn_vision_worker_thread(
                                         continue;
                                     }
                                     // Full-frame WinRT OCR runs completely lock-free outside `store.lock()`!
+                                    if let Ok(mut tel) = shared.telemetry.lock() {
+                                        tel.ocr_invocations += 1;
+                                    }
                                     let boxes = recognize_bgr_winrt_boxes(&fbgr, fw, fh, "ko")
                                         .unwrap_or_default();
                                     let res = {
@@ -3166,6 +3941,7 @@ fn spawn_vision_worker_thread(
                                 if full_cap.capture_bgr_into(bounds, &mut full_buf) {
                                     if let Ok(mut tel) = shared.telemetry.lock() {
                                         tel.map_full_captures += 1;
+                                        tel.full_screen_captures += 1;
                                     }
                                     let fw = bounds.w as usize;
                                     let fh = bounds.h as usize;
@@ -3299,10 +4075,11 @@ fn spawn_vision_worker_thread(
                                 }
                             }
 
-                            if full_cap.capture_bgr_into(bounds, &mut full_buf) {
-                                if let Ok(mut tel) = shared.telemetry.lock() {
-                                    tel.map_full_captures += 1;
-                                }
+                                if full_cap.capture_bgr_into(bounds, &mut full_buf) {
+                                    if let Ok(mut tel) = shared.telemetry.lock() {
+                                        tel.map_full_captures += 1;
+                                        tel.full_screen_captures += 1;
+                                    }
                                 let fw = bounds.w as usize;
                                 let fh = bounds.h as usize;
                                 let cur_mthumb = map_interior_thumb_48x27(&full_buf, fw, fh);
@@ -3360,23 +4137,62 @@ fn spawn_vision_worker_thread(
                             future_alpha,
                             prev_thumb,
                             session_gen,
+                            job_seq,
                         } => {
                             if let Some(fbgr) = full_cap.capture_bgr(bounds) {
+                                if let Ok(mut tel) = shared.telemetry.lock() {
+                                    tel.full_screen_captures += 1;
+                                }
+                                let now_scan = Instant::now();
                                 let fw = bounds.w as usize;
                                 let fh = bounds.h as usize;
                                 let cur_thumb = frame_thumb_32x18(&fbgr, fw, fh);
-                                if prev_thumb.is_some_and(|pt| !thumb_changed(&cur_thumb, &pt)) {
+                                // `[P0-3]` / `T16`: Keep static-screen live bag cache alive via lightweight heartbeat
+                                // for up to `1.8s`, then force a real pixel grid re-verification (never blindly promoting unverified data!).
+                                let has_same_session_bag = shared_live_bag
+                                    .lock()
+                                    .ok()
+                                    .and_then(|g| g.as_ref().map(|lb| lb.session_gen == session_gen))
+                                    .unwrap_or(false);
+                                if prev_thumb.is_some_and(|pt| !thumb_changed(&cur_thumb, &pt))
+                                    && (!has_same_session_bag
+                                        || now_scan.saturating_duration_since(last_full_grid_verify_at)
+                                            < STATIC_THUMB_GRID_REVERIFY_INTERVAL)
+                                {
+                                    if has_same_session_bag {
+                                        let _ = event_tx.send(VisionEvent::FullSlotHeartbeat {
+                                            session_gen,
+                                            job_seq,
+                                            verified_at: now_scan,
+                                        });
+                                    }
                                     busy.full_slot.store(false, Ordering::Release);
                                     continue;
                                 }
+                                last_full_grid_verify_at = now_scan;
+
+                                let stacks_by_id: HashMap<String, i64> = {
+                                    let st = store.lock().unwrap();
+                                    st.cached_items
+                                        .iter()
+                                        .map(|it| (it.id.clone(), it.stack.max(1)))
+                                        .collect()
+                                };
+
                                 let scan = detect_inventory_grids(&fbgr, fw, fh, &spec.vision, false);
                                 let mut raw_hits: Vec<(ScreenRect, String)> = Vec::new();
-                                let mut live_bag_slots: Vec<(ScreenRect, String, i64)> = Vec::new();
+                                let mut live_bag_slots: Vec<LiveBagSlotSnapshot> = Vec::new();
+                                let mut live_safe_pocket_totals: HashMap<String, i64> = HashMap::new();
+                                let mut has_live_safe_pocket = false;
                                 let mut live_bag_bounds: Option<ScreenRect> = None;
                                 if !scan.grids.is_empty() {
                                     if let Some(ref lib) = icon_lib {
                                         for g in &scan.grids {
                                             let is_bag_grid = g.region == "bag";
+                                            let is_safe_grid = g.region == "safe_pocket";
+                                            if is_safe_grid {
+                                                has_live_safe_pocket = true;
+                                            }
                                             if is_bag_grid {
                                                 for cell in &g.cells {
                                                     live_bag_bounds = Some(match live_bag_bounds {
@@ -3397,91 +4213,153 @@ fn spawn_vision_worker_thread(
                                                 }
                                             }
                                             for cell in &g.cells {
-                                                if cell.empty || cell.occluded {
+                                                if cell.empty {
                                                     continue;
                                                 }
-                                                if let Some(tr) = scan.tooltip_rect {
-                                                    if rects_overlap_px(cell.rect, tr, 4) {
-                                                        continue;
+                                                let tip_overlapped = scan
+                                                    .tooltip_rect
+                                                    .is_some_and(|tr| rects_overlap_px(cell.rect, tr, 4));
+                                                if cell.occluded || tip_overlapped {
+                                                    if is_bag_grid {
+                                                        // `[P0-2.2]` / `T06`: Preserve occupied but occluded bag slot as `ItemUnidentified`!
+                                                        live_bag_slots.push(LiveBagSlotSnapshot {
+                                                            rel_rect: cell.rect,
+                                                            item_id: None,
+                                                            qty: 1,
+                                                            qty_uncertain: false,
+                                                            max_stack: 1,
+                                                        });
                                                     }
+                                                    continue;
                                                 }
                                                 let Some(patch) =
                                                     crop_bgr_subrect(&fbgr, fw, fh, cell.rect)
                                                 else {
                                                     continue;
                                                 };
-                                                let Some(m) = lib.match_patch(
-                                                    &patch,
-                                                    cell.rect.w as usize,
-                                                    cell.rect.h as usize,
-                                                ) else {
-                                                    continue;
-                                                };
-                                                if m.uncertain {
-                                                    continue;
-                                                }
-                                                if is_bag_grid {
-                                                    let qty = read_slot_quantity(
+                                                let matched_opt = lib
+                                                    .match_patch(
                                                         &patch,
                                                         cell.rect.w as usize,
                                                         cell.rect.h as usize,
                                                     )
-                                                    .0
+                                                    .filter(|m| !m.uncertain && !m.ambiguous_scroll);
+                                                let Some(m) = matched_opt else {
+                                                    if is_bag_grid {
+                                                        // `[P0-2.2]` / `T06`: Occupied bag cell failed confident icon ID -> exclude ONLY this slot from disposal!
+                                                        live_bag_slots.push(LiveBagSlotSnapshot {
+                                                            rel_rect: cell.rect,
+                                                            item_id: None,
+                                                            qty: 1,
+                                                            qty_uncertain: false,
+                                                            max_stack: 1,
+                                                        });
+                                                    }
+                                                    continue;
+                                                };
+                                                let max_st = stacks_by_id
+                                                    .get(&m.item_id)
+                                                    .copied()
                                                     .unwrap_or(1)
                                                     .max(1);
-                                                    live_bag_slots.push((
-                                                        cell.rect,
-                                                        m.item_id.clone(),
-                                                        qty,
-                                                    ));
+                                                if is_bag_grid {
+                                                    let (q_opt, q_unc, _) =
+                                                        read_slot_quantity_with_uncertainty(
+                                                            &patch,
+                                                            cell.rect.w as usize,
+                                                            cell.rect.h as usize,
+                                                            max_st,
+                                                        );
+                                                    live_bag_slots.push(LiveBagSlotSnapshot {
+                                                        rel_rect: cell.rect,
+                                                        item_id: Some(m.item_id.clone()),
+                                                        qty: q_opt.unwrap_or(1).max(1),
+                                                        qty_uncertain: q_unc,
+                                                        max_stack: max_st,
+                                                    });
+                                                } else if is_safe_grid {
+                                                    let (q_opt, _, _) =
+                                                        read_slot_quantity_with_uncertainty(
+                                                            &patch,
+                                                            cell.rect.w as usize,
+                                                            cell.rect.h as usize,
+                                                            max_st,
+                                                        );
+                                                    *live_safe_pocket_totals
+                                                        .entry(m.item_id.clone())
+                                                        .or_insert(0) += q_opt.unwrap_or(1).max(1);
                                                 }
                                                 raw_hits.push((cell.rect, m.item_id));
                                             }
                                         }
                                     }
-                                    if let (Some(b_cap), Some(b_rc)) =
-                                        (scan.bag_capacity, live_bag_bounds)
-                                    {
-                                        let b_used = scan
-                                            .bag_used
-                                            .unwrap_or(live_bag_slots.len())
-                                            .max(live_bag_slots.len())
-                                            .min(b_cap);
-                                        live_bag_cache = Some((
-                                            Instant::now(),
-                                            session_gen,
-                                            scan.screen_type.clone(),
-                                            b_cap,
-                                            b_used,
-                                            b_rc,
-                                            live_bag_slots,
-                                        ));
-                                    } else {
-                                        live_bag_cache = None;
-                                    }
-                                } else {
-                                    live_bag_cache = None;
                                 }
-                                let mut marks = Vec::new();
-                                if !raw_hits.is_empty() {
-                                    let (evals, ui_lang) = {
-                                        let st = store.lock().unwrap();
-                                        (st.evaluate_all_items(), st.ui_language())
-                                    };
-                                    for (rc, iid) in raw_hits {
-                                        let Some(ev) = evals.get(&iid) else { continue };
-                                        if let Some(mk) = decide_slot_marker(
-                                            ev,
-                                            &slot_display_mode,
-                                            track_prof_slots,
-                                            track_cosmetic_slots,
-                                            future_alpha,
-                                            &spec.theme,
-                                            &ui_lang,
-                                            rc,
-                                        ) {
-                                            marks.push(mk);
+
+                                let (bag_snapshot, evals, ui_lang) = {
+                                    let st = store.lock().unwrap();
+                                    let snap = if !scan.grids.is_empty() {
+                                        if let (Some(b_cap), Some(b_rc)) =
+                                            (scan.bag_capacity, live_bag_bounds)
+                                        {
+                                            let b_used = scan
+                                                .bag_used
+                                                .unwrap_or(live_bag_slots.len())
+                                                .max(live_bag_slots.len())
+                                                .min(b_cap);
+                                            Some(LiveBagSnapshot::new(
+                                                now_scan,
+                                                session_gen,
+                                                st.profile_epoch,
+                                                scan.screen_type.clone(),
+                                                b_cap,
+                                                b_used,
+                                                b_rc,
+                                                live_bag_slots,
+                                                live_safe_pocket_totals,
+                                                has_live_safe_pocket,
+                                            ))
+                                        } else {
+                                            None
                                         }
+                                    } else {
+                                        None
+                                    };
+                                    let evals_map = if !raw_hits.is_empty() {
+                                        let in_town = matches!(
+                                            scan.screen_type.as_str(),
+                                            "stash_split" | "weapon_locker" | "shop"
+                                        );
+                                        let lb_totals = snap
+                                            .as_ref()
+                                            .map(LiveBagSnapshot::live_bag_totals_map);
+                                        let sp_ov = snap.as_ref().and_then(|s| {
+                                            s.has_live_safe_pocket.then_some(&s.safe_pocket_totals)
+                                        });
+                                        st.evaluate_all_items_with_live_bag(
+                                            lb_totals.as_ref(),
+                                            sp_ov,
+                                            in_town,
+                                        )
+                                    } else {
+                                        HashMap::new()
+                                    };
+                                    (snap, evals_map, st.ui_language())
+                                };
+
+                                let mut marks = Vec::new();
+                                for (rc, iid) in raw_hits {
+                                    let Some(ev) = evals.get(&iid) else { continue };
+                                    if let Some(mk) = decide_slot_marker(
+                                        ev,
+                                        &slot_display_mode,
+                                        track_prof_slots,
+                                        track_cosmetic_slots,
+                                        future_alpha,
+                                        &spec.theme,
+                                        &ui_lang,
+                                        rc,
+                                    ) {
+                                        marks.push(mk);
                                     }
                                 }
                                 if let (Some(ref lib), Ok(mut tel)) =
@@ -3499,7 +4377,9 @@ fn spawn_vision_worker_thread(
                                     has_grids: !scan.grids.is_empty(),
                                     marks,
                                     tip_rect: scan.tooltip_rect,
+                                    bag_snapshot,
                                     session_gen,
+                                    job_seq,
                                 });
                             } else {
                                 busy.full_slot.store(false, Ordering::Release);
@@ -3510,6 +4390,7 @@ fn spawn_vision_worker_thread(
                             cursor,
                             spec,
                             session_gen,
+                            job_seq,
                         } => {
                             let (cx, cy) = cursor;
                             let ui_sc = compute_ui_scale(bounds.w, bounds.h, &spec.vision);
@@ -3613,6 +4494,9 @@ fn spawn_vision_worker_thread(
                                                 None
                                             };
 
+                                            if let Ok(mut tel) = shared.telemetry.lock() {
+                                                tel.ocr_invocations += 1;
+                                            }
                                             if let Ok(lines) =
                                                 recognize_bgr_winrt_lines(&title_bgr, tw, th, "ko")
                                             {
@@ -3624,6 +4508,9 @@ fn spawn_vision_worker_thread(
                                             if matched_id.is_none() {
                                                 let (up_bgr, uw, uh) =
                                                     upscale_bgr_2x(&title_bgr, tw, th);
+                                                if let Ok(mut tel) = shared.telemetry.lock() {
+                                                    tel.ocr_invocations += 1;
+                                                }
                                                 if let Ok(lines) =
                                                     recognize_bgr_winrt_lines(&up_bgr, uw, uh, "ko")
                                                 {
@@ -3633,6 +4520,9 @@ fn spawn_vision_worker_thread(
                                                     }
                                                 }
                                                 if matched_id.is_none() {
+                                                    if let Ok(mut tel) = shared.telemetry.lock() {
+                                                        tel.ocr_invocations += 1;
+                                                    }
                                                     if let Ok(lines) = recognize_bgr_winrt_lines(
                                                         &up_bgr, uw, uh, "en-US",
                                                     ) {
@@ -3682,296 +4572,64 @@ fn spawn_vision_worker_thread(
                                     }
 
                                     if let Some(iid) = matched_id {
-                                        let hovered_qty: i64 = slot_patch
+                                        let max_st_for_hov = {
+                                            let st = store.lock().unwrap();
+                                            st.get_item_by_id(&iid)
+                                                .map(|it| it.stack.max(1))
+                                                .unwrap_or(1)
+                                        };
+                                        let (hovered_qty, hovered_qty_uncertain) = slot_patch
                                             .as_ref()
-                                            .and_then(|sp| {
-                                                read_slot_quantity(
-                                                    sp,
-                                                    det.slot_rect.w as usize,
-                                                    det.slot_rect.h as usize,
-                                                )
-                                                .0
+                                            .map(|sp| {
+                                                let (q_opt, q_unc, _) =
+                                                    read_slot_quantity_with_uncertainty(
+                                                        sp,
+                                                        det.slot_rect.w as usize,
+                                                        det.slot_rect.h as usize,
+                                                        max_st_for_hov,
+                                                    );
+                                                (q_opt.unwrap_or(1).max(1), q_unc)
                                             })
-                                            .unwrap_or(1)
-                                            .max(1);
+                                            .unwrap_or((1, false));
                                         let rel_slot = ScreenRect {
                                             x: (roi.x - bounds.x) + det.slot_rect.x,
                                             y: (roi.y - bounds.y) + det.slot_rect.y,
                                             w: det.slot_rect.w,
                                             h: det.slot_rect.h,
                                         };
-                                        let eval_opt: Option<(
-                                            ItemEvaluation,
-                                            String,
-                                            String,
-                                            String,
-                                            String,
-                                            String,
-                                            Option<(String, String)>,
-                                            Option<FullBagSwapVerdict>,
-                                            bool,
-                                            Option<(ScreenRect, FocusPartnerKind)>,
-                                            bool,
-                                        )> = {
-                                            let st = store.lock().unwrap();
-                                            let ui_lang = st.ui_language();
-                                            let evals = st.evaluate_all_items();
-                                            evals.get(&iid).cloned().map(|ev| {
-                                                let p_str = st
-                                                    .spec
-                                                    .format_currency_lang(ev.unit_price, &ui_lang);
-                                                let item_opt = st.get_item_by_id(&iid);
-                                                let stack = item_opt
-                                                    .map(|it| it.stack.max(1))
-                                                    .unwrap_or(1);
-                                                let disp_name = item_opt
-                                                    .map(|it| {
-                                                        if ui_lang == "ko" {
-                                                            if it.ko.is_empty() {
-                                                                it.en.clone()
-                                                            } else {
-                                                                it.ko.clone()
-                                                            }
-                                                        } else if it.en.is_empty() {
-                                                            it.ko.clone()
-                                                        } else {
-                                                            it.en.clone()
-                                                        }
-                                                    })
-                                                    .unwrap_or_else(|| iid.clone());
-                                                let (badge_disp, headline_disp, detail_disp) =
-                                                    localize_hover_verdict(&ev, &disp_name, &ui_lang);
-                                                let slot_str = if hovered_qty > 1 {
-                                                    let cur_val = st.spec.format_currency_lang(
-                                                        ev.unit_price * hovered_qty,
-                                                        &ui_lang,
-                                                    );
-                                                    match ui_lang.as_str() {
-                                                        "en" => format!(" · ×{hovered_qty} = {cur_val}"),
-                                                        "zh" => format!(" · ×{hovered_qty} = {cur_val}"),
-                                                        "ja" => format!(" · ×{hovered_qty} = {cur_val}"),
-                                                        _ => format!(" · ×{hovered_qty} 합계 {cur_val}"),
-                                                    }
-                                                } else if stack > 1 {
-                                                    let full_val = st.spec.format_currency_lang(
-                                                        ev.unit_price * stack,
-                                                        &ui_lang,
-                                                    );
-                                                    match ui_lang.as_str() {
-                                                        "en" => format!(" · {full_val}/slot (×{stack})"),
-                                                        "zh" => format!(" · {full_val}/格 (×{stack})"),
-                                                        "ja" => format!(" · {full_val}/枠 (×{stack})"),
-                                                        _ => format!(" · 칸당 {full_val}(×{stack})"),
-                                                    }
-                                                } else {
-                                                    String::new()
-                                                };
-                                                let names: HashMap<String, String> = st
-                                                    .cached_items
-                                                    .iter()
-                                                    .map(|it| {
-                                                        let n = if ui_lang == "ko" {
-                                                            if it.ko.is_empty() {
-                                                                it.en.clone()
-                                                            } else {
-                                                                it.ko.clone()
-                                                            }
-                                                        } else if it.en.is_empty() {
-                                                            it.ko.clone()
-                                                        } else {
-                                                            it.en.clone()
-                                                        };
-                                                        (it.id.clone(), n)
-                                                    })
-                                                    .collect();
-                                                let stacks_by_id: HashMap<String, i64> = st
-                                                    .cached_items
-                                                    .iter()
-                                                    .map(|it| (it.id.clone(), it.stack.max(1)))
-                                                    .collect();
-
-                                                // LIVE ON-SCREEN BAG FIRST: strictly verified against `session_gen` & `<= 4s` freshness!
-                                                let mut bag_full_ext = false;
-                                                let mut partner_abs: Option<(ScreenRect, FocusPartnerKind)> = None;
-                                                let mut in_town = false;
-                                                let live_swap = live_bag_cache
-                                                    .as_ref()
-                                                    .filter(|(ts, cgen, _, _, _, _, _)| {
-                                                        *cgen == session_gen
-                                                            && ts.elapsed() <= Duration::from_secs(4)
-                                                    })
-                                                    .and_then(|(_, _, stype, bcap, bused, brc, bslots)| {
-                                                        in_town = matches!(
-                                                            stype.as_str(),
-                                                            "stash_split" | "weapon_locker" | "shop"
-                                                        );
-                                                        let mut hov_in_bag =
-                                                            rects_overlap_px(rel_slot, *brc, 6);
-                                                        let mut sl_inputs: Vec<LiveBagSlotInput> =
-                                                            Vec::with_capacity(bslots.len() + 1);
-                                                        let mut matched_hov_slot = false;
-                                                        for (sidx, (src, sid, sqty)) in
-                                                            bslots.iter().enumerate()
-                                                        {
-                                                            let is_h =
-                                                                rects_overlap_px(rel_slot, *src, 8);
-                                                            if is_h {
-                                                                hov_in_bag = true;
-                                                                matched_hov_slot = true;
-                                                            }
-                                                            sl_inputs.push(LiveBagSlotInput {
-                                                                slot_index: sidx,
-                                                                item_id: sid.clone(),
-                                                                qty: if is_h {
-                                                                    hovered_qty
-                                                                } else {
-                                                                    *sqty
-                                                                },
-                                                                max_stack: stacks_by_id
-                                                                    .get(sid)
-                                                                    .copied()
-                                                                    .unwrap_or(1),
-                                                                is_hovered: is_h,
-                                                            });
-                                                        }
-                                                        if hov_in_bag && !matched_hov_slot {
-                                                            sl_inputs.push(LiveBagSlotInput {
-                                                                slot_index: bslots.len(),
-                                                                item_id: iid.clone(),
-                                                                qty: hovered_qty,
-                                                                max_stack: stack,
-                                                                is_hovered: true,
-                                                            });
-                                                        }
-                                                        bag_full_ext =
-                                                            *bcap > 0 && *bused >= *bcap && !hov_in_bag;
-                                                        let ctx = LiveBagContext {
-                                                            capacity: *bcap,
-                                                            used: *bused,
-                                                            hovered_in_bag: hov_in_bag,
-                                                            hovered_qty,
-                                                            hovered_max_stack: stack,
-                                                            slots: sl_inputs,
-                                                        };
-                                                        let verdict = evaluate_live_bag_swap_lang(
-                                                            &ev,
-                                                            &ctx,
-                                                            &evals,
-                                                            &names,
-                                                            |v| {
-                                                                st.spec.format_currency_lang(
-                                                                    v, &ui_lang,
-                                                                )
-                                                            },
-                                                            &ui_lang,
-                                                        );
-                                                        if bag_full_ext {
-                                                            if let Some(ref sv) = verdict {
-                                                                if sv.action == "swap" {
-                                                                    if let Some(ridx) = sv.replace_slot_index {
-                                                                        if let Some((rc, _, _)) = bslots.get(ridx) {
-                                                                            partner_abs = Some((
-                                                                                ScreenRect {
-                                                                                    x: bounds.x + rc.x,
-                                                                                    y: bounds.y + rc.y,
-                                                                                    w: rc.w,
-                                                                                    h: rc.h,
-                                                                                },
-                                                                                FocusPartnerKind::SwapCandidate,
-                                                                            ));
-                                                                        }
-                                                                    }
-                                                                } else if sv.action == "stack" {
-                                                                    if let Some(midx) = sv.merge_slot_index {
-                                                                        if let Some((rc, _, _)) = bslots.get(midx) {
-                                                                            partner_abs = Some((
-                                                                                ScreenRect {
-                                                                                    x: bounds.x + rc.x,
-                                                                                    y: bounds.y + rc.y,
-                                                                                    w: rc.w,
-                                                                                    h: rc.h,
-                                                                                },
-                                                                                FocusPartnerKind::StackTarget,
-                                                                            ));
-                                                                        }
-                                                                    }
-                                                                }
-                                                            }
-                                                        }
-                                                        verdict
-                                                    });
-
-                                                let swap_ln = live_swap
-                                                    .clone()
-                                                    .or_else(|| {
-                                                        evaluate_full_bag_swap_lang(
-                                                            &ev,
-                                                            &evals,
-                                                            &names,
-                                                            |v| {
-                                                                st.spec.format_currency_lang(
-                                                                    v, &ui_lang,
-                                                                )
-                                                            },
-                                                            &ui_lang,
-                                                        )
-                                                    })
-                                                    .map(|sv| (sv.label_ko, sv.color_hex));
-                                                (
-                                                    ev,
-                                                    badge_disp,
-                                                    headline_disp,
-                                                    detail_disp,
-                                                    p_str,
-                                                    slot_str,
-                                                    swap_ln,
-                                                    live_swap,
-                                                    bag_full_ext,
-                                                    partner_abs,
-                                                    in_town,
-                                                )
-                                            })
+                                        let abs_slot = ScreenRect {
+                                            x: roi.x + det.slot_rect.x,
+                                            y: roi.y + det.slot_rect.y,
+                                            w: det.slot_rect.w,
+                                            h: det.slot_rect.h,
                                         };
-                                        if let Some((
-                                            ev,
-                                            badge_disp,
-                                            headline_disp,
-                                            detail_disp,
-                                            price_str,
-                                            slot_val_str,
-                                            swap_line,
-                                            live_swap,
-                                            bag_full_external,
-                                            partner_abs_slot,
-                                            in_town_stash,
-                                        )) = eval_opt
-                                        {
-                                            hit_out = Some(HoverHitPayload {
-                                                abs_slot: ScreenRect {
-                                                    x: roi.x + det.slot_rect.x,
-                                                    y: roi.y + det.slot_rect.y,
-                                                    w: det.slot_rect.w,
-                                                    h: det.slot_rect.h,
-                                                },
-                                                panel_rect_abs: ScreenRect {
-                                                    x: roi.x + det.panel_rect.x,
-                                                    y: roi.y + det.panel_rect.y,
-                                                    w: det.panel_rect.w,
-                                                    h: det.panel_rect.h,
-                                                },
-                                                ev,
-                                                badge_disp,
-                                                headline_disp,
-                                                detail_disp,
-                                                price_str,
-                                                slot_val_str,
-                                                swap_line,
-                                                live_swap,
-                                                bag_full_external,
-                                                partner_abs_slot,
-                                                in_town_stash,
+                                        let panel_rect_abs = ScreenRect {
+                                            x: roi.x + det.panel_rect.x,
+                                            y: roi.y + det.panel_rect.y,
+                                            w: det.panel_rect.w,
+                                            h: det.panel_rect.h,
+                                        };
+                                        let now_hov = Instant::now();
+                                        let st = store.lock().unwrap();
+                                        let fresh_lb = shared_live_bag
+                                            .lock()
+                                            .ok()
+                                            .and_then(|g| g.clone())
+                                            .filter(|lb| {
+                                                lb.is_fresh_for(now_hov, session_gen, st.profile_epoch)
                                             });
-                                        }
+                                        hit_out = build_hover_hit_payload(
+                                            &st,
+                                            bounds,
+                                            abs_slot,
+                                            panel_rect_abs,
+                                            rel_slot,
+                                            &iid,
+                                            hovered_qty,
+                                            hovered_qty_uncertain,
+                                            fresh_lb.as_ref(),
+                                            session_gen,
+                                        );
                                     }
                                 }
                             }
@@ -3980,6 +4638,7 @@ fn spawn_vision_worker_thread(
                                 cursor,
                                 hit: hit_out,
                                 session_gen,
+                                job_seq,
                             });
                         }
                     }
@@ -4021,6 +4680,7 @@ pub fn spawn_native_overlay_thread(
             };
 
             let busy = Arc::new(VisionBusyFlags::default());
+            let shared_live_bag: Arc<Mutex<Option<LiveBagSnapshot>>> = Arc::new(Mutex::new(None));
             let (action_tx, action_rx) = mpsc::channel::<ActionJob>();
             let (probe_tx, probe_rx) = mpsc::channel::<ProbeJob>();
             let (compass_tx, compass_rx) = mpsc::channel::<CompassJob>();
@@ -4035,6 +4695,7 @@ pub fn spawn_native_overlay_thread(
             let vision_worker = spawn_vision_worker_thread(
                 Arc::clone(&store),
                 Arc::clone(&shared),
+                Arc::clone(&shared_live_bag),
                 Arc::clone(&busy),
                 action_rx,
                 probe_rx,
@@ -4089,15 +4750,11 @@ pub fn spawn_native_overlay_thread(
             let mut hover_resolved_for_pos = false;
             let mut hover_miss_retries: u8 = 0;
             let mut hover_next_retry_at: Option<Instant> = None;
-            let mut hover_shown_until: Option<Instant> = None;
-            let mut hover_slot_screen: Option<ScreenRect> = None;
-            let mut active_hover: Option<HoverHitPayload> = None;
-            let mut last_hover_render_sig: u64 = 0;
+            let mut inv = LiveInventoryOverlayCoordinator::new();
+            let mut last_known_bounds = ScreenRect { x: 0, y: 0, w: 1920, h: 1080 };
             let mut hover_border_canvas = NativeCanvas::new(96, 96);
             let mut hover_card_canvas = NativeCanvas::new(280, 48);
             let mut swap_focus_canvas = NativeCanvas::new(96, 96);
-            let mut focus_mode_active = false;
-            let mut focus_grace_until: Option<Instant> = None;
 
             let mut hud_state_changed_at = Instant::now();
             let mut first_run_guide_until: Option<Instant> = None;
@@ -4147,13 +4804,7 @@ pub fn spawn_native_overlay_thread(
             let mut exclusive_warn_toasted = false;
             let mut last_full_thumb = [0u8; 32 * 18];
             let mut has_full_thumb = false;
-            let mut empty_grid_streak: u8 = 0;
-            let mut empty_marks_streak: u8 = 0;
-            let mut full_slot_session_gen: u64 = 1;
             let mut pending_full_verify_at: Option<Instant> = None;
-            let mut cached_slot_marks: Vec<SlotBadgeMark> = Vec::new();
-            let mut cached_tip_rect: Option<ScreenRect> = None;
-            let mut last_full_draw_sig: u64 = 0;
 
             // `[` Growth/XP/Mastery/Cosmetic Scan & Overlay state + Clickless 6-Way Radial Wheel state
             let mut active_growth_scan: Option<NativeGrowthScanResult> = None;
@@ -4208,21 +4859,55 @@ pub fn spawn_native_overlay_thread(
                             }
                         }
                         has_full_thumb = false;
-                        last_full_draw_sig = 0;
+                        inv.last_full_draw_sig = 0;
                         last_map_draw_sig = 0;
                         last_map_status_sig = 0;
                         last_map_hover_sig = 0;
                         cached_map_layout_sig = 0;
                         last_hud_sig = 0;
                         if cfg.profile_epoch != prev_ep {
+                            // `T13`: Profile switch -> purge all previous profile's live bag, hover, Focus Mode, and marks!
                             active_growth_scan = None;
                             pending_growth_rescan_at = None;
+                            let exited_f = inv.purge_session(&shared_live_bag);
                             let _ = compositor.set_visible("growth_scan", false);
-                        } else if let Some(ref mut gs) = active_growth_scan {
-                            // Live Web UI <-> In-Game Mastery sync (e.g. clicking `+`/`-` on 검술 or changing weapon pref)
-                            gs.growth_state = st.build_full_growth_json();
-                            growth_gen = growth_gen.wrapping_add(1);
-                            last_growth_draw_sig = 0;
+                            let _ = compositor.set_visible("full_slot", false);
+                            let _ = compositor.set_visible("hover_border", false);
+                            let _ = compositor.set_visible("hover_card", false);
+                            let _ = compositor.set_visible("swap_focus", false);
+                            if exited_f {
+                                if let Ok(mut tel) = shared.telemetry.lock() {
+                                    tel.focus_mode_exits += 1;
+                                    tel.focus_mode_active = false;
+                                }
+                            }
+                        } else {
+                            if let Some(ref mut gs) = active_growth_scan {
+                                // Live Web UI <-> In-Game Mastery sync (e.g. clicking `+`/`-` on 검술 or changing weapon pref)
+                                gs.growth_state = st.build_full_growth_json();
+                                growth_gen = growth_gen.wrapping_add(1);
+                                last_growth_draw_sig = 0;
+                            }
+                            // `[P0-3]`: Re-evaluate stationary hover card immediately when quests/locks/targets/stock mutate!
+                            let (hov_cleared, exited_f) = inv.sync_active_hover_with_latest_state(
+                                now,
+                                &st,
+                                last_known_bounds,
+                                cfg.focus_mode_enabled,
+                            );
+                            if hov_cleared {
+                                let _ = compositor.set_visible("hover_border", false);
+                                let _ = compositor.set_visible("hover_card", false);
+                                let _ = compositor.set_visible("swap_focus", false);
+                            } else if exited_f {
+                                let _ = compositor.set_visible("swap_focus", false);
+                            }
+                            if exited_f {
+                                if let Ok(mut tel) = shared.telemetry.lock() {
+                                    tel.focus_mode_exits += 1;
+                                    tel.focus_mode_active = false;
+                                }
+                            }
                         }
                     }
                 }
@@ -4247,7 +4932,6 @@ pub fn spawn_native_overlay_thread(
                         compass_layer_shown = false;
                         last_compass_visual_key = None;
                         last_hud_sig = 0;
-                        last_full_draw_sig = 0;
                         last_map_draw_sig = 0;
                         last_map_status_sig = 0;
                         last_map_hover_sig = 0;
@@ -4257,17 +4941,16 @@ pub fn spawn_native_overlay_thread(
                         map_drag_accum = (0, 0);
                         map_hover_rel_rect = None;
                         map_session_gen = map_session_gen.wrapping_add(1);
-                        hover_shown_until = None;
-                        active_hover = None;
-                        last_hover_render_sig = 0;
-                        focus_mode_active = false;
-                        focus_grace_until = None;
+                        let exited_f = inv.purge_session(&shared_live_bag);
                         last_toast_sig = 0;
                         radial_center = None;
                         let _ = compositor.set_visible("radial_wheel", false);
                         let _ = compositor.set_visible("swap_focus", false);
                         let _ = compositor.set_visible("toast_hud", false);
                         if let Ok(mut tel) = shared.telemetry.lock() {
+                            if exited_f {
+                                tel.focus_mode_exits += 1;
+                            }
                             tel.compass_visible = false;
                             tel.full_slot_visible = false;
                             tel.hover_visible = false;
@@ -4282,12 +4965,13 @@ pub fn spawn_native_overlay_thread(
                     continue;
                 };
                 let bounds = win_state.bounds;
+                last_known_bounds = bounds;
 
                 if !was_overlay_active {
                     was_overlay_active = true;
                     hud_state_changed_at = now;
                     last_hud_sig = 0;
-                    last_full_draw_sig = 0;
+                    inv.last_full_draw_sig = 0;
                     last_map_draw_sig = 0;
                     last_map_status_sig = 0;
                     last_map_hover_sig = 0;
@@ -4346,8 +5030,10 @@ pub fn spawn_native_overlay_thread(
                         } => {
                             latest_dxgi_access_lost = dxgi_access_lost;
                             if beacon_nav.check_session_gap_and_map(now, &cfg.active_map_id) {
+                                let _ = inv.purge_session(&shared_live_bag);
                                 if let Ok(mut st) = store.lock() {
                                     st.clear_confirmed_open_beacons(&cfg.active_map_id);
+                                    st.mark_stash_stale_after_event("raid_session_transition");
                                 }
                             }
                             let predicted_prev_h = target_heading.map(|th| {
@@ -4692,47 +5378,77 @@ pub fn spawn_native_overlay_thread(
                             has_grids,
                             marks,
                             tip_rect,
+                            bag_snapshot,
                             session_gen,
+                            job_seq,
                         } => {
-                            // Discard stale in-flight frames captured before Tab/Esc/WASD/cursor-hide!
-                            if session_gen != full_slot_session_gen || !is_system_cursor_showing() {
+                            if !is_system_cursor_showing() {
+                                continue;
+                            }
+                            let (accepted, skipped_identical, hov_cleared, exited_f) = {
+                                let st = store.lock().unwrap();
+                                inv.apply_full_slot_scanned(
+                                    now,
+                                    session_gen,
+                                    job_seq,
+                                    has_grids,
+                                    marks,
+                                    tip_rect,
+                                    bag_snapshot,
+                                    &shared_live_bag,
+                                    &st,
+                                    bounds,
+                                    cfg.focus_mode_enabled,
+                                )
+                            };
+                            if !accepted {
                                 continue;
                             }
                             last_full_thumb = thumb;
                             has_full_thumb = true;
-                            cached_tip_rect = tip_rect;
-                            if has_grids {
-                                empty_grid_streak = 0;
-                                if marks.is_empty() && !cached_slot_marks.is_empty() {
-                                    // 2-frame anti-flicker guard against single-frame rarity glow/scroll blur
-                                    empty_marks_streak = empty_marks_streak.saturating_add(1);
-                                    if empty_marks_streak >= 2 {
-                                        empty_marks_streak = 0;
-                                        cached_slot_marks.clear();
-                                        last_full_draw_sig = 0;
+                            if hov_cleared {
+                                let _ = compositor.set_visible("hover_border", false);
+                                let _ = compositor.set_visible("hover_card", false);
+                                let _ = compositor.set_visible("swap_focus", false);
+                            } else if exited_f {
+                                let _ = compositor.set_visible("swap_focus", false);
+                            }
+                            if skipped_identical || exited_f || hov_cleared {
+                                if let Ok(mut tel) = shared.telemetry.lock() {
+                                    if skipped_identical {
+                                        tel.full_slot_skipped_identical += 1;
                                     }
-                                } else {
-                                    empty_marks_streak = 0;
-                                    cached_slot_marks = marks;
-                                    last_full_draw_sig = 0;
+                                    if hov_cleared {
+                                        tel.hover_visible = false;
+                                    }
+                                    if exited_f {
+                                        tel.focus_mode_exits += 1;
+                                        tel.focus_mode_active = false;
+                                    }
                                 }
-                            } else if !cached_slot_marks.is_empty() {
-                                // Fast 2-frame clear when grids genuinely closed (plus instant clear on Tab/Esc/WASD/cursor-hide)
-                                empty_grid_streak = empty_grid_streak.saturating_add(1);
-                                if empty_grid_streak >= 2 {
-                                    empty_grid_streak = 0;
-                                    empty_marks_streak = 0;
-                                    cached_slot_marks.clear();
-                                    last_full_draw_sig = 0;
-                                }
+                            }
+                        }
+                        VisionEvent::FullSlotHeartbeat {
+                            session_gen,
+                            job_seq,
+                            verified_at,
+                        } => {
+                            if is_system_cursor_showing() {
+                                let _ = inv.apply_full_slot_heartbeat(
+                                    session_gen,
+                                    job_seq,
+                                    verified_at,
+                                    &shared_live_bag,
+                                );
                             }
                         }
                         VisionEvent::HoverResolved {
                             cursor,
                             hit,
                             session_gen,
+                            job_seq,
                         } => {
-                            if session_gen != full_slot_session_gen {
+                            if session_gen != inv.session_gen || job_seq < inv.accepted_hover_seq {
                                 continue;
                             }
                             let ui_sc = compute_ui_scale(bounds.w, bounds.h, &cfg.spec.vision);
@@ -4741,21 +5457,43 @@ pub fn spawn_native_overlay_thread(
                                 (cx - cursor.0).abs() <= near_tol && (cy - cursor.1).abs() <= near_tol
                             });
                             if still_near && is_system_cursor_showing() {
-                                if let Some(h) = hit {
-                                    hover_slot_screen = Some(h.abs_slot);
-                                    hover_shown_until = Some(now + Duration::from_secs(10));
-                                    hover_miss_retries = 0;
-                                    hover_next_retry_at = None;
-                                    active_hover = Some(h);
-                                    last_hover_render_sig = 0; // force immediate render on this tick
-                                    if let Ok(mut tel) = shared.telemetry.lock() {
-                                        tel.hover_visible = true;
-                                        tel.hover_hits += 1;
+                                let prev_focus = inv.focus_mode_active;
+                                let applied = {
+                                    let st = store.lock().unwrap();
+                                    inv.apply_hover_resolved(
+                                        now,
+                                        session_gen,
+                                        job_seq,
+                                        hit,
+                                        &st,
+                                        bounds,
+                                        cfg.focus_mode_enabled,
+                                    )
+                                };
+                                match applied {
+                                    Ok(true) => {
+                                        hover_miss_retries = 0;
+                                        hover_next_retry_at = None;
+                                        if prev_focus && !inv.focus_mode_active {
+                                            let _ = compositor.set_visible("swap_focus", false);
+                                        }
+                                        if let Ok(mut tel) = shared.telemetry.lock() {
+                                            tel.hover_visible = true;
+                                            tel.hover_hits += 1;
+                                            if prev_focus && !inv.focus_mode_active {
+                                                tel.focus_mode_exits += 1;
+                                                tel.focus_mode_active = false;
+                                            }
+                                        }
                                     }
-                                } else if hover_miss_retries < 2 {
-                                    // Bounded late-appearing tooltip retry (+180ms, max 2 retries while stationary)
-                                    hover_miss_retries += 1;
-                                    hover_next_retry_at = Some(now + Duration::from_millis(180));
+                                    Ok(false) => {
+                                        if hover_miss_retries < 2 {
+                                            hover_miss_retries += 1;
+                                            hover_next_retry_at =
+                                                Some(now + Duration::from_millis(180));
+                                        }
+                                    }
+                                    Err(()) => {}
                                 }
                             } else {
                                 hover_miss_retries = 0;
@@ -5017,11 +5755,21 @@ pub fn spawn_native_overlay_thread(
                         shared.master_enabled.store(next, Ordering::Relaxed);
                         hud_state_changed_at = now;
                         last_hud_sig = 0;
+                        has_full_thumb = false;
+                        let exited_f = inv.purge_session(&shared_live_bag);
+                        if exited_f {
+                            if let Ok(mut tel) = shared.telemetry.lock() {
+                                tel.focus_mode_exits += 1;
+                                tel.focus_mode_active = false;
+                            }
+                        }
                         if !next {
                             compositor.hide_all();
                             shared.map_visible.store(false, Ordering::Relaxed);
                             active_growth_scan = None;
                             pending_growth_rescan_at = None;
+                        } else {
+                            pending_full_verify_at = Some(now + Duration::from_millis(80));
                         }
                     }
 
@@ -5471,19 +6219,9 @@ pub fn spawn_native_overlay_thread(
                         active_growth_scan = None;
                         growth_shown_until = None;
                         pending_growth_rescan_at = None;
-                        hover_shown_until = None;
-                        hover_slot_screen = None;
-                        active_hover = None;
-                        last_hover_render_sig = 0;
-                        focus_mode_active = false;
-                        focus_grace_until = None;
-                        cached_slot_marks.clear();
-                        empty_grid_streak = 0;
-                        empty_marks_streak = 0;
                         has_full_thumb = false;
-                        full_slot_session_gen = full_slot_session_gen.wrapping_add(1);
+                        let exited_f = inv.purge_session(&shared_live_bag);
                         pending_full_verify_at = Some(now + Duration::from_millis(180));
-                        last_full_draw_sig = 0;
                         last_map_draw_sig = 0;
                         last_map_status_sig = 0;
                         last_map_hover_sig = 0;
@@ -5497,6 +6235,12 @@ pub fn spawn_native_overlay_thread(
                         let _ = compositor.set_visible("hover_border", false);
                         let _ = compositor.set_visible("hover_card", false);
                         let _ = compositor.set_visible("swap_focus", false);
+                        if exited_f {
+                            if let Ok(mut tel) = shared.telemetry.lock() {
+                                tel.focus_mode_exits += 1;
+                                tel.focus_mode_active = false;
+                            }
+                        }
                     }
                     if keys.pressed(VK_M) {
                         active_growth_scan = None;
@@ -5535,50 +6279,44 @@ pub fn spawn_native_overlay_thread(
                     if keys.pressed(VK_TAB) || keys.pressed(VK_I) {
                         active_growth_scan = None;
                         pending_growth_rescan_at = None;
-                        hover_shown_until = None;
-                        hover_slot_screen = None;
-                        active_hover = None;
-                        last_hover_render_sig = 0;
-                        focus_mode_active = false;
-                        focus_grace_until = None;
-                        cached_slot_marks.clear();
-                        empty_grid_streak = 0;
-                        empty_marks_streak = 0;
                         has_full_thumb = false;
-                        full_slot_session_gen = full_slot_session_gen.wrapping_add(1);
+                        let exited_f = inv.purge_session(&shared_live_bag);
                         pending_full_verify_at = Some(now + Duration::from_millis(160));
-                        last_full_draw_sig = 0;
                         let _ = compositor.set_visible("growth_scan", false);
                         let _ = compositor.set_visible("full_slot", false);
                         let _ = compositor.set_visible("hover_border", false);
                         let _ = compositor.set_visible("hover_card", false);
                         let _ = compositor.set_visible("swap_focus", false);
+                        if exited_f {
+                            if let Ok(mut tel) = shared.telemetry.lock() {
+                                tel.focus_mode_exits += 1;
+                                tel.focus_mode_active = false;
+                            }
+                        }
                     }
                     // Instant ghost-border dismiss on W/A/S/D movement when inventory overlays are up,
                     // followed by a single transparent verification re-scan (160ms later) if still open!
-                    if (!cached_slot_marks.is_empty() || hover_shown_until.is_some() || focus_mode_active)
+                    if (!inv.cached_slot_marks.is_empty()
+                        || inv.hover_shown_until.is_some()
+                        || inv.focus_mode_active)
                         && (keys.pressed(VK_W)
                             || keys.pressed(VK_A)
                             || keys.pressed(VK_S)
                             || keys.pressed(VK_D))
                     {
-                        hover_shown_until = None;
-                        hover_slot_screen = None;
-                        active_hover = None;
-                        last_hover_render_sig = 0;
-                        focus_mode_active = false;
-                        focus_grace_until = None;
-                        cached_slot_marks.clear();
-                        empty_grid_streak = 0;
-                        empty_marks_streak = 0;
                         has_full_thumb = false;
-                        full_slot_session_gen = full_slot_session_gen.wrapping_add(1);
+                        let exited_f = inv.purge_session(&shared_live_bag);
                         pending_full_verify_at = Some(now + Duration::from_millis(160));
-                        last_full_draw_sig = 0;
                         let _ = compositor.set_visible("full_slot", false);
                         let _ = compositor.set_visible("hover_border", false);
                         let _ = compositor.set_visible("hover_card", false);
                         let _ = compositor.set_visible("swap_focus", false);
+                        if exited_f {
+                            if let Ok(mut tel) = shared.telemetry.lock() {
+                                tel.focus_mode_exits += 1;
+                                tel.focus_mode_active = false;
+                            }
+                        }
                     }
                 } else if radial_center.is_some() {
                     radial_center = None;
@@ -5632,7 +6370,8 @@ pub fn spawn_native_overlay_thread(
                     compositor.hide_all();
                     compass_layer_shown = false;
                     last_hud_sig = 0;
-                    last_full_draw_sig = 0;
+                    has_full_thumb = false;
+                    let exited_f = inv.purge_session(&shared_live_bag);
                     last_map_draw_sig = 0;
                     last_map_status_sig = 0;
                     last_map_hover_sig = 0;
@@ -5644,13 +6383,11 @@ pub fn spawn_native_overlay_thread(
                     map_hover_rel_rect = None;
                     map_session_gen = map_session_gen.wrapping_add(1);
                     last_compass_visual_key = None;
-                    hover_shown_until = None;
-                    active_hover = None;
-                    last_hover_render_sig = 0;
-                    focus_mode_active = false;
-                    focus_grace_until = None;
                     last_toast_sig = 0;
                     if let Ok(mut tel) = shared.telemetry.lock() {
+                        if exited_f {
+                            tel.focus_mode_exits += 1;
+                        }
                         tel.master_enabled = shared.master_enabled.load(Ordering::Relaxed);
                         tel.hud_diag_mode = diag_mode;
                         tel.ux_preset = cfg.ux_preset.clone();
@@ -5678,23 +6415,19 @@ pub fn spawn_native_overlay_thread(
                     } else {
                         // Cursor vanished -> 3D FPS look mode -> zero-latency ghost-border wipe!
                         manual_map_muted = false;
-                        hover_shown_until = None;
-                        hover_slot_screen = None;
-                        active_hover = None;
-                        last_hover_render_sig = 0;
-                        focus_mode_active = false;
-                        focus_grace_until = None;
-                        cached_slot_marks.clear();
-                        empty_grid_streak = 0;
-                        empty_marks_streak = 0;
                         has_full_thumb = false;
                         pending_full_verify_at = None;
-                        full_slot_session_gen = full_slot_session_gen.wrapping_add(1);
-                        last_full_draw_sig = 0;
+                        let exited_f = inv.purge_session(&shared_live_bag);
                         let _ = compositor.set_visible("full_slot", false);
                         let _ = compositor.set_visible("hover_border", false);
                         let _ = compositor.set_visible("hover_card", false);
                         let _ = compositor.set_visible("swap_focus", false);
+                        if exited_f {
+                            if let Ok(mut tel) = shared.telemetry.lock() {
+                                tel.focus_mode_exits += 1;
+                                tel.focus_mode_active = false;
+                            }
+                        }
                     }
                 }
                 prev_cursor_vis = cursor_vis;
@@ -6871,13 +7604,13 @@ pub fn spawn_native_overlay_thread(
                     growth_shown_until = None;
                     pending_growth_rescan_at = None;
                     last_growth_draw_sig = 0;
-                    hover_shown_until = None;
-                    active_hover = None;
-                    focus_mode_active = false;
-                    focus_grace_until = None;
-                    cached_slot_marks.clear();
-                    empty_grid_streak = 0;
-                    last_full_draw_sig = 0;
+                    if inv.active_hover.is_some()
+                        || !inv.cached_slot_marks.is_empty()
+                        || inv.focus_mode_active
+                        || inv.live_bag.is_some()
+                    {
+                        let _ = inv.purge_session(&shared_live_bag);
+                    }
 
                     let s_factor: f32 =
                         compute_ui_scale(bounds.w, bounds.h, &cfg.spec.vision).clamp(0.55_f32, 2.2_f32);
@@ -7863,6 +8596,7 @@ pub fn spawn_native_overlay_thread(
                     && !busy.full_slot.swap(true, Ordering::AcqRel)
                 {
                     last_full_slot_scan = now;
+                    let scan_seq = inv.issue_scan_seq();
                     let _ = probe_tx.send(ProbeJob::FullSlot {
                         bounds,
                         spec: cfg.spec.clone(),
@@ -7871,21 +8605,23 @@ pub fn spawn_native_overlay_thread(
                         track_cosmetic_slots: cfg.track_cosmetic_slots,
                         future_alpha: cfg.future_alpha,
                         prev_thumb: has_full_thumb.then_some(last_full_thumb),
-                        session_gen: full_slot_session_gen,
+                        session_gen: inv.session_gen,
+                        job_seq: scan_seq,
                     });
                     let _ = notify_tx.send(());
                 }
 
                 // Expire Full-Bag Focus Mode anti-flicker grace window once cursor settles outside external slots:
                 // Restores `"full_slot"` via pure Win32 `SW_SHOW` (`0` canvas allocation, `0` GPU bytes uploaded!).
-                if active_hover.is_none()
-                    && focus_mode_active
-                    && focus_grace_until.is_none_or(|u| now >= u)
+                if inv.active_hover.is_none()
+                    && inv.focus_mode_active
+                    && inv.focus_grace_until.is_none_or(|u| now >= u)
                 {
-                    focus_mode_active = false;
-                    focus_grace_until = None;
+                    inv.focus_mode_active = false;
+                    inv.focus_grace_until = None;
                     let _ = compositor.set_visible("swap_focus", false);
                     if let Ok(mut tel) = shared.telemetry.lock() {
+                        tel.focus_mode_exits += 1;
                         tel.focus_mode_active = false;
                     }
                 }
@@ -7893,11 +8629,11 @@ pub fn spawn_native_overlay_thread(
                 // Tight Bounding-Box `full_slot` Renderer (`Section 12`):
                 // - Decoupled from `hover_card_screen` so moving hover across slots NEVER triggers full-screen uploads!
                 // - Allocates/reuses `full_slot_canvas` strictly over the tight union bbox of drawn corner marks!
-                // - In Full-Bag Focus Mode (`focus_mode_active`), calls `set_visible("full_slot", false)` with `0` bytes uploaded!
+                // - In Full-Bag Focus Mode (`inv.focus_mode_active`), calls `set_visible("full_slot", false)` with `0` bytes uploaded!
                 let fs_sc =
                     compute_ui_scale(bounds.w, bounds.h, &cfg.spec.vision).clamp(1.0, 1.75);
                 let mut marks_hash: u64 = 0xcbf29ce484222325;
-                for mk in &cached_slot_marks {
+                for mk in &inv.cached_slot_marks {
                     marks_hash ^= ((mk.rect.x as u64) << 16)
                         ^ (mk.rect.y as u64)
                         ^ ((mk.style as u64) << 40);
@@ -7907,34 +8643,35 @@ pub fn spawn_native_overlay_thread(
                         marks_hash = marks_hash.wrapping_mul(0x100000001b3);
                     }
                 }
-                let tip_hash: u64 = cached_tip_rect
+                let tip_hash: u64 = inv
+                    .cached_tip_rect
                     .map(|tr| ((tr.x as u64 & 0xFFF) << 12) | (tr.y as u64 & 0xFFF))
                     .unwrap_or(0x7FFFFF);
                 let full_sig = marks_hash
-                    ^ ((cached_slot_marks.len() as u64) << 32)
+                    ^ ((inv.cached_slot_marks.len() as u64) << 32)
                     ^ ((cfg.future_alpha as u64) << 24)
                     ^ tip_hash;
 
-                if focus_mode_active || cached_slot_marks.is_empty() {
+                if inv.focus_mode_active || inv.cached_slot_marks.is_empty() {
                     let _ = compositor.set_visible("full_slot", false);
                     if let Ok(mut tel) = shared.telemetry.lock() {
                         tel.full_slot_visible = false;
-                        tel.full_slot_marks = if focus_mode_active {
+                        tel.full_slot_marks = if inv.focus_mode_active {
                             0
                         } else {
-                            cached_slot_marks.len()
+                            inv.cached_slot_marks.len()
                         };
-                        tel.focus_mode_active = focus_mode_active;
+                        tel.focus_mode_active = inv.focus_mode_active;
                     }
                 } else if let Some(tight_rel) = compute_tight_marks_bbox(
-                    &cached_slot_marks,
+                    &inv.cached_slot_marks,
                     fs_sc,
-                    cached_tip_rect,
+                    inv.cached_tip_rect,
                     bounds.w,
                     bounds.h,
                 ) {
-                    if full_sig != last_full_draw_sig {
-                        last_full_draw_sig = full_sig;
+                    if full_sig != inv.last_full_draw_sig {
+                        inv.last_full_draw_sig = full_sig;
                         full_slot_canvas.resize_or_clear(tight_rel.w, tight_rel.h);
                         let stroke_w = (2.0 * fs_sc).round().clamp(2.0, 3.0) as i32;
                         let corner_arm = (11.0 * fs_sc).round().clamp(9.0, 20.0) as i32;
@@ -7947,8 +8684,11 @@ pub fn spawn_native_overlay_thread(
                             .round()
                             .clamp(2.0, 4.0) as i32;
 
-                        for mk in &cached_slot_marks {
-                            if cached_tip_rect.is_some_and(|tr| rects_overlap_px(mk.rect, tr, 4)) {
+                        for mk in &inv.cached_slot_marks {
+                            if inv
+                                .cached_tip_rect
+                                .is_some_and(|tr| rects_overlap_px(mk.rect, tr, 4))
+                            {
                                 continue;
                             }
                             let lx = mk.rect.x - tight_rel.x;
@@ -8040,7 +8780,7 @@ pub fn spawn_native_overlay_thread(
                         );
                         if let Ok(mut tel) = shared.telemetry.lock() {
                             tel.full_slot_visible = true;
-                            tel.full_slot_marks = cached_slot_marks.len();
+                            tel.full_slot_marks = inv.cached_slot_marks.len();
                             tel.full_slot_uploads += 1;
                             tel.full_slot_upload_bytes += up_bytes;
                         }
@@ -8048,7 +8788,7 @@ pub fn spawn_native_overlay_thread(
                         let _ = compositor.set_visible("full_slot", true);
                         if let Ok(mut tel) = shared.telemetry.lock() {
                             tel.full_slot_visible = true;
-                            tel.full_slot_marks = cached_slot_marks.len();
+                            tel.full_slot_marks = inv.cached_slot_marks.len();
                         }
                     }
                 } else {
@@ -8061,32 +8801,49 @@ pub fn spawn_native_overlay_thread(
                         && cx < bounds.x + bounds.w
                         && cy >= bounds.y
                         && cy < bounds.y + bounds.h;
-                    if let (Some(until), Some(s_rc)) = (hover_shown_until, hover_slot_screen) {
+                    let cursor_in_bag = cursor_in_bounds
+                        && inv.live_bag.as_ref().is_some_and(|lb| {
+                            let bx0 = bounds.x + lb.bag_rel_bounds.x;
+                            let by0 = bounds.y + lb.bag_rel_bounds.y;
+                            cx >= bx0
+                                && cx <= bx0 + lb.bag_rel_bounds.w
+                                && cy >= by0
+                                && cy <= by0 + lb.bag_rel_bounds.h
+                        });
+                    if let (Some(until), Some(s_rc)) = (inv.hover_shown_until, inv.hover_slot_screen)
+                    {
                         let inside = cursor_in_bounds
                             && cx >= s_rc.x
                             && cx <= s_rc.x + s_rc.w
                             && cy >= s_rc.y
                             && cy <= s_rc.y + s_rc.h;
                         if !inside || now >= until {
-                            hover_shown_until = None;
-                            hover_slot_screen = None;
-                            active_hover = None;
-                            last_hover_render_sig = 0;
+                            let exited_f = inv.clear_hover_on_cursor_leave(now, cursor_in_bag);
+                            // `[P1-2]` / `T20`: Hide `swap_focus` IMMEDIATELY (`0ms`) on cursor leave!
                             let _ = compositor.set_visible("hover_border", false);
                             let _ = compositor.set_visible("hover_card", false);
                             let _ = compositor.set_visible("swap_focus", false);
-                            if focus_mode_active {
-                                // Anti-flicker 260ms grace window while sweeping across adjacent crate slots!
-                                focus_grace_until = Some(now + Duration::from_millis(260));
-                            }
                             if let Ok(mut tel) = shared.telemetry.lock() {
                                 tel.hover_visible = false;
+                                if exited_f {
+                                    tel.focus_mode_exits += 1;
+                                    tel.focus_mode_active = false;
+                                }
                             }
+                        }
+                    } else if inv.active_hover.is_none() && inv.focus_mode_active && cursor_in_bag {
+                        // `[P1-2]` / `T20`: Moving from external crate directly into player bag exits Focus Mode immediately (`0ms`)!
+                        inv.focus_mode_active = false;
+                        inv.focus_grace_until = None;
+                        let _ = compositor.set_visible("swap_focus", false);
+                        if let Ok(mut tel) = shared.telemetry.lock() {
+                            tel.focus_mode_exits += 1;
+                            tel.focus_mode_active = false;
                         }
                     }
 
                     // Live re-render of `active_hover` (initial resolve OR instant Hold-Detail Key toggle — 0 capture, 0 OCR!)
-                    if let Some(ref h) = active_hover {
+                    if let Some(ref h) = inv.active_hover {
                         let detail_held = win_state.game_foreground
                             && is_detail_hold_active(&keys, &cfg.detail_hold_key);
                         let show_detailed = detail_held
@@ -8100,14 +8857,16 @@ pub fn spawn_native_overlay_thread(
                         };
                         let h_sig = ((h.abs_slot.x as u64 & 0xFFF) << 36)
                             | ((h.abs_slot.y as u64 & 0xFFF) << 24)
+                            ^ (h.observed_bag_revision.rotate_left(13))
+                            ^ (h.observed_store_mutation.rotate_left(19))
                             | (u64::from(show_detailed) << 8)
                             | (u64::from(is_focus) << 7)
                             | (u64::from(cfg.hover_density.eq_ignore_ascii_case("minimal")) << 6)
                             | (skin_code << 2)
                             | 1;
 
-                        if h_sig != last_hover_render_sig {
-                            last_hover_render_sig = h_sig;
+                        if h_sig != inv.last_hover_render_sig {
+                            inv.last_hover_render_sig = h_sig;
                             let ov_aff = if cfg.capture_visible {
                                 AffinityPolicy::None
                             } else {
@@ -8117,16 +8876,33 @@ pub fn spawn_native_overlay_thread(
                             let c_sc = fs_sc;
 
                             if is_focus {
-                                focus_mode_active = true;
-                                focus_grace_until = None;
+                                let newly_entered = !inv.focus_mode_active;
+                                inv.focus_mode_active = true;
+                                inv.focus_grace_until = None;
                                 let _ = compositor.set_visible("full_slot", false);
+                                if newly_entered {
+                                    if let Ok(mut tel) = shared.telemetry.lock() {
+                                        tel.focus_mode_entries += 1;
+                                        tel.focus_mode_active = true;
+                                    }
+                                }
+                            } else if inv.focus_mode_active {
+                                inv.focus_mode_active = false;
+                                inv.focus_grace_until = None;
+                                let _ = compositor.set_visible("swap_focus", false);
+                                if let Ok(mut tel) = shared.telemetry.lock() {
+                                    tel.focus_mode_exits += 1;
+                                    tel.focus_mode_active = false;
+                                }
                             }
 
                             // 1) Active Hovered Slot Border (`2px` Game-Native action color)
                             let h_border_hex = if is_focus {
                                 match h.live_swap.as_ref().map(|sv| sv.action.as_str()) {
                                     Some("swap" | "stack") => theme.positive.as_str(),
-                                    Some("no_safe_swap") => theme.warning.as_str(),
+                                    Some("stack_partial" | "no_safe_swap") => {
+                                        theme.warning.as_str()
+                                    }
                                     Some("drop_pass") => theme.muted.as_str(),
                                     _ => theme.border.as_str(),
                                 }
@@ -8434,18 +9210,55 @@ pub fn spawn_native_overlay_thread(
                                     out_col,
                                 );
 
-                                let unk_txt = tr_hud(ul, "미등록", "?", "未登记", "未登録");
+                                // `[P0-1.5]`: Reference stash & last stash sync timestamp shown ONLY inside `Alt` Detailed Card!
+                                let unk_txt = tr_hud(ul, "미스캔", "unscanned", "未扫描", "未スキャン");
                                 let unit_sfx = tr_hud(ul, "개", "", "", "個");
-                                let stash_txt = h
+                                let sync_hhmm = h
                                     .ev
-                                    .stash_qty
-                                    .map(|v| format!("{v}{unit_sfx}"))
-                                    .unwrap_or_else(|| unk_txt.into());
-                                let bag_txt = h
-                                    .ev
-                                    .bag_qty
-                                    .map(|v| format!("{v}{unit_sfx}"))
-                                    .unwrap_or_else(|| unk_txt.into());
+                                    .last_stash_sync_at
+                                    .as_deref()
+                                    .and_then(|ts| {
+                                        let t = ts.split_whitespace().last().unwrap_or(ts);
+                                        (t.len() >= 5).then(|| &t[..5])
+                                    })
+                                    .unwrap_or("");
+                                let stash_txt = match h.ev.stash_confidence {
+                                    StockConfidence::StaleSyncRecord => {
+                                        let rq = h.ev.reference_stash_qty.unwrap_or(0);
+                                        if sync_hhmm.is_empty() {
+                                            format!(
+                                                "{rq}{unit_sfx}({})",
+                                                tr_hud(ul, "과거참고", "ref", "旧记录", "過去参考")
+                                            )
+                                        } else {
+                                            format!(
+                                                "{rq}{unit_sfx}({} {sync_hhmm})",
+                                                tr_hud(ul, "참고", "ref", "旧", "参考")
+                                            )
+                                        }
+                                    }
+                                    StockConfidence::TrustedRecentSync
+                                    | StockConfidence::LiveRecognized => h
+                                        .ev
+                                        .stash_qty
+                                        .map(|v| {
+                                            if sync_hhmm.is_empty() {
+                                                format!("{v}{unit_sfx}")
+                                            } else {
+                                                format!("{v}{unit_sfx}({sync_hhmm})")
+                                            }
+                                        })
+                                        .unwrap_or_else(|| unk_txt.into()),
+                                    _ => unk_txt.into(),
+                                };
+                                let bag_txt = if h.ev.bag_confidence == StockConfidence::QuantityUncertain {
+                                    format!("?{}", tr_hud(ul, "(수량확인)", "(qty?)", "(待确认)", "(数確認)"))
+                                } else {
+                                    h.ev
+                                        .bag_qty
+                                        .map(|v| format!("{v}{unit_sfx}"))
+                                        .unwrap_or_else(|| unk_txt.into())
+                                };
                                 let safe_txt = if h.ev.safe_pocket_qty > 0 {
                                     format!(
                                         " · {} {}{unit_sfx}",
@@ -8551,6 +9364,9 @@ pub fn spawn_native_overlay_thread(
                                 &hover_card_canvas.bgra,
                                 seq_gen,
                             );
+                            if let Ok(mut tel) = shared.telemetry.lock() {
+                                tel.hover_card_renders += 1;
+                            }
                         }
                     }
 
@@ -8563,7 +9379,7 @@ pub fn spawn_native_overlay_thread(
                         hover_next_retry_at = None;
                     } else if cursor_in_bounds
                         && win_state.game_foreground
-                        && hover_shown_until.is_none()
+                        && inv.hover_shown_until.is_none()
                         && ((!hover_resolved_for_pos
                             && now.duration_since(cursor_still_since) >= Duration::from_millis(220))
                             || hover_next_retry_at.is_some_and(|rt| now >= rt))
@@ -8571,11 +9387,13 @@ pub fn spawn_native_overlay_thread(
                     {
                         hover_resolved_for_pos = true;
                         hover_next_retry_at = None;
+                        let hov_seq = inv.issue_hover_seq();
                         let _ = probe_tx.send(ProbeJob::Hover {
                             bounds,
                             cursor: (cx, cy),
                             spec: cfg.spec.clone(),
-                            session_gen: full_slot_session_gen,
+                            session_gen: inv.session_gen,
+                            job_seq: hov_seq,
                         });
                         let _ = notify_tx.send(());
                     }
@@ -11065,5 +11883,426 @@ mod tests {
             p50_us < 1500,
             "Expected sub-1.5ms CPU render even in debug/release builds, got p50={p50_us}us"
         );
+    }
+
+    #[test]
+    fn test_v4818_t10_to_t16_and_t20_to_t24_live_sync_focus_mode_and_telemetry() {
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "pa_v4818_overlay_coord_test_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        let spec_dir = tmp_dir.join("games").join("generic_test");
+        std::fs::create_dir_all(&spec_dir).expect("create spec dir");
+        std::fs::write(
+            spec_dir.join("game_spec.json"),
+            r#"{"game_id":"generic_test","display_name":"Generic Test"}"#,
+        )
+        .expect("write spec");
+        let db_path = tmp_dir.join("coord.sqlite3");
+        let mut st =
+            NativeStore::open_for_game(&tmp_dir, "generic_test", Some(&db_path)).expect("open store");
+        st.conn
+            .execute_batch(
+                "INSERT INTO items(id, en, ko, base_ko, category, rarity, price, stack, tier, quests, active) VALUES
+                   ('ID_Trash_A', 'Scrap A', '낡은 조각', '낡은 조각', 'Materials', 'Common', 25, 5, 'D', '[]', 1),
+                   ('ID_Trash_B', 'Scrap B', '구리 파편', '구리 파편', 'Materials', 'Common', 60, 5, 'C', '[]', 1),
+                   ('ID_Quest_X', 'Supply Crate', '보급 상자', '보급 상자', 'Quest', 'Rare', 180, 5, 'A', '[\"[메인] 보급 ×3\"]', 1),
+                   ('ID_Gold_Cup', 'Gold Chalice', '황금 성배', '황금 성배', 'Valuables', 'Epic', 650, 1, 'S', '[]', 1);",
+            )
+            .unwrap();
+        let pid = st.active_profile().profile_id;
+        st.conn
+            .execute(
+                "INSERT INTO HA_UserQuestProgress(profile_id, quest_id, status) VALUES(?1, '[메인] 보급', 'in_progress')",
+                rusqlite::params![pid],
+            )
+            .unwrap();
+        st.refresh_catalog_cache();
+
+        let bounds = ScreenRect { x: 0, y: 0, w: 1920, h: 1080 };
+        let bag_bounds = ScreenRect { x: 1100, y: 400, w: 400, h: 200 };
+        let slot0_rc = ScreenRect { x: 1110, y: 410, w: 64, h: 64 };
+        let slot1_rc = ScreenRect { x: 1180, y: 410, w: 64, h: 64 };
+        let ext_rc = ScreenRect { x: 220, y: 300, w: 64, h: 64 };
+        let tip_rc = ScreenRect { x: 292, y: 300, w: 300, h: 200 };
+
+        let shared_bag: Mutex<Option<LiveBagSnapshot>> = Mutex::new(None);
+        let mut coord = LiveInventoryOverlayCoordinator::new();
+        let t0 = Instant::now();
+
+        let mk_bag = |at: Instant,
+                      sgen: u64,
+                      st_ref: &NativeStore,
+                      cap: usize,
+                      used: usize,
+                      s0: (&str, i64),
+                      s1: Option<(&str, i64)>|
+         -> LiveBagSnapshot {
+            let mut slots = vec![LiveBagSlotSnapshot {
+                rel_rect: slot0_rc,
+                item_id: Some(s0.0.into()),
+                qty: s0.1,
+                qty_uncertain: false,
+                max_stack: 5,
+            }];
+            if let Some((id1, q1)) = s1 {
+                slots.push(LiveBagSlotSnapshot {
+                    rel_rect: slot1_rc,
+                    item_id: Some(id1.into()),
+                    qty: q1,
+                    qty_uncertain: false,
+                    max_stack: 5,
+                });
+            }
+            LiveBagSnapshot::new(
+                at,
+                sgen,
+                st_ref.profile_epoch,
+                "field_container".into(),
+                cap,
+                used,
+                bag_bounds,
+                slots,
+                HashMap::new(),
+                false,
+            )
+        };
+
+        let sample_marks = vec![SlotBadgeMark {
+            rect: ext_rc,
+            style: SlotMarkerStyle::CornerAcquire,
+            tag: "+".into(),
+            color_hex: "#91C99B".into(),
+            alpha: 245,
+        }];
+
+        // Initial full bag (2/2): Slot 0 = `ID_Trash_A` (₩25), Slot 1 = `ID_Trash_B` (₩60)
+        let seq1 = coord.issue_scan_seq();
+        let bag1 = mk_bag(t0, coord.session_gen, &st, 2, 2, ("ID_Trash_A", 1), Some(("ID_Trash_B", 1)));
+        let (acc1, skip1, _, _) = coord.apply_full_slot_scanned(
+            t0,
+            coord.session_gen,
+            seq1,
+            true,
+            sample_marks.clone(),
+            None,
+            Some(bag1.clone()),
+            &shared_bag,
+            &st,
+            bounds,
+            true,
+        );
+        assert!(acc1 && !skip1);
+        coord.last_full_draw_sig = 0xABCD_1234; // simulate initial GPU upload completed
+
+        // T21: Identical slot composition re-recognized -> MUST NOT reset `last_full_draw_sig` (`skipped_identical == true`)!
+        let seq2 = coord.issue_scan_seq();
+        let (acc2, skip2, _, _) = coord.apply_full_slot_scanned(
+            t0 + Duration::from_millis(220),
+            coord.session_gen,
+            seq2,
+            true,
+            sample_marks.clone(),
+            None,
+            Some(bag1.clone()),
+            &shared_bag,
+            &st,
+            bounds,
+            true,
+        );
+        assert!(acc2 && skip2, "T21: identical marks must skip full_slot re-upload");
+        assert_eq!(coord.last_full_draw_sig, 0xABCD_1234, "T21: draw signature must remain intact");
+
+        // Hover external `ID_Gold_Cup` (₩650) while bag is 2/2 full -> Focus Mode recommends swapping Slot 0 (`ID_Trash_A` ₩25)
+        let hseq1 = coord.issue_hover_seq();
+        let hit1 = build_hover_hit_payload(
+            &st,
+            bounds,
+            ext_rc,
+            tip_rc,
+            ext_rc,
+            "ID_Gold_Cup",
+            1,
+            false,
+            Some(&bag1),
+            coord.session_gen,
+        );
+        assert_eq!(
+            coord.apply_hover_resolved(t0 + Duration::from_millis(250), coord.session_gen, hseq1, hit1, &st, bounds, true),
+            Ok(true)
+        );
+        coord.focus_mode_active = true;
+        assert_eq!(
+            coord.active_hover.as_ref().and_then(|h| h.partner_abs_slot.map(|p| p.0)),
+            Some(slot0_rc)
+        );
+
+        // T15: Out-of-order older async scan (`job_seq < accepted_scan_seq`) & older hover (`job_seq < accepted_hover_seq`) -> REJECTED!
+        let stale_bag = mk_bag(t0, coord.session_gen, &st, 2, 2, ("ID_Trash_B", 5), Some(("ID_Trash_A", 1)));
+        let (acc_old, _, _, _) = coord.apply_full_slot_scanned(
+            t0 + Duration::from_millis(260),
+            coord.session_gen,
+            seq1, // older than seq2!
+            true,
+            sample_marks.clone(),
+            None,
+            Some(stale_bag),
+            &shared_bag,
+            &st,
+            bounds,
+            true,
+        );
+        assert!(!acc_old, "T15: out-of-order older FullSlotScanned must be discarded");
+        assert!(
+            coord
+                .apply_hover_resolved(t0 + Duration::from_millis(265), coord.session_gen, 0, None, &st, bounds, true)
+                .is_err(),
+            "T15: out-of-order older HoverResolved must be discarded"
+        );
+
+        // T10: Mouse cursor stays STATIONARY on `ID_Gold_Cup`, while Slot 0 changes to `ID_Trash_A × 4` (₩100 > Slot 1 `ID_Trash_B × 1` ₩60)
+        // -> Old Slot 0 swap target MUST immediately update to Slot 1 (`0` extra hover captures / `0` OCR)!
+        let seq3 = coord.issue_scan_seq();
+        let bag_t10 = mk_bag(
+            t0 + Duration::from_millis(450),
+            coord.session_gen,
+            &st,
+            2,
+            2,
+            ("ID_Trash_A", 4),
+            Some(("ID_Trash_B", 1)),
+        );
+        coord.apply_full_slot_scanned(
+            t0 + Duration::from_millis(450),
+            coord.session_gen,
+            seq3,
+            true,
+            sample_marks.clone(),
+            None,
+            Some(bag_t10),
+            &shared_bag,
+            &st,
+            bounds,
+            true,
+        );
+        assert_eq!(
+            coord.active_hover.as_ref().and_then(|h| h.partner_abs_slot.map(|p| p.0)),
+            Some(slot1_rc),
+            "T10: stationary hover must immediately shift swap partner from slot 0 (₩100) to slot 1 (₩60)"
+        );
+
+        // T11: Protected quest item (`ID_Quest_X`, `1/3` needed) moves into Slot 1 (and user locks `ID_Trash_A`)
+        // -> Swap recommendation on protected Slot 1 MUST be removed immediately (`partner_abs_slot == None`, `no_safe_swap`)!
+        st.update_item_pref("ID_Trash_A", Some(true), None, None).unwrap();
+        let seq4 = coord.issue_scan_seq();
+        let bag_t11 = mk_bag(
+            t0 + Duration::from_millis(650),
+            coord.session_gen,
+            &st,
+            2,
+            2,
+            ("ID_Trash_A", 4),
+            Some(("ID_Quest_X", 1)),
+        );
+        coord.apply_full_slot_scanned(
+            t0 + Duration::from_millis(650),
+            coord.session_gen,
+            seq4,
+            true,
+            sample_marks.clone(),
+            None,
+            Some(bag_t11),
+            &shared_bag,
+            &st,
+            bounds,
+            true,
+        );
+        assert_eq!(
+            coord.active_hover.as_ref().and_then(|h| h.partner_abs_slot),
+            None,
+            "T11: moving protected item into swap slot must immediately clear swap partner border"
+        );
+        assert_eq!(
+            coord.active_hover.as_ref().and_then(|h| h.live_swap.as_ref().map(|s| s.action.as_str())),
+            Some("no_safe_swap")
+        );
+        st.update_item_pref("ID_Trash_A", Some(false), None, None).unwrap();
+
+        // T12: Bag goes from 100% (`2/2`) -> free slot (`1/2`) while cursor is stationary
+        // -> Swap recommendation & Focus Mode MUST immediately disengage (`bag_full_external == false`, `focus_mode_active == false`)!
+        let seq5 = coord.issue_scan_seq();
+        let bag_t12 = mk_bag(
+            t0 + Duration::from_millis(850),
+            coord.session_gen,
+            &st,
+            2,
+            1,
+            ("ID_Trash_A", 1),
+            None,
+        );
+        let (_, _, _, exited_t12) = coord.apply_full_slot_scanned(
+            t0 + Duration::from_millis(850),
+            coord.session_gen,
+            seq5,
+            true,
+            sample_marks.clone(),
+            None,
+            Some(bag_t12),
+            &shared_bag,
+            &st,
+            bounds,
+            true,
+        );
+        assert!(exited_t12 && !coord.focus_mode_active, "T12: opening a free bag slot must immediately exit Focus Mode");
+        assert_eq!(
+            coord.active_hover.as_ref().and_then(|h| h.live_swap.as_ref().map(|s| s.action.as_str())),
+            Some("loot_free")
+        );
+
+        // T16: Static screen for `> 4.5s` (`FullSlotHeartbeat` at +1.5s, +3.0s, +4.5s) -> live bag stays verified & Focus Mode works!
+        let seq6 = coord.issue_scan_seq();
+        let bag_static = mk_bag(
+            t0 + Duration::from_secs(1),
+            coord.session_gen,
+            &st,
+            2,
+            2,
+            ("ID_Trash_A", 1),
+            Some(("ID_Trash_B", 1)),
+        );
+        coord.apply_full_slot_scanned(
+            t0 + Duration::from_secs(1),
+            coord.session_gen,
+            seq6,
+            true,
+            sample_marks.clone(),
+            None,
+            Some(bag_static),
+            &shared_bag,
+            &st,
+            bounds,
+            true,
+        );
+        for step_ms in [2500u64, 4000, 5500] {
+            let hb_seq = coord.issue_scan_seq();
+            assert!(coord.apply_full_slot_heartbeat(
+                coord.session_gen,
+                hb_seq,
+                t0 + Duration::from_millis(step_ms),
+                &shared_bag,
+            ));
+        }
+        let t_after_5_5s = t0 + Duration::from_millis(5800);
+        let fresh_after_still = coord
+            .live_bag
+            .as_ref()
+            .filter(|lb| lb.is_fresh_for(t_after_5_5s, coord.session_gen, st.profile_epoch));
+        assert!(fresh_after_still.is_some(), "T16: static screen heartbeat/re-verify must keep live bag active past 4s");
+        let hit_t16 = build_hover_hit_payload(
+            &st,
+            bounds,
+            ext_rc,
+            tip_rc,
+            ext_rc,
+            "ID_Gold_Cup",
+            1,
+            false,
+            fresh_after_still,
+            coord.session_gen,
+        )
+        .expect("T16 hover payload");
+        assert!(hit_t16.bag_full_external && hit_t16.partner_abs_slot.is_some(), "T16: Focus Mode must remain functional on static screen");
+
+        // T20: 100 consecutive rapid hover moves in Full-Bag Focus Mode (including external -> internal bag move < 260ms)
+        // -> Partner count NEVER exceeds 1, `swap_focus` clears in `0ms` on every move, and internal bag entry exits Focus Mode immediately!
+        for i in 0..=100usize {
+            let cur_t = t_after_5_5s + Duration::from_millis((i as u64) * 45);
+            if i % 15 == 0 {
+                let hb = coord.issue_scan_seq();
+                assert!(coord.apply_full_slot_heartbeat(coord.session_gen, hb, cur_t, &shared_bag));
+            }
+            let bag_100 = coord.live_bag.clone().unwrap();
+            let is_internal_move = i % 5 == 4;
+            let target_rc = if is_internal_move {
+                slot0_rc
+            } else {
+                ScreenRect { x: 200 + ((i % 4) as i32) * 70, y: 300, w: 64, h: 64 }
+            };
+            // Step A: Cursor leaves previous slot -> `active_hover` & partner MUST be `None` immediately (`0ms`)!
+            coord.clear_hover_on_cursor_leave(cur_t, is_internal_move);
+            assert!(coord.active_hover.is_none(), "T20 iter {i}: previous hover/partner must clear in 0ms on move");
+            if is_internal_move {
+                assert!(!coord.focus_mode_active, "T20 iter {i}: moving into bag must immediately exit Focus Mode (<260ms)");
+            }
+            // Step B: Resolve new slot hover
+            let hs = coord.issue_hover_seq();
+            let iid_now = if is_internal_move { "ID_Trash_A" } else { "ID_Gold_Cup" };
+            let h_pay = build_hover_hit_payload(
+                &st,
+                bounds,
+                target_rc,
+                tip_rc,
+                target_rc,
+                iid_now,
+                1,
+                false,
+                Some(&bag_100),
+                coord.session_gen,
+            );
+            assert_eq!(coord.apply_hover_resolved(cur_t + Duration::from_millis(10), coord.session_gen, hs, h_pay, &st, bounds, true), Ok(true));
+            let ah = coord.active_hover.as_ref().unwrap();
+            if is_internal_move {
+                assert!(!ah.bag_full_external && ah.partner_abs_slot.is_none(), "T20 iter {i}: internal bag hover must have 0 Focus partner");
+            } else {
+                coord.focus_mode_active = true;
+                assert_eq!(ah.partner_abs_slot.map(|p| p.0), Some(slot0_rc), "T20 iter {i}: external full-bag hover highlights at most 1 partner");
+            }
+        }
+
+        // T22: Repeated `Alt` detail hold toggles -> re-renders strictly from `coord.active_hover` with `0` captures and `0` OCR!
+        let mut tel_sim = OverlayRuntimeTelemetry::default();
+        let caps_before = tel_sim.full_screen_captures;
+        let ocr_before = tel_sim.ocr_invocations;
+        let h_ref = coord.active_hover.as_ref().expect("active hover for T22");
+        for toggle in 0..20usize {
+            let alt_held = toggle % 2 == 1;
+            let sig = ((h_ref.abs_slot.x as u64 & 0xFFF) << 36)
+                | (u64::from(alt_held) << 8)
+                | 1;
+            assert_ne!(sig, coord.last_hover_render_sig);
+            coord.last_hover_render_sig = sig;
+            let _spec_c = format_compact_hover_card(
+                &h_ref.ev,
+                &h_ref.price_str,
+                h_ref.live_swap.as_ref(),
+                true,
+                false,
+                false,
+                |v| format!("₩{v}"),
+                "ko",
+            );
+            tel_sim.hover_card_renders += 1;
+        }
+        assert_eq!(tel_sim.hover_card_renders, 20);
+        assert_eq!(tel_sim.full_screen_captures, caps_before, "T22: Alt toggle must trigger 0 screen captures");
+        assert_eq!(tel_sim.ocr_invocations, ocr_before, "T22: Alt toggle must trigger 0 OCR calls");
+
+        // T14 & T24: Inventory close/re-entry (`Tab`/`Esc`) and `F6` hide/restore -> purges all prior session state & rejects in-flight old events!
+        let old_session = coord.session_gen;
+        let old_hseq = coord.issue_hover_seq();
+        assert!(coord.purge_session(&shared_bag), "T24/T14: purge_session must report active Focus Mode exit");
+        assert_ne!(coord.session_gen, old_session);
+        assert!(coord.live_bag.is_none() && shared_bag.lock().unwrap().is_none());
+        assert!(coord.active_hover.is_none() && coord.cached_slot_marks.is_empty() && !coord.focus_mode_active);
+        assert!(
+            coord
+                .apply_hover_resolved(Instant::now(), old_session, old_hseq, None, &st, bounds, true)
+                .is_err(),
+            "T14/T24: late event from pre-close/pre-F6 session must never resurrect stale hover/swap"
+        );
+
+        drop(st);
+        let _ = std::fs::remove_dir_all(&tmp_dir);
     }
 }

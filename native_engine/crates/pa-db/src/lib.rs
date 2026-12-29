@@ -14,10 +14,11 @@ pub use game_pack::{
     GameSpec, LauncherConfig, PackRulesSpec, UiThemeSpec, DEFAULT_PORT, LEGACY_DEFAULT_PORT,
 };
 pub use recommend::{
-    evaluate_full_bag_swap, evaluate_full_bag_swap_lang, evaluate_item, evaluate_live_bag_swap_lang,
-    format_compact_hover_card, localize_hover_verdict, localize_tier_badge,
-    strip_redundant_quest_prefixes, CompactHoverCardSpec, CompactHoverTone, EvalInput,
-    FullBagSwapVerdict, ItemEvaluation, LiveBagContext, LiveBagSlotInput, QuestNeedDetail,
+    evaluate_full_bag_swap, evaluate_full_bag_swap_lang, evaluate_item, evaluate_item_with_trust,
+    evaluate_live_bag_swap_lang, format_compact_hover_card, localize_hover_verdict,
+    localize_tier_badge, strip_redundant_quest_prefixes, CompactHoverCardSpec, CompactHoverTone,
+    EvalInput, EvaluationMode, FullBagSwapVerdict, ItemEvaluation, LiveBagContext,
+    LiveBagSlotInput, QuestNeedDetail, StockConfidence, StockTrustContext,
 };
 pub use store::{
     build_item_decision_json, is_valid_raster_image_bytes, normalize_lookup_key,

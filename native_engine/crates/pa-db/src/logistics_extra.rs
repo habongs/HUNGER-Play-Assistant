@@ -281,6 +281,9 @@ impl NativeStore {
              VALUES(?1, ?2, ?3, 1, ?4, datetime('now'))",
             params![pid, qk, new_state, source],
         );
+        if new_state == "completed" && prev_st.as_deref() != Some("completed") {
+            self.mark_quest_items_stash_stale(qk, "quest_completed");
+        }
         self.bump_revision();
         Ok(json!({"ok": true, "batch_id": batch_id, "quest_key": qk, "status": new_state}))
     }
@@ -585,6 +588,15 @@ impl NativeStore {
         }
 
         if !applied.is_empty() {
+            for entry in &applied {
+                if entry.get("after_status").and_then(Value::as_str) == Some("completed")
+                    && entry.get("before_status").and_then(Value::as_str) != Some("completed")
+                {
+                    if let Some(qid) = entry.get("quest_id").and_then(Value::as_str) {
+                        self.mark_quest_items_stash_stale(qid, "quest_completed");
+                    }
+                }
+            }
             self.bump_revision();
         }
         Ok(json!({

@@ -23,6 +23,60 @@ pub struct QuestNeedDetail {
     pub remaining_need: i64,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub enum StockConfidence {
+    /// Observed directly on the current live screen right now (highest trust).
+    LiveRecognized,
+    /// Recently synced or confirmed with zero intervening invalidation events.
+    TrustedRecentSync,
+    /// Older DB sync record after intervening raid, shop, quest, crafting, or session transition events.
+    StaleSyncRecord,
+    /// Never scanned or not observed (`None` is strictly distinct from `Some(0)`).
+    Unscanned,
+    /// Occupied slot exists on screen, but item identity could not be confirmed (`?` / low score / occluded).
+    ItemUnidentified,
+    /// Item identity confirmed, but stack digit badge could not be read reliably (`×?`).
+    QuantityUncertain,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub enum EvaluationMode {
+    /// Raid / Field (`Live Bag First`): prioritizes live bag + trusted safe pocket;
+    /// counts stash ONLY when `stash_confidence` is `TrustedRecentSync` or `LiveRecognized`.
+    RaidLiveBagFirst,
+    /// Town / Stash / Web Dashboard: combines trusted stash + bag comprehensively.
+    TownComprehensive,
+}
+
+#[derive(Clone, Debug)]
+pub struct StockTrustContext {
+    pub mode: EvaluationMode,
+    pub stash_confidence: StockConfidence,
+    pub bag_confidence: StockConfidence,
+    pub safe_pocket_confidence: StockConfidence,
+    pub last_stash_sync_at: Option<String>,
+}
+
+impl StockTrustContext {
+    pub fn from_basic_input(inp: &EvalInput<'_>) -> Self {
+        Self {
+            mode: EvaluationMode::RaidLiveBagFirst,
+            stash_confidence: if inp.stash_qty.is_some() {
+                StockConfidence::TrustedRecentSync
+            } else {
+                StockConfidence::Unscanned
+            },
+            bag_confidence: if inp.bag_qty.is_some() {
+                StockConfidence::LiveRecognized
+            } else {
+                StockConfidence::Unscanned
+            },
+            safe_pocket_confidence: StockConfidence::TrustedRecentSync,
+            last_stash_sync_at: None,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Serialize)]
 pub struct ItemEvaluation {
     pub item_id: String,
@@ -41,7 +95,11 @@ pub struct ItemEvaluation {
     pub unit_price: i64,
     pub best_trader: String,
     pub stash_qty: Option<i64>,
+    pub reference_stash_qty: Option<i64>,
+    pub stash_confidence: StockConfidence,
     pub bag_qty: Option<i64>,
+    pub bag_confidence: StockConfidence,
+    pub last_stash_sync_at: Option<String>,
     pub safe_pocket_qty: i64,
     pub locked: bool,
     pub personal_target: Option<i64>,
@@ -56,11 +114,15 @@ pub struct ItemEvaluation {
 
 #[derive(Clone, Debug, Serialize)]
 pub struct FullBagSwapVerdict {
-    pub action: String, // "swap" | "stack" | "loot_free" | "keep_bag" | "drop_candidate" | "drop_pass" | "no_safe_swap"
+    pub action: String, // "swap" | "stack" | "stack_partial" | "loot_free" | "keep_bag" | "drop_candidate" | "drop_pass" | "no_safe_swap"
     pub replace_item_id: Option<String>,
     pub replace_name_ko: Option<String>,
     pub replace_slot_index: Option<usize>,
     pub merge_slot_index: Option<usize>,
+    pub mergeable_qty: i64,
+    pub overflow_qty: i64,
+    pub multi_stack_merge: bool,
+    pub value_delta_uncertain: bool,
     pub net_value_delta: i64,
     pub label_ko: String,
     pub color_hex: String,
@@ -156,7 +218,15 @@ pub fn format_compact_hover_card(
     lang: &str,
 ) -> CompactHoverCardSpec {
     let l = crate::game_pack::normalize_ui_language(lang);
-    let stash_v = ev.stash_qty.unwrap_or(0).max(0);
+    let stash_trusted = matches!(
+        ev.stash_confidence,
+        StockConfidence::TrustedRecentSync | StockConfidence::LiveRecognized
+    );
+    let stash_v = if in_town_stash || stash_trusted {
+        ev.stash_qty.unwrap_or(0).max(0)
+    } else {
+        0
+    };
     let bag_v = ev.bag_qty.unwrap_or(0).max(0);
     let total_owned = stash_v + bag_v + ev.safe_pocket_qty.max(0);
 
@@ -165,11 +235,34 @@ pub fn format_compact_hover_card(
         if let Some(sv) = live_swap {
             match sv.action.as_str() {
                 "stack" => {
-                    let line1 = match l {
-                        "en" => format!("● Stack Merge (0 slots) · +{price_str}"),
-                        "zh" => format!("● 可叠入已有格 (占0格) · +{price_str}"),
-                        "ja" => format!("● 既存枠へ合流 (0枠) · +{price_str}"),
-                        _ => format!("● 기존 스택 합치기 · +{price_str}"),
+                    let gain_txt = if sv.value_delta_uncertain {
+                        price_str.to_string()
+                    } else {
+                        format_currency(sv.net_value_delta.max(0))
+                    };
+                    let line1 = if sv.multi_stack_merge && sv.mergeable_qty > 0 {
+                        let mq = sv.mergeable_qty;
+                        match l {
+                            "en" => format!("● Split-Stack +{mq} (0 slots) · +{gain_txt}"),
+                            "zh" => format!("● 分摊合入 +{mq} (占0格) · +{gain_txt}"),
+                            "ja" => format!("● 分割合流 +{mq} (0枠) · +{gain_txt}"),
+                            _ => format!("● 복수 스택 +{mq}개 합치기 · +{gain_txt}"),
+                        }
+                    } else if sv.mergeable_qty > 0 {
+                        let mq = sv.mergeable_qty;
+                        match l {
+                            "en" => format!("● Stack +{mq} (0 slots) · +{gain_txt}"),
+                            "zh" => format!("● 合入已有格 +{mq} · +{gain_txt}"),
+                            "ja" => format!("● 既存枠へ +{mq}合流 · +{gain_txt}"),
+                            _ => format!("● 기존 스택 +{mq}개 합치기 · +{gain_txt}"),
+                        }
+                    } else {
+                        match l {
+                            "en" => format!("● Stack Merge (0 slots) · +{gain_txt}"),
+                            "zh" => format!("● 可叠入已有格 (占0格) · +{gain_txt}"),
+                            "ja" => format!("● 既存枠へ合流 (0枠) · +{gain_txt}"),
+                            _ => format!("● 기존 스택 합치기 · +{gain_txt}"),
+                        }
                     };
                     return CompactHoverCardSpec {
                         line1,
@@ -177,6 +270,56 @@ pub fn format_compact_hover_card(
                         line2: None,
                         line2_tone: CompactHoverTone::Muted,
                         border_tone: CompactHoverTone::Positive,
+                    };
+                }
+                "stack_partial" => {
+                    let mq = sv.mergeable_qty.max(0);
+                    let oq = sv.overflow_qty.max(0);
+                    let (line1, line2) = if sv.value_delta_uncertain {
+                        let l1 = match l {
+                            "en" => format!("● Stack room +{mq} · {price_str}"),
+                            "zh" => format!("● 已有格余量 +{mq} · {price_str}"),
+                            "ja" => format!("● 既存枠空き +{mq} · {price_str}"),
+                            _ => format!("● 기존 스택 여유 +{mq}개 · {price_str}"),
+                        };
+                        let l2 = match l {
+                            "en" => "! Verify stack qty".to_string(),
+                            "zh" => "! 需确认堆叠数量".to_string(),
+                            "ja" => "! スタック数確認必要".to_string(),
+                            _ => "! 획득 수량 확인 필요".to_string(),
+                        };
+                        (l1, l2)
+                    } else {
+                        let fit_str = format_currency(sv.net_value_delta.max(0));
+                        let l1 = match l {
+                            "en" => format!("● Merge +{mq} possible · +{fit_str}"),
+                            "zh" => format!("● 可合入 {mq}个 · +{fit_str}"),
+                            "ja" => format!("● {mq}個合流可能 · +{fit_str}"),
+                            _ => format!("● {mq}개 합치기 가능 · +{fit_str}"),
+                        };
+                        let l2 = match l {
+                            "en" => format!("! {oq} no space left"),
+                            "zh" => format!("! 剩余 {oq}个空间不足"),
+                            "ja" => format!("! 残り{oq}個は空き不足"),
+                            _ => format!("! {oq}개 공간 부족"),
+                        };
+                        (l1, l2)
+                    };
+                    if single_line_only {
+                        return CompactHoverCardSpec {
+                            line1: format!("{line1} ({line2})"),
+                            line1_tone: CompactHoverTone::Positive,
+                            line2: None,
+                            line2_tone: CompactHoverTone::Warning,
+                            border_tone: CompactHoverTone::Warning,
+                        };
+                    }
+                    return CompactHoverCardSpec {
+                        line1,
+                        line1_tone: CompactHoverTone::Positive,
+                        line2: Some(line2),
+                        line2_tone: CompactHoverTone::Warning,
+                        border_tone: CompactHoverTone::Warning,
                     };
                 }
                 "swap" => {
@@ -190,10 +333,10 @@ pub fn format_compact_hover_card(
                         }
                     } else if ev.active_quest_unknown {
                         match l {
-                            "en" => format!("! Verify Quest Qty · {price_str}"),
-                            "zh" => format!("! 需确认任务数量 · {price_str}"),
-                            "ja" => format!("! 必要数確認 · {price_str}"),
-                            _ => format!("! 수량 확인 필요 · {price_str}"),
+                            "en" => format!("! Quest Item (Verify Qty) · {price_str}"),
+                            "zh" => format!("! 任务物品 (需确认数量) · {price_str}"),
+                            "ja" => format!("! クエスト品 (数確認) · {price_str}"),
+                            _ => format!("! 퀘스트 필요 (수량 확인) · {price_str}"),
                         }
                     } else {
                         match l {
@@ -211,16 +354,25 @@ pub fn format_compact_hover_card(
                     } else {
                         cand_raw.to_string()
                     };
-                    let delta_str = if sv.net_value_delta >= 0 {
-                        format!("+{}", format_currency(sv.net_value_delta))
+                    let swap_l = if sv.value_delta_uncertain {
+                        match l {
+                            "en" => format!("⇄ Swap → {cand} · Qty ?"),
+                            "zh" => format!("⇄ 替换 → {cand} · 数量待确认"),
+                            "ja" => format!("⇄ 入替 → {cand} · 数確認"),
+                            _ => format!("⇄ 교체 → {cand} · 수량 확인"),
+                        }
                     } else {
-                        format!("-{}", format_currency(-sv.net_value_delta))
-                    };
-                    let swap_l = match l {
-                        "en" => format!("⇄ Swap → {cand} · {delta_str}"),
-                        "zh" => format!("⇄ 替换 → {cand} · {delta_str}"),
-                        "ja" => format!("⇄ 入替 → {cand} · {delta_str}"),
-                        _ => format!("⇄ 교체 → {cand} · {delta_str}"),
+                        let delta_str = if sv.net_value_delta >= 0 {
+                            format!("+{}", format_currency(sv.net_value_delta))
+                        } else {
+                            format!("-{}", format_currency(-sv.net_value_delta))
+                        };
+                        match l {
+                            "en" => format!("⇄ Swap → {cand} · {delta_str}"),
+                            "zh" => format!("⇄ 替换 → {cand} · {delta_str}"),
+                            "ja" => format!("⇄ 入替 → {cand} · {delta_str}"),
+                            _ => format!("⇄ 교체 → {cand} · {delta_str}"),
+                        }
                     };
                     if single_line_only {
                         return CompactHoverCardSpec {
@@ -256,11 +408,20 @@ pub fn format_compact_hover_card(
                             _ => format!("! 가방 포화 · {price_str}"),
                         }
                     };
-                    let hold_l = match l {
-                        "en" => "! Hold · No swappable bag slot".to_string(),
-                        "zh" => "! 保留 · 背包无可替换物品".to_string(),
-                        "ja" => "! 保留 · 入替可能な枠なし".to_string(),
-                        _ => "! 보류 · 교체 가능한 아이템 없음".to_string(),
+                    let hold_l = if sv.value_delta_uncertain {
+                        match l {
+                            "en" => "! Hold · Verify stack quantity".to_string(),
+                            "zh" => "! 暂缓 · 需确认堆叠数量".to_string(),
+                            "ja" => "! 保留 · 数量確認が必要".to_string(),
+                            _ => "! 교체 보류 · 수량 확인 필요".to_string(),
+                        }
+                    } else {
+                        match l {
+                            "en" => "! Hold · No swappable bag slot".to_string(),
+                            "zh" => "! 保留 · 背包无可替换物品".to_string(),
+                            "ja" => "! 保留 · 入替可能な枠なし".to_string(),
+                            _ => "! 보류 · 교체 가능한 아이템 없음".to_string(),
+                        }
                     };
                     if single_line_only {
                         return CompactHoverCardSpec {
@@ -303,23 +464,9 @@ pub fn format_compact_hover_card(
         }
     }
 
-    // 2. Standard Compact Decision Formatting (1-line priority, 2nd line only when context adds high value)
-    if ev.active_quest_unknown {
-        let line1 = match l {
-            "en" => format!("! Verify Qty · Hold disposal · {price_str}"),
-            "zh" => format!("! 数量待确认 · 暂勿处理 · {price_str}"),
-            "ja" => format!("! 数量確認必要 · 処分保留 · {price_str}"),
-            _ => format!("! 수량 확인 필요 · 처분 보류 · {price_str}"),
-        };
-        return CompactHoverCardSpec {
-            line1,
-            line1_tone: CompactHoverTone::Warning,
-            line2: None,
-            line2_tone: CompactHoverTone::Muted,
-            border_tone: CompactHoverTone::Warning,
-        };
-    }
-
+    // 2. Standard Compact Decision Formatting:
+    //    Confirmed shortage (`active_quest_missing > 0`) ALWAYS takes priority over `active_quest_unknown` (`[P0-2]`),
+    //    while unknown quest requirement qty (`active_quest_unknown`) preserves quest importance & blocks disposal!
     if ev.active_quest_missing > 0 {
         let miss = ev.active_quest_missing;
         let req = ev.active_quest_required.max(total_owned + miss);
@@ -335,6 +482,22 @@ pub fn format_compact_hover_card(
             line2: None,
             line2_tone: CompactHoverTone::Muted,
             border_tone: CompactHoverTone::Positive,
+        };
+    }
+
+    if ev.active_quest_unknown {
+        let line1 = match l {
+            "en" => format!("! Verify Qty · Hold disposal · {price_str}"),
+            "zh" => format!("! 数量待确认 · 暂勿处理 · {price_str}"),
+            "ja" => format!("! 数量確認必要 · 処分保留 · {price_str}"),
+            _ => format!("! 수량 확인 필요 · 처분 보류 · {price_str}"),
+        };
+        return CompactHoverCardSpec {
+            line1,
+            line1_tone: CompactHoverTone::Warning,
+            line2: None,
+            line2_tone: CompactHoverTone::Muted,
+            border_tone: CompactHoverTone::Warning,
         };
     }
 
@@ -533,20 +696,52 @@ pub struct EvalInput<'a> {
 }
 
 pub fn evaluate_item(inp: EvalInput<'_>) -> ItemEvaluation {
+    let trust = StockTrustContext::from_basic_input(&inp);
+    evaluate_item_with_trust(inp, trust)
+}
+
+pub fn evaluate_item_with_trust(inp: EvalInput<'_>, trust: StockTrustContext) -> ItemEvaluation {
     let (best_trader, eff_price) = match inp.best_trader_price {
         Some((tr, p)) if p > inp.base_price => (tr, p),
         _ => (String::new(), inp.base_price.max(0)),
     };
 
-    let stash_known = inp.stash_qty.is_some();
-    let stash = inp.stash_qty.unwrap_or(0).max(0);
+    let stash_trusted = matches!(
+        trust.stash_confidence,
+        StockConfidence::TrustedRecentSync | StockConfidence::LiveRecognized
+    );
+    let counted_stash = match trust.mode {
+        EvaluationMode::RaidLiveBagFirst => {
+            if stash_trusted {
+                inp.stash_qty.unwrap_or(0).max(0)
+            } else {
+                0
+            }
+        }
+        EvaluationMode::TownComprehensive => inp.stash_qty.unwrap_or(0).max(0),
+    };
+    let effective_stash_opt = match trust.mode {
+        EvaluationMode::RaidLiveBagFirst if !stash_trusted => None,
+        _ => inp.stash_qty,
+    };
     let bag = inp.bag_qty.unwrap_or(0).max(0);
-    let safe_p = inp.safe_pocket_qty.max(0);
-    let total_owned = stash + bag + safe_p;
+    let safe_p = if matches!(
+        trust.safe_pocket_confidence,
+        StockConfidence::TrustedRecentSync | StockConfidence::LiveRecognized
+    ) {
+        inp.safe_pocket_qty.max(0)
+    } else {
+        0
+    };
+    let total_owned = counted_stash + bag + safe_p;
 
     let active_req: i64 = inp.active_quests.iter().map(|q| q.remaining_need.max(0)).sum();
-    let stock_uncertain = !inp.active_quests.is_empty() && (!stash_known || inp.active_unknown);
-    let active_missing = if active_req > 0 {
+    // `[P0-2]` Separate quest-requirement-quantity uncertainty (`inp.active_unknown`) from unscanned/stale stash!
+    // - Unscanned or stale stash NEVER suppresses `active_missing` or degrades `Q!` into `Q?`.
+    // - When the quest's required count itself is uncertain (`inp.active_unknown == true`), do NOT print a fake exact
+    //   deficit (`active_missing = 0`), preserve quest importance (`quest_uncertain`), and block disposal (`[P0-2.4]`).
+    let quest_req_unknown = !inp.active_quests.is_empty() && inp.active_unknown;
+    let active_missing = if !quest_req_unknown && active_req > 0 {
         (active_req - total_owned).max(0)
     } else {
         0
@@ -582,7 +777,7 @@ pub fn evaluate_item(inp: EvalInput<'_>) -> ItemEvaluation {
     let is_prof = inp.profession_need && !(inp.category.eq_ignore_ascii_case("Recipes") && inp.recipe_known);
 
     let protected_qty = if inp.locked
-        || stock_uncertain
+        || quest_req_unknown
         || is_unlearned_special
         || (inp.protect_prof_mats && is_prof)
     {
@@ -590,25 +785,31 @@ pub fn evaluate_item(inp: EvalInput<'_>) -> ItemEvaluation {
     } else {
         active_req.max(personal_req) + future_req + inp.cosmetic_need_qty.max(0)
     };
+    // Never induce disposal using unverified/stale stash or uncertain stack quantities (`[P0-1]`, `[P0-2]`),
+    // while still recognizing confirmed live-bag surplus (`T08`) even when stash has never been scanned!
+    let verified_owned_for_dispose = (if stash_trusted {
+        inp.stash_qty.unwrap_or(0).max(0)
+    } else {
+        0
+    }) + (if matches!(
+        trust.bag_confidence,
+        StockConfidence::QuantityUncertain | StockConfidence::ItemUnidentified
+    ) {
+        0
+    } else {
+        bag
+    }) + safe_p;
     let safe_dispose_qty = if inp.locked
-        || stock_uncertain
+        || quest_req_unknown
         || is_unlearned_special
         || (inp.protect_prof_mats && is_prof)
     {
         0
     } else {
-        (total_owned - protected_qty).max(0)
+        (verified_owned_for_dispose - protected_qty).max(0)
     };
 
-    let (tier, badge_short, color_hex, headline, action_label) = if !inp.active_quests.is_empty() && stock_uncertain {
-        (
-            "quest_uncertain",
-            "Q?",
-            "#FF6068",
-            format!("{} · 수량 확인 필요", inp.name_ko),
-            "재고/요구량 확인 전 처분 금지".to_string(),
-        )
-    } else if active_missing > 0 {
+    let (tier, badge_short, color_hex, headline, action_label) = if active_missing > 0 {
         (
             "quest_essential",
             "Q!",
@@ -616,8 +817,16 @@ pub fn evaluate_item(inp: EvalInput<'_>) -> ItemEvaluation {
             format!("{} · 필수 획득 (+{}개 부족)", inp.name_ko, active_missing),
             format!("반드시 획득 ({}개 더 필요)", active_missing),
         )
-    } else if active_req > 0 {
-        let bag_note = if bag + safe_p > 0 && stash < active_req {
+    } else if !inp.active_quests.is_empty() && quest_req_unknown {
+        (
+            "quest_uncertain",
+            "Q?",
+            "#FF6068",
+            format!("{} · 수량 확인 필요", inp.name_ko),
+            "요구량/재고 확인 전 처분 금지".to_string(),
+        )
+    } else if !inp.active_quests.is_empty() && active_req > 0 {
+        let bag_note = if bag + safe_p > 0 && counted_stash < active_req {
             " (반출 후 충족)"
         } else {
             ""
@@ -719,15 +928,19 @@ pub fn evaluate_item(inp: EvalInput<'_>) -> ItemEvaluation {
         action_label,
         active_quest_required: active_req,
         active_quest_missing: active_missing,
-        active_quest_unknown: stock_uncertain,
+        active_quest_unknown: quest_req_unknown,
         future_quest_required: future_req,
         future_quest_missing: future_missing,
         protected_qty,
         safe_dispose_qty,
         unit_price: eff_price,
         best_trader,
-        stash_qty: inp.stash_qty,
+        stash_qty: effective_stash_opt,
+        reference_stash_qty: inp.stash_qty,
+        stash_confidence: trust.stash_confidence,
         bag_qty: inp.bag_qty,
+        bag_confidence: trust.bag_confidence,
+        last_stash_sync_at: trust.last_stash_sync_at,
         safe_pocket_qty: safe_p,
         locked: inp.locked,
         personal_target: inp.personal_target,
@@ -1003,13 +1216,64 @@ pub fn localize_hover_verdict(
     (badge, headline, detail)
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LiveBagSlotInput {
     pub slot_index: usize,
     pub item_id: String,
     pub qty: i64,
     pub max_stack: i64,
     pub is_hovered: bool,
+    pub item_unidentified: bool,
+    pub qty_uncertain: bool,
+}
+
+impl LiveBagSlotInput {
+    pub fn identified(
+        slot_index: usize,
+        item_id: impl Into<String>,
+        qty: i64,
+        max_stack: i64,
+        is_hovered: bool,
+    ) -> Self {
+        Self {
+            slot_index,
+            item_id: item_id.into(),
+            qty: qty.max(1),
+            max_stack: max_stack.max(1),
+            is_hovered,
+            item_unidentified: false,
+            qty_uncertain: false,
+        }
+    }
+
+    pub fn unidentified(slot_index: usize, is_hovered: bool) -> Self {
+        Self {
+            slot_index,
+            item_id: String::new(),
+            qty: 1,
+            max_stack: 1,
+            is_hovered,
+            item_unidentified: true,
+            qty_uncertain: false,
+        }
+    }
+
+    pub fn uncertain_qty(
+        slot_index: usize,
+        item_id: impl Into<String>,
+        max_stack: i64,
+        is_hovered: bool,
+    ) -> Self {
+        Self {
+            slot_index,
+            item_id: item_id.into(),
+            qty: 1,
+            max_stack: max_stack.max(1),
+            is_hovered,
+            item_unidentified: false,
+            qty_uncertain: true,
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -1018,16 +1282,18 @@ pub struct LiveBagContext {
     pub used: usize,
     pub hovered_in_bag: bool,
     pub hovered_qty: i64,
+    pub hovered_qty_uncertain: bool,
     pub hovered_max_stack: i64,
     pub slots: Vec<LiveBagSlotInput>,
 }
 
-/// Real-time On-Screen Bag-First Keep / Stack / Swap / Drop Evaluator (`v4.8.6`).
+/// Real-time On-Screen Live-Bag-First Keep / Stack / Swap / Drop Evaluator (`v4.8.18`).
 ///
-/// Works 100% from the live `bag` grid currently visible on screen — ZERO dependency on the
-/// player having scanned their Chateau stash (`stash_qty == None` works cleanly!) and ZERO need
-/// to press `F4 → Shift+F4` mid-raid. Compares true per-slot value (`unit_price * live_qty`)
-/// plus stack-merge opportunity (`qty < max_stack` = 0 extra slots).
+/// - Works 100% from the live `bag` grid currently visible on screen (`0` stash-scan dependency).
+/// - Never double-counts DB bag with live bag; never unprotects required bag items using stale stash records.
+/// - Excludes unidentified (`item_unidentified`) and unreadable-quantity (`qty_uncertain`) bag slots from disposal
+///   without halting recommendations for other valid slots (`[P0-2]`).
+/// - Computes exact single-slot and multi-stack merge capacity, partial merge overflow, and optimal target stack (`[P1-1]`).
 pub fn evaluate_live_bag_swap_lang<F>(
     hovered: &ItemEvaluation,
     live_bag: &LiveBagContext,
@@ -1045,36 +1311,57 @@ where
     let l = crate::game_pack::normalize_ui_language(lang);
     let h_rank = priority_rank_for_swap(hovered);
     let h_qty = live_bag.hovered_qty.max(1);
+    let h_qty_unc = live_bag.hovered_qty_uncertain;
+    let h_max_stack = live_bag.hovered_max_stack.max(1);
     let h_slot_val = hovered.unit_price.saturating_mul(h_qty);
     let h_val_fmt = format_currency(h_slot_val);
     let cap = live_bag.capacity.max(live_bag.used);
     let used = live_bag.used.min(cap);
     let free = cap.saturating_sub(used);
 
-    let is_base_protected_in_bag = |ev: &ItemEvaluation| -> bool {
+    let trusted_stash_for_disposal = |ev: &ItemEvaluation| -> i64 {
+        if matches!(
+            ev.stash_confidence,
+            StockConfidence::TrustedRecentSync | StockConfidence::LiveRecognized
+        ) {
+            ev.stash_qty.unwrap_or(0).max(0)
+        } else {
+            0
+        }
+    };
+
+    // Unconditional non-quantitative protections (locks, unknown quest req count, unlearned blueprints, equipped prof mats)
+    let is_unconditionally_protected = |ev: &ItemEvaluation| -> bool {
         ev.locked
             || ev.active_quest_unknown
-            || ev.active_quest_missing > 0
-            || ev.tier == "protected"
-            || ev.future_quest_missing > 0
-            || ev.is_cosmetic_needed
+            || (ev.tier == "protected" && ev.personal_target.unwrap_or(0) <= 0)
+            || (ev.is_cosmetic_needed && ev.cosmetic_need_qty == 0 && ev.protected_qty > 0)
             || ev.is_profession_needed
     };
 
-    // Sum live on-screen bag quantities per `item_id` so we NEVER drop a `"quest_ready"` / target-protected
-    // stack whose removal would reduce total holdings (`stash + live_bag + safe_pocket`) below `ev.protected_qty`!
+    // Sum live on-screen bag quantities per `item_id` (counting `qty_uncertain` conservatively as `1`
+    // so an unreadable stack NEVER falsely unlocks another required stack for disposal!).
     let mut live_bag_totals: std::collections::HashMap<&str, i64> =
         std::collections::HashMap::with_capacity(live_bag.slots.len());
     for sl in &live_bag.slots {
-        *live_bag_totals.entry(sl.item_id.as_str()).or_insert(0) += sl.qty.max(1);
+        if sl.item_unidentified || sl.item_id.is_empty() {
+            continue;
+        }
+        let add_q = if sl.qty_uncertain { 1 } else { sl.qty.max(1) };
+        *live_bag_totals.entry(sl.item_id.as_str()).or_insert(0) += add_q;
     }
+
     let is_slot_protected_in_bag = |sl: &LiveBagSlotInput, ev: &ItemEvaluation| -> bool {
-        if is_base_protected_in_bag(ev) {
+        if sl.item_unidentified || sl.item_id.is_empty() || sl.qty_uncertain {
+            return true;
+        }
+        if is_unconditionally_protected(ev) {
             return true;
         }
         if ev.protected_qty > 0 {
             let live_b_sum = live_bag_totals.get(sl.item_id.as_str()).copied().unwrap_or(0);
-            let eff_total = ev.stash_qty.unwrap_or(0).max(0) + live_b_sum + ev.safe_pocket_qty.max(0);
+            let eff_total =
+                trusted_stash_for_disposal(ev) + live_b_sum + ev.safe_pocket_qty.max(0);
             if eff_total.saturating_sub(sl.qty.max(1)) < ev.protected_qty {
                 return true;
             }
@@ -1082,20 +1369,40 @@ where
         false
     };
 
-    // Find lowest-priority, lowest true-slot-value safely-droppable slot currently in the LIVE bag
+    let mut any_qty_uncertain_blocked = false;
     let mut worst_other: Option<(&LiveBagSlotInput, &ItemEvaluation, i32, i64)> = None;
     let mut worst_any: Option<(&LiveBagSlotInput, &ItemEvaluation, i32, i64)> = None;
-    let mut merge_slot_idx: Option<usize> = None;
+
+    // Collect partial same-item stacks in the live bag for exact `[P1-1]` stack-merge capacity math!
+    let mut confirmed_partials: Vec<(usize, i64, i64)> = Vec::new(); // (slot_index, cur_qty, rem_cap)
+    let mut has_uncertain_same_item_stack = false;
+
     for sl in &live_bag.slots {
-        let Some(ev) = all_evals.get(&sl.item_id) else { continue };
-        if !live_bag.hovered_in_bag
-            && sl.item_id == hovered.item_id
-            && sl.max_stack > 1
-            && sl.qty.max(1) < sl.max_stack
-            && merge_slot_idx.is_none()
-        {
-            merge_slot_idx = Some(sl.slot_index);
+        if sl.item_unidentified || sl.item_id.is_empty() {
+            continue;
         }
+        let eff_max_for_sl = sl.max_stack.max(h_max_stack);
+        if !live_bag.hovered_in_bag
+            && !sl.is_hovered
+            && sl.item_id == hovered.item_id
+            && eff_max_for_sl > 1
+        {
+            if sl.qty_uncertain {
+                has_uncertain_same_item_stack = true;
+            } else {
+                let cur_q = sl.qty.max(1);
+                if cur_q < eff_max_for_sl {
+                    confirmed_partials.push((sl.slot_index, cur_q, eff_max_for_sl - cur_q));
+                }
+            }
+        }
+        if sl.qty_uncertain {
+            any_qty_uncertain_blocked = true;
+            continue;
+        }
+        let Some(ev) = all_evals.get(&sl.item_id) else {
+            continue;
+        };
         if is_slot_protected_in_bag(sl, ev) {
             continue;
         }
@@ -1125,12 +1432,32 @@ where
 
     // Case A: Hovering an item ALREADY INSIDE your LIVE on-screen bag
     if live_bag.hovered_in_bag {
-        let hov_slot_prot = live_bag
-            .slots
-            .iter()
-            .find(|s| s.is_hovered)
-            .is_some_and(|s| is_slot_protected_in_bag(s, hovered))
-            || is_base_protected_in_bag(hovered);
+        let hov_sl_opt = live_bag.slots.iter().find(|s| s.is_hovered);
+        let hov_qty_unc = h_qty_unc || hov_sl_opt.is_some_and(|s| s.qty_uncertain);
+        if hov_qty_unc && hovered.protected_qty > 0 {
+            let lbl = match l {
+                "en" => format!("Verify stack qty ({used}/{cap}) · Hold disposal"),
+                "zh" => format!("需核对数量 ({used}/{cap}) · 暂勿丢弃"),
+                "ja" => format!("数量確認必要 ({used}/{cap}) · 処分保留"),
+                _ => format!("수량 확인 필요 (가방 {used}/{cap}칸 · 처분 보류)"),
+            };
+            return Some(FullBagSwapVerdict {
+                action: "keep_bag".into(),
+                replace_item_id: None,
+                replace_name_ko: None,
+                replace_slot_index: None,
+                merge_slot_index: None,
+                mergeable_qty: 0,
+                overflow_qty: 0,
+                multi_stack_merge: false,
+                value_delta_uncertain: true,
+                net_value_delta: 0,
+                label_ko: lbl,
+                color_hex: "#FBBF24".into(),
+            });
+        }
+        let hov_slot_prot = hov_sl_opt.is_some_and(|s| is_slot_protected_in_bag(s, hovered))
+            || is_unconditionally_protected(hovered);
         if hov_slot_prot {
             let lbl = match l {
                 "en" => format!("Keep in Bag ({used}/{cap}) · Quest/Material protected"),
@@ -1144,31 +1471,42 @@ where
                 replace_name_ko: None,
                 replace_slot_index: None,
                 merge_slot_index: None,
+                mergeable_qty: 0,
+                overflow_qty: 0,
+                multi_stack_merge: false,
+                value_delta_uncertain: false,
                 net_value_delta: 0,
                 label_ko: lbl,
                 color_hex: "#53F291".into(),
             });
         }
-        let is_cheapest_drop = worst_any
-            .is_some_and(|(wsl, _, wrk, wval)| wsl.is_hovered || (h_rank <= wrk && h_slot_val <= wval));
-        if is_cheapest_drop {
-            let hov_idx = live_bag.slots.iter().find(|s| s.is_hovered).map(|s| s.slot_index);
-            let lbl = match l {
-                "en" => format!("Top Drop Candidate (lowest bag slot {h_val_fmt} · {used}/{cap})"),
-                "zh" => format!("优先丢弃候选（背包最低格 {h_val_fmt} · {used}/{cap}）"),
-                "ja" => format!("処分候補1位（バッグ最安枠 {h_val_fmt} · {used}/{cap}）"),
-                _ => format!("버리기 1순위 후보 (현재 가방 최저가 {h_val_fmt} · {used}/{cap}칸)"),
-            };
-            return Some(FullBagSwapVerdict {
-                action: "drop_candidate".into(),
-                replace_item_id: Some(hovered.item_id.clone()),
-                replace_name_ko: name_lookup.get(&hovered.item_id).cloned(),
-                replace_slot_index: hov_idx,
-                merge_slot_index: None,
-                net_value_delta: 0,
-                label_ko: lbl,
-                color_hex: "#FBBF24".into(),
+        if !hov_qty_unc {
+            let is_cheapest_drop = worst_any.is_some_and(|(wsl, _, wrk, wval)| {
+                wsl.is_hovered || (h_rank <= wrk && h_slot_val <= wval)
             });
+            if is_cheapest_drop {
+                let hov_idx = hov_sl_opt.map(|s| s.slot_index);
+                let lbl = match l {
+                    "en" => format!("Top Drop Candidate (lowest bag slot {h_val_fmt} · {used}/{cap})"),
+                    "zh" => format!("优先丢弃候选（背包最低格 {h_val_fmt} · {used}/{cap}）"),
+                    "ja" => format!("処分候補1位（バッグ最安枠 {h_val_fmt} · {used}/{cap}）"),
+                    _ => format!("버리기 1순위 후보 (현재 가방 최저가 {h_val_fmt} · {used}/{cap}칸)"),
+                };
+                return Some(FullBagSwapVerdict {
+                    action: "drop_candidate".into(),
+                    replace_item_id: Some(hovered.item_id.clone()),
+                    replace_name_ko: name_lookup.get(&hovered.item_id).cloned(),
+                    replace_slot_index: hov_idx,
+                    merge_slot_index: None,
+                    mergeable_qty: 0,
+                    overflow_qty: 0,
+                    multi_stack_merge: false,
+                    value_delta_uncertain: false,
+                    net_value_delta: 0,
+                    label_ko: lbl,
+                    color_hex: "#FBBF24".into(),
+                });
+            }
         }
         if let Some((csl, _, _, cval)) = worst_other {
             let cname = name_lookup
@@ -1188,7 +1526,11 @@ where
                 replace_name_ko: Some(cname),
                 replace_slot_index: Some(csl.slot_index),
                 merge_slot_index: None,
-                net_value_delta: h_slot_val - cval,
+                mergeable_qty: 0,
+                overflow_qty: 0,
+                multi_stack_merge: false,
+                value_delta_uncertain: hov_qty_unc,
+                net_value_delta: if hov_qty_unc { 0 } else { h_slot_val - cval },
                 label_ko: lbl,
                 color_hex: "#94A3B8".into(),
             });
@@ -1205,6 +1547,10 @@ where
             replace_name_ko: None,
             replace_slot_index: None,
             merge_slot_index: None,
+            mergeable_qty: 0,
+            overflow_qty: 0,
+            multi_stack_merge: false,
+            value_delta_uncertain: hov_qty_unc,
             net_value_delta: 0,
             label_ko: lbl,
             color_hex: "#94A3B8".into(),
@@ -1212,26 +1558,151 @@ where
     }
 
     // Case B: Hovering an item OUTSIDE your live bag (field crate / corpse / shop / stash)
-    if let Some(m_idx) = merge_slot_idx {
+    // `[P1-1]` Exact single-slot & multi-stack merge capacity calculation:
+    let total_merge_cap: i64 = confirmed_partials.iter().map(|&(_, _, rem)| rem).sum();
+    // Prefer a single stack that can absorb the ENTIRE `h_qty` (`rem >= h_qty`, Example 3 / `T18`);
+    // otherwise pick the stack with the LARGEST remaining capacity (`max(rem)`, Example 2 / `T18`).
+    let best_merge_slot: Option<(usize, i64, i64)> = if !h_qty_unc {
+        confirmed_partials
+            .iter()
+            .copied()
+            .filter(|&(_, _, rem)| rem >= h_qty)
+            .min_by_key(|&(sidx, _, rem)| (rem, sidx))
+            .or_else(|| {
+                confirmed_partials
+                    .iter()
+                    .copied()
+                    .max_by(|a, b| a.2.cmp(&b.2).then_with(|| b.0.cmp(&a.0)))
+            })
+    } else {
+        confirmed_partials
+            .iter()
+            .copied()
+            .max_by(|a, b| a.2.cmp(&b.2).then_with(|| b.0.cmp(&a.0)))
+    };
+
+    if let Some((m_idx, _, best_rem)) = best_merge_slot {
+        if h_qty_unc {
+            if free == 0 {
+                let lbl = match l {
+                    "en" => format!("Stack room +{total_merge_cap} available (verify stack qty)"),
+                    "zh" => format!("已有格可再叠 +{total_merge_cap} 个（需确认拾取数量）"),
+                    "ja" => format!("既存枠に +{total_merge_cap}個合流可（拾得数の確認必要）"),
+                    _ => format!("기존 스택 여유 +{total_merge_cap}개 (획득 수량 확인 필요)"),
+                };
+                return Some(FullBagSwapVerdict {
+                    action: "stack_partial".into(),
+                    replace_item_id: None,
+                    replace_name_ko: None,
+                    replace_slot_index: None,
+                    merge_slot_index: Some(m_idx),
+                    mergeable_qty: total_merge_cap,
+                    overflow_qty: 0,
+                    multi_stack_merge: confirmed_partials.len() > 1,
+                    value_delta_uncertain: true,
+                    net_value_delta: 0,
+                    label_ko: lbl,
+                    color_hex: "#FBBF24".into(),
+                });
+            }
+        } else if best_rem >= h_qty {
+            // Single target stack absorbs 100% of `h_qty` (`0` extra slots!)
+            let lbl = match l {
+                "en" => format!("Stack +{h_qty} into existing bag slot (0 extra slots · +{h_val_fmt})"),
+                "zh" => format!("可叠入背包已有格 +{h_qty}（不占新格 · +{h_val_fmt}）"),
+                "ja" => format!("既存バッグ枠に +{h_qty}個スタック可（追加枠0 · +{h_val_fmt}）"),
+                _ => format!("기존 가방 스택에 +{h_qty}개 합치기 가능 (칸 소모 0 · +{h_val_fmt})"),
+            };
+            return Some(FullBagSwapVerdict {
+                action: "stack".into(),
+                replace_item_id: None,
+                replace_name_ko: None,
+                replace_slot_index: None,
+                merge_slot_index: Some(m_idx),
+                mergeable_qty: h_qty,
+                overflow_qty: 0,
+                multi_stack_merge: false,
+                value_delta_uncertain: false,
+                net_value_delta: h_slot_val,
+                label_ko: lbl,
+                color_hex: "#53F291".into(),
+            });
+        } else if total_merge_cap >= h_qty {
+            // Multiple partial stacks together absorb 100% of `h_qty` (`Example 2` / `T18`!)
+            let lbl = match l {
+                "en" => format!("Split-stack +{h_qty} across existing stacks (cap {total_merge_cap} · +{h_val_fmt})"),
+                "zh" => format!("可分摊合入多个已有格 +{h_qty}（总余量 {total_merge_cap} · +{h_val_fmt}）"),
+                "ja" => format!("複数既存枠へ +{h_qty}個分割合流可（空き計{total_merge_cap} · +{h_val_fmt}）"),
+                _ => format!("복수 스택 분배 합치기 가능 (+{h_qty}개 수용 · 잔여 용량 {total_merge_cap} · +{h_val_fmt})"),
+            };
+            return Some(FullBagSwapVerdict {
+                action: "stack".into(),
+                replace_item_id: None,
+                replace_name_ko: None,
+                replace_slot_index: None,
+                merge_slot_index: Some(m_idx),
+                mergeable_qty: h_qty,
+                overflow_qty: 0,
+                multi_stack_merge: true,
+                value_delta_uncertain: false,
+                net_value_delta: h_slot_val,
+                label_ko: lbl,
+                color_hex: "#53F291".into(),
+            });
+        } else if free == 0 {
+            // Partial merge only (`0 < total_merge_cap < h_qty` and `free == 0` — `Example 1` / `T17`!):
+            // Only `total_merge_cap` units actually fit without dropping anything!
+            let fit_qty = total_merge_cap;
+            let over_qty = h_qty - fit_qty;
+            let fit_val = hovered.unit_price.saturating_mul(fit_qty);
+            let fit_fmt = format_currency(fit_val);
+            let lbl = match l {
+                "en" => format!("Merge +{fit_qty} possible / {over_qty} no space (+{fit_fmt})"),
+                "zh" => format!("可合入 {fit_qty} 个 / {over_qty} 个空间不足 (+{fit_fmt})"),
+                "ja" => format!("{fit_qty}個合流可能 / 残り{over_qty}個は空き不足 (+{fit_fmt})"),
+                _ => format!("{fit_qty}개 합치기 가능 / {over_qty}개 공간 부족 (+{fit_fmt})"),
+            };
+            return Some(FullBagSwapVerdict {
+                action: "stack_partial".into(),
+                replace_item_id: None,
+                replace_name_ko: None,
+                replace_slot_index: None,
+                merge_slot_index: Some(m_idx),
+                mergeable_qty: fit_qty,
+                overflow_qty: over_qty,
+                multi_stack_merge: confirmed_partials.len() > 1,
+                value_delta_uncertain: false,
+                net_value_delta: fit_val,
+                label_ko: lbl,
+                color_hex: "#FBBF24".into(),
+            });
+        }
+    } else if free == 0 && has_uncertain_same_item_stack {
         let lbl = match l {
-            "en" => format!("Stack into existing bag slot (0 extra slots · +{h_val_fmt})"),
-            "zh" => format!("可堆叠进背包已有格（不占新格 · +{h_val_fmt}）"),
-            "ja" => format!("既存バッグ枠にスタック可（追加枠0 · +{h_val_fmt}）"),
-            _ => format!("기존 가방 스택에 합치기 가능 (칸 소모 0 · +{h_val_fmt})"),
+            "en" => "Existing stack qty unreadable · Verify before swap/merge".to_string(),
+            "zh" => "背包同物品数量未识别 · 请核对后再替换/合并".to_string(),
+            "ja" => "バッグ内同アイテムの数未確認 · 確認後に判断".to_string(),
+            _ => "동일 아이템 스택 수량 미확인 · 확인 후 합치기/교체 권장".to_string(),
         };
         return Some(FullBagSwapVerdict {
-            action: "stack".into(),
+            action: "no_safe_swap".into(),
             replace_item_id: None,
             replace_name_ko: None,
             replace_slot_index: None,
-            merge_slot_index: Some(m_idx),
-            net_value_delta: h_slot_val,
+            merge_slot_index: None,
+            mergeable_qty: 0,
+            overflow_qty: 0,
+            multi_stack_merge: false,
+            value_delta_uncertain: true,
+            net_value_delta: 0,
             label_ko: lbl,
-            color_hex: "#53F291".into(),
+            color_hex: "#FBBF24".into(),
         });
     }
 
     if free > 0 {
+        let val_unc = h_qty_unc;
+        let net_v = if val_unc { 0 } else { h_slot_val };
         if h_rank >= 48 {
             let lbl = match l {
                 "en" => format!("Loot! {free} bag slots free ({used}/{cap})"),
@@ -1245,7 +1716,11 @@ where
                 replace_name_ko: None,
                 replace_slot_index: None,
                 merge_slot_index: None,
-                net_value_delta: h_slot_val,
+                mergeable_qty: 0,
+                overflow_qty: 0,
+                multi_stack_merge: false,
+                value_delta_uncertain: val_unc,
+                net_value_delta: net_v,
                 label_ko: lbl,
                 color_hex: "#53F291".into(),
             });
@@ -1262,7 +1737,11 @@ where
             replace_name_ko: None,
             replace_slot_index: None,
             merge_slot_index: None,
-            net_value_delta: h_slot_val,
+            mergeable_qty: 0,
+            overflow_qty: 0,
+            multi_stack_merge: false,
+            value_delta_uncertain: val_unc,
+            net_value_delta: net_v,
             label_ko: lbl,
             color_hex: "#94A3B8".into(),
         });
@@ -1313,16 +1792,25 @@ where
                     _ => "보호 우선",
                 }
             };
-            let delta_txt = if delta >= 0 {
-                format!("+{}", format_currency(delta))
+            let lbl = if h_qty_unc {
+                match l {
+                    "en" => format!("Swap: drop '{cand_name}' ({c_val_fmt}) → Loot ({reason_tag} · verify qty)"),
+                    "zh" => format!("替换推荐：丢 '{cand_name}'({c_val_fmt}) 拿此物 ({reason_tag} · 数量待确认)"),
+                    "ja" => format!("入替推奨：'{cand_name}'({c_val_fmt}) を捨てて回収 ({reason_tag} · 数確認)"),
+                    _ => format!("교체 추천: 가방 '{cand_name}'({c_val_fmt}) 버리고 획득 ({reason_tag} · 수량 확인)"),
+                }
             } else {
-                format!("-{}", format_currency(-delta))
-            };
-            let lbl = match l {
-                "en" => format!("Swap: drop '{cand_name}' ({c_val_fmt}) → Loot ({reason_tag} · {delta_txt})"),
-                "zh" => format!("替换推荐：丢 '{cand_name}'({c_val_fmt}) 拿此物 ({reason_tag} · {delta_txt})"),
-                "ja" => format!("入替推奨：'{cand_name}'({c_val_fmt}) を捨てて回収 ({reason_tag} · {delta_txt})"),
-                _ => format!("교체 추천: 가방 '{cand_name}'({c_val_fmt}) 버리고 획득 ({reason_tag} · {delta_txt})"),
+                let delta_txt = if delta >= 0 {
+                    format!("+{}", format_currency(delta))
+                } else {
+                    format!("-{}", format_currency(-delta))
+                };
+                match l {
+                    "en" => format!("Swap: drop '{cand_name}' ({c_val_fmt}) → Loot ({reason_tag} · {delta_txt})"),
+                    "zh" => format!("替换推荐：丢 '{cand_name}'({c_val_fmt}) 拿此物 ({reason_tag} · {delta_txt})"),
+                    "ja" => format!("入替推奨：'{cand_name}'({c_val_fmt}) を捨てて回収 ({reason_tag} · {delta_txt})"),
+                    _ => format!("교체 추천: 가방 '{cand_name}'({c_val_fmt}) 버리고 획득 ({reason_tag} · {delta_txt})"),
+                }
             };
             return Some(FullBagSwapVerdict {
                 action: "swap".into(),
@@ -1330,9 +1818,36 @@ where
                 replace_name_ko: Some(cand_name),
                 replace_slot_index: Some(csl.slot_index),
                 merge_slot_index: None,
-                net_value_delta: delta,
+                mergeable_qty: 0,
+                overflow_qty: 0,
+                multi_stack_merge: false,
+                value_delta_uncertain: h_qty_unc,
+                net_value_delta: if h_qty_unc { 0 } else { delta },
                 label_ko: lbl,
                 color_hex: "#53F291".into(),
+            });
+        }
+        // `[P0-2.3]` / `T19`: Never recommend a purely economic value swap when hovered stack quantity is uncertain!
+        if h_qty_unc {
+            let lbl = match l {
+                "en" => "Stack qty unreadable · Economic swap held".to_string(),
+                "zh" => "堆叠数量未识别 · 暂不计算替换收益".to_string(),
+                "ja" => "スタック数未確認 · 経済入替を保留".to_string(),
+                _ => "스택 수량 확인 필요 · 교체 이익 산출 보류".to_string(),
+            };
+            return Some(FullBagSwapVerdict {
+                action: "no_safe_swap".into(),
+                replace_item_id: None,
+                replace_name_ko: None,
+                replace_slot_index: None,
+                merge_slot_index: None,
+                mergeable_qty: 0,
+                overflow_qty: 0,
+                multi_stack_merge: false,
+                value_delta_uncertain: true,
+                net_value_delta: 0,
+                label_ko: lbl,
+                color_hex: "#FBBF24".into(),
             });
         }
         if h_rank >= c_rank && delta > 0 {
@@ -1349,6 +1864,10 @@ where
                 replace_name_ko: Some(cand_name),
                 replace_slot_index: Some(csl.slot_index),
                 merge_slot_index: None,
+                mergeable_qty: 0,
+                overflow_qty: 0,
+                multi_stack_merge: false,
+                value_delta_uncertain: false,
                 net_value_delta: delta,
                 label_ko: lbl,
                 color_hex: "#53B4FF".into(),
@@ -1366,18 +1885,22 @@ where
             replace_name_ko: None,
             replace_slot_index: None,
             merge_slot_index: None,
+            mergeable_qty: 0,
+            overflow_qty: 0,
+            multi_stack_merge: false,
+            value_delta_uncertain: false,
             net_value_delta: delta,
             label_ko: lbl,
             color_hex: "#94A3B8".into(),
         });
     }
 
-    if h_rank >= 58 {
+    if any_qty_uncertain_blocked {
         let lbl = match l {
-            "en" => format!("Bag full of protected items ({used}/{cap}) · Decide manually"),
-            "zh" => format!("背包全是保护/必需品 ({used}/{cap}) · 请手动斟酌"),
-            "ja" => format!("バッグ内は保護品のみ ({used}/{cap}) · 手動判断"),
-            _ => format!("가방 전체 보호·필수품 ({used}/{cap}칸) · 직접 교체 판단 필요"),
+            "en" => format!("Bag stack qty unreadable ({used}/{cap}) · Swap held"),
+            "zh" => format!("背包部分数量未识别 ({used}/{cap}) · 暂缓替换"),
+            "ja" => format!("バッグ内一部数量未確認 ({used}/{cap}) · 入替保留"),
+            _ => format!("가방 일부 수량 확인 필요 ({used}/{cap}칸) · 교체 보류"),
         };
         return Some(FullBagSwapVerdict {
             action: "no_safe_swap".into(),
@@ -1385,26 +1908,47 @@ where
             replace_name_ko: None,
             replace_slot_index: None,
             merge_slot_index: None,
+            mergeable_qty: 0,
+            overflow_qty: 0,
+            multi_stack_merge: false,
+            value_delta_uncertain: true,
             net_value_delta: 0,
             label_ko: lbl,
             color_hex: "#FBBF24".into(),
         });
     }
-    let lbl = match l {
-        "en" => format!("Bag full of protected items ({used}/{cap}) · Skip"),
-        "zh" => format!("背包全是保护品 ({used}/{cap}) · 建议跳过"),
-        "ja" => format!("バッグ内は保護品のみ ({used}/{cap}) · スルー推奨"),
-        _ => format!("가방 전체 보호품 ({used}/{cap}칸) · 패스 권장"),
+
+    // `[P0-2.5]`: Every occupied slot in the full bag is protected or unidentifiable (`worst_other.is_none()`):
+    // Never fabricate a candidate and never mislabel an all-protected bag as "bag item has higher value" (`drop_pass`);
+    // emit `no_safe_swap` (`! 보류 · 교체 가능한 아이템 없음`) cleanly!
+    let lbl = if h_rank >= 58 {
+        match l {
+            "en" => format!("Bag full of protected items ({used}/{cap}) · No swappable slot"),
+            "zh" => format!("背包全是保护/必需品 ({used}/{cap}) · 无可替换物品"),
+            "ja" => format!("バッグ内は保護品のみ ({used}/{cap}) · 入替可能な枠なし"),
+            _ => format!("가방 전체 보호·필수품 ({used}/{cap}칸) · 교체 가능한 아이템 없음"),
+        }
+    } else {
+        match l {
+            "en" => format!("All bag slots protected ({used}/{cap}) · Hold swap"),
+            "zh" => format!("背包全为保护物品 ({used}/{cap}) · 暂缓替换"),
+            "ja" => format!("バッグ全枠が保護対象 ({used}/{cap}) · 入替保留"),
+            _ => format!("가방 전체 보호 대상 ({used}/{cap}칸) · 교체 가능한 아이템 없음"),
+        }
     };
     Some(FullBagSwapVerdict {
-        action: "drop_pass".into(),
+        action: "no_safe_swap".into(),
         replace_item_id: None,
         replace_name_ko: None,
         replace_slot_index: None,
         merge_slot_index: None,
+        mergeable_qty: 0,
+        overflow_qty: 0,
+        multi_stack_merge: false,
+        value_delta_uncertain: false,
         net_value_delta: 0,
         label_ko: lbl,
-        color_hex: "#94A3B8".into(),
+        color_hex: "#FBBF24".into(),
     })
 }
 
@@ -1524,6 +2068,10 @@ where
                 replace_name_ko: Some(cand_name),
                 replace_slot_index: None,
                 merge_slot_index: None,
+                mergeable_qty: 0,
+                overflow_qty: 0,
+                multi_stack_merge: false,
+                value_delta_uncertain: false,
                 net_value_delta: delta,
                 label_ko: lbl,
                 color_hex: "#53F291".into(),
@@ -1543,6 +2091,10 @@ where
                 replace_name_ko: Some(cand_name),
                 replace_slot_index: None,
                 merge_slot_index: None,
+                mergeable_qty: 0,
+                overflow_qty: 0,
+                multi_stack_merge: false,
+                value_delta_uncertain: false,
                 net_value_delta: delta,
                 label_ko: lbl,
                 color_hex: "#53B4FF".into(),
@@ -1569,6 +2121,10 @@ where
             replace_name_ko: None,
             replace_slot_index: None,
             merge_slot_index: None,
+            mergeable_qty: 0,
+            overflow_qty: 0,
+            multi_stack_merge: false,
+            value_delta_uncertain: false,
             net_value_delta: delta,
             label_ko: stash_msg,
             color_hex: "#94A3B8".into(),
@@ -1589,6 +2145,10 @@ where
                 replace_name_ko: None,
                 replace_slot_index: None,
                 merge_slot_index: None,
+                mergeable_qty: 0,
+                overflow_qty: 0,
+                multi_stack_merge: false,
+                value_delta_uncertain: false,
                 net_value_delta: 0,
                 label_ko: lbl.into(),
                 color_hex: "#FBBF24".into(),
@@ -1615,6 +2175,10 @@ where
             replace_name_ko: None,
             replace_slot_index: None,
             merge_slot_index: None,
+            mergeable_qty: 0,
+            overflow_qty: 0,
+            multi_stack_merge: false,
+            value_delta_uncertain: false,
             net_value_delta: 0,
             label_ko: lbl,
             color_hex: "#94A3B8".into(),
@@ -1653,6 +2217,10 @@ where
             replace_name_ko: None,
             replace_slot_index: None,
             merge_slot_index: None,
+            mergeable_qty: 0,
+            overflow_qty: 0,
+            multi_stack_merge: false,
+            value_delta_uncertain: false,
             net_value_delta: 0,
             label_ko: lbl,
             color_hex: "#94A3B8".into(),
@@ -1807,10 +2375,11 @@ mod i18n_tests {
             used: 18,
             hovered_in_bag: false,
             hovered_qty: 1,
+            hovered_qty_uncertain: false,
             hovered_max_stack: 1,
             slots: vec![
-                LiveBagSlotInput { slot_index: 0, item_id: "ID_Herb".into(), qty: 5, max_stack: 10, is_hovered: false },
-                LiveBagSlotInput { slot_index: 1, item_id: "ID_Scrap".into(), qty: 1, max_stack: 5, is_hovered: false },
+                LiveBagSlotInput::identified(0, "ID_Herb", 5, 10, false),
+                LiveBagSlotInput::identified(1, "ID_Scrap", 1, 5, false),
             ],
         };
         let sv = evaluate_live_bag_swap_lang(&ev_good, &bag_full, &evals, &names, |v| format!("{v}동"), "ko")
@@ -1838,10 +2407,11 @@ mod i18n_tests {
             used: 18,
             hovered_in_bag: true,
             hovered_qty: 1,
+            hovered_qty_uncertain: false,
             hovered_max_stack: 5,
             slots: vec![
-                LiveBagSlotInput { slot_index: 0, item_id: "ID_Herb".into(), qty: 5, max_stack: 10, is_hovered: false },
-                LiveBagSlotInput { slot_index: 1, item_id: "ID_Scrap".into(), qty: 1, max_stack: 5, is_hovered: true },
+                LiveBagSlotInput::identified(0, "ID_Herb", 5, 10, false),
+                LiveBagSlotInput::identified(1, "ID_Scrap", 1, 5, true),
             ],
         };
         let sv_drop = evaluate_live_bag_swap_lang(&ev_cheap, &bag_inside, &evals, &names, |v| format!("{v}동"), "ko")
@@ -1954,11 +2524,12 @@ mod i18n_tests {
             used: 20,
             hovered_in_bag: false,
             hovered_qty: 1,
+            hovered_qty_uncertain: false,
             hovered_max_stack: 5,
             slots: vec![
-                LiveBagSlotInput { slot_index: 3, item_id: "ID_Cloth".into(), qty: 5, max_stack: 10, is_hovered: false },
-                LiveBagSlotInput { slot_index: 7, item_id: "ID_ReadyTight".into(), qty: 4, max_stack: 10, is_hovered: false },
-                LiveBagSlotInput { slot_index: 11, item_id: "ID_Cloth".into(), qty: 2, max_stack: 10, is_hovered: false },
+                LiveBagSlotInput::identified(3, "ID_Cloth", 5, 10, false),
+                LiveBagSlotInput::identified(7, "ID_ReadyTight", 4, 10, false),
+                LiveBagSlotInput::identified(11, "ID_Cloth", 2, 10, false),
             ],
         };
         let sv_dup = evaluate_live_bag_swap_lang(&ev_flour_need, &bag_dup, &evals, &names, |v| format!("₩{v}"), "ko")
@@ -1980,11 +2551,12 @@ mod i18n_tests {
             used: 20,
             hovered_in_bag: false,
             hovered_qty: 1,
+            hovered_qty_uncertain: false,
             hovered_max_stack: 5,
             slots: vec![
-                LiveBagSlotInput { slot_index: 2, item_id: "ID_ReadyTight".into(), qty: 4, max_stack: 10, is_hovered: false },
-                LiveBagSlotInput { slot_index: 5, item_id: "ID_Locked".into(), qty: 1, max_stack: 1, is_hovered: false },
-                LiveBagSlotInput { slot_index: 9, item_id: "ID_Unk".into(), qty: 1, max_stack: 5, is_hovered: false },
+                LiveBagSlotInput::identified(2, "ID_ReadyTight", 4, 10, false),
+                LiveBagSlotInput::identified(5, "ID_Locked", 1, 1, false),
+                LiveBagSlotInput::identified(9, "ID_Unk", 1, 5, false),
             ],
         };
         let sv_hold = evaluate_live_bag_swap_lang(
@@ -2006,10 +2578,11 @@ mod i18n_tests {
             used: 20,
             hovered_in_bag: false,
             hovered_qty: 1,
+            hovered_qty_uncertain: false,
             hovered_max_stack: 5,
             slots: vec![
-                LiveBagSlotInput { slot_index: 2, item_id: "ID_ReadyTight".into(), qty: 4, max_stack: 10, is_hovered: false },
-                LiveBagSlotInput { slot_index: 8, item_id: "ID_ReadySurplus".into(), qty: 2, max_stack: 10, is_hovered: false },
+                LiveBagSlotInput::identified(2, "ID_ReadyTight", 4, 10, false),
+                LiveBagSlotInput::identified(8, "ID_ReadySurplus", 2, 10, false),
             ],
         };
         let sv_surplus = evaluate_live_bag_swap_lang(
@@ -2126,5 +2699,441 @@ mod i18n_tests {
             "zh",
         );
         assert!(c_fut_zh.line1.contains("后续需 3个"));
+    }
+
+    #[test]
+    fn test_v4818_repro_unscanned_stash_partial_stack_and_multistack_bugs() {
+        // Pre-fix reproduction test verifying exact v4.8.17 failure modes on T01, T17, T18:
+        let ev_unscanned_quest = evaluate_item(EvalInput {
+            item_id: "ID_QuestGrain",
+            name_ko: "밀가루",
+            category: "Provisions",
+            base_price: 120,
+            best_trader_price: None,
+            stash_qty: None, // T01: User NEVER scanned stash!
+            bag_qty: Some(1), // Live bag has 1/4
+            safe_pocket_qty: 0,
+            locked: false,
+            personal_target: None,
+            recipe_known: false,
+            active_quests: vec![QuestNeedDetail {
+                quest_id: "Q_Main".into(),
+                title_ko: "보급".into(),
+                status: "in_progress".into(),
+                required_qty: 4,
+                submitted_qty: 0,
+                remaining_need: 4,
+            }],
+            active_unknown: false,
+            future_quests: Vec::new(),
+            cosmetic_need_qty: 0,
+            cosmetic_blueprint: false,
+            cosmetic_note: String::new(),
+            profession_need: false,
+            profession_note: String::new(),
+            protect_prof_mats: true,
+            high_price: 500,
+        });
+        // T01: Must recommend acquiring +3 (`quest_essential`), NOT block as `quest_uncertain`!
+        assert_eq!(ev_unscanned_quest.tier, "quest_essential", "T01 failed: unscanned stash degraded active shortage to {}", ev_unscanned_quest.tier);
+    }
+
+    #[test]
+    fn test_v4818_repro_t17_t18_stack_merge_bugs() {
+        // T17 & T18: Stack capacity & best target stack selection
+        let ev_herb = evaluate_item(EvalInput {
+            item_id: "ID_Herb",
+            name_ko: "약초",
+            category: "Materials",
+            base_price: 100,
+            best_trader_price: None,
+            stash_qty: None,
+            bag_qty: None,
+            safe_pocket_qty: 0,
+            locked: false,
+            personal_target: None,
+            recipe_known: false,
+            active_quests: Vec::new(),
+            active_unknown: false,
+            future_quests: Vec::new(),
+            cosmetic_need_qty: 0,
+            cosmetic_blueprint: false,
+            cosmetic_note: String::new(),
+            profession_need: false,
+            profession_note: String::new(),
+            protect_prof_mats: true,
+            high_price: 500,
+        });
+        let mut evals = std::collections::HashMap::new();
+        evals.insert("ID_Herb".into(), ev_herb.clone());
+        let names: std::collections::HashMap<String, String> = [("ID_Herb".into(), "약초".into())].into_iter().collect();
+
+        // T18 (Example 3): Slot 0 has 9/10 (cap 1), Slot 1 has 5/10 (cap 5), hovered_qty = 3 -> MUST pick Slot 1!
+        let bag_t18 = LiveBagContext {
+            capacity: 2,
+            used: 2,
+            hovered_in_bag: false,
+            hovered_qty: 3,
+            hovered_qty_uncertain: false,
+            hovered_max_stack: 10,
+            slots: vec![
+                LiveBagSlotInput::identified(0, "ID_Herb", 9, 10, false),
+                LiveBagSlotInput::identified(1, "ID_Herb", 5, 10, false),
+            ],
+        };
+        let sv_t18 = evaluate_live_bag_swap_lang(&ev_herb, &bag_t18, &evals, &names, |v| format!("₩{v}"), "ko").unwrap();
+        assert_eq!(sv_t18.action, "stack");
+        assert_eq!(sv_t18.merge_slot_index, Some(1), "T18 failed: picked {:?} instead of full-fit slot 1", sv_t18.merge_slot_index);
+        assert_eq!(sv_t18.mergeable_qty, 3);
+        assert_eq!(sv_t18.overflow_qty, 0);
+        assert!(!sv_t18.multi_stack_merge);
+
+        // T18 (Example 2): Slot 0 has 9/10 (cap 1), Slot 1 has 7/10 (cap 3), hovered_qty = 4, free = 0 -> total cap 4!
+        let bag_t18_split = LiveBagContext {
+            capacity: 2,
+            used: 2,
+            hovered_in_bag: false,
+            hovered_qty: 4,
+            hovered_qty_uncertain: false,
+            hovered_max_stack: 10,
+            slots: vec![
+                LiveBagSlotInput::identified(0, "ID_Herb", 9, 10, false),
+                LiveBagSlotInput::identified(1, "ID_Herb", 7, 10, false),
+            ],
+        };
+        let sv_t18_split = evaluate_live_bag_swap_lang(&ev_herb, &bag_t18_split, &evals, &names, |v| format!("₩{v}"), "ko").unwrap();
+        assert_eq!(sv_t18_split.action, "stack");
+        assert!(sv_t18_split.multi_stack_merge);
+        assert_eq!(sv_t18_split.merge_slot_index, Some(1), "Should highlight largest-room partial stack first");
+        assert_eq!(sv_t18_split.mergeable_qty, 4);
+        assert_eq!(sv_t18_split.overflow_qty, 0);
+        assert_eq!(sv_t18_split.net_value_delta, 400);
+
+        // T17 (Example 1): Slot 0 has 9/10 (cap 1), hovered_qty = 3, free = 0 -> only 1 unit fits (economic gain = 100, NOT 300!)
+        let bag_t17 = LiveBagContext {
+            capacity: 1,
+            used: 1,
+            hovered_in_bag: false,
+            hovered_qty: 3,
+            hovered_qty_uncertain: false,
+            hovered_max_stack: 10,
+            slots: vec![
+                LiveBagSlotInput::identified(0, "ID_Herb", 9, 10, false),
+            ],
+        };
+        let sv_t17 = evaluate_live_bag_swap_lang(&ev_herb, &bag_t17, &evals, &names, |v| format!("₩{v}"), "ko").unwrap();
+        assert_eq!(sv_t17.action, "stack_partial");
+        assert_eq!(sv_t17.mergeable_qty, 1);
+        assert_eq!(sv_t17.overflow_qty, 2);
+        assert_eq!(sv_t17.net_value_delta, 100, "T17 failed: over-counted partial stack economic gain as {}", sv_t17.net_value_delta);
+        assert!(sv_t17.label_ko.contains("1개 합치기 가능") && sv_t17.label_ko.contains("2개 공간 부족"));
+    }
+
+    #[test]
+    fn test_v4818_t01_to_t08_and_t19_live_bag_first_and_uncertainty_safety() {
+        let active_q = |req: i64| -> Vec<QuestNeedDetail> {
+            vec![QuestNeedDetail {
+                quest_id: "Q_Main".into(),
+                title_ko: "보급 의뢰".into(),
+                status: "in_progress".into(),
+                required_qty: req,
+                submitted_qty: 0,
+                remaining_need: req,
+            }]
+        };
+
+        // T01: Unscanned stash (`None`) + live bag quest shortage (`1/4`) -> normal acquire recommendation (`quest_essential`, `+3`)
+        let ev_t01 = evaluate_item_with_trust(
+            EvalInput {
+                item_id: "ID_Grain",
+                name_ko: "곡물",
+                category: "Provisions",
+                base_price: 120,
+                best_trader_price: None,
+                stash_qty: None,
+                bag_qty: Some(1),
+                safe_pocket_qty: 0,
+                locked: false,
+                personal_target: None,
+                recipe_known: false,
+                active_quests: active_q(4),
+                active_unknown: false,
+                future_quests: Vec::new(),
+                cosmetic_need_qty: 0,
+                cosmetic_blueprint: false,
+                cosmetic_note: String::new(),
+                profession_need: false,
+                profession_note: String::new(),
+                protect_prof_mats: true,
+                high_price: 500,
+            },
+            StockTrustContext {
+                mode: EvaluationMode::RaidLiveBagFirst,
+                stash_confidence: StockConfidence::Unscanned,
+                bag_confidence: StockConfidence::LiveRecognized,
+                safe_pocket_confidence: StockConfidence::TrustedRecentSync,
+                last_stash_sync_at: None,
+            },
+        );
+        assert_eq!(ev_t01.tier, "quest_essential");
+        assert_eq!(ev_t01.active_quest_missing, 3);
+        assert!(!ev_t01.active_quest_unknown);
+        let c_t01 = format_compact_hover_card(&ev_t01, "₩120", None, false, false, false, |v| format!("₩{v}"), "ko");
+        assert!(c_t01.line1.contains("획득 +3 필요"));
+
+        // T02: Stale stash record claims `6` (>= 4), but live bag only has `1` -> MUST keep raid acquire recommendation (`+3`) & protect live bag!
+        let ev_t02 = evaluate_item_with_trust(
+            EvalInput {
+                item_id: "ID_Grain",
+                name_ko: "곡물",
+                category: "Provisions",
+                base_price: 120,
+                best_trader_price: None,
+                stash_qty: Some(6),
+                bag_qty: Some(1),
+                safe_pocket_qty: 0,
+                locked: false,
+                personal_target: None,
+                recipe_known: false,
+                active_quests: active_q(4),
+                active_unknown: false,
+                future_quests: Vec::new(),
+                cosmetic_need_qty: 0,
+                cosmetic_blueprint: false,
+                cosmetic_note: String::new(),
+                profession_need: false,
+                profession_note: String::new(),
+                protect_prof_mats: true,
+                high_price: 500,
+            },
+            StockTrustContext {
+                mode: EvaluationMode::RaidLiveBagFirst,
+                stash_confidence: StockConfidence::StaleSyncRecord,
+                bag_confidence: StockConfidence::LiveRecognized,
+                safe_pocket_confidence: StockConfidence::TrustedRecentSync,
+                last_stash_sync_at: Some("2026-12-28 19:00:00".into()),
+            },
+        );
+        assert_eq!(ev_t02.tier, "quest_essential");
+        assert_eq!(ev_t02.active_quest_missing, 3);
+        assert_eq!(ev_t02.stash_qty, None, "Raid mode must not expose stale stash as confirmed stash");
+        assert_eq!(ev_t02.reference_stash_qty, Some(6), "Reference stash preserved for Alt detail card");
+        assert_eq!(ev_t02.safe_dispose_qty, 0, "Stale stash must never unlock disposal");
+
+        // T03: Trusted recent stash (`3`) + live bag (`1`) = `4/4` -> removes unnecessary acquire recommendation (`quest_ready`)
+        let ev_t03 = evaluate_item_with_trust(
+            EvalInput {
+                item_id: "ID_Grain",
+                name_ko: "곡물",
+                category: "Provisions",
+                base_price: 120,
+                best_trader_price: None,
+                stash_qty: Some(3),
+                bag_qty: Some(1),
+                safe_pocket_qty: 0,
+                locked: false,
+                personal_target: None,
+                recipe_known: false,
+                active_quests: active_q(4),
+                active_unknown: false,
+                future_quests: Vec::new(),
+                cosmetic_need_qty: 0,
+                cosmetic_blueprint: false,
+                cosmetic_note: String::new(),
+                profession_need: false,
+                profession_note: String::new(),
+                protect_prof_mats: true,
+                high_price: 500,
+            },
+            StockTrustContext {
+                mode: EvaluationMode::RaidLiveBagFirst,
+                stash_confidence: StockConfidence::TrustedRecentSync,
+                bag_confidence: StockConfidence::LiveRecognized,
+                safe_pocket_confidence: StockConfidence::TrustedRecentSync,
+                last_stash_sync_at: Some("2026-12-29 15:00:00".into()),
+            },
+        );
+        assert_eq!(ev_t03.tier, "quest_ready");
+        assert_eq!(ev_t03.active_quest_missing, 0);
+        let c_t03 = format_compact_hover_card(&ev_t03, "₩120", None, false, false, false, |v| format!("₩{v}"), "ko");
+        assert!(c_t03.line1.contains("확보 완료 4/4"));
+
+        // T05, T06, T07, T08, T19 in full-bag swap evaluator:
+        let ev_scrap = evaluate_item(EvalInput {
+            item_id: "ID_Scrap",
+            name_ko: "고철",
+            category: "Materials",
+            base_price: 40,
+            best_trader_price: None,
+            stash_qty: None,
+            bag_qty: Some(1),
+            safe_pocket_qty: 0,
+            locked: false,
+            personal_target: None,
+            recipe_known: false,
+            active_quests: Vec::new(),
+            active_unknown: false,
+            future_quests: Vec::new(),
+            cosmetic_need_qty: 0,
+            cosmetic_blueprint: false,
+            cosmetic_note: String::new(),
+            profession_need: false,
+            profession_note: String::new(),
+            protect_prof_mats: true,
+            high_price: 500,
+        });
+        let ev_loot = evaluate_item(EvalInput {
+            item_id: "ID_Silver",
+            name_ko: "은잔",
+            category: "Valuables",
+            base_price: 380,
+            best_trader_price: None,
+            stash_qty: None,
+            bag_qty: Some(0),
+            safe_pocket_qty: 0,
+            locked: false,
+            personal_target: None,
+            recipe_known: false,
+            active_quests: Vec::new(),
+            active_unknown: false,
+            future_quests: Vec::new(),
+            cosmetic_need_qty: 0,
+            cosmetic_blueprint: false,
+            cosmetic_note: String::new(),
+            profession_need: false,
+            profession_note: String::new(),
+            protect_prof_mats: true,
+            high_price: 300,
+        });
+        let ev_q_surplus = evaluate_item_with_trust(
+            EvalInput {
+                item_id: "ID_Grain",
+                name_ko: "곡물",
+                category: "Provisions",
+                base_price: 60,
+                best_trader_price: None,
+                stash_qty: None,
+                bag_qty: Some(6), // Two stacks in live bag: 4 + 2 = 6 (req 4 -> surplus 2!)
+                safe_pocket_qty: 0,
+                locked: false,
+                personal_target: None,
+                recipe_known: false,
+                active_quests: active_q(4),
+                active_unknown: false,
+                future_quests: Vec::new(),
+                cosmetic_need_qty: 0,
+                cosmetic_blueprint: false,
+                cosmetic_note: String::new(),
+                profession_need: false,
+                profession_note: String::new(),
+                protect_prof_mats: true,
+                high_price: 500,
+            },
+            StockTrustContext {
+                mode: EvaluationMode::RaidLiveBagFirst,
+                stash_confidence: StockConfidence::Unscanned,
+                bag_confidence: StockConfidence::LiveRecognized,
+                safe_pocket_confidence: StockConfidence::TrustedRecentSync,
+                last_stash_sync_at: None,
+            },
+        );
+        assert_eq!(ev_q_surplus.safe_dispose_qty, 2, "T08: 6 in live bag vs 4 required must yield 2 confirmed surplus");
+
+        let mut evals = std::collections::HashMap::new();
+        evals.insert("ID_Scrap".into(), ev_scrap.clone());
+        evals.insert("ID_Silver".into(), ev_loot.clone());
+        evals.insert("ID_Grain".into(), ev_t02.clone()); // Stale stash 6, live bag 1/4 -> protected!
+        let names: std::collections::HashMap<String, String> = [
+            ("ID_Scrap".into(), "고철".into()),
+            ("ID_Silver".into(), "은잔".into()),
+            ("ID_Grain".into(), "곡물".into()),
+        ]
+        .into_iter()
+        .collect();
+
+        // T05 & T06: Unscanned/stale stash + 100% full bag + Slot 0 unidentified (`?`) + Slot 1 quest item (`1/4`, stale stash=6) + Slot 2 scrap (`₩40`)
+        // -> Slot 0 (`?`) excluded, Slot 1 protected (stale stash ignored!), Slot 2 recommended cleanly!
+        let bag_t06 = LiveBagContext {
+            capacity: 3,
+            used: 3,
+            hovered_in_bag: false,
+            hovered_qty: 1,
+            hovered_qty_uncertain: false,
+            hovered_max_stack: 1,
+            slots: vec![
+                LiveBagSlotInput::unidentified(0, false),
+                LiveBagSlotInput::identified(1, "ID_Grain", 1, 10, false),
+                LiveBagSlotInput::identified(2, "ID_Scrap", 1, 5, false),
+            ],
+        };
+        let sv_t06 = evaluate_live_bag_swap_lang(&ev_loot, &bag_t06, &evals, &names, |v| format!("₩{v}"), "ko").unwrap();
+        assert_eq!(sv_t06.action, "swap");
+        assert_eq!(sv_t06.replace_slot_index, Some(2));
+
+        // T07: Live bag holds ONLY essential quest count (`4/4` in bag, stale stash=6 ignored) -> NEVER recommends swapping quest item!
+        let bag_t07 = LiveBagContext {
+            capacity: 2,
+            used: 2,
+            hovered_in_bag: false,
+            hovered_qty: 1,
+            hovered_qty_uncertain: false,
+            hovered_max_stack: 1,
+            slots: vec![
+                LiveBagSlotInput::unidentified(0, false),
+                LiveBagSlotInput::identified(1, "ID_Grain", 4, 10, false),
+            ],
+        };
+        let sv_t07 = evaluate_live_bag_swap_lang(&ev_loot, &bag_t07, &evals, &names, |v| format!("₩{v}"), "ko").unwrap();
+        assert_ne!(sv_t07.action, "swap", "T07: must never swap essential quest count or unidentified slot");
+        assert_eq!(sv_t07.replace_slot_index, None);
+
+        // T08: Multiple stacks of quest item exceeding required 4 (`Slot 0 = 4`, `Slot 1 = 2`, total `6 > 4`)
+        // -> Slot 0 (`4`) is protected (dropping it leaves `2 < 4`), while surplus Slot 1 (`2`, `₩120`) IS safely swappable for `은잔` (`₩380`)!
+        let mut evals_t08 = evals.clone();
+        evals_t08.insert("ID_Grain".into(), ev_q_surplus);
+        let bag_t08 = LiveBagContext {
+            capacity: 2,
+            used: 2,
+            hovered_in_bag: false,
+            hovered_qty: 1,
+            hovered_qty_uncertain: false,
+            hovered_max_stack: 1,
+            slots: vec![
+                LiveBagSlotInput::identified(0, "ID_Grain", 4, 10, false),
+                LiveBagSlotInput::identified(1, "ID_Grain", 2, 10, false),
+            ],
+        };
+        let sv_t08 = evaluate_live_bag_swap_lang(&ev_loot, &bag_t08, &evals_t08, &names, |v| format!("₩{v}"), "ko").unwrap();
+        assert_eq!(sv_t08.action, "swap");
+        assert_eq!(sv_t08.replace_slot_index, Some(1), "T08: must pick surplus stack (slot 1), preserving required 4 in slot 0");
+        assert_eq!(sv_t08.net_value_delta, 380 - 120);
+
+        // T19: Stack quantity OCR failure (`qty_uncertain`) -> blocks disposal of uncertain bag slot AND suppresses fake exact economic swap profit!
+        let bag_t19_bag_unc = LiveBagContext {
+            capacity: 1,
+            used: 1,
+            hovered_in_bag: false,
+            hovered_qty: 1,
+            hovered_qty_uncertain: false,
+            hovered_max_stack: 1,
+            slots: vec![LiveBagSlotInput::uncertain_qty(0, "ID_Scrap", 10, false)],
+        };
+        let sv_t19_a = evaluate_live_bag_swap_lang(&ev_loot, &bag_t19_bag_unc, &evals, &names, |v| format!("₩{v}"), "ko").unwrap();
+        assert_eq!(sv_t19_a.action, "no_safe_swap", "T19: uncertain bag stack qty must hold disposal");
+        assert!(sv_t19_a.value_delta_uncertain);
+
+        let bag_t19_hov_unc = LiveBagContext {
+            capacity: 1,
+            used: 1,
+            hovered_in_bag: false,
+            hovered_qty: 1,
+            hovered_qty_uncertain: true, // Hovered external stack has unreadable digit!
+            hovered_max_stack: 10,
+            slots: vec![LiveBagSlotInput::identified(0, "ID_Scrap", 2, 10, false)],
+        };
+        let sv_t19_b = evaluate_live_bag_swap_lang(&ev_loot, &bag_t19_hov_unc, &evals, &names, |v| format!("₩{v}"), "ko").unwrap();
+        assert_eq!(sv_t19_b.action, "no_safe_swap", "T19: uncertain hovered stack qty must not emit fake exact profit swap");
+        assert!(sv_t19_b.value_delta_uncertain);
+        assert_eq!(sv_t19_b.net_value_delta, 0);
     }
 }

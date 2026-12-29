@@ -693,6 +693,68 @@ pub fn read_slot_quantity(patch_bgr: &[u8], w: usize, h: usize) -> (Option<i64>,
     (qty, marker)
 }
 
+/// Read slot stack quantity while explicitly distinguishing:
+/// - confirmed single item (`max_stack <= 1` or clean bottom-right corner without digit badge -> `(Some(1), false, "")`)
+/// - confirmed multi-stack digit (`(Some(N), false, "")`)
+/// - unreadable/uncertain stack badge (`max_stack > 1` and bottom-right white digit strokes exist with dark shadow
+///   contrast, yet glyph decoding failed -> `(None, true, "qty_uncertain")` — NEVER silently coerced to confirmed `1`!).
+pub fn read_slot_quantity_with_uncertainty(
+    patch_bgr: &[u8],
+    w: usize,
+    h: usize,
+    max_stack: i64,
+) -> (Option<i64>, bool, String) {
+    if max_stack <= 1 {
+        return (Some(1), false, String::new());
+    }
+    let (parsed, marker) = read_slot_quantity(patch_bgr, w, h);
+    if !marker.is_empty() {
+        // Equipment capacity / counter badge, not a stack count
+        return (Some(1), false, marker);
+    }
+    if let Some(q) = parsed {
+        return (Some(q.max(1)), false, String::new());
+    }
+    if w < 24 || h < 24 || patch_bgr.len() < w * h * 3 {
+        return (None, true, "qty_uncertain".to_string());
+    }
+    let canon = if w == 80 && h == 80 {
+        patch_bgr[..80 * 80 * 3].to_vec()
+    } else {
+        resize_bgr_area(patch_bgr, w, h, 80, 80)
+    };
+    let mut white_stroke_px = 0usize;
+    for v in 60..76usize {
+        for u in 56..76usize {
+            let o = (v * 80 + u) * 3;
+            let min_c = canon[o].min(canon[o + 1]).min(canon[o + 2]);
+            let max_c = canon[o].max(canon[o + 1]).max(canon[o + 2]);
+            if min_c >= 145 && max_c.saturating_sub(min_c) <= 42 {
+                // Verify dark outline/shadow neighbor typical of HUD quantity digits (prevents bright artwork false-positives)
+                let mut has_dark_neighbor = false;
+                for (du, dv) in [(-2i32, 0), (2, 0), (0, -2), (0, 2)] {
+                    let nu = (u as i32 + du).clamp(0, 79) as usize;
+                    let nv = (v as i32 + dv).clamp(0, 79) as usize;
+                    let no = (nv * 80 + nu) * 3;
+                    let nl = ((canon[no] as u32 + canon[no + 1] as u32 + canon[no + 2] as u32) / 3) as u8;
+                    if nl <= 78 {
+                        has_dark_neighbor = true;
+                        break;
+                    }
+                }
+                if has_dark_neighbor {
+                    white_stroke_px += 1;
+                }
+            }
+        }
+    }
+    if white_stroke_px >= 9 {
+        (None, true, "qty_uncertain".to_string())
+    } else {
+        (Some(1), false, String::new())
+    }
+}
+
 // ======================================================================================
 // Fast Pure-Rust Full-Screen Inventory Slot Lattice Detector (`stash`, `weapon_locker`, `bag`, `field_container`, `shop`)
 // ======================================================================================
@@ -2580,5 +2642,55 @@ mod tests {
                 println!("DIAG_SAMPLE idx={idx} res={tw}x{th} screen={} occ={occ_n} ok={ok_n} r0_y={r0}", g.screen_type);
             }
         }
+    }
+
+    #[test]
+    fn test_read_slot_quantity_with_uncertainty_distinguishes_single_vs_unreadable_badge() {
+        let sw = 80usize;
+        let sh = 80usize;
+        // 1) Clean 1x item slot (bright icon in center, dark clean bottom-right corner) -> confirmed `1`, `uncertain == false`
+        let mut single_bgr = vec![24u8; sw * sh * 3];
+        for y in 20..52 {
+            for x in 20..52 {
+                let o = (y * sw + x) * 3;
+                single_bgr[o] = 70;
+                single_bgr[o + 1] = 150;
+                single_bgr[o + 2] = 190;
+            }
+        }
+        let (q1, unc1, note1) = read_slot_quantity_with_uncertainty(&single_bgr, sw, sh, 10);
+        assert_eq!(q1, Some(1));
+        assert!(!unc1, "Clean 1x slot without bottom-right digit strokes must not be uncertain ({note1})");
+
+        // 2) Stackable slot (`max_stack = 10`) with a garbled/blurred white digit badge + dark outline in bottom-right
+        //    that fails digit template threshold -> MUST return `(None, true, "qty_uncertain")` instead of fake `Some(1)`!
+        let mut garbled_bgr = single_bgr.clone();
+        // Dark outline halo around bottom-right badge
+        for y in 58..76 {
+            for x in 52..76 {
+                let o = (y * sw + x) * 3;
+                garbled_bgr[o] = 8;
+                garbled_bgr[o + 1] = 8;
+                garbled_bgr[o + 2] = 8;
+            }
+        }
+        // Unreadable blurred white smudge (`>= 12` bright neutral pixels, non-digit geometry)
+        for (dx, dy) in [
+            (56, 62), (57, 62), (58, 63), (61, 63), (62, 64), (65, 65),
+            (57, 68), (60, 68), (63, 68), (66, 68), (59, 71), (64, 71), (67, 70), (68, 64),
+        ] {
+            let o = (dy * sw + dx) * 3;
+            garbled_bgr[o] = 236;
+            garbled_bgr[o + 1] = 238;
+            garbled_bgr[o + 2] = 240;
+        }
+        let (qg, uncg, noteg) = read_slot_quantity_with_uncertainty(&garbled_bgr, sw, sh, 10);
+        assert_eq!(qg, None);
+        assert!(uncg, "Garbled bottom-right stack badge on stackable item must flag qty_uncertain, got {noteg}");
+
+        // 3) Non-stackable equipment (`max_stack = 1`) -> always confirmed `1`, never `qty_uncertain`
+        let (q_eq, unc_eq, _) = read_slot_quantity_with_uncertainty(&garbled_bgr, sw, sh, 1);
+        assert_eq!(q_eq, Some(1));
+        assert!(!unc_eq);
     }
 }

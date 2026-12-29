@@ -16,10 +16,11 @@ use crate::game_pack::{
     discover_game_packs, load_launcher_config, save_launcher_config, GameDataBundle, GameSpec,
 };
 use crate::recommend::{
-    evaluate_item, localize_hover_verdict, EvalInput, ItemEvaluation, QuestNeedDetail,
+    evaluate_item_with_trust, localize_hover_verdict, EvalInput, EvaluationMode, ItemEvaluation,
+    QuestNeedDetail, StockConfidence, StockTrustContext,
 };
 
-pub const ENGINE_VERSION: &str = "4.8.17-native";
+pub const ENGINE_VERSION: &str = "4.8.18-native";
 pub const FEEDBACK_EMAIL: &str = "gasigogi14@gmail.com";
 pub const FEEDBACK_DISCORD: &str = "thirty30.";
 
@@ -213,11 +214,19 @@ pub fn parse_nullable_qty_field(
 
 pub(crate) struct EvalSharedContext {
     pub stock_map: HashMap<(String, String), i64>,
+    pub stash_updated_map: HashMap<String, String>,
+    pub stash_source_map: HashMap<String, String>,
+    pub item_sync_seq_map: HashMap<String, u64>,
+    pub global_stale_floor: u64,
+    pub item_stale_floor_map: HashMap<String, u64>,
+    pub latest_raid_seen: Option<String>,
+    pub item_consumed_after_map: HashMap<String, String>,
     pub safe_map: HashMap<String, i64>,
     pub pref_map: HashMap<String, (Option<i64>, bool, bool)>,
     pub quest_status: HashMap<String, String>,
     pub passed_preds: HashSet<String>,
     pub obj_submitted: HashMap<(String, String), i64>,
+    pub obj_required_map: HashMap<(String, String), i64>,
     pub trader_map: HashMap<String, (String, i64)>,
     pub equipped_profs: HashMap<String, i64>,
     pub prof_recipe_prefixes: Vec<(String, String, String, Vec<String>)>,
@@ -326,6 +335,10 @@ pub fn build_item_decision_json(ev: &ItemEvaluation) -> Value {
         "total_if_extracted": total_if_extracted,
         "at_risk_if_died": bag,
         "shortage_if_died": shortage_if_died,
+        "reference_stash_qty": ev.reference_stash_qty,
+        "stash_confidence": ev.stash_confidence,
+        "bag_confidence": ev.bag_confidence,
+        "last_stash_sync_at": ev.last_stash_sync_at,
     })
 }
 
@@ -516,17 +529,16 @@ pub fn split_bilingual_smart_rust(raw: &str) -> (String, Option<String>, bool) {
     (s.to_string(), None, false)
 }
 
-fn parse_quest_tag_entry(raw_tag: &str) -> (String, i64) {
+fn parse_quest_tag_entry(raw_tag: &str) -> (String, Option<i64>) {
     let trimmed = raw_tag.trim();
     if let Some(pos) = trimmed.rfind('×') {
         let q = trimmed[..pos].trim().to_string();
-        let num = trimmed[pos + '×'.len_utf8()..]
-            .trim()
-            .parse::<i64>()
-            .unwrap_or(1);
-        return (q, num.max(1));
+        if let Ok(num) = trimmed[pos + '×'.len_utf8()..].trim().parse::<i64>() {
+            return (q, Some(num.max(1)));
+        }
+        return (q, None);
     }
-    (trimmed.to_string(), 1)
+    (trimmed.to_string(), None)
 }
 
 impl NativeStore {
@@ -2109,19 +2121,32 @@ impl NativeStore {
         let high_price = self.high_price_threshold();
         let protect_prof_mats = self.get_setting("overlay.protect_prof_mats.v1", "1") != "0";
 
-        // 1. Stock map (`stash`, `bag`) + safe_pocket JSON
+        // 1. Stock map (`stash`, `bag`) + timestamps/sources + safe_pocket JSON + event-driven stash trust
         let mut stock_map: HashMap<(String, String), i64> = HashMap::new();
+        let mut stash_updated_map: HashMap<String, String> = HashMap::new();
+        let mut stash_source_map: HashMap<String, String> = HashMap::new();
         if let Ok(mut stmt) = self.conn.prepare(
-            "SELECT item_id, location, owned_qty FROM HA_StashInventory WHERE profile_id=?1",
+            "SELECT item_id, location, owned_qty, COALESCE(updated_at, ''), COALESCE(source, '')
+             FROM HA_StashInventory WHERE profile_id=?1",
         ) {
             if let Ok(rows) = stmt.query_map(params![pid], |r| {
                 Ok((
                     r.get::<_, String>(0)?,
                     r.get::<_, String>(1)?,
                     r.get::<_, i64>(2)?,
+                    r.get::<_, String>(3)?,
+                    r.get::<_, String>(4)?,
                 ))
             }) {
-                for (iid, loc, qty) in rows.flatten() {
+                for (iid, loc, qty, upd, src) in rows.flatten() {
+                    if loc == "stash" {
+                        if !upd.is_empty() {
+                            stash_updated_map.insert(iid.clone(), upd);
+                        }
+                        if !src.is_empty() {
+                            stash_source_map.insert(iid.clone(), src);
+                        }
+                    }
                     stock_map.insert((iid, loc), qty);
                 }
             }
@@ -2129,6 +2154,70 @@ impl NativeStore {
         let safe_json = self.get_setting(&format!("stash.safe_pocket.p{pid}.v1"), "{}");
         let safe_map: HashMap<String, i64> =
             serde_json::from_str(&safe_json).unwrap_or_default();
+        let item_sync_seq_map: HashMap<String, u64> = serde_json::from_str(&self.get_setting(
+            &format!("stash.item_sync_seq.p{pid}.v1"),
+            "{}",
+        ))
+        .unwrap_or_default();
+        let global_stale_floor: u64 = self
+            .get_setting(&format!("stash.stale_floor.p{pid}.v1"), "0")
+            .trim()
+            .parse::<u64>()
+            .unwrap_or(0);
+        let item_stale_floor_map: HashMap<String, u64> = serde_json::from_str(&self.get_setting(
+            &format!("stash.item_stale_floor.p{pid}.v1"),
+            "{}",
+        ))
+        .unwrap_or_default();
+        let latest_raid_seen: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT MAX(seen) FROM HA_raids WHERE profile_id=?1",
+                params![pid],
+                |r| r.get::<_, Option<String>>(0),
+            )
+            .ok()
+            .flatten()
+            .filter(|s| !s.trim().is_empty());
+
+        let mut item_consumed_after_map: HashMap<String, String> = HashMap::new();
+        let mut bump_consumed_ts = |iid: String, ts: String| {
+            if iid.is_empty() || ts.is_empty() {
+                return;
+            }
+            let entry = item_consumed_after_map.entry(iid).or_default();
+            if ts > *entry {
+                *entry = ts;
+            }
+        };
+        if let Ok(mut stmt) = self.conn.prepare(
+            "SELECT o.item_id, COALESCE(u.updated_at, '')
+             FROM HA_UserObjectiveProgress u
+             JOIN HA_QuestObjective o ON o.objective_id = u.objective_id
+             WHERE u.profile_id=?1 AND COALESCE(u.submitted_qty, 0) > 0 AND o.item_id IS NOT NULL AND o.item_id != ''",
+        ) {
+            if let Ok(rows) = stmt.query_map(params![pid], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+            }) {
+                for (iid, ts) in rows.flatten() {
+                    bump_consumed_ts(iid, ts);
+                }
+            }
+        }
+        if let Ok(mut stmt) = self.conn.prepare(
+            "SELECT r.item_id, COALESCE(s.updated_at, '')
+             FROM HA_CosmeticRequirement r
+             JOIN HA_CosmeticSchema s ON s.schema_id = r.schema_id
+             WHERE s.status IN ('crafted', 'owned') AND r.item_id IS NOT NULL AND r.item_id != ''",
+        ) {
+            if let Ok(rows) = stmt.query_map([], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+            }) {
+                for (iid, ts) in rows.flatten() {
+                    bump_consumed_ts(iid, ts);
+                }
+            }
+        }
 
         // 2. Preferences (`custom_target_qty`, `locked`, `recipe_known`)
         let mut pref_map: HashMap<String, (Option<i64>, bool, bool)> = HashMap::new();
@@ -2152,14 +2241,34 @@ impl NativeStore {
 
         // 3. Quest progress & passed predecessors
         let mut quest_status: HashMap<String, String> = HashMap::new();
+        let mut completed_quest_ts: HashMap<String, String> = HashMap::new();
         if let Ok(mut stmt) = self.conn.prepare(
-            "SELECT quest_id, status FROM HA_UserQuestProgress WHERE profile_id=?1",
+            "SELECT quest_id, status, COALESCE(updated_at, '') FROM HA_UserQuestProgress WHERE profile_id=?1",
         ) {
             if let Ok(rows) = stmt.query_map(params![pid], |r| {
-                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                ))
             }) {
-                for (qid, st) in rows.flatten() {
+                for (qid, st, upd) in rows.flatten() {
+                    if st == "completed" && !upd.is_empty() {
+                        completed_quest_ts.insert(qid.clone(), upd);
+                    }
                     quest_status.insert(qid, st);
+                }
+            }
+        }
+        if !completed_quest_ts.is_empty() {
+            for item in &self.cached_items {
+                if let Ok(tags) = serde_json::from_str::<Vec<String>>(&item.quests_raw) {
+                    for raw_t in tags {
+                        let (q_key, _) = parse_quest_tag_entry(&raw_t);
+                        if let Some(ts) = completed_quest_ts.get(&q_key) {
+                            bump_consumed_ts(item.id.clone(), ts.clone());
+                        }
+                    }
                 }
             }
         }
@@ -2167,8 +2276,9 @@ impl NativeStore {
 
         // Objective submitted/required overrides
         let mut obj_submitted: HashMap<(String, String), i64> = HashMap::new();
+        let mut obj_required_map: HashMap<(String, String), i64> = HashMap::new();
         if let Ok(mut stmt) = self.conn.prepare(
-            "SELECT o.quest_id, o.item_id, COALESCE(u.submitted_qty, 0)
+            "SELECT o.quest_id, o.item_id, COALESCE(u.submitted_qty, 0), COALESCE(u.required_qty, o.required_qty, 0)
              FROM HA_QuestObjective o
              LEFT JOIN HA_UserObjectiveProgress u
                ON u.profile_id=?1 AND u.objective_id=o.objective_id
@@ -2179,10 +2289,14 @@ impl NativeStore {
                     r.get::<_, String>(0)?,
                     r.get::<_, String>(1)?,
                     r.get::<_, i64>(2)?,
+                    r.get::<_, i64>(3)?,
                 ))
             }) {
-                for (qid, iid, sub) in rows.flatten() {
-                    *obj_submitted.entry((qid, iid)).or_insert(0) += sub.max(0);
+                for (qid, iid, sub, req) in rows.flatten() {
+                    *obj_submitted.entry((qid.clone(), iid.clone())).or_insert(0) += sub.max(0);
+                    if req > 0 {
+                        *obj_required_map.entry((qid, iid)).or_insert(0) += req;
+                    }
                 }
             }
         }
@@ -2489,11 +2603,19 @@ impl NativeStore {
 
         EvalSharedContext {
             stock_map,
+            stash_updated_map,
+            stash_source_map,
+            item_sync_seq_map,
+            global_stale_floor,
+            item_stale_floor_map,
+            latest_raid_seen,
+            item_consumed_after_map,
             safe_map,
             pref_map,
             quest_status,
             passed_preds,
             obj_submitted,
+            obj_required_map,
             trader_map,
             equipped_profs,
             prof_recipe_prefixes,
@@ -2504,22 +2626,99 @@ impl NativeStore {
         }
     }
 
+    fn compute_item_stash_confidence(
+        item_id: &str,
+        stash_qty: Option<i64>,
+        ctx: &EvalSharedContext,
+    ) -> (StockConfidence, Option<String>) {
+        if stash_qty.is_none() {
+            return (StockConfidence::Unscanned, None);
+        }
+        let last_sync_at = ctx.stash_updated_map.get(item_id).cloned();
+        let src = ctx.stash_source_map.get(item_id).map(String::as_str).unwrap_or("");
+        if src.eq_ignore_ascii_case("stale_history") {
+            return (StockConfidence::StaleSyncRecord, last_sync_at);
+        }
+        let item_seq = ctx.item_sync_seq_map.get(item_id).copied().unwrap_or(0);
+        let item_floor = ctx
+            .item_stale_floor_map
+            .get(item_id)
+            .copied()
+            .unwrap_or(0)
+            .max(ctx.global_stale_floor);
+        if item_seq < item_floor {
+            return (StockConfidence::StaleSyncRecord, last_sync_at);
+        }
+        if let Some(ref upd) = last_sync_at {
+            if let Some(ref raid_ts) = ctx.latest_raid_seen {
+                if upd < raid_ts {
+                    return (StockConfidence::StaleSyncRecord, last_sync_at);
+                }
+            }
+            if let Some(consumed_ts) = ctx.item_consumed_after_map.get(item_id) {
+                if upd < consumed_ts {
+                    return (StockConfidence::StaleSyncRecord, last_sync_at);
+                }
+            }
+        }
+        (StockConfidence::TrustedRecentSync, last_sync_at)
+    }
+
     pub(crate) fn evaluate_single_item_with_ctx(
         &self,
         item: &CatalogItem,
         ctx: &EvalSharedContext,
     ) -> ItemEvaluation {
+        self.evaluate_single_item_with_ctx_ex(item, ctx, None, None, EvaluationMode::TownComprehensive)
+    }
+
+    pub(crate) fn evaluate_single_item_with_ctx_ex(
+        &self,
+        item: &CatalogItem,
+        ctx: &EvalSharedContext,
+        live_bag: Option<&HashMap<String, (i64, bool)>>,
+        live_safe_pocket: Option<&HashMap<String, i64>>,
+        mode: EvaluationMode,
+    ) -> ItemEvaluation {
         let stash_qty = ctx.stock_map.get(&(item.id.clone(), "stash".into())).copied();
-        let bag_qty = ctx.stock_map.get(&(item.id.clone(), "bag".into())).copied();
-        let safe_p = ctx.safe_map.get(&item.id).copied().unwrap_or(0);
+        let (stash_confidence, last_stash_sync_at) =
+            Self::compute_item_stash_confidence(&item.id, stash_qty, ctx);
+        // `[P0-1.1]` When `live_bag` is present, it REPLACES DB `bag` (`0` double-counting!).
+        let (bag_qty, bag_confidence) = if let Some(lb_map) = live_bag {
+            match lb_map.get(&item.id).copied() {
+                Some((q, true)) => (Some(q.max(0)), StockConfidence::QuantityUncertain),
+                Some((q, false)) => (Some(q.max(0)), StockConfidence::LiveRecognized),
+                None => (Some(0), StockConfidence::LiveRecognized),
+            }
+        } else {
+            let db_bag = ctx.stock_map.get(&(item.id.clone(), "bag".into())).copied();
+            let conf = if db_bag.is_some() {
+                StockConfidence::TrustedRecentSync
+            } else {
+                StockConfidence::Unscanned
+            };
+            (db_bag, conf)
+        };
+        let (safe_p, safe_pocket_confidence) = if let Some(sp_map) = live_safe_pocket {
+            (
+                sp_map.get(&item.id).copied().unwrap_or(0).max(0),
+                StockConfidence::LiveRecognized,
+            )
+        } else {
+            (
+                ctx.safe_map.get(&item.id).copied().unwrap_or(0).max(0),
+                StockConfidence::TrustedRecentSync,
+            )
+        };
         let (personal_target, locked, recipe_known) =
             ctx.pref_map.get(&item.id).copied().unwrap_or((None, false, false));
 
         let mut active_quests = Vec::new();
         let mut future_quests = Vec::new();
+        let mut has_unknown_active_req = false;
         if let Ok(tags) = serde_json::from_str::<Vec<String>>(&item.quests_raw) {
             for raw_t in tags {
-                let (q_key, req_qty) = parse_quest_tag_entry(&raw_t);
+                let (q_key, explicit_req) = parse_quest_tag_entry(&raw_t);
                 if q_key.is_empty() {
                     continue;
                 }
@@ -2536,21 +2735,42 @@ impl NativeStore {
                     .get(&(q_key.clone(), item.id.clone()))
                     .copied()
                     .unwrap_or(0);
-                let rem = (req_qty - sub).max(0);
+                let resolved_req = explicit_req.or_else(|| {
+                    ctx.obj_required_map
+                        .get(&(q_key.clone(), item.id.clone()))
+                        .copied()
+                        .filter(|&v| v > 0)
+                });
                 if matches!(st, "in_progress" | "pinned" | "ready_to_turn_in" | "satisfied") {
-                    active_quests.push(QuestNeedDetail {
-                        quest_id: q_key.clone(),
-                        title_ko: q_key,
-                        status: st.to_string(),
-                        required_qty: req_qty,
-                        submitted_qty: sub,
-                        remaining_need: rem,
-                    });
-                } else if q_key.starts_with("[메인]")
-                    && !ctx.passed_preds.contains(&q_key)
-                    && rem > 0
-                {
-                    future_quests.push((q_key, rem));
+                    if let Some(req_qty) = resolved_req {
+                        let rem = (req_qty - sub).max(0);
+                        active_quests.push(QuestNeedDetail {
+                            quest_id: q_key.clone(),
+                            title_ko: q_key,
+                            status: st.to_string(),
+                            required_qty: req_qty,
+                            submitted_qty: sub,
+                            remaining_need: rem,
+                        });
+                    } else {
+                        // `[P0-2.4]` Active quest exists, but exact required count is unknown:
+                        // keep quest importance & disposal protection WITHOUT printing a fake `+1` deficit!
+                        has_unknown_active_req = true;
+                        active_quests.push(QuestNeedDetail {
+                            quest_id: q_key.clone(),
+                            title_ko: q_key,
+                            status: st.to_string(),
+                            required_qty: 0,
+                            submitted_qty: sub,
+                            remaining_need: 0,
+                        });
+                    }
+                } else if q_key.starts_with("[메인]") && !ctx.passed_preds.contains(&q_key) {
+                    let req_qty = resolved_req.unwrap_or(1);
+                    let rem = (req_qty - sub).max(0);
+                    if rem > 0 {
+                        future_quests.push((q_key, rem));
+                    }
                 }
             }
         }
@@ -2597,40 +2817,247 @@ impl NativeStore {
             cos_note = "미습득 외형(스킨) 도안".to_string();
         }
 
-        evaluate_item(EvalInput {
-            item_id: &item.id,
-            name_ko: if item.ko.is_empty() { &item.en } else { &item.ko },
-            category: &item.category,
-            base_price: item.price,
-            best_trader_price: ctx.trader_map.get(&item.id).cloned(),
-            stash_qty,
-            bag_qty,
-            safe_pocket_qty: safe_p,
-            locked,
-            personal_target,
-            recipe_known,
-            active_quests,
-            active_unknown: false,
-            future_quests,
-            cosmetic_need_qty: cos_qty,
-            cosmetic_blueprint: is_cosmetic_blueprint,
-            cosmetic_note: cos_note,
-            profession_need: item_prof_need,
-            profession_note: item_prof_note,
-            protect_prof_mats: ctx.protect_prof_mats,
-            high_price: ctx.high_price,
-        })
+        evaluate_item_with_trust(
+            EvalInput {
+                item_id: &item.id,
+                name_ko: if item.ko.is_empty() { &item.en } else { &item.ko },
+                category: &item.category,
+                base_price: item.price,
+                best_trader_price: ctx.trader_map.get(&item.id).cloned(),
+                stash_qty,
+                bag_qty,
+                safe_pocket_qty: safe_p,
+                locked,
+                personal_target,
+                recipe_known,
+                active_quests,
+                active_unknown: has_unknown_active_req,
+                future_quests,
+                cosmetic_need_qty: cos_qty,
+                cosmetic_blueprint: is_cosmetic_blueprint,
+                cosmetic_note: cos_note,
+                profession_need: item_prof_need,
+                profession_note: item_prof_note,
+                protect_prof_mats: ctx.protect_prof_mats,
+                high_price: ctx.high_price,
+            },
+            StockTrustContext {
+                mode,
+                stash_confidence,
+                bag_confidence,
+                safe_pocket_confidence,
+                last_stash_sync_at,
+            },
+        )
     }
 
-    /// Fast bulk evaluation map (`item_id -> ItemEvaluation`) for the active profile.
-    pub fn evaluate_all_items(&self) -> HashMap<String, ItemEvaluation> {
+    fn next_stash_event_clock(&self, pid: i64) -> u64 {
+        let key = format!("stash.event_clock.p{pid}.v1");
+        let cur: u64 = self
+            .get_setting(&key, "0")
+            .trim()
+            .parse::<u64>()
+            .unwrap_or(0);
+        let next = cur.saturating_add(1);
+        let _ = self.conn.execute(
+            "INSERT OR REPLACE INTO settings(k, v) VALUES(?1, ?2)",
+            params![key, next.to_string()],
+        );
+        next
+    }
+
+    pub(crate) fn record_stash_items_synced(&self, pid: i64, item_ids: &[String]) {
+        if item_ids.is_empty() {
+            return;
+        }
+        let seq = self.next_stash_event_clock(pid);
+        let key = format!("stash.item_sync_seq.p{pid}.v1");
+        let mut map: HashMap<String, u64> =
+            serde_json::from_str(&self.get_setting(&key, "{}")).unwrap_or_default();
+        for iid in item_ids {
+            if !iid.is_empty() {
+                map.insert(iid.clone(), seq);
+            }
+        }
+        if let Ok(ser) = serde_json::to_string(&map) {
+            let _ = self.conn.execute(
+                "INSERT OR REPLACE INTO settings(k, v) VALUES(?1, ?2)",
+                params![key, ser],
+            );
+        }
+    }
+
+    pub(crate) fn remove_stash_item_sync_seq(&self, pid: i64, item_id: &str) {
+        let key = format!("stash.item_sync_seq.p{pid}.v1");
+        let mut map: HashMap<String, u64> =
+            serde_json::from_str(&self.get_setting(&key, "{}")).unwrap_or_default();
+        if map.remove(item_id).is_some() {
+            if let Ok(ser) = serde_json::to_string(&map) {
+                let _ = self.conn.execute(
+                    "INSERT OR REPLACE INTO settings(k, v) VALUES(?1, ?2)",
+                    params![key, ser],
+                );
+            }
+        }
+    }
+
+    /// Event-driven profile-wide stash confidence transition (`[P0-1.2]`):
+    /// Marks pre-event stash records as `StaleSyncRecord` after raid transitions, shop transactions,
+    /// or unverified session gaps without deleting or zeroing the user's `HA_StashInventory` rows!
+    pub fn mark_stash_stale_after_event(&self, reason: &str) -> u64 {
+        let pid = self.active_profile().profile_id;
+        let seq = self.next_stash_event_clock(pid);
+        let _ = self.conn.execute(
+            "INSERT OR REPLACE INTO settings(k, v) VALUES(?1, ?2)",
+            params![format!("stash.stale_floor.p{pid}.v1"), seq.to_string()],
+        );
+        let _ = self.conn.execute(
+            "INSERT OR REPLACE INTO settings(k, v) VALUES(?1, ?2)",
+            params![format!("stash.invalidation_reason.p{pid}.v1"), reason.trim()],
+        );
+        self.bump_revision();
+        seq
+    }
+
+    /// Event-driven item-specific stash confidence transition (`[P0-1.2]`):
+    /// Marks specific consumed items' prior stash sync records as `StaleSyncRecord` after quest
+    /// completions, objective submissions, or cosmetic/recipe crafting.
+    pub fn mark_items_stash_stale(&self, item_ids: &[String], reason: &str) -> u64 {
+        if item_ids.is_empty() {
+            return 0;
+        }
+        let pid = self.active_profile().profile_id;
+        let seq = self.next_stash_event_clock(pid);
+        let key = format!("stash.item_stale_floor.p{pid}.v1");
+        let mut map: HashMap<String, u64> =
+            serde_json::from_str(&self.get_setting(&key, "{}")).unwrap_or_default();
+        for iid in item_ids {
+            if !iid.trim().is_empty() {
+                map.insert(iid.trim().to_string(), seq);
+            }
+        }
+        if let Ok(ser) = serde_json::to_string(&map) {
+            let _ = self.conn.execute(
+                "INSERT OR REPLACE INTO settings(k, v) VALUES(?1, ?2)",
+                params![key, ser],
+            );
+        }
+        let _ = self.conn.execute(
+            "INSERT OR REPLACE INTO settings(k, v) VALUES(?1, ?2)",
+            params![format!("stash.invalidation_reason.p{pid}.v1"), reason.trim()],
+        );
+        self.bump_revision();
+        seq
+    }
+
+    pub fn mark_quest_items_stash_stale(&self, quest_id: &str, reason: &str) {
+        let qk = quest_id.trim();
+        if qk.is_empty() {
+            return;
+        }
+        let mut affected: Vec<String> = Vec::new();
+        for it in &self.cached_items {
+            if let Ok(tags) = serde_json::from_str::<Vec<String>>(&it.quests_raw) {
+                for rt in tags {
+                    let (tq, _) = parse_quest_tag_entry(&rt);
+                    if tq == qk {
+                        affected.push(it.id.clone());
+                        break;
+                    }
+                }
+            }
+        }
+        if let Ok(mut stmt) = self.conn.prepare(
+            "SELECT DISTINCT item_id FROM HA_QuestObjective WHERE quest_id=?1 AND item_id IS NOT NULL AND item_id != ''",
+        ) {
+            if let Ok(rows) = stmt.query_map(params![qk], |r| r.get::<_, String>(0)) {
+                for iid in rows.flatten() {
+                    if !affected.contains(&iid) {
+                        affected.push(iid);
+                    }
+                }
+            }
+        }
+        if !affected.is_empty() {
+            self.mark_items_stash_stale(&affected, reason);
+        }
+    }
+
+    pub fn mark_cosmetic_items_stash_stale(&self, schema_id: &str, reason: &str) {
+        let sid = schema_id.trim();
+        if sid.is_empty() {
+            return;
+        }
+        let mut affected: Vec<String> = Vec::new();
+        if let Ok(mut stmt) = self.conn.prepare(
+            "SELECT DISTINCT item_id FROM HA_CosmeticRequirement WHERE schema_id=?1 AND item_id IS NOT NULL AND item_id != ''",
+        ) {
+            if let Ok(rows) = stmt.query_map(params![sid], |r| r.get::<_, String>(0)) {
+                for iid in rows.flatten() {
+                    affected.push(iid);
+                }
+            }
+        }
+        if let Some(seed_cos) = self
+            .bundle
+            .profession_and_cosmetics
+            .get("seed_cosmetics")
+            .and_then(Value::as_array)
+        {
+            for sc in seed_cos {
+                if sc.get("schema_id").and_then(Value::as_str) == Some(sid) {
+                    if let Some(ings) = sc.get("ingredients").and_then(Value::as_array) {
+                        for ing in ings {
+                            if let Some(iid) = ing.get("item_id").and_then(Value::as_str) {
+                                let s = iid.to_string();
+                                if !affected.contains(&s) {
+                                    affected.push(s);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if !affected.is_empty() {
+            self.mark_items_stash_stale(&affected, reason);
+        }
+    }
+
+    /// Live-Bag-First bulk evaluation (`[P0-1]`):
+    /// - When `live_bag` is `Some`, replaces stale DB `bag` rows completely (`0` double-counting, `T04`).
+    /// - When `live_safe_pocket` is `Some`, replaces DB `safe_pocket` (`0` bag/safe-pocket overlap).
+    /// - When `in_town_stash == false` (`RaidLiveBagFirst`), only `TrustedRecentSync` stash counts toward
+    ///   satisfying shortages or unlocking surplus (`T01`, `T02`, `T03`, `T07`).
+    pub fn evaluate_all_items_with_live_bag(
+        &self,
+        live_bag: Option<&HashMap<String, (i64, bool)>>,
+        live_safe_pocket: Option<&HashMap<String, i64>>,
+        in_town_stash: bool,
+    ) -> HashMap<String, ItemEvaluation> {
         let ctx = self.load_eval_context();
+        let mode = if in_town_stash {
+            EvaluationMode::TownComprehensive
+        } else {
+            EvaluationMode::RaidLiveBagFirst
+        };
         let mut out = HashMap::with_capacity(self.cached_items.len());
         for item in &self.cached_items {
-            let ev = self.evaluate_single_item_with_ctx(item, &ctx);
+            let ev = self.evaluate_single_item_with_ctx_ex(
+                item,
+                &ctx,
+                live_bag,
+                live_safe_pocket,
+                mode,
+            );
             out.insert(item.id.clone(), ev);
         }
         out
+    }
+
+    /// Fast bulk evaluation map (`item_id -> ItemEvaluation`) for town / dashboard views.
+    pub fn evaluate_all_items(&self) -> HashMap<String, ItemEvaluation> {
+        self.evaluate_all_items_with_live_bag(None, None, true)
     }
 
     pub fn current_db_revision(&self) -> String {
@@ -2815,6 +3242,12 @@ impl NativeStore {
 
         tx.commit()
             .map_err(|e| ApiMutationError::Internal(format!("트랜잭션 커밋 실패: {e}")))?;
+        if let Some(st_opt) = stash {
+            match st_opt {
+                Some(_) => self.record_stash_items_synced(pid, &[iid.to_string()]),
+                None => self.remove_stash_item_sync_seq(pid, iid),
+            }
+        }
         self.bump_revision();
         Ok(())
     }
@@ -5473,6 +5906,7 @@ impl NativeStore {
                 .unwrap_or(0)
         );
         let mut applied_ids: Vec<(String, i64)> = Vec::new();
+        let mut verified_sync_ids: Vec<String> = Vec::new();
         let mut held_conflicts: Vec<Value> = Vec::new();
 
         let tx = self
@@ -5491,7 +5925,13 @@ impl NativeStore {
                 }));
                 continue;
             }
+            verified_sync_ids.push(iid.clone());
             if live_q == Some(obs_qty) {
+                // Refresh `updated_at` on verified unchanged stash items so re-scanning promotes `StaleSyncRecord -> TrustedRecentSync`!
+                let _ = tx.execute(
+                    "UPDATE HA_StashInventory SET updated_at=datetime('now') WHERE profile_id=?1 AND item_id=?2 AND location=?3",
+                    params![pid, iid, place],
+                );
                 continue;
             }
             tx.execute(
@@ -5511,12 +5951,15 @@ impl NativeStore {
         tx.commit()
             .map_err(|e| ApiMutationError::Internal(format!("재고 동기화 커밋 실패: {e}")))?;
 
+        if place == "stash" && !verified_sync_ids.is_empty() {
+            self.record_stash_items_synced(pid, &verified_sync_ids);
+        }
         for (iid, obs_q) in &applied_ids {
             if let Some(entry) = self.stash_sync_observed.get_mut(iid) {
                 entry.3 = Some(*obs_q);
             }
         }
-        if !applied_ids.is_empty() {
+        if !applied_ids.is_empty() || !verified_sync_ids.is_empty() {
             self.bump_revision();
         }
 
@@ -7884,6 +8327,135 @@ mod tests {
         assert_eq!(st_leg.get_setting("overlay.smart_migration_prompt.v1", ""), "1");
         drop(st_leg);
 
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn test_v4818_store_live_bag_first_t01_t02_t03_t04_t09_t13_t23_and_unknown_quest_qty() {
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "pa_v4818_live_bag_store_test_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        let spec_dir = tmp_dir.join("games").join("generic_test");
+        std::fs::create_dir_all(&spec_dir).expect("create spec dir");
+        std::fs::write(
+            spec_dir.join("game_spec.json"),
+            r#"{"game_id":"generic_test","display_name":"Generic Test"}"#,
+        )
+        .expect("write spec");
+        let db_path = tmp_dir.join("v4818_store.sqlite3");
+        let mut st =
+            NativeStore::open_for_game(&tmp_dir, "generic_test", Some(&db_path)).expect("open store");
+
+        st.conn
+            .execute_batch(
+                "INSERT INTO items(id, en, ko, base_ko, category, rarity, price, stack, tier, quests, active) VALUES
+                   ('ID_Q_Known', 'Grain Sack', '곡물 자루', '곡물 자루', 'Provisions', 'Common', 120, 10, 'C', '[\"[메인] 보급 의뢰 ×4\"]', 1),
+                   ('ID_Q_Unk',   'Sealed Note', '봉인 서신', '봉인 서신', 'Quest', 'Rare', 50, 1, 'C', '[\"[메인] 비밀 서신\"]', 1),
+                   ('ID_Mat_A',   'Iron Ingot', '철 주괴', '철 주괴', 'Materials', 'Common', 200, 10, 'B', '[]', 1),
+                   ('ID_Mat_B',   'Copper Ore', '구리 광석', '구리 광석', 'Materials', 'Common', 90, 10, 'C', '[]', 1);",
+            )
+            .unwrap();
+        st.refresh_catalog_cache();
+        let pid = st.active_profile().profile_id;
+        st.conn
+            .execute(
+                "INSERT INTO HA_UserQuestProgress(profile_id, quest_id, status) VALUES
+                   (?1, '[메인] 보급 의뢰', 'in_progress'),
+                   (?1, '[메인] 비밀 서신', 'in_progress')",
+                params![pid],
+            )
+            .unwrap();
+
+        // T01 & [P0-2.4]: Unscanned stash + live bag has 1/4 of `ID_Q_Known` -> `quest_essential` (+3),
+        // while `ID_Q_Unk` (no `×N` tag and no `HA_QuestObjective.required_qty`) -> `quest_uncertain` (no fake +1)!
+        let mut live_bag_1: HashMap<String, (i64, bool)> = HashMap::new();
+        live_bag_1.insert("ID_Q_Known".into(), (1, false));
+        let evals_t01 = st.evaluate_all_items_with_live_bag(Some(&live_bag_1), None, false);
+        let ev_k1 = &evals_t01["ID_Q_Known"];
+        assert_eq!(ev_k1.stash_confidence, StockConfidence::Unscanned);
+        assert_eq!(ev_k1.bag_confidence, StockConfidence::LiveRecognized);
+        assert_eq!(ev_k1.tier, "quest_essential");
+        assert_eq!(ev_k1.active_quest_missing, 3);
+
+        let ev_unk = &evals_t01["ID_Q_Unk"];
+        assert!(ev_unk.active_quest_unknown, "[P0-2.4]: missing required_qty must set active_quest_unknown");
+        assert_eq!(ev_unk.tier, "quest_uncertain");
+        assert_eq!(ev_unk.active_quest_missing, 0, "[P0-2.4]: must not fabricate +1 shortage");
+
+        // T04: Stale DB bag (`bag = 9` in SQLite) vs Live on-screen bag (`1`) + Live safe pocket (`1`)
+        // -> Live bag REPLACES DB bag (`0` double-counting: total carried = 1 + 1 = 2, missing = 2, NOT 0!)
+        st.update_item_stock("ID_Q_Known", None, Some(Some(9)), Some(3))
+            .unwrap();
+        let mut live_sp: HashMap<String, i64> = HashMap::new();
+        live_sp.insert("ID_Q_Known".into(), 1);
+        let evals_t04 = st.evaluate_all_items_with_live_bag(Some(&live_bag_1), Some(&live_sp), false);
+        let ev_t04 = &evals_t04["ID_Q_Known"];
+        assert_eq!(ev_t04.bag_qty, Some(1), "T04: live bag must replace stale DB bag=9");
+        assert_eq!(ev_t04.safe_pocket_qty, 1, "T04: live safe pocket must replace DB safe_pocket=3");
+        assert_eq!(ev_t04.active_quest_missing, 2, "T04: 4 - (1 + 1) = 2 missing (zero double-counting!)");
+
+        // T03: Sync fresh trusted stash (`3`) + live bag (`1`) + live safe_pocket (`0`) = `4/4` -> `quest_ready`!
+        st.update_item_stock("ID_Q_Known", Some(Some(3)), None, Some(0))
+            .unwrap();
+        let empty_sp: HashMap<String, i64> = HashMap::new();
+        let evals_t03 = st.evaluate_all_items_with_live_bag(Some(&live_bag_1), Some(&empty_sp), false);
+        let ev_t03 = &evals_t03["ID_Q_Known"];
+        assert_eq!(ev_t03.stash_confidence, StockConfidence::TrustedRecentSync);
+        assert_eq!(ev_t03.tier, "quest_ready");
+        assert_eq!(ev_t03.active_quest_missing, 0);
+
+        // T02: Event-driven stash invalidation (`raid_transition` / consumption event) marks prior stash `StaleSyncRecord`;
+        // even if prior stash had `6` (>= 4), in raid with live bag `1`, acquire recommendation (`+3`) is preserved!
+        st.update_item_stock("ID_Q_Known", Some(Some(6)), None, Some(0))
+            .unwrap();
+        st.mark_stash_stale_after_event("raid_transition");
+        let evals_t02 = st.evaluate_all_items_with_live_bag(Some(&live_bag_1), Some(&empty_sp), false);
+        let ev_t02 = &evals_t02["ID_Q_Known"];
+        assert_eq!(ev_t02.stash_confidence, StockConfidence::StaleSyncRecord);
+        assert_eq!(ev_t02.reference_stash_qty, Some(6));
+        assert_eq!(ev_t02.tier, "quest_essential", "T02: stale stash=6 must not suppress raid shortage when live bag=1");
+        assert_eq!(ev_t02.active_quest_missing, 3);
+
+        // T09: Partial stash scan (`ID_Mat_B` only) MUST NOT reset unseen `ID_Mat_A` (`stash = 8`) to `0`!
+        st.update_item_stock("ID_Mat_A", Some(Some(8)), None, None)
+            .unwrap();
+        st.record_scanned_inventory(
+            "stash",
+            true,
+            vec![("ID_Mat_B".to_string(), 5, 1, 0.96)],
+            json!({"grids": []}),
+        );
+        let sync_res = st.commit_stash_sync().expect("commit partial stash scan");
+        assert_eq!(sync_res["applied_count"].as_u64(), Some(1));
+        let evals_town = st.evaluate_all_items();
+        assert_eq!(
+            evals_town["ID_Mat_A"].stash_qty,
+            Some(8),
+            "T09: partial stash scan must never reset unseen ID_Mat_A to 0"
+        );
+        assert_eq!(evals_town["ID_Mat_B"].stash_qty, Some(5));
+
+        // T13: Profile switch isolates stash/quests & bumps `profile_epoch`
+        let ep_before = st.profile_epoch;
+        let p2 = st.create_profile("보조 프로필", "default", 1).expect("create profile 2");
+        st.switch_profile(p2.profile_id).expect("switch to profile 2");
+        assert!(st.profile_epoch > ep_before, "T13: switch_profile must bump profile_epoch");
+        let evals_p2 = st.evaluate_all_items_with_live_bag(Some(&HashMap::new()), Some(&empty_sp), false);
+        assert_eq!(evals_p2["ID_Mat_A"].stash_qty, None, "T13: profile 2 must not inherit profile 1 stash");
+
+        // T23: Smart / Minimal / Detailed preset transitions preserve custom non-preset settings
+        st.set_setting("overlay.protect_prof_mats.v1", "1");
+        assert_eq!(st.apply_ux_preset("minimal"), "minimal");
+        assert_eq!(st.get_setting("overlay.ux_preset.v1", ""), "minimal");
+        assert_eq!(st.apply_ux_preset("detailed"), "detailed");
+        assert_eq!(st.get_setting("overlay.ux_preset.v1", ""), "detailed");
+        assert_eq!(st.apply_ux_preset("smart"), "smart");
+        assert_eq!(st.get_setting("overlay.ux_preset.v1", ""), "smart");
+        assert_eq!(st.get_setting("overlay.protect_prof_mats.v1", ""), "1");
+
+        drop(st);
         let _ = std::fs::remove_dir_all(&tmp_dir);
     }
 }

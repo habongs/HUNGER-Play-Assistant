@@ -349,6 +349,10 @@ impl NativeStore {
             if updated == 0 {
                 return Err(format!("외형 스키마를 찾을 수 없습니다: {sid_in}"));
             }
+            if matches!(status_in, "crafted" | "owned") {
+                self.mark_cosmetic_items_stash_stale(sid_in, "cosmetic_crafted");
+            }
+            self.bump_revision();
             let list = self.list_cosmetics_vec(None);
             return Ok(json!({"ok": true, "schema_id": sid_in, "status": status_in, "cosmetics": list, "schemas": list}));
         }
@@ -399,6 +403,9 @@ impl NativeStore {
                     );
                 }
             }
+        }
+        if matches!(status_in, "crafted" | "owned") {
+            self.mark_cosmetic_items_stash_stale(&sid, "cosmetic_crafted");
         }
         let list = self.list_cosmetics_vec(None);
         self.bump_revision();
@@ -554,6 +561,9 @@ impl NativeStore {
                         params![final_sid, iid, rq, sq],
                     );
                 }
+            }
+            if matches!(status, "crafted" | "owned") || consumed_checkmarks > 0 {
+                self.mark_cosmetic_items_stash_stale(&final_sid, "cosmetic_scanned_consumed");
             }
         }
 

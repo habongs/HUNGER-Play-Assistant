@@ -14,8 +14,8 @@ pub use compass::{
 };
 pub use grid::{
     compute_ui_scale, detect_inventory_grids, find_highlighted_slot_and_tooltip,
-    read_slot_quantity, DetectedSlotCell, DetectedSlotGrid, HoveredTooltipRegion,
-    InventoryGridScan,
+    read_slot_quantity, read_slot_quantity_with_uncertainty, DetectedSlotCell, DetectedSlotGrid,
+    HoveredTooltipRegion, InventoryGridScan,
 };
 pub use growth_scan::{
     scan_and_persist_growth_screen, scan_and_persist_growth_screen_with_boxes,

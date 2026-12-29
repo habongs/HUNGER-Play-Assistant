@@ -1,5 +1,22 @@
 # 변경 이력
 
+## v4.8.18-native (안정성 개선 및 `Live Bag First` 재고 판단 체계 확립: 창고 미스캔 무의존 6단계 실시간 가방 우선 판단 · 이벤트 기반 `StockConfidence` 6상태 & 4종 불확실성 독립 안전 처리 · 정지 커서/비동기 도착 역전/세션 경계 실시간 무효화 · 단일·복수·부분 스택 합치기 정밀 용량 계산 · Focus Mode `0ms` 잔상 제거 & 정지 화면 `1.8s` 실격자 재검증 · 동일 슬롯 `full_slot` 재업로드 `0 B` 억제 & 3계층 성능 지표 분리) — 2026-12-29
+
+- **[원칙 명문화] `Live Bag First` 및 관리 부담 제로 원칙 제정 (`AGENTS.md`, `docs/validation/v4.8.18/README.md`)**:
+  - `"사용자가 프로그램을 관리하기 위해 게임을 하는 상황을 절대 만들지 않는다."`는 핵심 모토와 창고 스캔 무의존 완결성(`Live Bag First`: `① 실시간 가방 → ② 신뢰 가능한 안전 주머니 → ③ 진행 퀘스트·목표 → ④ 신뢰 가능한 최신 창고 → ⑤ 과거 참고 창고 기록 → ⑥ 경제성`), 강제 스캔 알림·상시 신뢰도 HUD 금지 원칙을 `AGENTS.md`에 정식 규칙으로 추가했습니다.
+- **[P0-1] `Live Bag First` 재고 판단 체계 & 이벤트 기반 `StockConfidence` (`pa-db/src/{recommend.rs,store.rs,logistics_extra.rs,cosmetics_prof.rs}`, `pa-app/src/overlay_runtime.rs`)**:
+  - 재고 신뢰도를 `LiveRecognized`, `TrustedRecentSync`, `StaleSyncRecord`, `Unscanned`(`None != Some(0)`), `ItemUnidentified`, `QuantityUncertain` 6상태로 분리하고, 단순 시간 경과가 아닌 레이드 세션 전환·퀘스트 완료/제출·외형 제작·창고 동기화 시퀀스(`stash.event_clock` / `stale_floor` / `HA_raids`) 기반으로 최신 창고와 과거 기록을 구분했습니다.
+  - 실시간 가방 스냅샷이 존재할 때 과거 DB `bag`을 완전 대체(중복 합산 `0`, 실시간 `safe_pocket` 격자 분리 합산)하며, 창고 미스캔 또는 과거 창고 기록 때문에 퀘스트 획득 추천(`Q!` `◤+`)이 `Q?`로 강등되거나 가방 내 필수 아이템의 보호가 해제되는 결함을 제거했습니다(부분 창고 스캔 시 미관측 품목 기존 수량 보존, 과거 참고 창고 수량·시각은 `Alt` 홀드 상세 카드에서만 표시).
+- **[P0-2] 4종 불확실성 독립 안전 처리 (`pa-vision/src/grid.rs`, `pa-db/src/{recommend.rs,store.rs}`)**:
+  - ① 창고 미스캔/과거 기록(실시간 가방 기준 정상 추천 유지), ② 가방 일부 슬롯 식별 실패(`?`/가림 — 해당 슬롯만 처분 후보에서 제외하고 타 슬롯 추천 지속), ③ 스택 수량 판독 불확실(`read_slot_quantity_with_uncertainty`가 우하단 미판독 배지를 확정 `1개`로 오인하지 않고 처분 보류 및 가짜 순이익 `+₩delta` 계산 차단), ④ 퀘스트 요구 수량 자체 미상(`parse_quest_tag_entry` + `HA_QuestObjective` 대조로 가짜 `+1` 부족 수량 미표시·중요성 및 처분 차단 유지)을 각각 분리했습니다.
+  - 가방 내 모든 슬롯이 보호 대상이거나 안전 처분 후보가 없을 때 고가 외부 아이템 호버 시 `"패스(가방 아이템이 더 유리)"`로 오안내하던 분기를 `no_safe_swap`(`! 보류 · 교체 가능한 아이템 없음`)으로 바로잡았습니다.
+- **[P0-3 / P1-2] 정지 커서 실시간 무효화 · 비동기 역전 폐기 · 정지 화면 `1.8s` 재검증 · Focus Mode `0ms` 해제 (`pa-app/src/overlay_runtime.rs`)**:
+  - `LiveInventoryOverlayCoordinator`(`bag_revision`, `session_gen`, `job_seq`)를 도입해 마우스가 정지한 상태에서도 슬롯 구성·수량·위치·가방 `100% → 빈칸`·잠금/보호·퀘스트·목표·프로필(`profile_epoch`)·인벤토리 종료/재진입·`F6` 전환 시 `active_hover`와 `swap_focus`를 추가 캡처/OCR 없이 즉시 재평가·무효화하고 순서가 역전된 지연 비동기 이벤트를 폐기합니다.
+  - 정지 화면에서 `!thumb_changed`로 `4초` 후 실시간 가방 캐시가 만료되던 버그를 `1.8s` 주기 실제 격자 재검증 + 경량 하트비트로 해결했고(미검증 데이터 무조건 승격 금지), 마우스 이동 시 이전 `swap_focus`를 `0ms` 즉시 제거하며 외부 상자에서 가방 내부 슬롯으로 `<260ms` 내 이동 시 Focus Mode가 남던 고착 현상을 수정했습니다.
+- **[P1-1 / P1-3] 스택 합치기 정밀 용량 계산 · 동일 슬롯 재업로드 `0 B` 억제 · 3계층 지표 분리 (`pa-db/src/recommend.rs`, `pa-app/src/overlay_runtime.rs`, `docs/validation/v4.8.18/README.md`)**:
+  - `max_stack`·현재 스택·획득 수량·동일 `item_id` 복수 부분 스택·전체 잔여 용량·빈 슬롯 수를 모두 반영해 전량 수용 가능한 최적 스택 우선 추천(`[9/10, 5/10] + 3 → 슬롯 1`), 복수 스택 분배 수용(`[9/10, 7/10] + 4`), 부분 합치기 공간 부족(`9/10 + 3 → 1개 합치기 가능 / 2개 공간 부족`, 수용 가능한 `1개` 기준 가치만 산출)을 구현했습니다.
+  - 동일 슬롯 마커와 `tip_rect` 재인식 시 `last_full_draw_sig = 0` 초기화를 제거해 불필요한 `full_slot` 재업로드(`0 B`)를 차단하고 `/api/diagnostics/hud` 텔레메트리(`full_slot_skipped_identical`, `hover_card_renders`, `full_screen_captures`, `ocr_invocations`, `focus_mode_entries`/`exits`)를 추가했으며, 이론적 버퍼 비율(`-99.74%`)·자동화 벤치마크 측정값·실게임 미측정 항목을 문서에 엄격히 분리했습니다(`68/68` Rust 릴리스 + `12/12` Python/C#/Node 통과).
+
 ## v4.8.17-native (Minimal UX & Context-Aware Overlay Update: 10대 UX·엔진 원칙 명문화 · 행동 중심 좌상단 코너 슬롯 마커 & 타이트 BBox `-99.74%` GPU 업로드 최적화 · 가방 포화 `100%` 1:1 교체 Focus Mode · 1~2줄 초소형 호버 카드[FHD `28px`/`46px`] & `Alt` 홀드 상세 확장 · 단축키 HUD/토스트 분리 · 나침반 우선 목표 집중 & `[일일] [일일]` 중복 제거 · 저채도 중세 디자인 토큰 `UiThemeSpec` · `Minimal`/`Smart`/`Detailed` 3프리셋 & 기존 사용자 DB 100% 보존) — 2026-12-29
 
 - **[원칙 정립] 핵심 모토 및 10대 UX·엔진 원칙 명문화 (`AGENTS.md`, `docs/v4.8.17_MINIMAL_UX_PLAN.md`, `docs/validation/v4.8.17/README.md`)**:

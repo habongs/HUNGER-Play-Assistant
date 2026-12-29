@@ -1384,3 +1384,24 @@ PASS: Frontend ES Module Syntax, `docs/validation/v4.8.11/verify.py`, Python API
 - `test_native_sidecar_engine` (`4/4`) + `test_v480_i18n_port_and_feedback` (`8/8`, including `.NET csc.exe` `4.8.17` compile & `--self-test`, live locked-binary uninstall retry, and Python `AssistantAPIService` preset/migration parity): **12/12 PASS**.
 NOT EXECUTED ON OFFICE PC (Scheduled for Home Gaming PC Live Verification):
 - `build_tools/build_native_exe.py` standalone release packaging (`PlayAssistant_v4.8.17_Release.zip` + 4-pack `--smoke-test`), live HUNGER DX12 outdoor/dungeon readability & `Alt`-hold / Focus Mode feel, and live PresentMon / CapFrameX frame-time A/B (`Average FPS`, `1% Low`, `p99`, `0%` drop-frame gate).
+
+v4.8.18-native — Stability Hardening & `Live Bag First` Inventory Decision Hierarchy (`StockConfidence` 6-State Event Model, 4-Way Uncertainty Isolation, Exact Partial/Multi-Stack Merge Math, Stationary-Cursor & Session-Generation Invalidation, `0ms` Focus Mode Partner Clear, Static-Screen `1.8s` Re-Verification, Identical-Marks `0 B` Re-Upload Suppression & 3-Tier Metric Separation) (2026-12-29 KST)
+PRE-FIX FAILURE REPRODUCTION RECORDED BEFORE CODE FIX (`v4.8.17-native` baseline):
+- `T01` (`stash_qty: None`, live bag `1/4` active quest): FAILED on `v4.8.17` (`left: "quest_uncertain", right: "quest_essential"`) -> FIXED & PASS on `v4.8.18`.
+- `T17` (`9/10` partial stack + `3` hovered, `free = 0`): FAILED on `v4.8.17` (`net_value_delta = 300` over-counted full 3 units) -> FIXED & PASS on `v4.8.18` (`stack_partial`, `mergeable_qty = 1`, `overflow_qty = 2`, `net_value_delta = 100`).
+- `T18` (`[9/10, 5/10]` partial stacks + `3` hovered): FAILED on `v4.8.17` (`picked Some(0) instead of full-fit slot 1`) -> FIXED & PASS on `v4.8.18` (`merge_slot_index = Some(1)`, plus `[9/10, 7/10] + 4` split-stack capacity `4` verified).
+PASS: 7-Crate Pure-Rust Release Tests (`68/68` PASS, `0` errors, `0` warnings, `0` forbidden game-domain words):
+- `cargo test --release --manifest-path native_engine/Cargo.toml`: **68/68 PASS** (`pa-app` 10/10, `pa-capture` 1/1, `pa-compositor` 3/3, `pa-db` 25/25 [14 lib + 11 integration], `pa-vision` 29/29 [26 unit + 3 bench]).
+  * Mandatory `T01`~`T25` Regression Coverage (`25/25` PASS):
+    - `T01`~`T08`, `T17`~`T19`: `pa-db` `test_v4818_t01_to_t08_and_t19_live_bag_first_and_uncertainty_safety` + `test_v4818_repro_t17_t18_stack_merge_bugs` + `pa-vision` `test_read_slot_quantity_with_uncertainty_distinguishes_single_vs_unreadable_badge`.
+    - `T01`~`T04`, `T09`, `T13`, `T23` & `[P0-2.4]` unknown quest requirement count: `pa-db` `test_v4818_store_live_bag_first_t01_t02_t03_t04_t09_t13_t23_and_unknown_quest_qty`.
+    - `T10`~`T16`, `T20`~`T22`, `T24`: `pa-app` `test_v4818_t10_to_t16_and_t20_to_t24_live_sync_focus_mode_and_telemetry` (stationary-cursor swap target shift/lock/free-slot exit, out-of-order async `job_seq` rejection, `5.8s` static-screen Focus Mode survival, `100+` rapid Focus Mode hover moves including external->internal `<260ms` exit with `0ms` ghost-border clear, identical-marks `full_slot` re-upload skip, and `20x` `Alt` detail toggle with `0` captures & `0` OCR).
+    - `T25`: `pa-app` `test_v4816_*` (4 tests, including `0 / 2,111` 38-beacon false-match invariant) + `pa-vision` `compass::tests::*` (3 tests).
+PASS: Frontend ES Module Syntax, Python API Parity & C# Locked-Uninstaller Suites (`12/12` PASS) + `v4.8.11` Logged Artifact Re-Verification:
+- `node --check` on 7 `web_ui` ES modules + `python -m compileall -q -l . core build_tools`: PASS.
+- `test_native_sidecar_engine` (`4/4`) + `test_v480_i18n_port_and_feedback` (`8/8`, `.NET csc.exe` `4.8.18` compile & `--self-test`, locked-binary uninstall retry): **12/12 PASS**.
+- `docs/validation/v4.8.11/verify.py`: PASS (re-computation of committed `v4.8.11` CSV/log artifacts: `142` grid rows, `9` offsets, `192` locker cells, `220` X probes, `8` dry-run records — strictly distinguished from re-running raw 71 screenshots).
+3-TIER PERFORMANCE METRIC SEPARATION (`[P1-3]`):
+- (1) Arithmetic Buffer Estimate: `-99.74%` (`91.24 MB -> 0.24 MB`) is the theoretical `full_slot` BGRA buffer byte transfer ratio for 4 markers across initial scan + 10 hover moves at FHD/4K — NOT live-game GPU utilization or FPS gain.
+- (2) Automated Benchmark Measurements (Office PC `--release`): identical `FullSlotScanned` re-uploads `0 B` (`full_slot_skipped_identical` verified), `20x` `Alt` detail toggles execute `0` screen captures and `0` WinRT OCR calls, `100+` Focus Mode hover transitions highlight `<= 1` partner slot with `0 B` `full_slot` upload (`SW_HIDE`/`SW_SHOW`), warm CPU canvas render `p50 < 1.5 ms`.
+- (3) Live Game Environment Measurements: **NOT EXECUTED / UNVERIFIED** on office PC (no HUNGER client or 71-image private sample folder present; scheduled for home gaming PC `build_native_exe.py`, `harness/run.py`, and `PresentMon` / `CapFrameX` A/B verification).
