@@ -19,7 +19,7 @@ use crate::recommend::{
     evaluate_item, localize_hover_verdict, EvalInput, ItemEvaluation, QuestNeedDetail,
 };
 
-pub const ENGINE_VERSION: &str = "4.8.14-native";
+pub const ENGINE_VERSION: &str = "4.8.15-native";
 pub const FEEDBACK_EMAIL: &str = "gasigogi14@gmail.com";
 pub const FEEDBACK_DISCORD: &str = "thirty30.";
 
@@ -362,6 +362,14 @@ pub struct PlayerMapPos {
     pub nx: f64,
     pub ny: f64,
     pub updated_epoch_sec: u64,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct MapReferenceBeacon {
+    pub beacon_id: String,
+    pub label: String,
+    pub nx: f64,
+    pub ny: f64,
 }
 
 #[derive(Clone, Debug)]
@@ -2846,6 +2854,161 @@ impl NativeStore {
         }
         out.sort_by(|a, b| a.map_id.cmp(&b.map_id));
         out
+    }
+
+    /// Returns declarative reference extraction/world beacons on `map_id` (`0.0..=1.0` normalized coords),
+    /// merging `bundle.map_guides["extraction_points"]` (or `"reference_beacons"`) with any external
+    /// non-combat extraction pins cached in `HA_MF_MapPin`.
+    pub fn map_reference_beacons(&self, map_id: &str) -> Vec<MapReferenceBeacon> {
+        let mid = map_id.trim();
+        if mid.is_empty() {
+            return Vec::new();
+        }
+        let mut out: Vec<MapReferenceBeacon> = Vec::new();
+        for section_key in ["extraction_points", "reference_beacons"] {
+            if let Some(arr) = self
+                .bundle
+                .map_guides
+                .get(section_key)
+                .and_then(|m| m.get(mid))
+                .and_then(Value::as_array)
+            {
+                for (idx, item) in arr.iter().enumerate() {
+                    let Some(nx) = item.get("nx").and_then(Value::as_f64) else {
+                        continue;
+                    };
+                    let Some(ny) = item.get("ny").and_then(Value::as_f64) else {
+                        continue;
+                    };
+                    if !(0.0..=1.0).contains(&nx) || !(0.0..=1.0).contains(&ny) {
+                        continue;
+                    }
+                    if out
+                        .iter()
+                        .any(|b| ((b.nx - nx).powi(2) + (b.ny - ny).powi(2)).sqrt() < 0.005)
+                    {
+                        continue;
+                    }
+                    let bid = item
+                        .get("beacon_id")
+                        .or_else(|| item.get("id"))
+                        .and_then(Value::as_str)
+                        .map(str::to_string)
+                        .unwrap_or_else(|| format!("{mid}_b{idx}"));
+                    let lbl = item
+                        .get("label_ko")
+                        .or_else(|| item.get("label"))
+                        .or_else(|| item.get("label_en"))
+                        .and_then(Value::as_str)
+                        .unwrap_or("Extraction")
+                        .trim()
+                        .to_string();
+                    out.push(MapReferenceBeacon {
+                        beacon_id: bid,
+                        label: lbl,
+                        nx,
+                        ny,
+                    });
+                }
+            }
+        }
+
+        // Also merge any external MetaForge extraction pins (`sub_key` containing `"extraction"` or `category_key == "extract"`)
+        let mf_all = self.get_metaforge_map_intel_json(mid, &[]);
+        if let Some(pins) = mf_all.get("pins").and_then(Value::as_array) {
+            for p in pins {
+                let ckey = p.get("category_key").and_then(Value::as_str).unwrap_or("");
+                let skey = p.get("sub_key").and_then(Value::as_str).unwrap_or("");
+                let is_ext = ckey.eq_ignore_ascii_case("extract")
+                    || skey.to_ascii_lowercase().contains("extraction");
+                if !is_ext {
+                    continue;
+                }
+                let Some(nx) = p.get("nx").and_then(Value::as_f64) else {
+                    continue;
+                };
+                let Some(ny) = p.get("ny").and_then(Value::as_f64) else {
+                    continue;
+                };
+                if !(0.0..=1.0).contains(&nx) || !(0.0..=1.0).contains(&ny) {
+                    continue;
+                }
+                if out
+                    .iter()
+                    .any(|b| ((b.nx - nx).powi(2) + (b.ny - ny).powi(2)).sqrt() < 0.005)
+                {
+                    continue;
+                }
+                let bid = p
+                    .get("pin_id")
+                    .and_then(Value::as_str)
+                    .unwrap_or("ext")
+                    .to_string();
+                let lbl = p
+                    .get("name")
+                    .or_else(|| p.get("sub_name"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("Extraction")
+                    .to_string();
+                out.push(MapReferenceBeacon {
+                    beacon_id: bid,
+                    label: lbl,
+                    nx,
+                    ny,
+                });
+            }
+        }
+        out
+    }
+
+    /// Returns the effective full-map meter scale for `map_id` (calibrated HUD scale if persisted
+    /// within `[350.0, 3000.0]`, falling back to `spec.rules.map_scale_meters`).
+    pub fn effective_map_scale_meters(&self, map_id: &str) -> f64 {
+        let base = if self.spec.rules.map_scale_meters > 10.0 {
+            self.spec.rules.map_scale_meters
+        } else {
+            1000.0
+        };
+        let mid = map_id.trim();
+        if mid.is_empty() {
+            return base;
+        }
+        let key = format!("map.calibrated_scale.{mid}.v1");
+        let raw = self.get_setting(&key, "");
+        if let Ok(v) = raw.trim().parse::<f64>() {
+            if (350.0..=3000.0).contains(&v) {
+                return v;
+            }
+        }
+        base
+    }
+
+    /// Smoothly blends and persists an auto-calibrated map meter scale observed from in-game HUD beacons.
+    /// Writes to SQLite `settings` only when the smoothed scale shifts by `>= 3.0m`.
+    pub fn record_calibrated_map_scale(&self, map_id: &str, observed_scale_m: f64) -> f64 {
+        let mid = map_id.trim();
+        let cur = self.effective_map_scale_meters(mid);
+        if mid.is_empty() || !(350.0..=3000.0).contains(&observed_scale_m) {
+            return cur;
+        }
+        let key = format!("map.calibrated_scale.{mid}.v1");
+        let has_prior = self
+            .get_setting(&key, "")
+            .trim()
+            .parse::<f64>()
+            .ok()
+            .is_some_and(|v| (350.0..=3000.0).contains(&v));
+        let blended = if has_prior {
+            cur * 0.72 + observed_scale_m * 0.28
+        } else {
+            cur * 0.35 + observed_scale_m * 0.65
+        };
+        if !has_prior || (blended - cur).abs() >= 3.0 {
+            self.set_setting(&key, &format!("{blended:.1}"));
+            blended
+        } else {
+            cur
+        }
     }
 
     pub fn build_briefing_json(&self) -> Value {

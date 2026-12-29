@@ -1330,3 +1330,18 @@ PASS: 7-Crate Pure-Rust Release Tests (`54/54` PASS, `0` errors, `0` warnings, `
 PASS: Python, Architecture Guard & C# Locked-Uninstaller Suites (`11/11` PASS).
 NOT YET LIVE-VERIFIED IN REAL GAMEPLAY:
 - Home gaming PC `build_tools/build_native_exe.py` packaging (`PlayAssistant_v4.8.14_Release.zip`), live HUNGER 3D outdoor sky/foliage turn feel, and PresentMon frame-time A/B.
+
+v4.8.15-native — Top Compass HUD Extraction Beacon (`◇↗` + `###M` + `^` Caret) 360° Gyro Heading Stabilization, Glyph De-Occlusion & Live Polar `(nx, ny)` / Map-Scale Auto-Calibration Verification (2026-12-29 KST)
+PASS: 7-Crate Pure-Rust Release Tests (`57/57` PASS, `0` errors, `0` warnings, `0` forbidden game-domain words):
+- `cargo test --release --manifest-path native_engine/Cargo.toml`: **57/57 PASS** (`pa-app` 6/6, `pa-capture` 1/1, `pa-compositor` 3/3, `pa-db` 19/19, `pa-vision` 28/28 [25 unit + 3 bench]).
+  * Real In-Game HUD Screenshot Verification (`690x105` top strip with `◇↗` right beside `북`, `356M` below baseline, `^` caret, and red annotation box):
+    - Detected `heading = 40.80°` (`conf = 0.464`, within `0.55°` of manual `41.35°` ground truth), `caret_x = 339.29` (within `0.21 px` of manual `339.5`), `beacon[0].rel_deg = -55.15°` (within `0.25°` of manual `-55.40°`), and `beacon[0].distance_m = Some(356)` (`conf = 0.813`).
+  * `pa-vision` NEW `compass::tests::test_compass_detects_extraction_beacons_356m_deoccludes_north_and_survives_sky_glare`:
+    - Verified simultaneous 2-beacon detection (`356M` at `-55.4°` right beside `북` + `512M` at `+28.0°`) over adverse tilted-horizon/tree background (`heading` error `<= 2.0°`, both distances exact) and verified beacon preservation on 100% cardinal-free white-sky frames.
+  * `pa-app` NEW `overlay_runtime::tests::test_beacon_navigator_gyro_heading_rescue_and_harmonic_slip_rejection`:
+    - Verified `CompassBeaconNavigator` rescues camera heading (`<= 1.0°` error) when 100% of cardinal letters vanish (`raw_heading = None`) and rejects `+45°` cardinal harmonic slips during fast rotation.
+  * `pa-app` NEW `overlay_runtime::tests::test_beacon_navigator_1_beacon_walking_and_2_3_beacon_scale_calibration`:
+    - Verified 2-beacon + `Cunning` 3rd-beacon triangulation without any prior `M`-map check auto-calibrates a `1250m` map scale (`<= 15m` error vs default `1000m`) and solves player `(nx, ny)` within `<= 6m`, and verified 1-beacon live polar walking updates within `<= 6m` without reopening `M`.
+PASS: Python Architecture Domain-Purity, Syntax & C# Installer Suites (`11/11` PASS).
+NOT YET LIVE-VERIFIED IN REAL GAMEPLAY:
+- Home gaming PC `build_tools/build_native_exe.py` packaging (`PlayAssistant_v4.8.15_Release.zip`), live multi-phase raid (`5min` 1st extract -> 2nd/3rd extract) walking feel, and PresentMon frame-time A/B.

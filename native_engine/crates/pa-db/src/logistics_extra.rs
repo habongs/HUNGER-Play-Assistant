@@ -3671,7 +3671,7 @@ impl NativeStore {
             return Err("최소 1개 이상의 지점을 선택해 주세요.".into());
         }
 
-        let scale_m = self.spec.rules.map_scale_meters.max(100.0);
+        let scale_m = self.effective_map_scale_meters(&mid).max(100.0);
 
         // Read declarative floor order & dungeon entrance portals from `bundle.dungeon_maps`
         let mut floor_rank: HashMap<String, i32> = HashMap::new();
@@ -3895,33 +3895,26 @@ impl NativeStore {
         if include_extract {
             if let Some(&last_idx) = best_order.last() {
                 let ln = &nodes[last_idx];
-                let mf_ex = self.get_metaforge_map_intel_json(&mid, &["extract".to_string()]);
+                let ref_beacons = self.map_reference_beacons(&mid);
                 let mut best_ex: Option<(f64, Value)> = None;
-                if let Some(pins) = mf_ex.get("pins").and_then(Value::as_array) {
-                    for p in pins {
-                        let ex = p.get("nx").and_then(Value::as_f64).unwrap_or(-1.0);
-                        let ey = p.get("ny").and_then(Value::as_f64).unwrap_or(-1.0);
-                        if !(0.0..=1.0).contains(&ex) || !(0.0..=1.0).contains(&ey) {
-                            continue;
-                        }
-                        let d = leg_cost((ln.nx, ln.ny, ln.floor_idx), (ex, ey, 0));
-                        if best_ex.as_ref().map_or(true, |(bd, _)| d < *bd) {
-                            let lbl = p
-                                .get("title_ko")
-                                .or_else(|| p.get("title_en"))
-                                .and_then(Value::as_str)
-                                .unwrap_or("탈출구");
-                            best_ex = Some((
-                                d,
-                                json!({
-                                    "label": lbl,
-                                    "nx": (ex * 10000.0).round() / 10000.0,
-                                    "ny": (ey * 10000.0).round() / 10000.0,
-                                    "floor_id": "surface",
-                                    "leg_meters": d.round() as i64,
-                                }),
-                            ));
-                        }
+                for b in &ref_beacons {
+                    let d = leg_cost((ln.nx, ln.ny, ln.floor_idx), (b.nx, b.ny, 0));
+                    if best_ex.as_ref().map_or(true, |(bd, _)| d < *bd) {
+                        let lbl = if b.label.trim().is_empty() {
+                            "탈출구"
+                        } else {
+                            b.label.as_str()
+                        };
+                        best_ex = Some((
+                            d,
+                            json!({
+                                "label": lbl,
+                                "nx": (b.nx * 10000.0).round() / 10000.0,
+                                "ny": (b.ny * 10000.0).round() / 10000.0,
+                                "floor_id": "surface",
+                                "leg_meters": d.round() as i64,
+                            }),
+                        ));
                     }
                 }
                 if let Some((_, ev)) = best_ex {

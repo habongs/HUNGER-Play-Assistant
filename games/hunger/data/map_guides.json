@@ -3699,5 +3699,241 @@
       "item_ids": [],
       "source_note": "출처: Game.locres 공식 퀘스트 원문 · 1:1 양피지 지도 건물 중심점 전수 대조 (2026-12-18 · EA 1.0-51930)"
     }
-  ]
+  ],
+  "extraction_points": {
+    "jacques_bridge": [
+      {
+        "beacon_id": "622162213667",
+        "label_en": "Clifftop Road Dirigible",
+        "nx": 0.115601,
+        "ny": 0.572754
+      },
+      {
+        "beacon_id": "a7cc3ca31fbd",
+        "label_en": "West Road Dirigible",
+        "nx": 0.157495,
+        "ny": 0.406226
+      },
+      {
+        "beacon_id": "1ad66bc9ed7b",
+        "label_en": "West River Dirigible",
+        "nx": 0.241699,
+        "ny": 0.315015
+      },
+      {
+        "beacon_id": "6d21619398c9",
+        "label_en": "Lower Fort Dirigible",
+        "nx": 0.244922,
+        "ny": 0.565918
+      },
+      {
+        "beacon_id": "21378b652203",
+        "label_en": "Southern Bluff Dirigible",
+        "nx": 0.287988,
+        "ny": 0.844922
+      },
+      {
+        "beacon_id": "97685d699579",
+        "label_en": "Western Bluff Dirigible",
+        "nx": 0.311719,
+        "ny": 0.214551
+      },
+      {
+        "beacon_id": "26df382834c1",
+        "label_en": "Jacques Bridge Dirigible",
+        "nx": 0.353931,
+        "ny": 0.345972
+      },
+      {
+        "beacon_id": "fc38892d7c74",
+        "label_en": "Rearguard Dirigible",
+        "nx": 0.475806,
+        "ny": 0.867578
+      },
+      {
+        "beacon_id": "16172e377a75",
+        "label_en": "Quarry Dirigible",
+        "nx": 0.477417,
+        "ny": 0.137354
+      },
+      {
+        "beacon_id": "274a5baf2817",
+        "label_en": "Carriage House Dirigible",
+        "nx": 0.556201,
+        "ny": 0.31897
+      },
+      {
+        "beacon_id": "2851c68c1e1d",
+        "label_en": "Peat Bog Dirigible",
+        "nx": 0.586938,
+        "ny": 0.63916
+      },
+      {
+        "beacon_id": "6e73d2c75a3f",
+        "label_en": "River Crossing Dirigible",
+        "nx": 0.663965,
+        "ny": 0.541382
+      },
+      {
+        "beacon_id": "a3e63dd115e2",
+        "label_en": "East Islet Dirigible",
+        "nx": 0.767285,
+        "ny": 0.407642
+      },
+      {
+        "beacon_id": "3404aaaa9e7d",
+        "label_en": "Camp Lazaret Dirigible",
+        "nx": 0.785767,
+        "ny": 0.823706
+      }
+    ],
+    "sarlat_farm": [
+      {
+        "beacon_id": "cddb4d38787b",
+        "label_en": "South River Dirigible",
+        "nx": 0.232275,
+        "ny": 0.872461
+      },
+      {
+        "beacon_id": "e55beeeb6073",
+        "label_en": "Causeway Dirigible",
+        "nx": 0.235645,
+        "ny": 0.499487
+      },
+      {
+        "beacon_id": "7f3abc78b529",
+        "label_en": "Well Of Stars Dirigible",
+        "nx": 0.235962,
+        "ny": 0.751074
+      },
+      {
+        "beacon_id": "4068cf6d1812",
+        "label_en": "Southern Hill Dirigible",
+        "nx": 0.310059,
+        "ny": 0.792554
+      },
+      {
+        "beacon_id": "975a4bfcf483",
+        "label_en": "Gunline Fort Dirigible",
+        "nx": 0.414185,
+        "ny": 0.387402
+      },
+      {
+        "beacon_id": "6c5d225cd119",
+        "label_en": "North Road Dirigible",
+        "nx": 0.476123,
+        "ny": 0.137134
+      },
+      {
+        "beacon_id": "4dc842a38fcc",
+        "label_en": "Forest Clearing Dirigible",
+        "nx": 0.583179,
+        "ny": 0.7573
+      },
+      {
+        "beacon_id": "83baf79df1a5",
+        "label_en": "Farrier Dirigible",
+        "nx": 0.583594,
+        "ny": 0.913232
+      },
+      {
+        "beacon_id": "299de2c7ee78",
+        "label_en": "Sarlat Bridge Dirigible",
+        "nx": 0.615039,
+        "ny": 0.462964
+      },
+      {
+        "beacon_id": "1077a987de8a",
+        "label_en": "Broken Bridge Dirigible",
+        "nx": 0.754004,
+        "ny": 0.155029
+      },
+      {
+        "beacon_id": "a409f44523a0",
+        "label_en": "East Field Dirigible",
+        "nx": 0.762158,
+        "ny": 0.447339
+      }
+    ],
+    "sombre_forest": [
+      {
+        "beacon_id": "cc0d41d1ec76",
+        "label_en": "West Road Dirigible",
+        "nx": 0.274463,
+        "ny": 0.507007
+      },
+      {
+        "beacon_id": "cc967980fe59",
+        "label_en": "Quarry Dirigible",
+        "nx": 0.325195,
+        "ny": 0.684668
+      },
+      {
+        "beacon_id": "67e86b81c485",
+        "label_en": "Cutting Camp Dirigible",
+        "nx": 0.384155,
+        "ny": 0.697388
+      },
+      {
+        "beacon_id": "6e2ada96ad83",
+        "label_en": "Annecy Road Dirigible",
+        "nx": 0.427246,
+        "ny": 0.495996
+      },
+      {
+        "beacon_id": "4806e8abccd8",
+        "label_en": "Clearing Dirigible",
+        "nx": 0.454297,
+        "ny": 0.579053
+      },
+      {
+        "beacon_id": "0b6f8bb615a5",
+        "label_en": "Fusiliers Garrison Dirigible",
+        "nx": 0.567847,
+        "ny": 0.462769
+      },
+      {
+        "beacon_id": "a6ce0a11c363",
+        "label_en": "Basin Cliff Dirigible",
+        "nx": 0.568335,
+        "ny": 0.265308
+      },
+      {
+        "beacon_id": "59a04bd8f8fc",
+        "label_en": "Quarantine Camp Dirigible",
+        "nx": 0.642627,
+        "ny": 0.766113
+      },
+      {
+        "beacon_id": "a606494982be",
+        "label_en": "North Camp Dirigible",
+        "nx": 0.643311,
+        "ny": 0.343896
+      },
+      {
+        "beacon_id": "5ceea25bde15",
+        "label_en": "Pit Dirigible",
+        "nx": 0.646509,
+        "ny": 0.433521
+      },
+      {
+        "beacon_id": "7a51a472caee",
+        "label_en": "Lumbermill Basin Dirigible",
+        "nx": 0.701514,
+        "ny": 0.625952
+      },
+      {
+        "beacon_id": "98246d865fa4",
+        "label_en": "Blackwood Mill Dirigible",
+        "nx": 0.772876,
+        "ny": 0.556079
+      },
+      {
+        "beacon_id": "4739785369ff",
+        "label_en": "Eastern Shore Dirigible",
+        "nx": 0.874219,
+        "ny": 0.440552
+      }
+    ]
+  }
 }

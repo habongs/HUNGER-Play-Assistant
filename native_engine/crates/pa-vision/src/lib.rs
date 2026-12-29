@@ -8,7 +8,10 @@ pub mod ocr;
 pub mod ops;
 pub mod quest_scan;
 
-pub use compass::{heading_to_cardinal_ko, CompassPanoramaDetector, NativeCompassReading};
+pub use compass::{
+    heading_to_cardinal_ko, CompassBeaconReading, CompassFrameObservation,
+    CompassPanoramaDetector, NativeCompassReading,
+};
 pub use grid::{
     compute_ui_scale, detect_inventory_grids, find_highlighted_slot_and_tooltip,
     read_slot_quantity, DetectedSlotCell, DetectedSlotGrid, HoveredTooltipRegion,

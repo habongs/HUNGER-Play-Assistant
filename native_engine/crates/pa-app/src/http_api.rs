@@ -2218,6 +2218,8 @@ fn dispatch_api(
                     tel.compass_detect_us = 0;
                     tel.compass_render_us = 0;
                     tel.compass_submit_us = 0;
+                    tel.compass_beacon_heading_assists = 0;
+                    tel.compass_beacon_pos_fixes = 0;
                     tel.governor_throttle_count = 0;
                     tel.compass_ema_total_us = 0;
                     tel.map_indicator_probes = 0;
