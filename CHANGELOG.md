@@ -1,5 +1,16 @@
 # 변경 이력
 
+## v4.8.20-native (`v4.8.18` 독립 코드 리뷰 후속 안정화: `[P0]` 안전 주머니 신뢰도·수량 OCR 불확실성 종단 관리 · `[P1]` 개인 목표·잠금 보유 보호↔외부 추가 획득 우선순위 분리 · `[P1]` 레거시 창고 DB 보수적 신뢰도 판정 및 복원 — `T26`~`T32` 수정 전 실패/수정 후 통과 및 `T01`~`T25` 재검증) — 2026-12-29
+
+- **[P0] 안전 주머니(`Safe Pocket`) 창고 동급 신뢰도 관리 및 수량 OCR 불확실성 보존 (`native_engine/crates/pa-db/src/{recommend.rs,store.rs,lib.rs}`, `native_engine/crates/pa-app/src/overlay_runtime.rs`, `docs/validation/v4.8.20/README.md`)**:
+  - 실시간 안전 주머니 데이터가 없을 때(`live_safe_pocket == None`) 기존 DB 안전 주머니 기록을 무조건 `TrustedRecentSync`로 처리하던 `store.rs` 평가 경로를 수정해, 안전 주머니에도 `safe_pocket.{item_sync_seq,updated_at,source}.p<pid>.v1` 기반 `compute_item_safe_pocket_confidence()`를 적용하고, 특히 레이드(`RaidLiveBagFirst`) 중 실시간 안전 주머니 인식이 실패한 경우에는 DB 안전 주머니 기록을 항상 `StaleSyncRecord`(참고값 보존·확정 수량 `0`)로 강등했습니다.
+  - `LiveSafePocketObservation`을 도입해 실시간 안전 주머니의 **확정 수량 `0`(`empty_confirmed()` → `LiveRecognized`, `Some(0)`)**과 **실시간 인식 실패(`ItemUnidentified` / `None`)** 및 **스택 수량 OCR 불확실(`QuantityUncertain`)**을 분리 보존하고, 과거 안전 주머니 기록이나 불확실한 수량이 현재 퀘스트 획득 추천(`Q!`)을 지우거나 가방 내 필수 아이템의 처분 보호를 해제하지 못하도록 차단했습니다(`T26`, `T31`).
+- **[P1] 개인 목표(`personal_target`) 및 개인 잠금(`locked`)의 보유 보호와 추가 획득 우선순위 완전 분리 (`native_engine/crates/pa-db/src/recommend.rs`, `native_engine/crates/pa-app/src/overlay_runtime.rs`)**:
+  - `ItemEvaluation.personal_target_missing`을 분리하고 `priority_rank_for_swap()`이 오직 **목표 미달(`personal_target_missing > 0`)일 때만** 추가 획득 우선순위(`80`)를 부여하도록 수정했습니다.
+  - 목표 미달(`4/5`, `T27`) 시에는 보유분 보호 + 외부 부족분 획득 추천(`CornerAcquire` `◤+`, `locked` 병행 시에도 `+1개 부족` 표시)을 제공하고, 목표 충족(`5/5`, `T28`) 및 단순 개인 잠금(`T32`) 시에는 기존 보유분만 100% 보호(`CornerLock`)한 채 외부 저가 동일 품목이 가방 내 고가 품목을 밀어내지 않도록(`drop_pass`) 분리했으며, 목표 초과(`6/5`, `T29`) 시에는 목표 `5개` 보호를 유지하고 실제 초과 잉여 `1개`만 처분 허용합니다.
+- **[P1] 동기화 신뢰 근거가 없는 이전 버전 창고 DB 판정 보완 (`native_engine/crates/pa-db/src/{store.rs,logistics_extra.rs}`)**:
+  - `compute_item_stash_confidence()`가 동기화 시각(`last_sync_at`), 명시적 신뢰 출처(`is_trusted_explicit_sync_source`), 동기화 시퀀스(`item_seq > 0`)가 없는 기존 레거시 DB 기록을 자동으로 `TrustedRecentSync`로 분류하지 않고 `StaleSyncRecord`로 분류하도록 보완했습니다(기존 DB 수량은 삭제하지 않고 `reference_stash_qty`로 보존하며, `F4`/`Shift+F4` `commit_stash_sync` 등 명시적 동기화 시 `TrustedRecentSync`로 즉시 정상 복원 — `T30`).
+
 ## v4.8.19-native (초기 창·게임 선택 허브·설치 마법사 여유 크기 확장[하단 잘림 영구 제거] & 퀵 셋업 한글패치 자동 감지 선택 파일명·전체 경로·ZIP 내부 엔트리 상시 표시 및 1클릭 후보/파일 전환) — 2026-12-29
 
 - **[UX-1] 초기 실행 창 · 게임 선택 허브 · 단일 파일 설치 마법사 여유 크기 확장 및 하단 버튼 잘림 해결 (`native_engine/crates/pa-app/src/main.rs`, `web_ui/styles.css`, `core/launch_hub_tk.py`, `build_tools/installer_bootstrap.cs`)**:

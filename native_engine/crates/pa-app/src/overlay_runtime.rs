@@ -24,9 +24,9 @@ use pa_db::{
     evaluate_full_bag_swap_lang, evaluate_live_bag_swap_lang, format_compact_hover_card,
     localize_hover_verdict, localize_tier_badge, strip_redundant_quest_prefixes,
     CompactHoverCardSpec, CompactHoverTone, DeclaredMapDef, FullBagSwapVerdict, GameSpec,
-    ItemEvaluation, LiveBagContext, LiveBagSlotInput, MapReferenceBeacon, NativeStore,
-    PlayerMapPos, StitchedMirrorCell, StitchedMirrorGrid, StockConfidence, UiThemeSpec,
-    UnknownPatchCacheEntry,
+    ItemEvaluation, LiveBagContext, LiveBagSlotInput, LiveSafePocketObservation,
+    MapReferenceBeacon, NativeStore, PlayerMapPos, StitchedMirrorCell, StitchedMirrorGrid,
+    StockConfidence, UiThemeSpec, UnknownPatchCacheEntry,
 };
 use pa_protocol::{AffinityPolicy, CaptureRoiSpec, ScreenRect};
 use pa_vision::{
@@ -1696,14 +1696,6 @@ fn decide_slot_marker(
     }
 
     // Minimal & Smart (`context`) action-oriented rules:
-    let total_owned = ev.stash_qty.unwrap_or(0).max(0)
-        + ev.bag_qty.unwrap_or(0).max(0)
-        + ev.safe_pocket_qty.max(0);
-    let personal_missing = ev
-        .personal_target
-        .map(|pt| (pt.max(0) - total_owned).max(0))
-        .unwrap_or(0);
-
     if ev.active_quest_unknown || ev.tier == "quest_uncertain" {
         return Some(SlotBadgeMark {
             rect: rc,
@@ -1713,7 +1705,7 @@ fn decide_slot_marker(
             alpha: 242,
         });
     }
-    if ev.active_quest_missing > 0 || personal_missing > 0 {
+    if ev.active_quest_missing > 0 || ev.personal_target_missing > 0 {
         return Some(SlotBadgeMark {
             rect: rc,
             style: SlotMarkerStyle::CornerAcquire,
@@ -1722,7 +1714,7 @@ fn decide_slot_marker(
             alpha: 245,
         });
     }
-    if ev.locked || ev.tier == "protected" {
+    if ev.locked || (ev.tier == "protected" && ev.safe_dispose_qty == 0) {
         return Some(SlotBadgeMark {
             rect: rc,
             style: SlotMarkerStyle::CornerLock,
@@ -2866,7 +2858,7 @@ struct LiveBagSnapshot {
     used: usize,
     bag_rel_bounds: ScreenRect,
     slots: Vec<LiveBagSlotSnapshot>,
-    safe_pocket_totals: HashMap<String, i64>,
+    safe_pocket_obs: LiveSafePocketObservation,
     has_live_safe_pocket: bool,
 }
 
@@ -2884,7 +2876,7 @@ impl LiveBagSnapshot {
         used: usize,
         bag_rel_bounds: ScreenRect,
         slots: Vec<LiveBagSlotSnapshot>,
-        safe_pocket_totals: HashMap<String, i64>,
+        safe_pocket_obs: LiveSafePocketObservation,
         has_live_safe_pocket: bool,
     ) -> Self {
         let bag_revision = Self::compute_bag_revision(
@@ -2892,7 +2884,7 @@ impl LiveBagSnapshot {
             capacity,
             used,
             &slots,
-            &safe_pocket_totals,
+            &safe_pocket_obs,
             has_live_safe_pocket,
         );
         Self {
@@ -2905,7 +2897,7 @@ impl LiveBagSnapshot {
             used,
             bag_rel_bounds,
             slots,
-            safe_pocket_totals,
+            safe_pocket_obs,
             has_live_safe_pocket,
         }
     }
@@ -2915,7 +2907,7 @@ impl LiveBagSnapshot {
         capacity: usize,
         used: usize,
         slots: &[LiveBagSlotSnapshot],
-        safe_pocket_totals: &HashMap<String, i64>,
+        safe_pocket_obs: &LiveSafePocketObservation,
         has_live_safe_pocket: bool,
     ) -> u64 {
         let mut h: u64 = 0xcbf29ce484222325;
@@ -2929,6 +2921,7 @@ impl LiveBagSnapshot {
         mix(capacity as u64);
         mix(used as u64);
         mix(u64::from(has_live_safe_pocket));
+        mix(u64::from(safe_pocket_obs.has_unidentified_slot));
         mix(slots.len() as u64);
         for sl in slots {
             mix((sl.rel_rect.x as i64 as u64).wrapping_shl(16) ^ (sl.rel_rect.y as i64 as u64));
@@ -2945,16 +2938,18 @@ impl LiveBagSnapshot {
             mix(sl.qty as u64);
             mix(u64::from(sl.qty_uncertain));
         }
-        let mut sp_pairs: Vec<(&str, i64)> = safe_pocket_totals
+        let mut sp_pairs: Vec<(&str, i64, bool)> = safe_pocket_obs
+            .totals
             .iter()
-            .map(|(k, &v)| (k.as_str(), v))
+            .map(|(k, &(v, unc))| (k.as_str(), v, unc))
             .collect();
-        sp_pairs.sort_unstable_by_key(|(k, _)| *k);
-        for (k, v) in sp_pairs {
+        sp_pairs.sort_unstable_by_key(|(k, _, _)| *k);
+        for (k, v, unc) in sp_pairs {
             for b in k.as_bytes() {
                 mix(*b as u64);
             }
             mix(v as u64);
+            mix(u64::from(unc));
         }
         if h == 0 { 1 } else { h }
     }
@@ -3034,7 +3029,7 @@ fn build_hover_hit_payload(
     let lb_totals = live_bag.map(LiveBagSnapshot::live_bag_totals_map);
     let sp_override = live_bag.and_then(|lb| {
         lb.has_live_safe_pocket
-            .then_some(&lb.safe_pocket_totals)
+            .then_some(&lb.safe_pocket_obs)
     });
     let evals = st.evaluate_all_items_with_live_bag(lb_totals.as_ref(), sp_override, in_town);
     let mut ev = evals.get(iid)?.clone();
@@ -4182,7 +4177,7 @@ fn spawn_vision_worker_thread(
                                 let scan = detect_inventory_grids(&fbgr, fw, fh, &spec.vision, false);
                                 let mut raw_hits: Vec<(ScreenRect, String)> = Vec::new();
                                 let mut live_bag_slots: Vec<LiveBagSlotSnapshot> = Vec::new();
-                                let mut live_safe_pocket_totals: HashMap<String, i64> = HashMap::new();
+                                let mut live_safe_pocket_obs = LiveSafePocketObservation::default();
                                 let mut has_live_safe_pocket = false;
                                 let mut live_bag_bounds: Option<ScreenRect> = None;
                                 if !scan.grids.is_empty() {
@@ -4229,12 +4224,17 @@ fn spawn_vision_worker_thread(
                                                             qty_uncertain: false,
                                                             max_stack: 1,
                                                         });
+                                                    } else if is_safe_grid {
+                                                        live_safe_pocket_obs.has_unidentified_slot = true;
                                                     }
                                                     continue;
                                                 }
                                                 let Some(patch) =
                                                     crop_bgr_subrect(&fbgr, fw, fh, cell.rect)
                                                 else {
+                                                    if is_safe_grid {
+                                                        live_safe_pocket_obs.has_unidentified_slot = true;
+                                                    }
                                                     continue;
                                                 };
                                                 let matched_opt = lib
@@ -4254,6 +4254,8 @@ fn spawn_vision_worker_thread(
                                                             qty_uncertain: false,
                                                             max_stack: 1,
                                                         });
+                                                    } else if is_safe_grid {
+                                                        live_safe_pocket_obs.has_unidentified_slot = true;
                                                     }
                                                     continue;
                                                 };
@@ -4278,16 +4280,27 @@ fn spawn_vision_worker_thread(
                                                         max_stack: max_st,
                                                     });
                                                 } else if is_safe_grid {
-                                                    let (q_opt, _, _) =
+                                                    // `[P0]` / `T31`: Preserve safe-pocket `q_unc` (`QuantityUncertain`) instead of coercing to confirmed `1`!
+                                                    let (q_opt, q_unc, _) =
                                                         read_slot_quantity_with_uncertainty(
                                                             &patch,
                                                             cell.rect.w as usize,
                                                             cell.rect.h as usize,
                                                             max_st,
                                                         );
-                                                    *live_safe_pocket_totals
+                                                    let add_q = if q_unc {
+                                                        1
+                                                    } else {
+                                                        q_opt.unwrap_or(1).max(1)
+                                                    };
+                                                    let entry = live_safe_pocket_obs
+                                                        .totals
                                                         .entry(m.item_id.clone())
-                                                        .or_insert(0) += q_opt.unwrap_or(1).max(1);
+                                                        .or_insert((0, false));
+                                                    entry.0 += add_q;
+                                                    if q_unc {
+                                                        entry.1 = true;
+                                                    }
                                                 }
                                                 raw_hits.push((cell.rect, m.item_id));
                                             }
@@ -4315,7 +4328,7 @@ fn spawn_vision_worker_thread(
                                                 b_used,
                                                 b_rc,
                                                 live_bag_slots,
-                                                live_safe_pocket_totals,
+                                                live_safe_pocket_obs,
                                                 has_live_safe_pocket,
                                             ))
                                         } else {
@@ -4333,7 +4346,7 @@ fn spawn_vision_worker_thread(
                                             .as_ref()
                                             .map(LiveBagSnapshot::live_bag_totals_map);
                                         let sp_ov = snap.as_ref().and_then(|s| {
-                                            s.has_live_safe_pocket.then_some(&s.safe_pocket_totals)
+                                            s.has_live_safe_pocket.then_some(&s.safe_pocket_obs)
                                         });
                                         st.evaluate_all_items_with_live_bag(
                                             lb_totals.as_ref(),
@@ -9259,14 +9272,30 @@ pub fn spawn_native_overlay_thread(
                                         .map(|v| format!("{v}{unit_sfx}"))
                                         .unwrap_or_else(|| unk_txt.into())
                                 };
-                                let safe_txt = if h.ev.safe_pocket_qty > 0 {
-                                    format!(
+                                let safe_txt = match h.ev.safe_pocket_confidence {
+                                    StockConfidence::QuantityUncertain => format!(
+                                        " · {} ?{}",
+                                        tr_hud(ul, "금고", "Safe", "安全箱", "金庫"),
+                                        tr_hud(ul, "(수량확인)", "(qty?)", "(待确认)", "(数確認)")
+                                    ),
+                                    StockConfidence::StaleSyncRecord => {
+                                        let rq = h.ev.reference_safe_pocket_qty.unwrap_or(0);
+                                        if rq > 0 {
+                                            format!(
+                                                " · {} {rq}{unit_sfx}({})",
+                                                tr_hud(ul, "금고", "Safe", "安全箱", "金庫"),
+                                                tr_hud(ul, "참고", "ref", "旧", "参考")
+                                            )
+                                        } else {
+                                            String::new()
+                                        }
+                                    }
+                                    _ if h.ev.safe_pocket_qty > 0 => format!(
                                         " · {} {}{unit_sfx}",
                                         tr_hud(ul, "금고", "Safe", "安全箱", "金庫"),
                                         h.ev.safe_pocket_qty
-                                    )
-                                } else {
-                                    String::new()
+                                    ),
+                                    _ => String::new(),
                                 };
                                 let st_line = truncate_text_to_px(
                                     &mut glyph_cache,
@@ -11964,7 +11993,7 @@ mod tests {
                 used,
                 bag_bounds,
                 slots,
-                HashMap::new(),
+                LiveSafePocketObservation::default(),
                 false,
             )
         };
@@ -12301,6 +12330,139 @@ mod tests {
                 .is_err(),
             "T14/T24: late event from pre-close/pre-F6 session must never resurrect stale hover/swap"
         );
+
+        drop(st);
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn test_v4820_t26_to_t32_overlay_slot_marker_and_safe_pocket_hover_integration() {
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "pa_overlay_v4820_test_{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        let spec_dir = tmp_dir.join("games").join("generic_test");
+        std::fs::create_dir_all(&spec_dir).unwrap();
+        std::fs::write(
+            spec_dir.join("game_spec.json"),
+            r#"{"game_id":"generic_test","display_name":"Generic Test"}"#,
+        )
+        .unwrap();
+        let db_path = tmp_dir.join("v4820_overlay.sqlite3");
+        let mut st = NativeStore::open_for_game(&tmp_dir, "generic_test", Some(&db_path)).unwrap();
+        st.conn
+            .execute_batch(
+                "INSERT INTO items(id, en, ko, base_ko, category, rarity, price, stack, tier, quests, active) VALUES
+                   ('ID_Quest_A',    'Quest Grain', '퀘스트 곡물', '퀘스트 곡물', 'Provisions', 'Common', 100, 10, 'C', '[\"[메인] 보급 의뢰 ×4\"]', 1),
+                   ('ID_Target_Mat', 'Target Iron', '목표 철괴',   '목표 철괴',   'Materials',  'Common',  50, 10, 'C', '[]', 1),
+                   ('ID_Locked_Mat', 'Locked Cloth','잠금 천',     '잠금 천',     'Materials',  'Common',  50,  5, 'C', '[]', 1),
+                   ('ID_Trash_A',    'Scrap Tin',   '낡은 깡통',   '낡은 깡통',   'Materials',  'Common', 100,  5, 'D', '[]', 1);",
+            )
+            .unwrap();
+        st.refresh_catalog_cache();
+        let pid = st.active_profile().profile_id;
+        st.conn
+            .execute(
+                "INSERT INTO HA_UserQuestProgress(profile_id, quest_id, status) VALUES (?1, '[메인] 보급 의뢰', 'in_progress')",
+                rusqlite::params![pid],
+            )
+            .unwrap();
+
+        // Past DB safe pocket = 3 for `ID_Quest_A`, personal target = 5 for `ID_Target_Mat`, lock = true for `ID_Locked_Mat`
+        st.update_item_stock("ID_Quest_A", None, None, Some(3)).unwrap();
+        st.update_item_pref("ID_Target_Mat", None, Some(Some(5)), None).unwrap();
+        st.update_item_pref("ID_Locked_Mat", Some(true), None, None).unwrap();
+
+        let bounds = ScreenRect { x: 0, y: 0, w: 1920, h: 1080 };
+        let bag_bounds = ScreenRect { x: 1200, y: 300, w: 360, h: 270 };
+        let slot0_rc = ScreenRect { x: 1210, y: 310, w: 80, h: 80 };
+        let slot1_rc = ScreenRect { x: 1300, y: 310, w: 80, h: 80 };
+        let ext_rc = ScreenRect { x: 220, y: 310, w: 80, h: 80 };
+        let tip_rc = ScreenRect { x: 320, y: 260, w: 300, h: 180 };
+
+        // 1) T26 in overlay runtime: `has_live_safe_pocket = false` (live safe-pocket grid recognition failed on open raid screen)
+        //    with `1` in live bag -> past DB safe pocket `3` MUST NOT suppress `quest_essential` (+3 missing)!
+        let lb_no_sp = LiveBagSnapshot::new(
+            Instant::now(),
+            1,
+            st.profile_epoch,
+            "field_container".into(),
+            2,
+            2,
+            bag_bounds,
+            vec![
+                LiveBagSlotSnapshot { rel_rect: slot0_rc, item_id: Some("ID_Quest_A".into()), qty: 1, qty_uncertain: false, max_stack: 10 },
+                LiveBagSlotSnapshot { rel_rect: slot1_rc, item_id: Some("ID_Trash_A".into()), qty: 1, qty_uncertain: false, max_stack: 5 },
+            ],
+            LiveSafePocketObservation::default(),
+            false,
+        );
+        let h_t26 = build_hover_hit_payload(&st, bounds, ext_rc, tip_rc, ext_rc, "ID_Quest_A", 1, false, Some(&lb_no_sp), 1).unwrap();
+        assert_eq!(h_t26.ev.tier, "quest_essential");
+        assert_eq!(h_t26.ev.active_quest_missing, 3);
+        assert_eq!(h_t26.ev.safe_pocket_confidence, StockConfidence::StaleSyncRecord);
+
+        // 2) T31 in overlay runtime: `has_live_safe_pocket = true` with `QuantityUncertain` (`(3, true)`)
+        //    -> preserves `QuantityUncertain` and keeps `+3` shortage!
+        let mut sp_unc = LiveSafePocketObservation::default();
+        sp_unc.totals.insert("ID_Quest_A".into(), (3, true));
+        let lb_unc_sp = LiveBagSnapshot::new(
+            Instant::now(),
+            1,
+            st.profile_epoch,
+            "field_container".into(),
+            2,
+            2,
+            bag_bounds,
+            vec![
+                LiveBagSlotSnapshot { rel_rect: slot0_rc, item_id: Some("ID_Quest_A".into()), qty: 1, qty_uncertain: false, max_stack: 10 },
+                LiveBagSlotSnapshot { rel_rect: slot1_rc, item_id: Some("ID_Trash_A".into()), qty: 1, qty_uncertain: false, max_stack: 5 },
+            ],
+            sp_unc,
+            true,
+        );
+        let h_t31 = build_hover_hit_payload(&st, bounds, ext_rc, tip_rc, ext_rc, "ID_Quest_A", 1, false, Some(&lb_unc_sp), 1).unwrap();
+        assert_eq!(h_t31.ev.safe_pocket_confidence, StockConfidence::QuantityUncertain);
+        assert_eq!(h_t31.ev.active_quest_missing, 3);
+
+        // 3) T27 / T28 / T29 / T32 slot markers in Smart mode (`decide_slot_marker`):
+        //    - T27 (`4/5` target unmet) -> `CornerAcquire`
+        //    - T28 (`5/5` target satisfied) -> `CornerLock` (NOT `CornerAcquire`)
+        //    - T29 (`6/5` target exceeded, `safe_dispose_qty = 1`) -> `None` (no acquire/lock corner clutter)
+        //    - T32 (`locked = true`, no target deficit) -> `CornerLock` (NOT `CornerAcquire`)
+        let theme = st.spec.theme.clone();
+        for (owned_q, expected_style) in [
+            (4i64, Some(SlotMarkerStyle::CornerAcquire)),
+            (5i64, Some(SlotMarkerStyle::CornerLock)),
+            (6i64, None),
+        ] {
+            let mut lb_map = HashMap::new();
+            lb_map.insert("ID_Target_Mat".to_string(), (owned_q, false));
+            let evs = st.evaluate_all_items_with_live_bag(
+                Some(&lb_map),
+                Some(&LiveSafePocketObservation::empty_confirmed()),
+                false,
+            );
+            let mk = decide_slot_marker(&evs["ID_Target_Mat"], "smart", false, false, 180, &theme, "ko", slot0_rc);
+            assert_eq!(
+                mk.map(|m| m.style),
+                expected_style,
+                "Smart slot marker mismatch for personal target 5 with owned={owned_q}"
+            );
+        }
+        let mut lb_lock = HashMap::new();
+        lb_lock.insert("ID_Locked_Mat".to_string(), (1, false));
+        let evs_lock = st.evaluate_all_items_with_live_bag(
+            Some(&lb_lock),
+            Some(&LiveSafePocketObservation::empty_confirmed()),
+            false,
+        );
+        let mk_lock = decide_slot_marker(&evs_lock["ID_Locked_Mat"], "smart", false, false, 180, &theme, "ko", slot0_rc);
+        assert_eq!(mk_lock.map(|m| m.style), Some(SlotMarkerStyle::CornerLock));
 
         drop(st);
         let _ = std::fs::remove_dir_all(&tmp_dir);

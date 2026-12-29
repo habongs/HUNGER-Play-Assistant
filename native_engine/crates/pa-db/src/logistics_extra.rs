@@ -1347,6 +1347,7 @@ impl NativeStore {
             .unwrap_or_else(|| "{}".into());
 
         let mut moved = 0usize;
+        let mut trusted_deposited_ids: Vec<String> = Vec::new();
         let mut stash_changes: Vec<Value> = Vec::new();
         let mut bag_changes: Vec<Value> = Vec::new();
         for (iid, ev) in &evals {
@@ -1374,6 +1375,14 @@ impl NativeStore {
             }
             let prev_st = ev.stash_qty.unwrap_or(0);
             let next_st = prev_st + deposit_q;
+            if matches!(
+                ev.stash_confidence,
+                crate::recommend::StockConfidence::TrustedRecentSync
+                    | crate::recommend::StockConfidence::LiveRecognized
+                    | crate::recommend::StockConfidence::Unscanned
+            ) {
+                trusted_deposited_ids.push(iid.clone());
+            }
             let rem_bag = (bag_q - deposit_q).max(0);
             tx.execute(
                 "INSERT OR REPLACE INTO HA_StashInventory(profile_id, item_id, location, owned_qty, source, updated_at)
@@ -1424,6 +1433,9 @@ impl NativeStore {
         }
         tx.commit()
             .map_err(|e| ApiMutationError::Internal(format!("반출 커밋 실패: {e}")))?;
+        if !trusted_deposited_ids.is_empty() {
+            self.record_stash_items_synced(pid, &trusted_deposited_ids);
+        }
         if moved > 0 {
             self.bump_revision();
         }

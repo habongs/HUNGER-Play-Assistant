@@ -71,8 +71,36 @@ impl StockTrustContext {
             } else {
                 StockConfidence::Unscanned
             },
-            safe_pocket_confidence: StockConfidence::TrustedRecentSync,
+            safe_pocket_confidence: if inp.safe_pocket_qty > 0 {
+                StockConfidence::TrustedRecentSync
+            } else {
+                StockConfidence::Unscanned
+            },
             last_stash_sync_at: None,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct LiveSafePocketObservation {
+    /// Identified items in the live safe pocket: `item_id -> (observed_qty, qty_uncertain)`.
+    pub totals: std::collections::HashMap<String, (i64, bool)>,
+    /// True when at least one occupied slot in the live safe pocket failed icon ID or was occluded.
+    pub has_unidentified_slot: bool,
+}
+
+impl LiveSafePocketObservation {
+    pub fn empty_confirmed() -> Self {
+        Self::default()
+    }
+
+    pub fn from_counts(counts: std::collections::HashMap<String, i64>) -> Self {
+        Self {
+            totals: counts
+                .into_iter()
+                .map(|(k, v)| (k, (v.max(0), false)))
+                .collect(),
+            has_unidentified_slot: false,
         }
     }
 }
@@ -90,6 +118,8 @@ pub struct ItemEvaluation {
     pub active_quest_unknown: bool,
     pub future_quest_required: i64,
     pub future_quest_missing: i64,
+    pub personal_target_missing: i64,
+    pub is_valuable: bool,
     pub protected_qty: i64,
     pub safe_dispose_qty: i64,
     pub unit_price: i64,
@@ -101,6 +131,8 @@ pub struct ItemEvaluation {
     pub bag_confidence: StockConfidence,
     pub last_stash_sync_at: Option<String>,
     pub safe_pocket_qty: i64,
+    pub reference_safe_pocket_qty: Option<i64>,
+    pub safe_pocket_confidence: StockConfidence,
     pub locked: bool,
     pub personal_target: Option<i64>,
     pub is_cosmetic_needed: bool,
@@ -338,6 +370,14 @@ pub fn format_compact_hover_card(
                             "ja" => format!("! クエスト品 (数確認) · {price_str}"),
                             _ => format!("! 퀘스트 필요 (수량 확인) · {price_str}"),
                         }
+                    } else if ev.personal_target_missing > 0 {
+                        let miss = ev.personal_target_missing;
+                        match l {
+                            "en" => format!("● Target +{miss} needed · {price_str}"),
+                            "zh" => format!("● 目标 缺+{miss} · {price_str}"),
+                            "ja" => format!("● 目標 +{miss}不足 · {price_str}"),
+                            _ => format!("● 목표 +{miss} 필요 · {price_str}"),
+                        }
                     } else {
                         match l {
                             "en" => format!("● Loot Recommended · {price_str}"),
@@ -520,7 +560,7 @@ pub fn format_compact_hover_card(
 
     if ev.locked || ev.tier == "protected" {
         let pt = ev.personal_target.unwrap_or(0);
-        let p_miss = (pt - total_owned).max(0);
+        let p_miss = ev.personal_target_missing.max((pt - total_owned).max(0));
         if p_miss > 0 {
             let line1 = match l {
                 "en" => format!("● Target +{p_miss} · Owned {total_owned}/{pt} · {price_str}"),
@@ -534,6 +574,37 @@ pub fn format_compact_hover_card(
                 line2: None,
                 line2_tone: CompactHoverTone::Muted,
                 border_tone: CompactHoverTone::Positive,
+            };
+        }
+        if pt > 0 && !ev.locked && ev.safe_dispose_qty > 0 {
+            let surp = ev.safe_dispose_qty;
+            let line1 = match l {
+                "en" => format!("✓ Target {pt} kept (+{surp} surplus) · {price_str}"),
+                "zh" => format!("✓ 目标保{pt}个 (余+{surp}可处理) · {price_str}"),
+                "ja" => format!("✓ 目標{pt}個保護 (余剰+{surp}) · {price_str}"),
+                _ => format!("✓ 목표 {pt}개 보호 (잉여 +{surp}) · {price_str}"),
+            };
+            return CompactHoverCardSpec {
+                line1,
+                line1_tone: CompactHoverTone::Muted,
+                line2: None,
+                line2_tone: CompactHoverTone::Muted,
+                border_tone: CompactHoverTone::Muted,
+            };
+        }
+        if pt > 0 && !ev.locked {
+            let line1 = match l {
+                "en" => format!("✓ Target Ready {total_owned}/{pt} · {price_str}"),
+                "zh" => format!("✓ 目标已达成 {total_owned}/{pt} · {price_str}"),
+                "ja" => format!("✓ 目標達成 {total_owned}/{pt} · {price_str}"),
+                _ => format!("✓ 목표 확보 {total_owned}/{pt} · {price_str}"),
+            };
+            return CompactHoverCardSpec {
+                line1,
+                line1_tone: CompactHoverTone::Muted,
+                line2: None,
+                line2_tone: CompactHoverTone::Muted,
+                border_tone: CompactHoverTone::Muted,
             };
         }
         let line1 = match l {
@@ -725,13 +796,34 @@ pub fn evaluate_item_with_trust(inp: EvalInput<'_>, trust: StockTrustContext) ->
         _ => inp.stash_qty,
     };
     let bag = inp.bag_qty.unwrap_or(0).max(0);
-    let safe_p = if matches!(
+    let safe_trusted = matches!(
         trust.safe_pocket_confidence,
         StockConfidence::TrustedRecentSync | StockConfidence::LiveRecognized
-    ) {
-        inp.safe_pocket_qty.max(0)
-    } else {
-        0
+    );
+    let safe_p = match trust.mode {
+        EvaluationMode::RaidLiveBagFirst => {
+            if safe_trusted {
+                inp.safe_pocket_qty.max(0)
+            } else {
+                0
+            }
+        }
+        EvaluationMode::TownComprehensive => {
+            if matches!(
+                trust.safe_pocket_confidence,
+                StockConfidence::QuantityUncertain
+                    | StockConfidence::ItemUnidentified
+                    | StockConfidence::Unscanned
+            ) {
+                0
+            } else {
+                inp.safe_pocket_qty.max(0)
+            }
+        }
+    };
+    let reference_safe_pocket_qty = match trust.safe_pocket_confidence {
+        StockConfidence::Unscanned | StockConfidence::ItemUnidentified => None,
+        _ => Some(inp.safe_pocket_qty.max(0)),
     };
     let total_owned = counted_stash + bag + safe_p;
 
@@ -787,6 +879,11 @@ pub fn evaluate_item_with_trust(inp: EvalInput<'_>, trust: StockTrustContext) ->
     };
     // Never induce disposal using unverified/stale stash or uncertain stack quantities (`[P0-1]`, `[P0-2]`),
     // while still recognizing confirmed live-bag surplus (`T08`) even when stash has never been scanned!
+    let verified_safe_for_dispose = if safe_trusted {
+        inp.safe_pocket_qty.max(0)
+    } else {
+        0
+    };
     let verified_owned_for_dispose = (if stash_trusted {
         inp.stash_qty.unwrap_or(0).max(0)
     } else {
@@ -798,7 +895,7 @@ pub fn evaluate_item_with_trust(inp: EvalInput<'_>, trust: StockTrustContext) ->
         0
     } else {
         bag
-    }) + safe_p;
+    }) + verified_safe_for_dispose;
     let safe_dispose_qty = if inp.locked
         || quest_req_unknown
         || is_unlearned_special
@@ -808,6 +905,7 @@ pub fn evaluate_item_with_trust(inp: EvalInput<'_>, trust: StockTrustContext) ->
     } else {
         (verified_owned_for_dispose - protected_qty).max(0)
     };
+    let is_valuable = eff_price >= inp.high_price.max(1);
 
     let (tier, badge_short, color_hex, headline, action_label) = if active_missing > 0 {
         (
@@ -838,9 +936,9 @@ pub fn evaluate_item_with_trust(inp: EvalInput<'_>, trust: StockTrustContext) ->
             format!("{} · 확보·제출 대기{}", inp.name_ko, bag_note),
             "필요분 보호 · 의뢰 제출 대기".to_string(),
         )
-    } else if inp.locked || personal_missing > 0 {
+    } else if personal_missing > 0 {
         let reason = if inp.locked {
-            "개인 잠금 보호".to_string()
+            format!("개인 잠금 · 개인 목표 +{}개 부족", personal_missing)
         } else {
             format!("개인 목표 +{}개 부족", personal_missing)
         };
@@ -849,7 +947,15 @@ pub fn evaluate_item_with_trust(inp: EvalInput<'_>, trust: StockTrustContext) ->
             "보",
             "#53F291",
             format!("{} · {}", inp.name_ko, reason),
-            "보관/획득 우선".to_string(),
+            format!("목표 부족분 획득 (+{}개 더 필요) · 보유분 보호", personal_missing),
+        )
+    } else if inp.locked {
+        (
+            "protected",
+            "보",
+            "#53F291",
+            format!("{} · 개인 잠금 보호", inp.name_ko),
+            "보유분 보호 (매각·폐기·교체 제외)".to_string(),
         )
     } else if personal_req > 0 && safe_dispose_qty == 0 {
         (
@@ -867,7 +973,7 @@ pub fn evaluate_item_with_trust(inp: EvalInput<'_>, trust: StockTrustContext) ->
             format!("{} · 미래 퀘스트 (+{}개 예정)", inp.name_ko, future_missing),
             "여유 시 미리 비축 권장".to_string(),
         )
-    } else if eff_price >= inp.high_price.max(1) {
+    } else if is_valuable {
         (
             "valuable",
             "₩",
@@ -909,6 +1015,20 @@ pub fn evaluate_item_with_trust(inp: EvalInput<'_>, trust: StockTrustContext) ->
             format!("{} · 직업 활용", inp.name_ko),
             act,
         )
+    } else if personal_req > 0 && safe_dispose_qty > 0 {
+        (
+            "protected",
+            "보",
+            "#94A3B8",
+            format!(
+                "{} · 개인 목표 {}개 보호 (잉여 +{}개)",
+                inp.name_ko, personal_req, safe_dispose_qty
+            ),
+            format!(
+                "목표 {}개 보호 유지 · 초과 {}개만 처분 허용",
+                personal_req, safe_dispose_qty
+            ),
+        )
     } else {
         (
             "neutral",
@@ -931,6 +1051,8 @@ pub fn evaluate_item_with_trust(inp: EvalInput<'_>, trust: StockTrustContext) ->
         active_quest_unknown: quest_req_unknown,
         future_quest_required: future_req,
         future_quest_missing: future_missing,
+        personal_target_missing: personal_missing,
+        is_valuable,
         protected_qty,
         safe_dispose_qty,
         unit_price: eff_price,
@@ -942,6 +1064,8 @@ pub fn evaluate_item_with_trust(inp: EvalInput<'_>, trust: StockTrustContext) ->
         bag_confidence: trust.bag_confidence,
         last_stash_sync_at: trust.last_stash_sync_at,
         safe_pocket_qty: safe_p,
+        reference_safe_pocket_qty,
+        safe_pocket_confidence: trust.safe_pocket_confidence,
         locked: inp.locked,
         personal_target: inp.personal_target,
         is_cosmetic_needed: is_cosmetic,
@@ -954,12 +1078,16 @@ pub fn evaluate_item_with_trust(inp: EvalInput<'_>, trust: StockTrustContext) ->
     }
 }
 
+/// Acquisition priority rank for a NEW external item (or residual value tier of an already-disposable surplus slot).
+/// `[P1]` Strictly separates protection of owned items (`locked` / satisfied `personal_target`) from new acquisition priority:
+/// - `personal_target` boosts acquisition (`80`) ONLY while unmet (`personal_target_missing > 0`).
+/// - `locked` protects owned copies from disposal, NEVER forcing unconditional acquisition of new external copies.
 fn priority_rank_for_swap(ev: &ItemEvaluation) -> i32 {
     if ev.active_quest_missing > 0 {
         100
     } else if ev.active_quest_unknown {
         92
-    } else if ev.locked || (ev.personal_target.unwrap_or(0) > 0 && ev.safe_dispose_qty == 0) {
+    } else if ev.personal_target_missing > 0 {
         80
     } else if ev.future_quest_missing > 0 {
         70
@@ -967,7 +1095,7 @@ fn priority_rank_for_swap(ev: &ItemEvaluation) -> i32 {
         65
     } else if ev.is_profession_needed {
         58
-    } else if ev.tier == "valuable" {
+    } else if ev.is_valuable || ev.tier == "valuable" {
         48
     } else {
         10
@@ -1086,12 +1214,33 @@ pub fn localize_hover_verdict(
             "ja" => format!("{name} · 納品準備完了"),
             _ => ev.headline.clone(),
         },
-        "protected" => match l {
-            "en" => format!("{name} · Protected"),
-            "zh" => format!("{name} · 已锁定保护"),
-            "ja" => format!("{name} · 保護対象"),
-            _ => ev.headline.clone(),
-        },
+        "protected" => {
+            if ev.personal_target_missing > 0 {
+                let pm = ev.personal_target_missing;
+                match l {
+                    "en" => format!("{name} · Target +{pm} Needed"),
+                    "zh" => format!("{name} · 目标还缺 +{pm}"),
+                    "ja" => format!("{name} · 目標 +{pm}不足"),
+                    _ => ev.headline.clone(),
+                }
+            } else if !ev.locked && ev.personal_target.unwrap_or(0) > 0 && ev.safe_dispose_qty > 0 {
+                let pt = ev.personal_target.unwrap_or(0);
+                let surp = ev.safe_dispose_qty;
+                match l {
+                    "en" => format!("{name} · Target {pt} Protected (+{surp} surplus)"),
+                    "zh" => format!("{name} · 目标保护{pt}个 (余+{surp})"),
+                    "ja" => format!("{name} · 目標{pt}個保護 (余剰+{surp})"),
+                    _ => ev.headline.clone(),
+                }
+            } else {
+                match l {
+                    "en" => format!("{name} · Protected"),
+                    "zh" => format!("{name} · 已锁定保护"),
+                    "ja" => format!("{name} · 保護対象"),
+                    _ => ev.headline.clone(),
+                }
+            }
+        }
         "future_quest" => match l {
             "en" => format!("{name} · Future Quest (+{})", ev.future_quest_missing),
             "zh" => format!("{name} · 后续任务 (+{})", ev.future_quest_missing),
@@ -1329,6 +1478,16 @@ where
             0
         }
     };
+    let trusted_safe_for_disposal = |ev: &ItemEvaluation| -> i64 {
+        if matches!(
+            ev.safe_pocket_confidence,
+            StockConfidence::TrustedRecentSync | StockConfidence::LiveRecognized
+        ) {
+            ev.safe_pocket_qty.max(0)
+        } else {
+            0
+        }
+    };
 
     // Unconditional non-quantitative protections (locks, unknown quest req count, unlearned blueprints, equipped prof mats)
     let is_unconditionally_protected = |ev: &ItemEvaluation| -> bool {
@@ -1361,7 +1520,7 @@ where
         if ev.protected_qty > 0 {
             let live_b_sum = live_bag_totals.get(sl.item_id.as_str()).copied().unwrap_or(0);
             let eff_total =
-                trusted_stash_for_disposal(ev) + live_b_sum + ev.safe_pocket_qty.max(0);
+                trusted_stash_for_disposal(ev) + live_b_sum + trusted_safe_for_disposal(ev);
             if eff_total.saturating_sub(sl.qty.max(1)) < ev.protected_qty {
                 return true;
             }
@@ -1763,6 +1922,13 @@ where
                     "ja" => "クエスト",
                     _ => "퀘스트 우선",
                 }
+            } else if hovered.personal_target_missing > 0 {
+                match l {
+                    "en" => "Target",
+                    "zh" => "个人目标",
+                    "ja" => "個人目標",
+                    _ => "개인 목표",
+                }
             } else if hovered.is_cosmetic_needed {
                 match l {
                     "en" => "Skin Mat",
@@ -2021,6 +2187,13 @@ where
                     "zh" => "任务优先",
                     "ja" => "クエスト優先",
                     _ => "퀘스트 우선",
+                }
+            } else if hovered.personal_target_missing > 0 {
+                match l {
+                    "en" => "Target",
+                    "zh" => "个人目标",
+                    "ja" => "個人目標",
+                    _ => "개인 목표",
                 }
             } else if hovered.is_cosmetic_needed {
                 match l {
@@ -3135,5 +3308,349 @@ mod i18n_tests {
         assert_eq!(sv_t19_b.action, "no_safe_swap", "T19: uncertain hovered stack qty must not emit fake exact profit swap");
         assert!(sv_t19_b.value_delta_uncertain);
         assert_eq!(sv_t19_b.net_value_delta, 0);
+    }
+
+    fn mk_target_or_lock_eval(
+        item_id: &str,
+        name_ko: &str,
+        price: i64,
+        bag_qty: i64,
+        locked: bool,
+        personal_target: Option<i64>,
+    ) -> ItemEvaluation {
+        evaluate_item_with_trust(
+            EvalInput {
+                item_id,
+                name_ko,
+                category: "Materials",
+                base_price: price,
+                best_trader_price: None,
+                stash_qty: None,
+                bag_qty: Some(bag_qty),
+                safe_pocket_qty: 0,
+                locked,
+                personal_target,
+                recipe_known: false,
+                active_quests: Vec::new(),
+                active_unknown: false,
+                future_quests: Vec::new(),
+                cosmetic_need_qty: 0,
+                cosmetic_blueprint: false,
+                cosmetic_note: String::new(),
+                profession_need: false,
+                profession_note: String::new(),
+                protect_prof_mats: true,
+                high_price: 500,
+            },
+            StockTrustContext {
+                mode: EvaluationMode::RaidLiveBagFirst,
+                stash_confidence: StockConfidence::Unscanned,
+                bag_confidence: StockConfidence::LiveRecognized,
+                safe_pocket_confidence: StockConfidence::Unscanned,
+                last_stash_sync_at: None,
+            },
+        )
+    }
+
+    #[test]
+    fn test_t27_personal_target_5_owned_4() {
+        // T27: Personal target 5, currently owned 4 -> owned 4 protected AND +1 unmet target receives acquire priority!
+        let ev_t27 = mk_target_or_lock_eval("ID_Target", "목표 재료", 50, 4, false, Some(5));
+        let ev_t27_locked = mk_target_or_lock_eval("ID_Target", "목표 재료", 50, 4, true, Some(5));
+        let ev_scrap = mk_target_or_lock_eval("ID_Scrap", "고철", 100, 1, false, None);
+        let ev_silver = mk_target_or_lock_eval("ID_Silver", "은잔", 380, 0, false, None);
+
+        assert_eq!(ev_t27.protected_qty, 5);
+        assert_eq!(ev_t27.safe_dispose_qty, 0);
+        assert!(
+            ev_t27_locked.headline.contains("+1"),
+            "T27: locked item with unmet target 4/5 must still report +1 target shortage in headline, got: {}",
+            ev_t27_locked.headline
+        );
+
+        let mut evals = std::collections::HashMap::new();
+        evals.insert("ID_Target".into(), ev_t27.clone());
+        evals.insert("ID_Scrap".into(), ev_scrap);
+        evals.insert("ID_Silver".into(), ev_silver.clone());
+        let names: std::collections::HashMap<String, String> = [
+            ("ID_Target".into(), "목표 재료".into()),
+            ("ID_Scrap".into(), "고철".into()),
+            ("ID_Silver".into(), "은잔".into()),
+        ]
+        .into_iter()
+        .collect();
+
+        let full_bag = LiveBagContext {
+            capacity: 2,
+            used: 2,
+            hovered_in_bag: false,
+            hovered_qty: 1,
+            hovered_qty_uncertain: false,
+            hovered_max_stack: 4, // max_stack 4 so Slot 0 (4/4) is full; external 5th unit requires swap
+            slots: vec![
+                LiveBagSlotInput::identified(0, "ID_Target", 4, 4, false),
+                LiveBagSlotInput::identified(1, "ID_Scrap", 1, 5, false),
+            ],
+        };
+        // 1) Owned 4 units at Slot 0 are strictly protected when hovering valuable loot
+        let sv_prot = evaluate_live_bag_swap_lang(&ev_silver, &full_bag, &evals, &names, |v| format!("₩{v}"), "ko").unwrap();
+        assert_eq!(sv_prot.action, "swap");
+        assert_eq!(sv_prot.replace_slot_index, Some(1), "T27: must protect 4/5 target slot 0 and swap slot 1");
+
+        // 2) External 5th unit (`₩50`) gets unmet-target acquire priority over `고철` (`₩100`)
+        let sv_acq = evaluate_live_bag_swap_lang(&ev_t27, &full_bag, &evals, &names, |v| format!("₩{v}"), "ko").unwrap();
+        assert_eq!(sv_acq.action, "swap", "T27: unmet target 4/5 must recommend swap to acquire 5th unit");
+        assert_eq!(sv_acq.replace_slot_index, Some(1));
+        let card = format_compact_hover_card(&ev_t27, "₩50", Some(&sv_acq), true, false, false, |v| format!("₩{v}"), "ko");
+        assert!(
+            card.line1.contains("+1"),
+            "T27: Focus Mode swap card must display +1 target shortage, got: {}",
+            card.line1
+        );
+    }
+
+    #[test]
+    fn test_t28_personal_target_5_owned_5() {
+        // T28: Personal target 5, currently owned 5 -> owned 5 remain protected, NO target-acquire priority for 6th external unit!
+        let ev_t28 = mk_target_or_lock_eval("ID_Target", "목표 재료", 50, 5, false, Some(5));
+        let ev_scrap = mk_target_or_lock_eval("ID_Scrap", "고철", 100, 1, false, None);
+        let ev_silver = mk_target_or_lock_eval("ID_Silver", "은잔", 380, 0, false, None);
+
+        assert_eq!(ev_t28.protected_qty, 5);
+        assert_eq!(ev_t28.safe_dispose_qty, 0);
+
+        let mut evals = std::collections::HashMap::new();
+        evals.insert("ID_Target".into(), ev_t28.clone());
+        evals.insert("ID_Scrap".into(), ev_scrap);
+        evals.insert("ID_Silver".into(), ev_silver.clone());
+        let names: std::collections::HashMap<String, String> = [
+            ("ID_Target".into(), "목표 재료".into()),
+            ("ID_Scrap".into(), "고철".into()),
+            ("ID_Silver".into(), "은잔".into()),
+        ]
+        .into_iter()
+        .collect();
+
+        let full_bag = LiveBagContext {
+            capacity: 2,
+            used: 2,
+            hovered_in_bag: false,
+            hovered_qty: 1,
+            hovered_qty_uncertain: false,
+            hovered_max_stack: 5,
+            slots: vec![
+                LiveBagSlotInput::identified(0, "ID_Target", 5, 5, false),
+                LiveBagSlotInput::identified(1, "ID_Scrap", 1, 5, false),
+            ],
+        };
+        // 1) Owned 5 units remain 100% protected from disposal
+        let sv_prot = evaluate_live_bag_swap_lang(&ev_silver, &full_bag, &evals, &names, |v| format!("₩{v}"), "ko").unwrap();
+        assert_eq!(sv_prot.action, "swap");
+        assert_eq!(sv_prot.replace_slot_index, Some(1), "T28: must protect 5/5 target slot 0");
+
+        // 2) External 6th unit (`₩50`) MUST NOT receive target-acquire boost against `고철` (`₩100`)!
+        let sv_6th = evaluate_live_bag_swap_lang(&ev_t28, &full_bag, &evals, &names, |v| format!("₩{v}"), "ko").unwrap();
+        assert_eq!(
+            sv_6th.action, "drop_pass",
+            "T28: already-satisfied target (5/5) must NOT recommend sacrificing ₩100 scrap for 6th ₩50 unit, got {}",
+            sv_6th.action
+        );
+        assert_eq!(sv_6th.replace_slot_index, None);
+    }
+
+    #[test]
+    fn test_t29_personal_target_5_owned_6() {
+        // T29: Personal target 5, currently owned 6 -> 5 protected, ONLY 1 surplus disposable, NO target-acquire boost!
+        let ev_t29 = mk_target_or_lock_eval("ID_Target", "목표 재료", 50, 6, false, Some(5));
+        let ev_scrap = mk_target_or_lock_eval("ID_Scrap", "고철", 100, 1, false, None);
+        let ev_silver = mk_target_or_lock_eval("ID_Silver", "은잔", 380, 0, false, None);
+
+        assert_eq!(ev_t29.protected_qty, 5, "T29: required 5 units must stay protected");
+        assert_eq!(ev_t29.safe_dispose_qty, 1, "T29: only 1 surplus unit may be disposed");
+        assert!(
+            ev_t29.headline.contains("목표") && !ev_t29.headline.ends_with("일반"),
+            "T29: 6/5 item must retain target-protection + surplus awareness instead of generic neutral, got: {}",
+            ev_t29.headline
+        );
+
+        let mut evals = std::collections::HashMap::new();
+        evals.insert("ID_Target".into(), ev_t29.clone());
+        evals.insert("ID_Scrap".into(), ev_scrap);
+        evals.insert("ID_Silver".into(), ev_silver.clone());
+        let names: std::collections::HashMap<String, String> = [
+            ("ID_Target".into(), "목표 재료".into()),
+            ("ID_Scrap".into(), "고철".into()),
+            ("ID_Silver".into(), "은잔".into()),
+        ]
+        .into_iter()
+        .collect();
+
+        // Slot 0 holds 5 (protected target), Slot 1 holds 1 (surplus) -> ONLY Slot 1 may be swapped!
+        let bag_split_6 = LiveBagContext {
+            capacity: 2,
+            used: 2,
+            hovered_in_bag: false,
+            hovered_qty: 1,
+            hovered_qty_uncertain: false,
+            hovered_max_stack: 1,
+            slots: vec![
+                LiveBagSlotInput::identified(0, "ID_Target", 5, 5, false),
+                LiveBagSlotInput::identified(1, "ID_Target", 1, 5, false),
+            ],
+        };
+        let sv_surplus = evaluate_live_bag_swap_lang(&ev_silver, &bag_split_6, &evals, &names, |v| format!("₩{v}"), "ko").unwrap();
+        assert_eq!(sv_surplus.action, "swap");
+        assert_eq!(sv_surplus.replace_slot_index, Some(1), "T29: must only swap surplus 1-unit slot 1, keeping 5-unit slot 0");
+
+        // Single stack of 6 (Slot 0 = 6/10) cannot be dropped whole without leaving 0 < 5 -> whole-slot swap holds!
+        let bag_single_6 = LiveBagContext {
+            capacity: 1,
+            used: 1,
+            hovered_in_bag: false,
+            hovered_qty: 1,
+            hovered_qty_uncertain: false,
+            hovered_max_stack: 1,
+            slots: vec![LiveBagSlotInput::identified(0, "ID_Target", 6, 10, false)],
+        };
+        let sv_single = evaluate_live_bag_swap_lang(&ev_silver, &bag_single_6, &evals, &names, |v| format!("₩{v}"), "ko").unwrap();
+        assert_eq!(sv_single.action, "no_safe_swap", "T29: dropping a single 6-stack would leave 0 < 5 target");
+
+        // External 7th unit (`₩50`) against `고철` (`₩100`) gets no target-acquire priority (`drop_pass`)
+        let bag_vs_scrap = LiveBagContext {
+            capacity: 3,
+            used: 3,
+            hovered_in_bag: false,
+            hovered_qty: 1,
+            hovered_qty_uncertain: false,
+            hovered_max_stack: 3,
+            slots: vec![
+                LiveBagSlotInput::identified(0, "ID_Target", 3, 3, false),
+                LiveBagSlotInput::identified(1, "ID_Target", 3, 3, false),
+                LiveBagSlotInput::identified(2, "ID_Scrap", 1, 5, false),
+            ],
+        };
+        let sv_7th = evaluate_live_bag_swap_lang(&ev_t29, &bag_vs_scrap, &evals, &names, |v| format!("₩{v}"), "ko").unwrap();
+        assert_eq!(sv_7th.action, "drop_pass");
+    }
+
+    #[test]
+    fn test_t31_safe_pocket_quantity_ocr_failure() {
+        // T31: Safe pocket item recognized, but stack quantity OCR failed (`QuantityUncertain`):
+        // 1) Uncertainty state MUST be preserved on `ItemEvaluation` (`safe_pocket_confidence == "QuantityUncertain"`),
+        // 2) Must NOT suppress active quest acquire recommendation,
+        // 3) Must NOT unlock disposal of required items in live bag!
+        let ev_t31 = evaluate_item_with_trust(
+            EvalInput {
+                item_id: "ID_Q_Herb",
+                name_ko: "약초",
+                category: "Provisions",
+                base_price: 80,
+                best_trader_price: None,
+                stash_qty: None,
+                bag_qty: Some(2),
+                safe_pocket_qty: 3, // Unreliable OCR read with `QuantityUncertain`
+                locked: false,
+                personal_target: None,
+                recipe_known: false,
+                active_quests: vec![QuestNeedDetail {
+                    quest_id: "Q_Herb".into(),
+                    title_ko: "약초 채집".into(),
+                    status: "in_progress".into(),
+                    required_qty: 3,
+                    submitted_qty: 0,
+                    remaining_need: 3,
+                }],
+                active_unknown: false,
+                future_quests: Vec::new(),
+                cosmetic_need_qty: 0,
+                cosmetic_blueprint: false,
+                cosmetic_note: String::new(),
+                profession_need: false,
+                profession_note: String::new(),
+                protect_prof_mats: true,
+                high_price: 500,
+            },
+            StockTrustContext {
+                mode: EvaluationMode::RaidLiveBagFirst,
+                stash_confidence: StockConfidence::Unscanned,
+                bag_confidence: StockConfidence::LiveRecognized,
+                safe_pocket_confidence: StockConfidence::QuantityUncertain,
+                last_stash_sync_at: None,
+            },
+        );
+        assert_eq!(ev_t31.tier, "quest_essential", "T31: uncertain safe pocket qty must not suppress quest shortage");
+        assert_eq!(ev_t31.active_quest_missing, 1);
+        assert_eq!(ev_t31.safe_dispose_qty, 0, "T31: uncertain safe pocket qty must never unlock disposal");
+        let ev_json = serde_json::to_value(&ev_t31).expect("serialize ItemEvaluation");
+        assert_eq!(
+            ev_json.get("safe_pocket_confidence").and_then(|v| v.as_str()),
+            Some("QuantityUncertain"),
+            "T31: ItemEvaluation must preserve safe_pocket_confidence == QuantityUncertain"
+        );
+    }
+
+    #[test]
+    fn test_t32_personal_lock_separates_protection_from_acquisition() {
+        // T32: Personal lock (`locked = true`, no quest/target deficit) protects owned copies in bag/stash,
+        //      but MUST NOT force acquiring a new external low-value copy over higher-value bag items!
+        let ev_locked = mk_target_or_lock_eval("ID_LockedBandage", "잠금 붕대", 50, 1, true, None);
+        let ev_scrap = mk_target_or_lock_eval("ID_Scrap", "고철", 100, 1, false, None);
+        let ev_silver = mk_target_or_lock_eval("ID_Silver", "은잔", 380, 0, false, None);
+
+        assert!(ev_locked.locked);
+        assert_eq!(ev_locked.safe_dispose_qty, 0);
+        assert!(
+            !ev_locked.action_label.contains("획득 우선"),
+            "T32: pure personal lock without unmet target must not instruct acquisition priority, got: {}",
+            ev_locked.action_label
+        );
+
+        let mut evals = std::collections::HashMap::new();
+        evals.insert("ID_LockedBandage".into(), ev_locked.clone());
+        evals.insert("ID_Scrap".into(), ev_scrap);
+        evals.insert("ID_Silver".into(), ev_silver.clone());
+        let names: std::collections::HashMap<String, String> = [
+            ("ID_LockedBandage".into(), "잠금 붕대".into()),
+            ("ID_Scrap".into(), "고철".into()),
+            ("ID_Silver".into(), "은잔".into()),
+        ]
+        .into_iter()
+        .collect();
+
+        // 1) Owned locked item in bag (`Slot 0 = ₩50`) is protected even when cheaper than unlocked `고철` (`Slot 1 = ₩100`)
+        let bag_with_locked = LiveBagContext {
+            capacity: 2,
+            used: 2,
+            hovered_in_bag: false,
+            hovered_qty: 1,
+            hovered_qty_uncertain: false,
+            hovered_max_stack: 1,
+            slots: vec![
+                LiveBagSlotInput::identified(0, "ID_LockedBandage", 1, 1, false),
+                LiveBagSlotInput::identified(1, "ID_Scrap", 1, 5, false),
+            ],
+        };
+        let sv_prot = evaluate_live_bag_swap_lang(&ev_silver, &bag_with_locked, &evals, &names, |v| format!("₩{v}"), "ko").unwrap();
+        assert_eq!(sv_prot.action, "swap");
+        assert_eq!(sv_prot.replace_slot_index, Some(1), "T32: owned locked slot 0 must never be swapped out");
+
+        // 2) Hovering a NEW external copy of `ID_LockedBandage` (`₩50`) when full bag holds `고철` (`₩100`):
+        //    Lock protects owned items — it MUST NOT tell user to throw away `₩100` to pick up `₩50`!
+        let bag_only_scrap = LiveBagContext {
+            capacity: 1,
+            used: 1,
+            hovered_in_bag: false,
+            hovered_qty: 1,
+            hovered_qty_uncertain: false,
+            hovered_max_stack: 1,
+            slots: vec![LiveBagSlotInput::identified(0, "ID_Scrap", 1, 5, false)],
+        };
+        let sv_new_ext = evaluate_live_bag_swap_lang(&ev_locked, &bag_only_scrap, &evals, &names, |v| format!("₩{v}"), "ko").unwrap();
+        assert_eq!(
+            sv_new_ext.action, "drop_pass",
+            "T32: pure personal lock must NOT force acquiring external ₩50 copy over ₩100 bag item, got {}",
+            sv_new_ext.action
+        );
+        assert_eq!(sv_new_ext.replace_slot_index, None);
     }
 }

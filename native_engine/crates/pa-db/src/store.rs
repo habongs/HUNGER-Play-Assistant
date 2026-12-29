@@ -17,10 +17,10 @@ use crate::game_pack::{
 };
 use crate::recommend::{
     evaluate_item_with_trust, localize_hover_verdict, EvalInput, EvaluationMode, ItemEvaluation,
-    QuestNeedDetail, StockConfidence, StockTrustContext,
+    LiveSafePocketObservation, QuestNeedDetail, StockConfidence, StockTrustContext,
 };
 
-pub const ENGINE_VERSION: &str = "4.8.19-native";
+pub const ENGINE_VERSION: &str = "4.8.20-native";
 pub const FEEDBACK_EMAIL: &str = "gasigogi14@gmail.com";
 pub const FEEDBACK_DISCORD: &str = "thirty30.";
 
@@ -222,6 +222,9 @@ pub(crate) struct EvalSharedContext {
     pub latest_raid_seen: Option<String>,
     pub item_consumed_after_map: HashMap<String, String>,
     pub safe_map: HashMap<String, i64>,
+    pub safe_updated_map: HashMap<String, String>,
+    pub safe_source_map: HashMap<String, String>,
+    pub safe_sync_seq_map: HashMap<String, u64>,
     pub pref_map: HashMap<String, (Option<i64>, bool, bool)>,
     pub quest_status: HashMap<String, String>,
     pub passed_preds: HashSet<String>,
@@ -2154,8 +2157,29 @@ impl NativeStore {
             }
         }
         let safe_json = self.get_setting(&format!("stash.safe_pocket.p{pid}.v1"), "{}");
-        let safe_map: HashMap<String, i64> =
+        let mut safe_map: HashMap<String, i64> =
             serde_json::from_str(&safe_json).unwrap_or_default();
+        let mut safe_updated_map: HashMap<String, String> = serde_json::from_str(
+            &self.get_setting(&format!("safe_pocket.updated_at.p{pid}.v1"), "{}"),
+        )
+        .unwrap_or_default();
+        let mut safe_source_map: HashMap<String, String> = serde_json::from_str(
+            &self.get_setting(&format!("safe_pocket.source.p{pid}.v1"), "{}"),
+        )
+        .unwrap_or_default();
+        let safe_sync_seq_map: HashMap<String, u64> = serde_json::from_str(
+            &self.get_setting(&format!("safe_pocket.item_sync_seq.p{pid}.v1"), "{}"),
+        )
+        .unwrap_or_default();
+        for ((iid, loc), &qty) in &stock_map {
+            if loc == "safe_pocket" && !safe_map.contains_key(iid) {
+                safe_map.insert(iid.clone(), qty);
+                safe_source_map
+                    .entry(iid.clone())
+                    .or_insert_with(|| "legacy_table".into());
+                safe_updated_map.entry(iid.clone()).or_default();
+            }
+        }
         let item_sync_seq_map: HashMap<String, u64> = serde_json::from_str(&self.get_setting(
             &format!("stash.item_sync_seq.p{pid}.v1"),
             "{}",
@@ -2613,6 +2637,9 @@ impl NativeStore {
             latest_raid_seen,
             item_consumed_after_map,
             safe_map,
+            safe_updated_map,
+            safe_source_map,
+            safe_sync_seq_map,
             pref_map,
             quest_status,
             passed_preds,
@@ -2628,6 +2655,18 @@ impl NativeStore {
         }
     }
 
+    fn is_trusted_explicit_sync_source(src: &str) -> bool {
+        matches!(
+            src.trim().to_ascii_lowercase().as_str(),
+            "manual_native"
+                | "native_f4_scan"
+                | "triage_deposit"
+                | "raid_settle"
+                | "safe_pocket_return"
+                | "backup_restore"
+        )
+    }
+
     fn compute_item_stash_confidence(
         item_id: &str,
         stash_qty: Option<i64>,
@@ -2636,12 +2675,67 @@ impl NativeStore {
         if stash_qty.is_none() {
             return (StockConfidence::Unscanned, None);
         }
-        let last_sync_at = ctx.stash_updated_map.get(item_id).cloned();
+        let last_sync_at = ctx
+            .stash_updated_map
+            .get(item_id)
+            .cloned()
+            .filter(|s| !s.trim().is_empty());
         let src = ctx.stash_source_map.get(item_id).map(String::as_str).unwrap_or("");
-        if src.eq_ignore_ascii_case("stale_history") {
+        let item_seq = ctx.item_sync_seq_map.get(item_id).copied().unwrap_or(0);
+        // `[P1]` / `T30`: Legacy or unverified DB rows lacking sync timestamp, explicit trusted source,
+        // or sync sequence (`item_seq == 0`) MUST NOT be automatically classified as `TrustedRecentSync`!
+        if last_sync_at.is_none()
+            || !Self::is_trusted_explicit_sync_source(src)
+            || item_seq == 0
+        {
             return (StockConfidence::StaleSyncRecord, last_sync_at);
         }
-        let item_seq = ctx.item_sync_seq_map.get(item_id).copied().unwrap_or(0);
+        let item_floor = ctx
+            .item_stale_floor_map
+            .get(item_id)
+            .copied()
+            .unwrap_or(0)
+            .max(ctx.global_stale_floor);
+        if item_seq < item_floor {
+            return (StockConfidence::StaleSyncRecord, last_sync_at);
+        }
+        if let Some(ref upd) = last_sync_at {
+            if let Some(ref raid_ts) = ctx.latest_raid_seen {
+                if upd < raid_ts {
+                    return (StockConfidence::StaleSyncRecord, last_sync_at);
+                }
+            }
+            if let Some(consumed_ts) = ctx.item_consumed_after_map.get(item_id) {
+                if upd < consumed_ts {
+                    return (StockConfidence::StaleSyncRecord, last_sync_at);
+                }
+            }
+        }
+        (StockConfidence::TrustedRecentSync, last_sync_at)
+    }
+
+    fn compute_item_safe_pocket_confidence(
+        item_id: &str,
+        safe_qty: Option<i64>,
+        ctx: &EvalSharedContext,
+    ) -> (StockConfidence, Option<String>) {
+        if safe_qty.is_none() {
+            return (StockConfidence::Unscanned, None);
+        }
+        let last_sync_at = ctx
+            .safe_updated_map
+            .get(item_id)
+            .cloned()
+            .filter(|s| !s.trim().is_empty());
+        let src = ctx.safe_source_map.get(item_id).map(String::as_str).unwrap_or("");
+        let item_seq = ctx.safe_sync_seq_map.get(item_id).copied().unwrap_or(0);
+        // `[P0]` / `T26`: Apply the exact same trust verification rules to DB safe-pocket records as stash!
+        if last_sync_at.is_none()
+            || !Self::is_trusted_explicit_sync_source(src)
+            || item_seq == 0
+        {
+            return (StockConfidence::StaleSyncRecord, last_sync_at);
+        }
         let item_floor = ctx
             .item_stale_floor_map
             .get(item_id)
@@ -2679,7 +2773,7 @@ impl NativeStore {
         item: &CatalogItem,
         ctx: &EvalSharedContext,
         live_bag: Option<&HashMap<String, (i64, bool)>>,
-        live_safe_pocket: Option<&HashMap<String, i64>>,
+        live_safe_pocket: Option<&LiveSafePocketObservation>,
         mode: EvaluationMode,
     ) -> ItemEvaluation {
         let stash_qty = ctx.stock_map.get(&(item.id.clone(), "stash".into())).copied();
@@ -2701,16 +2795,28 @@ impl NativeStore {
             };
             (db_bag, conf)
         };
-        let (safe_p, safe_pocket_confidence) = if let Some(sp_map) = live_safe_pocket {
-            (
-                sp_map.get(&item.id).copied().unwrap_or(0).max(0),
-                StockConfidence::LiveRecognized,
-            )
+        // `[P0]` Safe pocket confidence: distinguishes live confirmed `0`, live `QuantityUncertain`,
+        // live `ItemUnidentified`, `Unscanned` (`None`), `StaleSyncRecord`, and `TrustedRecentSync`!
+        let (safe_p, safe_pocket_confidence) = if let Some(sp_obs) = live_safe_pocket {
+            match sp_obs.totals.get(&item.id).copied() {
+                Some((q, true)) => (q.max(1), StockConfidence::QuantityUncertain),
+                Some((q, false)) => (q.max(0), StockConfidence::LiveRecognized),
+                None if sp_obs.has_unidentified_slot => (0, StockConfidence::ItemUnidentified),
+                None => (0, StockConfidence::LiveRecognized),
+            }
         } else {
-            (
-                ctx.safe_map.get(&item.id).copied().unwrap_or(0).max(0),
-                StockConfidence::TrustedRecentSync,
-            )
+            let db_sp = ctx.safe_map.get(&item.id).copied();
+            let (mut sp_conf, _) = Self::compute_item_safe_pocket_confidence(&item.id, db_sp, ctx);
+            // `[P0]` / `T26`: Unlike town stash (which stays locked in town during a raid), safe pocket is carried
+            // on the player's body and can be emptied mid-raid. When `mode == RaidLiveBagFirst` and `live_safe_pocket`
+            // is `None` (live safe-pocket recognition failed or is unavailable), a DB safe-pocket record MUST NEVER
+            // remain `TrustedRecentSync` to suppress acquire recommendations or unlock disposal!
+            if mode == EvaluationMode::RaidLiveBagFirst
+                && sp_conf == StockConfidence::TrustedRecentSync
+            {
+                sp_conf = StockConfidence::StaleSyncRecord;
+            }
+            (db_sp.unwrap_or(0).max(0), sp_conf)
         };
         let (personal_target, locked, recipe_known) =
             ctx.pref_map.get(&item.id).copied().unwrap_or((None, false, false));
@@ -2903,6 +3009,82 @@ impl NativeStore {
         }
     }
 
+    fn now_utc_sqlite(&self) -> String {
+        self.conn
+            .query_row("SELECT datetime('now')", [], |r| r.get::<_, String>(0))
+            .unwrap_or_else(|_| "1970-01-01 00:00:00".into())
+    }
+
+    pub(crate) fn record_safe_pocket_items_synced(
+        &self,
+        pid: i64,
+        item_ids: &[String],
+        source: &str,
+    ) {
+        if item_ids.is_empty() {
+            return;
+        }
+        let seq = self.next_stash_event_clock(pid);
+        let now_ts = self.now_utc_sqlite();
+        let seq_key = format!("safe_pocket.item_sync_seq.p{pid}.v1");
+        let upd_key = format!("safe_pocket.updated_at.p{pid}.v1");
+        let src_key = format!("safe_pocket.source.p{pid}.v1");
+        let mut seq_map: HashMap<String, u64> =
+            serde_json::from_str(&self.get_setting(&seq_key, "{}")).unwrap_or_default();
+        let mut upd_map: HashMap<String, String> =
+            serde_json::from_str(&self.get_setting(&upd_key, "{}")).unwrap_or_default();
+        let mut src_map: HashMap<String, String> =
+            serde_json::from_str(&self.get_setting(&src_key, "{}")).unwrap_or_default();
+        for iid in item_ids {
+            if !iid.is_empty() {
+                seq_map.insert(iid.clone(), seq);
+                upd_map.insert(iid.clone(), now_ts.clone());
+                src_map.insert(iid.clone(), source.to_string());
+            }
+        }
+        for (k, v_res) in [
+            (seq_key, serde_json::to_string(&seq_map)),
+            (upd_key, serde_json::to_string(&upd_map)),
+            (src_key, serde_json::to_string(&src_map)),
+        ] {
+            if let Ok(ser) = v_res {
+                let _ = self.conn.execute(
+                    "INSERT OR REPLACE INTO settings(k, v) VALUES(?1, ?2)",
+                    params![k, ser],
+                );
+            }
+        }
+    }
+
+    pub(crate) fn remove_safe_pocket_item_sync_meta(&self, pid: i64, item_id: &str) {
+        let seq_key = format!("safe_pocket.item_sync_seq.p{pid}.v1");
+        let upd_key = format!("safe_pocket.updated_at.p{pid}.v1");
+        let src_key = format!("safe_pocket.source.p{pid}.v1");
+        let mut seq_map: HashMap<String, u64> =
+            serde_json::from_str(&self.get_setting(&seq_key, "{}")).unwrap_or_default();
+        let mut upd_map: HashMap<String, String> =
+            serde_json::from_str(&self.get_setting(&upd_key, "{}")).unwrap_or_default();
+        let mut src_map: HashMap<String, String> =
+            serde_json::from_str(&self.get_setting(&src_key, "{}")).unwrap_or_default();
+        let changed = seq_map.remove(item_id).is_some()
+            | upd_map.remove(item_id).is_some()
+            | src_map.remove(item_id).is_some();
+        if changed {
+            for (k, v_res) in [
+                (seq_key, serde_json::to_string(&seq_map)),
+                (upd_key, serde_json::to_string(&upd_map)),
+                (src_key, serde_json::to_string(&src_map)),
+            ] {
+                if let Ok(ser) = v_res {
+                    let _ = self.conn.execute(
+                        "INSERT OR REPLACE INTO settings(k, v) VALUES(?1, ?2)",
+                        params![k, ser],
+                    );
+                }
+            }
+        }
+    }
+
     /// Event-driven profile-wide stash confidence transition (`[P0-1.2]`):
     /// Marks pre-event stash records as `StaleSyncRecord` after raid transitions, shop transactions,
     /// or unverified session gaps without deleting or zeroing the user's `HA_StashInventory` rows!
@@ -3034,7 +3216,7 @@ impl NativeStore {
     pub fn evaluate_all_items_with_live_bag(
         &self,
         live_bag: Option<&HashMap<String, (i64, bool)>>,
-        live_safe_pocket: Option<&HashMap<String, i64>>,
+        live_safe_pocket: Option<&LiveSafePocketObservation>,
         in_town_stash: bool,
     ) -> HashMap<String, ItemEvaluation> {
         let ctx = self.load_eval_context();
@@ -3204,10 +3386,10 @@ impl NativeStore {
                 .unwrap_or_else(|| "{}".into());
             let mut map: HashMap<String, i64> = serde_json::from_str(&cur_json).unwrap_or_default();
             match sp_opt {
-                Some(sp) if sp > 0 => {
-                    map.insert(iid.to_string(), sp);
+                Some(sp) => {
+                    map.insert(iid.to_string(), sp.max(0));
                 }
-                _ => {
+                None => {
                     map.remove(iid);
                 }
             }
@@ -3248,6 +3430,12 @@ impl NativeStore {
             match st_opt {
                 Some(_) => self.record_stash_items_synced(pid, &[iid.to_string()]),
                 None => self.remove_stash_item_sync_seq(pid, iid),
+            }
+        }
+        if let Some(sp_opt) = safe_pocket {
+            match sp_opt {
+                Some(_) => self.record_safe_pocket_items_synced(pid, &[iid.to_string()], "manual_native"),
+                None => self.remove_safe_pocket_item_sync_meta(pid, iid),
             }
         }
         self.bump_revision();
@@ -5929,9 +6117,9 @@ impl NativeStore {
             }
             verified_sync_ids.push(iid.clone());
             if live_q == Some(obs_qty) {
-                // Refresh `updated_at` on verified unchanged stash items so re-scanning promotes `StaleSyncRecord -> TrustedRecentSync`!
+                // Refresh `updated_at` and `source` on verified unchanged stash items so explicit re-scan promotes `StaleSyncRecord -> TrustedRecentSync`!
                 let _ = tx.execute(
-                    "UPDATE HA_StashInventory SET updated_at=datetime('now') WHERE profile_id=?1 AND item_id=?2 AND location=?3",
+                    "UPDATE HA_StashInventory SET source='native_f4_scan', updated_at=datetime('now') WHERE profile_id=?1 AND item_id=?2 AND location=?3",
                     params![pid, iid, place],
                 );
                 continue;
@@ -8390,8 +8578,9 @@ mod tests {
         // -> Live bag REPLACES DB bag (`0` double-counting: total carried = 1 + 1 = 2, missing = 2, NOT 0!)
         st.update_item_stock("ID_Q_Known", None, Some(Some(9)), Some(3))
             .unwrap();
-        let mut live_sp: HashMap<String, i64> = HashMap::new();
-        live_sp.insert("ID_Q_Known".into(), 1);
+        let live_sp = LiveSafePocketObservation::from_counts(
+            [("ID_Q_Known".to_string(), 1)].into_iter().collect(),
+        );
         let evals_t04 = st.evaluate_all_items_with_live_bag(Some(&live_bag_1), Some(&live_sp), false);
         let ev_t04 = &evals_t04["ID_Q_Known"];
         assert_eq!(ev_t04.bag_qty, Some(1), "T04: live bag must replace stale DB bag=9");
@@ -8401,7 +8590,7 @@ mod tests {
         // T03: Sync fresh trusted stash (`3`) + live bag (`1`) + live safe_pocket (`0`) = `4/4` -> `quest_ready`!
         st.update_item_stock("ID_Q_Known", Some(Some(3)), None, Some(0))
             .unwrap();
-        let empty_sp: HashMap<String, i64> = HashMap::new();
+        let empty_sp = LiveSafePocketObservation::empty_confirmed();
         let evals_t03 = st.evaluate_all_items_with_live_bag(Some(&live_bag_1), Some(&empty_sp), false);
         let ev_t03 = &evals_t03["ID_Q_Known"];
         assert_eq!(ev_t03.stash_confidence, StockConfidence::TrustedRecentSync);
@@ -8456,6 +8645,235 @@ mod tests {
         assert_eq!(st.apply_ux_preset("smart"), "smart");
         assert_eq!(st.get_setting("overlay.ux_preset.v1", ""), "smart");
         assert_eq!(st.get_setting("overlay.protect_prof_mats.v1", ""), "1");
+
+        drop(st);
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn test_t26_past_safe_pocket_3_actual_0_recognition_failure() {
+        // T26: Past DB safe pocket recorded 3, actual safe pocket in current raid is 0, and current live safe-pocket
+        // recognition failed (`live_safe_pocket = None`):
+        // 1) Past safe pocket 3 MUST NOT remove current acquire recommendation (`1/4` in live bag -> `+3` missing!),
+        // 2) Past safe pocket 3 MUST NOT unprotect essential quest items currently held in live bag!
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "pa_store_t26_test_{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        let spec_dir = tmp_dir.join("games").join("generic_test");
+        std::fs::create_dir_all(&spec_dir).unwrap();
+        std::fs::write(
+            spec_dir.join("game_spec.json"),
+            r#"{"game_id":"generic_test","display_name":"Generic Test"}"#,
+        )
+        .unwrap();
+        let db_path = tmp_dir.join("t26.sqlite3");
+        let mut st = NativeStore::open_for_game(&tmp_dir, "generic_test", Some(&db_path)).unwrap();
+        st.conn
+            .execute_batch(
+                "INSERT INTO items(id, en, ko, base_ko, category, rarity, price, stack, tier, quests, active) VALUES
+                   ('ID_Q_Grain', 'Grain Sack', '곡물 자루', '곡물 자루', 'Provisions', 'Common', 100, 10, 'C', '[\"[메인] 보급 의뢰 ×4\"]', 1),
+                   ('ID_Silver',  'Silver Cup', '은잔', '은잔', 'Valuables', 'Rare', 380, 1, 'A', '[]', 1);",
+            )
+            .unwrap();
+        st.refresh_catalog_cache();
+        let pid = st.active_profile().profile_id;
+        st.conn
+            .execute(
+                "INSERT INTO HA_UserQuestProgress(profile_id, quest_id, status) VALUES (?1, '[메인] 보급 의뢰', 'in_progress')",
+                params![pid],
+            )
+            .unwrap();
+
+        // Past session saved `safe_pocket = 3` in DB.
+        // 1) In Town (`evaluate_all_items`), freshly synced DB safe pocket is `TrustedRecentSync`;
+        //    even BEFORE any explicit `mark_stash_stale_after_event`, entering Raid (`RaidLiveBagFirst`)
+        //    with failed live safe-pocket recognition (`live_safe_pocket = None`) MUST treat DB safe pocket
+        //    as `StaleSyncRecord` (never counting unverified `3` as confirmed in-raid stock)!
+        st.update_item_stock("ID_Q_Grain", None, None, Some(3)).unwrap();
+        assert_eq!(
+            st.evaluate_all_items()["ID_Q_Grain"].safe_pocket_confidence,
+            StockConfidence::TrustedRecentSync
+        );
+
+        let mut live_bag: HashMap<String, (i64, bool)> = HashMap::new();
+        live_bag.insert("ID_Q_Grain".into(), (1, false));
+        let evals_pre_event = st.evaluate_all_items_with_live_bag(Some(&live_bag), None, false);
+        assert_eq!(
+            evals_pre_event["ID_Q_Grain"].safe_pocket_confidence,
+            StockConfidence::StaleSyncRecord,
+            "T26: RaidLiveBagFirst without live safe-pocket recognition must never treat DB safe pocket as TrustedRecentSync"
+        );
+        assert_eq!(evals_pre_event["ID_Q_Grain"].tier, "quest_essential");
+        assert_eq!(evals_pre_event["ID_Q_Grain"].active_quest_missing, 3);
+
+        // 2) After raid transition (`mark_stash_stale_after_event`), even Town evaluation treats it as `StaleSyncRecord`!
+        st.mark_stash_stale_after_event("raid_transition");
+        assert_eq!(
+            st.evaluate_all_items()["ID_Q_Grain"].safe_pocket_confidence,
+            StockConfidence::StaleSyncRecord
+        );
+        // `live_safe_pocket = None` simulates live safe-pocket recognition failure!
+        let evals = st.evaluate_all_items_with_live_bag(Some(&live_bag), None, false);
+        let ev_q = &evals["ID_Q_Grain"];
+        assert_eq!(
+            ev_q.tier, "quest_essential",
+            "T26: stale safe pocket=3 must NOT suppress active quest shortage when live safe pocket failed recognition, got tier={}",
+            ev_q.tier
+        );
+        assert_eq!(ev_q.active_quest_missing, 3, "T26: 4 required - 1 live bag = 3 missing");
+        assert_eq!(ev_q.safe_pocket_qty, 0, "T26: unverified past safe pocket must not count as confirmed raid stock");
+        assert_eq!(ev_q.safe_pocket_confidence, StockConfidence::StaleSyncRecord);
+        assert_eq!(ev_q.reference_safe_pocket_qty, Some(3), "T26: reference safe pocket preserved without deletion");
+
+        // Distinguish live recognition failure (`ItemUnidentified` / `None`) vs confirmed actual `0` (`empty_confirmed`),
+        // and verify `NativeStore` end-to-end `QuantityUncertain` preservation (`T31`)!
+        let sp_unidentified = LiveSafePocketObservation {
+            totals: HashMap::new(),
+            has_unidentified_slot: true,
+        };
+        let evals_unid = st.evaluate_all_items_with_live_bag(Some(&live_bag), Some(&sp_unidentified), false);
+        assert_eq!(evals_unid["ID_Q_Grain"].safe_pocket_confidence, StockConfidence::ItemUnidentified);
+        assert_eq!(evals_unid["ID_Q_Grain"].reference_safe_pocket_qty, None);
+
+        let sp_zero = LiveSafePocketObservation::empty_confirmed();
+        let evals_zero = st.evaluate_all_items_with_live_bag(Some(&live_bag), Some(&sp_zero), false);
+        assert_eq!(evals_zero["ID_Q_Grain"].safe_pocket_confidence, StockConfidence::LiveRecognized);
+        assert_eq!(evals_zero["ID_Q_Grain"].reference_safe_pocket_qty, Some(0));
+
+        let mut sp_qty_unc = LiveSafePocketObservation::default();
+        sp_qty_unc.totals.insert("ID_Q_Grain".into(), (1, true));
+        let evals_qty_unc = st.evaluate_all_items_with_live_bag(Some(&live_bag), Some(&sp_qty_unc), false);
+        assert_eq!(evals_qty_unc["ID_Q_Grain"].safe_pocket_confidence, StockConfidence::QuantityUncertain);
+        assert_eq!(evals_qty_unc["ID_Q_Grain"].active_quest_missing, 3);
+
+        // Also verify past safe pocket=3 NEVER unprotects required items in live bag (`4/4` in live bag: Slot 0 = 2, Slot 1 = 2)
+        let mut live_bag_full: HashMap<String, (i64, bool)> = HashMap::new();
+        live_bag_full.insert("ID_Q_Grain".into(), (4, false));
+        let evals_full = st.evaluate_all_items_with_live_bag(Some(&live_bag_full), None, false);
+        let names: HashMap<String, String> = [
+            ("ID_Q_Grain".into(), "곡물 자루".into()),
+            ("ID_Silver".into(), "은잔".into()),
+        ]
+        .into_iter()
+        .collect();
+        let bag_ctx = crate::recommend::LiveBagContext {
+            capacity: 2,
+            used: 2,
+            hovered_in_bag: false,
+            hovered_qty: 1,
+            hovered_qty_uncertain: false,
+            hovered_max_stack: 1,
+            slots: vec![
+                crate::recommend::LiveBagSlotInput::identified(0, "ID_Q_Grain", 2, 10, false),
+                crate::recommend::LiveBagSlotInput::identified(1, "ID_Q_Grain", 2, 10, false),
+            ],
+        };
+        let sv = crate::recommend::evaluate_live_bag_swap_lang(
+            &evals_full["ID_Silver"],
+            &bag_ctx,
+            &evals_full,
+            &names,
+            |v| format!("₩{v}"),
+            "ko",
+        )
+        .unwrap();
+        assert_eq!(
+            sv.action, "no_safe_swap",
+            "T26: stale safe pocket=3 must NEVER unlock disposal of live bag's 4/4 required quest stacks"
+        );
+
+        drop(st);
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn test_t30_legacy_stash_db_without_sync_metadata() {
+        // T30: Legacy pre-v4.8.18 stash DB row lacking sync sequence/source/timestamp trust metadata:
+        // 1) Must NOT be automatically classified as `TrustedRecentSync` (`StaleSyncRecord` instead),
+        // 2) Legacy DB data must NOT be deleted (preserved as reference `reference_stash_qty = Some(6)`),
+        // 3) Once an explicit trusted sync occurs, restores cleanly to `TrustedRecentSync`!
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "pa_store_t30_test_{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        let spec_dir = tmp_dir.join("games").join("generic_test");
+        std::fs::create_dir_all(&spec_dir).unwrap();
+        std::fs::write(
+            spec_dir.join("game_spec.json"),
+            r#"{"game_id":"generic_test","display_name":"Generic Test"}"#,
+        )
+        .unwrap();
+        let db_path = tmp_dir.join("t30_legacy.sqlite3");
+        let mut st = NativeStore::open_for_game(&tmp_dir, "generic_test", Some(&db_path)).unwrap();
+        st.conn
+            .execute_batch(
+                "INSERT INTO items(id, en, ko, base_ko, category, rarity, price, stack, tier, quests, active) VALUES
+                   ('ID_Q_Legacy', 'Grain Sack', '곡물 자루', '곡물 자루', 'Provisions', 'Common', 100, 10, 'C', '[\"[메인] 보급 의뢰 ×4\"]', 1);",
+            )
+            .unwrap();
+        st.refresh_catalog_cache();
+        let pid = st.active_profile().profile_id;
+        st.conn
+            .execute(
+                "INSERT INTO HA_UserQuestProgress(profile_id, quest_id, status) VALUES (?1, '[메인] 보급 의뢰', 'in_progress')",
+                params![pid],
+            )
+            .unwrap();
+
+        // Simulate pre-v4.8.18 legacy `HA_StashInventory` row (`source='manual'`, no `stash.item_sync_seq` metadata)
+        st.conn
+            .execute(
+                "INSERT INTO HA_StashInventory(profile_id, item_id, location, owned_qty, source, updated_at)
+                 VALUES (?1, 'ID_Q_Legacy', 'stash', 6, 'manual', '2026-12-01 10:00:00')",
+                params![pid],
+            )
+            .unwrap();
+
+        let mut live_bag: HashMap<String, (i64, bool)> = HashMap::new();
+        live_bag.insert("ID_Q_Legacy".into(), (1, false));
+        let evals_legacy = st.evaluate_all_items_with_live_bag(Some(&live_bag), None, false);
+        let ev_leg = &evals_legacy["ID_Q_Legacy"];
+        assert_eq!(
+            ev_leg.stash_confidence,
+            StockConfidence::StaleSyncRecord,
+            "T30: legacy stash row without sync metadata must NOT be classified as TrustedRecentSync"
+        );
+        assert_eq!(ev_leg.reference_stash_qty, Some(6), "T30: legacy DB quantity=6 must be preserved as reference");
+        assert_eq!(ev_leg.tier, "quest_essential", "T30: unverified legacy stash=6 must not suppress raid shortage");
+        assert_eq!(ev_leg.active_quest_missing, 3);
+
+        let persisted_qty: i64 = st
+            .conn
+            .query_row(
+                "SELECT owned_qty FROM HA_StashInventory WHERE profile_id=?1 AND item_id='ID_Q_Legacy' AND location='stash'",
+                params![pid],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(persisted_qty, 6, "T30: legacy DB row must never be deleted or zeroed");
+
+        // Now perform an explicit trusted stash sync (`F4` / `commit_stash_sync`) -> restored to `TrustedRecentSync`!
+        st.record_scanned_inventory(
+            "stash",
+            true,
+            vec![("ID_Q_Legacy".to_string(), 6, 1, 0.96)],
+            json!({"grids": []}),
+        );
+        st.commit_stash_sync().expect("explicit stash sync");
+        let evals_synced = st.evaluate_all_items_with_live_bag(Some(&live_bag), None, false);
+        let ev_syn = &evals_synced["ID_Q_Legacy"];
+        assert_eq!(ev_syn.stash_confidence, StockConfidence::TrustedRecentSync);
+        assert_eq!(ev_syn.tier, "quest_ready");
+        assert_eq!(ev_syn.active_quest_missing, 0);
 
         drop(st);
         let _ = std::fs::remove_dir_all(&tmp_dir);
