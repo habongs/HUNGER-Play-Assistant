@@ -1360,3 +1360,27 @@ PASS: 7-Crate Pure-Rust Release Tests (`59/59` PASS, `0` errors, `0` warnings, `
 PASS: `docs/validation/v4.8.11/verify.py` (`142` grid rows, `9` offsets, `192` locker cells, `220` X probes, `8` dry-run checks) + Python/C# Architecture & Locked-Uninstaller Suites (`11/11` PASS).
 NOT YET LIVE-VERIFIED IN REAL GAMEPLAY:
 - Home gaming PC `build_tools/build_native_exe.py` packaging (`PlayAssistant_v4.8.16_Release.zip`), `docs/validation/v4.8.11/harness/run.py . 4.8.16 release|replay|repeat` on local 71-frame sample set, live raid strafing/turning feel, and PresentMon frame-time A/B (`0%` drop-frame gate is a live target, not inferred from zero-upload architecture alone).
+
+v4.8.17-native — Minimal UX & Context-Aware Overlay Update (Action-First Top-Left Corner Slot Markers, Tight-BBox `-99.74%` GPU Upload Optimization, Full-Bag `100%` 1:1 Swap Focus Mode with `quest_ready` Residual Protection, FHD `28px`/`46px` 1~2 Line Compact Hover Card + `Alt` Hold Progressive Disclosure, Decoupled `toast_hud` / `hotkey_hud`, Minimalist Hysteresis Compass, Centralized Low-Saturation `UiThemeSpec`, 3 User Presets with Non-Destructive Legacy DB Preservation & Web Mirror Board Cleanup) (2026-12-29 KST)
+PASS: 7-Crate Pure-Rust Release Tests (`62/62` PASS, `0` errors, `0` warnings, `0` forbidden game-domain words):
+- `cargo test --release --manifest-path native_engine/Cargo.toml`: **62/62 PASS** (`pa-app` 9/9, `pa-capture` 1/1, `pa-compositor` 3/3, `pa-db` 21/21 [10 lib + 11 integration], `pa-vision` 28/28 [25 unit + 3 bench]).
+  * `pa-db` NEW `recommend::i18n_tests::test_v4817_focus_mode_slot_index_duplicate_stacks_and_quest_ready_residual_guard`:
+    - Verified duplicate item multi-slot bag (`낡은 천 ×5` at slot 3 vs `×2` at slot 11) selects exact structured `replace_slot_index == Some(11)` without string parsing.
+    - Verified lower-value external item on 100% full bag returns `drop_pass` (`패스`) with `replace_slot_index == None`.
+    - Verified `Fail-Safe` residual guard: `quest_ready` stack inside live bag (`stash=2` + `bag=4` = `6/6`) is strictly protected (`no_safe_swap` `보류`) when all other slots are `locked`/`quest_uncertain`, whereas surplus stack (`stash=6` + `bag=2` -> residual `6 >= 6`) is safely swappable.
+    - Verified `[일일] [일일] 조용한 친구` / `◆1 [주간] [반복]` prefix deduplication and 4-language (`KO/EN/ZH/JA`) compact hover card formatting (omitting redundant item name).
+  * `pa-db` NEW `store::tests::test_v4817_fresh_vs_existing_user_preset_migration_and_mirror_neutral_suppression`:
+    - Verified fresh DB defaults to `ux_preset == "smart"`, `hotkey_hud_enabled == "0"`, `compass_show_bookmarks == "0"`, `smart_migration_prompt == "0"`.
+    - Verified existing user DB preserves 100% of prior user settings untouched (`hotkey_hud_enabled == "1"`, `hover_skin == "tactical"`, `compact_verdict == "0"`), sets `ux_preset == "detailed"`, and enables `smart_migration_prompt == "1"` opt-in banner.
+    - Verified stitched Mirror Board suppresses `color` (`""`) and `tag` (`""`) on `neutral` cells while keeping `quest_essential` action color.
+  * `pa-app` NEW `overlay_runtime::tests::test_v4817_slot_marker_policy_multi_resolution_geometry_and_perf_ab_benchmark`:
+    - Verified action-first slot marker policy (`CornerAcquire`, `CornerVerify`, `CornerLock` vs `None` on `future_quest`/`valuable`/`quest_ready`/`neutral` and opt-in `track_prof_slots`/`track_cosmetic_slots`).
+    - Verified across **4 resolutions (`1920x1080`, `2560x1440`, `3440x1440`, `3840x2160`)**: `0px` intersection between corner markers and game UI `exclude_rects` (top-right badge, bottom-right stack qty, bottom durability bar) on `1x1` and `2x1` slots; FHD 1-line card height `28px` (`24..=32px`) and 2-line card height `46px` (`40..=52px`); long-text pixel truncation; and `0px` tooltip overlap / `0px` screen escape across 4 edge/tall-tooltip cases.
+    - Verified `select_stabilized_primary_compass_index` `25m` hysteresis prevents primary target flip-flop on `±8m` proximity jitter.
+    - Verified `full_slot` GPU upload byte reduction across initial scan + 10 hover moves at FHD: `v4.8.16` `91,238,400 B` (`91.24 MB`) -> `v4.8.17` `238,824 B` (`0.24 MB`, **`-99.74%`**) + `0 B` Focus Mode `SW_HIDE`/`SW_SHOW` transition + sub-millisecond warm CPU render (`< 1.5 ms` assert).
+PASS: Frontend ES Module Syntax, `docs/validation/v4.8.11/verify.py`, Python API Parity & C# Locked-Uninstaller Suites (`12/12` PASS):
+- `node --check` on `web_ui/{app.js,i18n.js,settings_drawer.js,views/briefing_view.js,views/stash_view.js}` + Node runtime check `localizedBadge("neutral", lang) === ""` across `ko/en/zh/ja`: PASS.
+- `docs/validation/v4.8.11/verify.py`: PASS (`142` grid rows, `9` offsets, `192` locker cells, `220` X probes, `8` dry-run checks).
+- `test_native_sidecar_engine` (`4/4`) + `test_v480_i18n_port_and_feedback` (`8/8`, including `.NET csc.exe` `4.8.17` compile & `--self-test`, live locked-binary uninstall retry, and Python `AssistantAPIService` preset/migration parity): **12/12 PASS**.
+NOT EXECUTED ON OFFICE PC (Scheduled for Home Gaming PC Live Verification):
+- `build_tools/build_native_exe.py` standalone release packaging (`PlayAssistant_v4.8.17_Release.zip` + 4-pack `--smoke-test`), live HUNGER DX12 outdoor/dungeon readability & `Alt`-hold / Focus Mode feel, and live PresentMon / CapFrameX frame-time A/B (`Average FPS`, `1% Low`, `p99`, `0%` drop-frame gate).

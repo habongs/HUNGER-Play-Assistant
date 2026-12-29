@@ -1,5 +1,25 @@
 # 변경 이력
 
+## v4.8.17-native (Minimal UX & Context-Aware Overlay Update: 10대 UX·엔진 원칙 명문화 · 행동 중심 좌상단 코너 슬롯 마커 & 타이트 BBox `-99.74%` GPU 업로드 최적화 · 가방 포화 `100%` 1:1 교체 Focus Mode · 1~2줄 초소형 호버 카드[FHD `28px`/`46px`] & `Alt` 홀드 상세 확장 · 단축키 HUD/토스트 분리 · 나침반 우선 목표 집중 & `[일일] [일일]` 중복 제거 · 저채도 중세 디자인 토큰 `UiThemeSpec` · `Minimal`/`Smart`/`Detailed` 3프리셋 & 기존 사용자 DB 100% 보존) — 2026-12-29
+
+- **[원칙 정립] 핵심 모토 및 10대 UX·엔진 원칙 명문화 (`AGENTS.md`, `docs/v4.8.17_MINIMAL_UX_PLAN.md`, `docs/validation/v4.8.17/README.md`)**:
+  - `"쉽고, 가볍고, 직관적으로."` / `"100가지 정보를 분석하더라도 사용자에게는 지금 필요한 한 가지 판단만 보여준다."` 핵심 모토와 10대 정식 개발 원칙(`Single-Screen First`, `Minimal by Default`, `Context-Aware UI`, `Decision First`, `Progressive Disclosure`, `Game-Native Design`, `Silent by Default`, `Performance First`, `Fail-Safe`, `No Combat Assistance`)을 `AGENTS.md` 최상단 규칙으로 제정했습니다. 기존 비전·캡처·추천·나침반·DB 계산 기능은 단 하나도 삭제하지 않고 표현 계층만 정밀 개편했습니다.
+- **[P0-1 / P1] 상황 인식 행동 중심 코너 슬롯 마커 & `full_slot` 타이트 BBox GPU 업로드 `-99.74%` 최적화 (`pa-compositor/src/canvas.rs`, `pa-app/src/overlay_runtime.rs`)**:
+  - 기본 4면 사각형 슬롯 테두리와 다중 분류 배지를 제거하고, 좌상단 코너 표식 3종(`CornerAcquire` `◤+` `#91C99B` 획득 필요 · `CornerVerify` `◤!` `#D7B16C` 수량 확인 필요 · `CornerLock` 벡터 자물쇠 `#B8B0A0` 보호 대상)으로 단순화했습니다. 일반(`neutral`), 충족 완료(`quest_ready`), 미래 퀘스트(`future_quest`), 고가(`valuable`), 미추적 직업/외형 재료는 기본 슬롯 테두리를 그리지 않고 호버 시 표시하여 게임 원본 희귀도 테두리·우상단 배지·우하단 수량·하단 내구도 바와 중첩이 `0px`입니다.
+  - `full_slot` 렌더링 시그니처를 마우스 호버 위치와 완전 분리해 호버 이동 시 전체 화면 재업로드(`0 byte`)를 제거하고, 실제 그려지는 코너 마커들의 타이트 합집합 영역(`compute_tight_marks_bbox`)만 업로드하도록 최적화했습니다(FHD 마커 4개 · 호버 10회 이동 시 누적 업로드 `91.24 MB → 0.24 MB`, `-99.74%`).
+- **[P0-2] 가방 포화(`100%`) Focus Mode & `quest_ready` 가방 스택 잔여 수량 보호 (`pa-db/src/recommend.rs`, `pa-app/src/overlay_runtime.rs`)**:
+  - 실시간 가방이 가득 찬 상태(`used >= capacity`)에서 외부 아이템(상자·시체·상점·창고)에 마우스를 올리면 배경 `full_slot` 마커를 `SW_HIDE`(`0 byte` 업로드)로 일시 숨기고, 획득 대상 슬롯 1개(`hover_border`)와 교체 후보 가방 슬롯 최대 1개(`swap_focus`, 코퍼 오렌지 `#D99559` + `⇄` 아이콘)만 강조합니다(`260ms` 안티 플리커 유예 창 적용).
+  - 문자열 파싱 없이 구조화된 `LiveBagSlotInput.slot_index` → `FullBagSwapVerdict.replace_slot_index` / `merge_slot_index`로 동일 아이템 다중 스택(`×5` vs `×2`) 중 정확한 최저가 슬롯을 식별하며, 가방 보유분 덕에 `quest_ready`가 된 필수 스택을 버려 퀘스트 요구량이 무너지는 일이 없도록 슬롯별 잔여 수량 검사(`eff_total - slot_qty >= protected_qty`)를 추가했습니다.
+- **[P0-3] 1~2줄 초소형 호버 카드(FHD `28px` / `46px`) & `Alt` 홀드 점진적 상세 확장 (`pa-db/src/recommend.rs`, `pa-app/src/overlay_runtime.rs`)**:
+  - `let _ = cfg.compact_verdict;` 미작동 코드를 수정하고 호버 스킨(배경 톤)과 정보 밀도(`hover_density`)를 분리했습니다. 기본 호버 카드는 게임 툴팁에 이미 있는 아이템명 중복을 생략하고 가격·보유/부족량·행동 결론만 1줄(FHD `28px`)~최대 2줄(FHD `46px`)로 게임 툴팁 옆에 경계 침범 없이 밀착 배치합니다.
+  - 기본 **`Alt` 키**(설정에서 `Shift`/`Ctrl`/`V`/`끔` 변경 가능)를 누르고 있는 동안에만 추가 캡처나 OCR `0회`로 즉시 기존 4~5줄 전체 분석 카드(퀘스트명·창고/가방/금고·직업/외형·상인·교체 상세 근거)를 펼칩니다.
+- **[P0-4] 좌상단 상시 단축키 배너 기본 숨김 & 독립 `toast_hud` 알림 레이어 분리 (`pa-app/src/overlay_runtime.rs`)**:
+  - 프로그램명·캐릭터명/레벨·상시 단축키 목록을 기본 숨김으로 전환하고(최초 설치 `10초` 1회 안내 + `Alt+/` 또는 `F1` 홀드 시 표시), 결과/경고 알림을 독립 `toast_hud` 레이어로 분리해 단축키 안내 OFF 상태에서도 오류·독점 전체화면 경고·한글패치 변경 알림과 간결한 완료 토스트(`1.8초`: `✓ 퀘스트 N건 동기화`, `✓ 재고 N종 반영`)가 정상 표시되도록 했습니다(`"스캔 중..."` 및 무변경 자동 재스캔 알림 생략).
+- **[P1 / P2] 상단 나침반 미니멀화 · 저채도 중세 디자인 토큰(`UiThemeSpec`) · 3종 프리셋(`Minimal`/`Smart`/`Detailed`) & 웹 미러보드 정리 (`games/hunger/game_spec.json`, `pa-db/src/{game_pack.rs,store.rs}`, `core/api_service.py`, `web_ui/*`)**:
+  - 상단 나침반에서 `[일일] [일일]` 중복 접두사를 자동 제거하고, 영구 북마크 기본 숨김(`compass_show_bookmarks = false`), `25m` 히스테리시스 고정 우선 목표 1개 이름·거리 집중 표시, 부차 경유지 다이아몬드 점(`•`) 및 동방향(`<= 5.5°`) `(+N)` 병합을 적용했습니다.
+  - 게임 분위기와 조화되는 저채도 다크 양피지 팔레트(`#181713` 배경 · `#E8E2D4` 본문 · `#91C99B` 긍정 · `#D7B16C` 주의 · `#D99559` 교체 후보 · `3px` 모서리 · `GlyphMaskCache::draw_outlined` 1px 외곽선)를 `GameSpec.theme`으로 중앙 집중화했습니다.
+  - 신규 설치는 `Smart` 기본값, 기존 사용자 DB는 기존 설정을 **100% 그대로 보존**(`Detailed` 호환 + 대시보드 원클릭 `Smart` 전환 배너)하며, 웹 미러보드의 `"neutral"` 영어 배지·일반 아이템 원색 테두리 제거, 장문 설명문 `? 도움말` 접기, 출격 브리핑 3단계 간편 설정 및 설정 서랍 실시간 프리셋 미리보기를 추가했습니다.
+
 ## v4.8.16-native (`v4.8.15` 정밀 감사 P0/P1 전수 해결: 방위·위치·축척 3계층 독립 분리 — 플레이어 이동↔카메라 회전 시차 분리 · 단일 비콘 축척 DB 저장 금지 및 5표본 동시 다중 비콘 축척 보정 · 38개 탈출구 오매칭 `0.00%` 무편향 매처 · `40m+` 급점프 3회 격리 · 우상단 `M-지도확인필요` 4.5초 단발 글자 알림 · 개방 확인 탈출구 우선 추천) — 2026-12-29
 
 - **[P0-1] 플레이어 이동(시차)과 카메라 회전 완전 분리 (`estimate_heading` ↔ `solve_polar_and_scale` in `native_engine/crates/pa-app/src/overlay_runtime.rs`)**:
