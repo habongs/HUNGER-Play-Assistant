@@ -74,26 +74,34 @@ export function renderStashView(root, ctx) {
       <div class="panel-header" style="margin-bottom:${mbEnabled ? "8px" : "0"}; gap:8px; flex-wrap:wrap">
         <div>
           <div class="row-between" style="justify-content:flex-start; gap:7px; flex-wrap:wrap">
-            <h2 class="panel-title" style="margin:0">보조 모니터 전체 창고 격자 미러 보드</h2>
+            <h2 class="panel-title" style="margin:0">보조 모니터 창고 격자 미러 보드</h2>
             <span class="badge ${mbEnabled ? "badge-essential" : "badge-neutral"}">
               ${
                 mbEnabled
                   ? mb?.has_snapshot
-                    ? `누적 ${mbStitchedPages}페이지${mbStitchedRows > 0 ? ` · 창고 ${mbStitchedRows}줄 기억 중` : ""}`
-                    : "미러 보드 ON"
-                  : "미러 보드 OFF"
+                    ? `${mbStitchedPages}P${mbStitchedRows > 0 ? ` · ${mbStitchedRows}줄` : ""}`
+                    : "ON"
+                  : "OFF"
               }
             </span>
-          </div>
-          <div class="muted" style="margin-top:2px; font-size:11.5px">
             ${
               mbEnabled
-                ? mb?.has_snapshot
-                  ? `${esc(mb.screen_label_ko)} · 분석 ${mb.elapsed_ms}ms · 스크롤 내린 뒤 <strong>[+ 아래 스크롤 이어붙이기]</strong> 또는 <kbd>F4</kbd>로 겹친 줄 자동 중복 제거! · <strong>? 아이콘 클릭 = 1초 영구 학습</strong>`
-                  : "게임에서 창고를 열고 <strong>[1페이지 새로 스캔]</strong> → 아래로 스크롤 → <strong>[+ 이어붙이기(F4)]</strong>를 반복하면 전체 창고가 한 화면에 이어집니다."
-                : "보조 모니터 2D 슬롯 격자 미러링이 꺼져 있습니다."
+                ? `<details style="font-size:11.5px; color:var(--text-2)">
+                    <summary style="cursor:pointer; user-select:none">? 도움말</summary>
+                    <div style="margin-top:4px; max-width:540px">
+                      창고를 열고 <kbd>F4</kbd>(또는 [1페이지 새로 스캔]) 후 아래로 스크롤해 <kbd>F4</kbd>를 다시 누르면 겹친 줄이 자동 제거되어 이어집니다. <kbd>?</kbd> 미학습 슬롯을 클릭하면 즉시 영구 학습됩니다.
+                    </div>
+                  </details>`
+                : ""
             }
           </div>
+          ${
+            mbEnabled && mb?.has_snapshot
+              ? `<div class="muted" style="margin-top:2px; font-size:11px">${esc(mb.screen_label_ko)} · ${mb.elapsed_ms}ms</div>`
+              : !mbEnabled
+                ? `<div class="muted" style="margin-top:2px; font-size:11px">보조 모니터 미러 보드가 꺼져 있습니다.</div>`
+                : ""
+          }
         </div>
         <div class="chip-row" style="gap:5px; flex-wrap:wrap">
           ${
@@ -124,14 +132,12 @@ export function renderStashView(root, ctx) {
         mbEnabled && mb?.has_snapshot
           ? `
             <div class="chip-row" style="gap:5px; flex-wrap:wrap; margin-bottom:8px">
-              <span class="badge badge-essential">Q!/Q? 퀘스트 ${mbCounts.urgent_quest ?? 0}</span>
-              <span class="badge badge-ready">🔒 잠금 ${mbCounts.locked ?? 0}</span>
-              <span class="badge" style="background:rgba(251,191,36,0.16); color:#FBBF24">${esc(bFut)} 미래 ${mbCounts.future ?? 0}</span>
-              <span class="badge badge-valuable">${esc(bVal)} 고가 ${mbCounts.valuable ?? 0}</span>
-              <span class="badge" style="background:rgba(192,132,252,0.16); color:#C084FC">${esc(bCos)} 외형 ${mbCounts.cosmetic ?? 0}</span>
-              <span class="badge" style="background:rgba(45,212,191,0.16); color:#2DD4BF">${esc(bProf)} 직업 ${mbCounts.profession ?? 0}</span>
-              ${(mbCounts.unknown ?? 0) > 0 ? `<span class="badge" style="background:rgba(251,191,36,0.22); color:#FDE68A; border:1px solid rgba(251,191,36,0.45)">? 미학습 ${mbCounts.unknown} (클릭해 학습)</span>` : ""}
-              <button type="button" class="btn btn-ghost btn-sm" id="btn-stash-ai-cleanup" style="margin-left:auto; padding:2px 8px; font-size:11px; border-color:rgba(56,189,248,0.45); color:var(--accent)">✦ AI 창고 정리 추천</button>
+              <span class="badge badge-essential">퀘스트 부족 ${mbCounts.urgent_quest ?? 0}</span>
+              <span class="badge badge-quest_ready">🔒 잠금 ${mbCounts.locked ?? 0}</span>
+              ${(mbCounts.unknown ?? 0) > 0 ? `<span class="badge badge-quest">? 미등록 ${mbCounts.unknown} (클릭 학습)</span>` : ""}
+              ${(mbCounts.future ?? 0) > 0 ? `<span class="muted" style="font-size:11.5px">· 추후퀘 ${mbCounts.future}</span>` : ""}
+              ${(mbCounts.valuable ?? 0) > 0 ? `<span class="muted" style="font-size:11.5px">· 고가 ${mbCounts.valuable}</span>` : ""}
+              <button type="button" class="btn btn-ghost btn-sm" id="btn-stash-ai-cleanup" style="margin-left:auto; padding:2px 8px; font-size:11px; border-color:var(--border-strong); color:var(--accent)">✦ AI 창고 정리 추천</button>
             </div>
             <div class="mirror-grids-layout">
               ${(mb.grids || [])
@@ -141,18 +147,35 @@ export function renderStashView(root, ctx) {
                     .map((cell, ci) => {
                       const isUnk = cell.state === "unknown";
                       const isTeachSel = isUnk && teachTarget && teachTarget.patch_key && teachTarget.patch_key === cell.patch_key;
+                      const isOrdinary = !cell.tier || cell.tier === "neutral" || cell.tier === "quest_ready";
+                      const isPriority =
+                        cell.tier === "quest_essential" ||
+                        cell.tier === "quest_uncertain" ||
+                        !!cell.locked;
+                      const slotBorderCol =
+                        cell.tier === "quest_essential"
+                          ? "#91C99B"
+                          : cell.tier === "quest_uncertain"
+                            ? "#D7B16C"
+                            : cell.locked
+                              ? "#B8B0A0"
+                              : !isOrdinary && cell.color
+                                ? "rgba(184,176,160,0.34)"
+                                : "";
                       const cls = [
                         "mirror-slot-cell",
                         cell.is_wide ? "wide-cell" : "",
                         `cell-${cell.state || "empty"}`,
+                        isPriority ? "is-priority-slot" : "",
                         isTeachSel ? "is-selected" : "",
                       ]
                         .filter(Boolean)
                         .join(" ");
-                      const styleCol = cell.color ? `style="--slot-color:${esc(cell.color)}"` : "";
+                      const styleCol = slotBorderCol ? `style="--slot-color:${esc(slotBorderCol)}"` : "";
                       const cellDispName = uiLang === "ko" ? (cell.name_ko || cell.name_en || "") : (cell.name_en || cell.name_ko || "");
                       const cellShort = uiLang === "ko" ? (cell.short_ko || cell.short_en || "") : (cell.short_en || cell.short_ko || "");
-                      const cellTag = localizedBadge(cell.tier || cell.tag, uiLang);
+                      const rawTag = isOrdinary ? "" : localizedBadge(cell.tier || cell.tag, uiLang);
+                      const cellTag = isPriority || cell.tag === "도안" ? rawTag : "";
                       const cellDetail = formatCurrencyLang(cell.detail_line || cell.badge || "", uiLang);
                       const dataAttrs =
                         cell.state === "item" && cell.item_id
@@ -342,9 +365,11 @@ export function renderStashView(root, ctx) {
           const vpsSub = it.stack > 1 && it.value_per_slot
             ? `<div class="muted" style="font-size:11px">${uiLang === "ko" ? `${slotLbl}${esc(fmtVps)}` : `${esc(fmtVps)}${slotLbl}`} (×${it.stack})</div>`
             : "";
-          const badgeTag = localizedBadge(it.tier || d.badge_short || d.kind, uiLang);
-          const badgeText =
-            uiLang === "ko"
+          const isNeutralRow = !d || d.kind === "neutral" || it.tier === "neutral";
+          const badgeTag = isNeutralRow ? "" : localizedBadge(it.tier || d.badge_short || d.kind, uiLang);
+          const badgeText = isNeutralRow
+            ? ""
+            : uiLang === "ko"
               ? d.badge
               : badgeTag
                 ? `${badgeTag} ${d.kind === "essential" && it.active_quest_missing > 0 ? `+${it.active_quest_missing}` : d.kind === "future" && it.future_quest_missing > 0 ? `+${it.future_quest_missing}` : ""}`.trim()
@@ -357,7 +382,7 @@ export function renderStashView(root, ctx) {
               </td>
               <td>
                 <div class="chip-row" style="gap:4px">
-                  <span class="badge ${badgeClass(d.kind)}">${esc(badgeText)}</span>
+                  ${badgeText ? `<span class="badge ${badgeClass(d.kind)}">${esc(badgeText)}</span>` : `<span class="muted" style="font-size:11.5px">—</span>`}
                   ${safeBadge}
                   ${futureBadge}
                   ${profBadge}

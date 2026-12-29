@@ -2003,7 +2003,36 @@ class AssistantAPIService(PlatformAndSafetyAPIMixin):
 
             raw_ui_lang = str(self.store.get("ui.language.v1", "") or "").strip()
             ui_language = normalize_ui_language(raw_ui_lang or load_launcher_config().ui_language)
+            ux_preset = str(self.store.get("overlay.ux_preset.v1", "smart")).strip().lower()
+            if ux_preset not in ("minimal", "smart", "detailed"):
+                ux_preset = "smart"
+            slot_display_mode = str(self.store.get("overlay.slot_display_mode.v1", "context")).strip().lower()
+            hover_density = str(self.store.get("overlay.hover_density.v1", "smart")).strip().lower()
+            focus_mode_enabled = str(self.store.get("overlay.focus_mode.v1", "1")).strip().lower() not in ("0", "false", "no", "off")
+            track_prof_slots = str(self.store.get("overlay.track_prof_slots.v1", "0")).strip().lower() in ("1", "true", "yes", "on")
+            track_cosmetic_slots = str(self.store.get("overlay.track_cosmetic_slots.v1", "0")).strip().lower() in ("1", "true", "yes", "on")
+            compass_primary_only = str(self.store.get("overlay.compass_primary_only.v1", "1")).strip().lower() not in ("0", "false", "no", "off")
+            compass_show_bookmarks = str(self.store.get("overlay.compass_show_bookmarks.v1", "0")).strip().lower() in ("1", "true", "yes", "on")
+            detail_hold_key = str(self.store.get("overlay.detail_hold_key.v1", "alt")).strip().lower()
+            help_hold_key = str(self.store.get("overlay.help_hold_key.v1", "alt_slash")).strip().lower()
+            smart_migration_prompt = str(self.store.get("overlay.smart_migration_prompt.v1", "0")).strip().lower() in ("1", "true", "yes", "on")
             return {
+                "ux_preset": ux_preset,
+                "ux_preset_options": [
+                    {"key": "minimal", "label": "미니멀 (Minimal · 필수 정보만 1줄)"},
+                    {"key": "smart", "label": "스마트 (Smart · 상황별 자동 · 권장)"},
+                    {"key": "detailed", "label": "상세 (Detailed · 전체 분류·4~5줄 카드)"},
+                ],
+                "smart_migration_prompt": smart_migration_prompt,
+                "slot_display_mode": slot_display_mode,
+                "hover_density": hover_density,
+                "focus_mode_enabled": focus_mode_enabled,
+                "track_prof_slots": track_prof_slots,
+                "track_cosmetic_slots": track_cosmetic_slots,
+                "detail_hold_key": detail_hold_key,
+                "help_hold_key": help_hold_key,
+                "compass_primary_only": compass_primary_only,
+                "compass_show_bookmarks": compass_show_bookmarks,
                 "ui_language": ui_language,
                 "ui_language_options": [
                     {"key": "ko", "label": "한국어 (Korean)"},
@@ -2072,6 +2101,64 @@ class AssistantAPIService(PlatformAndSafetyAPIMixin):
         with self._lock:
             self._sync_external()
             with self.store.db:
+                raw_preset = body.get("apply_preset") or body.get("ux_preset")
+                if raw_preset is not None:
+                    norm_p = str(raw_preset).strip().lower()
+                    if norm_p not in ("minimal", "smart", "detailed"):
+                        norm_p = "smart"
+                    self.store.set("overlay.ux_preset.v1", norm_p)
+                    if "apply_preset" in body:
+                        if norm_p == "minimal":
+                            self.store.set("overlay.slot_display_mode.v1", "minimal")
+                            self.store.set("overlay.hover_density.v1", "minimal")
+                            self.store.set("overlay.hover_compact.v1", "1")
+                            self.store.set("overlay.focus_mode.v1", "1")
+                            self.store.set(HOTKEY_HUD_ENABLED_KEY, "0")
+                            self.store.set("overlay.compass_primary_only.v1", "1")
+                            self.store.set("overlay.compass_show_bookmarks.v1", "0")
+                        elif norm_p == "detailed":
+                            self.store.set("overlay.slot_display_mode.v1", "detailed")
+                            self.store.set("overlay.hover_density.v1", "detailed")
+                            self.store.set("overlay.hover_compact.v1", "0")
+                            self.store.set("overlay.focus_mode.v1", "0")
+                            self.store.set(HOTKEY_HUD_ENABLED_KEY, "1")
+                            self.store.set("overlay.compass_primary_only.v1", "0")
+                            self.store.set("overlay.compass_show_bookmarks.v1", "1")
+                        else:
+                            self.store.set("overlay.slot_display_mode.v1", "context")
+                            self.store.set("overlay.hover_density.v1", "smart")
+                            self.store.set("overlay.hover_compact.v1", "1")
+                            self.store.set("overlay.focus_mode.v1", "1")
+                            self.store.set(HOTKEY_HUD_ENABLED_KEY, "0")
+                            self.store.set("overlay.compass_primary_only.v1", "1")
+                            self.store.set("overlay.compass_show_bookmarks.v1", "0")
+                        self.store.set("overlay.smart_migration_prompt.v1", "0")
+                if "smart_migration_prompt" in body:
+                    self.store.set("overlay.smart_migration_prompt.v1", "1" if bool(body["smart_migration_prompt"]) else "0")
+                if "slot_display_mode" in body:
+                    sdm = str(body["slot_display_mode"]).strip().lower()
+                    self.store.set("overlay.slot_display_mode.v1", sdm if sdm in ("minimal", "context", "detailed") else "context")
+                if "hover_density" in body:
+                    hd = str(body["hover_density"]).strip().lower()
+                    hd = hd if hd in ("minimal", "smart", "detailed") else "smart"
+                    self.store.set("overlay.hover_density.v1", hd)
+                    self.store.set("overlay.hover_compact.v1", "0" if hd == "detailed" else "1")
+                if "focus_mode_enabled" in body:
+                    self.store.set("overlay.focus_mode.v1", "1" if bool(body["focus_mode_enabled"]) else "0")
+                if "track_prof_slots" in body:
+                    self.store.set("overlay.track_prof_slots.v1", "1" if bool(body["track_prof_slots"]) else "0")
+                if "track_cosmetic_slots" in body:
+                    self.store.set("overlay.track_cosmetic_slots.v1", "1" if bool(body["track_cosmetic_slots"]) else "0")
+                if "detail_hold_key" in body:
+                    dhk = str(body["detail_hold_key"]).strip().lower()
+                    self.store.set("overlay.detail_hold_key.v1", dhk if dhk in ("alt", "shift", "ctrl", "v", "off") else "alt")
+                if "help_hold_key" in body:
+                    hhk = str(body["help_hold_key"]).strip().lower()
+                    self.store.set("overlay.help_hold_key.v1", hhk if hhk in ("alt_slash", "f1", "off") else "alt_slash")
+                if "compass_primary_only" in body:
+                    self.store.set("overlay.compass_primary_only.v1", "1" if bool(body["compass_primary_only"]) else "0")
+                if "compass_show_bookmarks" in body:
+                    self.store.set("overlay.compass_show_bookmarks.v1", "1" if bool(body["compass_show_bookmarks"]) else "0")
                 if "ui_language" in body:
                     from core.game_pack import normalize_ui_language, save_launcher_config
 

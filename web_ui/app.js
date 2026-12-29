@@ -203,6 +203,25 @@ function renderStatus() {
     if (qBtn) {
       qBtn.classList.toggle("hidden", game.overlay_permitted === false);
     }
+    if (game.theme && document.documentElement) {
+      const rootStyle = document.documentElement.style;
+      const th = game.theme;
+      if (th.background) rootStyle.setProperty("--bg-0", th.background);
+      if (th.surface) rootStyle.setProperty("--bg-1", th.surface);
+      if (th.primary_text) rootStyle.setProperty("--text-0", th.primary_text);
+      if (th.secondary_text) rootStyle.setProperty("--text-1", th.secondary_text);
+      if (th.positive) rootStyle.setProperty("--green", th.positive);
+      if (th.warning) {
+        rootStyle.setProperty("--accent", th.warning);
+        rootStyle.setProperty("--amber", th.warning);
+      }
+      if (th.swap_candidate) rootStyle.setProperty("--swap", th.swap_candidate);
+      if (th.danger) rootStyle.setProperty("--red", th.danger);
+      if (th.muted) {
+        rootStyle.setProperty("--text-2", th.muted);
+        rootStyle.setProperty("--slate", th.muted);
+      }
+    }
   }
 }
 

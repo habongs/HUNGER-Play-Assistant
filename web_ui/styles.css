@@ -1,30 +1,32 @@
 :root {
-  --bg-0: #090d13;
-  --bg-1: #101622;
-  --bg-2: #161f2f;
-  --bg-3: #1d283b;
-  --border: rgba(148, 163, 184, 0.14);
-  --border-strong: rgba(148, 163, 184, 0.28);
-  --text-0: #f1f5f9;
-  --text-1: #cbd5e1;
-  --text-2: #8a9bb2;
-  --accent: #38bdf8;
-  --accent-soft: rgba(56, 189, 248, 0.14);
-  --green: #53f291;
-  --green-soft: rgba(83, 242, 145, 0.14);
-  --red: #ff6068;
-  --red-soft: rgba(255, 96, 104, 0.15);
-  --blue: #53b4ff;
-  --blue-soft: rgba(83, 180, 255, 0.14);
-  --amber: #f59e0b;
-  --amber-soft: rgba(245, 158, 11, 0.15);
-  --purple: #a855f7;
-  --purple-soft: rgba(168, 85, 247, 0.16);
-  --slate: #94a3b8;
-  --radius-sm: 8px;
-  --radius-md: 12px;
-  --radius-lg: 16px;
-  --shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
+  --bg-0: #181713;
+  --bg-1: #201e19;
+  --bg-2: #27241d;
+  --bg-3: #312d24;
+  --border: rgba(184, 176, 160, 0.16);
+  --border-strong: rgba(215, 177, 108, 0.34);
+  --text-0: #e8e2d4;
+  --text-1: #cbc3b2;
+  --text-2: #98958c;
+  --accent: #d7b16c;
+  --accent-soft: rgba(215, 177, 108, 0.14);
+  --green: #91c99b;
+  --green-soft: rgba(145, 201, 155, 0.15);
+  --swap: #d99559;
+  --swap-soft: rgba(217, 149, 89, 0.16);
+  --red: #d97b70;
+  --red-soft: rgba(217, 123, 112, 0.16);
+  --blue: #9db4c0;
+  --blue-soft: rgba(157, 180, 192, 0.14);
+  --amber: #d7b16c;
+  --amber-soft: rgba(215, 177, 108, 0.15);
+  --purple: #b39bc2;
+  --purple-soft: rgba(179, 155, 194, 0.16);
+  --slate: #98958c;
+  --radius-sm: 4px;
+  --radius-md: 6px;
+  --radius-lg: 8px;
+  --shadow: 0 10px 26px rgba(0, 0, 0, 0.52);
   --font-sans: "Pretendard Variable", "Pretendard", "SUIT", "Malgun Gothic", "Segoe UI", system-ui, -apple-system, sans-serif;
   --font-mono: "JetBrains Mono", "Cascadia Code", Consolas, monospace;
 }
@@ -38,7 +40,7 @@ body {
   margin: 0;
   padding: 0;
   height: 100%;
-  background: radial-gradient(circle at 12% 0%, rgba(56, 189, 248, 0.08), transparent 42%), var(--bg-0);
+  background: radial-gradient(circle at 14% 0%, rgba(215, 177, 108, 0.05), transparent 45%), var(--bg-0);
   color: var(--text-0);
   font-family: var(--font-sans);
   font-size: 14px;
@@ -64,7 +66,7 @@ body {
   flex-direction: column;
   gap: 16px;
   padding: 18px 14px;
-  background: linear-gradient(180deg, rgba(16, 22, 34, 0.96), rgba(9, 13, 19, 0.98));
+  background: linear-gradient(180deg, rgba(32, 30, 25, 0.98), rgba(24, 23, 19, 0.99));
   border-right: 1px solid var(--border);
   overflow-y: auto;
 }
@@ -77,16 +79,16 @@ body {
 }
 
 .brand-mark {
-  width: 38px;
-  height: 38px;
-  border-radius: 10px;
+  width: 36px;
+  height: 36px;
+  border-radius: 5px;
   display: grid;
   place-items: center;
   font-weight: 800;
-  font-size: 18px;
-  color: #06131c;
-  background: linear-gradient(135deg, var(--green), var(--accent));
-  box-shadow: 0 0 20px rgba(83, 242, 145, 0.24);
+  font-size: 17px;
+  color: #181713;
+  background: linear-gradient(145deg, #d7b16c, #9e7f48);
+  border: 1px solid rgba(232, 226, 212, 0.25);
 }
 
 .brand-title {
@@ -476,29 +478,29 @@ kbd {
 .badge-essential {
   background: var(--green-soft);
   color: var(--green);
-  border: 1px solid rgba(83, 242, 145, 0.35);
+  border: 1px solid rgba(145, 201, 155, 0.34);
 }
 
 .badge-quest {
-  background: var(--red-soft);
-  color: var(--red);
-  border: 1px solid rgba(255, 96, 104, 0.35);
+  background: var(--amber-soft);
+  color: var(--amber);
+  border: 1px solid rgba(215, 177, 108, 0.36);
 }
 
 .badge-quest_ready {
-  background: rgba(148, 163, 184, 0.16);
-  color: #cbd5e1;
-  border: 1px solid rgba(148, 163, 184, 0.32);
+  background: rgba(152, 149, 140, 0.14);
+  color: var(--text-1);
+  border: 1px solid rgba(152, 149, 140, 0.28);
 }
 
 .badge-valuable {
   background: var(--blue-soft);
   color: var(--blue);
-  border: 1px solid rgba(83, 180, 255, 0.35);
+  border: 1px solid rgba(157, 180, 192, 0.32);
 }
 
 .badge-neutral {
-  background: rgba(148, 163, 184, 0.1);
+  background: rgba(152, 149, 140, 0.08);
   color: var(--text-2);
   border: 1px solid var(--border);
 }
@@ -1413,22 +1415,23 @@ table.data-table {
 .mirror-grids-layout {
   display: flex;
   flex-wrap: wrap;
-  gap: 12px;
+  gap: 10px;
   align-items: flex-start;
+  justify-content: flex-start;
 }
 
 .mirror-grid-card {
-  background: rgba(8, 14, 19, 0.72);
+  background: rgba(20, 19, 15, 0.82);
   border: 1px solid var(--border);
   border-radius: var(--radius-md);
   padding: 9px 10px;
-  flex: 1 1 450px;
-  max-width: 558px;
+  flex: 0 1 540px;
+  max-width: 680px;
 }
 
 .mirror-board-panel.mirror-size-normal .mirror-grid-card {
-  flex: 1 1 560px;
-  max-width: 700px;
+  flex: 0 1 640px;
+  max-width: 720px;
 }
 
 .mirror-slot-grid {
@@ -1446,21 +1449,21 @@ table.data-table {
   position: relative;
   min-height: var(--cell-min-h, 45px);
   aspect-ratio: 1 / 1;
-  border-radius: 6px;
-  border: 1.5px solid rgba(58, 78, 89, 0.55);
-  background: rgba(15, 25, 33, 0.86);
+  border-radius: 4px;
+  border: 1px solid rgba(152, 149, 140, 0.22);
+  background: rgba(28, 26, 21, 0.88);
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
   padding: 2px 3px;
   overflow: hidden;
-  transition: transform 90ms ease, box-shadow 90ms ease, border-color 90ms ease;
+  transition: border-color 90ms ease;
 }
 
 .mirror-board-panel.mirror-size-normal .mirror-slot-cell {
-  min-height: 58px;
-  border-radius: 7px;
+  min-height: 56px;
+  border-radius: 4px;
   padding: 3px 4px;
 }
 
@@ -1470,39 +1473,39 @@ table.data-table {
 }
 
 .mirror-slot-cell.cell-empty {
-  background: rgba(10, 16, 21, 0.45);
-  border-color: rgba(45, 62, 72, 0.32);
+  background: rgba(20, 19, 15, 0.48);
+  border-color: rgba(152, 149, 140, 0.12);
 }
 
 .mirror-slot-cell.cell-blocked {
   background: repeating-linear-gradient(
     -45deg,
-    rgba(18, 24, 30, 0.35),
-    rgba(18, 24, 30, 0.35) 5px,
-    rgba(36, 48, 58, 0.35) 5px,
-    rgba(36, 48, 58, 0.35) 10px
+    rgba(24, 23, 19, 0.4),
+    rgba(24, 23, 19, 0.4) 5px,
+    rgba(42, 39, 31, 0.4) 5px,
+    rgba(42, 39, 31, 0.4) 10px
   );
-  border-color: rgba(58, 72, 82, 0.25);
+  border-color: rgba(152, 149, 140, 0.15);
 }
 
 .mirror-slot-cell.cell-occluded {
   border-style: dashed;
-  border-color: rgba(251, 191, 36, 0.45);
+  border-color: rgba(215, 177, 108, 0.42);
   color: var(--amber);
 }
 
 .mirror-slot-cell.cell-unknown {
   border-style: dashed;
-  border-color: rgba(251, 191, 36, 0.65);
+  border-color: rgba(215, 177, 108, 0.65);
   cursor: pointer;
   padding: 0;
 }
 
 .mirror-slot-cell.cell-unknown:hover,
 .mirror-slot-cell.cell-unknown.is-selected {
-  transform: translateY(-1px) scale(1.06);
   z-index: 4;
-  box-shadow: 0 0 0 2px #fbbf24, 0 4px 12px rgba(0, 0, 0, 0.85);
+  border-color: var(--amber);
+  box-shadow: 0 0 0 1px var(--amber);
 }
 
 .mirror-unknown-thumb {
@@ -1521,40 +1524,43 @@ table.data-table {
   padding: 0 3.5px;
   height: 14px;
   line-height: 14px;
-  border-radius: 3px;
+  border-radius: 2px;
   font-size: 9.5px;
-  font-weight: 900;
-  background: rgba(251, 191, 36, 0.92);
-  color: #161002;
+  font-weight: 800;
+  background: rgba(215, 177, 108, 0.92);
+  color: #181713;
 }
 
 .mirror-slot-cell.cell-item {
   cursor: pointer;
-  border-width: 1.8px;
-  border-color: var(--slot-color, #3a4e59);
-  box-shadow: inset 0 0 8px rgba(0, 0, 0, 0.55);
+  border-width: 1px;
+  border-color: var(--slot-color, rgba(152, 149, 140, 0.22));
+}
+
+.mirror-slot-cell.cell-item.is-priority-slot {
+  border-width: 1.5px;
 }
 
 .mirror-slot-cell.cell-item:hover,
 .mirror-slot-cell.cell-item.is-hovered {
-  transform: translateY(-1px) scale(1.05);
   z-index: 3;
-  box-shadow: 0 0 0 2px var(--slot-color, #38bdf8), 0 4px 12px rgba(0, 0, 0, 0.75);
+  border-color: var(--slot-color, var(--accent));
+  background: rgba(42, 39, 31, 0.95);
 }
 
 .mirror-slot-tag {
   position: absolute;
   top: 2px;
   left: 2px;
-  padding: 0 3.5px;
-  height: 14px;
-  line-height: 14px;
-  border-radius: 3px;
+  padding: 0 3px;
+  height: 13px;
+  line-height: 13px;
+  border-radius: 2px;
   font-size: 9px;
   font-weight: 800;
-  background: rgba(8, 15, 20, 0.92);
+  background: rgba(24, 23, 19, 0.9);
   color: var(--slot-color, var(--text-1));
-  border: 1px solid var(--slot-color, rgba(255, 255, 255, 0.16));
+  border: 1px solid var(--slot-color, rgba(184, 176, 160, 0.25));
 }
 
 .mirror-slot-lock {

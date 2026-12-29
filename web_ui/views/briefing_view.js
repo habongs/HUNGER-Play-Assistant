@@ -176,34 +176,74 @@ export function renderBriefingView(root, ctx) {
     : "";
 
   const showOnboarding = !state.overlaySettings?.onboarding_dismissed;
+  const showMigrationPrompt = !!state.overlaySettings?.smart_migration_prompt;
+  const curPreset = state.overlaySettings?.ux_preset || "smart";
   const totalItems = state.health?.runtime?.total_active_items ?? 0;
+
+  const migrationBannerHtml = showMigrationPrompt
+    ? `
+      <div class="panel" style="margin-bottom:12px; padding:10px 14px; border-color:var(--border-strong); background:rgba(33,31,26,0.94)">
+        <div class="row-between" style="gap:10px; flex-wrap:wrap">
+          <div style="font-size:12.5px">
+            <strong style="color:var(--accent)">✦ v4.8.17 스마트 미니멀 UX 업데이트</strong>
+            <span class="muted" style="margin-left:6px">기존 설정을 그대로 유지했습니다. 시야 가림을 줄인 새 <strong>Smart(권장)</strong> 표시 방식으로 전환하시겠습니까?</span>
+          </div>
+          <div class="chip-row" style="gap:6px">
+            <button type="button" class="btn btn-primary btn-sm" data-brief-apply-preset="smart">Smart 모드 적용 (권장)</button>
+            <button type="button" class="btn btn-ghost btn-sm" id="btn-keep-legacy-preset">기존 설정 유지</button>
+          </div>
+        </div>
+      </div>
+    `
+    : "";
+
   const onboardingHtml = showOnboarding
     ? `
-      <div class="panel" style="margin-bottom:14px; border-color:rgba(83,180,255,0.35); background:linear-gradient(135deg, rgba(16,44,64,0.45), rgba(14,24,29,0.9))">
-        <div class="row-between" style="margin-bottom:10px">
+      <div class="panel" style="margin-bottom:14px; border-color:var(--border-strong); background:linear-gradient(135deg, rgba(42,39,32,0.72), rgba(24,23,19,0.96))">
+        <div class="row-between" style="margin-bottom:10px; gap:8px; flex-wrap:wrap">
           <div>
-            <span class="badge badge-valuable">3-STEP QUICK START</span>
+            <span class="badge badge-quest">QUICK SETUP</span>
             <strong style="margin-left:8px; font-size:14.5px">${esc(t("brief.onboard_title"))}</strong>
           </div>
-          <button type="button" class="btn btn-ghost btn-sm" id="btn-dismiss-onboarding">${esc(t("brief.onboard_close"))}</button>
+          <button type="button" class="btn btn-primary btn-sm" id="btn-dismiss-onboarding">게임 시작 준비 완료 ✓</button>
         </div>
-        <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(210px, 1fr)); gap:10px">
-          <div class="chain-step-row" style="flex-direction:column; align-items:flex-start; gap:4px; padding:10px">
-            <strong>${esc(t("brief.onboard_s1_t"))}</strong>
-            <div class="muted" style="font-size:12px">${esc(t("brief.onboard_s1_d"))}</div>
-          </div>
+        <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(220px, 1fr)); gap:10px">
           <div class="chain-step-row" style="flex-direction:column; align-items:flex-start; gap:6px; padding:10px">
-            <strong>${esc(t("brief.onboard_s2_t", { n: totalItems }))}</strong>
-            <div class="muted" style="font-size:12px">${esc(t("brief.onboard_s2_d"))}</div>
-            <div class="chip-row" style="gap:6px; flex-wrap:wrap; margin-top:2px">
+            <strong>✓ 1. 한글패치 연결 (${totalItems}종 준비됨)</strong>
+            <div class="muted" style="font-size:11.5px">사용 중인 한글패치(.locres / .zip)를 1번만 연결하면 번역명이 자동 일치합니다.</div>
+            <div class="chip-row" style="gap:6px; flex-wrap:wrap">
               <button type="button" class="btn btn-primary btn-sm" id="btn-onboard-auto">${esc(t("brief.onboard_auto"))}</button>
               <button type="button" class="btn btn-ghost btn-sm" id="btn-onboard-pick">${esc(t("brief.onboard_pick"))}</button>
               <input type="file" id="inp-onboard-file" accept=".json,.zip,.locres" style="display:none" />
             </div>
           </div>
           <div class="chain-step-row" style="flex-direction:column; align-items:flex-start; gap:4px; padding:10px">
-            <strong>${esc(t("brief.onboard_s3_t"))}</strong>
-            <div class="muted" style="font-size:12px">${esc(t("brief.onboard_s3_d"))}</div>
+            <strong>✓ 2. 캐릭터 · 퀘스트 1키 동기화</strong>
+            <div class="muted" style="font-size:11.5px">일지에서 <kbd>F5</kbd>(퀘스트), 숙련/직업/외형 화면에서 <kbd>[</kbd>, 창고에서 <kbd>F4</kbd>만 누르면 끝납니다.</div>
+          </div>
+          <div class="chain-step-row" style="flex-direction:column; align-items:flex-start; gap:6px; padding:10px">
+            <strong>✓ 3. 인게임 오버레이 표시 방식</strong>
+            <div class="chip-row" style="gap:5px; flex-wrap:wrap">
+              ${[
+                { k: "minimal", lbl: "미니멀 (1줄)" },
+                { k: "smart", lbl: "스마트 (권장)" },
+                { k: "detailed", lbl: "상세 (전체)" },
+              ]
+                .map(
+                  (p) =>
+                    `<button type="button" class="chip ${curPreset === p.k ? "active" : ""}" data-brief-apply-preset="${p.k}" style="font-size:11.5px; padding:3px 9px; ${curPreset === p.k ? "border-color:var(--green); color:var(--green); font-weight:700" : ""}">${p.lbl}</button>`
+                )
+                .join("")}
+            </div>
+            <div class="muted" style="font-size:11px">
+              ${
+                curPreset === "minimal"
+                  ? "필수 슬롯 좌상단 모서리 + 1줄 호버 칩 · 목표 1개"
+                  : curPreset === "detailed"
+                    ? "전체 분류 슬롯 프레임 + 4~5줄 상세 분석 카드"
+                    : "필수 코너 마커 + 1~2줄 결론 칩 · 가방 포화 시 교체 1칸 집중(Alt 상세)"
+              }
+            </div>
           </div>
         </div>
       </div>
@@ -217,6 +257,7 @@ export function renderBriefingView(root, ctx) {
 
   root.innerHTML = `
     ${langBarHtml}
+    ${migrationBannerHtml}
     ${onboardingHtml}
     <div class="briefing-hero">
       <div>
@@ -282,6 +323,29 @@ export function renderBriefingView(root, ctx) {
     const mapName = curMap?.name_ko || b.recommended_map_name || "";
     if (openAICopilot) {
       openAICopilot(`${mapName} 진행 퀘스트랑 던전 열쇠 위주로 최단 동선 짜서 인게임 HUD에 자동 세팅해줘`);
+    }
+  });
+  root.querySelectorAll("[data-brief-apply-preset]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      try {
+        const p = btn.getAttribute("data-brief-apply-preset") || "smart";
+        const res = await api.updateOverlaySettings({ apply_preset: p });
+        state.overlaySettings = res.settings;
+        toast(`오버레이 프리셋을 '${p.toUpperCase()}' 모드로 적용했습니다.`);
+        renderView();
+      } catch (err) {
+        toast(err.message, "err");
+      }
+    });
+  });
+  root.querySelector("#btn-keep-legacy-preset")?.addEventListener("click", async () => {
+    try {
+      const res = await api.updateOverlaySettings({ smart_migration_prompt: false });
+      state.overlaySettings = res.settings;
+      toast("기존 사용자 오버레이 설정을 그대로 유지합니다.");
+      renderView();
+    } catch (err) {
+      toast(err.message, "err");
     }
   });
   root.querySelector("#btn-dismiss-onboarding")?.addEventListener("click", async () => {

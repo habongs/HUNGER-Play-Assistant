@@ -628,7 +628,7 @@ const BADGE_I18N = {
 
 export function localizedBadge(tierOrBadge, lang = currentLang) {
   const raw = String(tierOrBadge || "").trim();
-  if (!raw) return "";
+  if (!raw || raw === "neutral" || raw === "일반" || raw === "none") return "";
   const l = normalizeLang(lang);
   const entry = BADGE_I18N[raw];
   return entry ? entry[l] || raw : raw;

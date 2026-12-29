@@ -124,11 +124,56 @@ export async function renderSettingsDrawer({
       : `<div class="muted" style="font-size:11.5px">기록된 한글패치 변경 이력이 없습니다 (원본 카탈로그 명칭 사용 중).</div>`;
 
     const curLang = getLang();
+    const curPreset = ov.ux_preset || "smart";
+    const renderPresetPreviewHtml = (presetKey) => {
+      if (presetKey === "minimal") {
+        return `
+          <div style="display:flex; align-items:center; gap:12px; padding:8px 10px; border-radius:4px; background:#181713; border:1px solid #4A4337; font-size:11.5px">
+            <div style="position:relative; width:40px; height:40px; border-radius:3px; background:#23201A; border:1px solid rgba(152,149,140,0.28); display:grid; place-items:center; color:#B8B0A0; font-size:10px">
+              <span style="position:absolute; top:2px; left:2px; width:9px; height:9px; border-top:2px solid #91C99B; border-left:2px solid #91C99B"></span>
+              밀가루
+            </div>
+            <div style="padding:4px 9px; border-radius:3px; background:#181713; border:1px solid #91C99B; color:#91C99B; font-weight:700">
+              ● 획득 +2 필요 · 보유 4/6 · 120동
+            </div>
+          </div>`;
+      }
+      if (presetKey === "detailed") {
+        return `
+          <div style="display:flex; align-items:center; gap:12px; padding:8px 10px; border-radius:4px; background:#181713; border:1px solid #4A4337; font-size:11px">
+            <div style="position:relative; width:42px; height:42px; border-radius:3px; background:#23201A; border:2px solid #91C99B; display:grid; place-items:center; color:#E8E2D4; font-size:10px">
+              <span style="position:absolute; top:2px; left:2px; padding:0 3px; font-size:8.5px; background:#181713; color:#91C99B; border:1px solid #91C99B">Q!</span>
+              밀가루
+            </div>
+            <div style="padding:6px 9px; border-radius:3px; background:#181713; border:1px solid #91C99B; line-height:1.35">
+              <div style="color:#91C99B; font-weight:700">[Q!] 밀가루 · 필수 획득 (+2개 부족)</div>
+              <div style="color:#D7B16C">단가 120동 · 칸당 600동(×5) · [추후 +3]</div>
+              <div style="color:#B8B0A0">창고 3개 · 가방 1개 · 진행 퀘스트 요구품</div>
+            </div>
+          </div>`;
+      }
+      return `
+        <div style="display:flex; align-items:center; gap:10px; padding:8px 10px; border-radius:4px; background:#181713; border:1px solid #4A4337; font-size:11.5px; flex-wrap:wrap">
+          <div style="position:relative; width:40px; height:40px; border-radius:3px; background:#23201A; border:2px solid #91C99B; display:grid; place-items:center; color:#E8E2D4; font-size:10px" title="획득 대상">
+            밀가루
+          </div>
+          <span class="muted" style="font-size:11px">⇄</span>
+          <div style="position:relative; width:40px; height:40px; border-radius:3px; background:#23201A; border:2px solid #D99559; display:grid; place-items:center; color:#B8B0A0; font-size:10px" title="가방 포화 시 교체 후보 1칸만 강조">
+            <span style="position:absolute; top:1px; left:2px; font-size:9px; color:#D99559">⇄</span>
+            낡은천
+          </div>
+          <div style="padding:4px 9px; border-radius:3px; background:#181713; border:1px solid #D99559; line-height:1.35">
+            <div style="color:#91C99B; font-weight:700">● 획득 +2 필요 · 120동</div>
+            <div style="color:#D99559; font-weight:700">⇄ 교체 → 낡은 천 · +85동</div>
+          </div>
+        </div>`;
+    };
+
     document.getElementById("drawer-body").innerHTML = `
-      <div class="settings-section" style="border-color:rgba(83,242,145,0.3)">
+      <div class="settings-section" style="border-color:var(--border-strong)">
         <div class="row-between" style="margin-bottom:6px">
           <h3 style="margin:0">🌐 ${esc(t("settings.lang_section"))}</h3>
-          <button type="button" class="btn btn-ghost btn-sm" id="btn-set-open-feedback" style="border-color:rgba(251,191,36,0.45); color:#FDE68A">${esc(t("brief.feedback_btn"))}</button>
+          <button type="button" class="btn btn-ghost btn-sm" id="btn-set-open-feedback" style="border-color:var(--border-strong); color:var(--accent)">${esc(t("brief.feedback_btn"))}</button>
         </div>
         <div class="muted" style="font-size:11.5px; margin-bottom:8px">${esc(t("settings.lang_desc"))}</div>
         <div class="chip-row" style="gap:6px; flex-wrap:wrap">
@@ -153,15 +198,102 @@ export async function renderSettingsDrawer({
               </div>`
             : ""
         }
+
+        <div style="margin:10px 0 12px 0; padding:10px; border:1px solid var(--border-strong); border-radius:6px; background:rgba(24,23,19,0.65)">
+          <div class="row-between" style="margin-bottom:6px">
+            <strong style="font-size:12.5px">오버레이 정보량 프리셋 (1클릭 적용)</strong>
+            <span class="muted" style="font-size:11px">개별 옵션 세부 조정 가능</span>
+          </div>
+          <div class="chip-row" style="gap:6px; flex-wrap:wrap; margin-bottom:8px">
+            ${[
+              { key: "minimal", label: "미니멀 (숙련자 · 1줄)" },
+              { key: "smart", label: "스마트 (권장 · 상황별 자동)" },
+              { key: "detailed", label: "상세 (전체 분류 · 4~5줄)" },
+            ]
+              .map(
+                (p) =>
+                  `<button type="button" class="chip ${curPreset === p.key ? "active" : ""}" data-apply-ux-preset="${p.key}" style="${curPreset === p.key ? "border-color:var(--green); color:var(--green); font-weight:700" : ""}">${esc(p.label)}</button>`
+              )
+              .join("")}
+          </div>
+          <div id="ux-preset-preview-box">${renderPresetPreviewHtml(curPreset)}</div>
+        </div>
+
+        <label class="field-label" style="display:block; margin-bottom:10px">
+          아이템 호버 카드 정보량
+          <select id="set-hover-density" class="select-input" style="margin-top:4px; width:100%">
+            ${[
+              { key: "minimal", label: "초소형 1줄 칩 (결론·가격만 표시)" },
+              { key: "smart", label: "스마트 1~2줄 칩 (상황별 결론 + 가방 교체 · 권장)" },
+              { key: "detailed", label: "상세 4~5줄 카드 (전체 퀘스트·재고·상인 상시 표시)" },
+            ]
+              .map(
+                (opt) =>
+                  `<option value="${esc(opt.key)}" ${(ov.hover_density || "smart") === opt.key ? "selected" : ""}>${esc(opt.label)}</option>`
+              )
+              .join("")}
+          </select>
+        </label>
+
+        <label class="field-label" style="display:block; margin-bottom:10px">
+          상세 분석 펼치기 홀드 키 (누르고 있는 동안에만 전체 4~5줄 상세 카드 표시)
+          <select id="set-detail-hold-key" class="select-input" style="margin-top:4px; width:100%">
+            ${(ov.detail_hold_key_options || [
+              { key: "alt", label: "Alt 누르는 동안 상세 카드 펼치기 (권장)" },
+              { key: "shift", label: "Shift 누르는 동안 상세 카드 펼치기" },
+              { key: "ctrl", label: "Ctrl 누르는 동안 상세 카드 펼치기" },
+              { key: "v", label: "V 누르는 동안 상세 카드 펼치기" },
+              { key: "off", label: "사용 안 함" },
+            ])
+              .map(
+                (opt) =>
+                  `<option value="${esc(opt.key)}" ${(ov.detail_hold_key || "alt") === opt.key ? "selected" : ""}>${esc(opt.label)}</option>`
+              )
+              .join("")}
+          </select>
+        </label>
+
+        <label class="field-label" style="display:block; margin-bottom:10px">
+          슬롯 강조 표시 방식 (아이템 고유 등급 색상 보호)
+          <select id="set-slot-display-mode" class="select-input" style="margin-top:4px; width:100%">
+            ${[
+              { key: "context", label: "행동 중심 좌상단 모서리 마커 (필수 획득·잠금·주의만 · 권장)" },
+              { key: "minimal", label: "최소 모서리 마커 (진행 퀘스트 부족·잠금만)" },
+              { key: "detailed", label: "전체 분류 사각 프레임 (Q!·미·₩·스·직 전체 표시)" },
+            ]
+              .map(
+                (opt) =>
+                  `<option value="${esc(opt.key)}" ${(ov.slot_display_mode || "context") === opt.key ? "selected" : ""}>${esc(opt.label)}</option>`
+              )
+              .join("")}
+          </select>
+        </label>
+
+        <label style="display:flex; align-items:center; gap:8px; cursor:pointer; margin-bottom:8px">
+          <input id="set-focus-mode" type="checkbox" ${ov.focus_mode_enabled !== false ? "checked" : ""} />
+          <span><strong>가방 포화(100%) Focus Mode</strong> (외부 아이템 호버 시 배경 마커를 숨기고 획득 대상 1칸 + 교체 후보 1칸만 집중 강조)</span>
+        </label>
+
+        <div style="display:flex; gap:14px; flex-wrap:wrap; margin:0 0 12px 18px; font-size:12px">
+          <label style="display:flex; align-items:center; gap:6px; cursor:pointer">
+            <input id="set-track-prof-slots" type="checkbox" ${ov.track_prof_slots ? "checked" : ""} />
+            <span>장착 직업 재료도 슬롯 모서리 강조</span>
+          </label>
+          <label style="display:flex; align-items:center; gap:6px; cursor:pointer">
+            <input id="set-track-cosmetic-slots" type="checkbox" ${ov.track_cosmetic_slots ? "checked" : ""} />
+            <span>외형 재료도 슬롯 모서리 강조</span>
+          </label>
+        </div>
+
         <label class="field-label" style="display:block; margin:10px 0">
-          고가 기준 (파란 테두리 · ${esc(state.health?.game?.currency_symbol || "단위")}/개)
+          고가 판단 기준 (${esc(state.health?.game?.currency_symbol || "단위")}/개 · 호버 시 표시)
           <input id="set-high-price" class="text-input mono" type="number" min="1" value="${ov.high_price}" style="margin-top:4px; width:100%" />
         </label>
 
         <div style="margin-bottom:12px">
           <div class="row-between">
-            <span class="field-label">미래 퀘스트 테두리 불투명도</span>
-            <span class="mono" id="set-alpha-val" style="color:#FBBF24; font-weight:700">${ov.future_alpha_pct}%</span>
+            <span class="field-label">상세 모드 미래 퀘스트 불투명도</span>
+            <span class="mono" id="set-alpha-val" style="color:var(--amber); font-weight:700">${ov.future_alpha_pct}%</span>
           </div>
           <div class="range-row" style="margin-top:4px">
             <input id="set-alpha" type="range" min="10" max="100" step="5" value="${ov.future_alpha_pct}" />
@@ -169,16 +301,16 @@ export async function renderSettingsDrawer({
         </div>
 
         <label class="field-label" style="display:block; margin-bottom:12px">
-          아이템 호버 표시 스킨 (시야 가림 최소화)
+          오버레이 패널 색상 스킨 (정보량과 독립)
           <select id="set-hover-skin" class="select-input" style="margin-top:4px; width:100%">
             ${(ov.hover_skin_options || [
-              { key: "stamp", label: "초슬림 인-툴팁 스탬프 (1~2줄 미니 배지 · 권장)" },
-              { key: "compact", label: "0.8초 컴팩트 카드 (3~4줄 핵심 요약)" },
-              { key: "full", label: "상세 분석 카드 (전체 퀘스트·재고 줄 표시)" },
+              { key: "parchment", label: "게임 네이티브 다크 양피지 (#181713 · 권장)" },
+              { key: "glass", label: "저채도 반투명 슬레이트" },
+              { key: "tactical", label: "고대비 다크 차콜" },
             ])
               .map(
                 (opt) =>
-                  `<option value="${esc(opt.key)}" ${(ov.hover_skin || "stamp") === opt.key ? "selected" : ""}>${esc(opt.label)}</option>`
+                  `<option value="${esc(opt.key)}" ${(ov.hover_skin || "parchment") === opt.key ? "selected" : ""}>${esc(opt.label)}</option>`
               )
               .join("")}
           </select>
@@ -278,8 +410,15 @@ export async function renderSettingsDrawer({
               <span><strong>일일 · 주간 · 반복 퀘스트</strong> (파랑)</span>
             </label>
           </div>
-          <div class="muted" style="font-size:11px; margin-top:6px">
-            2종 이상 켜면 상단 나침반이 자동으로 2단 레인으로 분리되어 겹침 없이 표시됩니다.
+          <div style="display:flex; flex-direction:column; gap:5px; margin-top:6px; padding-top:6px; border-top:1px solid var(--border)">
+            <label style="display:flex; align-items:center; gap:7px; cursor:pointer; font-size:12px">
+              <input id="set-compass-primary-only" type="checkbox" ${ov.compass_primary_only !== false ? "checked" : ""} />
+              <span><strong>우선 목표 1개만 이름·거리 표시</strong> (나머지 경유지는 작은 기호로 중첩 방지 · 권장)</span>
+            </label>
+            <label style="display:flex; align-items:center; gap:7px; cursor:pointer; font-size:12px">
+              <input id="set-compass-show-bookmarks" type="checkbox" ${ov.compass_show_bookmarks ? "checked" : ""} />
+              <span><strong>영구 북마크(★)도 상단 나침반에 표시</strong> (기본 숨김)</span>
+            </label>
           </div>
         </div>`;
         })()}
@@ -370,9 +509,25 @@ export async function renderSettingsDrawer({
           </select>
         </label>
 
+        <label class="field-label" style="display:block; margin-bottom:10px">
+          단축키 도움말 홀드 키 (평소에는 숨기고, 누르는 동안에만 단축키 요약 표시)
+          <select id="set-help-hold-key" class="select-input" style="margin-top:4px; width:100%">
+            ${(ov.help_hold_key_options || [
+              { key: "alt_slash", label: "Alt + / (?) 누르는 동안 단축키 보기 (권장 · 무충돌)" },
+              { key: "f1", label: "F1 누르는 동안 단축키 보기" },
+              { key: "off", label: "도움말 홀드 키 끄기" },
+            ])
+              .map(
+                (opt) =>
+                  `<option value="${esc(opt.key)}" ${(ov.help_hold_key || "alt_slash") === opt.key ? "selected" : ""}>${esc(opt.label)}</option>`
+              )
+              .join("")}
+          </select>
+        </label>
+
         <label style="display:flex; align-items:center; gap:8px; cursor:pointer; margin-bottom:8px">
-          <input id="set-hotkey-hud" type="checkbox" ${ov.hotkey_hud_enabled !== false ? "checked" : ""} />
-          <span><strong>단축키 안내 HUD</strong> (반투명 · 클릭 통과 · 게임 활성 시 표시)</span>
+          <input id="set-hotkey-hud" type="checkbox" ${ov.hotkey_hud_enabled ? "checked" : ""} />
+          <span><strong>2D 메뉴에서 단축키 바 상시 표시</strong> (꺼두어도 작업 완료·오류 알림은 정상 표시됨)</span>
         </label>
 
         <label class="field-label" style="display:block; margin-bottom:10px">
@@ -862,9 +1017,25 @@ export async function renderSettingsDrawer({
     });
     [cChkPings, cChkStory, cChkDaily].forEach((el) => el?.addEventListener("change", syncCompassModeFromChecks));
 
+    document.querySelectorAll("[data-apply-ux-preset]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        try {
+          const p = btn.getAttribute("data-apply-ux-preset") || "smart";
+          const res = await api.updateOverlaySettings({ apply_preset: p });
+          state.overlaySettings = res.settings;
+          toast(`'${p.toUpperCase()}' 프리셋을 적용했습니다.`);
+          renderView();
+          await reopenSelf();
+        } catch (err) {
+          toast(err.message, "err");
+        }
+      });
+    });
+
     const saveAllOverlaySettings = async () => {
       try {
         const chosenSkin = document.getElementById("set-hover-skin").value;
+        const chosenDensity = document.getElementById("set-hover-density")?.value || "smart";
         const devGovEl = document.getElementById("set-perf-governor");
         const devCompEl = document.getElementById("set-compositor-backend");
         const devCapEl = document.getElementById("set-capture-backend");
@@ -873,10 +1044,19 @@ export async function renderSettingsDrawer({
         const showStory = !!document.getElementById("set-compass-story")?.checked;
         const showDaily = !!document.getElementById("set-compass-daily")?.checked;
         const res = await api.updateOverlaySettings({
+          hover_density: chosenDensity,
+          slot_display_mode: document.getElementById("set-slot-display-mode")?.value || "context",
+          focus_mode_enabled: !!document.getElementById("set-focus-mode")?.checked,
+          track_prof_slots: !!document.getElementById("set-track-prof-slots")?.checked,
+          track_cosmetic_slots: !!document.getElementById("set-track-cosmetic-slots")?.checked,
+          detail_hold_key: document.getElementById("set-detail-hold-key")?.value || "alt",
+          help_hold_key: document.getElementById("set-help-hold-key")?.value || "alt_slash",
+          compass_primary_only: !!document.getElementById("set-compass-primary-only")?.checked,
+          compass_show_bookmarks: !!document.getElementById("set-compass-show-bookmarks")?.checked,
           high_price: Number(document.getElementById("set-high-price").value),
           future_alpha_pct: Number(rng.value),
           hover_skin: chosenSkin,
-          hover_compact: chosenSkin !== "full",
+          hover_compact: chosenDensity !== "detailed",
           mastery_alpha_pct: Number(mastRng.value),
           capture_visible: document.getElementById("set-capture-visible").checked,
           protect_prof_mats: document.getElementById("set-prot-prof").checked,

@@ -5217,6 +5217,11 @@ impl NativeStore {
                                 }
                                 let disp_name = if ui_lang == "ko" { name_ko.as_str() } else { name_en.as_str() };
                                 let (tag_disp, head_disp, _) = localize_hover_verdict(ev, disp_name, &ui_lang);
+                                let mirror_col = if ev.tier == "neutral" || ev.tier == "quest_ready" {
+                                    String::new()
+                                } else {
+                                    ev.color_hex.clone()
+                                };
                                 cells_json.push(json!({
                                     "state": "item",
                                     "is_wide": cell.is_wide,
@@ -5228,7 +5233,7 @@ impl NativeStore {
                                     "qty": qty,
                                     "tier": ev.tier,
                                     "tag": tag_disp,
-                                    "color": ev.color_hex,
+                                    "color": mirror_col,
                                     "locked": ev.locked,
                                     "detail_line": format!("{} · {}", head_disp, self.spec.format_currency_lang(ev.unit_price, &ui_lang)),
                                 }));
