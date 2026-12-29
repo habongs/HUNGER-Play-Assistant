@@ -1318,3 +1318,15 @@ PASS: JS Syntax, Python API Parity & Live Locked-Binary Uninstaller Retry Tests 
   * Verified Python `AssistantAPIService` rejects unknown `"blacksmith"`, Korean alias duplicate `["scavenger", "수색꾼"]`, contradictory `clear_all=True` + level, and invalid `save_xp_entry` bounds (`{}`, `0`, `101`, `-1`, `120`).
 NOT EXECUTED ON OFFICE PC (Scheduled for Home Gaming PC with Local `Import/지도/*.png`, 71 Screenshots & `.locres` Archives):
 - `build_tools/build_native_exe.py` standalone release packaging (`PlayAssistant_v4.8.13_Release.zip`), `test_phase_c_pure_native_engine`, `docs/validation/v4.8.11/harness/run.py . 4.8.13 release|replay|repeat`, physical native `2560x1440` QHD monitor capture, and live PresentMon frame-time A/B.
+
+v4.8.14-native — Zero-Lag Top Compass HUD Recognition Hardening (1.0x Outlined-Stroke `..##..` Extraction, Integral `2x2-9x9` High-Pass, Dual Serif/Sans `[f32;16]` Bank with `std20`/`std28`, Locked-Baseline Full-Sky Washout Fallback, `±94°` Parabolic `0.05°` Vote & `33ms` Velocity-Predicted Tracker) Verification (2026-12-29 KST)
+PASS: 7-Crate Pure-Rust Release Tests (`54/54` PASS, `0` errors, `0` warnings, `0` forbidden game-domain words):
+- `cargo test --release --manifest-path native_engine/Cargo.toml`: **54/54 PASS** (`pa-app` 4/4, `pa-capture` 1/1, `pa-compositor` 3/3, `pa-db` 19/19, `pa-vision` 27/27 [24 unit + 3 bench]).
+  * `pa-vision` NEW `compass::tests::test_compass_resists_bright_sky_washout_tilted_horizon_trees_and_stays_sub_2ms`:
+    - `tilted_horizon_trees` (slanted sky-to-forest horizon step-edge + vertical/diagonal dark tree branches + Serif `Batang` outlined glyphs): **36/36 angles PASS (`max_err <= 2.5°`)**.
+    - `half_sun_glare` (58% width blinding `RGB(246,246,248)` sun glare): **36/36 angles PASS (`max_err <= 2.5°`)**.
+    - `full_sky_washout` (100% blinding `RGB(238,240,244)` sky washing out the translucent horizontal baseline completely): **36/36 angles PASS (`max_err <= 2.5°`)**, while blank white sky & dark menu without compass glyphs cleanly return `None`.
+    - Release median single-thread `detect_heading` latency on `998x92` 1080p strip verified well within zero-lag budget (`< 2.8 ms` assert; `0` GPU uploads via `DCompSpriteLayer` `SetOffsetX2`).
+PASS: Python, Architecture Guard & C# Locked-Uninstaller Suites (`11/11` PASS).
+NOT YET LIVE-VERIFIED IN REAL GAMEPLAY:
+- Home gaming PC `build_tools/build_native_exe.py` packaging (`PlayAssistant_v4.8.14_Release.zip`), live HUNGER 3D outdoor sky/foliage turn feel, and PresentMon frame-time A/B.

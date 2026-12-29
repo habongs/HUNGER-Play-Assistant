@@ -1919,7 +1919,9 @@ fn detect_crimson_player_arrow(
             let bh = by - ty + 1;
             let max_cnt = ((220.0 * ui_s * ui_s).round() as usize).max(220);
             let max_box = ((32.0 * ui_s).round() as usize).max(32);
-            if (5..=max_cnt).contains(&cnt)
+            if (4..=max_cnt).contains(&cnt)
+                && bw >= 2
+                && bh >= 2
                 && bw <= max_box
                 && bh <= max_box
                 && best_cluster.as_ref().map_or(true, |b| cnt > b.0)

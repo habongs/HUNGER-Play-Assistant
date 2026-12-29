@@ -2594,6 +2594,7 @@ struct HoverHitPayload {
 enum VisionEvent {
     CompassHeading {
         heading: Option<f32>,
+        confidence: f32,
         baseline_y: i32,
         capture_us: u64,
         detect_us: u64,
@@ -2695,9 +2696,9 @@ fn spawn_compass_worker_thread(
                 let cap_us = t_cap.elapsed().as_micros() as u64;
                 let mut det_us = 0u64;
                 let mut out = if dxgi_unchanged {
-                    (job.prev_heading, last_baseline_y)
+                    (job.prev_heading, 1.0f32, last_baseline_y)
                 } else {
-                    (None, last_baseline_y)
+                    (None, 0.0f32, last_baseline_y)
                 };
                 if !job.capture_only && cap_ok {
                     let t_det = Instant::now();
@@ -2711,14 +2712,15 @@ fn spawn_compass_worker_thread(
                         job.prev_heading,
                     ) {
                         last_baseline_y = rd.baseline_y;
-                        out = (Some(rd.heading_deg), rd.baseline_y);
+                        out = (Some(rd.heading_deg), rd.confidence, rd.baseline_y);
                     }
                     det_us = t_det.elapsed().as_micros() as u64;
                 }
                 busy.compass.store(false, Ordering::Release);
                 let _ = event_tx.send(VisionEvent::CompassHeading {
                     heading: out.0,
-                    baseline_y: out.1,
+                    confidence: out.1,
+                    baseline_y: out.2,
                     capture_us: cap_us,
                     detect_us: det_us,
                     capture_backend: used_backend,
@@ -3714,6 +3716,8 @@ pub fn spawn_native_overlay_thread(
             let mut target_heading: Option<f32> = None;
             let mut display_heading: Option<f32> = None;
             let mut last_heading_seen_at: Option<Instant> = None;
+            let mut heading_vel_dps: f32 = 0.0;
+            let mut pending_spike: Option<(f32, Instant)> = None;
             let mut last_compass_step_at = Instant::now();
             let mut last_baseline_y: i32 = 76;
             let mut baseline_y_locked: bool = false;
@@ -3944,6 +3948,7 @@ pub fn spawn_native_overlay_thread(
                     match ev {
                         VisionEvent::CompassHeading {
                             heading,
+                            confidence,
                             baseline_y,
                             capture_us,
                             detect_us,
@@ -3963,24 +3968,63 @@ pub fn spawn_native_overlay_thread(
                             }
                             last_cap_det_us = capture_us.saturating_add(detect_us);
                             if let Some(h) = heading {
-                                if let Some(prev_h) = target_heading {
-                                    if shortest_angle_delta(h, prev_h).abs() < 0.8 {
-                                        steady_heading_streak =
-                                            steady_heading_streak.saturating_add(1).min(20);
+                                // 2-frame low-confidence anti-spike guard: blocks single-frame >42° muzzle-flash/branch
+                                // outliers (`confidence < 0.30`) while passing genuine fast mouse flicks (`>= 0.30` or 2nd frame)!
+                                let mut accept_h = true;
+                                if !dxgi_unchanged {
+                                    if let (Some(prev_h), Some(prev_t)) = (target_heading, last_heading_seen_at) {
+                                        let dt_obs = now.duration_since(prev_t).as_secs_f32();
+                                        let jump = shortest_angle_delta(h, prev_h);
+                                        if dt_obs < 0.38 && jump.abs() > 42.0 && confidence < 0.30 {
+                                            if let Some((sp_h, sp_t)) = pending_spike {
+                                                if now.duration_since(sp_t) < Duration::from_millis(380)
+                                                    && shortest_angle_delta(h, sp_h).abs() <= 16.0
+                                                {
+                                                    pending_spike = None;
+                                                } else {
+                                                    pending_spike = Some((h, now));
+                                                    accept_h = false;
+                                                }
+                                            } else {
+                                                pending_spike = Some((h, now));
+                                                accept_h = false;
+                                            }
+                                        } else {
+                                            pending_spike = None;
+                                        }
+                                    }
+                                }
+                                if accept_h {
+                                    if let Some(prev_h) = target_heading {
+                                        let delta_h = shortest_angle_delta(h, prev_h);
+                                        if delta_h.abs() < 0.7 {
+                                            steady_heading_streak =
+                                                steady_heading_streak.saturating_add(1).min(20);
+                                            heading_vel_dps *= 0.55;
+                                        } else {
+                                            steady_heading_streak = 0;
+                                            if let Some(prev_t) = last_heading_seen_at {
+                                                let dt_v = now
+                                                    .duration_since(prev_t)
+                                                    .as_secs_f32()
+                                                    .clamp(0.016, 0.25);
+                                                let inst_v = (delta_h / dt_v).clamp(-540.0, 540.0);
+                                                heading_vel_dps = heading_vel_dps * 0.35 + inst_v * 0.65;
+                                            }
+                                        }
                                     } else {
                                         steady_heading_streak = 0;
+                                        heading_vel_dps = 0.0;
                                     }
-                                } else {
-                                    steady_heading_streak = 0;
+                                    target_heading = Some(h);
+                                    // Hysteresis deadband (`>= 4px`) prevents `±1px` baseline jitter from calling
+                                    // `SetWindowPos(HWND_TOPMOST)` every frame and breaking Hardware Independent Flip!
+                                    if !baseline_y_locked || (baseline_y - last_baseline_y).abs() >= 4 {
+                                        last_baseline_y = baseline_y;
+                                        baseline_y_locked = true;
+                                    }
+                                    last_heading_seen_at = Some(now);
                                 }
-                                target_heading = Some(h);
-                                // Hysteresis deadband (`>= 4px`) prevents `±1px` baseline jitter from calling
-                                // `SetWindowPos(HWND_TOPMOST)` every frame and breaking Hardware Independent Flip!
-                                if !baseline_y_locked || (baseline_y - last_baseline_y).abs() >= 4 {
-                                    last_baseline_y = baseline_y;
-                                    baseline_y_locked = true;
-                                }
-                                last_heading_seen_at = Some(now);
                             } else if !dxgi_unchanged
                                 && last_heading_seen_at.is_none_or(|t| {
                                     now.duration_since(t) >= Duration::from_millis(3800)
@@ -3988,6 +4032,8 @@ pub fn spawn_native_overlay_thread(
                             {
                                 target_heading = None;
                                 display_heading = None;
+                                heading_vel_dps = 0.0;
+                                pending_spike = None;
                                 last_compass_visual_key = None;
                             }
                         }
@@ -6269,6 +6315,8 @@ pub fn spawn_native_overlay_thread(
                         last_compass_visual_key = None;
                         target_heading = None;
                         display_heading = None;
+                        heading_vel_dps = 0.0;
+                        pending_spike = None;
                         if let Ok(mut tel) = shared.telemetry.lock() {
                             tel.compass_visible = false;
                             tel.player_position_known = cfg.player_pos_known;
@@ -6284,12 +6332,13 @@ pub fn spawn_native_overlay_thread(
                     }
 
                     let use_gov = cfg.perf_governor_enabled && diag_mode == "full";
-                    let base_poll_ms = if use_gov { perf_gov.poll_ms() } else { 60 };
-                    // Adaptive capture cadence (`v4.8.4`): `60ms` (~16.6Hz) while turning,
-                    // automatically relaxing to `125ms` (~8Hz) when walking straight, while
-                    // zero-upload DirectComposition `SetOffsetX2` animates smoothly at 60 FPS!
-                    let poll_ms = if steady_heading_streak >= 3 {
-                        base_poll_ms.max(125)
+                    let base_poll_ms = if use_gov { perf_gov.poll_ms() } else { 33 };
+                    // Responsive zero-lag adaptive capture cadence (`v4.8.14`):
+                    // `33ms` (~30Hz) while turning so fast mouse rotation never aliases across 45° cardinal harmonics,
+                    // relaxing to `66ms` (~15Hz, `<15µs` DXGI unchanged skip when still) after 8 steady frames,
+                    // while zero-upload DirectComposition `SetOffsetX2` animates smoothly at 60 FPS!
+                    let poll_ms = if steady_heading_streak >= 8 {
+                        base_poll_ms.max(66)
                     } else {
                         base_poll_ms
                     };
@@ -6319,8 +6368,10 @@ pub fn spawn_native_overlay_thread(
 
                     let s_factor: f32 =
                         compute_ui_scale(bounds.w, bounds.h, &cfg.spec.vision).clamp(0.55_f32, 2.2_f32);
+                    // `0.52 * W` captures the full `±94°` compass panorama (`4–5` cardinals simultaneously,
+                    // including `±90°` outer anchors when half the bar is under sun glare).
                     let strip_w =
-                        ((bounds.w as f32 * 0.46).round() as i32).clamp(260, bounds.w - 20);
+                        ((bounds.w as f32 * 0.52).round() as i32).clamp(260, bounds.w - 20);
                     let strip_x = bounds.x + (bounds.w - strip_w) / 2;
                     let strip_y_off = ((bounds.h as f32 * 0.012).round() as i32).max(4);
                     let strip_h = ((bounds.h as f32 * 0.085).round() as i32).clamp(36, 260);
@@ -6345,12 +6396,19 @@ pub fn spawn_native_overlay_thread(
                         && !busy.compass.swap(true, Ordering::AcqRel)
                     {
                         last_compass_cap = now;
+                        let predicted_prev = target_heading.map(|th| {
+                            let dt_pred = last_heading_seen_at
+                                .map(|t| now.duration_since(t).as_secs_f32().clamp(0.0, 0.16))
+                                .unwrap_or(0.0);
+                            let lead = (heading_vel_dps * dt_pred).clamp(-32.0, 32.0);
+                            (th + lead).rem_euclid(360.0)
+                        });
                         let _ = compass_tx.send(CompassJob {
                             cap_rect,
                             bounds_w: bounds.w,
                             bounds_h: bounds.h,
                             strip_y_off,
-                            prev_heading: target_heading,
+                            prev_heading: predicted_prev,
                             capture_only: diag_mode == "capture_only",
                             capture_backend_pref: cfg.capture_backend_pref.clone(),
                         });
@@ -6383,6 +6441,8 @@ pub fn spawn_native_overlay_thread(
                     } else {
                         target_heading = None;
                         display_heading = None;
+                        heading_vel_dps = 0.0;
+                        pending_spike = None;
                         (None, false)
                     };
 
@@ -7228,9 +7288,9 @@ impl CompassPerfGovernor {
 
     fn poll_ms(&self) -> u64 {
         match self.level {
-            0 => 60,
-            1 => 110,
-            _ => 200,
+            0 => 33,
+            1 => 80,
+            _ => 160,
         }
     }
 
@@ -7288,7 +7348,7 @@ mod tests {
     fn test_compass_perf_governor_throttles_and_recovers() {
         let mut gov = CompassPerfGovernor::new();
         assert_eq!(gov.state_label(), "nominal");
-        assert_eq!(gov.poll_ms(), 60);
+        assert_eq!(gov.poll_ms(), 33);
         assert_eq!(gov.present_cap_ms(), 16);
 
         // 3 consecutive slow cycles (>12ms) -> step down to throttled_l1
@@ -7296,7 +7356,7 @@ mod tests {
             gov.observe_cycle(16_000, true);
         }
         assert_eq!(gov.state_label(), "throttled_l1");
-        assert_eq!(gov.poll_ms(), 110);
+        assert_eq!(gov.poll_ms(), 80);
         assert_eq!(gov.present_cap_ms(), 33);
         assert_eq!(gov.throttle_count, 1);
 
@@ -7305,7 +7365,7 @@ mod tests {
             gov.observe_cycle(1_000, false);
         }
         assert_eq!(gov.state_label(), "throttled_l2");
-        assert_eq!(gov.poll_ms(), 200);
+        assert_eq!(gov.poll_ms(), 160);
         assert_eq!(gov.present_cap_ms(), 50);
         assert_eq!(gov.throttle_count, 2);
 
@@ -7314,7 +7374,7 @@ mod tests {
             gov.observe_cycle(1_500, true);
         }
         assert_eq!(gov.state_label(), "nominal");
-        assert_eq!(gov.poll_ms(), 60);
+        assert_eq!(gov.poll_ms(), 33);
         assert_eq!(gov.present_cap_ms(), 16);
     }
 

@@ -235,15 +235,25 @@ impl NativeCanvas {
 
     /// Measure `(width, height)` of UTF-8 Korean/English text using Windows `Malgun Gothic`.
     pub fn measure_text(text: &str, font_px: i32, bold: bool) -> (i32, i32) {
+        Self::measure_text_font(text, font_px, bold, "Malgun Gothic")
+    }
+
+    /// Measure `(width, height)` of UTF-8 text using an explicit Windows TrueType/OpenType font family.
+    pub fn measure_text_font(text: &str, font_px: i32, bold: bool, font_family: &str) -> (i32, i32) {
         if text.is_empty() {
             return (0, 0);
         }
+        let fam = if font_family.trim().is_empty() {
+            "Malgun Gothic"
+        } else {
+            font_family
+        };
         unsafe {
             let mem_dc = CreateCompatibleDC(null_mut());
             if mem_dc.is_null() {
                 return ((text.chars().count() as i32) * font_px, font_px + 4);
             }
-            let face: Vec<u16> = OsStr::new("Malgun Gothic")
+            let face: Vec<u16> = OsStr::new(fam)
                 .encode_wide()
                 .chain(core::iter::once(0))
                 .collect();
@@ -276,15 +286,35 @@ impl NativeCanvas {
 
     /// Draw crisp anti-aliased UTF-8 Korean/English text with per-pixel alpha onto `self.bgra`.
     pub fn draw_text(&mut self, x: i32, y: i32, text: &str, font_px: i32, bold: bool, col: Rgba) -> (i32, i32) {
+        self.draw_text_font(x, y, text, font_px, bold, "Malgun Gothic", col)
+    }
+
+    /// Draw crisp anti-aliased UTF-8 text using an explicit Windows font family onto `self.bgra`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_text_font(
+        &mut self,
+        x: i32,
+        y: i32,
+        text: &str,
+        font_px: i32,
+        bold: bool,
+        font_family: &str,
+        col: Rgba,
+    ) -> (i32, i32) {
         if text.is_empty() || col.a == 0 {
             return (0, 0);
         }
+        let fam = if font_family.trim().is_empty() {
+            "Malgun Gothic"
+        } else {
+            font_family
+        };
         unsafe {
             let mem_dc = CreateCompatibleDC(null_mut());
             if mem_dc.is_null() {
                 return (0, 0);
             }
-            let face: Vec<u16> = OsStr::new("Malgun Gothic")
+            let face: Vec<u16> = OsStr::new(fam)
                 .encode_wide()
                 .chain(core::iter::once(0))
                 .collect();
