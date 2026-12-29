@@ -14,6 +14,9 @@ _STAMP_BORDER = "#2B3E45"
 HOVER_SKIN_KEY = "overlay.hover_skin.v1"
 DEFAULT_HOVER_SKIN = "stamp"
 HOVER_SKIN_OPTIONS: dict[str, str] = {
+    "parchment": "다크 양피지 (어두운 중세 저채도 · 기본)",
+    "glass": "반투명 슬레이트 (은은한 다크 글래스)",
+    "tactical": "딥 차콜 (고대비 다크 배경)",
     "stamp": "초슬림 인-툴팁 스탬프 (1~2줄 미니 배지 · 권장)",
     "compact": "0.8초 컴팩트 카드 (3~4줄 핵심 요약)",
     "full": "상세 분석 카드 (전체 퀘스트·재고 줄 표시)",

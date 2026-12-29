@@ -19,7 +19,7 @@ use crate::recommend::{
     evaluate_item, localize_hover_verdict, EvalInput, ItemEvaluation, QuestNeedDetail,
 };
 
-pub const ENGINE_VERSION: &str = "4.8.16-native";
+pub const ENGINE_VERSION: &str = "4.8.17-native";
 pub const FEEDBACK_EMAIL: &str = "gasigogi14@gmail.com";
 pub const FEEDBACK_DISCORD: &str = "thirty30.";
 
@@ -653,6 +653,16 @@ impl NativeStore {
         if user_settings > 0 {
             return true;
         }
+        let ha_settings: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM HA_AppSetting WHERE setting_key NOT IN ('db.owner_game_id') AND setting_key NOT LIKE 'map.calibrated_scale.%'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap_or(0);
+        if ha_settings > 0 {
+            return true;
+        }
         let stock_rows: i64 = conn
             .query_row(
                 "SELECT COUNT(*) FROM stock WHERE stash IS NOT NULL OR bag IS NOT NULL OR locked != 0 OR target IS NOT NULL",
@@ -661,6 +671,20 @@ impl NativeStore {
             )
             .unwrap_or(0);
         if stock_rows > 0 {
+            return true;
+        }
+        let ha_stash_rows: i64 = conn
+            .query_row("SELECT COUNT(*) FROM HA_StashInventory WHERE owned_qty > 0", [], |r| {
+                r.get(0)
+            })
+            .unwrap_or(0);
+        if ha_stash_rows > 0 {
+            return true;
+        }
+        let ha_quest_rows: i64 = conn
+            .query_row("SELECT COUNT(*) FROM HA_UserQuestProgress", [], |r| r.get(0))
+            .unwrap_or(0);
+        if ha_quest_rows > 0 {
             return true;
         }
         let quest_rows: i64 = conn
@@ -7704,6 +7728,162 @@ mod tests {
         assert_eq!(o5, TeachTemplateOutcome::AlreadyLearned);
 
         drop(store);
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn test_v4817_fresh_vs_existing_user_preset_migration_and_mirror_neutral_suppression() {
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "pa_store_v4817_test_{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&tmp_dir).unwrap();
+
+        let spec_dir = tmp_dir.join("games").join("generic_test");
+        std::fs::create_dir_all(&spec_dir).unwrap();
+        std::fs::write(
+            spec_dir.join("game_spec.json"),
+            r#"{"game_id":"generic_test","display_name":"Generic Test"}"#,
+        )
+        .unwrap();
+
+        // 1) Fresh installation DB -> defaults to `Smart` preset with `smart_migration_prompt == "0"`
+        let fresh_db = tmp_dir.join("fresh_v4817.sqlite3");
+        let mut st_fresh =
+            NativeStore::open_for_game(&tmp_dir, "generic_test", Some(&fresh_db)).expect("open fresh");
+        assert_eq!(st_fresh.get_setting("overlay.ux_preset.v1", ""), "smart");
+        assert_eq!(st_fresh.get_setting("overlay.slot_display_mode.v1", ""), "context");
+        assert_eq!(st_fresh.get_setting("overlay.hover_density.v1", ""), "smart");
+        assert_eq!(st_fresh.get_setting("overlay.focus_mode.v1", ""), "1");
+        assert_eq!(st_fresh.get_setting("overlay.hotkey_hud_enabled.v1", ""), "0");
+        assert_eq!(st_fresh.get_setting("overlay.compass_show_bookmarks.v1", ""), "0");
+        assert_eq!(st_fresh.get_setting("overlay.smart_migration_prompt.v1", ""), "0");
+
+        // Preset switching (`Minimal` -> `Detailed` -> `Smart`) + custom override persistence
+        st_fresh.apply_ux_preset("minimal");
+        assert_eq!(st_fresh.get_setting("overlay.ux_preset.v1", ""), "minimal");
+        assert_eq!(st_fresh.get_setting("overlay.hover_density.v1", ""), "minimal");
+        st_fresh.set_setting("overlay.track_prof_slots.v1", "1");
+        assert_eq!(st_fresh.get_setting("overlay.track_prof_slots.v1", ""), "1");
+
+        // Mirror Board neutral/quest_ready color & badge suppression check
+        st_fresh
+            .conn
+            .execute(
+                "INSERT INTO items(id, en, ko, base_ko, price, quests, active) VALUES
+                 ('ID_Common', 'Common Bolt', '일반 볼트', '일반 볼트', 30, '[]', 1),
+                 ('ID_Need', 'Quest Grain', '필수 곡물', '필수 곡물', 120, '[\"[메인] 보급 의뢰 ×3\"]', 1)",
+                [],
+            )
+            .unwrap();
+        let pid = st_fresh.active_profile().profile_id;
+        st_fresh
+            .conn
+            .execute(
+                "INSERT INTO HA_UserQuestProgress(profile_id, quest_id, status) VALUES(?1, '[메인] 보급 의뢰', 'in_progress')",
+                params![pid],
+            )
+            .unwrap();
+        st_fresh.refresh_catalog_cache();
+        st_fresh
+            .update_item_stock("ID_Need", Some(Some(1)), None, None)
+            .unwrap();
+
+        let grid = StitchedMirrorGrid {
+            region: "stash".into(),
+            region_ko: "일반 보관함".into(),
+            cols: 2,
+            is_wide: false,
+            rows: vec![vec![
+                StitchedMirrorCell {
+                    state: "item".into(),
+                    is_wide: false,
+                    item_id: Some("ID_Common".into()),
+                    qty: 2,
+                    score: 0.92,
+                    visual_sig64: 0x11,
+                    patch_key: None,
+                    thumb_url: None,
+                    detail_override: None,
+                },
+                StitchedMirrorCell {
+                    state: "item".into(),
+                    is_wide: false,
+                    item_id: Some("ID_Need".into()),
+                    qty: 1,
+                    score: 0.95,
+                    visual_sig64: 0x22,
+                    patch_key: None,
+                    thumb_url: None,
+                    detail_override: None,
+                },
+            ]],
+            stitched_pages: 1,
+            last_overlap_rows: 0,
+        };
+        let (preview, _, _) = st_fresh.record_stitched_inventory_scan(
+            "stash",
+            true,
+            "stash_split",
+            "창고 화면",
+            "unit_test",
+            4,
+            vec![grid],
+            Vec::new(),
+        );
+        assert_eq!(preview["candidates"].as_array().map(Vec::len), Some(2));
+        let cells = st_fresh.mirror_board["grids"][0]["cells"]
+            .as_array()
+            .expect("mirror cells");
+        assert_eq!(cells[0]["tier"].as_str(), Some("neutral"));
+        assert_eq!(
+            cells[0]["color"].as_str(),
+            Some(""),
+            "Ordinary neutral Mirror Board cells must NOT emit loud border colors"
+        );
+        assert_eq!(cells[0]["tag"].as_str(), Some(""));
+        assert_eq!(cells[1]["tier"].as_str(), Some("quest_essential"));
+        assert_ne!(cells[1]["color"].as_str(), Some(""));
+        drop(st_fresh);
+
+        // 2) Existing pre-v4.8.17 user DB -> preserves 100% of custom settings untouched & flags 1-click opt-in prompt!
+        let legacy_db = tmp_dir.join("legacy_user.sqlite3");
+        {
+            let conn = Connection::open(&legacy_db).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE settings (k TEXT PRIMARY KEY, v TEXT);
+                 INSERT INTO settings(k, v) VALUES
+                   ('db.owner_game_id', 'generic_test'),
+                   ('overlay.hotkey_hud_enabled.v1', '1'),
+                   ('overlay.hover_skin.v1', 'tactical'),
+                   ('hover.compact_verdict.v1', '0');",
+            )
+            .unwrap();
+        }
+        let st_leg =
+            NativeStore::open_for_game(&tmp_dir, "generic_test", Some(&legacy_db)).expect("open legacy");
+        assert_eq!(
+            st_leg.get_setting("overlay.hotkey_hud_enabled.v1", ""),
+            "1",
+            "Existing user's hotkey_hud_enabled setting must NEVER be overwritten!"
+        );
+        assert_eq!(
+            st_leg.get_setting("overlay.hover_skin.v1", ""),
+            "tactical",
+            "Existing user's hover_skin setting must NEVER be overwritten!"
+        );
+        assert_eq!(
+            st_leg.get_setting("hover.compact_verdict.v1", ""),
+            "0",
+            "Existing user's compact_verdict setting must NEVER be overwritten!"
+        );
+        assert_eq!(st_leg.get_setting("overlay.ux_preset.v1", ""), "detailed");
+        assert_eq!(st_leg.get_setting("overlay.smart_migration_prompt.v1", ""), "1");
+        drop(st_leg);
+
         let _ = std::fs::remove_dir_all(&tmp_dir);
     }
 }

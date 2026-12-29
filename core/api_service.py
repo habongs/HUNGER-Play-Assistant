@@ -136,9 +136,9 @@ from recommendation import DEFAULT_PRICE, evaluate_disposal_plan, evaluate_item
 from stash_planner import get_stash_config, plan_stash_cleanup, save_stash_config
 
 try:
-    APP_VERSION = (Path(__file__).resolve().parent.parent / "VERSION").read_text(encoding="utf-8").strip() or "4.8.16"
+    APP_VERSION = (Path(__file__).resolve().parent.parent / "VERSION").read_text(encoding="utf-8").strip() or "4.8.17"
 except OSError:
-    APP_VERSION = "4.8.16"
+    APP_VERSION = "4.8.17"
 
 FEEDBACK_EMAIL = "gasigogi14@gmail.com"
 FEEDBACK_DISCORD = "thirty30."
@@ -211,6 +211,55 @@ class AssistantAPIService(PlatformAndSafetyAPIMixin):
         self._shutdown_callback: Callable[[str], None] | None = None
         self._lock = threading.RLock()
         self._closing = False
+        self._ensure_ux_preset_migration()
+
+    def _ensure_ux_preset_migration(self) -> None:
+        if self.store.get("overlay.ux_migrated_v4817", "") == "1":
+            return
+        cur_tables = {
+            row[0]
+            for row in self.store.db.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
+        }
+        had_prior = False
+        if "settings" in cur_tables:
+            cnt = self.store.db.execute(
+                """SELECT COUNT(*) FROM settings
+                   WHERE k LIKE 'overlay.%' OR k LIKE 'hover.%' OR k LIKE 'slot.%'
+                      OR k LIKE 'vision_v2.%' OR k LIKE 'compass.%' OR k LIKE 'bag.%'
+                      OR k LIKE 'stash.%' OR k LIKE 'ai.%' OR k LIKE 'ui.%' OR k LIKE 'locres.%'"""
+            ).fetchone()[0]
+            if int(cnt or 0) > 0:
+                had_prior = True
+        if not had_prior and "HA_UserQuestProgress" in cur_tables:
+            cnt_qp = self.store.db.execute("SELECT COUNT(*) FROM HA_UserQuestProgress").fetchone()[0]
+            if int(cnt_qp or 0) > 0:
+                had_prior = True
+        if not had_prior and "HA_UserProfile" in cur_tables:
+            cnt_pf = self.store.db.execute(
+                "SELECT COUNT(*) FROM HA_UserProfile WHERE profile_id > 1 OR character_level > 1 OR primary_profession != ''"
+            ).fetchone()[0]
+            if int(cnt_pf or 0) > 0:
+                had_prior = True
+        if not had_prior and "HA_StashInventory" in cur_tables:
+            cnt_st = self.store.db.execute("SELECT COUNT(*) FROM HA_StashInventory WHERE owned_qty > 0").fetchone()[0]
+            if int(cnt_st or 0) > 0:
+                had_prior = True
+        with self.store.db:
+            if had_prior:
+                if not self.store.get("overlay.ux_preset.v1", ""):
+                    self.store.set("overlay.ux_preset.v1", "detailed")
+                if not self.store.get("overlay.smart_migration_prompt.v1", ""):
+                    self.store.set("overlay.smart_migration_prompt.v1", "1")
+            else:
+                self.store.set("overlay.ux_preset.v1", "smart")
+                self.store.set("overlay.slot_display_mode.v1", "context")
+                self.store.set("overlay.hover_density.v1", "smart")
+                self.store.set("overlay.focus_mode.v1", "1")
+                self.store.set(HOTKEY_HUD_ENABLED_KEY, "0")
+                self.store.set("overlay.compass_primary_only.v1", "1")
+                self.store.set("overlay.compass_show_bookmarks.v1", "0")
+                self.store.set("overlay.smart_migration_prompt.v1", "0")
+            self.store.set("overlay.ux_migrated_v4817", "1")
 
     def set_shutdown_callback(self, cb: Callable[[str], None] | None) -> None:
         self._shutdown_callback = cb
@@ -1986,7 +2035,10 @@ class AssistantAPIService(PlatformAndSafetyAPIMixin):
             compass_mode = normalize_compass_render_mode(
                 self.store.get(COMPASS_RENDER_MODE_SETTING, DEFAULT_COMPASS_RENDER_MODE)
             )
-            hotkey_hud_enabled = str(self.store.get(HOTKEY_HUD_ENABLED_KEY, "1")).strip().lower() not in (
+            raw_hk_hud = self.store.get(HOTKEY_HUD_ENABLED_KEY, "")
+            if raw_hk_hud == "":
+                raw_hk_hud = self.store.get("overlay.hotkey_hud_enabled.v1", "0")
+            hotkey_hud_enabled = str(raw_hk_hud).strip().lower() not in (
                 "0", "false", "no", "off"
             )
             hotkey_hud_alpha_pct = clamp_hud_alpha_pct(
@@ -2135,6 +2187,8 @@ class AssistantAPIService(PlatformAndSafetyAPIMixin):
                         self.store.set("overlay.smart_migration_prompt.v1", "0")
                 if "smart_migration_prompt" in body:
                     self.store.set("overlay.smart_migration_prompt.v1", "1" if bool(body["smart_migration_prompt"]) else "0")
+                if body.get("dismiss_smart_prompt"):
+                    self.store.set("overlay.smart_migration_prompt.v1", "0")
                 if "slot_display_mode" in body:
                     sdm = str(body["slot_display_mode"]).strip().lower()
                     self.store.set("overlay.slot_display_mode.v1", sdm if sdm in ("minimal", "context", "detailed") else "context")
@@ -2183,7 +2237,7 @@ class AssistantAPIService(PlatformAndSafetyAPIMixin):
                     if hs not in HOVER_SKIN_OPTIONS:
                         raise ValueError(f"지원하지 않는 호버 스킨 모드입니다: {hs}")
                     self.store.set(HOVER_SKIN_KEY, hs)
-                    if "hover_compact" not in body:
+                    if "hover_compact" not in body and hs in ("stamp", "compact", "full"):
                         self.store.set("overlay.hover_compact.v1", "0" if hs == "full" else "1")
                 if "hover_compact" in body:
                     hc_bool = bool(body["hover_compact"])

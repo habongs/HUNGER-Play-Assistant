@@ -28,8 +28,8 @@ REPO_ROOT = Path(__file__).resolve().parent
 
 class V480I18nPortAndFeedbackTests(unittest.TestCase):
     def test_version_and_default_port_39421(self) -> None:
-        self.assertEqual((REPO_ROOT / "VERSION").read_text(encoding="utf-8").strip(), "4.8.16")
-        self.assertEqual(APP_VERSION, "4.8.16")
+        self.assertEqual((REPO_ROOT / "VERSION").read_text(encoding="utf-8").strip(), "4.8.17")
+        self.assertEqual(APP_VERSION, "4.8.17")
         self.assertEqual(game_pack.DEFAULT_PORT, 39421)
         self.assertEqual(game_pack.LEGACY_DEFAULT_PORT, 4173)
         self.assertEqual(FEEDBACK_EMAIL, "gasigogi14@gmail.com")
@@ -83,7 +83,7 @@ class V480I18nPortAndFeedbackTests(unittest.TestCase):
                 try:
                     svc = AssistantAPIService(store, launcher_config_path=cfg_path)
                     h = svc.health()
-                    self.assertEqual(h["version"], "4.8.16")
+                    self.assertEqual(h["version"], "4.8.17")
                     self.assertEqual(h["product"], "play_assistant")
                     self.assertEqual(h["port"], 39421)
                     self.assertEqual(h["ui_language"], "ko")
@@ -158,7 +158,7 @@ class V480I18nPortAndFeedbackTests(unittest.TestCase):
         self.assertIn("pub fn localize_tier_badge", rec_rs)
         self.assertIn("pub fn localize_hover_verdict", rec_rs)
         self.assertIn("pub fn evaluate_full_bag_swap_lang", rec_rs)
-        self.assertIn('pub const ENGINE_VERSION: &str = "4.8.16-native";', st_rs)
+        self.assertIn('pub const ENGINE_VERSION: &str = "4.8.17-native";', st_rs)
         self.assertIn('pub const FEEDBACK_EMAIL: &str = "gasigogi14@gmail.com";', st_rs)
         self.assertIn('pub const FEEDBACK_DISCORD: &str = "thirty30.";', st_rs)
         self.assertIn('"--lang"', main_rs)
@@ -204,7 +204,7 @@ class V480I18nPortAndFeedbackTests(unittest.TestCase):
             self.assertEqual(st_res.returncode, 0, f"stdout={st_res.stdout} stderr={st_res.stderr}")
             payload = json.loads(st_res.stdout.strip())
             self.assertTrue(payload["ok"])
-            self.assertEqual(payload["version"], "4.8.16")
+            self.assertEqual(payload["version"], "4.8.17")
             self.assertEqual(payload["port"], 39421)
             self.assertEqual(payload["languages"], ["ko", "en", "zh", "ja"])
             self.assertTrue(payload["has_main_exe"])
@@ -463,6 +463,71 @@ class V480I18nPortAndFeedbackTests(unittest.TestCase):
                             svc.save_xp_entry(bad_xp)
                 finally:
                     store.db.close()
+
+    def test_v4817_ux_presets_non_destructive_migration_and_neutral_badge_cleanup(self) -> None:
+        # 1) Fresh DB -> defaults to `smart` preset with no migration prompt
+        with tempfile.TemporaryDirectory() as td:
+            fresh_db = Path(td) / "fresh_v4817.sqlite3"
+            cfg_path = Path(td) / "launcher_config.json"
+            with mock.patch.object(game_pack, "default_launcher_config_path", return_value=cfg_path):
+                st_fresh = Store(str(fresh_db))
+                try:
+                    svc = AssistantAPIService(st_fresh, launcher_config_path=cfg_path)
+                    ov = svc.get_overlay_settings()
+                    self.assertEqual(ov["ux_preset"], "smart")
+                    self.assertEqual(ov["slot_display_mode"], "context")
+                    self.assertEqual(ov["hover_density"], "smart")
+                    self.assertTrue(ov["focus_mode_enabled"])
+                    self.assertFalse(ov["hotkey_hud_enabled"])
+                    self.assertFalse(ov["compass_show_bookmarks"])
+                    self.assertFalse(ov["smart_migration_prompt"])
+
+                    r_min = svc.update_overlay_settings({"apply_preset": "minimal"})
+                    self.assertEqual(r_min["settings"]["ux_preset"], "minimal")
+                    self.assertEqual(r_min["settings"]["hover_density"], "minimal")
+
+                    r_ov = svc.update_overlay_settings({"track_prof_slots": True})
+                    self.assertTrue(r_ov["settings"]["track_prof_slots"])
+                finally:
+                    st_fresh.db.close()
+
+            # 2) Existing user DB -> preserves existing custom settings untouched & flags 1-click opt-in prompt
+            leg_db = Path(td) / "legacy_v4817.sqlite3"
+            st_leg_seed = Store(str(leg_db))
+            with st_leg_seed.db:
+                st_leg_seed.set("overlay.hotkey_hud_enabled.v1", "1")
+                st_leg_seed.set("overlay.hover_skin.v1", "tactical")
+            st_leg_seed.db.close()
+
+            with mock.patch.object(game_pack, "default_launcher_config_path", return_value=cfg_path):
+                st_leg = Store(str(leg_db))
+                try:
+                    svc_leg = AssistantAPIService(st_leg, launcher_config_path=cfg_path)
+                    ov_leg = svc_leg.get_overlay_settings()
+                    self.assertEqual(ov_leg["ux_preset"], "detailed")
+                    self.assertTrue(ov_leg["hotkey_hud_enabled"])
+                    self.assertEqual(ov_leg["hover_skin"], "tactical")
+                    self.assertTrue(ov_leg["smart_migration_prompt"])
+
+                    dismissed = svc_leg.update_overlay_settings({"dismiss_smart_prompt": True})
+                    self.assertFalse(dismissed["settings"]["smart_migration_prompt"])
+                finally:
+                    st_leg.db.close()
+
+        # 3) Verify `web_ui/i18n.js` localizedBadge suppresses raw `"neutral"` / `"일반"` across all 4 languages
+        node_bin = shutil.which("node")
+        if node_bin:
+            i18n_url = (REPO_ROOT / "web_ui" / "i18n.js").resolve().as_uri()
+            js_code = (
+                f'import("{i18n_url}").then(m => {{'
+                '  for (const l of ["ko","en","zh","ja"]) {'
+                '    if (m.localizedBadge("neutral", l) !== "" || m.localizedBadge("일반", l) !== "") process.exit(2);'
+                '    if (!m.localizedBadge("Q!", l)) process.exit(3);'
+                '  }'
+                '});'
+            )
+            res = subprocess.run([node_bin, "--input-type=module", "-e", js_code], capture_output=True, text=True, timeout=15)
+            self.assertEqual(res.returncode, 0, f"i18n localizedBadge check failed: {res.stdout} {res.stderr}")
 
 
 if __name__ == "__main__":

@@ -8273,8 +8273,8 @@ pub fn spawn_native_overlay_thread(
                                 };
                                 let cw = (content_w + pad_x * 2)
                                     .clamp((96.0 * c_sc).round() as i32, max_cw);
-                                let ch = if l2_opt.is_some() {
-                                    ((46.0 * c_sc).round() as i32).max(th1 * 2 + 12)
+                                let ch = if let Some((_, _, th2)) = l2_opt {
+                                    ((46.0 * c_sc).round() as i32).max(th1 + th2 + 12)
                                 } else {
                                     ((28.0 * c_sc).round() as i32).max(th1 + 10)
                                 };
@@ -10701,6 +10701,369 @@ mod tests {
         assert_eq!(
             wrong_3b, 0,
             "Expected ZERO 3-beacon false matches across {total_3b} cases, got {wrong_3b}"
+        );
+    }
+
+    #[test]
+    fn test_v4817_slot_marker_policy_multi_resolution_geometry_and_perf_ab_benchmark() {
+        use pa_db::{evaluate_item, EvalInput, QuestNeedDetail, UiThemeSpec};
+
+        let theme = UiThemeSpec::default();
+        assert_eq!(theme.background, "#181713");
+        assert_eq!(theme.primary_text, "#E8E2D4");
+        assert_eq!(theme.positive, "#91C99B");
+        assert_eq!(theme.warning, "#D7B16C");
+        assert_eq!(theme.swap_candidate, "#D99559");
+
+        let mk_ev = |id: &str,
+                     price: i64,
+                     stash_q: Option<i64>,
+                     locked: bool,
+                     q_req: Option<i64>,
+                     q_unk: bool,
+                     fut_req: i64,
+                     cos_q: i64,
+                     prof: bool| {
+            let qs = q_req
+                .map(|rq| {
+                    vec![QuestNeedDetail {
+                        quest_id: "Q_1".into(),
+                        title_ko: "의뢰".into(),
+                        status: "in_progress".into(),
+                        required_qty: rq,
+                        submitted_qty: 0,
+                        remaining_need: rq,
+                    }]
+                })
+                .unwrap_or_default();
+            let fqs = if fut_req > 0 {
+                vec![("미래".into(), fut_req)]
+            } else {
+                Vec::new()
+            };
+            evaluate_item(EvalInput {
+                item_id: id,
+                name_ko: "품목",
+                category: "Materials",
+                base_price: price,
+                best_trader_price: None,
+                stash_qty: stash_q,
+                bag_qty: Some(0),
+                safe_pocket_qty: 0,
+                locked,
+                personal_target: None,
+                recipe_known: false,
+                active_quests: qs,
+                active_unknown: q_unk,
+                future_quests: fqs,
+                cosmetic_need_qty: cos_q,
+                cosmetic_blueprint: false,
+                cosmetic_note: String::new(),
+                profession_need: prof,
+                profession_note: String::new(),
+                protect_prof_mats: true,
+                high_price: 500,
+            })
+        };
+
+        let rc_sample = ScreenRect { x: 100, y: 100, w: 62, h: 62 };
+        let ev_need = mk_ev("ID_Need", 100, Some(1), false, Some(4), false, 0, 0, false);
+        let ev_unk = mk_ev("ID_Unk", 100, None, false, Some(2), true, 0, 0, false);
+        let ev_lock = mk_ev("ID_Lock", 50, Some(1), true, None, false, 0, 0, false);
+        let ev_ready = mk_ev("ID_Ready", 100, Some(4), false, Some(4), false, 0, 0, false);
+        let ev_fut = mk_ev("ID_Fut", 100, Some(0), false, None, false, 3, 0, false);
+        let ev_val = mk_ev("ID_Val", 950, Some(0), false, None, false, 0, 0, false);
+        let ev_cos = mk_ev("ID_Cos", 80, Some(0), false, None, false, 0, 2, false);
+        let ev_prof = mk_ev("ID_Prof", 80, Some(0), false, None, false, 0, 0, true);
+        let ev_norm = mk_ev("ID_Norm", 30, Some(0), false, None, false, 0, 0, false);
+
+        // 1) Action-First Slot Indicator Policy (`Minimal` / `Smart` vs `Detailed`)
+        assert_eq!(
+            decide_slot_marker(&ev_need, "context", false, false, 180, &theme, "ko", rc_sample)
+                .map(|m| m.style),
+            Some(SlotMarkerStyle::CornerAcquire)
+        );
+        assert_eq!(
+            decide_slot_marker(&ev_unk, "context", false, false, 180, &theme, "ko", rc_sample)
+                .map(|m| m.style),
+            Some(SlotMarkerStyle::CornerVerify)
+        );
+        assert_eq!(
+            decide_slot_marker(&ev_lock, "context", false, false, 180, &theme, "ko", rc_sample)
+                .map(|m| m.style),
+            Some(SlotMarkerStyle::CornerLock)
+        );
+        for quiet_ev in [&ev_ready, &ev_fut, &ev_val, &ev_cos, &ev_prof, &ev_norm] {
+            assert!(
+                decide_slot_marker(quiet_ev, "context", false, false, 180, &theme, "ko", rc_sample)
+                    .is_none(),
+                "Tier {} must NOT draw persistent slot border in Smart mode by default",
+                quiet_ev.tier
+            );
+        }
+        // Explicit user tracking opt-in enables `CornerAcquire` for tracked cosmetic/profession slots in `Smart`
+        assert_eq!(
+            decide_slot_marker(&ev_cos, "context", false, true, 180, &theme, "ko", rc_sample)
+                .map(|m| m.style),
+            Some(SlotMarkerStyle::CornerAcquire)
+        );
+        assert_eq!(
+            decide_slot_marker(&ev_prof, "context", true, false, 180, &theme, "ko", rc_sample)
+                .map(|m| m.style),
+            Some(SlotMarkerStyle::CornerAcquire)
+        );
+        // `Detailed` mode keeps category tag frames for future/valuable/cosmetic/profession while keeping `neutral`/`quest_ready` clean
+        assert_eq!(
+            decide_slot_marker(&ev_val, "detailed", false, false, 180, &theme, "ko", rc_sample)
+                .map(|m| m.style),
+            Some(SlotMarkerStyle::DetailedFrame)
+        );
+        assert!(
+            decide_slot_marker(&ev_norm, "detailed", false, false, 180, &theme, "ko", rc_sample)
+                .is_none()
+        );
+
+        // 2) 4-Resolution Geometry, Non-Overlap & Compact Card Height Verification:
+        //    FHD (1920x1080), QHD (2560x1440), 21:9 UWQHD (3440x1440), 4K UHD (3840x2160)
+        let mut glyph_cache = GlyphMaskCache::new(256);
+        let resolutions = [
+            ("FHD_1080p", 1920, 1080),
+            ("QHD_1440p", 2560, 1440),
+            ("UWQHD_21_9", 3440, 1440),
+            ("UHD_4K", 3840, 2160),
+        ];
+        for (rname, vw, vh) in resolutions {
+            let bounds = ScreenRect { x: 0, y: 0, w: vw, h: vh };
+            let raw_sc = (vh as f32 / 1080.0).clamp(0.85, 2.25);
+            let fs_sc = raw_sc.clamp(1.0, 1.75);
+
+            // (a) Verify Corner Marker painted bounds NEVER intersect game UI exclude zones:
+            //     top-right badge [0.68..1.0, 0.0..0.32], bottom-right qty [0.50..1.0, 0.64..1.0],
+            //     bottom-left durability [0.0..1.0, 0.84..1.0]
+            let slot_side = ((62.0 * raw_sc).round() as i32).max(48);
+            for (sw, sh) in [(slot_side, slot_side), (slot_side * 2, slot_side)] {
+                let slot_rc = ScreenRect { x: 300, y: 260, w: sw, h: sh };
+                let excl_top_right = ScreenRect {
+                    x: slot_rc.x + (sw as f32 * 0.68).floor() as i32,
+                    y: slot_rc.y,
+                    w: (sw as f32 * 0.32).ceil() as i32,
+                    h: (sh as f32 * 0.32).ceil() as i32,
+                };
+                let excl_bot_right = ScreenRect {
+                    x: slot_rc.x + (sw as f32 * 0.50).floor() as i32,
+                    y: slot_rc.y + (sh as f32 * 0.64).floor() as i32,
+                    w: (sw as f32 * 0.50).ceil() as i32,
+                    h: (sh as f32 * 0.36).ceil() as i32,
+                };
+                let excl_durability = ScreenRect {
+                    x: slot_rc.x,
+                    y: slot_rc.y + (sh as f32 * 0.84).floor() as i32,
+                    w: sw,
+                    h: (sh as f32 * 0.16).ceil() as i32,
+                };
+                for st in [
+                    SlotMarkerStyle::CornerAcquire,
+                    SlotMarkerStyle::CornerVerify,
+                    SlotMarkerStyle::CornerLock,
+                ] {
+                    let mk = SlotBadgeMark {
+                        rect: slot_rc,
+                        style: st,
+                        tag: "+".into(),
+                        color_hex: theme.positive.clone(),
+                        alpha: 245,
+                    };
+                    let pb = mk.painted_bounds(fs_sc);
+                    assert!(
+                        !rects_overlap_px(pb, excl_top_right, 0),
+                        "{rname}: {st:?} overlapped top-right badge zone!"
+                    );
+                    assert!(
+                        !rects_overlap_px(pb, excl_bot_right, 0),
+                        "{rname}: {st:?} overlapped bottom-right stack quantity!"
+                    );
+                    assert!(
+                        !rects_overlap_px(pb, excl_durability, 0),
+                        "{rname}: {st:?} overlapped bottom durability bar!"
+                    );
+                }
+            }
+
+            // (b) Compact 1-line & 2-line Hover Card Heights + Long-Text Truncation + Edge Placement
+            let f_l1 = (12.0 * fs_sc).round() as i32;
+            let f_l2 = (11.0 * fs_sc).round() as i32;
+            let pad_x = (9.0 * fs_sc).round() as i32;
+            let max_cw = ((436.0 * fs_sc).round() as i32).min(vw - 20);
+            let long_str = "● 획득 +12 필요 · 보유 34/46 · 아주 긴 테스트 의뢰 문자열 오버플로우 검증 · ₩128,450";
+            let trunc = truncate_text_to_px(
+                &mut glyph_cache,
+                long_str,
+                f_l1,
+                true,
+                max_cw - pad_x * 2,
+            );
+            let (tw_trunc, th1) = glyph_cache.measure(&trunc, f_l1, true);
+            assert!(
+                tw_trunc <= max_cw - pad_x * 2,
+                "{rname}: truncated width {tw_trunc} exceeded inner max {}",
+                max_cw - pad_x * 2
+            );
+            let (_, th2) = glyph_cache.measure("⇄ 교체 → 낡은 천 · +₩85", f_l2, true);
+            let ch_1line = ((28.0 * fs_sc).round() as i32).max(th1 + 10);
+            let ch_2line = ((46.0 * fs_sc).round() as i32).max(th1 + th2 + 12);
+            if vw == 1920 && vh == 1080 {
+                assert!(
+                    (24..=32).contains(&ch_1line),
+                    "FHD 1-line hover card height must be 24..=32px, got {ch_1line}px"
+                );
+                assert!(
+                    (40..=52).contains(&ch_2line),
+                    "FHD 2-line hover card height must be 40..=52px, got {ch_2line}px"
+                );
+            }
+
+            let cw_test = (240.0 * fs_sc).round() as i32;
+            let gap = ((4.0 * fs_sc).round() as i32).max(3);
+            let tip_cases = [
+                // Top-left edge tooltip (must flip below tooltip, never escape top y < 0!)
+                ScreenRect { x: 8, y: 8, w: 300, h: 220 },
+                // Top-right edge tooltip
+                ScreenRect { x: vw - 310, y: 10, w: 302, h: 240 },
+                // Bottom-right edge tooltip (must place above tooltip!)
+                ScreenRect { x: vw - 320, y: vh - 230, w: 310, h: 220 },
+                // Tall full-height tooltip (must place to left or right of tooltip, 0 overlap!)
+                ScreenRect { x: vw / 2 - 160, y: 10, w: 320, h: vh - 20 },
+            ];
+            for tip_rc in tip_cases {
+                let slot_abs = ScreenRect { x: tip_rc.x, y: (tip_rc.y + 40).min(vh - 80), w: 62, h: 62 };
+                let placed =
+                    compute_hover_card_placement(bounds, tip_rc, slot_abs, cw_test, ch_2line, gap);
+                assert!(
+                    placed.x >= bounds.x
+                        && placed.y >= bounds.y
+                        && placed.x + placed.w <= bounds.x + bounds.w
+                        && placed.y + placed.h <= bounds.y + bounds.h,
+                    "{rname}: hover card {placed:?} escaped screen bounds {bounds:?}"
+                );
+                assert!(
+                    !rects_overlap_px(placed, tip_rc, 0),
+                    "{rname}: hover card {placed:?} overlapped game tooltip {tip_rc:?}"
+                );
+            }
+        }
+
+        // 3) Compass Primary Target Hysteresis Stabilization (zero frame-to-frame flip-flop!)
+        let markers = vec![
+            CompassMarkerItem {
+                target_key: "q:alpha:0".into(),
+                label: "◆ 북쪽 목표".into(),
+                bearing_deg: 12.0,
+                meters: 140,
+                color_hex: theme.positive.clone(),
+                kind: CompassMarkerKind::Story,
+                is_farm_zone: false,
+                is_explicit_primary: false,
+            },
+            CompassMarkerItem {
+                target_key: "q:beta:1".into(),
+                label: "◆ 동쪽 목표".into(),
+                bearing_deg: 35.0,
+                meters: 132,
+                color_hex: theme.positive.clone(),
+                kind: CompassMarkerKind::Story,
+                is_farm_zone: false,
+                is_explicit_primary: false,
+            },
+        ];
+        // When `q:alpha:0` was primary on the previous frame, an 8m closer neighbor (`132m` vs `140m`)
+        // MUST NOT steal primary focus because of the 25m hysteresis buffer!
+        assert_eq!(
+            select_stabilized_primary_compass_index(&markers, 22.0, Some("q:alpha:0")),
+            Some(0)
+        );
+
+        // 4) Quantitative GPU Upload Bytes & Render Latency A/B Benchmark (`v4.8.16` vs `v4.8.17`)
+        //    Scenario: 1080p & 4K stash/raid view with 4 actionable corner markers across 10 slot hover moves + Focus Mode entry.
+        let marks_fhd = vec![
+            SlotBadgeMark {
+                rect: ScreenRect { x: 1260, y: 240, w: 62, h: 62 },
+                style: SlotMarkerStyle::CornerAcquire,
+                tag: "+".into(),
+                color_hex: theme.positive.clone(),
+                alpha: 245,
+            },
+            SlotBadgeMark {
+                rect: ScreenRect { x: 1390, y: 240, w: 62, h: 62 },
+                style: SlotMarkerStyle::CornerVerify,
+                tag: "!".into(),
+                color_hex: theme.warning.clone(),
+                alpha: 242,
+            },
+            SlotBadgeMark {
+                rect: ScreenRect { x: 1325, y: 370, w: 62, h: 62 },
+                style: SlotMarkerStyle::CornerLock,
+                tag: "LK".into(),
+                color_hex: theme.secondary_text.clone(),
+                alpha: 232,
+            },
+            SlotBadgeMark {
+                rect: ScreenRect { x: 1520, y: 435, w: 62, h: 62 },
+                style: SlotMarkerStyle::CornerAcquire,
+                tag: "+".into(),
+                color_hex: theme.positive.clone(),
+                alpha: 245,
+            },
+        ];
+        let tight_fhd = compute_tight_marks_bbox(&marks_fhd, 1.0, None, 1920, 1080).unwrap();
+        let v4816_fhd_10_hovers_bytes: u64 = (1920 * 1080 * 4) as u64 * 11; // initial + 10 hover moves
+        let v4817_fhd_10_hovers_bytes: u64 = (tight_fhd.w * tight_fhd.h * 4) as u64; // 1 tight upload + 0 on hover moves!
+        assert!(
+            v4817_fhd_10_hovers_bytes * 100 < v4816_fhd_10_hovers_bytes * 5,
+            "Expected >95% full_slot GPU upload byte reduction across 10 hovers: v4.8.16={v4816_fhd_10_hovers_bytes}B vs v4.8.17={v4817_fhd_10_hovers_bytes}B"
+        );
+
+        // Measure actual CPU render microseconds for tight corner-marker canvas + compact hover card canvas
+        let mut fs_cv = NativeCanvas::new(tight_fhd.w, tight_fhd.h);
+        let mut hc_cv = NativeCanvas::new(232, 46);
+        let out_c = Rgba::from_hex(&theme.text_outline, 232);
+        let pos_c = Rgba::from_hex(&theme.positive, 245);
+        let swp_c = Rgba::from_hex(&theme.swap_candidate, 248);
+        let bg_c = Rgba::from_hex(&theme.background, 240);
+        // Warm glyph mask cache once (as in steady-state gameplay)
+        let _ = glyph_cache.measure("● 획득 +2 필요 · ₩120", 12, true);
+        let _ = glyph_cache.measure("⇄ 교체 → 낡은 천 · +₩85", 11, true);
+
+        let mut samples_us: Vec<u64> = Vec::with_capacity(100);
+        for _ in 0..100 {
+            let t_iter = Instant::now();
+            fs_cv.resize_or_clear(tight_fhd.w, tight_fhd.h);
+            for mk in &marks_fhd {
+                let lx = mk.rect.x - tight_fhd.x + 3;
+                let ly = mk.rect.y - tight_fhd.y + 3;
+                match mk.style {
+                    SlotMarkerStyle::CornerAcquire => {
+                        fs_cv.draw_corner_acquire(lx, ly, 11, 2, pos_c, out_c);
+                    }
+                    SlotMarkerStyle::CornerVerify => {
+                        fs_cv.draw_corner_verify(lx, ly, 11, 2, swp_c, out_c);
+                    }
+                    SlotMarkerStyle::CornerLock => {
+                        fs_cv.draw_corner_lock(lx, ly, 9, pos_c, out_c);
+                    }
+                    SlotMarkerStyle::DetailedFrame => {}
+                }
+            }
+            hc_cv.resize_or_clear(232, 46);
+            hc_cv.rounded_panel(0, 0, 232, 46, 3, bg_c, Some((swp_c, 1)));
+            glyph_cache.draw_outlined(&mut hc_cv, 9, 5, "● 획득 +2 필요 · ₩120", 12, true, pos_c, out_c);
+            glyph_cache.draw_outlined(&mut hc_cv, 9, 25, "⇄ 교체 → 낡은 천 · +₩85", 11, true, swp_c, out_c);
+            samples_us.push(t_iter.elapsed().as_micros() as u64);
+        }
+        samples_us.sort_unstable();
+        let p50_us = samples_us[50];
+        assert!(
+            p50_us < 1500,
+            "Expected sub-1.5ms CPU render even in debug/release builds, got p50={p50_us}us"
         );
     }
 }

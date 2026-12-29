@@ -83,10 +83,18 @@ pub struct CompactHoverCardSpec {
     pub border_tone: CompactHoverTone,
 }
 
-/// Strip duplicate leading quest cadence brackets such as `"[일일] [일일] 조용한 친구"` -> `"조용한 친구"`.
+/// Strip duplicate leading quest cadence brackets/symbols such as `"[일일] [일일] 조용한 친구"` -> `"조용한 친구"`.
 pub fn strip_redundant_quest_prefixes(raw_title: &str) -> String {
     let mut s = raw_title.trim();
     loop {
+        if let Some(first_ch) = s.chars().next() {
+            if matches!(first_ch, '◆' | '◈' | '★' | '•') {
+                let after_sym = &s[first_ch.len_utf8()..];
+                let after_digits = after_sym.trim_start_matches(|c: char| c.is_ascii_digit());
+                s = after_digits.trim_start();
+                continue;
+            }
+        }
         let Some(rest) = s.strip_prefix('[') else {
             break;
         };
@@ -1839,5 +1847,284 @@ mod i18n_tests {
         let sv_drop = evaluate_live_bag_swap_lang(&ev_cheap, &bag_inside, &evals, &names, |v| format!("{v}동"), "ko")
             .expect("drop candidate");
         assert_eq!(sv_drop.action, "drop_candidate");
+    }
+
+    #[test]
+    fn test_v4817_focus_mode_slot_index_duplicate_stacks_and_quest_ready_residual_guard() {
+        let mk_eval_full = |id: &str,
+                            ko: &str,
+                            price: i64,
+                            stash_q: Option<i64>,
+                            bag_q: Option<i64>,
+                            locked: bool,
+                            q_req: Option<i64>,
+                            q_unk: bool,
+                            fut_req: i64|
+         -> ItemEvaluation {
+            let qs = if let Some(rq) = q_req {
+                vec![QuestNeedDetail {
+                    quest_id: "Q_Active".into(),
+                    title_ko: "[일일] [일일] 조용한 친구".into(),
+                    status: "in_progress".into(),
+                    required_qty: rq,
+                    submitted_qty: 0,
+                    remaining_need: rq,
+                }]
+            } else {
+                Vec::new()
+            };
+            let fqs = if fut_req > 0 {
+                vec![("후속 의뢰".into(), fut_req)]
+            } else {
+                Vec::new()
+            };
+            evaluate_item(EvalInput {
+                item_id: id,
+                name_ko: ko,
+                category: "Materials",
+                base_price: price,
+                best_trader_price: None,
+                stash_qty: stash_q,
+                bag_qty: bag_q,
+                safe_pocket_qty: 0,
+                locked,
+                personal_target: None,
+                recipe_known: false,
+                active_quests: qs,
+                active_unknown: q_unk,
+                future_quests: fqs,
+                cosmetic_need_qty: 0,
+                cosmetic_blueprint: false,
+                cosmetic_note: String::new(),
+                profession_need: false,
+                profession_note: String::new(),
+                protect_prof_mats: true,
+                high_price: 500,
+            })
+        };
+
+        let ev_cloth = mk_eval_full("ID_Cloth", "낡은 천", 40, Some(0), Some(7), false, None, false, 0);
+        let ev_low = mk_eval_full("ID_Pebble", "자갈", 15, Some(0), Some(0), false, None, false, 0);
+        let ev_flour_need =
+            mk_eval_full("ID_Flour", "밀가루", 120, Some(3), Some(1), false, Some(6), false, 0);
+        let ev_ready_tight =
+            mk_eval_full("ID_ReadyTight", "필수 보급품", 80, Some(2), Some(4), false, Some(6), false, 0);
+        let ev_ready_surplus =
+            mk_eval_full("ID_ReadySurplus", "여유 보급품", 35, Some(6), Some(2), false, Some(6), false, 0);
+        let ev_uncertain =
+            mk_eval_full("ID_Unk", "미확인 재료", 90, None, Some(1), false, Some(3), true, 0);
+        let ev_locked =
+            mk_eval_full("ID_Locked", "잠금 유물", 30, Some(0), Some(1), true, None, false, 0);
+        let ev_future =
+            mk_eval_full("ID_Future", "예비 광석", 110, Some(0), Some(0), false, None, false, 3);
+
+        assert_eq!(ev_ready_tight.tier, "quest_ready");
+        assert_eq!(ev_ready_tight.protected_qty, 6);
+
+        let mut evals = std::collections::HashMap::new();
+        for e in [
+            &ev_cloth,
+            &ev_low,
+            &ev_flour_need,
+            &ev_ready_tight,
+            &ev_ready_surplus,
+            &ev_uncertain,
+            &ev_locked,
+            &ev_future,
+        ] {
+            evals.insert(e.item_id.clone(), e.clone());
+        }
+        let names: std::collections::HashMap<String, String> = [
+            ("ID_Cloth".into(), "낡은 천".into()),
+            ("ID_Pebble".into(), "자갈".into()),
+            ("ID_Flour".into(), "밀가루".into()),
+            ("ID_ReadyTight".into(), "필수 보급품".into()),
+            ("ID_ReadySurplus".into(), "여유 보급품".into()),
+            ("ID_Unk".into(), "미확인 재료".into()),
+            ("ID_Locked".into(), "잠금 유물".into()),
+            ("ID_Future".into(), "예비 광석".into()),
+        ]
+        .into_iter()
+        .collect();
+
+        // 1) Duplicate item across multiple slots (`낡은 천 ×5` at slot 3 = 200동 vs `낡은 천 ×2` at slot 11 = 80동):
+        //    MUST select structured `slot_index == 11` (the exact 2-stack slot, zero string parsing!).
+        let bag_dup = LiveBagContext {
+            capacity: 20,
+            used: 20,
+            hovered_in_bag: false,
+            hovered_qty: 1,
+            hovered_max_stack: 5,
+            slots: vec![
+                LiveBagSlotInput { slot_index: 3, item_id: "ID_Cloth".into(), qty: 5, max_stack: 10, is_hovered: false },
+                LiveBagSlotInput { slot_index: 7, item_id: "ID_ReadyTight".into(), qty: 4, max_stack: 10, is_hovered: false },
+                LiveBagSlotInput { slot_index: 11, item_id: "ID_Cloth".into(), qty: 2, max_stack: 10, is_hovered: false },
+            ],
+        };
+        let sv_dup = evaluate_live_bag_swap_lang(&ev_flour_need, &bag_dup, &evals, &names, |v| format!("₩{v}"), "ko")
+            .expect("swap verdict");
+        assert_eq!(sv_dup.action, "swap");
+        assert_eq!(sv_dup.replace_slot_index, Some(11));
+        assert_eq!(sv_dup.net_value_delta, 120 - 80);
+
+        // 2) Full bag + external lower-value item (`자갈` 15동 vs lowest bag `낡은 천 ×2` 80동) -> `drop_pass` (`패스`)
+        let sv_pass = evaluate_live_bag_swap_lang(&ev_low, &bag_dup, &evals, &names, |v| format!("₩{v}"), "ko")
+            .expect("pass verdict");
+        assert_eq!(sv_pass.action, "drop_pass");
+        assert_eq!(sv_pass.replace_slot_index, None);
+
+        // 3) Critical Fail-Safe: `quest_ready` stack in bag (`stash=2` + `bag=4` = `6/6`), `locked`, and `quest_uncertain`
+        //    MUST ALL be protected -> hovering external quest item yields `no_safe_swap` (`보류`), NEVER swapping `quest_ready`!
+        let bag_all_protected = LiveBagContext {
+            capacity: 20,
+            used: 20,
+            hovered_in_bag: false,
+            hovered_qty: 1,
+            hovered_max_stack: 5,
+            slots: vec![
+                LiveBagSlotInput { slot_index: 2, item_id: "ID_ReadyTight".into(), qty: 4, max_stack: 10, is_hovered: false },
+                LiveBagSlotInput { slot_index: 5, item_id: "ID_Locked".into(), qty: 1, max_stack: 1, is_hovered: false },
+                LiveBagSlotInput { slot_index: 9, item_id: "ID_Unk".into(), qty: 1, max_stack: 5, is_hovered: false },
+            ],
+        };
+        let sv_hold = evaluate_live_bag_swap_lang(
+            &ev_flour_need,
+            &bag_all_protected,
+            &evals,
+            &names,
+            |v| format!("₩{v}"),
+            "ko",
+        )
+        .expect("no_safe_swap verdict");
+        assert_eq!(sv_hold.action, "no_safe_swap");
+        assert_eq!(sv_hold.replace_slot_index, None);
+
+        // Whereas if stash ALREADY holds 6/6 (`ID_ReadySurplus` stash=6, bag slot 8 = 2 -> residual 6 >= 6),
+        // slot 8 IS safely swappable!
+        let bag_with_surplus = LiveBagContext {
+            capacity: 20,
+            used: 20,
+            hovered_in_bag: false,
+            hovered_qty: 1,
+            hovered_max_stack: 5,
+            slots: vec![
+                LiveBagSlotInput { slot_index: 2, item_id: "ID_ReadyTight".into(), qty: 4, max_stack: 10, is_hovered: false },
+                LiveBagSlotInput { slot_index: 8, item_id: "ID_ReadySurplus".into(), qty: 2, max_stack: 10, is_hovered: false },
+            ],
+        };
+        let sv_surplus = evaluate_live_bag_swap_lang(
+            &ev_flour_need,
+            &bag_with_surplus,
+            &evals,
+            &names,
+            |v| format!("₩{v}"),
+            "ko",
+        )
+        .expect("surplus swap verdict");
+        assert_eq!(sv_surplus.action, "swap");
+        assert_eq!(sv_surplus.replace_slot_index, Some(8));
+
+        // 4) Redundant prefix deduplication (`[일일] [일일] 조용한 친구 ...` -> `조용한 친구 ...`)
+        assert_eq!(
+            strip_redundant_quest_prefixes("[일일] [일일] 조용한 친구 · 북쪽 숲"),
+            "조용한 친구 · 북쪽 숲"
+        );
+        assert_eq!(
+            strip_redundant_quest_prefixes("[Daily][Daily] Quiet Friend"),
+            "Quiet Friend"
+        );
+        assert_eq!(
+            strip_redundant_quest_prefixes("◆1 [주간] [반복] 순찰 임무"),
+            "순찰 임무"
+        );
+
+        // 5) Compact 1~2 line hover card formatting across KO/EN/ZH/JA (zero redundant item name!)
+        let c_norm = format_compact_hover_card(
+            &ev_cloth,
+            "₩40",
+            None,
+            false,
+            false,
+            false,
+            |v| format!("₩{v}"),
+            "ko",
+        );
+        assert!(!c_norm.line1.contains("낡은 천"), "Compact card must not repeat game tooltip item name");
+        assert!(c_norm.line1.contains("₩40") && c_norm.line1.contains("창고 0") && c_norm.line1.contains("가방 7"));
+        assert!(c_norm.line2.is_none());
+
+        let c_focus_ko = format_compact_hover_card(
+            &ev_flour_need,
+            "₩120",
+            Some(&sv_dup),
+            true,
+            false,
+            false,
+            |v| format!("₩{v}"),
+            "ko",
+        );
+        assert!(c_focus_ko.line1.contains("획득 +2 필요") && c_focus_ko.line1.contains("₩120"));
+        assert_eq!(c_focus_ko.line2.as_deref(), Some("⇄ 교체 → 낡은 천 · +₩40"));
+
+        let c_focus_en = format_compact_hover_card(
+            &ev_flour_need,
+            "120c",
+            Some(&sv_dup),
+            true,
+            false,
+            false,
+            |v| format!("{v}c"),
+            "en",
+        );
+        assert!(c_focus_en.line1.contains("Loot +2 needed"));
+        assert_eq!(c_focus_en.line2.as_deref(), Some("⇄ Swap → 낡은 천 · +40c"));
+
+        let c_pass_ko = format_compact_hover_card(
+            &ev_low,
+            "₩15",
+            Some(&sv_pass),
+            true,
+            false,
+            false,
+            |v| format!("₩{v}"),
+            "ko",
+        );
+        assert!(c_pass_ko.line1.contains("패스") && c_pass_ko.line2.is_none());
+
+        let c_hold_ko = format_compact_hover_card(
+            &ev_flour_need,
+            "₩120",
+            Some(&sv_hold),
+            true,
+            false,
+            false,
+            |v| format!("₩{v}"),
+            "ko",
+        );
+        assert!(c_hold_ko.line2.as_deref().unwrap_or("").contains("보류 · 교체 가능한 아이템 없음"));
+
+        let c_unk_ja = format_compact_hover_card(
+            &ev_uncertain,
+            "90銅",
+            None,
+            false,
+            false,
+            false,
+            |v| format!("{v}銅"),
+            "ja",
+        );
+        assert!(c_unk_ja.line1.contains("数量確認必要") && c_unk_ja.line1.contains("処分保留"));
+
+        let c_fut_zh = format_compact_hover_card(
+            &ev_future,
+            "110铜",
+            None,
+            false,
+            false,
+            false,
+            |v| format!("{v}铜"),
+            "zh",
+        );
+        assert!(c_fut_zh.line1.contains("后续需 3个"));
     }
 }
