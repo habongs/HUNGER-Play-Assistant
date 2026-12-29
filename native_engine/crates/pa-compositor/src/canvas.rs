@@ -233,6 +233,138 @@ impl NativeCanvas {
         }
     }
 
+    /// Anti-aliased diamond (`◆` / `◇`) marker for minimalist secondary/primary compass waypoints.
+    pub fn draw_diamond_marker(
+        &mut self,
+        cx: i32,
+        cy: i32,
+        radius: i32,
+        fill: Rgba,
+        outline: Option<Rgba>,
+    ) {
+        let r = radius.max(2) as f32;
+        for py in (cy - radius - 2).max(0)..=(cy + radius + 2).min(self.height - 1) {
+            for px in (cx - radius - 2).max(0)..=(cx + radius + 2).min(self.width - 1) {
+                let md = (px - cx).abs() as f32 + (py - cy).abs() as f32;
+                if md <= r - 1.0 {
+                    self.blend_pixel(px, py, fill, 255);
+                } else if md <= r + 0.75 {
+                    let cov = (((r + 0.75 - md) / 1.75).clamp(0.0, 1.0) * 255.0) as u8;
+                    self.blend_pixel(px, py, outline.unwrap_or(fill), cov);
+                }
+            }
+        }
+    }
+
+    /// Minimalist top-left corner `Acquire` indicator (`◤` L-bracket + crisp `+` glyph, 1px dark outline).
+    /// Conveys action by BOTH color and shape without hiding item rarity borders, quantity, or durability.
+    pub fn draw_corner_acquire(
+        &mut self,
+        x: i32,
+        y: i32,
+        arm: i32,
+        thick: i32,
+        col: Rgba,
+        outline: Rgba,
+    ) {
+        let a = arm.max(6);
+        let t = thick.max(2);
+        self.fill_rect(x - 1, y - 1, a + 2, t + 2, outline);
+        self.fill_rect(x - 1, y - 1, t + 2, a + 2, outline);
+        self.fill_rect(x, y, a, t, col);
+        self.fill_rect(x, y, t, a, col);
+        let px = x + t + 2;
+        let py = y + t + 2;
+        let ps = (t + 3).max(5) | 1; // odd size for symmetric cross
+        let mid = ps / 2;
+        self.fill_rect(px - 1, py + mid - 1, ps + 2, 3, outline);
+        self.fill_rect(px + mid - 1, py - 1, 3, ps + 2, outline);
+        self.fill_rect(px, py + mid, ps, 1, col);
+        self.fill_rect(px + mid, py, 1, ps, col);
+    }
+
+    /// Minimalist top-left corner `Verify / Caution` indicator (`◤` L-bracket + `!` caution glyph).
+    pub fn draw_corner_verify(
+        &mut self,
+        x: i32,
+        y: i32,
+        arm: i32,
+        thick: i32,
+        col: Rgba,
+        outline: Rgba,
+    ) {
+        let a = arm.max(6);
+        let t = thick.max(2);
+        self.fill_rect(x - 1, y - 1, a + 2, t + 2, outline);
+        self.fill_rect(x - 1, y - 1, t + 2, a + 2, outline);
+        self.fill_rect(x, y, a, t, col);
+        self.fill_rect(x, y, t, a, col);
+        let bx = x + t + 3;
+        let by = y + t + 1;
+        let stem_h = (a - t - 3).clamp(3, 7);
+        self.fill_rect(bx - 1, by - 1, 4, stem_h + 4, outline);
+        self.fill_rect(bx, by, 2, stem_h, col);
+        self.fill_rect(bx, by + stem_h + 1, 2, 2, col);
+    }
+
+    /// Minimalist top-left vector padlock icon (`Personal Lock / Protected`, zero emoji font dependency).
+    pub fn draw_corner_lock(&mut self, x: i32, y: i32, size: i32, col: Rgba, outline: Rgba) {
+        let bw = size.clamp(7, 15);
+        let bh = ((bw * 3) / 4).max(5);
+        let sh_w = (bw - 4).max(3);
+        let sh_x = x + (bw - sh_w) / 2;
+        let sh_h = (bh - 1).max(4);
+        let body_y = y + sh_h - 1;
+        // Outer dark halo for outdoor/indoor contrast
+        self.fill_rect(sh_x - 1, y - 1, sh_w + 2, sh_h + 1, outline);
+        self.fill_rect(x - 1, body_y - 1, bw + 2, bh + 2, outline);
+        // Shackle arch
+        self.stroke_rect(sh_x, y, sh_w, sh_h, 1, col);
+        self.fill_rect(sh_x + 1, y + 1, (sh_w - 2).max(1), (sh_h - 2).max(1), outline);
+        // Solid padlock body with subtle keyhole dot
+        self.fill_rect(x, body_y, bw, bh, col);
+        self.fill_rect(x + bw / 2, body_y + bh / 2 - 1, 1, 2, outline);
+    }
+
+    /// Crisp `⇄` swap glyph for Full-Bag Focus Mode single swap candidate slot.
+    pub fn draw_swap_arrows_glyph(&mut self, x: i32, y: i32, width: i32, col: Rgba, outline: Rgba) {
+        let w = width.clamp(8, 18);
+        let h = (w - 2).clamp(7, 14);
+        self.fill_rect(x - 1, y - 1, w + 2, h + 2, outline);
+        let y_top = y + 2;
+        let y_bot = y + h - 3;
+        // Right-pointing top arrow
+        self.fill_rect(x + 1, y_top, w - 3, 2, col);
+        self.blend_pixel(x + w - 4, y_top - 1, col, 255);
+        self.blend_pixel(x + w - 4, y_top + 2, col, 255);
+        self.blend_pixel(x + w - 2, y_top, col, 255);
+        // Left-pointing bottom arrow
+        self.fill_rect(x + 2, y_bot, w - 3, 2, col);
+        self.blend_pixel(x + 3, y_bot - 1, col, 255);
+        self.blend_pixel(x + 3, y_bot + 2, col, 255);
+        self.blend_pixel(x + 1, y_bot, col, 255);
+    }
+
+    /// Draw crisp text with 1px 4-neighbor dark outline for readability without heavy opaque boxes.
+    pub fn draw_text_outlined(
+        &mut self,
+        x: i32,
+        y: i32,
+        text: &str,
+        font_px: i32,
+        bold: bool,
+        fg: Rgba,
+        outline: Rgba,
+    ) -> (i32, i32) {
+        if text.is_empty() || fg.a == 0 {
+            return (0, 0);
+        }
+        for &(ox, oy) in &[(-1, 0), (1, 0), (0, -1), (0, 1)] {
+            self.draw_text(x + ox, y + oy, text, font_px, bold, outline);
+        }
+        self.draw_text(x, y, text, font_px, bold, fg)
+    }
+
     /// Measure `(width, height)` of UTF-8 Korean/English text using Windows `Malgun Gothic`.
     pub fn measure_text(text: &str, font_px: i32, bold: bool) -> (i32, i32) {
         Self::measure_text_font(text, font_px, bold, "Malgun Gothic")
@@ -477,6 +609,37 @@ impl GlyphMaskCache {
         let (w, h) = (m.width, m.height);
         for &(dx, dy, cov) in &m.pixels {
             canvas.blend_pixel(x + dx, y + dy, col, cov);
+        }
+        (w, h)
+    }
+
+    /// Cached 1px 4-way outlined text draw (`0` extra GDI calls after first rasterization!).
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_outlined(
+        &mut self,
+        canvas: &mut NativeCanvas,
+        x: i32,
+        y: i32,
+        text: &str,
+        font_px: i32,
+        bold: bool,
+        fg: Rgba,
+        outline: Rgba,
+    ) -> (i32, i32) {
+        if text.is_empty() || fg.a == 0 {
+            return (0, 0);
+        }
+        let m = self.get_or_rasterize(text, font_px, bold);
+        let (w, h) = (m.width, m.height);
+        if outline.a > 0 {
+            for &(ox, oy) in &[(-1, 0), (1, 0), (0, -1), (0, 1)] {
+                for &(dx, dy, cov) in &m.pixels {
+                    canvas.blend_pixel(x + dx + ox, y + dy + oy, outline, cov);
+                }
+            }
+        }
+        for &(dx, dy, cov) in &m.pixels {
+            canvas.blend_pixel(x + dx, y + dy, fg, cov);
         }
         (w, h)
     }

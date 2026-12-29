@@ -21,10 +21,11 @@ use pa_capture::{DxgiCaptureStatus, DxgiRoiCapturer};
 use pa_compositor::canvas::{GlyphMaskCache, NativeCanvas, Rgba};
 use pa_compositor::{CompositorBackendMode, NativeCompositor, SpritePlacement};
 use pa_db::{
-    evaluate_full_bag_swap_lang, evaluate_live_bag_swap_lang, localize_hover_verdict,
-    localize_tier_badge, DeclaredMapDef, GameSpec, ItemEvaluation, LiveBagContext,
-    LiveBagSlotInput, MapReferenceBeacon, NativeStore, PlayerMapPos, StitchedMirrorCell,
-    StitchedMirrorGrid, UnknownPatchCacheEntry,
+    evaluate_full_bag_swap_lang, evaluate_live_bag_swap_lang, format_compact_hover_card,
+    localize_hover_verdict, localize_tier_badge, strip_redundant_quest_prefixes,
+    CompactHoverCardSpec, CompactHoverTone, DeclaredMapDef, FullBagSwapVerdict, GameSpec,
+    ItemEvaluation, LiveBagContext, LiveBagSlotInput, MapReferenceBeacon, NativeStore,
+    PlayerMapPos, StitchedMirrorCell, StitchedMirrorGrid, UiThemeSpec, UnknownPatchCacheEntry,
 };
 use pa_protocol::{AffinityPolicy, CaptureRoiSpec, ScreenRect};
 use pa_vision::{
@@ -92,6 +93,7 @@ const VK_XBUTTON2: i32 = 0x06; // MB5 (Mouse Forward)
 const VK_BACK: i32 = 0x08;
 const VK_TAB: i32 = 0x09;
 const VK_SHIFT: i32 = 0x10;
+const VK_CONTROL: i32 = 0x11;
 const VK_MENU: i32 = 0x12; // Alt
 const VK_ESCAPE: i32 = 0x1B;
 const VK_INSERT: i32 = 0x2D;
@@ -110,11 +112,13 @@ const VK_T: i32 = 0x54;
 const VK_V: i32 = 0x56;
 const VK_W: i32 = 0x57;
 const VK_X: i32 = 0x58;
+const VK_F1: i32 = 0x70;
 const VK_F2: i32 = 0x71;
 const VK_F4: i32 = 0x73;
 const VK_F5: i32 = 0x74;
 const VK_F6: i32 = 0x75;
 const VK_OEM_1: i32 = 0xBA; // ';'
+const VK_OEM_2: i32 = 0xBF; // '/' / '?'
 const VK_OEM_3: i32 = 0xC0; // '~' / '`'
 const VK_OEM_4: i32 = 0xDB; // '['
 const VK_OEM_5: i32 = 0xDC; // '\'
@@ -182,6 +186,11 @@ pub struct OverlayRuntimeTelemetry {
     pub hover_hits: u64,
     pub stash_scans: u64,
     pub growth_scans: u64,
+    pub ux_preset: String,
+    pub focus_mode_active: bool,
+    pub toast_visible: bool,
+    pub full_slot_uploads: u64,
+    pub full_slot_upload_bytes: u64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -193,12 +202,14 @@ pub enum CompassMarkerKind {
 
 #[derive(Clone, Debug, PartialEq)]
 struct CompassMarkerItem {
+    target_key: String,
     label: String,
     bearing_deg: f32,
     meters: i32,
     color_hex: String,
     kind: CompassMarkerKind,
     is_farm_zone: bool,
+    is_explicit_primary: bool,
 }
 
 /// Granular top compass HUD filter (`v4.8.2`):
@@ -1501,26 +1512,27 @@ fn render_radial_wheel_canvas(
     selected_sector: Option<usize>,
     ui_scale: f32,
     ui_lang: &str,
+    theme: &UiThemeSpec,
 ) -> NativeCanvas {
     let sc = ui_scale.clamp(1.0, 1.65);
     let size = (276.0 * sc).round() as i32;
     let mut cv = NativeCanvas::new(size, size);
     let c = size / 2;
     let items: [(&str, &str); 6] = [
-        (tr_hud(ui_lang, "F6 숨김", "F6 Hide", "F6 隐藏", "F6 非表示"), "#F87171"),
-        (tr_hud(ui_lang, "F5 퀘스트", "F5 Quests", "F5 任务", "F5 クエスト"), "#53F291"),
-        (tr_hud(ui_lang, "] 지도 핀", "] Map Pins", "] 地图标记", "] 地図ピン"), "#38BDF8"),
-        (tr_hud(ui_lang, "F4 창고스캔", "F4 Stash Scan", "F4 扫描仓库", "F4 倉庫スキャン"), "#FBBF24"),
-        (tr_hud(ui_lang, "[ 숙련·외형", "[ Growth", "[ 熟练·外观", "[ 成長·外観"), "#C084FC"),
-        (tr_hud(ui_lang, "Shift+F4 반영", "Shift+F4 Save", "Shift+F4 保存", "Shift+F4 保存"), "#34D399"),
+        (tr_hud(ui_lang, "F6 숨김", "F6 Hide", "F6 隐藏", "F6 非表示"), theme.danger.as_str()),
+        (tr_hud(ui_lang, "F5 퀘스트", "F5 Quests", "F5 任务", "F5 クエスト"), theme.positive.as_str()),
+        (tr_hud(ui_lang, "] 지도 핀", "] Map Pins", "] 地图标记", "] 地図ピン"), theme.warning.as_str()),
+        (tr_hud(ui_lang, "F4 창고스캔", "F4 Stash Scan", "F4 扫描仓库", "F4 倉庫スキャン"), theme.swap_candidate.as_str()),
+        (tr_hud(ui_lang, "[ 숙련·외형", "[ Growth", "[ 熟练·外观", "[ 成長·外観"), theme.secondary_text.as_str()),
+        (tr_hud(ui_lang, "Shift+F4 반영", "Shift+F4 Save", "Shift+F4 保存", "Shift+F4 保存"), theme.positive.as_str()),
     ];
     let center_r = (32.0 * sc).round() as i32;
     cv.fill_circle(
         c,
         c,
         center_r,
-        Rgba::from_hex("#081217", 232),
-        Some(Rgba::from_hex("#53F291", 210)),
+        Rgba::from_hex(&theme.background, 236),
+        Some(Rgba::from_hex(&theme.warning, 200)),
     );
     let center_lbl = match selected_sector {
         Some(idx) => items[idx].0,
@@ -1534,14 +1546,15 @@ fn render_radial_wheel_canvas(
         center_lbl,
         cf,
         true,
-        Rgba::from_hex("#E2E8F0", 245),
+        Rgba::from_hex(&theme.primary_text, 246),
     );
 
     let rad = 92.0f32 * sc;
     let lf = (11.0 * sc).round() as i32;
-    let ph = (26.0 * sc).round() as i32;
+    let ph = (25.0 * sc).round() as i32;
     let min_pw = (74.0 * sc).round() as i32;
     let pad_x = (16.0 * sc).round() as i32;
+    let cr = ((theme.corner_radius_px as f32) * sc).round().clamp(2.0, 6.0) as i32;
     for (idx, &(lbl, col)) in items.iter().enumerate() {
         let ang = (idx as f32) * (std::f32::consts::TAU / 6.0) - std::f32::consts::FRAC_PI_2;
         let nx = c + (ang.cos() * rad).round() as i32;
@@ -1554,10 +1567,13 @@ fn render_radial_wheel_canvas(
             (ny - ph / 2).clamp(2, size - ph - 2),
             pw,
             ph,
-            (6.0 * sc).round() as i32,
-            Rgba::from_hex(if is_sel { "#112830" } else { "#081217" }, if is_sel { 248 } else { 224 }),
+            cr,
+            Rgba::from_hex(
+                if is_sel { &theme.surface } else { &theme.background },
+                if is_sel { 246 } else { 226 },
+            ),
             Some((
-                Rgba::from_hex(if is_sel { col } else { "#475569" }, 245),
+                Rgba::from_hex(if is_sel { col } else { &theme.border }, 235),
                 if is_sel { (2.0 * sc).round() as i32 } else { 1 },
             )),
         );
@@ -1566,19 +1582,161 @@ fn render_radial_wheel_canvas(
             ny - th / 2,
             lbl,
             lf,
-            true,
-            Rgba::from_hex(if is_sel { col } else { "#E2E8F0" }, 250),
+            is_sel,
+            Rgba::from_hex(if is_sel { col } else { &theme.primary_text }, 248),
         );
     }
     cv
 }
 
-#[derive(Clone)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SlotMarkerStyle {
+    /// Minimal top-left corner `◤` + `+` (`Positive` `#91C99B`): Acquire / Active Quest / Target shortage.
+    CornerAcquire,
+    /// Minimal top-left corner `◤` + `!` (`Warning` `#D7B16C`): Unverified quest stock / Caution.
+    CornerVerify,
+    /// Minimal top-left vector padlock (`Secondary` `#B8B0A0`): Personal lock / Protected stock.
+    CornerLock,
+    /// Optional legacy/detailed thin frame + single localized category tag (`Detailed` preset only).
+    DetailedFrame,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 struct SlotBadgeMark {
     rect: ScreenRect,
+    style: SlotMarkerStyle,
     tag: String,
     color_hex: String,
     alpha: u8,
+}
+
+impl SlotBadgeMark {
+    /// Exact client-relative bounding box actually painted by this marker.
+    /// Corner indicators occupy ONLY the top-left `~16x16 * scale` px of the slot, leaving the game's
+    /// rarity border, center icon, top-right quest `!`, bottom-right stack qty, and bottom-left durability 100% clear!
+    fn painted_bounds(&self, fs_sc: f32) -> ScreenRect {
+        match self.style {
+            SlotMarkerStyle::DetailedFrame => self.rect,
+            SlotMarkerStyle::CornerAcquire | SlotMarkerStyle::CornerVerify => {
+                let pad = (3.0 * fs_sc).round().max(2.0) as i32;
+                let arm = (12.0 * fs_sc).round().clamp(10.0, 22.0) as i32;
+                let span = (arm + pad + 4).min(self.rect.w.max(1)).min(self.rect.h.max(1));
+                ScreenRect {
+                    x: self.rect.x,
+                    y: self.rect.y,
+                    w: span,
+                    h: span,
+                }
+            }
+            SlotMarkerStyle::CornerLock => {
+                let pad = (3.0 * fs_sc).round().max(2.0) as i32;
+                let sz = (10.0 * fs_sc).round().clamp(8.0, 16.0) as i32;
+                let span = (sz + pad + 6).min(self.rect.w.max(1)).min(self.rect.h.max(1));
+                ScreenRect {
+                    x: self.rect.x,
+                    y: self.rect.y,
+                    w: span,
+                    h: span,
+                }
+            }
+        }
+    }
+}
+
+/// Action-first, context-aware slot indicator selector (`v4.8.17` Section 3).
+/// Returns at most ONE indicator per slot; ordinary (`neutral`), satisfied (`quest_ready`),
+/// future-quest, valuable, and untracked profession/cosmetic items stay clean (`None`) in Minimal/Smart modes!
+fn decide_slot_marker(
+    ev: &ItemEvaluation,
+    slot_display_mode: &str,
+    track_prof_slots: bool,
+    track_cosmetic_slots: bool,
+    future_alpha: u8,
+    theme: &UiThemeSpec,
+    ui_lang: &str,
+    rc: ScreenRect,
+) -> Option<SlotBadgeMark> {
+    if ev.tier == "neutral" || ev.tier == "quest_ready" {
+        return None;
+    }
+    if slot_display_mode.eq_ignore_ascii_case("detailed") {
+        let tag = localize_tier_badge(&ev.tier, ui_lang);
+        if tag.is_empty() {
+            return None;
+        }
+        let col = match ev.tier.as_str() {
+            "quest_essential" => theme.positive.clone(),
+            "quest_uncertain" => theme.warning.clone(),
+            "protected" => theme.secondary_text.clone(),
+            "future_quest" => theme.warning.clone(),
+            "valuable" => theme.swap_candidate.clone(),
+            "cosmetic" | "profession" => theme.secondary_text.clone(),
+            _ => theme.muted.clone(),
+        };
+        let alpha = if ev.tier == "future_quest" {
+            future_alpha
+        } else {
+            228
+        };
+        return Some(SlotBadgeMark {
+            rect: rc,
+            style: SlotMarkerStyle::DetailedFrame,
+            tag: tag.to_string(),
+            color_hex: col,
+            alpha,
+        });
+    }
+
+    // Minimal & Smart (`context`) action-oriented rules:
+    let total_owned = ev.stash_qty.unwrap_or(0).max(0)
+        + ev.bag_qty.unwrap_or(0).max(0)
+        + ev.safe_pocket_qty.max(0);
+    let personal_missing = ev
+        .personal_target
+        .map(|pt| (pt.max(0) - total_owned).max(0))
+        .unwrap_or(0);
+
+    if ev.active_quest_unknown || ev.tier == "quest_uncertain" {
+        return Some(SlotBadgeMark {
+            rect: rc,
+            style: SlotMarkerStyle::CornerVerify,
+            tag: "!".into(),
+            color_hex: theme.warning.clone(),
+            alpha: 242,
+        });
+    }
+    if ev.active_quest_missing > 0 || personal_missing > 0 {
+        return Some(SlotBadgeMark {
+            rect: rc,
+            style: SlotMarkerStyle::CornerAcquire,
+            tag: "+".into(),
+            color_hex: theme.positive.clone(),
+            alpha: 245,
+        });
+    }
+    if ev.locked || ev.tier == "protected" {
+        return Some(SlotBadgeMark {
+            rect: rc,
+            style: SlotMarkerStyle::CornerLock,
+            tag: "LK".into(),
+            color_hex: theme.secondary_text.clone(),
+            alpha: 232,
+        });
+    }
+    if !slot_display_mode.eq_ignore_ascii_case("minimal") {
+        if (track_cosmetic_slots && ev.is_cosmetic_needed)
+            || (track_prof_slots && ev.is_profession_needed)
+        {
+            return Some(SlotBadgeMark {
+                rect: rc,
+                style: SlotMarkerStyle::CornerAcquire,
+                tag: "+".into(),
+                color_hex: theme.positive.clone(),
+                alpha: 232,
+            });
+        }
+    }
+    None
 }
 
 fn render_growth_scan_canvas(
@@ -1586,10 +1744,18 @@ fn render_growth_scan_canvas(
     vw: i32,
     vh: i32,
     cursor_rel: Option<(i32, i32)>,
+    theme: &UiThemeSpec,
+    detailed_mode: bool,
 ) -> NativeCanvas {
     let mut cv = NativeCanvas::new(vw, vh);
     let mp = &res.growth_state["mastery_plan"];
-    let bcol = mp["color_hex"].as_str().unwrap_or("#14B8A6");
+    let bcol = theme.warning.as_str();
+    let pos_col = theme.positive.as_str();
+    let bg_col = theme.background.as_str();
+    let txt_pri = theme.primary_text.as_str();
+    let txt_sec = theme.secondary_text.as_str();
+    let txt_mut = theme.muted.as_str();
+    let cr = theme.corner_radius_px.clamp(2, 6);
     let bname = mp["build_name"].as_str().unwrap_or("활성 아키타입");
     let pt_status = mp["point_status_label"].as_str().unwrap_or("");
     let spend_note = mp["spend_plan_note"].as_str().unwrap_or("");
@@ -1630,7 +1796,7 @@ fn render_growth_scan_canvas(
                             && cy >= rc.y - 24
                             && cy <= rc.y + rc.h + 24
                     });
-                    let col = if rk == 1 { "#53F291" } else { bcol };
+                    let col = if rk == 1 { pos_col } else { bcol };
                     let (tw, _) = NativeCanvas::measure_text(badge_txt, 12, true);
                     let pw = tw + 16;
                     let ph = 24;
@@ -1641,10 +1807,10 @@ fn render_growth_scan_canvas(
                         py,
                         pw,
                         ph,
-                        6,
-                        Rgba::from_hex("#081217", if is_hov { 246 } else { 228 }),
+                        cr,
+                        Rgba::from_hex(bg_col, if is_hov { 244 } else { 226 }),
                         Some((
-                            Rgba::from_hex(if is_hov { "#FFFFFF" } else { col }, 245),
+                            Rgba::from_hex(if is_hov { txt_pri } else { col }, 235),
                             if rk == 1 || is_hov { 2 } else { 1 },
                         )),
                     );
@@ -1654,7 +1820,7 @@ fn render_growth_scan_canvas(
                         badge_txt,
                         12,
                         true,
-                        Rgba::from_hex(if rk == 1 { "#53F291" } else { "#F1F5F9" }, 252),
+                        Rgba::from_hex(if rk == 1 { pos_col } else { txt_pri }, 248),
                     );
                 }
             }
@@ -1669,9 +1835,9 @@ fn render_growth_scan_canvas(
                 cy0,
                 cw,
                 ch,
-                8,
-                Rgba::from_hex("#081217", 236),
-                Some((Rgba::from_hex(bcol, 235), 2)),
+                cr,
+                Rgba::from_hex(bg_col, 236),
+                Some((Rgba::from_hex(&theme.border, 230), 1)),
             );
             cv.draw_text(
                 cx0 + 12,
@@ -1679,7 +1845,7 @@ fn render_growth_scan_canvas(
                 &format!("[육성 방향] {bname}"),
                 13,
                 true,
-                Rgba::from_hex(bcol, 255),
+                Rgba::from_hex(bcol, 252),
             );
             cv.draw_text(
                 cx0 + 12,
@@ -1687,7 +1853,7 @@ fn render_growth_scan_canvas(
                 pt_status,
                 11,
                 true,
-                Rgba::from_hex("#E2E8F0", 240),
+                Rgba::from_hex(txt_pri, 240),
             );
             if !spend_note.is_empty() {
                 cv.draw_text(
@@ -1696,7 +1862,7 @@ fn render_growth_scan_canvas(
                     &format!("▸ {spend_note}"),
                     11,
                     true,
-                    Rgba::from_hex("#53F291", 250),
+                    Rgba::from_hex(pos_col, 248),
                 );
             }
             if !core_line.is_empty() {
@@ -1707,7 +1873,7 @@ fn render_growth_scan_canvas(
                     &short_c,
                     11,
                     false,
-                    Rgba::from_hex("#FDE68A", 240),
+                    Rgba::from_hex(txt_sec, 236),
                 );
             }
             let mut ry = cy0 + 92;
@@ -1718,17 +1884,17 @@ fn render_growth_scan_canvas(
                     .take(3)
                 {
                     let bt = br["badge_text"].as_str().unwrap_or("");
-                    cv.draw_text(cx0 + 12, ry, bt, 11, false, Rgba::from_hex("#CBD5E1", 235));
+                    cv.draw_text(cx0 + 12, ry, bt, 11, false, Rgba::from_hex(txt_sec, 232));
                     ry += 19;
                 }
             }
             cv.draw_text(
                 cx0 + 12,
                 cy0 + ch - 21,
-                "해골 계열 클릭 시 자동 재스캔 · 웹 탭4에서 파밍/전투 방향 전환 · [ 닫기",
+                "해골 계열 클릭 시 자동 재스캔 · [ 닫기",
                 10,
                 false,
-                Rgba::from_hex("#94A3B8", 220),
+                Rgba::from_hex(txt_mut, 215),
             );
         }
         "mastery_branch" => {
@@ -1751,30 +1917,36 @@ fn render_growth_scan_canvas(
                 }
             }
 
-            // 1) Draw numbered priority borders & pills on detected tiles
+            // 1) Highlight actionable upcoming tiles first; skip repeated loud borders on completed tiles unless in Detailed mode!
             for (sid, rc) in &res.node_boxes {
                 if let Some(&sp) = skill_plan_map.get(sid.as_str()) {
                     let done = sp["completed"].as_bool().unwrap_or(false);
+                    if done && !detailed_mode {
+                        continue;
+                    }
                     let sub_r = sp["sub_rank"].as_i64();
                     let cur = sp["current_rank"].as_i64().unwrap_or(0);
                     let tgt = sp["target_rank"].as_i64().unwrap_or(1);
                     let pre_ok = sp["prereq_met"].as_bool().unwrap_or(true);
                     let (col, thick, tag) = if done {
-                        ("#53F291", 2, format!("✔ {cur}/{tgt}"))
+                        (txt_mut, 1, format!("✓ {cur}/{tgt}"))
                     } else if sub_r == Some(1) && pre_ok {
-                        ("#53F291", 3, format!("★1순위 {cur}→{tgt}"))
+                        (pos_col, 2, format!("★1순위 {cur}→{tgt}"))
                     } else if let Some(sr) = sub_r {
-                        (bcol, 2, format!("#{sr} {cur}→{tgt}"))
+                        if !detailed_mode && sr > 3 {
+                            continue;
+                        }
+                        (bcol, 1, format!("#{sr} {cur}→{tgt}"))
                     } else {
                         continue;
                     };
                     cv.stroke_rect(
-                        rc.x - 2,
-                        rc.y - 2,
-                        rc.w + 4,
-                        rc.h + 4,
+                        rc.x - 1,
+                        rc.y - 1,
+                        rc.w + 2,
+                        rc.h + 2,
                         thick,
-                        Rgba::from_hex(col, if done { 170 } else { 248 }),
+                        Rgba::from_hex(col, if done { 130 } else { 238 }),
                     );
                     let (tw, _) = NativeCanvas::measure_text(&tag, 10, true);
                     let pw = tw + 10;
@@ -1786,11 +1958,11 @@ fn render_growth_scan_canvas(
                         py,
                         pw,
                         ph,
-                        4,
-                        Rgba::from_hex("#081217", 235),
-                        Some((Rgba::from_hex(col, 235), 1)),
+                        cr,
+                        Rgba::from_hex(bg_col, 234),
+                        Some((Rgba::from_hex(col, 215), 1)),
                     );
-                    cv.draw_text(px + 5, py + 2, &tag, 10, true, Rgba::from_hex(col, 252));
+                    cv.draw_text(px + 5, py + 2, &tag, 10, true, Rgba::from_hex(col, 248));
                 }
             }
 
@@ -2147,6 +2319,18 @@ struct CachedOverlayConfig {
     profile_epoch: u64,
     spec: GameSpec,
     ui_language: String,
+    ux_preset: String,
+    slot_display_mode: String,
+    hover_density: String,
+    focus_mode_enabled: bool,
+    track_prof_slots: bool,
+    track_cosmetic_slots: bool,
+    detail_hold_key: String,
+    help_hold_key: String,
+    compass_primary_only: bool,
+    compass_show_bookmarks: bool,
+    hotkey_hud_enabled: bool,
+    first_guide_shown: bool,
     profile_tag: String,
     future_alpha: u8,
     mastery_alpha: u8,
@@ -2193,6 +2377,18 @@ impl CachedOverlayConfig {
             profile_epoch: u64::MAX,
             spec,
             ui_language: "ko".into(),
+            ux_preset: "smart".into(),
+            slot_display_mode: "context".into(),
+            hover_density: "smart".into(),
+            focus_mode_enabled: true,
+            track_prof_slots: false,
+            track_cosmetic_slots: false,
+            detail_hold_key: "alt".into(),
+            help_hold_key: "alt_slash".into(),
+            compass_primary_only: true,
+            compass_show_bookmarks: false,
+            hotkey_hud_enabled: false,
+            first_guide_shown: true,
             profile_tag: String::new(),
             future_alpha: 179,
             mastery_alpha: 242,
@@ -2207,7 +2403,7 @@ impl CachedOverlayConfig {
             compositor_backend_pref: "auto".into(),
             capture_backend_pref: "auto".into(),
             compact_verdict: true,
-            hover_skin: "tactical".into(),
+            hover_skin: "parchment".into(),
             radial_key_code: "backslash".into(),
             map_bm_key: "alt_b".into(),
             map_temp_key: "mmb".into(),
@@ -2253,6 +2449,8 @@ impl CachedOverlayConfig {
             &self.active_map_id,
             &self.pins_val,
             filter,
+            self.compass_show_bookmarks,
+            &self.spec.theme,
             &self.ui_language,
         );
         self.player_pos_known = known;
@@ -2277,6 +2475,18 @@ impl CachedOverlayConfig {
         }
         let prof = st.active_profile();
         self.ui_language = st.ui_language();
+        self.ux_preset = st.get_setting("overlay.ux_preset.v1", "smart");
+        self.slot_display_mode = st.get_setting("overlay.slot_display_mode.v1", "context");
+        self.hover_density = st.get_setting("overlay.hover_density.v1", "smart");
+        self.focus_mode_enabled = st.get_setting("overlay.focus_mode.v1", "1") != "0";
+        self.track_prof_slots = st.get_setting("overlay.track_prof_slots.v1", "0") == "1";
+        self.track_cosmetic_slots = st.get_setting("overlay.track_cosmetic_slots.v1", "0") == "1";
+        self.detail_hold_key = st.get_setting("overlay.detail_hold_key.v1", "alt");
+        self.help_hold_key = st.get_setting("overlay.help_hold_key.v1", "alt_slash");
+        self.compass_primary_only = st.get_setting("overlay.compass_primary_only.v1", "1") != "0";
+        self.compass_show_bookmarks =
+            st.get_setting("overlay.compass_show_bookmarks.v1", "0") == "1";
+        self.first_guide_shown = st.get_setting("overlay.first_guide_shown.v1", "0") == "1";
         self.profile_tag = format!("{} Lv.{}", prof.profile_name, prof.character_level);
         let fut_pct = st
             .get_setting("overlay.future_alpha.v1", "70")
@@ -2291,12 +2501,8 @@ impl CachedOverlayConfig {
             .clamp(35, 100);
         self.mastery_alpha = ((mas_pct * 255) / 100).clamp(90, 255) as u8;
         self.capture_visible = st.get_setting("overlay.capture_visible.v1", "0") == "1";
-        let h_enabled = st.get_setting("overlay.hotkey_hud_enabled.v1", "1") != "0";
-        self.hud_corner = if !h_enabled {
-            "off".to_string()
-        } else {
-            st.get_setting("overlay.hotkey_hud_corner.v1", "top_left")
-        };
+        self.hotkey_hud_enabled = st.get_setting("overlay.hotkey_hud_enabled.v1", "0") != "0";
+        self.hud_corner = st.get_setting("overlay.hotkey_hud_corner.v1", "top_left");
         let h_pct = st
             .get_setting("overlay.hotkey_hud_alpha.v1", "72")
             .parse::<i32>()
@@ -2324,7 +2530,7 @@ impl CachedOverlayConfig {
         self.compositor_backend_pref = st.get_setting("overlay.compositor_backend.v1", "auto");
         self.capture_backend_pref = st.get_setting("overlay.capture_backend.v1", "auto");
         self.compact_verdict = st.get_setting("hover.compact_verdict.v1", "1") != "0";
-        self.hover_skin = st.get_setting("overlay.hover_skin.v1", "tactical");
+        self.hover_skin = st.get_setting("overlay.hover_skin.v1", "parchment");
         self.radial_key_code = st.get_setting("overlay.radial_key.v1", "backslash");
         self.map_bm_key = st.get_setting("overlay.map_bookmark_key.v1", "alt_b");
         self.map_temp_key = st.get_setting("overlay.map_temp_bookmark_key.v1", "mmb");
@@ -2336,13 +2542,16 @@ impl CachedOverlayConfig {
     }
 }
 
-/// Build compass directional markers strictly honoring `filter` (`show_pings`, `show_story`, `show_daily`)
-/// and ONLY when the player's arrow/polar position has actually been observed on `mid` (`#12`).
+/// Build compass directional markers strictly honoring `filter`, hiding permanent bookmarks by default
+/// unless `show_bookmarks == true`, stripping duplicate `[일일] [일일]` quest prefixes, and applying
+/// low-saturation `UiThemeSpec` colors.
 fn build_compass_markers_snapshot(
     st: &NativeStore,
     mid: &str,
     pins_j: &Value,
     filter: CompassFilterConfig,
+    show_bookmarks: bool,
+    theme: &UiThemeSpec,
     lang: &str,
 ) -> (
     bool,
@@ -2357,7 +2566,7 @@ fn build_compass_markers_snapshot(
     } else {
         0
     };
-    let bm_cnt = if filter.show_pings {
+    let bm_cnt = if filter.show_pings && show_bookmarks {
         pins_j
             .get("bookmarks")
             .and_then(Value::as_array)
@@ -2395,7 +2604,6 @@ fn build_compass_markers_snapshot(
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0);
-    // Treat observed player arrow / polar beacon position as valid only within the TTL window (`PLAYER_POS_TTL_SECS`)
     let Some((origin, obs_ts)) = st.player_positions.get(mid).and_then(|p| {
         is_player_pos_fresh(p.updated_epoch_sec, now_sec, PLAYER_POS_TTL_SECS)
             .then_some(((p.nx, p.ny), p.updated_epoch_sec))
@@ -2405,45 +2613,62 @@ fn build_compass_markers_snapshot(
 
     let mut list: Vec<CompassMarkerItem> = Vec::new();
     if filter.show_pings {
-        for wp in st.temp_waypoints.iter().filter(|w| w.map_id == mid).take(3) {
+        let map_wps: Vec<_> = st.temp_waypoints.iter().filter(|w| w.map_id == mid).take(5).collect();
+        let any_explicit = map_wps.iter().any(|w| w.is_primary);
+        for (idx, wp) in map_wps.into_iter().enumerate() {
             let (b_deg, m) = compute_bearing_and_meters(origin, (wp.nx, wp.ny), scale_m);
+            let is_prim = wp.is_primary || (!any_explicit && idx == 0);
+            let clean_l = strip_redundant_quest_prefixes(&wp.label);
+            let lbl = if clean_l.is_empty() {
+                format!("◆{}", wp.order_num)
+            } else {
+                format!("◆{} {}", wp.order_num, clean_l)
+            };
             list.push(CompassMarkerItem {
-                label: format!("◈{} {}", wp.order_num, wp.label),
+                target_key: format!("wp:{}", wp.temp_id),
+                label: lbl,
                 bearing_deg: b_deg,
                 meters: m,
-                color_hex: "#FF4757".to_string(),
+                color_hex: if is_prim {
+                    theme.warning.clone()
+                } else {
+                    theme.swap_candidate.clone()
+                },
                 kind: CompassMarkerKind::Ping,
                 is_farm_zone: false,
+                is_explicit_primary: is_prim,
             });
         }
-        if let Some(bms) = pins_j.get("bookmarks").and_then(Value::as_array) {
-            let mut bm_items: Vec<CompassMarkerItem> = bms
-                .iter()
-                .map(|bm| {
-                    let nx = bm.get("nx").and_then(Value::as_f64).unwrap_or(0.5);
-                    let ny = bm.get("ny").and_then(Value::as_f64).unwrap_or(0.5);
-                    let lbl = bm
-                        .get("label")
-                        .and_then(Value::as_str)
-                        .unwrap_or(tr_hud(lang, "내 핑", "Pin", "标记", "ピン"));
-                    let col = bm
-                        .get("color_hex")
-                        .and_then(Value::as_str)
-                        .unwrap_or("#FF4757");
-                    let short_l: String = lbl.chars().take(7).collect();
-                    let (b_deg, m) = compute_bearing_and_meters(origin, (nx, ny), scale_m);
-                    CompassMarkerItem {
-                        label: format!("★{short_l}"),
-                        bearing_deg: b_deg,
-                        meters: m,
-                        color_hex: col.to_string(),
-                        kind: CompassMarkerKind::Ping,
-                        is_farm_zone: false,
-                    }
-                })
-                .collect();
-            bm_items.sort_by_key(|x| x.meters);
-            list.extend(bm_items.into_iter().take(4));
+        if show_bookmarks {
+            if let Some(bms) = pins_j.get("bookmarks").and_then(Value::as_array) {
+                let mut bm_items: Vec<CompassMarkerItem> = bms
+                    .iter()
+                    .enumerate()
+                    .map(|(bi, bm)| {
+                        let bid = bm.get("bookmark_id").and_then(Value::as_i64).unwrap_or(bi as i64);
+                        let nx = bm.get("nx").and_then(Value::as_f64).unwrap_or(0.5);
+                        let ny = bm.get("ny").and_then(Value::as_f64).unwrap_or(0.5);
+                        let lbl = bm
+                            .get("label")
+                            .and_then(Value::as_str)
+                            .unwrap_or(tr_hud(lang, "북마크", "Pin", "书签", "ピン"));
+                        let short_l: String = strip_redundant_quest_prefixes(lbl).chars().take(9).collect();
+                        let (b_deg, m) = compute_bearing_and_meters(origin, (nx, ny), scale_m);
+                        CompassMarkerItem {
+                            target_key: format!("bm:{bid}"),
+                            label: format!("★{short_l}"),
+                            bearing_deg: b_deg,
+                            meters: m,
+                            color_hex: theme.secondary_text.clone(),
+                            kind: CompassMarkerKind::Ping,
+                            is_farm_zone: false,
+                            is_explicit_primary: false,
+                        }
+                    })
+                    .collect();
+                bm_items.sort_by_key(|x| x.meters);
+                list.extend(bm_items.into_iter().take(4));
+            }
         }
     }
 
@@ -2451,7 +2676,7 @@ fn build_compass_markers_snapshot(
         if let Some(arr) = pins_j.get("pins").and_then(Value::as_array) {
             let mut story_items: Vec<CompassMarkerItem> = Vec::new();
             let mut daily_items: Vec<CompassMarkerItem> = Vec::new();
-            for p in arr {
+            for (pi, p) in arr.iter().enumerate() {
                 let is_rep = p
                     .get("is_repeatable")
                     .and_then(Value::as_bool)
@@ -2464,15 +2689,12 @@ fn build_compass_markers_snapshot(
                 }
                 let nx = p.get("nx").and_then(Value::as_f64).unwrap_or(0.5);
                 let ny = p.get("ny").and_then(Value::as_f64).unwrap_or(0.5);
-                let cad = p
-                    .get("cadence")
+                let pin_id = p
+                    .get("pin_id")
+                    .or_else(|| p.get("quest_id"))
                     .and_then(Value::as_str)
-                    .unwrap_or(if is_rep { "반복" } else { "스토리" });
-                let col = p
-                    .get("color_hex")
-                    .and_then(Value::as_str)
-                    .unwrap_or(if is_rep { "#53B4FF" } else { "#53F291" });
-                let title_str = if lang == "en" {
+                    .unwrap_or("");
+                let raw_title = if lang == "en" {
                     p.get("title_en")
                         .and_then(Value::as_str)
                         .filter(|s| !s.trim().is_empty())
@@ -2483,45 +2705,40 @@ fn build_compass_markers_snapshot(
                         .and_then(Value::as_str)
                         .unwrap_or(tr_hud(lang, "의뢰", "Quest", "任务", "依頼"))
                 };
+                let cleaned = strip_redundant_quest_prefixes(raw_title);
+                let base_title = if cleaned.is_empty() { raw_title } else { cleaned.as_str() };
+                let short_t: String = if base_title.chars().count() > 11 {
+                    let mut t: String = base_title.chars().take(10).collect();
+                    t.push('…');
+                    t
+                } else {
+                    base_title.to_string()
+                };
                 let precision = p
                     .get("precision")
                     .and_then(Value::as_str)
                     .unwrap_or("exact_landmark");
                 let is_farm_zone = precision == "farm_zone";
-                let short_t: String = title_str.chars().take(8).collect();
-                let prefix = if is_rep {
-                    if lang == "ko" {
-                        if is_farm_zone {
-                            format!("[{cad}·파밍]")
-                        } else {
-                            format!("[{cad}]")
-                        }
-                    } else if cad.contains("주간") || cad.eq_ignore_ascii_case("weekly") {
-                        if is_farm_zone {
-                            tr_hud(lang, "[주간·파밍]", "[W~]", "[周~]", "[週~]").to_string()
-                        } else {
-                            tr_hud(lang, "[주간]", "[W]", "[周]", "[週]").to_string()
-                        }
-                    } else if is_farm_zone {
-                        tr_hud(lang, "[일일·파밍]", "[D~]", "[日~]", "[日~]").to_string()
-                    } else {
-                        tr_hud(lang, "[일퀘]", "[D]", "[日]", "[日]").to_string()
-                    }
+                let sym = if is_rep { "◈" } else { "◆" };
+                let col = if is_rep {
+                    theme.secondary_text.clone()
                 } else {
-                    "Q!".to_string()
+                    theme.positive.clone()
                 };
                 let (b_deg, m) = compute_bearing_and_meters(origin, (nx, ny), scale_m);
                 let item = CompassMarkerItem {
-                    label: format!("{prefix} {short_t}"),
+                    target_key: format!("q:{}:{pi}", if pin_id.is_empty() { base_title } else { pin_id }),
+                    label: format!("{sym} {short_t}"),
                     bearing_deg: b_deg,
                     meters: m,
-                    color_hex: col.to_string(),
+                    color_hex: col,
                     kind: if is_rep {
                         CompassMarkerKind::Daily
                     } else {
                         CompassMarkerKind::Story
                     },
                     is_farm_zone,
+                    is_explicit_primary: false,
                 };
                 if is_rep {
                     daily_items.push(item);
@@ -2598,6 +2815,9 @@ enum ProbeJob {
     FullSlot {
         bounds: ScreenRect,
         spec: GameSpec,
+        slot_display_mode: String,
+        track_prof_slots: bool,
+        track_cosmetic_slots: bool,
         future_alpha: u8,
         prev_thumb: Option<[u8; 32 * 18]>,
         session_gen: u64,
@@ -2610,6 +2830,13 @@ enum ProbeJob {
     },
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FocusPartnerKind {
+    SwapCandidate,
+    StackTarget,
+}
+
+#[derive(Clone)]
 struct HoverHitPayload {
     abs_slot: ScreenRect,
     panel_rect_abs: ScreenRect,
@@ -2620,6 +2847,10 @@ struct HoverHitPayload {
     price_str: String,
     slot_val_str: String,
     swap_line: Option<(String, String)>,
+    live_swap: Option<FullBagSwapVerdict>,
+    bag_full_external: bool,
+    partner_abs_slot: Option<(ScreenRect, FocusPartnerKind)>,
+    in_town_stash: bool,
 }
 
 enum VisionEvent {
@@ -2662,7 +2893,7 @@ enum VisionEvent {
         auto_rescan: bool,
         bracket_pressed: bool,
     },
-    StashScanDone(Result<String, String>),
+    StashScanDone(Result<(usize, u64, String), String>),
 }
 
 /// Dedicated non-contended Compass Strip Capturer & Panorama Detector (`pa-phase-c-compass`).
@@ -2794,9 +3025,17 @@ fn spawn_vision_worker_thread(
             let mut full_buf: Vec<u8> = Vec::new();
             let mut icon_lib: Option<NativeIconLibrary> = None;
             let mut loaded_game_id = String::new();
-            // Real-time on-screen live bag snapshot `(captured_at, capacity, used, bag_rect, slots: (rect, item_id, qty))`
-            // Enables instant raid keep/stack/swap/drop verdicts with ZERO stash scan or mid-raid F4 dependency!
-            let mut live_bag_cache: Option<(Instant, usize, usize, ScreenRect, Vec<(ScreenRect, String, i64)>)> = None;
+            // Real-time on-screen live bag snapshot `(captured_at, session_gen, screen_type, capacity, used, bag_rect, slots: (rect, item_id, qty))`
+            // Strictly bound to `session_gen` & `<= 4s` freshness so stale bag caches from prior screens are NEVER reused!
+            let mut live_bag_cache: Option<(
+                Instant,
+                u64,
+                String,
+                usize,
+                usize,
+                ScreenRect,
+                Vec<(ScreenRect, String, i64)>,
+            )> = None;
 
             let ensure_icon_lib = |icon_lib: &mut Option<NativeIconLibrary>,
                                    loaded_game_id: &mut String,
@@ -2898,8 +3137,20 @@ fn spawn_vision_worker_thread(
                                 }
                             }
                             ActionJob::StashScan => {
-                                let res = execute_live_stash_scan(&store, None, false)
-                                    .map(|(_, msg)| msg);
+                                let res = execute_live_stash_scan(&store, None, false).map(
+                                    |(preview, msg)| {
+                                        let cand_cnt = preview
+                                            .get("candidates")
+                                            .and_then(Value::as_array)
+                                            .map(Vec::len)
+                                            .unwrap_or(0);
+                                        let pages_n = preview
+                                            .get("pages_merged")
+                                            .and_then(Value::as_u64)
+                                            .unwrap_or(1);
+                                        (cand_cnt, pages_n, msg)
+                                    },
+                                );
                                 busy.action.store(false, Ordering::Release);
                                 let _ = event_tx.send(VisionEvent::StashScanDone(res));
                             }
@@ -3103,6 +3354,9 @@ fn spawn_vision_worker_thread(
                         ProbeJob::FullSlot {
                             bounds,
                             spec,
+                            slot_display_mode,
+                            track_prof_slots,
+                            track_cosmetic_slots,
                             future_alpha,
                             prev_thumb,
                             session_gen,
@@ -3195,11 +3449,15 @@ fn spawn_vision_worker_thread(
                                             .min(b_cap);
                                         live_bag_cache = Some((
                                             Instant::now(),
+                                            session_gen,
+                                            scan.screen_type.clone(),
                                             b_cap,
                                             b_used,
                                             b_rc,
                                             live_bag_slots,
                                         ));
+                                    } else {
+                                        live_bag_cache = None;
                                     }
                                 } else {
                                     live_bag_cache = None;
@@ -3212,24 +3470,18 @@ fn spawn_vision_worker_thread(
                                     };
                                     for (rc, iid) in raw_hits {
                                         let Some(ev) = evals.get(&iid) else { continue };
-                                        if ev.tier == "neutral" || ev.tier == "quest_ready" {
-                                            continue;
+                                        if let Some(mk) = decide_slot_marker(
+                                            ev,
+                                            &slot_display_mode,
+                                            track_prof_slots,
+                                            track_cosmetic_slots,
+                                            future_alpha,
+                                            &spec.theme,
+                                            &ui_lang,
+                                            rc,
+                                        ) {
+                                            marks.push(mk);
                                         }
-                                        let tag = localize_tier_badge(&ev.tier, &ui_lang);
-                                        if tag.is_empty() {
-                                            continue;
-                                        }
-                                        let alpha = if ev.tier == "future_quest" {
-                                            future_alpha
-                                        } else {
-                                            238
-                                        };
-                                        marks.push(SlotBadgeMark {
-                                            rect: rc,
-                                            tag: tag.to_string(),
-                                            color_hex: ev.color_hex.clone(),
-                                            alpha,
-                                        });
                                     }
                                 }
                                 if let (Some(ref lib), Ok(mut tel)) =
@@ -3456,6 +3708,10 @@ fn spawn_vision_worker_thread(
                                             String,
                                             String,
                                             Option<(String, String)>,
+                                            Option<FullBagSwapVerdict>,
+                                            bool,
+                                            Option<(ScreenRect, FocusPartnerKind)>,
+                                            bool,
                                         )> = {
                                             let st = store.lock().unwrap();
                                             let ui_lang = st.ui_language();
@@ -3534,19 +3790,29 @@ fn spawn_vision_worker_thread(
                                                     .map(|it| (it.id.clone(), it.stack.max(1)))
                                                     .collect();
 
-                                                // LIVE ON-SCREEN BAG FIRST (zero stash scan / zero mid-raid F4 dependency!)
+                                                // LIVE ON-SCREEN BAG FIRST: strictly verified against `session_gen` & `<= 4s` freshness!
+                                                let mut bag_full_ext = false;
+                                                let mut partner_abs: Option<(ScreenRect, FocusPartnerKind)> = None;
+                                                let mut in_town = false;
                                                 let live_swap = live_bag_cache
                                                     .as_ref()
-                                                    .filter(|(ts, _, _, _, _)| {
-                                                        ts.elapsed() <= Duration::from_secs(8)
+                                                    .filter(|(ts, cgen, _, _, _, _, _)| {
+                                                        *cgen == session_gen
+                                                            && ts.elapsed() <= Duration::from_secs(4)
                                                     })
-                                                    .and_then(|(_, bcap, bused, brc, bslots)| {
+                                                    .and_then(|(_, _, stype, bcap, bused, brc, bslots)| {
+                                                        in_town = matches!(
+                                                            stype.as_str(),
+                                                            "stash_split" | "weapon_locker" | "shop"
+                                                        );
                                                         let mut hov_in_bag =
                                                             rects_overlap_px(rel_slot, *brc, 6);
                                                         let mut sl_inputs: Vec<LiveBagSlotInput> =
                                                             Vec::with_capacity(bslots.len() + 1);
                                                         let mut matched_hov_slot = false;
-                                                        for (src, sid, sqty) in bslots {
+                                                        for (sidx, (src, sid, sqty)) in
+                                                            bslots.iter().enumerate()
+                                                        {
                                                             let is_h =
                                                                 rects_overlap_px(rel_slot, *src, 8);
                                                             if is_h {
@@ -3554,6 +3820,7 @@ fn spawn_vision_worker_thread(
                                                                 matched_hov_slot = true;
                                                             }
                                                             sl_inputs.push(LiveBagSlotInput {
+                                                                slot_index: sidx,
                                                                 item_id: sid.clone(),
                                                                 qty: if is_h {
                                                                     hovered_qty
@@ -3569,12 +3836,15 @@ fn spawn_vision_worker_thread(
                                                         }
                                                         if hov_in_bag && !matched_hov_slot {
                                                             sl_inputs.push(LiveBagSlotInput {
+                                                                slot_index: bslots.len(),
                                                                 item_id: iid.clone(),
                                                                 qty: hovered_qty,
                                                                 max_stack: stack,
                                                                 is_hovered: true,
                                                             });
                                                         }
+                                                        bag_full_ext =
+                                                            *bcap > 0 && *bused >= *bcap && !hov_in_bag;
                                                         let ctx = LiveBagContext {
                                                             capacity: *bcap,
                                                             used: *bused,
@@ -3583,7 +3853,7 @@ fn spawn_vision_worker_thread(
                                                             hovered_max_stack: stack,
                                                             slots: sl_inputs,
                                                         };
-                                                        evaluate_live_bag_swap_lang(
+                                                        let verdict = evaluate_live_bag_swap_lang(
                                                             &ev,
                                                             &ctx,
                                                             &evals,
@@ -3594,10 +3864,45 @@ fn spawn_vision_worker_thread(
                                                                 )
                                                             },
                                                             &ui_lang,
-                                                        )
+                                                        );
+                                                        if bag_full_ext {
+                                                            if let Some(ref sv) = verdict {
+                                                                if sv.action == "swap" {
+                                                                    if let Some(ridx) = sv.replace_slot_index {
+                                                                        if let Some((rc, _, _)) = bslots.get(ridx) {
+                                                                            partner_abs = Some((
+                                                                                ScreenRect {
+                                                                                    x: bounds.x + rc.x,
+                                                                                    y: bounds.y + rc.y,
+                                                                                    w: rc.w,
+                                                                                    h: rc.h,
+                                                                                },
+                                                                                FocusPartnerKind::SwapCandidate,
+                                                                            ));
+                                                                        }
+                                                                    }
+                                                                } else if sv.action == "stack" {
+                                                                    if let Some(midx) = sv.merge_slot_index {
+                                                                        if let Some((rc, _, _)) = bslots.get(midx) {
+                                                                            partner_abs = Some((
+                                                                                ScreenRect {
+                                                                                    x: bounds.x + rc.x,
+                                                                                    y: bounds.y + rc.y,
+                                                                                    w: rc.w,
+                                                                                    h: rc.h,
+                                                                                },
+                                                                                FocusPartnerKind::StackTarget,
+                                                                            ));
+                                                                        }
+                                                                    }
+                                                                }
+                                                            }
+                                                        }
+                                                        verdict
                                                     });
 
                                                 let swap_ln = live_swap
+                                                    .clone()
                                                     .or_else(|| {
                                                         evaluate_full_bag_swap_lang(
                                                             &ev,
@@ -3620,6 +3925,10 @@ fn spawn_vision_worker_thread(
                                                     p_str,
                                                     slot_str,
                                                     swap_ln,
+                                                    live_swap,
+                                                    bag_full_ext,
+                                                    partner_abs,
+                                                    in_town,
                                                 )
                                             })
                                         };
@@ -3631,6 +3940,10 @@ fn spawn_vision_worker_thread(
                                             price_str,
                                             slot_val_str,
                                             swap_line,
+                                            live_swap,
+                                            bag_full_external,
+                                            partner_abs_slot,
+                                            in_town_stash,
                                         )) = eval_opt
                                         {
                                             hit_out = Some(HoverHitPayload {
@@ -3653,6 +3966,10 @@ fn spawn_vision_worker_thread(
                                                 price_str,
                                                 slot_val_str,
                                                 swap_line,
+                                                live_swap,
+                                                bag_full_external,
+                                                partner_abs_slot,
+                                                in_town_stash,
                                             });
                                         }
                                     }
@@ -3774,10 +4091,23 @@ pub fn spawn_native_overlay_thread(
             let mut hover_next_retry_at: Option<Instant> = None;
             let mut hover_shown_until: Option<Instant> = None;
             let mut hover_slot_screen: Option<ScreenRect> = None;
-            let mut hover_card_screen: Option<ScreenRect> = None;
+            let mut active_hover: Option<HoverHitPayload> = None;
+            let mut last_hover_render_sig: u64 = 0;
+            let mut hover_border_canvas = NativeCanvas::new(96, 96);
+            let mut hover_card_canvas = NativeCanvas::new(280, 48);
+            let mut swap_focus_canvas = NativeCanvas::new(96, 96);
+            let mut focus_mode_active = false;
+            let mut focus_grace_until: Option<Instant> = None;
 
             let mut hud_state_changed_at = Instant::now();
+            let mut first_run_guide_until: Option<Instant> = None;
+            let mut first_guide_persisted = cfg.first_guide_shown;
             let mut last_hud_sig: u64 = 0;
+            let mut last_toast_sig: u64 = 0;
+            let mut hotkey_canvas = NativeCanvas::new(420, 28);
+            let mut toast_canvas = NativeCanvas::new(320, 30);
+            let mut full_slot_canvas = NativeCanvas::new(256, 256);
+            let mut sticky_primary_compass_key: Option<String> = None;
             let mut was_overlay_active = false;
             let mut prev_cursor_vis = false;
             let mut toast_msg: Option<(String, String, Instant)> = None;
@@ -3928,9 +4258,15 @@ pub fn spawn_native_overlay_thread(
                         map_hover_rel_rect = None;
                         map_session_gen = map_session_gen.wrapping_add(1);
                         hover_shown_until = None;
-                        hover_card_screen = None;
+                        active_hover = None;
+                        last_hover_render_sig = 0;
+                        focus_mode_active = false;
+                        focus_grace_until = None;
+                        last_toast_sig = 0;
                         radial_center = None;
                         let _ = compositor.set_visible("radial_wheel", false);
+                        let _ = compositor.set_visible("swap_focus", false);
+                        let _ = compositor.set_visible("toast_hud", false);
                         if let Ok(mut tel) = shared.telemetry.lock() {
                             tel.compass_visible = false;
                             tel.full_slot_visible = false;
@@ -3938,6 +4274,8 @@ pub fn spawn_native_overlay_thread(
                             tel.map_visible = false;
                             tel.growth_visible = false;
                             tel.hotkey_hud_visible = false;
+                            tel.focus_mode_active = false;
+                            tel.toast_visible = false;
                         }
                     }
                     thread::sleep(Duration::from_millis(75));
@@ -3974,11 +4312,17 @@ pub fn spawn_native_overlay_thread(
                     }
                     if is_excl && !exclusive_warn_toasted {
                         exclusive_warn_toasted = true;
-                        last_hud_sig = 0;
+                        last_toast_sig = 0;
                         toast_msg = Some((
-                            "[화면 모드 팁] 독점 전체화면 감지 → [전체 창 화면] 설정 시 프레임 저하 0%!"
-                                .into(),
-                            "#FBBF24".into(),
+                            tr_hud(
+                                &cfg.ui_language,
+                                "! 독점 전체화면 감지 → [전체 창 화면] 설정 권장",
+                                "! Exclusive Fullscreen → Set Borderless Windowed",
+                                "! 检测到独占全屏 → 建议设为无边框窗口",
+                                "! 排他全画面検出 → ボーダーレス窓を推奨",
+                            )
+                            .into(),
+                            cfg.spec.theme.warning.clone(),
                             now + Duration::from_millis(6000),
                         ));
                     } else if !is_excl {
@@ -4396,211 +4740,14 @@ pub fn spawn_native_overlay_thread(
                             let still_near = get_cursor_screen_pos().is_some_and(|(cx, cy)| {
                                 (cx - cursor.0).abs() <= near_tol && (cy - cursor.1).abs() <= near_tol
                             });
-                            let ov_aff = if cfg.capture_visible {
-                                AffinityPolicy::None
-                            } else {
-                                AffinityPolicy::Exclude
-                            };
                             if still_near && is_system_cursor_showing() {
                                 if let Some(h) = hit {
-                                    let stroke_px = ((3.0 * ui_sc).round() as i32).clamp(3, 6);
-                                    let mut b_cv =
-                                        NativeCanvas::new(h.abs_slot.w, h.abs_slot.h);
-                                    b_cv.stroke_rect(
-                                        0,
-                                        0,
-                                        h.abs_slot.w,
-                                        h.abs_slot.h,
-                                        stroke_px,
-                                        Rgba::from_hex(&h.ev.color_hex, 248),
-                                    );
-                                    seq_gen += 1;
-                                    let _ = compositor.upsert_bgra_bytes(
-                                        "hover_border",
-                                        h.abs_slot,
-                                        252,
-                                        true,
-                                        ov_aff,
-                                        &b_cv.bgra,
-                                        seq_gen,
-                                    );
-
-                                    let _ = cfg.compact_verdict;
-                                    let c_sc = ui_sc.clamp(1.0, 1.75);
-                                    let has_swap = h.swap_line.is_some();
-                                    let cw = ((if has_swap { 446.0 } else { 376.0 }) * c_sc).round() as i32;
-                                    let ch = ((if has_swap { 112.0 } else { 92.0 }) * c_sc).round() as i32;
-                                    let pad = (10.0 * c_sc).round() as i32;
-                                    let f_head = (13.0 * c_sc).round() as i32;
-                                    let f_body = (11.0 * c_sc).round() as i32;
-                                    let panel_bg = match cfg.hover_skin.as_str() {
-                                        "glass" => Rgba::from_hex("#0D1B22", 214),
-                                        "parchment" => Rgba::from_hex("#1E1A14", 244),
-                                        _ => Rgba::from_hex("#081217", 242),
-                                    };
-                                    let mut c_cv = NativeCanvas::new(cw, ch);
-                                    c_cv.rounded_panel(
-                                        0,
-                                        0,
-                                        cw,
-                                        ch,
-                                        (7.0 * c_sc).round() as i32,
-                                        panel_bg,
-                                        Some((
-                                            Rgba::from_hex(&h.ev.color_hex, 245),
-                                            (2.0 * c_sc).round().clamp(2.0, 4.0) as i32,
-                                        )),
-                                    );
-                                    let head_prefix = if !h.badge_disp.is_empty() {
-                                        format!("[{}] {}", h.badge_disp, h.headline_disp)
-                                    } else {
-                                        h.headline_disp.clone()
-                                    };
-                                    c_cv.draw_text(
-                                        pad,
-                                        (7.0 * c_sc).round() as i32,
-                                        &head_prefix,
-                                        f_head,
-                                        true,
-                                        Rgba::from_hex(&h.ev.color_hex, 255),
-                                    );
-
-                                    let trader_part = if !h.ev.best_trader.is_empty() {
-                                        format!(" ({})", h.ev.best_trader)
-                                    } else {
-                                        String::new()
-                                    };
-                                    let ul = cfg.ui_language.as_str();
-                                    let mut tags_extra = Vec::new();
-                                    if h.ev.is_profession_needed && h.ev.tier != "profession" {
-                                        tags_extra.push(
-                                            tr_hud(ul, "[직 직업]", "[P Prof]", "[职 职业]", "[職 職業]").to_string()
-                                        );
-                                    }
-                                    if h.ev.is_cosmetic_needed && h.ev.tier != "cosmetic" {
-                                        tags_extra.push(
-                                            tr_hud(ul, "[스 외형]", "[S Skin]", "[皮 外观]", "[外 外見]").to_string()
-                                        );
-                                    }
-                                    if h.ev.future_quest_missing > 0 && h.ev.tier != "future_quest" {
-                                        tags_extra.push(format!(
-                                            "[{} +{}]",
-                                            tr_hud(ul, "미", "F", "后", "後"),
-                                            h.ev.future_quest_missing
-                                        ));
-                                    }
-                                    let extra_str = if tags_extra.is_empty() {
-                                        String::new()
-                                    } else {
-                                        format!(" · {}", tags_extra.join(" "))
-                                    };
-                                    let price_lbl = tr_hud(ul, "단가", "Price", "单价", "単価");
-                                    c_cv.draw_text(
-                                        pad,
-                                        (28.0 * c_sc).round() as i32,
-                                        &format!(
-                                            "{price_lbl} {}{}{}{}",
-                                            h.price_str, trader_part, h.slot_val_str, extra_str
-                                        ),
-                                        f_body,
-                                        true,
-                                        Rgba::from_hex("#7DD3FC", 245),
-                                    );
-
-                                    let unk_txt = tr_hud(ul, "미등록", "?", "未登记", "未登録");
-                                    let unit_sfx = tr_hud(ul, "개", "", "", "個");
-                                    let stash_txt = h
-                                        .ev
-                                        .stash_qty
-                                        .map(|v| format!("{v}{unit_sfx}"))
-                                        .unwrap_or_else(|| unk_txt.into());
-                                    let bag_txt = h
-                                        .ev
-                                        .bag_qty
-                                        .map(|v| format!("{v}{unit_sfx}"))
-                                        .unwrap_or_else(|| unk_txt.into());
-                                    let safe_txt = if h.ev.safe_pocket_qty > 0 {
-                                        format!(
-                                            " · {} {}{unit_sfx}",
-                                            tr_hud(ul, "금고", "Safe", "安全箱", "金庫"),
-                                            h.ev.safe_pocket_qty
-                                        )
-                                    } else {
-                                        String::new()
-                                    };
-                                    c_cv.draw_text(
-                                        pad,
-                                        (48.0 * c_sc).round() as i32,
-                                        &format!(
-                                            "{} {stash_txt} · {} {bag_txt}{safe_txt}",
-                                            tr_hud(ul, "창고", "Stash", "仓库", "倉庫"),
-                                            tr_hud(ul, "가방", "Bag", "背包", "バッグ")
-                                        ),
-                                        f_body,
-                                        false,
-                                        Rgba::from_hex("#D8E8EC", 238),
-                                    );
-
-                                    c_cv.draw_text(
-                                        pad,
-                                        (68.0 * c_sc).round() as i32,
-                                        &h.detail_disp,
-                                        f_body,
-                                        true,
-                                        Rgba::from_hex("#FFFFFF", 248),
-                                    );
-                                    if let Some((ref sw_txt, ref sw_col)) = h.swap_line {
-                                        c_cv.fill_rect(
-                                            pad,
-                                            (85.0 * c_sc).round() as i32,
-                                            cw - pad * 2,
-                                            1,
-                                            Rgba::from_hex("#334155", 170),
-                                        );
-                                        let short_sw: String = sw_txt.chars().take(46).collect();
-                                        c_cv.draw_text(
-                                            pad,
-                                            (90.0 * c_sc).round() as i32,
-                                            &short_sw,
-                                            f_body,
-                                            true,
-                                            Rgba::from_hex(sw_col, 250),
-                                        );
-                                    }
-
-                                    let card_x = h.panel_rect_abs.x.clamp(
-                                        bounds.x + 6,
-                                        bounds.x + bounds.w - cw - 6,
-                                    );
-                                    let card_y =
-                                        if h.panel_rect_abs.y - ch - 6 >= bounds.y + 6 {
-                                            h.panel_rect_abs.y - ch - 6
-                                        } else {
-                                            (h.panel_rect_abs.y + h.panel_rect_abs.h + 6)
-                                                .min(bounds.y + bounds.h - ch - 6)
-                                        };
-                                    let card_rc = ScreenRect {
-                                        x: card_x,
-                                        y: card_y,
-                                        w: cw,
-                                        h: ch,
-                                    };
-                                    seq_gen += 1;
-                                    let _ = compositor.upsert_bgra_bytes(
-                                        "hover_card",
-                                        card_rc,
-                                        250,
-                                        true,
-                                        ov_aff,
-                                        &c_cv.bgra,
-                                        seq_gen,
-                                    );
                                     hover_slot_screen = Some(h.abs_slot);
-                                    hover_card_screen = Some(card_rc);
                                     hover_shown_until = Some(now + Duration::from_secs(10));
                                     hover_miss_retries = 0;
                                     hover_next_retry_at = None;
-                                    last_full_draw_sig = 0;
+                                    active_hover = Some(h);
+                                    last_hover_render_sig = 0; // force immediate render on this tick
                                     if let Ok(mut tel) = shared.telemetry.lock() {
                                         tel.hover_visible = true;
                                         tel.hover_hits += 1;
@@ -4619,20 +4766,41 @@ pub fn spawn_native_overlay_thread(
                             Ok(qres) => {
                                 has_full_thumb = false;
                                 last_map_draw_sig = 0;
-                                last_hud_sig = 0;
-                                let tcol = if qres.ok { "#53F291" } else { "#FBBF24" };
-                                toast_msg = Some((
-                                    qres.status_message,
-                                    tcol.into(),
-                                    now + Duration::from_millis(4200),
-                                ));
+                                last_toast_sig = 0;
+                                if qres.ok {
+                                    let msg = match cfg.ui_language.as_str() {
+                                        "en" => format!("✓ Synced {} quests", qres.matched_count),
+                                        "zh" => format!("✓ 已同步 {} 个任务", qres.matched_count),
+                                        "ja" => format!("✓ クエスト{}件を同期", qres.matched_count),
+                                        _ => format!("✓ 퀘스트 {}건 동기화", qres.matched_count),
+                                    };
+                                    toast_msg = Some((
+                                        msg,
+                                        cfg.spec.theme.positive.clone(),
+                                        now + Duration::from_millis(1800),
+                                    ));
+                                } else {
+                                    let msg = tr_hud(
+                                        &cfg.ui_language,
+                                        "! 일지 또는 우측 추적기가 보이는 화면에서 F5를 눌러주세요",
+                                        "! Open Quest Journal or right tracker and press F5",
+                                        "! 请打开任务日志或右侧追踪栏后按 F5",
+                                        "! 日誌または右側トラッカーを開いて F5 を押してください",
+                                    )
+                                    .to_string();
+                                    toast_msg = Some((
+                                        msg,
+                                        cfg.spec.theme.warning.clone(),
+                                        now + Duration::from_millis(3800),
+                                    ));
+                                }
                             }
                             Err(e) => {
-                                last_hud_sig = 0;
+                                last_toast_sig = 0;
                                 toast_msg = Some((
-                                    format!("[F5 퀘스트] {e}"),
-                                    "#FBBF24".into(),
-                                    now + Duration::from_millis(3600),
+                                    format!("! {e}"),
+                                    cfg.spec.theme.danger.clone(),
+                                    now + Duration::from_millis(4200),
                                 ));
                             }
                         },
@@ -4669,12 +4837,57 @@ pub fn spawn_native_overlay_thread(
                                 growth_gen = growth_gen.wrapping_add(1);
                                 last_growth_draw_sig = 0;
                                 if bracket_pressed {
-                                    hud_state_changed_at = now;
-                                    last_hud_sig = 0;
+                                    last_toast_sig = 0;
+                                    let is_warn = res.screen_kind == "unknown"
+                                        || res.status_message.contains("보류")
+                                        || res.status_message.contains("미판독");
+                                    let short_msg = match res.screen_kind.as_str() {
+                                        "mastery_overview" | "mastery_branch" => tr_hud(
+                                            &cfg.ui_language,
+                                            "✓ 숙련 화면 동기화",
+                                            "✓ Mastery synced",
+                                            "✓ 熟练度已同步",
+                                            "✓ 熟練度を同期",
+                                        )
+                                        .to_string(),
+                                        "profession" if !is_warn => tr_hud(
+                                            &cfg.ui_language,
+                                            "✓ 직업 정보 동기화",
+                                            "✓ Professions synced",
+                                            "✓ 职业已同步",
+                                            "✓ 職業を同期",
+                                        )
+                                        .to_string(),
+                                        "cosmetic" if !is_warn => tr_hud(
+                                            &cfg.ui_language,
+                                            "✓ 외형 재료 동기화",
+                                            "✓ Cosmetics synced",
+                                            "✓ 外观材料已同步",
+                                            "✓ 外見素材を同期",
+                                        )
+                                        .to_string(),
+                                        "xp" if !is_warn => tr_hud(
+                                            &cfg.ui_language,
+                                            "✓ 레벨·경험치 동기화",
+                                            "✓ Level & XP synced",
+                                            "✓ 等级经验已同步",
+                                            "✓ レベル・EXP同期",
+                                        )
+                                        .to_string(),
+                                        _ => format!(
+                                            "{} {}",
+                                            if is_warn { "!" } else { "✓" },
+                                            res.status_message
+                                        ),
+                                    };
                                     toast_msg = Some((
-                                        format!("[[] {}", res.status_message),
-                                        "#53F291".into(),
-                                        now + Duration::from_millis(3800),
+                                        short_msg,
+                                        if is_warn {
+                                            cfg.spec.theme.warning.clone()
+                                        } else {
+                                            cfg.spec.theme.positive.clone()
+                                        },
+                                        now + Duration::from_millis(if is_warn { 3800 } else { 1800 }),
                                     ));
                                 }
                                 if let Ok(mut tel) = shared.telemetry.lock() {
@@ -4685,23 +4898,38 @@ pub fn spawn_native_overlay_thread(
                             }
                         }
                         VisionEvent::StashScanDone(res) => match res {
-                            Ok(msg) => {
+                            Ok((cand_cnt, pages_n, _full_msg)) => {
                                 if let Ok(mut tel) = shared.telemetry.lock() {
                                     tel.stash_scans += 1;
                                 }
-                                last_hud_sig = 0;
+                                last_toast_sig = 0;
+                                let msg = if pages_n > 1 {
+                                    match cfg.ui_language.as_str() {
+                                        "en" => format!("✓ Scanned {cand_cnt} items ({pages_n}p)"),
+                                        "zh" => format!("✓ 已扫描 {cand_cnt} 种 ({pages_n}页)"),
+                                        "ja" => format!("✓ {cand_cnt}種スキャン ({pages_n}P)"),
+                                        _ => format!("✓ 창고 {cand_cnt}종 스캔 ({pages_n}P 누적)"),
+                                    }
+                                } else {
+                                    match cfg.ui_language.as_str() {
+                                        "en" => format!("✓ Scanned {cand_cnt} items"),
+                                        "zh" => format!("✓ 已扫描 {cand_cnt} 种物品"),
+                                        "ja" => format!("✓ {cand_cnt}種スキャン完了"),
+                                        _ => format!("✓ 창고 {cand_cnt}종 스캔"),
+                                    }
+                                };
                                 toast_msg = Some((
                                     msg,
-                                    "#53F291".into(),
-                                    now + Duration::from_millis(4500),
+                                    cfg.spec.theme.positive.clone(),
+                                    now + Duration::from_millis(1800),
                                 ));
                             }
                             Err(e) => {
-                                last_hud_sig = 0;
+                                last_toast_sig = 0;
                                 toast_msg = Some((
-                                    format!("[F4] {e}"),
-                                    "#FBBF24".into(),
-                                    now + Duration::from_millis(3600),
+                                    format!("! {e}"),
+                                    cfg.spec.theme.warning.clone(),
+                                    now + Duration::from_millis(4000),
                                 ));
                             }
                         },
@@ -4747,7 +4975,12 @@ pub fn spawn_native_overlay_thread(
                             let rsig = radial_selected.map(|s| s as u64 + 1).unwrap_or(0);
                             if rsig != last_radial_sig {
                                 last_radial_sig = rsig;
-                                let rcv = render_radial_wheel_canvas(radial_selected, r_sc, &cfg.ui_language);
+                                let rcv = render_radial_wheel_canvas(
+                                    radial_selected,
+                                    r_sc,
+                                    &cfg.ui_language,
+                                    &cfg.spec.theme,
+                                );
                                 let rsz = rcv.width;
                                 let rhalf = rsz / 2;
                                 seq_gen += 1;
@@ -4792,16 +5025,9 @@ pub fn spawn_native_overlay_thread(
                         }
                     }
 
-                    // `F5` (`VK_F5`) or Radial Sector 1: Non-blocking `<10ms` Quest Journal / Tracker Auto-Sync
+                    // `F5` (`VK_F5`) or Radial Sector 1: Non-blocking `<10ms` Quest Journal / Tracker Auto-Sync (`Silent by Default` until result!)
                     if (keys.pressed(VK_F5) && !alt_down) || radial_action == Some(1) {
-                        hud_state_changed_at = now;
-                        last_hud_sig = 0;
                         if !busy.action.swap(true, Ordering::AcqRel) {
-                            toast_msg = Some((
-                                "[F5] 일지 · 우측 추적기 퀘스트 스캔 중...".into(),
-                                "#38BDF8".into(),
-                                now + Duration::from_millis(3200),
-                            ));
                             let _ = action_tx.send(ActionJob::QuestSync);
                             let _ = notify_tx.send(());
                         }
@@ -4818,15 +5044,6 @@ pub fn spawn_native_overlay_thread(
                     if bracket_pressed || auto_rescan_due {
                         if !busy.action.swap(true, Ordering::AcqRel) {
                             pending_growth_rescan_at = None;
-                            if bracket_pressed && active_growth_scan.is_none() {
-                                hud_state_changed_at = now;
-                                last_hud_sig = 0;
-                                toast_msg = Some((
-                                    "[[] 숙련 · 성장 · 외형 화면 스캔 중...".into(),
-                                    "#38BDF8".into(),
-                                    now + Duration::from_millis(2400),
-                                ));
-                            }
                             let _ = action_tx.send(ActionJob::GrowthScan {
                                 bounds,
                                 shift_down,
@@ -4843,39 +5060,37 @@ pub fn spawn_native_overlay_thread(
                         || radial_action == Some(3)
                         || radial_action == Some(5)
                     {
-                        hud_state_changed_at = now;
-                        last_hud_sig = 0;
                         if shift_down || radial_action == Some(5) {
                             let res = store.lock().unwrap().commit_stash_sync();
+                            last_toast_sig = 0;
                             match res {
                                 Ok(val) => {
                                     let cnt = val
                                         .get("applied_count")
                                         .and_then(Value::as_u64)
                                         .unwrap_or(0);
+                                    let msg = match cfg.ui_language.as_str() {
+                                        "en" => format!("✓ Saved {cnt} items to stock"),
+                                        "zh" => format!("✓ 已写入 {cnt} 种库存"),
+                                        "ja" => format!("✓ 在庫{cnt}種を反映"),
+                                        _ => format!("✓ 재고 {cnt}종 반영"),
+                                    };
                                     toast_msg = Some((
-                                        format!(
-                                            "[Shift+F4] 재고 {cnt}종 DB 반영 완료 (웹에서 1클릭 되돌리기 가능)"
-                                        ),
-                                        "#53F291".into(),
-                                        now + Duration::from_millis(4000),
+                                        msg,
+                                        cfg.spec.theme.positive.clone(),
+                                        now + Duration::from_millis(1800),
                                     ));
                                     has_full_thumb = false;
                                 }
                                 Err(e) => {
                                     toast_msg = Some((
-                                        format!("[Shift+F4] {e}"),
-                                        "#FBBF24".into(),
-                                        now + Duration::from_millis(3600),
+                                        format!("! {e}"),
+                                        cfg.spec.theme.warning.clone(),
+                                        now + Duration::from_millis(4000),
                                     ));
                                 }
                             }
                         } else if !busy.action.swap(true, Ordering::AcqRel) {
-                            toast_msg = Some((
-                                "[F4] 창고 · 무기함 · 소지품 격자 스캔 중...".into(),
-                                "#38BDF8".into(),
-                                now + Duration::from_millis(2600),
-                            ));
                             let _ = action_tx.send(ActionJob::StashScan);
                             let _ = notify_tx.send(());
                         }
@@ -4883,8 +5098,6 @@ pub fn spawn_native_overlay_thread(
 
                     // `Alt + ]`: Toggle Map Auto-Open Mode; `]` or Radial Sector 2: `<10ms` Manual Map Pin Toggle
                     if keys.pressed(VK_OEM_6) || radial_action == Some(2) {
-                        hud_state_changed_at = now;
-                        last_hud_sig = 0;
                         if alt_down && radial_action.is_none() {
                             let next_auto = !shared.map_auto_open.load(Ordering::Relaxed);
                             shared.map_auto_open.store(next_auto, Ordering::Relaxed);
@@ -4899,15 +5112,29 @@ pub fn spawn_native_overlay_thread(
                                 tel.map_auto_open = next_auto;
                             }
                             manual_map_muted = false;
+                            last_toast_sig = 0;
                             toast_msg = Some((
                                 if next_auto {
-                                    "[Alt+]] 지도 펼침 자동 감지: 켜짐 (M 키 지도 열면 핀 자동 표시)"
-                                        .into()
+                                    tr_hud(
+                                        &cfg.ui_language,
+                                        "✓ 지도 자동 표시 켜짐",
+                                        "✓ Auto-Map ON",
+                                        "✓ 地图自动显示已开",
+                                        "✓ マップ自動表示 ON",
+                                    )
+                                    .into()
                                 } else {
-                                    "[Alt+]] 지도 수동 모드 (] 키로 직접 토글)".into()
+                                    tr_hud(
+                                        &cfg.ui_language,
+                                        "지도 수동 모드 (] 키 토글)",
+                                        "Manual Map Mode (] toggle)",
+                                        "地图手动模式 (] 切换)",
+                                        "マップ手動モード (] 切替)",
+                                    )
+                                    .into()
                                 },
-                                "#38BDF8".into(),
-                                now + Duration::from_millis(3200),
+                                cfg.spec.theme.secondary_text.clone(),
+                                now + Duration::from_millis(1800),
                             ));
                         } else {
                             let next_map = !shared.map_visible.load(Ordering::Relaxed);
@@ -5246,7 +5473,10 @@ pub fn spawn_native_overlay_thread(
                         pending_growth_rescan_at = None;
                         hover_shown_until = None;
                         hover_slot_screen = None;
-                        hover_card_screen = None;
+                        active_hover = None;
+                        last_hover_render_sig = 0;
+                        focus_mode_active = false;
+                        focus_grace_until = None;
                         cached_slot_marks.clear();
                         empty_grid_streak = 0;
                         empty_marks_streak = 0;
@@ -5266,6 +5496,7 @@ pub fn spawn_native_overlay_thread(
                         let _ = compositor.set_visible("full_slot", false);
                         let _ = compositor.set_visible("hover_border", false);
                         let _ = compositor.set_visible("hover_card", false);
+                        let _ = compositor.set_visible("swap_focus", false);
                     }
                     if keys.pressed(VK_M) {
                         active_growth_scan = None;
@@ -5306,7 +5537,10 @@ pub fn spawn_native_overlay_thread(
                         pending_growth_rescan_at = None;
                         hover_shown_until = None;
                         hover_slot_screen = None;
-                        hover_card_screen = None;
+                        active_hover = None;
+                        last_hover_render_sig = 0;
+                        focus_mode_active = false;
+                        focus_grace_until = None;
                         cached_slot_marks.clear();
                         empty_grid_streak = 0;
                         empty_marks_streak = 0;
@@ -5318,10 +5552,11 @@ pub fn spawn_native_overlay_thread(
                         let _ = compositor.set_visible("full_slot", false);
                         let _ = compositor.set_visible("hover_border", false);
                         let _ = compositor.set_visible("hover_card", false);
+                        let _ = compositor.set_visible("swap_focus", false);
                     }
                     // Instant ghost-border dismiss on W/A/S/D movement when inventory overlays are up,
                     // followed by a single transparent verification re-scan (160ms later) if still open!
-                    if (!cached_slot_marks.is_empty() || hover_shown_until.is_some())
+                    if (!cached_slot_marks.is_empty() || hover_shown_until.is_some() || focus_mode_active)
                         && (keys.pressed(VK_W)
                             || keys.pressed(VK_A)
                             || keys.pressed(VK_S)
@@ -5329,7 +5564,10 @@ pub fn spawn_native_overlay_thread(
                     {
                         hover_shown_until = None;
                         hover_slot_screen = None;
-                        hover_card_screen = None;
+                        active_hover = None;
+                        last_hover_render_sig = 0;
+                        focus_mode_active = false;
+                        focus_grace_until = None;
                         cached_slot_marks.clear();
                         empty_grid_streak = 0;
                         empty_marks_streak = 0;
@@ -5340,6 +5578,7 @@ pub fn spawn_native_overlay_thread(
                         let _ = compositor.set_visible("full_slot", false);
                         let _ = compositor.set_visible("hover_border", false);
                         let _ = compositor.set_visible("hover_card", false);
+                        let _ = compositor.set_visible("swap_focus", false);
                     }
                 } else if radial_center.is_some() {
                     radial_center = None;
@@ -5406,14 +5645,22 @@ pub fn spawn_native_overlay_thread(
                     map_session_gen = map_session_gen.wrapping_add(1);
                     last_compass_visual_key = None;
                     hover_shown_until = None;
+                    active_hover = None;
+                    last_hover_render_sig = 0;
+                    focus_mode_active = false;
+                    focus_grace_until = None;
+                    last_toast_sig = 0;
                     if let Ok(mut tel) = shared.telemetry.lock() {
                         tel.master_enabled = shared.master_enabled.load(Ordering::Relaxed);
                         tel.hud_diag_mode = diag_mode;
+                        tel.ux_preset = cfg.ux_preset.clone();
                         tel.compass_visible = false;
                         tel.full_slot_visible = false;
                         tel.hover_visible = false;
                         tel.map_visible = false;
                         tel.hotkey_hud_visible = false;
+                        tel.focus_mode_active = false;
+                        tel.toast_visible = false;
                     }
                     thread::sleep(Duration::from_millis(50));
                     continue;
@@ -5433,7 +5680,10 @@ pub fn spawn_native_overlay_thread(
                         manual_map_muted = false;
                         hover_shown_until = None;
                         hover_slot_screen = None;
-                        hover_card_screen = None;
+                        active_hover = None;
+                        last_hover_render_sig = 0;
+                        focus_mode_active = false;
+                        focus_grace_until = None;
                         cached_slot_marks.clear();
                         empty_grid_streak = 0;
                         empty_marks_streak = 0;
@@ -5444,13 +5694,14 @@ pub fn spawn_native_overlay_thread(
                         let _ = compositor.set_visible("full_slot", false);
                         let _ = compositor.set_visible("hover_border", false);
                         let _ = compositor.set_visible("hover_card", false);
+                        let _ = compositor.set_visible("swap_focus", false);
                     }
                 }
                 prev_cursor_vis = cursor_vis;
 
                 if toast_msg.as_ref().is_some_and(|(_, _, exp)| now >= *exp) {
                     toast_msg = None;
-                    last_hud_sig = 0;
+                    last_toast_sig = 0;
                 }
 
                 // ------------------------------------------------------------------
@@ -5522,124 +5773,194 @@ pub fn spawn_native_overlay_thread(
                 let map_vis = shared.map_visible.load(Ordering::Relaxed);
 
                 // ------------------------------------------------------------------
-                // 1. Configurable Corner Non-Intrusive Hotkey & Toast HUD (auto-hides in 3D combat!)
+                // 1A. Decoupled System Notification Toast HUD (`toast_hud` — works even when shortcut bar is hidden!)
+                //     Zero program name, zero character name/level, auto-sized 1-line Game-Native pill.
                 // ------------------------------------------------------------------
+                let hud_sc = compute_ui_scale(bounds.w, bounds.h, &cfg.spec.vision).clamp(1.0, 1.75);
+                let cr_hud = ((cfg.spec.theme.corner_radius_px as f32) * hud_sc)
+                    .round()
+                    .clamp(2.0, 6.0) as i32;
+                if let Some((ref tmsg, ref tcol, _)) = toast_msg {
+                    let thash = tmsg
+                        .bytes()
+                        .fold(tmsg.len() as u64, |acc, b| acc.wrapping_mul(131) ^ b as u64)
+                        ^ (bounds.w as u64);
+                    if thash != last_toast_sig {
+                        last_toast_sig = thash;
+                        let tf = (12.0 * hud_sc).round() as i32;
+                        let max_tw = (bounds.w - 48).max(160);
+                        let clean_msg =
+                            truncate_text_to_px(&mut glyph_cache, tmsg, tf, true, max_tw - 24);
+                        let (tw, th) = glyph_cache.measure(&clean_msg, tf, true);
+                        let pw = (tw + (20.0 * hud_sc).round() as i32).clamp(96, max_tw);
+                        let ph = ((26.0 * hud_sc).round() as i32).max(th + 10);
+                        toast_canvas.resize_or_clear(pw, ph);
+                        toast_canvas.rounded_panel(
+                            0,
+                            0,
+                            pw,
+                            ph,
+                            cr_hud,
+                            Rgba::from_hex(&cfg.spec.theme.background, 236),
+                            Some((Rgba::from_hex(tcol, 210), 1)),
+                        );
+                        glyph_cache.draw_outlined(
+                            &mut toast_canvas,
+                            (pw - tw) / 2,
+                            (ph - th) / 2,
+                            &clean_msg,
+                            tf,
+                            true,
+                            Rgba::from_hex(tcol, 250),
+                            Rgba::from_hex(&cfg.spec.theme.text_outline, 220),
+                        );
+                        let (tx, ty) = match cfg.hud_corner.as_str() {
+                            "top_right" => {
+                                (bounds.x + (bounds.w - pw - 14).max(14), bounds.y + 14)
+                            }
+                            "bottom_left" => {
+                                (bounds.x + 14, bounds.y + (bounds.h - ph - 14).max(14))
+                            }
+                            "bottom_right" => (
+                                bounds.x + (bounds.w - pw - 14).max(14),
+                                bounds.y + (bounds.h - ph - 14).max(14),
+                            ),
+                            _ => (bounds.x + 14, bounds.y + 14),
+                        };
+                        seq_gen += 1;
+                        let _ = compositor.upsert_bgra_bytes(
+                            "toast_hud",
+                            ScreenRect {
+                                x: tx,
+                                y: ty,
+                                w: pw,
+                                h: ph,
+                            },
+                            244,
+                            true,
+                            AffinityPolicy::AutoDisjoint,
+                            &toast_canvas.bgra,
+                            seq_gen,
+                        );
+                    }
+                    if let Ok(mut tel) = shared.telemetry.lock() {
+                        tel.toast_visible = true;
+                    }
+                } else {
+                    let _ = compositor.set_visible("toast_hud", false);
+                    last_toast_sig = 0;
+                    if let Ok(mut tel) = shared.telemetry.lock() {
+                        tel.toast_visible = false;
+                    }
+                }
+
+                // ------------------------------------------------------------------
+                // 1B. Minimalist Shortcut Reference Guide (`hotkey_hud`):
+                //     - Hidden by default during normal gameplay (`Silent by Default`)
+                //     - First-ever run (`!first_guide_persisted`): 10s welcome hint once, then persisted & hidden
+                //     - Hold Help Key (`Alt + /` or `F1`): visible while held
+                //     - Detailed/Explicit opt-in (`cfg.hotkey_hud_enabled`): slim 1-line bar in 2D UI only
+                // ------------------------------------------------------------------
+                if !first_guide_persisted && !cfg.first_guide_shown {
+                    if first_run_guide_until.is_none() {
+                        first_run_guide_until = Some(now + Duration::from_secs(10));
+                    } else if first_run_guide_until.is_some_and(|u| now >= u) {
+                        first_guide_persisted = true;
+                        first_run_guide_until = None;
+                        if let Ok(st) = store.try_lock() {
+                            st.set_setting("overlay.first_guide_shown.v1", "1");
+                            cfg.first_guide_shown = true;
+                        }
+                    }
+                }
+                let help_held = win_state.game_foreground
+                    && is_help_hold_active(&keys, &cfg.help_hold_key);
+                let first_guide_active = first_run_guide_until.is_some_and(|u| now < u);
                 let elapsed_since_change = now.duration_since(hud_state_changed_at).as_secs();
-                let auto_hide_3d = cfg.hud_corner == "off"
-                    || (toast_msg.is_none()
-                        && !cursor_vis
-                        && !map_vis
-                        && cfg.hud_collapse_sec > 0
-                        && elapsed_since_change >= cfg.hud_collapse_sec.saturating_add(6));
-                if auto_hide_3d {
+                let explicit_bar_active = cfg.hotkey_hud_enabled
+                    && cursor_vis
+                    && !map_vis
+                    && active_growth_scan.is_none()
+                    && (cfg.hud_collapse_sec == 0 || elapsed_since_change < cfg.hud_collapse_sec.saturating_add(4));
+                let show_shortcut_guide = help_held || first_guide_active || explicit_bar_active;
+                if !show_shortcut_guide {
                     let _ = compositor.set_visible("hotkey_hud", false);
                     last_hud_sig = 0;
                     if let Ok(mut tel) = shared.telemetry.lock() {
                         tel.hotkey_hud_visible = false;
+                        tel.ux_preset = cfg.ux_preset.clone();
                     }
                 } else {
                     if let Ok(mut tel) = shared.telemetry.lock() {
                         tel.master_enabled = true;
                         tel.hotkey_hud_visible = true;
                         tel.map_visible = map_vis;
+                        tel.ux_preset = cfg.ux_preset.clone();
                     }
-                    let collapsed = toast_msg.is_none()
-                        && cfg.hud_collapse_sec > 0
-                        && elapsed_since_change >= cfg.hud_collapse_sec;
-                    let toast_hash = toast_msg
-                        .as_ref()
-                        .map(|(m, _, _)| {
-                            m.bytes()
-                                .fold(m.len() as u64, |acc, b| acc.wrapping_mul(131) ^ b as u64)
-                        })
-                        .unwrap_or(0);
+                    let toast_offset_y = if toast_msg.is_some() {
+                        (32.0 * hud_sc).round() as i32
+                    } else {
+                        0
+                    };
                     let corner_hash = cfg
                         .hud_corner
                         .bytes()
                         .fold(0u64, |acc, b| acc.wrapping_mul(31) + b as u64);
-                    let hud_sig = (toast_hash << 16)
-                        ^ (corner_hash << 24)
+                    let hud_sig = (corner_hash << 24)
                         ^ ((cfg.hud_alpha as u64) << 12)
-                        | (u64::from(auto_map_on) << 10)
-                        | (u64::from(collapsed) << 8)
-                        | (u64::from(map_vis) << 4)
-                        | u64::from(cursor_vis);
+                        ^ ((toast_offset_y as u64) << 4)
+                        ^ u64::from(help_held)
+                        ^ (u64::from(first_guide_active) << 1);
                     if hud_sig != last_hud_sig {
                         last_hud_sig = hud_sig;
-                        let (hw, hh) = if toast_msg.is_some() {
-                            (556, 56)
-                        } else if collapsed {
-                            (416, 26)
-                        } else {
-                            (500, 52)
-                        };
-                        let border_hex = toast_msg
-                            .as_ref()
-                            .map(|(_, c, _)| c.as_str())
-                            .unwrap_or("#53F291");
-                        let mut cv = NativeCanvas::new(hw, hh);
-                        cv.rounded_panel(
+                        let guide_txt = tr_hud(
+                            &cfg.ui_language,
+                            "F5 퀘스트 · F4 창고(Shift+F4 반영) · M 지도 · [ 성장 · \\ 휠 · Alt 상세 · F6 숨김",
+                            "F5 Quests · F4 Stash(Shift+F4 Save) · M Map · [ Growth · \\ Wheel · Alt Detail · F6 Hide",
+                            "F5 任务 · F4 仓库(Shift+F4 保存) · M 地图 · [ 成长 · \\ 轮盘 · Alt 详情 · F6 隐藏",
+                            "F5 クエスト · F4 倉庫(Shift+F4 反映) · M 地図 · [ 成長 · \\ ホイール · Alt 詳細 · F6 非表示",
+                        );
+                        let gf = (11.0 * hud_sc).round() as i32;
+                        let max_gw = (bounds.w - 36).max(200);
+                        let clean_g =
+                            truncate_text_to_px(&mut glyph_cache, guide_txt, gf, false, max_gw - 20);
+                        let (tw, th) = glyph_cache.measure(&clean_g, gf, false);
+                        let hw = (tw + (18.0 * hud_sc).round() as i32).clamp(160, max_gw);
+                        let hh = ((24.0 * hud_sc).round() as i32).max(th + 8);
+                        hotkey_canvas.resize_or_clear(hw, hh);
+                        hotkey_canvas.rounded_panel(
                             0,
                             0,
                             hw,
                             hh,
-                            6,
-                            Rgba::from_hex("#091318", cfg.hud_alpha),
-                            Some((Rgba::from_hex(border_hex, 175), 1)),
+                            cr_hud,
+                            Rgba::from_hex(&cfg.spec.theme.background, cfg.hud_alpha.max(196)),
+                            Some((Rgba::from_hex(&cfg.spec.theme.border, 195), 1)),
                         );
-                        if let Some((ref tmsg, ref tcol, _)) = toast_msg {
-                            cv.draw_text(
-                                10,
-                                6,
-                                &format!("PlayAssistant Native · {}", cfg.profile_tag),
-                                11,
-                                true,
-                                Rgba::from_hex("#94A3B8", 225),
-                            );
-                            cv.draw_text(10, 27, tmsg, 12, true, Rgba::from_hex(tcol, 250));
-                        } else if collapsed {
-                            cv.draw_text(
-                                10,
-                                5,
-                                "F6 숨김 · F4 창고 · F5 퀘스트 · [ 숙련/외형 · ] 지도 · \\ 라디얼",
-                                11,
-                                false,
-                                Rgba::from_hex("#D7E8EC", 215),
-                            );
-                        } else {
-                            let map_mode = if auto_map_on { "자동" } else { "수동" };
-                            cv.draw_text(
-                                10,
-                                6,
-                                &format!(
-                                    "PlayAssistant Native · {} · 지도({map_mode})",
-                                    cfg.profile_tag
-                                ),
-                                12,
-                                true,
-                                Rgba::from_hex("#53F291", 240),
-                            );
-                            cv.draw_text(
-                                10,
-                                27,
-                                "F6 숨김 · F4 창고 · F5 퀘스트 · [ 숙련/외형 · ] 지도 · 휠클릭/Alt+X/Del 핑",
-                                11,
-                                false,
-                                Rgba::from_hex("#E6F3F7", 225),
-                            );
-                        }
+                        glyph_cache.draw_outlined(
+                            &mut hotkey_canvas,
+                            (hw - tw) / 2,
+                            (hh - th) / 2,
+                            &clean_g,
+                            gf,
+                            false,
+                            Rgba::from_hex(&cfg.spec.theme.secondary_text, 240),
+                            Rgba::from_hex(&cfg.spec.theme.text_outline, 210),
+                        );
                         let (hx, hy) = match cfg.hud_corner.as_str() {
-                            "top_right" => {
-                                (bounds.x + (bounds.w - hw - 14).max(14), bounds.y + 14)
-                            }
-                            "bottom_left" => {
-                                (bounds.x + 14, bounds.y + (bounds.h - hh - 14).max(14))
-                            }
+                            "top_right" => (
+                                bounds.x + (bounds.w - hw - 14).max(14),
+                                bounds.y + 14 + toast_offset_y,
+                            ),
+                            "bottom_left" => (
+                                bounds.x + 14,
+                                bounds.y + (bounds.h - hh - 14 - toast_offset_y).max(14),
+                            ),
                             "bottom_right" => (
                                 bounds.x + (bounds.w - hw - 14).max(14),
-                                bounds.y + (bounds.h - hh - 14).max(14),
+                                bounds.y + (bounds.h - hh - 14 - toast_offset_y).max(14),
                             ),
-                            _ => (bounds.x + 14, bounds.y + 14),
+                            _ => (bounds.x + 14, bounds.y + 14 + toast_offset_y),
                         };
                         seq_gen += 1;
                         let _ = compositor.upsert_bgra_bytes(
@@ -5653,7 +5974,7 @@ pub fn spawn_native_overlay_thread(
                             236,
                             true,
                             AffinityPolicy::AutoDisjoint,
-                            &cv.bgra,
+                            &hotkey_canvas.bgra,
                             seq_gen,
                         );
                     }
@@ -5664,7 +5985,6 @@ pub fn spawn_native_overlay_thread(
                 //    GlyphMaskCache + Zero-Upload MoveLayer Drag + Separate Hover Card)
                 // ------------------------------------------------------------------
                 if map_vis {
-                    // Keep `hotkey_hud` at `WDA_NONE(0)` too: zero protected surfaces on Monitor 1!
                     compositor.set_capture_rois(Vec::new());
                     let _ = compositor.set_visible("compass_hud", false);
                     compass_layer_shown = false;
@@ -5673,6 +5993,7 @@ pub fn spawn_native_overlay_thread(
                     let _ = compositor.set_visible("full_slot", false);
                     let _ = compositor.set_visible("hover_border", false);
                     let _ = compositor.set_visible("hover_card", false);
+                    let _ = compositor.set_visible("swap_focus", false);
 
                     let cursor_rel =
                         get_cursor_screen_pos().map(|(cx, cy)| (cx - bounds.x, cy - bounds.y));
@@ -6545,12 +6866,15 @@ pub fn spawn_native_overlay_thread(
                     let _ = compositor.set_visible("full_slot", false);
                     let _ = compositor.set_visible("hover_border", false);
                     let _ = compositor.set_visible("hover_card", false);
+                    let _ = compositor.set_visible("swap_focus", false);
                     active_growth_scan = None;
                     growth_shown_until = None;
                     pending_growth_rescan_at = None;
                     last_growth_draw_sig = 0;
                     hover_shown_until = None;
-                    hover_card_screen = None;
+                    active_hover = None;
+                    focus_mode_active = false;
+                    focus_grace_until = None;
                     cached_slot_marks.clear();
                     empty_grid_streak = 0;
                     last_full_draw_sig = 0;
@@ -6667,12 +6991,13 @@ pub fn spawn_native_overlay_thread(
                         let lane_gap = (6.0 * c_sc).round() as i32;
                         let row0_y = chev_h + 1;
                         let row1_y = row0_y + pill_h + lane_gap;
-                        let (marker_lanes, two_lanes) =
+                        let (marker_lanes, raw_two_lanes) =
                             if cfg.player_pos_known && !cfg.compass_markers.is_empty() {
                                 assign_compass_lanes(&cfg.compass_markers)
                             } else {
                                 (Vec::new(), false)
                             };
+                        let two_lanes = raw_two_lanes && !cfg.compass_primary_only;
                         let hud_h = if two_lanes {
                             ((72.0 * s_factor).round() as i32)
                                 .max(row1_y + pill_h + (4.0 * c_sc).round() as i32)
@@ -6731,6 +7056,7 @@ pub fn spawn_native_overlay_thread(
                             // Never render unreliable center pills; once transient top-right `"M-지도확인필요"`
                             // finishes, hide cleanly (`0` DWM planes) until confirmed!
                             center_pill_text = None;
+                            sticky_primary_compass_key = None;
                         } else {
                             let pos_age_min = cfg
                                 .player_pos_observed_epoch
@@ -6745,56 +7071,178 @@ pub fn spawn_native_overlay_thread(
                             } else {
                                 String::new()
                             };
-                            for (item, lane_idx) in
-                                cfg.compass_markers.iter().zip(marker_lanes.iter().copied())
-                            {
-                                let li = (lane_idx as usize).min(1);
-                                let delta = shortest_angle_delta(item.bearing_deg, cur_deg);
-                                let dist_str = if item.is_farm_zone {
-                                    format!("~{}m{age_sfx}", item.meters)
-                                } else {
-                                    format!("{}m{age_sfx}", item.meters)
-                                };
-                                if delta.abs() <= 72.0 {
-                                    // Smooth 1px horizontal resolution driven by zero-upload DComp `SetOffsetX2`!
-                                    let px = (cx as f32 + delta * px_per_deg).round() as i32;
-                                    let aligned = delta.abs() <= 6.0;
-                                    let pill = format!("{} {dist_str}", item.label);
-                                    lane_visible[li].push((
-                                        px,
-                                        aligned,
-                                        pill,
-                                        item.color_hex.clone(),
-                                    ));
-                                } else if delta < -72.0 {
-                                    let abs_d = delta.abs();
-                                    if lane_left_edge[li]
-                                        .as_ref()
-                                        .is_none_or(|(prev_d, _, _)| abs_d < *prev_d)
-                                    {
-                                        lane_left_edge[li] = Some((
-                                            abs_d,
-                                            format!("◀ {} {dist_str}", item.label),
-                                            item.color_hex.clone(),
-                                        ));
+
+                            if cfg.compass_primary_only {
+                                // Minimal & Smart Compass Mode (`Section 7`):
+                                // - Stabilize 1 primary target with hysteresis (no frame-to-frame flipping!)
+                                // - Primary target (+ center-gazed non-overlapping target in Smart mode) shows name & distance
+                                // - Remaining waypoints render as tiny non-competing diamond ticks (`•` / `◇`)
+                                // - Co-directional markers (`<= 5.5°` / `< 18px`) merge cleanly (`+N`) with 0 box collisions!
+                                let prim_idx = select_stabilized_primary_compass_index(
+                                    &cfg.compass_markers,
+                                    cur_deg,
+                                    sticky_primary_compass_key.as_deref(),
+                                );
+                                sticky_primary_compass_key = prim_idx
+                                    .and_then(|i| cfg.compass_markers.get(i))
+                                    .map(|m| m.target_key.clone());
+
+                                if let Some(p_i) = prim_idx {
+                                    let p_item = &cfg.compass_markers[p_i];
+                                    let p_delta = shortest_angle_delta(p_item.bearing_deg, cur_deg);
+                                    let p_dist = if p_item.is_farm_zone {
+                                        format!("~{}m{age_sfx}", p_item.meters)
+                                    } else {
+                                        format!("{}m{age_sfx}", p_item.meters)
+                                    };
+                                    // Count co-directional secondary markers clustered right beside primary (`<= 5.5°`)
+                                    let mut co_clustered = 0usize;
+                                    for (idx, m) in cfg.compass_markers.iter().enumerate() {
+                                        if idx != p_i
+                                            && shortest_angle_delta(m.bearing_deg, p_item.bearing_deg).abs()
+                                                <= 5.5
+                                        {
+                                            co_clustered += 1;
+                                        }
                                     }
-                                } else {
-                                    let abs_d = delta.abs();
-                                    if lane_right_edge[li]
-                                        .as_ref()
-                                        .is_none_or(|(prev_d, _, _)| abs_d < *prev_d)
-                                    {
-                                        lane_right_edge[li] = Some((
-                                            abs_d,
-                                            format!("{} {dist_str} ▶", item.label),
+                                    let cluster_sfx = if co_clustered > 0 {
+                                        format!(" (+{co_clustered})")
+                                    } else {
+                                        String::new()
+                                    };
+                                    let p_px_opt = if p_delta.abs() <= 72.0 {
+                                        let px = (cx as f32 + p_delta * px_per_deg).round() as i32;
+                                        let aligned = p_delta.abs() <= 6.0;
+                                        let pill = format!("{} {p_dist}{cluster_sfx}", p_item.label);
+                                        lane_visible[0].push((
+                                            px,
+                                            aligned,
+                                            pill,
+                                            p_item.color_hex.clone(),
+                                        ));
+                                        Some(px)
+                                    } else if p_delta < -72.0 {
+                                        lane_left_edge[0] = Some((
+                                            p_delta.abs(),
+                                            format!("◀ {} {p_dist}", p_item.label),
+                                            p_item.color_hex.clone(),
+                                        ));
+                                        None
+                                    } else {
+                                        lane_right_edge[0] = Some((
+                                            p_delta.abs(),
+                                            format!("{} {p_dist} ▶", p_item.label),
+                                            p_item.color_hex.clone(),
+                                        ));
+                                        None
+                                    };
+
+                                    let allow_gaze_reveal =
+                                        !cfg.ux_preset.eq_ignore_ascii_case("minimal");
+                                    let min_dot_sep = (18.0 * c_sc).round() as i32;
+                                    let min_pill_sep = (108.0 * c_sc).round() as i32;
+                                    let mut dot_xs: Vec<i32> = Vec::new();
+                                    let mut gaze_revealed = false;
+                                    for (idx, item) in cfg.compass_markers.iter().enumerate() {
+                                        if idx == p_i {
+                                            continue;
+                                        }
+                                        if shortest_angle_delta(item.bearing_deg, p_item.bearing_deg).abs()
+                                            <= 5.5
+                                        {
+                                            continue;
+                                        }
+                                        let delta = shortest_angle_delta(item.bearing_deg, cur_deg);
+                                        if delta.abs() > 72.0 {
+                                            continue;
+                                        }
+                                        let px = (cx as f32 + delta * px_per_deg).round() as i32;
+                                        let far_from_primary =
+                                            p_px_opt.is_none_or(|ppx| (px - ppx).abs() >= min_pill_sep);
+                                        if allow_gaze_reveal
+                                            && !gaze_revealed
+                                            && delta.abs() <= 7.0
+                                            && far_from_primary
+                                        {
+                                            gaze_revealed = true;
+                                            let dist_str = if item.is_farm_zone {
+                                                format!("~{}m{age_sfx}", item.meters)
+                                            } else {
+                                                format!("{}m{age_sfx}", item.meters)
+                                            };
+                                            lane_visible[0].push((
+                                                px,
+                                                true,
+                                                format!("{} {dist_str}", item.label),
+                                                item.color_hex.clone(),
+                                            ));
+                                        } else if p_px_opt
+                                            .is_none_or(|ppx| (px - ppx).abs() >= (min_pill_sep / 2))
+                                            && dot_xs.iter().all(|&dx| (px - dx).abs() >= min_dot_sep)
+                                        {
+                                            dot_xs.push(px);
+                                            lane_visible[0].push((
+                                                px,
+                                                false,
+                                                "•".to_string(),
+                                                item.color_hex.clone(),
+                                            ));
+                                        }
+                                    }
+                                    lane_visible[0].sort_by_key(|(_, aligned, pill, _)| {
+                                        (pill != "•", *aligned)
+                                    });
+                                }
+                            } else {
+                                for (item, lane_idx) in
+                                    cfg.compass_markers.iter().zip(marker_lanes.iter().copied())
+                                {
+                                    let li = (lane_idx as usize).min(1);
+                                    let delta = shortest_angle_delta(item.bearing_deg, cur_deg);
+                                    let dist_str = if item.is_farm_zone {
+                                        format!("~{}m{age_sfx}", item.meters)
+                                    } else {
+                                        format!("{}m{age_sfx}", item.meters)
+                                    };
+                                    if delta.abs() <= 72.0 {
+                                        let px = (cx as f32 + delta * px_per_deg).round() as i32;
+                                        let aligned = delta.abs() <= 6.0;
+                                        let pill = format!("{} {dist_str}", item.label);
+                                        lane_visible[li].push((
+                                            px,
+                                            aligned,
+                                            pill,
                                             item.color_hex.clone(),
                                         ));
+                                    } else if delta < -72.0 {
+                                        let abs_d = delta.abs();
+                                        if lane_left_edge[li]
+                                            .as_ref()
+                                            .is_none_or(|(prev_d, _, _)| abs_d < *prev_d)
+                                        {
+                                            lane_left_edge[li] = Some((
+                                                abs_d,
+                                                format!("◀ {} {dist_str}", item.label),
+                                                item.color_hex.clone(),
+                                            ));
+                                        }
+                                    } else {
+                                        let abs_d = delta.abs();
+                                        if lane_right_edge[li]
+                                            .as_ref()
+                                            .is_none_or(|(prev_d, _, _)| abs_d < *prev_d)
+                                        {
+                                            lane_right_edge[li] = Some((
+                                                abs_d,
+                                                format!("{} {dist_str} ▶", item.label),
+                                                item.color_hex.clone(),
+                                            ));
+                                        }
                                     }
                                 }
-                            }
-                            // Draw aligned markers last so target-locked pills always stay crisp on top
-                            for lv in &mut lane_visible {
-                                lv.sort_by_key(|(_, aligned, _, _)| *aligned);
+                                for lv in &mut lane_visible {
+                                    lv.sort_by_key(|(_, aligned, _, _)| *aligned);
+                                }
                             }
                         }
 
@@ -6823,9 +7271,10 @@ pub fn spawn_native_overlay_thread(
                         // Pass `255` on normal frames to hit `dcomp.rs` zero-copy fast path (0 CPU pixel scaling loop!)
                         let compass_alpha: u8 = if is_stale_heading { 172 } else { 255 };
                         let mut visual_key = format!(
-                            "{strip_x}:{hud_y}:{hud_w}:{hud_h}:{compass_alpha}:{}:{}:{}:",
+                            "{strip_x}:{hud_y}:{hud_w}:{hud_h}:{compass_alpha}:{}:{}:{}:{}:",
                             cfg.compass_filter.mode_key(),
                             u8::from(two_lanes),
+                            u8::from(cfg.compass_primary_only),
                             top_right_notice.unwrap_or(""),
                         );
                         if let Some(ref ctxt) = center_pill_text {
@@ -6882,11 +7331,10 @@ pub fn spawn_native_overlay_thread(
                             continue;
                         }
 
-                        // Zero-Upload DirectComposition Sprite Tree (`v4.8.4`):
-                        // Builds tiny translation-invariant per-pill sprite descriptors; `present_sprites`
-                        // invokes the CPU rasterizer ONLY on VRAM cache miss (typically once per marker) and
-                        // moves all pills at 60 FPS via pure GPU `IDCompositionVisual::SetOffsetX2` + `Commit()`
-                        // (`0` `D3D11 UpdateSubresource`, `0` `IDXGISwapChain::Present()` during camera motion!).
+                        let two_lanes_eff = two_lanes;
+                        let cr_comp = ((cfg.spec.theme.corner_radius_px as f32) * c_sc)
+                            .round()
+                            .clamp(2.0, 5.0) as i32;
                         let t_render = Instant::now();
                         enum CompassSpriteSpec<'a> {
                             Center {
@@ -6898,6 +7346,9 @@ pub fn spawn_native_overlay_thread(
                             },
                             Edge {
                                 text: &'a str,
+                                color_hex: &'a str,
+                            },
+                            SecondaryDot {
                                 color_hex: &'a str,
                             },
                             Marker {
@@ -6934,16 +7385,7 @@ pub fn spawn_native_overlay_thread(
                             let (tw, _) = glyph_cache.measure(txt, f_pill, true);
                             let pw = (tw + (16.0 * c_sc).round() as i32).min(hud_w - 4).max(16);
                             let x0 = (cx - pw / 2).clamp(2, (hud_w - pw - 2).max(2));
-                            let bcol = if !cfg.player_pos_known && cfg.has_any_map_targets {
-                                "#FBBF24"
-                            } else {
-                                match cfg.compass_filter.mode_key() {
-                                    "pings" => "#FF4757",
-                                    "story" => "#53F291",
-                                    "daily" => "#53B4FF",
-                                    _ => "#38BDF8",
-                                }
-                            };
+                            let bcol = cfg.spec.theme.warning.as_str();
                             let key = format!("c:{stale_tag}:{bcol}:{txt}");
                             placements.push(SpritePlacement {
                                 key: key.clone(),
@@ -6960,7 +7402,7 @@ pub fn spawn_native_overlay_thread(
                                 },
                             );
                         } else {
-                            let lane_count = if two_lanes { 2 } else { 1 };
+                            let lane_count = if two_lanes_eff { 2 } else { 1 };
                             for li in 0..lane_count {
                                 let ly = if li == 0 { row0_y } else { row1_y };
                                 if let Some((_, ref lp, ref lcol)) = lane_left_edge[li] {
@@ -7008,6 +7450,35 @@ pub fn spawn_native_overlay_thread(
                                 }
                                 let mut dup_counts: HashMap<String, u8> = HashMap::new();
                                 for (px, aligned, pill, col_hex) in &lane_visible[li] {
+                                    if pill == "•" {
+                                        let dw = ((14.0 * c_sc).round() as i32).max(12);
+                                        let dh = ((18.0 * c_sc).round() as i32).max(14);
+                                        let x0 = (*px - dw / 2).clamp(2, (hud_w - dw - 2).max(2));
+                                        let base_k = format!("dot:{stale_tag}:{col_hex}");
+                                        let dup_i = dup_counts
+                                            .entry(base_k.clone())
+                                            .and_modify(|c| *c = c.saturating_add(1))
+                                            .or_insert(0);
+                                        let key = if *dup_i == 0 {
+                                            base_k
+                                        } else {
+                                            format!("{base_k}#{}", *dup_i)
+                                        };
+                                        placements.push(SpritePlacement {
+                                            key: key.clone(),
+                                            x: x0,
+                                            y: 1,
+                                            w: dw,
+                                            h: dh,
+                                        });
+                                        sprite_specs.insert(
+                                            key,
+                                            CompassSpriteSpec::SecondaryDot {
+                                                color_hex: col_hex.as_str(),
+                                            },
+                                        );
+                                        continue;
+                                    }
                                     let (tw, _) = glyph_cache.measure(pill, f_pill, *aligned);
                                     let pw = (tw + (12.0 * c_sc).round() as i32)
                                         .min(hud_w - 4)
@@ -7019,8 +7490,9 @@ pub fn spawn_native_overlay_thread(
                                         ((row1_y - tick_h).max(0), tick_h + pill_h)
                                     };
                                     let base_k = format!(
-                                        "m:{li}:{}:{stale_tag}:{col_hex}:{pill}",
-                                        u8::from(*aligned)
+                                        "m:{li}:{}:{}:{stale_tag}:{col_hex}:{pill}",
+                                        u8::from(*aligned),
+                                        u8::from(cfg.compass_primary_only)
                                     );
                                     let dup_i = dup_counts
                                         .entry(base_k.clone())
@@ -7051,6 +7523,11 @@ pub fn spawn_native_overlay_thread(
                             }
                         }
 
+                        let theme_bg = cfg.spec.theme.background.as_str();
+                        let theme_pri = cfg.spec.theme.primary_text.as_str();
+                        let theme_warn = cfg.spec.theme.warning.as_str();
+                        let theme_out = cfg.spec.theme.text_outline.as_str();
+                        let boxless_non_aligned = cfg.compass_primary_only;
                         let mut render_cpu_us = t_render.elapsed().as_micros() as u64;
                         let t_sub = Instant::now();
                         let sub_res = compositor.present_sprites(
@@ -7077,9 +7554,9 @@ pub fn spawn_native_overlay_thread(
                                                 0,
                                                 sw,
                                                 sh,
-                                                (5.0 * c_sc).round() as i32,
-                                                Rgba::from_hex("#091217", 182),
-                                                Some((Rgba::from_hex(border_hex, 175), 1)),
+                                                cr_comp,
+                                                Rgba::from_hex(theme_bg, 192),
+                                                Some((Rgba::from_hex(border_hex, 185), 1)),
                                             );
                                             glyph_cache.draw(
                                                 &mut compass_sprite_canvas,
@@ -7088,54 +7565,68 @@ pub fn spawn_native_overlay_thread(
                                                 text,
                                                 f_pill,
                                                 true,
-                                                Rgba::from_hex("#E6F3F7", 238),
+                                                Rgba::from_hex(theme_pri, 244),
                                             );
                                         }
                                         CompassSpriteSpec::TopRightNotice { text } => {
-                                            // Text-only minimalist warning (`"M-지도확인필요"`): zero box/panel clutter!
                                             let (tw, th) = glyph_cache.measure(text, f_edge, true);
                                             let tx = ((sw - tw) / 2).max(1);
                                             let ty = ((sh - th) / 2).max(1);
-                                            for &(ox, oy) in &[(-1, 0), (1, 0), (0, -1), (0, 1)] {
-                                                glyph_cache.draw(
-                                                    &mut compass_sprite_canvas,
-                                                    tx + ox,
-                                                    ty + oy,
-                                                    text,
-                                                    f_edge,
-                                                    true,
-                                                    Rgba::from_hex("#050A0E", 225),
-                                                );
-                                            }
-                                            glyph_cache.draw(
+                                            glyph_cache.draw_outlined(
                                                 &mut compass_sprite_canvas,
                                                 tx,
                                                 ty,
                                                 text,
                                                 f_edge,
                                                 true,
-                                                Rgba::from_hex("#FBBF24", 248),
+                                                Rgba::from_hex(theme_warn, 248),
+                                                Rgba::from_hex(theme_out, 232),
                                             );
                                         }
                                         CompassSpriteSpec::Edge { text, color_hex } => {
                                             let (tw, th) = glyph_cache.measure(text, f_edge, true);
-                                            compass_sprite_canvas.rounded_panel(
-                                                0,
-                                                0,
-                                                sw,
-                                                sh,
-                                                (4.0 * c_sc).round() as i32,
-                                                Rgba::from_hex("#091217", 188),
-                                                Some((Rgba::from_hex(color_hex, 200), 1)),
-                                            );
-                                            glyph_cache.draw(
-                                                &mut compass_sprite_canvas,
-                                                (sw - tw) / 2,
-                                                (sh - th) / 2,
-                                                text,
-                                                f_edge,
-                                                true,
-                                                Rgba::from_hex(color_hex, 240),
+                                            if boxless_non_aligned {
+                                                glyph_cache.draw_outlined(
+                                                    &mut compass_sprite_canvas,
+                                                    ((sw - tw) / 2).max(1),
+                                                    ((sh - th) / 2).max(1),
+                                                    text,
+                                                    f_edge,
+                                                    true,
+                                                    Rgba::from_hex(color_hex, 244),
+                                                    Rgba::from_hex(theme_out, 228),
+                                                );
+                                            } else {
+                                                compass_sprite_canvas.rounded_panel(
+                                                    0,
+                                                    0,
+                                                    sw,
+                                                    sh,
+                                                    cr_comp,
+                                                    Rgba::from_hex(theme_bg, 194),
+                                                    Some((Rgba::from_hex(color_hex, 190), 1)),
+                                                );
+                                                glyph_cache.draw(
+                                                    &mut compass_sprite_canvas,
+                                                    (sw - tw) / 2,
+                                                    (sh - th) / 2,
+                                                    text,
+                                                    f_edge,
+                                                    true,
+                                                    Rgba::from_hex(color_hex, 244),
+                                                );
+                                            }
+                                        }
+                                        CompassSpriteSpec::SecondaryDot { color_hex } => {
+                                            let dcx = sw / 2;
+                                            let dcy = (sh / 2).max(4);
+                                            let dr = ((3.5 * c_sc).round() as i32).clamp(3, 6);
+                                            compass_sprite_canvas.draw_diamond_marker(
+                                                dcx,
+                                                dcy,
+                                                dr,
+                                                Rgba::from_hex(color_hex, 226),
+                                                Some(Rgba::from_hex(theme_out, 220)),
                                             );
                                         }
                                         CompassSpriteSpec::Marker {
@@ -7151,7 +7642,7 @@ pub fn spawn_native_overlay_thread(
                                                     (sw / 2).clamp(4, (sw - 5).max(4)),
                                                     1,
                                                     chev_h,
-                                                    Rgba::from_hex(color_hex, 240),
+                                                    Rgba::from_hex(color_hex, 238),
                                                     aligned,
                                                 );
                                                 row0_y
@@ -7164,38 +7655,52 @@ pub fn spawn_native_overlay_thread(
                                                     tick_h,
                                                     Rgba::from_hex(
                                                         color_hex,
-                                                        if aligned { 245 } else { 190 },
+                                                        if aligned { 242 } else { 190 },
                                                     ),
                                                 );
                                                 tick_h
                                             };
-                                            compass_sprite_canvas.rounded_panel(
-                                                0,
-                                                pill_y,
-                                                sw,
-                                                pill_h,
-                                                (5.0 * c_sc).round() as i32,
-                                                Rgba::from_hex(
-                                                    if aligned { "#0D1F18" } else { "#091217" },
-                                                    205,
-                                                ),
-                                                Some((
+                                            if boxless_non_aligned && !aligned {
+                                                glyph_cache.draw_outlined(
+                                                    &mut compass_sprite_canvas,
+                                                    ((sw - tw) / 2).max(1),
+                                                    pill_y + ((pill_h - th) / 2).max(1),
+                                                    text,
+                                                    f_pill,
+                                                    false,
+                                                    Rgba::from_hex(theme_pri, 240),
+                                                    Rgba::from_hex(theme_out, 228),
+                                                );
+                                            } else {
+                                                compass_sprite_canvas.rounded_panel(
+                                                    0,
+                                                    pill_y,
+                                                    sw,
+                                                    pill_h,
+                                                    cr_comp,
                                                     Rgba::from_hex(
-                                                        color_hex,
-                                                        if aligned { 245 } else { 180 },
+                                                        theme_bg,
+                                                        if aligned { 216 } else { 192 },
                                                     ),
-                                                    if aligned { 2 } else { 1 },
-                                                )),
-                                            );
-                                            glyph_cache.draw(
-                                                &mut compass_sprite_canvas,
-                                                (sw - tw) / 2,
-                                                pill_y + (pill_h - th) / 2,
-                                                text,
-                                                f_pill,
-                                                aligned,
-                                                Rgba::from_hex("#FFFFFF", 245),
-                                            );
+                                                    Some((
+                                                        Rgba::from_hex(
+                                                            color_hex,
+                                                            if aligned { 228 } else { 165 },
+                                                        ),
+                                                        1,
+                                                    )),
+                                                );
+                                                glyph_cache.draw_outlined(
+                                                    &mut compass_sprite_canvas,
+                                                    (sw - tw) / 2,
+                                                    pill_y + (pill_h - th) / 2,
+                                                    text,
+                                                    f_pill,
+                                                    aligned,
+                                                    Rgba::from_hex(theme_pri, 248),
+                                                    Rgba::from_hex(theme_out, 195),
+                                                );
+                                            }
                                         }
                                     }
                                 }
@@ -7286,6 +7791,8 @@ pub fn spawn_native_overlay_thread(
                     let _ = compositor.set_visible("full_slot", false);
                     let _ = compositor.set_visible("hover_border", false);
                     let _ = compositor.set_visible("hover_card", false);
+                    let _ = compositor.set_visible("swap_focus", false);
+                    let _ = compositor.set_visible("hotkey_hud", false);
                     let cursor_rel =
                         get_cursor_screen_pos().map(|(cx, cy)| (cx - bounds.x, cy - bounds.y));
                     let hov_br_sig: u64 = if gs.screen_kind == "mastery_overview" {
@@ -7303,14 +7810,23 @@ pub fn spawn_native_overlay_thread(
                     } else {
                         0
                     };
+                    let det_growth = cfg.ux_preset.eq_ignore_ascii_case("detailed");
                     let g_sig = ((gs.screen_kind.len() as u64) << 32)
                         ^ ((growth_gen & 0xFFFF) << 16)
                         ^ ((cfg.mastery_alpha as u64) << 8)
+                        ^ (u64::from(det_growth) << 6)
                         ^ hov_br_sig
                         ^ 0xA500_0000_0000_0000;
                     if g_sig != last_growth_draw_sig {
                         last_growth_draw_sig = g_sig;
-                        let cv = render_growth_scan_canvas(gs, bounds.w, bounds.h, cursor_rel);
+                        let cv = render_growth_scan_canvas(
+                            gs,
+                            bounds.w,
+                            bounds.h,
+                            cursor_rel,
+                            &cfg.spec.theme,
+                            det_growth,
+                        );
                         seq_gen += 1;
                         let _ = compositor.upsert_bgra_bytes(
                             "growth_scan",
@@ -7332,9 +7848,7 @@ pub fn spawn_native_overlay_thread(
                     let _ = compositor.set_visible("growth_scan", false);
                 }
 
-                // (A) Schedule Non-Blocking Full-Slot Priority Border & Badge Scan
-                // Only scan while system cursor is visible (2D UI open); if a Tab/Esc/WASD dismiss
-                // armed a transparent verification scan, wait for that quiet window first!
+                // (A) Schedule Non-Blocking Full-Slot Priority Indicator Scan
                 let verify_ready = match pending_full_verify_at {
                     Some(t) if now < t => false,
                     Some(_) => {
@@ -7352,6 +7866,9 @@ pub fn spawn_native_overlay_thread(
                     let _ = probe_tx.send(ProbeJob::FullSlot {
                         bounds,
                         spec: cfg.spec.clone(),
+                        slot_display_mode: cfg.slot_display_mode.clone(),
+                        track_prof_slots: cfg.track_prof_slots,
+                        track_cosmetic_slots: cfg.track_cosmetic_slots,
                         future_alpha: cfg.future_alpha,
                         prev_thumb: has_full_thumb.then_some(last_full_thumb),
                         session_gen: full_slot_session_gen,
@@ -7359,102 +7876,186 @@ pub fn spawn_native_overlay_thread(
                     let _ = notify_tx.send(());
                 }
 
-                let hover_sig = hover_card_screen
-                    .map(|r| ((r.x as u64 & 0xFFF) << 12) | (r.y as u64 & 0xFFF))
-                    .unwrap_or(0xFFFFFF);
+                // Expire Full-Bag Focus Mode anti-flicker grace window once cursor settles outside external slots:
+                // Restores `"full_slot"` via pure Win32 `SW_SHOW` (`0` canvas allocation, `0` GPU bytes uploaded!).
+                if active_hover.is_none()
+                    && focus_mode_active
+                    && focus_grace_until.is_none_or(|u| now >= u)
+                {
+                    focus_mode_active = false;
+                    focus_grace_until = None;
+                    let _ = compositor.set_visible("swap_focus", false);
+                    if let Ok(mut tel) = shared.telemetry.lock() {
+                        tel.focus_mode_active = false;
+                    }
+                }
+
+                // Tight Bounding-Box `full_slot` Renderer (`Section 12`):
+                // - Decoupled from `hover_card_screen` so moving hover across slots NEVER triggers full-screen uploads!
+                // - Allocates/reuses `full_slot_canvas` strictly over the tight union bbox of drawn corner marks!
+                // - In Full-Bag Focus Mode (`focus_mode_active`), calls `set_visible("full_slot", false)` with `0` bytes uploaded!
+                let fs_sc =
+                    compute_ui_scale(bounds.w, bounds.h, &cfg.spec.vision).clamp(1.0, 1.75);
                 let mut marks_hash: u64 = 0xcbf29ce484222325;
                 for mk in &cached_slot_marks {
-                    marks_hash ^= ((mk.rect.x as u64) << 16) ^ (mk.rect.y as u64);
+                    marks_hash ^= ((mk.rect.x as u64) << 16)
+                        ^ (mk.rect.y as u64)
+                        ^ ((mk.style as u64) << 40);
                     marks_hash = marks_hash.wrapping_mul(0x100000001b3);
                     for b in mk.tag.as_bytes() {
                         marks_hash ^= *b as u64;
                         marks_hash = marks_hash.wrapping_mul(0x100000001b3);
                     }
                 }
+                let tip_hash: u64 = cached_tip_rect
+                    .map(|tr| ((tr.x as u64 & 0xFFF) << 12) | (tr.y as u64 & 0xFFF))
+                    .unwrap_or(0x7FFFFF);
                 let full_sig = marks_hash
                     ^ ((cached_slot_marks.len() as u64) << 32)
                     ^ ((cfg.future_alpha as u64) << 24)
-                    ^ hover_sig;
-                if cached_slot_marks.is_empty() {
+                    ^ tip_hash;
+
+                if focus_mode_active || cached_slot_marks.is_empty() {
                     let _ = compositor.set_visible("full_slot", false);
                     if let Ok(mut tel) = shared.telemetry.lock() {
                         tel.full_slot_visible = false;
-                        tel.full_slot_marks = 0;
-                    }
-                } else if full_sig != last_full_draw_sig {
-                    last_full_draw_sig = full_sig;
-                    let fs_sc =
-                        compute_ui_scale(bounds.w, bounds.h, &cfg.spec.vision).clamp(1.0, 1.75);
-                    let stroke_w = (2.0 * fs_sc).round().clamp(2.0, 4.0) as i32;
-                    let tag_font = (10.0 * fs_sc).round() as i32;
-                    let tag_ph = (16.0 * fs_sc).round() as i32;
-                    let tag_pad = (3.0 * fs_sc).round() as i32;
-                    let mut cv = NativeCanvas::new(bounds.w, bounds.h);
-                    for mk in &cached_slot_marks {
-                        let abs_rc = ScreenRect {
-                            x: bounds.x + mk.rect.x,
-                            y: bounds.y + mk.rect.y,
-                            w: mk.rect.w,
-                            h: mk.rect.h,
-                        };
-                        if hover_card_screen.is_some_and(|hc| rects_overlap_px(abs_rc, hc, 2)) {
-                            continue;
-                        }
-                        if cached_tip_rect.is_some_and(|tr| rects_overlap_px(mk.rect, tr, 4)) {
-                            continue;
-                        }
-                        let col = Rgba::from_hex(&mk.color_hex, mk.alpha);
-                        cv.stroke_rect(
-                            mk.rect.x + 1,
-                            mk.rect.y + 1,
-                            mk.rect.w - 2,
-                            mk.rect.h - 2,
-                            stroke_w,
-                            col,
-                        );
-                        let (tw, th) = NativeCanvas::measure_text(&mk.tag, tag_font, true);
-                        let pw = (tw + (8.0 * fs_sc).round() as i32)
-                            .max((18.0 * fs_sc).round() as i32);
-                        let bg_a = ((mk.alpha as u16 * 225) / 255).clamp(70, 232) as u8;
-                        cv.rounded_panel(
-                            mk.rect.x + tag_pad,
-                            mk.rect.y + tag_pad,
-                            pw,
-                            tag_ph,
-                            (3.0 * fs_sc).round() as i32,
-                            Rgba::from_hex("#0C161B", bg_a),
-                            Some((col, 1)),
-                        );
-                        cv.draw_text(
-                            mk.rect.x + tag_pad + (pw - tw) / 2,
-                            mk.rect.y + tag_pad + (tag_ph - th) / 2,
-                            &mk.tag,
-                            tag_font,
-                            true,
-                            col,
-                        );
-                    }
-                    seq_gen += 1;
-                    let _ = compositor.upsert_bgra_bytes(
-                        "full_slot",
-                        bounds,
-                        255,
-                        true,
-                        if cfg.capture_visible {
-                            AffinityPolicy::None
+                        tel.full_slot_marks = if focus_mode_active {
+                            0
                         } else {
-                            AffinityPolicy::Exclude
-                        },
-                        &cv.bgra,
-                        seq_gen,
-                    );
-                    if let Ok(mut tel) = shared.telemetry.lock() {
-                        tel.full_slot_visible = true;
-                        tel.full_slot_marks = cached_slot_marks.len();
+                            cached_slot_marks.len()
+                        };
+                        tel.focus_mode_active = focus_mode_active;
                     }
+                } else if let Some(tight_rel) = compute_tight_marks_bbox(
+                    &cached_slot_marks,
+                    fs_sc,
+                    cached_tip_rect,
+                    bounds.w,
+                    bounds.h,
+                ) {
+                    if full_sig != last_full_draw_sig {
+                        last_full_draw_sig = full_sig;
+                        full_slot_canvas.resize_or_clear(tight_rel.w, tight_rel.h);
+                        let stroke_w = (2.0 * fs_sc).round().clamp(2.0, 3.0) as i32;
+                        let corner_arm = (11.0 * fs_sc).round().clamp(9.0, 20.0) as i32;
+                        let lock_sz = (9.0 * fs_sc).round().clamp(8.0, 15.0) as i32;
+                        let tag_font = (10.0 * fs_sc).round() as i32;
+                        let tag_ph = (15.0 * fs_sc).round() as i32;
+                        let pad = (3.0 * fs_sc).round().max(2.0) as i32;
+                        let out_col = Rgba::from_hex(&cfg.spec.theme.text_outline, 232);
+                        let cr_tag = ((cfg.spec.theme.corner_radius_px as f32) * fs_sc)
+                            .round()
+                            .clamp(2.0, 4.0) as i32;
+
+                        for mk in &cached_slot_marks {
+                            if cached_tip_rect.is_some_and(|tr| rects_overlap_px(mk.rect, tr, 4)) {
+                                continue;
+                            }
+                            let lx = mk.rect.x - tight_rel.x;
+                            let ly = mk.rect.y - tight_rel.y;
+                            let col = Rgba::from_hex(&mk.color_hex, mk.alpha);
+                            match mk.style {
+                                SlotMarkerStyle::CornerAcquire => {
+                                    full_slot_canvas.draw_corner_acquire(
+                                        lx + pad,
+                                        ly + pad,
+                                        corner_arm,
+                                        stroke_w,
+                                        col,
+                                        out_col,
+                                    );
+                                }
+                                SlotMarkerStyle::CornerVerify => {
+                                    full_slot_canvas.draw_corner_verify(
+                                        lx + pad,
+                                        ly + pad,
+                                        corner_arm,
+                                        stroke_w,
+                                        col,
+                                        out_col,
+                                    );
+                                }
+                                SlotMarkerStyle::CornerLock => {
+                                    full_slot_canvas.draw_corner_lock(
+                                        lx + pad,
+                                        ly + pad,
+                                        lock_sz,
+                                        col,
+                                        out_col,
+                                    );
+                                }
+                                SlotMarkerStyle::DetailedFrame => {
+                                    full_slot_canvas.stroke_rect(
+                                        lx + 1,
+                                        ly + 1,
+                                        mk.rect.w - 2,
+                                        mk.rect.h - 2,
+                                        (stroke_w - 1).max(1),
+                                        col,
+                                    );
+                                    let (tw, th) = glyph_cache.measure(&mk.tag, tag_font, true);
+                                    let pw = (tw + (6.0 * fs_sc).round() as i32)
+                                        .max((16.0 * fs_sc).round() as i32);
+                                    full_slot_canvas.rounded_panel(
+                                        lx + pad,
+                                        ly + pad,
+                                        pw,
+                                        tag_ph,
+                                        cr_tag,
+                                        Rgba::from_hex(&cfg.spec.theme.background, 214),
+                                        Some((col, 1)),
+                                    );
+                                    glyph_cache.draw(
+                                        &mut full_slot_canvas,
+                                        lx + pad + (pw - tw) / 2,
+                                        ly + pad + (tag_ph - th) / 2,
+                                        &mk.tag,
+                                        tag_font,
+                                        true,
+                                        col,
+                                    );
+                                }
+                            }
+                        }
+                        let tight_abs = ScreenRect {
+                            x: bounds.x + tight_rel.x,
+                            y: bounds.y + tight_rel.y,
+                            w: tight_rel.w,
+                            h: tight_rel.h,
+                        };
+                        let up_bytes = full_slot_canvas.bgra.len() as u64;
+                        seq_gen += 1;
+                        let _ = compositor.upsert_bgra_bytes(
+                            "full_slot",
+                            tight_abs,
+                            255,
+                            true,
+                            if cfg.capture_visible {
+                                AffinityPolicy::None
+                            } else {
+                                AffinityPolicy::Exclude
+                            },
+                            &full_slot_canvas.bgra,
+                            seq_gen,
+                        );
+                        if let Ok(mut tel) = shared.telemetry.lock() {
+                            tel.full_slot_visible = true;
+                            tel.full_slot_marks = cached_slot_marks.len();
+                            tel.full_slot_uploads += 1;
+                            tel.full_slot_upload_bytes += up_bytes;
+                        }
+                    } else {
+                        let _ = compositor.set_visible("full_slot", true);
+                        if let Ok(mut tel) = shared.telemetry.lock() {
+                            tel.full_slot_visible = true;
+                            tel.full_slot_marks = cached_slot_marks.len();
+                        }
+                    }
+                } else {
+                    let _ = compositor.set_visible("full_slot", false);
                 }
 
-                // (B) Non-Blocking Mouse Hover Dwell (`0.22s`, strictly inside game client bounds!)
+                // (B) Non-Blocking Mouse Hover Dwell (`0.22s`), Compact 1~2 Line Card, Hold-to-Detail & Full-Bag Focus Mode!
                 if let Some((cx, cy)) = get_cursor_screen_pos() {
                     let cursor_in_bounds = cx >= bounds.x
                         && cx < bounds.x + bounds.w
@@ -7469,13 +8070,487 @@ pub fn spawn_native_overlay_thread(
                         if !inside || now >= until {
                             hover_shown_until = None;
                             hover_slot_screen = None;
-                            hover_card_screen = None;
-                            last_full_draw_sig = 0;
+                            active_hover = None;
+                            last_hover_render_sig = 0;
                             let _ = compositor.set_visible("hover_border", false);
                             let _ = compositor.set_visible("hover_card", false);
+                            let _ = compositor.set_visible("swap_focus", false);
+                            if focus_mode_active {
+                                // Anti-flicker 260ms grace window while sweeping across adjacent crate slots!
+                                focus_grace_until = Some(now + Duration::from_millis(260));
+                            }
                             if let Ok(mut tel) = shared.telemetry.lock() {
                                 tel.hover_visible = false;
                             }
+                        }
+                    }
+
+                    // Live re-render of `active_hover` (initial resolve OR instant Hold-Detail Key toggle — 0 capture, 0 OCR!)
+                    if let Some(ref h) = active_hover {
+                        let detail_held = win_state.game_foreground
+                            && is_detail_hold_active(&keys, &cfg.detail_hold_key);
+                        let show_detailed = detail_held
+                            || cfg.hover_density.eq_ignore_ascii_case("detailed")
+                            || !cfg.compact_verdict;
+                        let is_focus = cfg.focus_mode_enabled && h.bag_full_external;
+                        let skin_code: u64 = match cfg.hover_skin.as_str() {
+                            "glass" => 1,
+                            "tactical" => 2,
+                            _ => 0,
+                        };
+                        let h_sig = ((h.abs_slot.x as u64 & 0xFFF) << 36)
+                            | ((h.abs_slot.y as u64 & 0xFFF) << 24)
+                            | (u64::from(show_detailed) << 8)
+                            | (u64::from(is_focus) << 7)
+                            | (u64::from(cfg.hover_density.eq_ignore_ascii_case("minimal")) << 6)
+                            | (skin_code << 2)
+                            | 1;
+
+                        if h_sig != last_hover_render_sig {
+                            last_hover_render_sig = h_sig;
+                            let ov_aff = if cfg.capture_visible {
+                                AffinityPolicy::None
+                            } else {
+                                AffinityPolicy::Exclude
+                            };
+                            let theme = &cfg.spec.theme;
+                            let c_sc = fs_sc;
+
+                            if is_focus {
+                                focus_mode_active = true;
+                                focus_grace_until = None;
+                                let _ = compositor.set_visible("full_slot", false);
+                            }
+
+                            // 1) Active Hovered Slot Border (`2px` Game-Native action color)
+                            let h_border_hex = if is_focus {
+                                match h.live_swap.as_ref().map(|sv| sv.action.as_str()) {
+                                    Some("swap" | "stack") => theme.positive.as_str(),
+                                    Some("no_safe_swap") => theme.warning.as_str(),
+                                    Some("drop_pass") => theme.muted.as_str(),
+                                    _ => theme.border.as_str(),
+                                }
+                            } else if h.ev.active_quest_missing > 0 {
+                                theme.positive.as_str()
+                            } else if h.ev.active_quest_unknown
+                                || h.ev.future_quest_missing > 0
+                                || h.ev.tier == "valuable"
+                            {
+                                theme.warning.as_str()
+                            } else {
+                                theme.secondary_text.as_str()
+                            };
+                            let stroke_px = ((2.0 * c_sc).round() as i32).clamp(2, 4);
+                            hover_border_canvas.resize_or_clear(h.abs_slot.w, h.abs_slot.h);
+                            hover_border_canvas.stroke_rect(
+                                0,
+                                0,
+                                h.abs_slot.w,
+                                h.abs_slot.h,
+                                stroke_px,
+                                Rgba::from_hex(h_border_hex, 240),
+                            );
+                            seq_gen += 1;
+                            let _ = compositor.upsert_bgra_bytes(
+                                "hover_border",
+                                h.abs_slot,
+                                250,
+                                true,
+                                ov_aff,
+                                &hover_border_canvas.bgra,
+                                seq_gen,
+                            );
+
+                            // 2) Full-Bag Focus Mode Single Partner Slot (`swap_focus` — at most 1 bag slot!)
+                            if is_focus {
+                                if let Some((prc, pkind)) = h.partner_abs_slot {
+                                    let pcol = match pkind {
+                                        FocusPartnerKind::SwapCandidate => {
+                                            theme.swap_candidate.as_str()
+                                        }
+                                        FocusPartnerKind::StackTarget => theme.positive.as_str(),
+                                    };
+                                    swap_focus_canvas.resize_or_clear(prc.w, prc.h);
+                                    swap_focus_canvas.stroke_rect(
+                                        0,
+                                        0,
+                                        prc.w,
+                                        prc.h,
+                                        stroke_px,
+                                        Rgba::from_hex(pcol, 246),
+                                    );
+                                    if pkind == FocusPartnerKind::SwapCandidate {
+                                        let pad = (3.0 * c_sc).round().max(2.0) as i32;
+                                        let gw = (12.0 * c_sc).round().clamp(10.0, 18.0) as i32;
+                                        swap_focus_canvas.draw_swap_arrows_glyph(
+                                            pad,
+                                            pad,
+                                            gw,
+                                            Rgba::from_hex(pcol, 252),
+                                            Rgba::from_hex(&theme.text_outline, 236),
+                                        );
+                                    }
+                                    seq_gen += 1;
+                                    let _ = compositor.upsert_bgra_bytes(
+                                        "swap_focus",
+                                        prc,
+                                        252,
+                                        true,
+                                        ov_aff,
+                                        &swap_focus_canvas.bgra,
+                                        seq_gen,
+                                    );
+                                } else {
+                                    let _ = compositor.set_visible("swap_focus", false);
+                                }
+                            } else {
+                                let _ = compositor.set_visible("swap_focus", false);
+                            }
+
+                            // 3) Hover Card: Compact 1~2 Line (`28px` / `46px` at FHD) vs Hold-Expanded Detailed Card
+                            let panel_bg = match cfg.hover_skin.as_str() {
+                                "glass" => Rgba::from_hex("#1D211F", 216),
+                                "tactical" => Rgba::from_hex("#121312", 242),
+                                _ => Rgba::from_hex(&theme.background, 240),
+                            };
+                            let cr_card = ((theme.corner_radius_px as f32) * c_sc)
+                                .round()
+                                .clamp(2.0, 5.0) as i32;
+                            let out_col = Rgba::from_hex(&theme.text_outline, 215);
+
+                            let card_rc = if !show_detailed {
+                                let single_line =
+                                    cfg.hover_density.eq_ignore_ascii_case("minimal");
+                                let spec_c: CompactHoverCardSpec = format_compact_hover_card(
+                                    &h.ev,
+                                    &h.price_str,
+                                    h.live_swap.as_ref(),
+                                    is_focus,
+                                    single_line,
+                                    h.in_town_stash,
+                                    |v| cfg.spec.format_currency_lang(v, &cfg.ui_language),
+                                    &cfg.ui_language,
+                                );
+                                let tone_hex = |t: CompactHoverTone| -> &str {
+                                    match t {
+                                        CompactHoverTone::Positive => theme.positive.as_str(),
+                                        CompactHoverTone::Warning => theme.warning.as_str(),
+                                        CompactHoverTone::Swap => theme.swap_candidate.as_str(),
+                                        CompactHoverTone::Muted => theme.secondary_text.as_str(),
+                                    }
+                                };
+                                let border_hex = match spec_c.border_tone {
+                                    CompactHoverTone::Muted => theme.border.as_str(),
+                                    other => tone_hex(other),
+                                };
+                                let f_l1 = (12.0 * c_sc).round() as i32;
+                                let f_l2 = (11.0 * c_sc).round() as i32;
+                                let pad_x = (9.0 * c_sc).round() as i32;
+                                let max_cw = ((436.0 * c_sc).round() as i32)
+                                    .min((bounds.w - 20).max(160));
+                                let l1 = truncate_text_to_px(
+                                    &mut glyph_cache,
+                                    &spec_c.line1,
+                                    f_l1,
+                                    true,
+                                    max_cw - pad_x * 2,
+                                );
+                                let (tw1, th1) = glyph_cache.measure(&l1, f_l1, true);
+                                let l2_opt = spec_c.line2.as_ref().map(|raw2| {
+                                    let s2 = truncate_text_to_px(
+                                        &mut glyph_cache,
+                                        raw2,
+                                        f_l2,
+                                        true,
+                                        max_cw - pad_x * 2,
+                                    );
+                                    let (tw2, th2) = glyph_cache.measure(&s2, f_l2, true);
+                                    (s2, tw2, th2)
+                                });
+                                let content_w = match l2_opt {
+                                    Some((_, tw2, _)) => tw1.max(tw2),
+                                    None => tw1,
+                                };
+                                let cw = (content_w + pad_x * 2)
+                                    .clamp((96.0 * c_sc).round() as i32, max_cw);
+                                let ch = if l2_opt.is_some() {
+                                    ((46.0 * c_sc).round() as i32).max(th1 * 2 + 12)
+                                } else {
+                                    ((28.0 * c_sc).round() as i32).max(th1 + 10)
+                                };
+                                hover_card_canvas.resize_or_clear(cw, ch);
+                                hover_card_canvas.rounded_panel(
+                                    0,
+                                    0,
+                                    cw,
+                                    ch,
+                                    cr_card,
+                                    panel_bg,
+                                    Some((Rgba::from_hex(border_hex, 224), 1)),
+                                );
+                                let l1_col = if spec_c.line1_tone == CompactHoverTone::Muted {
+                                    Rgba::from_hex(&theme.primary_text, 244)
+                                } else {
+                                    Rgba::from_hex(tone_hex(spec_c.line1_tone), 248)
+                                };
+                                if let Some((ref s2, _, th2)) = l2_opt {
+                                    let top_y = ((5.0 * c_sc).round() as i32).max(3);
+                                    glyph_cache.draw_outlined(
+                                        &mut hover_card_canvas,
+                                        pad_x,
+                                        top_y,
+                                        &l1,
+                                        f_l1,
+                                        true,
+                                        l1_col,
+                                        out_col,
+                                    );
+                                    let bot_y = (ch - th2 - ((5.0 * c_sc).round() as i32).max(3))
+                                        .max(top_y + th1 + 2);
+                                    glyph_cache.draw_outlined(
+                                        &mut hover_card_canvas,
+                                        pad_x,
+                                        bot_y,
+                                        s2,
+                                        f_l2,
+                                        true,
+                                        Rgba::from_hex(tone_hex(spec_c.line2_tone), 248),
+                                        out_col,
+                                    );
+                                } else {
+                                    glyph_cache.draw_outlined(
+                                        &mut hover_card_canvas,
+                                        pad_x,
+                                        (ch - th1) / 2,
+                                        &l1,
+                                        f_l1,
+                                        true,
+                                        l1_col,
+                                        out_col,
+                                    );
+                                }
+                                compute_hover_card_placement(
+                                    bounds,
+                                    h.panel_rect_abs,
+                                    h.abs_slot,
+                                    cw,
+                                    ch,
+                                    (4.0 * c_sc).round().max(3.0) as i32,
+                                )
+                            } else {
+                                // Progressive Disclosure Detailed Card (`Alt` held or `Detailed` preset)
+                                let has_swap = h.swap_line.is_some();
+                                let cw = (((if has_swap { 442.0 } else { 378.0 }) * c_sc).round()
+                                    as i32)
+                                    .min((bounds.w - 16).max(200));
+                                let ch =
+                                    ((if has_swap { 110.0 } else { 90.0 }) * c_sc).round() as i32;
+                                let pad = (9.0 * c_sc).round() as i32;
+                                let f_head = (12.0 * c_sc).round() as i32;
+                                let f_body = (11.0 * c_sc).round() as i32;
+                                hover_card_canvas.resize_or_clear(cw, ch);
+                                hover_card_canvas.rounded_panel(
+                                    0,
+                                    0,
+                                    cw,
+                                    ch,
+                                    cr_card,
+                                    panel_bg,
+                                    Some((Rgba::from_hex(h_border_hex, 230), 1)),
+                                );
+                                let head_raw = if !h.badge_disp.is_empty() {
+                                    format!("[{}] {}", h.badge_disp, h.headline_disp)
+                                } else {
+                                    h.headline_disp.clone()
+                                };
+                                let head_txt = truncate_text_to_px(
+                                    &mut glyph_cache,
+                                    &head_raw,
+                                    f_head,
+                                    true,
+                                    cw - pad * 2,
+                                );
+                                glyph_cache.draw_outlined(
+                                    &mut hover_card_canvas,
+                                    pad,
+                                    (6.0 * c_sc).round() as i32,
+                                    &head_txt,
+                                    f_head,
+                                    true,
+                                    Rgba::from_hex(h_border_hex, 250),
+                                    out_col,
+                                );
+
+                                let trader_part = if !h.ev.best_trader.is_empty() {
+                                    format!(" ({})", h.ev.best_trader)
+                                } else {
+                                    String::new()
+                                };
+                                let ul = cfg.ui_language.as_str();
+                                let mut tags_extra = Vec::new();
+                                if h.ev.is_profession_needed {
+                                    tags_extra.push(
+                                        tr_hud(ul, "[직업]", "[Prof]", "[职业]", "[職業]")
+                                            .to_string(),
+                                    );
+                                }
+                                if h.ev.is_cosmetic_needed {
+                                    tags_extra.push(
+                                        tr_hud(ul, "[외형]", "[Skin]", "[外观]", "[外見]")
+                                            .to_string(),
+                                    );
+                                }
+                                if h.ev.future_quest_missing > 0 {
+                                    tags_extra.push(format!(
+                                        "[{} +{}]",
+                                        tr_hud(ul, "추후", "Fut", "后续", "今後"),
+                                        h.ev.future_quest_missing
+                                    ));
+                                }
+                                let extra_str = if tags_extra.is_empty() {
+                                    String::new()
+                                } else {
+                                    format!(" · {}", tags_extra.join(" "))
+                                };
+                                let price_lbl = tr_hud(ul, "단가", "Price", "单价", "単価");
+                                let p_line = truncate_text_to_px(
+                                    &mut glyph_cache,
+                                    &format!(
+                                        "{price_lbl} {}{}{}{}",
+                                        h.price_str, trader_part, h.slot_val_str, extra_str
+                                    ),
+                                    f_body,
+                                    true,
+                                    cw - pad * 2,
+                                );
+                                glyph_cache.draw_outlined(
+                                    &mut hover_card_canvas,
+                                    pad,
+                                    (27.0 * c_sc).round() as i32,
+                                    &p_line,
+                                    f_body,
+                                    true,
+                                    Rgba::from_hex(&theme.warning, 245),
+                                    out_col,
+                                );
+
+                                let unk_txt = tr_hud(ul, "미등록", "?", "未登记", "未登録");
+                                let unit_sfx = tr_hud(ul, "개", "", "", "個");
+                                let stash_txt = h
+                                    .ev
+                                    .stash_qty
+                                    .map(|v| format!("{v}{unit_sfx}"))
+                                    .unwrap_or_else(|| unk_txt.into());
+                                let bag_txt = h
+                                    .ev
+                                    .bag_qty
+                                    .map(|v| format!("{v}{unit_sfx}"))
+                                    .unwrap_or_else(|| unk_txt.into());
+                                let safe_txt = if h.ev.safe_pocket_qty > 0 {
+                                    format!(
+                                        " · {} {}{unit_sfx}",
+                                        tr_hud(ul, "금고", "Safe", "安全箱", "金庫"),
+                                        h.ev.safe_pocket_qty
+                                    )
+                                } else {
+                                    String::new()
+                                };
+                                let st_line = truncate_text_to_px(
+                                    &mut glyph_cache,
+                                    &format!(
+                                        "{} {stash_txt} · {} {bag_txt}{safe_txt}",
+                                        tr_hud(ul, "창고", "Stash", "仓库", "倉庫"),
+                                        tr_hud(ul, "가방", "Bag", "背包", "バッグ")
+                                    ),
+                                    f_body,
+                                    false,
+                                    cw - pad * 2,
+                                );
+                                glyph_cache.draw_outlined(
+                                    &mut hover_card_canvas,
+                                    pad,
+                                    (47.0 * c_sc).round() as i32,
+                                    &st_line,
+                                    f_body,
+                                    false,
+                                    Rgba::from_hex(&theme.secondary_text, 240),
+                                    out_col,
+                                );
+
+                                let q_detail = if !h.ev.active_quests.is_empty() && ul == "ko" {
+                                    let q_parts: Vec<String> = h
+                                        .ev
+                                        .active_quests
+                                        .iter()
+                                        .take(2)
+                                        .map(|q| {
+                                            format!(
+                                                "{}({}개)",
+                                                strip_redundant_quest_prefixes(&q.title_ko),
+                                                q.remaining_need
+                                            )
+                                        })
+                                        .collect();
+                                    q_parts.join(" · ")
+                                } else {
+                                    h.detail_disp.clone()
+                                };
+                                let det_line = truncate_text_to_px(
+                                    &mut glyph_cache,
+                                    &q_detail,
+                                    f_body,
+                                    true,
+                                    cw - pad * 2,
+                                );
+                                glyph_cache.draw_outlined(
+                                    &mut hover_card_canvas,
+                                    pad,
+                                    (67.0 * c_sc).round() as i32,
+                                    &det_line,
+                                    f_body,
+                                    true,
+                                    Rgba::from_hex(&theme.primary_text, 248),
+                                    out_col,
+                                );
+                                if let Some((ref sw_txt, _)) = h.swap_line {
+                                    let sw_line = truncate_text_to_px(
+                                        &mut glyph_cache,
+                                        sw_txt,
+                                        f_body,
+                                        true,
+                                        cw - pad * 2,
+                                    );
+                                    glyph_cache.draw_outlined(
+                                        &mut hover_card_canvas,
+                                        pad,
+                                        (88.0 * c_sc).round() as i32,
+                                        &sw_line,
+                                        f_body,
+                                        true,
+                                        Rgba::from_hex(&theme.swap_candidate, 248),
+                                        out_col,
+                                    );
+                                }
+                                compute_hover_card_placement(
+                                    bounds,
+                                    h.panel_rect_abs,
+                                    h.abs_slot,
+                                    cw,
+                                    ch,
+                                    (5.0 * c_sc).round().max(4.0) as i32,
+                                )
+                            };
+
+                            seq_gen += 1;
+                            let _ = compositor.upsert_bgra_bytes(
+                                "hover_card",
+                                card_rc,
+                                250,
+                                true,
+                                ov_aff,
+                                &hover_card_canvas.bgra,
+                                seq_gen,
+                            );
                         }
                     }
 
@@ -7521,6 +8596,204 @@ pub fn spawn_native_overlay_thread(
 #[inline]
 fn circular_lerp_deg(base_deg: f32, target_deg: f32, alpha: f32) -> f32 {
     (base_deg + shortest_angle_delta(target_deg, base_deg) * alpha + 360.0).rem_euclid(360.0)
+}
+
+fn is_detail_hold_active(keys: &RisingKeyTracker, code: &str) -> bool {
+    match code.trim().to_ascii_lowercase().as_str() {
+        "off" => false,
+        "shift" => keys.is_down(VK_SHIFT),
+        "ctrl" => keys.is_down(VK_CONTROL),
+        "v" => keys.is_down(VK_V),
+        _ => {
+            keys.is_down(VK_MENU)
+                && !keys.is_down(VK_B)
+                && !keys.is_down(VK_C)
+                && !keys.is_down(VK_N)
+                && !keys.is_down(VK_T)
+                && !keys.is_down(VK_V)
+                && !keys.is_down(VK_X)
+                && !keys.is_down(VK_OEM_2)
+                && !keys.is_down(VK_OEM_6)
+        }
+    }
+}
+
+fn is_help_hold_active(keys: &RisingKeyTracker, code: &str) -> bool {
+    match code.trim().to_ascii_lowercase().as_str() {
+        "off" => false,
+        "f1" => keys.is_down(VK_F1),
+        _ => keys.is_down(VK_MENU) && keys.is_down(VK_OEM_2),
+    }
+}
+
+fn truncate_text_to_px(
+    glyph_cache: &mut GlyphMaskCache,
+    text: &str,
+    font_px: i32,
+    bold: bool,
+    max_px: i32,
+) -> String {
+    let limit = max_px.max(28);
+    if glyph_cache.measure(text, font_px, bold).0 <= limit {
+        return text.to_string();
+    }
+    let chars: Vec<char> = text.chars().collect();
+    let mut lo = 1usize;
+    let mut hi = chars.len().saturating_sub(1);
+    let mut best = String::from("…");
+    while lo <= hi {
+        let mid = (lo + hi) / 2;
+        let mut cand: String = chars[..mid].iter().collect();
+        cand.push('…');
+        if glyph_cache.measure(&cand, font_px, bold).0 <= limit {
+            best = cand;
+            lo = mid + 1;
+        } else if mid == 0 {
+            break;
+        } else {
+            hi = mid - 1;
+        }
+    }
+    best
+}
+
+/// Snugly place the hover card adjacent to the game tooltip (`panel_rect_abs`) without ever
+/// overlapping `panel_rect_abs` or clipping outside `bounds` across 1080p / QHD / 21:9 / 4K.
+fn compute_hover_card_placement(
+    bounds: ScreenRect,
+    panel_rect_abs: ScreenRect,
+    abs_slot: ScreenRect,
+    cw: i32,
+    ch: i32,
+    gap: i32,
+) -> ScreenRect {
+    let margin = 6;
+    let min_x = bounds.x + margin;
+    let max_x = (bounds.x + bounds.w - cw - margin).max(min_x);
+    let min_y = bounds.y + margin;
+    let max_y = (bounds.y + bounds.h - ch - margin).max(min_y);
+
+    let x_aligned = panel_rect_abs.x.clamp(min_x, max_x);
+    let y_above = panel_rect_abs.y - ch - gap;
+    if y_above >= min_y {
+        return ScreenRect {
+            x: x_aligned,
+            y: y_above,
+            w: cw,
+            h: ch,
+        };
+    }
+    let y_below = panel_rect_abs.y + panel_rect_abs.h + gap;
+    if y_below <= max_y {
+        return ScreenRect {
+            x: x_aligned,
+            y: y_below,
+            w: cw,
+            h: ch,
+        };
+    }
+    // Tall full-height tooltip fallback: place left or right of `panel_rect_abs`, aligned to `abs_slot.y`
+    let y_side = abs_slot.y.clamp(min_y, max_y);
+    let x_left = panel_rect_abs.x - cw - gap;
+    if x_left >= min_x {
+        return ScreenRect {
+            x: x_left,
+            y: y_side,
+            w: cw,
+            h: ch,
+        };
+    }
+    let x_right = panel_rect_abs.x + panel_rect_abs.w + gap;
+    if x_right <= max_x {
+        return ScreenRect {
+            x: x_right,
+            y: y_side,
+            w: cw,
+            h: ch,
+        };
+    }
+    ScreenRect {
+        x: x_aligned,
+        y: min_y,
+        w: cw,
+        h: ch,
+    }
+}
+
+/// Compute tight client-relative union bounding box of actually painted slot markers (`Section 12`).
+fn compute_tight_marks_bbox(
+    marks: &[SlotBadgeMark],
+    fs_sc: f32,
+    tip_rect: Option<ScreenRect>,
+    client_w: i32,
+    client_h: i32,
+) -> Option<ScreenRect> {
+    let mut x0 = i32::MAX;
+    let mut y0 = i32::MAX;
+    let mut x1 = i32::MIN;
+    let mut y1 = i32::MIN;
+    for mk in marks {
+        if tip_rect.is_some_and(|tr| rects_overlap_px(mk.rect, tr, 4)) {
+            continue;
+        }
+        let pb = mk.painted_bounds(fs_sc);
+        x0 = x0.min(pb.x.max(0));
+        y0 = y0.min(pb.y.max(0));
+        x1 = x1.max((pb.x + pb.w).min(client_w));
+        y1 = y1.max((pb.y + pb.h).min(client_h));
+    }
+    if x1 > x0 && y1 > y0 {
+        Some(ScreenRect {
+            x: x0,
+            y: y0,
+            w: x1 - x0,
+            h: y1 - y0,
+        })
+    } else {
+        None
+    }
+}
+
+/// Hysteresis-stabilized primary compass target selector (`Section 7`):
+/// 1) Explicit primary user waypoint (`is_explicit_primary`) always wins.
+/// 2) Otherwise prefers `Ping` > `Story` > `Daily`, and applies a `25m` / `8°` stickiness bonus
+///    to `prev_key` so walking near equidistant targets never flips the primary label frame-to-frame.
+fn select_stabilized_primary_compass_index(
+    markers: &[CompassMarkerItem],
+    cur_deg: f32,
+    prev_key: Option<&str>,
+) -> Option<usize> {
+    if markers.is_empty() {
+        return None;
+    }
+    if let Some(exp_idx) = markers.iter().position(|m| m.is_explicit_primary) {
+        return Some(exp_idx);
+    }
+    let kind_rank = |k: CompassMarkerKind| -> i32 {
+        match k {
+            CompassMarkerKind::Ping => 0,
+            CompassMarkerKind::Story => 1,
+            CompassMarkerKind::Daily => 2,
+        }
+    };
+    let mut best_idx = 0usize;
+    let mut best_cost = (i32::MAX, i32::MAX);
+    for (idx, m) in markers.iter().enumerate() {
+        let mut eff_m = m.meters;
+        let ang = shortest_angle_delta(m.bearing_deg, cur_deg).abs();
+        if ang <= 8.0 {
+            eff_m -= 12;
+        }
+        if prev_key.is_some_and(|pk| pk == m.target_key) {
+            eff_m -= 25;
+        }
+        let cost = (kind_rank(m.kind), eff_m);
+        if cost < best_cost {
+            best_cost = cost;
+            best_idx = idx;
+        }
+    }
+    Some(best_idx)
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -8639,12 +9912,14 @@ mod tests {
         cfg.player_pos_known = true;
         cfg.player_pos_observed_epoch = Some(1000);
         cfg.compass_markers.push(CompassMarkerItem {
+            target_key: "wp:1".into(),
             label: "Target".into(),
             bearing_deg: 90.0,
             meters: 250,
             color_hex: "#FF4757".into(),
             kind: CompassMarkerKind::Ping,
             is_farm_zone: false,
+            is_explicit_primary: true,
         });
 
         // Fresh at +599s -> remains known
@@ -8727,12 +10002,14 @@ mod tests {
 
         // Adaptive 1-vs-2 lane splitting rules
         let mk = |kind: CompassMarkerKind| CompassMarkerItem {
+            target_key: "m".into(),
             label: "M".into(),
             bearing_deg: 0.0,
             meters: 100,
             color_hex: "#FFFFFF".into(),
             kind,
             is_farm_zone: false,
+            is_explicit_primary: false,
         };
         assert_eq!(assign_compass_lanes(&[]), (vec![], false));
         assert_eq!(

@@ -576,6 +576,7 @@ impl NativeStore {
         );
         Self::ensure_minimal_schema(&conn, &spec.rules.default_character_key)
             .map_err(|e| format!("Schema bootstrap failed: {e}"))?;
+        let had_prior_user_state = existed_non_empty && Self::detect_prior_user_state(&conn);
         let _ = conn.execute(
             "INSERT OR IGNORE INTO settings(k, v) VALUES('db.owner_game_id', ?1)",
             params![spec.game_id],
@@ -634,8 +635,38 @@ impl NativeStore {
         store.ensure_and_seed_professions_cosmetics();
         store.ensure_ai_schema();
         store.ensure_extra_logistics_schema();
+        store.ensure_ux_preset_migration(had_prior_user_state);
         store.refresh_catalog_cache();
         Ok(store)
+    }
+
+    /// Detect whether an opened SQLite file already holds user preferences or personal records
+    /// from an earlier release so `v4.8.17` NEVER overwrites existing user settings.
+    fn detect_prior_user_state(conn: &Connection) -> bool {
+        let user_settings: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM settings WHERE k NOT IN ('db.owner_game_id') AND k NOT LIKE 'map.calibrated_scale.%'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap_or(0);
+        if user_settings > 0 {
+            return true;
+        }
+        let stock_rows: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM stock WHERE stash IS NOT NULL OR bag IS NOT NULL OR locked != 0 OR target IS NOT NULL",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap_or(0);
+        if stock_rows > 0 {
+            return true;
+        }
+        let quest_rows: i64 = conn
+            .query_row("SELECT COUNT(*) FROM quest_state", [], |r| r.get(0))
+            .unwrap_or(0);
+        quest_rows > 0
     }
 
     fn verify_db_game_ownership(
@@ -1301,6 +1332,120 @@ impl NativeStore {
             .ok()
             .flatten()
             .unwrap_or_else(|| default_val.to_string())
+    }
+
+    pub fn has_setting(&self, key: &str) -> bool {
+        self.conn
+            .query_row("SELECT 1 FROM settings WHERE k=?1", params![key], |_| {
+                Ok(true)
+            })
+            .optional()
+            .ok()
+            .flatten()
+            .unwrap_or(false)
+    }
+
+    fn set_setting_if_missing(&self, key: &str, val: &str) {
+        let _ = self.conn.execute(
+            "INSERT OR IGNORE INTO settings(k, v) VALUES(?1, ?2)",
+            params![key, val],
+        );
+    }
+
+    /// Non-destructive `v4.8.17` UX Preset bootstrap:
+    /// - Fresh install (`!had_prior_user_state`): applies recommended `"smart"` preset defaults.
+    /// - Existing user upgrade (`had_prior_user_state`): preserves 100% of existing settings untouched
+    ///   (defaulting unset keys to `"detailed"` parity) and enables `overlay.smart_migration_prompt.v1 = "1"`
+    ///   so the user can opt into `"smart"` with 1 click or keep their current configuration.
+    pub fn ensure_ux_preset_migration(&self, had_prior_user_state: bool) {
+        if self.has_setting("overlay.ux_preset.v1") {
+            return;
+        }
+        if !had_prior_user_state {
+            self.set_setting_if_missing("overlay.ux_preset.v1", "smart");
+            self.set_setting_if_missing("overlay.slot_display_mode.v1", "context");
+            self.set_setting_if_missing("overlay.hover_density.v1", "smart");
+            self.set_setting_if_missing("hover.compact_verdict.v1", "1");
+            self.set_setting_if_missing("overlay.hover_skin.v1", "parchment");
+            self.set_setting_if_missing("overlay.focus_mode.v1", "1");
+            self.set_setting_if_missing("overlay.hotkey_hud_enabled.v1", "0");
+            self.set_setting_if_missing("overlay.first_guide_shown.v1", "0");
+            self.set_setting_if_missing("overlay.compass_primary_only.v1", "1");
+            self.set_setting_if_missing("overlay.compass_show_bookmarks.v1", "0");
+            self.set_setting_if_missing("overlay.track_prof_slots.v1", "0");
+            self.set_setting_if_missing("overlay.track_cosmetic_slots.v1", "0");
+            self.set_setting_if_missing("overlay.detail_hold_key.v1", "alt");
+            self.set_setting_if_missing("overlay.help_hold_key.v1", "alt_slash");
+            self.set_setting_if_missing("overlay.smart_migration_prompt.v1", "0");
+        } else {
+            self.set_setting_if_missing("overlay.ux_preset.v1", "detailed");
+            self.set_setting_if_missing("overlay.slot_display_mode.v1", "detailed");
+            self.set_setting_if_missing("overlay.hover_density.v1", "detailed");
+            self.set_setting_if_missing("hover.compact_verdict.v1", "0");
+            self.set_setting_if_missing("overlay.focus_mode.v1", "1");
+            self.set_setting_if_missing("overlay.hotkey_hud_enabled.v1", "1");
+            self.set_setting_if_missing("overlay.first_guide_shown.v1", "1");
+            self.set_setting_if_missing("overlay.compass_primary_only.v1", "0");
+            self.set_setting_if_missing("overlay.compass_show_bookmarks.v1", "1");
+            self.set_setting_if_missing("overlay.track_prof_slots.v1", "1");
+            self.set_setting_if_missing("overlay.track_cosmetic_slots.v1", "1");
+            self.set_setting_if_missing("overlay.detail_hold_key.v1", "alt");
+            self.set_setting_if_missing("overlay.help_hold_key.v1", "alt_slash");
+            self.set_setting_if_missing("overlay.smart_migration_prompt.v1", "1");
+        }
+        self.bump_revision();
+    }
+
+    /// Apply one of the 3 canonical UX presets (`"minimal"`, `"smart"`, `"detailed"`).
+    /// Individual settings can still be overridden independently after applying a preset.
+    pub fn apply_ux_preset(&self, raw_preset: &str) -> &'static str {
+        let preset = match raw_preset.trim().to_ascii_lowercase().as_str() {
+            "minimal" => "minimal",
+            "detailed" | "pro" | "full" => "detailed",
+            _ => "smart",
+        };
+        match preset {
+            "minimal" => {
+                self.set_setting("overlay.ux_preset.v1", "minimal");
+                self.set_setting("overlay.slot_display_mode.v1", "minimal");
+                self.set_setting("overlay.hover_density.v1", "minimal");
+                self.set_setting("hover.compact_verdict.v1", "1");
+                self.set_setting("overlay.hover_skin.v1", "parchment");
+                self.set_setting("overlay.focus_mode.v1", "1");
+                self.set_setting("overlay.hotkey_hud_enabled.v1", "0");
+                self.set_setting("overlay.compass_primary_only.v1", "1");
+                self.set_setting("overlay.compass_show_bookmarks.v1", "0");
+                self.set_setting("overlay.track_prof_slots.v1", "0");
+                self.set_setting("overlay.track_cosmetic_slots.v1", "0");
+            }
+            "detailed" => {
+                self.set_setting("overlay.ux_preset.v1", "detailed");
+                self.set_setting("overlay.slot_display_mode.v1", "detailed");
+                self.set_setting("overlay.hover_density.v1", "detailed");
+                self.set_setting("hover.compact_verdict.v1", "0");
+                self.set_setting("overlay.focus_mode.v1", "0");
+                self.set_setting("overlay.hotkey_hud_enabled.v1", "1");
+                self.set_setting("overlay.compass_primary_only.v1", "0");
+                self.set_setting("overlay.compass_show_bookmarks.v1", "1");
+                self.set_setting("overlay.track_prof_slots.v1", "1");
+                self.set_setting("overlay.track_cosmetic_slots.v1", "1");
+            }
+            _ => {
+                self.set_setting("overlay.ux_preset.v1", "smart");
+                self.set_setting("overlay.slot_display_mode.v1", "context");
+                self.set_setting("overlay.hover_density.v1", "smart");
+                self.set_setting("hover.compact_verdict.v1", "1");
+                self.set_setting("overlay.hover_skin.v1", "parchment");
+                self.set_setting("overlay.focus_mode.v1", "1");
+                self.set_setting("overlay.hotkey_hud_enabled.v1", "0");
+                self.set_setting("overlay.compass_primary_only.v1", "1");
+                self.set_setting("overlay.compass_show_bookmarks.v1", "0");
+                self.set_setting("overlay.track_prof_slots.v1", "0");
+                self.set_setting("overlay.track_cosmetic_slots.v1", "0");
+            }
+        }
+        self.set_setting("overlay.smart_migration_prompt.v1", "0");
+        preset
     }
 
     #[inline]

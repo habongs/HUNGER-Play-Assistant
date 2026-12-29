@@ -1928,17 +1928,46 @@ fn dispatch_api(
                 {"key": "ja", "label": "日本語 (Japanese)"},
             ]);
             let payload = json!({
+                "ux_preset": st.get_setting("overlay.ux_preset.v1", "smart"),
+                "ux_preset_options": [
+                    {"key": "minimal", "label": "미니멀 (Minimal · 필수 정보만 1줄)"},
+                    {"key": "smart", "label": "스마트 (Smart · 상황별 자동 · 권장)"},
+                    {"key": "detailed", "label": "상세 (Detailed · 전체 분류·4~5줄 카드)"},
+                ],
+                "smart_migration_prompt": st.get_setting("overlay.smart_migration_prompt.v1", "0") == "1",
+                "slot_display_mode": st.get_setting("overlay.slot_display_mode.v1", "context"),
+                "hover_density": st.get_setting("overlay.hover_density.v1", "smart"),
+                "focus_mode_enabled": st.get_setting("overlay.focus_mode.v1", "1") != "0",
+                "track_prof_slots": st.get_setting("overlay.track_prof_slots.v1", "0") == "1",
+                "track_cosmetic_slots": st.get_setting("overlay.track_cosmetic_slots.v1", "0") == "1",
+                "detail_hold_key": st.get_setting("overlay.detail_hold_key.v1", "alt"),
+                "detail_hold_key_options": [
+                    {"key": "alt", "label": "Alt 누르는 동안 상세 카드 펼치기 (권장)"},
+                    {"key": "shift", "label": "Shift 누르는 동안 상세 카드 펼치기"},
+                    {"key": "ctrl", "label": "Ctrl 누르는 동안 상세 카드 펼치기"},
+                    {"key": "v", "label": "V 누르는 동안 상세 카드 펼치기"},
+                    {"key": "off", "label": "상세 펼치기 키 사용 안 함"},
+                ],
+                "help_hold_key": st.get_setting("overlay.help_hold_key.v1", "alt_slash"),
+                "help_hold_key_options": [
+                    {"key": "alt_slash", "label": "Alt + / (?) 누르는 동안 단축키 보기 (권장 · 무충돌)"},
+                    {"key": "f1", "label": "F1 누르는 동안 단축키 보기"},
+                    {"key": "off", "label": "도움말 홀드 키 끄기"},
+                ],
+                "compass_primary_only": st.get_setting("overlay.compass_primary_only.v1", "1") != "0",
+                "compass_show_bookmarks": st.get_setting("overlay.compass_show_bookmarks.v1", "0") == "1",
+                "theme": st.spec.theme,
                 "high_price": hp,
                 "future_alpha_pct": fut,
                 "ui_language": st.ui_language(),
                 "ui_language_options": ui_lang_opts,
                 "onboarding_dismissed": st.get_setting("onboarding.dismissed.v1", "1") == "1",
                 "hover_compact": st.get_setting("hover.compact_verdict.v1", "1") != "0",
-                "hover_skin": st.get_setting("overlay.hover_skin.v1", "tactical"),
+                "hover_skin": st.get_setting("overlay.hover_skin.v1", "parchment"),
                 "hover_skin_options": [
-                    {"key": "tactical", "label": "전술 다크 (기본 · 고대비)"},
-                    {"key": "glass", "label": "반투명 글래스"},
-                    {"key": "parchment", "label": "다크 양피지"},
+                    {"key": "parchment", "label": "게임 네이티브 다크 양피지 (#181713 · 권장)"},
+                    {"key": "glass", "label": "저채도 반투명 슬레이트"},
+                    {"key": "tactical", "label": "고대비 다크 차콜"},
                 ],
                 "mastery_alpha_pct": mas,
                 "capture_visible": st.get_setting("overlay.capture_visible.v1", "0") == "1",
@@ -2021,7 +2050,7 @@ fn dispatch_api(
                 ],
                 "compass_mode": "sidecar",
                 "compass_mode_options": ["sidecar"],
-                "hotkey_hud_enabled": st.get_setting("overlay.hotkey_hud_enabled.v1", "1") != "0",
+                "hotkey_hud_enabled": st.get_setting("overlay.hotkey_hud_enabled.v1", "0") != "0",
                 "hotkey_hud_alpha_pct": h_alpha,
                 "hotkey_hud_auto_collapse_sec": h_col,
                 "hotkey_hud_corner": st.get_setting("overlay.hotkey_hud_corner.v1", "top_left"),
@@ -2041,6 +2070,74 @@ fn dispatch_api(
         }
         (&Method::Post, "/api/settings/overlay") => {
             let st = store.lock().unwrap();
+            if let Some(ap) = body
+                .get("apply_preset")
+                .or_else(|| body.get("ux_preset"))
+                .and_then(Value::as_str)
+            {
+                if body.get("apply_preset").is_some() {
+                    st.apply_ux_preset(ap);
+                } else {
+                    let norm_p = match ap.trim().to_ascii_lowercase().as_str() {
+                        "minimal" => "minimal",
+                        "detailed" => "detailed",
+                        _ => "smart",
+                    };
+                    st.set_setting("overlay.ux_preset.v1", norm_p);
+                }
+            }
+            if let Some(smp) = body.get("smart_migration_prompt").and_then(Value::as_bool) {
+                st.set_setting("overlay.smart_migration_prompt.v1", if smp { "1" } else { "0" });
+            }
+            if let Some(sdm) = body.get("slot_display_mode").and_then(Value::as_str) {
+                let norm = match sdm.trim().to_ascii_lowercase().as_str() {
+                    "minimal" => "minimal",
+                    "detailed" => "detailed",
+                    _ => "context",
+                };
+                st.set_setting("overlay.slot_display_mode.v1", norm);
+            }
+            if let Some(hd) = body.get("hover_density").and_then(Value::as_str) {
+                let norm = match hd.trim().to_ascii_lowercase().as_str() {
+                    "minimal" => "minimal",
+                    "detailed" => "detailed",
+                    _ => "smart",
+                };
+                st.set_setting("overlay.hover_density.v1", norm);
+                st.set_setting(
+                    "hover.compact_verdict.v1",
+                    if norm == "detailed" { "0" } else { "1" },
+                );
+            }
+            if let Some(fm_en) = body.get("focus_mode_enabled").and_then(Value::as_bool) {
+                st.set_setting("overlay.focus_mode.v1", if fm_en { "1" } else { "0" });
+            }
+            if let Some(tp) = body.get("track_prof_slots").and_then(Value::as_bool) {
+                st.set_setting("overlay.track_prof_slots.v1", if tp { "1" } else { "0" });
+            }
+            if let Some(tc) = body.get("track_cosmetic_slots").and_then(Value::as_bool) {
+                st.set_setting("overlay.track_cosmetic_slots.v1", if tc { "1" } else { "0" });
+            }
+            if let Some(dhk) = body.get("detail_hold_key").and_then(Value::as_str) {
+                let norm = match dhk.trim().to_ascii_lowercase().as_str() {
+                    "shift" | "ctrl" | "v" | "off" => dhk.trim().to_ascii_lowercase(),
+                    _ => "alt".to_string(),
+                };
+                st.set_setting("overlay.detail_hold_key.v1", &norm);
+            }
+            if let Some(hhk) = body.get("help_hold_key").and_then(Value::as_str) {
+                let norm = match hhk.trim().to_ascii_lowercase().as_str() {
+                    "f1" | "off" => hhk.trim().to_ascii_lowercase(),
+                    _ => "alt_slash".to_string(),
+                };
+                st.set_setting("overlay.help_hold_key.v1", &norm);
+            }
+            if let Some(cpo) = body.get("compass_primary_only").and_then(Value::as_bool) {
+                st.set_setting("overlay.compass_primary_only.v1", if cpo { "1" } else { "0" });
+            }
+            if let Some(csb) = body.get("compass_show_bookmarks").and_then(Value::as_bool) {
+                st.set_setting("overlay.compass_show_bookmarks.v1", if csb { "1" } else { "0" });
+            }
             if let Some(lang) = body.get("ui_language").and_then(Value::as_str) {
                 let _ = st.set_ui_language(lang);
             }

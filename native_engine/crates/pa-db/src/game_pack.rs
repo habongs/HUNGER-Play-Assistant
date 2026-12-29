@@ -378,6 +378,92 @@ pub struct LocalizationSpec {
     pub items_db_filenames: Vec<String>,
 }
 
+fn default_theme_bg() -> String {
+    "#181713".into()
+}
+fn default_theme_surface() -> String {
+    "#211F1A".into()
+}
+fn default_theme_border() -> String {
+    "#4A4337".into()
+}
+fn default_theme_primary_text() -> String {
+    "#E8E2D4".into()
+}
+fn default_theme_secondary_text() -> String {
+    "#B8B0A0".into()
+}
+fn default_theme_positive() -> String {
+    "#91C99B".into()
+}
+fn default_theme_warning() -> String {
+    "#D7B16C".into()
+}
+fn default_theme_swap() -> String {
+    "#D99559".into()
+}
+fn default_theme_danger() -> String {
+    "#D97B70".into()
+}
+fn default_theme_muted() -> String {
+    "#98958C".into()
+}
+fn default_theme_outline() -> String {
+    "#0E0D0A".into()
+}
+fn default_theme_radius() -> i32 {
+    3
+}
+
+/// Centralized Game-Native Design Tokens (`v4.8.17`).
+/// Keeps all colors, low-curvature corner radii, and readable outlines declarative per `GameSpec`.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct UiThemeSpec {
+    #[serde(default = "default_theme_bg")]
+    pub background: String,
+    #[serde(default = "default_theme_surface")]
+    pub surface: String,
+    #[serde(default = "default_theme_border")]
+    pub border: String,
+    #[serde(default = "default_theme_primary_text")]
+    pub primary_text: String,
+    #[serde(default = "default_theme_secondary_text")]
+    pub secondary_text: String,
+    #[serde(default = "default_theme_positive")]
+    pub positive: String,
+    #[serde(default = "default_theme_warning")]
+    pub warning: String,
+    #[serde(default = "default_theme_swap")]
+    pub swap_candidate: String,
+    #[serde(default = "default_theme_danger")]
+    pub danger: String,
+    #[serde(default = "default_theme_muted")]
+    pub muted: String,
+    #[serde(default = "default_theme_outline")]
+    pub text_outline: String,
+    #[serde(default = "default_theme_radius")]
+    pub corner_radius_px: i32,
+}
+
+impl Default for UiThemeSpec {
+    fn default() -> Self {
+        Self {
+            background: default_theme_bg(),
+            surface: default_theme_surface(),
+            border: default_theme_border(),
+            primary_text: default_theme_primary_text(),
+            secondary_text: default_theme_secondary_text(),
+            positive: default_theme_positive(),
+            warning: default_theme_warning(),
+            swap_candidate: default_theme_swap(),
+            danger: default_theme_danger(),
+            muted: default_theme_muted(),
+            text_outline: default_theme_outline(),
+            corner_radius_px: default_theme_radius(),
+        }
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct GameSpec {
     pub game_id: String,
@@ -404,6 +490,8 @@ pub struct GameSpec {
     pub localization: LocalizationSpec,
     #[serde(default)]
     pub capabilities: HashMap<String, bool>,
+    #[serde(default)]
+    pub theme: UiThemeSpec,
 }
 
 impl GameSpec {
@@ -482,6 +570,7 @@ impl GameSpec {
             "genre": self.safety.genre,
             "rules": self.rules,
             "capabilities": self.capabilities,
+            "theme": self.theme,
         })
     }
 }

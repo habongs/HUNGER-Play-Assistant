@@ -11,12 +11,13 @@ pub mod winhttp_client;
 pub use game_pack::{
     discover_game_packs, get_embedded_asset, load_launcher_config, locate_workspace_root,
     normalize_ui_language, register_embedded_assets, save_launcher_config, GameDataBundle,
-    GameSpec, LauncherConfig, PackRulesSpec, DEFAULT_PORT, LEGACY_DEFAULT_PORT,
+    GameSpec, LauncherConfig, PackRulesSpec, UiThemeSpec, DEFAULT_PORT, LEGACY_DEFAULT_PORT,
 };
 pub use recommend::{
     evaluate_full_bag_swap, evaluate_full_bag_swap_lang, evaluate_item, evaluate_live_bag_swap_lang,
-    localize_hover_verdict, localize_tier_badge, EvalInput, FullBagSwapVerdict, ItemEvaluation,
-    LiveBagContext, LiveBagSlotInput, QuestNeedDetail,
+    format_compact_hover_card, localize_hover_verdict, localize_tier_badge,
+    strip_redundant_quest_prefixes, CompactHoverCardSpec, CompactHoverTone, EvalInput,
+    FullBagSwapVerdict, ItemEvaluation, LiveBagContext, LiveBagSlotInput, QuestNeedDetail,
 };
 pub use store::{
     build_item_decision_json, is_valid_raster_image_bytes, normalize_lookup_key,

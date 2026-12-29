@@ -227,6 +227,20 @@
     "safe_pocket": true,
     "characters": true
   },
+  "theme": {
+    "background": "#181713",
+    "surface": "#211F1A",
+    "border": "#4A4337",
+    "primary_text": "#E8E2D4",
+    "secondary_text": "#B8B0A0",
+    "positive": "#91C99B",
+    "warning": "#D7B16C",
+    "swap_candidate": "#D99559",
+    "danger": "#D97B70",
+    "muted": "#98958C",
+    "text_outline": "#0E0D0A",
+    "corner_radius_px": 3
+  },
   "metadata": {
     "engine": "Unreal Engine 5",
     "steam_app_id": "1752080",
