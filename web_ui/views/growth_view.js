@@ -1,10 +1,12 @@
 /* ==================== TAB 4: 캐릭터 & 성장 ==================== */
+import { getLang, pickLangField } from "../i18n.js";
 import { attachGridSplitResizer } from "../layout_resizer.js";
 
 export function renderGrowthView(root, ctx) {
   const { state, api, esc, toast, loadCoreState, renderView, switchView } = ctx;
   const g = state.growth;
   if (!g) return;
+  const curLang = getLang();
 
   const ROLE_TAG_META = {
     farming: { label: "파밍 · 탈출형", bg: "rgba(20,184,166,0.16)", fg: "#2DD4BF" },
@@ -13,21 +15,22 @@ export function renderGrowthView(root, ctx) {
     carry: { label: "보관 · 운반형", bg: "rgba(168,85,247,0.16)", fg: "#C084FC" },
     gather: { label: "채집 · 제작형", bg: "rgba(249,115,22,0.16)", fg: "#FB923C" },
   };
-  const TREE_KO_SHORT = {
-    cunning: "기교",
-    physiology: "신체",
-    survival: "생존",
-    arms: "근접",
-    martial: "총기",
-  };
-  const CHAR_KO_SHORT = {
-    gabriel: "가브리엘",
-    eva: "에바",
-    hugo: "휴고",
-    marie: "마리",
-    otto: "오토",
-    serine: "세린",
-  };
+  const TREE_KO_SHORT =
+    curLang === "en"
+      ? { cunning: "Cunning", physiology: "Physiology", survival: "Survival", arms: "Arms", martial: "Martial" }
+      : curLang === "zh"
+        ? { cunning: "巧技", physiology: "体格", survival: "生存", arms: "近战", martial: "枪械" }
+        : curLang === "ja"
+          ? { cunning: "技巧", physiology: "身体", survival: "生存", arms: "近接", martial: "銃術" }
+          : { cunning: "기교", physiology: "신체", survival: "생존", arms: "근접", martial: "총기" };
+  const CHAR_KO_SHORT =
+    curLang === "en"
+      ? { gabriel: "Gabriel", eva: "Eva", hugo: "Hugo", marie: "Marie", otto: "Otto", serine: "Serine" }
+      : curLang === "zh"
+        ? { gabriel: "加百列", eva: "伊娃", hugo: "雨果", marie: "玛丽", otto: "奥托", serine: "瑟琳" }
+        : curLang === "ja"
+          ? { gabriel: "ガブリエル", eva: "エヴァ", hugo: "ユーゴ", marie: "マリー", otto: "オットー", serine: "セリーヌ" }
+          : { gabriel: "가브리엘", eva: "에바", hugo: "휴고", marie: "마리", otto: "오토", serine: "세린" };
 
   const renderBuildCard = (b) => {
     const rmeta = ROLE_TAG_META[b.archetype_kind] || ROLE_TAG_META.farming;
@@ -99,7 +102,7 @@ export function renderGrowthView(root, ctx) {
               const curR = Number(sk.current_rank || 0);
               const maxR = Number(sk.max_rank || 5);
               const brKo = TREE_KO_SHORT[sk.branch] || sk.branch;
-              const shortKo = String(sk.name_ko || sk.skill_id).split("(")[0].trim();
+              const shortKo = sk.name || pickLangField(sk, "name", curLang) || String(sk.name_ko || sk.skill_id).split("(")[0].trim();
               return `
                 <div class="row-between" style="padding:5px 8px; border:1px solid var(--border); border-radius:7px; background:rgba(255,255,255,0.02); gap:6px">
                   <button
@@ -185,7 +188,7 @@ export function renderGrowthView(root, ctx) {
               (t7) => `
               <label style="display:flex; align-items:center; gap:5px; padding:4px 7px; border-radius:6px; border:1px solid ${t7.kept ? "#FBBF24" : "var(--border)"}; background:${t7.kept ? "rgba(251,191,36,0.12)" : "var(--bg-1)"}; font-size:11.5px; cursor:pointer">
                 <input type="checkbox" data-prestige-t7="${esc(t7.skill_id)}" ${t7.kept ? "checked" : ""} />
-                <span><strong>${esc(t7.name_ko.split("(")[0].trim())}</strong> <span class="muted">(${esc(t7.branch_ko)})</span></span>
+                <span><strong data-no-i18n="1">${esc(t7.name || pickLangField(t7, "name", curLang) || t7.name_ko.split("(")[0].trim())}</strong> <span class="muted">(${esc(t7.branch_label || t7.branch_ko)})</span></span>
               </label>
             `
             )
@@ -246,8 +249,8 @@ export function renderGrowthView(root, ctx) {
         ${
           metaBanner
             ? `<div style="margin-bottom:${weaponPrefs.length ? "10px" : "0"}">
-                <div style="font-weight:800; color:#FBBF24; font-size:13.5px; margin-bottom:4px">${esc(metaBanner.headline_ko)}</div>
-                <div class="muted" style="font-size:12px; line-height:1.48">${esc(metaBanner.summary_ko)}</div>
+                <div style="font-weight:800; color:#FBBF24; font-size:13.5px; margin-bottom:4px" data-no-i18n="1">${esc(metaBanner.headline || pickLangField(metaBanner, "headline", curLang) || metaBanner.headline_ko)}</div>
+                <div class="muted" style="font-size:12px; line-height:1.48" data-no-i18n="1">${esc(metaBanner.summary || pickLangField(metaBanner, "summary", curLang) || metaBanner.summary_ko)}</div>
               </div>`
             : ""
         }
@@ -256,7 +259,7 @@ export function renderGrowthView(root, ctx) {
             ? `<div style="padding-top:8px; border-top:1px solid rgba(255,255,255,0.08)">
                 <div class="row-between" style="gap:8px; flex-wrap:wrap; margin-bottom:6px">
                   <strong style="font-size:12.5px; color:#FDE68A">⚔ 선호 무기 맞춤 스위치 (양손 vs 한손 근접 · 장총 vs 권총 분리 적용)</strong>
-                  <span class="badge badge-valuable mono">현재: ${esc(curWeaponMeta?.label_ko || curWeaponPref)}</span>
+                  <span class="badge badge-valuable mono" data-no-i18n="1">${esc(curWeaponMeta?.label || pickLangField(curWeaponMeta, "label", curLang) || curWeaponMeta?.label_ko || curWeaponPref)}</span>
                 </div>
                 <div class="chip-row" style="gap:6px; flex-wrap:wrap">
                   ${weaponPrefs
@@ -266,15 +269,16 @@ export function renderGrowthView(root, ctx) {
                         type="button"
                         class="btn ${wp.key === curWeaponPref ? "btn-primary" : "btn-ghost"} btn-sm"
                         data-weapon-pref="${esc(wp.key)}"
-                        title="${esc(wp.summary_ko || "")}"
-                      >${esc(wp.label_ko)}</button>
+                        data-no-i18n="1"
+                        title="${esc(wp.summary || wp.note || pickLangField(wp, "summary", curLang) || wp.summary_ko || "")}"
+                      >${esc(wp.label || pickLangField(wp, "label", curLang) || wp.label_ko)}</button>
                     `
                     )
                     .join("")}
                 </div>
                 ${
-                  curWeaponMeta?.summary_ko
-                    ? `<div class="muted" style="font-size:11.5px; margin-top:6px">▸ ${esc(curWeaponMeta.summary_ko)}</div>`
+                  (curWeaponMeta?.summary || curWeaponMeta?.note || curWeaponMeta?.summary_ko)
+                    ? `<div class="muted" style="font-size:11.5px; margin-top:6px" data-no-i18n="1">▸ ${esc(curWeaponMeta.summary || curWeaponMeta.note || pickLangField(curWeaponMeta, "summary", curLang) || curWeaponMeta.summary_ko)}</div>`
                     : ""
                 }
               </div>`
@@ -289,7 +293,7 @@ export function renderGrowthView(root, ctx) {
         <div class="panel-header" style="margin-bottom:6px">
           <div>
             <h2 class="panel-title" style="color:#FDE68A">★ 전 캐릭터 공통 필수 코어 6종 (${mustPicks
-              .map((u) => `${u.completed ? "✔" : "○"}${u.name_ko}`)
+              .map((u) => `${u.completed ? "✔" : "○"}${u.name || pickLangField(u, "name", curLang) || u.name_ko}`)
               .join(" · ")})</h2>
             <div class="muted" style="font-size:12px">MetaForge 검증 빌드(n=105, Wilson 95% 신뢰 하한) + 커뮤니티 합의 — 18pt 필수 코어</div>
           </div>
@@ -307,7 +311,7 @@ export function renderGrowthView(root, ctx) {
                   <div class="row-between" style="gap:6px">
                     <div>
                       <span class="badge ${u.completed ? "badge-essential" : "badge-valuable"} mono">#${u.rank}</span>
-                      <strong style="margin-left:5px; color:${u.completed ? "#53F291" : "var(--text-0)"}">${esc(u.name_ko)} (${esc(u.name_en)})</strong>
+                      <strong style="margin-left:5px; color:${u.completed ? "#53F291" : "var(--text-0)"}" data-no-i18n="1">${esc(u.name || pickLangField(u, "name", curLang) || u.name_ko)}${curLang === "en" ? "" : ` (${esc(u.name_en)})`}</strong>
                     </div>
                     <div class="stepper">
                       <button type="button" data-skill="${esc(u.skill_id)}" data-rank="${Math.max(0, (u.current_rank || 0) - 1)}">−</button>
@@ -316,10 +320,10 @@ export function renderGrowthView(root, ctx) {
                     </div>
                   </div>
                   <div class="row-between" style="margin-top:4px; font-size:11px">
-                    <span class="muted">${esc(u.branch_ko)} T${u.tier} · 목표 ${u.target_rank}pt</span>
+                    <span class="muted">${esc(u.branch_label || u.branch_ko)} T${u.tier} · 목표 ${u.target_rank}pt</span>
                     <span class="mono" style="color:#7DD3FC">채택 ${u.adoption_pct}% (W95 ${u.wilson95_pct}%)</span>
                   </div>
-                  <div class="muted" style="font-size:11.5px; margin-top:4px">${esc(u.reason_ko)}</div>
+                  <div class="muted" style="font-size:11.5px; margin-top:4px" data-no-i18n="1">${esc(u.reason || pickLangField(u, "reason", curLang) || u.reason_ko)}</div>
                 </div>
               `
               )
@@ -337,11 +341,11 @@ export function renderGrowthView(root, ctx) {
         <div style="flex:1">
           <div class="chip-row" style="gap:6px">
             <span class="badge badge-neutral mono">#${st.step_order}</span>
-            <strong>${esc(st.name_ko)}</strong>
+            <strong data-no-i18n="1">${esc(st.name || pickLangField(st, "name", curLang) || st.name_ko)}</strong>
             <span class="muted" style="font-size:12px">(${esc(st.branch_label)} · T${st.tier})</span>
             <span class="badge ${st.completed ? "badge-essential" : st.prereq_met ? "badge-valuable" : "badge-neutral"}">${esc(st.action_label)}</span>
           </div>
-          <div class="muted" style="font-size:12px; margin-top:3px">${esc(st.reason)}</div>
+          <div class="muted" style="font-size:12px; margin-top:3px" data-no-i18n="1">${esc(st.reason)}</div>
         </div>
         <div class="stepper">
           <button type="button" data-skill="${esc(st.skill_id)}" data-rank="${Math.max(0, st.current_rank - 1)}">−</button>
@@ -369,7 +373,7 @@ export function renderGrowthView(root, ctx) {
           <div class="row-between" style="padding:5px 0; border-bottom:1px solid rgba(255,255,255,0.05); font-size:12.5px; gap:6px">
             <div style="min-width:0; flex:1">
               <span class="mono" style="color:${sk.completed ? "var(--text-2)" : mp.color_hex}; font-weight:700">${sk.completed ? "✔" : `${sk.sub_rank}.`}</span>
-              <span style="margin-left:5px; ${sk.completed ? "text-decoration:line-through; color:var(--text-2)" : "font-weight:600"}">${esc(sk.name_ko)}</span>
+              <span data-no-i18n="1" style="margin-left:5px; ${sk.completed ? "text-decoration:line-through; color:var(--text-2)" : "font-weight:600"}">${esc(sk.name || pickLangField(sk, "name", curLang) || sk.name_ko)}</span>
               <span class="muted mono" style="margin-left:4px">${curR}→${sk.target_rank}</span>
             </div>
             <div class="chip-row" style="gap:5px; align-items:center; flex-shrink:0">
@@ -385,10 +389,11 @@ export function renderGrowthView(root, ctx) {
           }
         )
         .join("");
+      const brNameDisp = br.name || pickLangField(br, "name", curLang) || br.name_ko;
       return `
         <div class="panel" style="padding:12px; border-color:${br.rank === 1 ? mp.color_hex : "var(--border-0)"}">
           <div class="row-between" style="margin-bottom:8px">
-            <strong style="font-size:14px; color:${br.rank === 1 ? mp.color_hex : "var(--text-0)"}">${sym} ${esc(br.name_ko)} (${esc(br.name_en)})</strong>
+            <strong style="font-size:14px; color:${br.rank === 1 ? mp.color_hex : "var(--text-0)"}" data-no-i18n="1">${sym} ${esc(brNameDisp)}${curLang === "en" ? "" : ` (${esc(br.name_en)})`}</strong>
             <span class="muted mono" style="font-size:11.5px">투자 ${br.invested_points}pt</span>
           </div>
           ${subRows || `<div class="muted">스킬 없음</div>`}
@@ -397,17 +402,54 @@ export function renderGrowthView(root, ctx) {
     })
     .join("");
 
-  const PROF_KO = {
-    scavenger: "수집가 / 수색꾼 (채집 · 광물/원단 정제)",
-    naturalist: "박물학자 (채집 · 약초/향신료 정제)",
-    conservator: "보존가 (채집 · 화약/기계부품 정제)",
-    outfitter: "복식 제작자 / 장비 장인 (제작 · 가방/방어판)",
-    physician: "의사 (제작 · 의약품/앰풀)",
-    cook: "요리사 (제작 · 음식/버프)",
-    artificer: "장인 (제작 · 집게/랜턴/장신구)",
-    metallurgist: "야금술사 (제작 · 방어구/근접무기)",
-    gunsmith: "총기 장인 (제작 · 총기/탄약)",
-  };
+  const PROF_KO =
+    curLang === "en"
+      ? {
+          scavenger: "Scavenger (Gather · Ore & Cloth Refining)",
+          naturalist: "Naturalist (Gather · Herbs & Spices)",
+          conservator: "Conservator (Gather · Powder & Mechanisms)",
+          outfitter: "Outfitter (Craft · Bags & Armor Plates)",
+          physician: "Physician (Craft · Medicine & Ampoules)",
+          cook: "Cook (Craft · Food & Buffs)",
+          artificer: "Artificer (Craft · Tools, Lanterns & Trinkets)",
+          metallurgist: "Metallurgist (Craft · Armor & Melee)",
+          gunsmith: "Gunsmith (Craft · Firearms & Ammo)",
+        }
+      : curLang === "zh"
+        ? {
+            scavenger: "拾荒者（采集 · 矿石/织物精炼）",
+            naturalist: "博物学家（采集 · 草药/香料精炼）",
+            conservator: "修缮师（采集 · 火药/机械零件精炼）",
+            outfitter: "军需裁缝（制作 · 背包/护甲插板）",
+            physician: "医师（制作 · 药品/安瓿）",
+            cook: "厨师（制作 · 料理/增益）",
+            artificer: "巧匠（制作 · 工具/提灯/饰品）",
+            metallurgist: "冶金师（制作 · 护甲/近战武器）",
+            gunsmith: "枪匠（制作 · 枪械/弹药）",
+          }
+        : curLang === "ja"
+          ? {
+              scavenger: "スカベンジャー（採集 · 鉱石/布地精錬）",
+              naturalist: "博物学者（採集 · 薬草/香辛料精錬）",
+              conservator: "保存修復師（採集 · 火薬/機械部品精錬）",
+              outfitter: "装具職人（製作 · バッグ/防具プレート）",
+              physician: "医師（製作 · 医薬品/アンプル）",
+              cook: "料理人（製作 · 料理/バフ）",
+              artificer: "工匠（製作 · 道具/ランタン/装身具）",
+              metallurgist: "冶金術師（製作 · 防具/近接武器）",
+              gunsmith: "銃器職人（製作 · 銃器/弾薬）",
+            }
+          : {
+              scavenger: "수집가 / 수색꾼 (채집 · 광물/원단 정제)",
+              naturalist: "박물학자 (채집 · 약초/향신료 정제)",
+              conservator: "보존가 (채집 · 화약/기계부품 정제)",
+              outfitter: "복식 제작자 / 장비 장인 (제작 · 가방/방어판)",
+              physician: "의사 (제작 · 의약품/앰풀)",
+              cook: "요리사 (제작 · 음식/버프)",
+              artificer: "장인 (제작 · 집게/랜턴/장신구)",
+              metallurgist: "야금술사 (제작 · 방어구/근접무기)",
+              gunsmith: "총기 장인 (제작 · 총기/탄약)",
+            };
   const profList = g.professions || [];
   const p1 = profList[0] || { name: g.profile?.primary_profession || "", level: g.profile?.primary_prof_level || 1 };
   const p2 = profList[1] || { name: g.profile?.secondary_profession || "", level: g.profile?.secondary_prof_level || 1 };
@@ -589,49 +631,52 @@ export function renderGrowthView(root, ctx) {
       .map((m) => {
         const owned = m.owned_total != null ? ` (${m.owned_total})` : "";
         const req = m.required_qty != null ? ` ×${m.required_qty}` : "";
-        return `<span class="badge badge-neutral" style="font-size:11px; color:${m.owned_total > 0 ? "#53F291" : "var(--text-1)"}">${esc(m.name_ko)}${esc(req)}${esc(owned)}</span>`;
+        return `<span class="badge badge-neutral" data-no-i18n="1" style="font-size:11px; color:${m.owned_total > 0 ? "#53F291" : "var(--text-1)"}">${esc(m.name || m.name_ko)}${esc(req)}${esc(owned)}</span>`;
       })
       .join(" ");
 
   const profMatCardsHtml = (pm.professions || []).length
     ? (pm.professions || [])
         .map((pc) => {
+          const pcName = pc.name || pc.name_ko;
+          const pcRank = pc.rank || pc.rank_ko;
+          const pcNextRank = pc.next_rank || pc.next_rank_ko;
           const curRecHtml = (pc.current_recipes || [])
             .map((r) => {
               const ingTxt = (r.ingredients || [])
-                .map((i) => `${i.name_ko} ${i.owned_total ?? "?"}/${i.required_qty ?? "?"}`)
+                .map((i) => `${i.name || i.name_ko} ${i.owned_total ?? "?"}/${i.required_qty ?? "?"}`)
                 .join(", ");
-              return `<div style="font-size:12px; padding:3px 0">• <strong>${esc(r.name_ko)}</strong> <span class="muted">← ${esc(ingTxt || "재료 스캔 필요")}</span></div>`;
+              return `<div style="font-size:12px; padding:3px 0" data-no-i18n="1">• <strong>${esc(r.name || r.name_ko)}</strong> <span class="muted">← ${esc(ingTxt || "—")}</span></div>`;
             })
             .join("");
           const nextRecHtml = (pc.next_recipes || [])
             .map((r) => {
               const ingTxt = (r.ingredients || [])
-                .map((i) => `${i.name_ko} ${i.owned_total ?? "?"}/${i.required_qty ?? "?"}`)
+                .map((i) => `${i.name || i.name_ko} ${i.owned_total ?? "?"}/${i.required_qty ?? "?"}`)
                 .join(", ");
-              return `<div style="font-size:12px; padding:3px 0; color:#7DD3FC">• <strong>${esc(r.name_ko)}</strong> (Lv.${r.min_skill_level}) <span class="muted">← ${esc(ingTxt || "재료 미확인")}</span></div>`;
+              return `<div style="font-size:12px; padding:3px 0; color:#7DD3FC" data-no-i18n="1">• <strong>${esc(r.name || r.name_ko)}</strong> (Lv.${r.min_skill_level}) <span class="muted">← ${esc(ingTxt || "—")}</span></div>`;
             })
             .join("");
           return `
             <div class="panel" style="padding:12px; border-color:rgba(45,212,191,0.32)">
               <div class="row-between" style="margin-bottom:6px">
-                <strong style="color:#2DD4BF">${esc(pc.name_ko)} · ${esc(pc.rank_ko)} (Lv.${pc.level})</strong>
+                <strong style="color:#2DD4BF" data-no-i18n="1">${esc(pcName)} · ${esc(pcRank)} (Lv.${pc.level})</strong>
                 ${
                   pc.next_min_level
-                    ? `<span class="badge badge-valuable mono">다음: ${esc(pc.next_rank_ko)} Lv.${pc.next_min_level} (-${pc.levels_to_next_tier}Lv)</span>`
+                    ? `<span class="badge badge-valuable mono" data-no-i18n="1">${esc(pcNextRank)} Lv.${pc.next_min_level} (-${pc.levels_to_next_tier}Lv)</span>`
                     : `<span class="badge badge-essential">최고 등급</span>`
                 }
               </div>
-              <div class="muted" style="font-size:11.5px; margin-bottom:8px">${esc(pc.summary || "")}</div>
+              <div class="muted" style="font-size:11.5px; margin-bottom:8px" data-no-i18n="1">${esc(pc.summary || "")}</div>
               <div style="margin-bottom:8px">
-                <div style="font-size:11.5px; font-weight:700; color:#2DD4BF; margin-bottom:4px">현재 활용 (${esc(pc.rank_ko)} · ${esc(pc.current_tier_note || "")})</div>
+                <div style="font-size:11.5px; font-weight:700; color:#2DD4BF; margin-bottom:4px" data-no-i18n="1">${esc(pcRank)}${pc.current_tier_note ? ` · ${esc(pc.current_tier_note)}` : ""}</div>
                 ${curRecHtml}
                 <div class="chip-row" style="gap:4px; flex-wrap:wrap; margin-top:4px">${renderMatChips(pc.current_materials)}</div>
               </div>
               ${
-                pc.next_rank_ko
+                pcNextRank
                   ? `<div style="padding-top:8px; border-top:1px solid rgba(255,255,255,0.07)">
-                      <div style="font-size:11.5px; font-weight:700; color:#67E8F9; margin-bottom:4px">다음 등급 예정 (${esc(pc.next_rank_ko)} Lv.${pc.next_min_level} · 미리 모아둘 재료)</div>
+                      <div style="font-size:11.5px; font-weight:700; color:#67E8F9; margin-bottom:4px" data-no-i18n="1">${esc(pcNextRank)} Lv.${pc.next_min_level}</div>
                       ${nextRecHtml}
                       <div class="chip-row" style="gap:4px; flex-wrap:wrap; margin-top:4px">${renderMatChips(pc.next_materials)}</div>
                     </div>`
@@ -670,7 +715,7 @@ export function renderGrowthView(root, ctx) {
                 .map((ing) => {
                   const ok = ing.shortage === 0;
                   const qtyTxt = `${ing.owned_total ?? "?"}/${ing.required_qty ?? "?"}`;
-                  return `<span class="badge ${ok ? "badge-essential" : "badge-neutral"}" style="font-size:11px; ${!ok ? "color:#E9D5FF; border-color:rgba(192,132,252,0.4)" : ""}">${esc(ing.name_ko)} ${esc(qtyTxt)}</span>`;
+                  return `<span class="badge ${ok ? "badge-essential" : "badge-neutral"}" data-no-i18n="1" style="font-size:11px; ${!ok ? "color:#E9D5FF; border-color:rgba(192,132,252,0.4)" : ""}">${esc(ing.name || ing.name_ko)} ${esc(qtyTxt)}</span>`;
                 })
                 .join(" ")
             : `<span class="muted" style="font-size:11.5px">${c.status === "discovered" ? "인게임 외형 화면에서 이 스킨 선택 후 [ 키로 재료 자동 스캔" : esc(c.source_note || "해제 후 재료 확인")}</span>`;
@@ -680,7 +725,7 @@ export function renderGrowthView(root, ctx) {
             <div class="key-row" style="padding:8px 0; align-items:flex-start; gap:8px">
               <div style="flex:1">
                 <div class="chip-row" style="gap:6px; flex-wrap:wrap; margin-bottom:4px">
-                  <strong>${esc(c.name_ko)}</strong>
+                  <strong data-no-i18n="1">${esc(c.name || c.name_ko)}</strong>
                   ${cosStatusBadge(c)}
                   ${c.can_craft_now ? `<span class="badge badge-essential">지금 제작 가능!</span>` : ""}
                 </div>

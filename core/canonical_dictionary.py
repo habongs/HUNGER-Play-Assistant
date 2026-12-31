@@ -42,6 +42,8 @@ CREATE TABLE IF NOT EXISTS HA_CanonicalDictionary (
     locres_ns         TEXT NOT NULL DEFAULT '',
     locres_key        TEXT NOT NULL DEFAULT '',
     name_ko_current   TEXT NOT NULL DEFAULT '',
+    name_zh           TEXT NOT NULL DEFAULT '',
+    name_ja           TEXT NOT NULL DEFAULT '',
     bilingual_display TEXT NOT NULL DEFAULT '',
     aliases_json      TEXT NOT NULL DEFAULT '[]',
     patch_hash        TEXT NOT NULL DEFAULT '',
@@ -217,6 +219,42 @@ def format_bilingual(name_ko: str, name_en: str) -> str:
 
 def ensure_canonical_dictionary_schema(db: sqlite3.Connection) -> None:
     db.executescript(CANONICAL_DICTIONARY_SCHEMA)
+    cols = {
+        str(r[1]).lower()
+        for r in db.execute("PRAGMA table_info(HA_CanonicalDictionary)").fetchall()
+    }
+    if "name_zh" not in cols:
+        db.execute("ALTER TABLE HA_CanonicalDictionary ADD COLUMN name_zh TEXT NOT NULL DEFAULT ''")
+    if "name_ja" not in cols:
+        db.execute("ALTER TABLE HA_CanonicalDictionary ADD COLUMN name_ja TEXT NOT NULL DEFAULT ''")
+
+
+def _load_bundled_i18n_dictionary() -> tuple[dict[tuple[str, str], tuple[str, str]], dict[str, tuple[str, str]]]:
+    """Load bundled 4-language `i18n_dictionary.json` `(zh, ja)` mappings by `(entity_type, canonical_id)` and `name_en`."""
+    from pathlib import Path
+
+    by_id: dict[tuple[str, str], tuple[str, str]] = {}
+    by_en: dict[str, tuple[str, str]] = {}
+    dict_path = Path(__file__).resolve().parent.parent / "games" / "hunger" / "data" / "i18n_dictionary.json"
+    if not dict_path.is_file():
+        return by_id, by_en
+    try:
+        payload = json.loads(dict_path.read_text(encoding="utf-8"))
+        for row in payload.get("entries", []):
+            if not isinstance(row, dict):
+                continue
+            et = str(row.get("entity_type") or "").strip()
+            cid = str(row.get("canonical_id") or "").strip()
+            en = clean_text(row.get("en") or "")
+            zh = clean_text(row.get("zh") or "")
+            ja = clean_text(row.get("ja") or "")
+            if et and cid and (zh or ja):
+                by_id[(et, cid)] = (zh, ja)
+            if en and (zh or ja) and en.lower() not in by_en:
+                by_en[en.lower()] = (zh, ja)
+    except Exception:
+        pass
+    return by_id, by_en
 
 
 def _table_exists(db: sqlite3.Connection, name: str) -> bool:
@@ -344,11 +382,12 @@ def sync_canonical_dictionary(
     existing_rows: dict[tuple[str, str], sqlite3.Row | tuple] = {}
     cur = db.execute(
         """SELECT entity_type, canonical_id, locres_ns, locres_key, ue_source_hash,
-                  name_ko_current, aliases_json, patch_hash
+                  name_ko_current, aliases_json, patch_hash, name_zh, name_ja
            FROM HA_CanonicalDictionary"""
     )
     for r in cur.fetchall():
         existing_rows[(str(r[0]), str(r[1]))] = r
+    i18n_by_id, i18n_by_en = _load_bundled_i18n_dictionary()
 
     loc_keys_by_item: dict[str, list[tuple[str, str, int]]] = defaultdict(list)
     if _table_exists(db, "loc_keys"):
@@ -484,6 +523,8 @@ def sync_canonical_dictionary(
         prev_ko = clean_text(prev[5]) if prev else ""
         prev_aliases_json = str(prev[6]) if prev else "[]"
         prev_patch = str(prev[7]) if prev else ""
+        prev_zh = clean_text(prev[8]) if (prev and len(prev) > 8) else ""
+        prev_ja = clean_text(prev[9]) if (prev and len(prev) > 9) else ""
 
         lks = list(explicit_lks)
         if prev_k:
@@ -498,12 +539,18 @@ def sync_canonical_dictionary(
             h_val = prev_h or ue_str_crc32(name_en)
             resolved_ko = prev_ko or seed_ko
 
+        seed_zh, seed_ja = i18n_by_id.get((etype, cid)) or i18n_by_en.get(name_en.lower()) or ("", "")
+        resolved_zh = seed_zh or prev_zh or name_en
+        resolved_ja = seed_ja or prev_ja or name_en
+
         bilingual = format_bilingual(resolved_ko, name_en)
         aliases_list = _merge_aliases(
             prev_aliases_json,
             prev_ko,
             seed_ko,
             resolved_ko,
+            resolved_zh,
+            resolved_ja,
             name_en,
             bilingual,
             *extra_aliases,
@@ -516,15 +563,17 @@ def sync_canonical_dictionary(
         db.execute(
             """INSERT INTO HA_CanonicalDictionary(
                    entity_type, canonical_id, name_en, ue_source_hash,
-                   locres_ns, locres_key, name_ko_current, bilingual_display,
-                   aliases_json, patch_hash, updated_at
-               ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+                   locres_ns, locres_key, name_ko_current, name_zh, name_ja,
+                   bilingual_display, aliases_json, patch_hash, updated_at
+               ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
                ON CONFLICT(entity_type, canonical_id) DO UPDATE SET
                    name_en=excluded.name_en,
                    ue_source_hash=excluded.ue_source_hash,
                    locres_ns=CASE WHEN excluded.locres_key != '' THEN excluded.locres_ns ELSE HA_CanonicalDictionary.locres_ns END,
                    locres_key=CASE WHEN excluded.locres_key != '' THEN excluded.locres_key ELSE HA_CanonicalDictionary.locres_key END,
                    name_ko_current=CASE WHEN excluded.name_ko_current != '' THEN excluded.name_ko_current ELSE HA_CanonicalDictionary.name_ko_current END,
+                   name_zh=CASE WHEN excluded.name_zh != '' THEN excluded.name_zh ELSE HA_CanonicalDictionary.name_zh END,
+                   name_ja=CASE WHEN excluded.name_ja != '' THEN excluded.name_ja ELSE HA_CanonicalDictionary.name_ja END,
                    bilingual_display=CASE WHEN excluded.bilingual_display != '' THEN excluded.bilingual_display ELSE HA_CanonicalDictionary.bilingual_display END,
                    aliases_json=excluded.aliases_json,
                    patch_hash=CASE WHEN excluded.patch_hash != '' THEN excluded.patch_hash ELSE HA_CanonicalDictionary.patch_hash END,
@@ -537,6 +586,8 @@ def sync_canonical_dictionary(
                 ns_val,
                 k_val,
                 resolved_ko,
+                resolved_zh,
+                resolved_ja,
                 bilingual,
                 json.dumps(aliases_list, ensure_ascii=False),
                 eff_patch,

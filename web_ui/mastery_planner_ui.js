@@ -2,6 +2,7 @@
  * Left-click a square skill tile to invest +1 rank (records exact Lv.10->Lv.100 order & enforces tier gates).
  * Right-click a tile to refund -1 rank. Saves directly to SQLite HA_Build/HA_BuildStep & drives in-game `[` overlay!
  */
+import { getLang, pickLangField } from "./i18n.js";
 import { attachGridSplitResizer } from "./layout_resizer.js";
 
 const ROMAN_TIERS = ["", "I", "II", "III", "IV", "V", "VI", "VII", "VIII"];
@@ -61,7 +62,7 @@ function buildRowsForBranch(branch, skillMap, tierRowSlots) {
 }
 
 /** Compute per-skill allocated rank, per-branch totals, and compressed step timeline from raw click history `seq: string[]`. */
-function evaluatePlannerSequence(seq, skillMap) {
+function evaluatePlannerSequence(seq, skillMap, lang = "ko") {
   const rankBySkill = new Map();
   const branchPts = new Map();
   const firstOrderBySkill = new Map();
@@ -87,7 +88,7 @@ function evaluatePlannerSequence(seq, skillMap) {
       steps.push({
         step_order: ord,
         skill_id: sid,
-        name_ko: String(sk.name_ko || sid).split("(")[0].trim(),
+        name_ko: sk.name || pickLangField(sk, "name", lang) || String(sk.name_ko || sid).split("(")[0].trim(),
         branch: sk.branch,
         tier: Number(sk.tier || 1),
         start_rank: next,
@@ -210,13 +211,14 @@ export function renderMasteryPlannerSection(state, growth, esc, { standalone = f
   const skillMap = getSkillMap(growth);
   if (!cat || !skillMap.size) return "";
 
+  const curLang = getLang();
   const mp = ensureMasteryPlannerState(state, growth);
   if (standalone) mp.open = true;
   const customBuilds = (growth.builds || []).filter((b) => b.is_custom);
   const presetBuilds = (growth.builds || []).filter((b) => !b.is_custom);
   const prestigeKeptSet = new Set(growth?.prestige?.kept_skills || cat.prestige_kept_skills || []);
   const prestigeCount = Number(growth?.prestige?.count ?? cat.prestige_count ?? 0);
-  const { rankBySkill, branchPts, firstOrderBySkill, steps, totalPts } = evaluatePlannerSequence(mp.seq, skillMap);
+  const { rankBySkill, branchPts, firstOrderBySkill, steps, totalPts } = evaluatePlannerSequence(mp.seq, skillMap, curLang);
   const maxBudget = Number(cat.max_budget_points || 91);
   const remPts = Math.max(0, maxBudget - totalPts);
   const projLvl = totalPts > 0 ? Math.min(100, 9 + totalPts) : 10;
@@ -293,10 +295,11 @@ export function renderMasteryPlannerSection(state, growth, esc, { standalone = f
       const alloc = b.allocated_points;
       const col = BRANCH_COLORS[b.branch] || "#38BDF8";
       const isAct = b.branch === activeBranch;
+      const brDisp = b.name || pickLangField(b, "name", curLang) || b.name_ko;
       return `
         <button type="button" class="mp-branch-tab ${isAct ? "active" : ""}" data-mp-branch="${esc(b.branch)}" style="--br-col:${col}">
-          <span>${esc(b.name_ko)}</span>
-          <span class="mono mp-branch-pts">${isLiveEdit ? `보유 ${pts}pt` : `${pts}pt`}${alloc != null ? ` · 할당${alloc}` : ""}</span>
+          <span data-no-i18n="1">${esc(brDisp)}</span>
+          <span class="mono mp-branch-pts">${isLiveEdit ? `보유 ${pts}pt` : `${pts}pt`}${alloc != null ? ` · 할당 ${alloc}` : ""}</span>
         </button>
       `;
     })
@@ -328,7 +331,8 @@ export function renderMasteryPlannerSection(state, growth, esc, { standalone = f
           const isInvested = dispRk > 0;
           const isPulse = mp.lastPulseSkillId === sid;
           const pips = Array.from({ length: maxR }, (_, i) => `<span class="mp-pip ${i < dispRk ? "filled" : ""}"></span>`).join("");
-          const shortKo = String(sk.name_ko || sid).split("(")[0].trim();
+          const shortKo = sk.name || pickLangField(sk, "name", curLang) || String(sk.name_ko || sid).split("(")[0].trim();
+          const skSum = sk.summary || pickLangField(sk, "summary", curLang) || sk.summary_en || "";
           const adopt = Number(sk.adoption_pct || 0);
           const isTier7 = tier === 7;
           return `
@@ -338,11 +342,11 @@ export function renderMasteryPlannerSection(state, growth, esc, { standalone = f
                 class="mp-skill-tile ${isMax ? "is-max" : isInvested ? "is-invested" : ""} ${!effUnlocked ? "is-locked" : ""} ${canAdd ? "can-add" : ""} ${isPulse ? "is-pulse" : ""}"
                 data-mp-tile="${esc(sid)}"
                 style="--br-col:${isPrestKept ? "#FBBF24" : isLiveEdit ? "#53F291" : branchColor}${isPrestKept ? "; border-color:#FBBF24; box-shadow:0 0 0 1px rgba(251,191,36,0.45)" : ""}"
-                title="${esc(shortKo)} (${esc(sk.name_en || "")}) · T${tier} · ${isLiveEdit ? `현재 보유 ${liveRk}/${maxR}` : `목표 ${planRk}/${maxR}`}${isPrestKept ? " · ★프레스티지 영구 계승 (0pt)" : ""}${!isLiveEdit && liveRk > 0 ? ` · 현재 인게임 ${liveRk}/${maxR}` : ""}&#10;${esc(sk.summary_en || "")}&#10;[좌클릭: +1 증가 / 우클릭: −1 감소]"
+                title="${esc(shortKo)}${curLang === "en" ? "" : ` (${esc(sk.name_en || "")})`} · T${tier} · ${dispRk}/${maxR}${isPrestKept ? " · ★P (0pt)" : ""}&#10;${esc(skSum)}"
               >
                 ${isPrestKept ? `<span class="mp-tile-ord mono" style="background:rgba(251,191,36,0.22); color:#FDE68A; border-color:#FBBF24">★P</span>` : !isLiveEdit && ord ? `<span class="mp-tile-ord mono">#${ord}</span>` : ""}
-                ${liveRk > 0 ? `<span class="mp-tile-live mono" title="인게임 현재 보유 랭크">현${liveRk}</span>` : ""}
-                <span class="mp-tile-name">${esc(shortKo)}</span>
+                ${liveRk > 0 ? `<span class="mp-tile-live mono" title="인게임 현재 보유 랭크">현 ${liveRk}</span>` : ""}
+                <span class="mp-tile-name" data-no-i18n="1">${esc(shortKo)}</span>
                 <span class="mp-tile-pips">${pips}</span>
                 <span class="mp-tile-foot mono">
                   <strong>${isLiveEdit ? `현 ${liveRk}/${maxR}` : `${planRk}/${maxR}`}</strong>
@@ -384,7 +388,8 @@ export function renderMasteryPlannerSection(state, growth, esc, { standalone = f
     ? steps
         .map((st, idx) => {
           const bCol = BRANCH_COLORS[st.branch] || "#38BDF8";
-          const brLabel = branches.find((b) => b.branch === st.branch)?.name_ko || st.branch;
+          const brObj = branches.find((b) => b.branch === st.branch);
+          const brLabel = brObj ? (brObj.name || pickLangField(brObj, "name", curLang) || brObj.name_ko) : st.branch;
           const lvlTag = st.level_start === st.level_end ? `Lv.${st.level_start}` : `Lv.${st.level_start}–${st.level_end}`;
           const rkTag = st.start_rank === st.target_rank ? `${st.target_rank}/${st.max_rank}` : `${st.start_rank}→${st.target_rank}/${st.max_rank}`;
           return `
@@ -392,8 +397,8 @@ export function renderMasteryPlannerSection(state, growth, esc, { standalone = f
               <span class="badge badge-neutral mono" style="font-size:10px; padding:1px 5px">#${idx + 1}</span>
               <span class="mono muted" style="font-size:10.5px; min-width:52px">${lvlTag}</span>
               <span style="width:6px; height:6px; border-radius:99px; background:${bCol}; flex-shrink:0"></span>
-              <strong style="font-size:12px; flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap">${esc(st.name_ko)}</strong>
-              <span class="muted" style="font-size:10.5px">${esc(brLabel)}</span>
+              <strong data-no-i18n="1" style="font-size:12px; flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap">${esc(st.name_ko)}</strong>
+              <span class="muted" style="font-size:10.5px" data-no-i18n="1">${esc(brLabel)}</span>
               <span class="mono" style="font-size:11px; color:${bCol}; font-weight:700">${rkTag}</span>
               <button type="button" class="btn btn-ghost btn-sm" data-mp-pop-skill="${esc(st.skill_id)}" title="이 스킬 마지막 1pt 되돌리기" style="padding:0 5px; font-size:10.5px; color:var(--red)">−</button>
             </div>
@@ -404,9 +409,9 @@ export function renderMasteryPlannerSection(state, growth, esc, { standalone = f
 
   const hoverBox = hoveredSk
     ? `<div class="mp-hover-info">
-         <strong>${esc(hoveredSk.name_ko)} (${esc(hoveredSk.name_en || "")})</strong> · Tier ${hoveredSk.tier} · 최대 ${hoveredSk.max_rank}pt
-         ${hoveredSk.adoption_pct ? ` · 커뮤니티 채택 ${hoveredSk.adoption_pct}%` : ""}
-         ${hoveredSk.summary_en ? `<div class="muted" style="font-size:11px; margin-top:2px">${esc(hoveredSk.summary_en)}</div>` : ""}
+         <strong data-no-i18n="1">${esc(hoveredSk.name || pickLangField(hoveredSk, "name", curLang) || hoveredSk.name_ko)}${curLang === "en" ? "" : ` (${esc(hoveredSk.name_en || "")})`}</strong> · Tier ${hoveredSk.tier} · 최대 ${hoveredSk.max_rank}pt
+         ${hoveredSk.adoption_pct ? ` · ${hoveredSk.adoption_pct}%` : ""}
+         ${(hoveredSk.summary || hoveredSk.summary_en) ? `<div class="muted" style="font-size:11px; margin-top:2px" data-no-i18n="1">${esc(hoveredSk.summary || pickLangField(hoveredSk, "summary", curLang) || hoveredSk.summary_en)}</div>` : ""}
        </div>`
     : `<div class="mp-hover-info muted">스킬 네모칸에 마우스를 올리면 상세 효과·선행 조건을 표시합니다. <strong>좌클릭 = +1 투자 · 우클릭 = −1 회수</strong></div>`;
 

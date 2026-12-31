@@ -5,6 +5,7 @@
 //   - Reversible Execution (`HA_AiActionLog`) with 1-Click Undo & optional Single-Action Instant Apply
 
 import { api } from "./api.js";
+import { colorizeCurrencyHtml } from "./i18n.js";
 
 let _modalState = {
   open: false,
@@ -38,7 +39,7 @@ const QUICK_PRESETS = [
   },
   {
     label: "➕ 미등록 아이템 등록",
-    prompt: "미등록 아이템 '은도금 성배' 영문 Silver Chalice 기준가 1800동 1스택 귀중품 목표 2개 보호 추가해줘",
+    prompt: "미등록 아이템 '은도금 성배' 영문 Silver Chalice 기준가 18실 1스택 귀중품 목표 2개 보호 추가해줘",
   },
   {
     label: "🔗 OCR 별칭 연결",
@@ -89,7 +90,7 @@ function renderResultCard(esc) {
           <strong style="color:var(--green)">⚡ 단건 즉시 반영 완료 · ${esc(inst.message)}</strong>
           <button type="button" class="btn btn-ghost btn-sm" data-ai-undo-id="${inst.log_id}">↩ 바로 되돌리기</button>
         </div>
-        ${(inst.applied || []).map((ln) => `<div style="font-size:12.5px; padding:2px 0">• ${esc(ln)}</div>`).join("")}
+        ${(inst.applied || []).map((ln) => `<div style="font-size:12.5px; padding:2px 0">• ${colorizeCurrencyHtml(ln)}</div>`).join("")}
       </div>
     `;
   }
@@ -137,7 +138,7 @@ function renderResultCard(esc) {
           🧭 ${esc(plan.advisory_title || "맞춤 플레이 방향 추천")}
         </div>
         ${advLines
-          .map((ln) => `<div style="font-size:12.5px; line-height:1.55; padding:2px 0; color:var(--text-0)">${esc(ln)}</div>`)
+          .map((ln) => `<div style="font-size:12.5px; line-height:1.55; padding:2px 0; color:var(--text-0)">${colorizeCurrencyHtml(ln)}</div>`)
           .join("")}
       </div>
     `
@@ -146,7 +147,7 @@ function renderResultCard(esc) {
   const linesHtml = (plan.preview_lines || [])
     .map(
       (ln, idx) =>
-        `<div style="padding:4px 0; font-size:12.5px"><span class="badge badge-essential mono" style="margin-right:6px">${idx + 1}</span>${esc(ln)}</div>`
+        `<div style="padding:4px 0; font-size:12.5px"><span class="badge badge-essential mono" style="margin-right:6px">${idx + 1}</span>${colorizeCurrencyHtml(ln)}</div>`
     )
     .join("");
 
@@ -236,7 +237,7 @@ function renderModal({ esc, toast, onApplied }) {
       <div class="muted" style="font-size:12px; margin-bottom:8px">
         API 키·토큰·인터넷 없이 <strong>0ms 무료 오프라인</strong>으로 <strong>미등록 아이템 DB 등록·OCR 별칭 연결</strong>, <strong>출격/창고 정리/직업·스킨 방향 추천</strong>, 비전투 빌드·프로필·설정을 처리합니다.
       </div>
-      <textarea id="ai-prompt-input" class="text-input" rows="3" style="width:100%; resize:vertical" placeholder="예: 미등록 아이템 '은도금 성배' 1800동 1스택 귀중품 추가해줘 / 이번 판 어디 가서 뭐 파밍할지 추천해줘">${esc(_modalState.promptText)}</textarea>
+      <textarea id="ai-prompt-input" class="text-input" rows="3" style="width:100%; resize:vertical" placeholder="예: 미등록 아이템 '은도금 성배' 18실 1스택 귀중품 추가해줘 / 이번 판 어디 가서 뭐 파밍할지 추천해줘">${esc(_modalState.promptText)}</textarea>
       ${presetChipsHtml}
       ${instantToggleHtml}
       <button type="button" class="btn btn-primary" id="btn-ai-run-local" style="width:100%" ${_modalState.busy ? "disabled" : ""}>실행 (무료 · 오프라인 · Ctrl+Enter)</button>
@@ -285,7 +286,7 @@ function renderModal({ esc, toast, onApplied }) {
         <button type="button" class="btn btn-ghost btn-sm" id="btn-ai-save-cfg">연동 설정 저장</button>
         ${cfg.has_api_key ? `<button type="button" class="btn btn-ghost btn-sm" id="btn-ai-clear-key">저장된 키 삭제</button>` : ""}
       </div>
-      <textarea id="ai-prompt-input" class="text-input" rows="3" style="width:100%; resize:vertical" placeholder="예: 패치로 새로 나온 '심연의 인장' 2600동 1스택 귀중품으로 등록하고, 이번 판 파밍 루트도 같이 추천해줘">${esc(_modalState.promptText)}</textarea>
+      <textarea id="ai-prompt-input" class="text-input" rows="3" style="width:100%; resize:vertical" placeholder="예: 패치로 새로 나온 '심연의 인장' 26실 1스택 귀중품으로 등록하고, 이번 판 파밍 루트도 같이 추천해줘">${esc(_modalState.promptText)}</textarea>
       ${presetChipsHtml}
       ${instantToggleHtml}
       <button type="button" class="btn btn-primary" id="btn-ai-run-byok" style="width:100%" ${_modalState.busy ? "disabled" : ""}>${_modalState.busy ? "AI 코파일럿 분석 중..." : "AI 코파일럿 실행 (Ctrl+Enter)"}</button>
