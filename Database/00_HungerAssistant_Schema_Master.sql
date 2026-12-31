@@ -867,7 +867,7 @@ WHERE ds.source_id = (
     LIMIT 1
 );
 
--- 9. Local Assistant v4.0.1 — Unified Canonical Data Dictionary (core/canonical_dictionary.py)
+-- 9. Local Assistant v4.0.1 / v4.8.29 — Unified 4-Language Canonical Data Dictionary (core/canonical_dictionary.py)
 CREATE TABLE IF NOT EXISTS HA_CanonicalDictionary (
     dict_id           INTEGER PRIMARY KEY AUTOINCREMENT,
     entity_type       TEXT NOT NULL
@@ -878,6 +878,8 @@ CREATE TABLE IF NOT EXISTS HA_CanonicalDictionary (
     locres_ns         TEXT NOT NULL DEFAULT '',
     locres_key        TEXT NOT NULL DEFAULT '',
     name_ko_current   TEXT NOT NULL DEFAULT '',
+    name_zh           TEXT NOT NULL DEFAULT '',
+    name_ja           TEXT NOT NULL DEFAULT '',
     bilingual_display TEXT NOT NULL DEFAULT '',
     aliases_json      TEXT NOT NULL DEFAULT '[]',
     patch_hash        TEXT NOT NULL DEFAULT '',

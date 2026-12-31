@@ -314,7 +314,36 @@ impl NativeStore {
     }
 
     pub fn get_metaforge_map_intel_json(&self, map_id: &str, categories: &[String]) -> Value {
+        let mid_norm = map_id.trim().to_lowercase().replace('-', "_");
         let slug = map_id.trim().to_lowercase().replace('_', "-");
+        let crop_4096: (f64, f64, f64, f64) = self
+            .bundle
+            .dungeon_maps
+            .get("maps")
+            .and_then(|m| m.get(&mid_norm))
+            .and_then(|m| m.get("floors"))
+            .and_then(Value::as_array)
+            .and_then(|fls| {
+                fls.iter().find_map(|fl| {
+                    let arr = fl
+                        .get("tile_overlay")
+                        .and_then(|ov| ov.get("canvas_crop_4096"))
+                        .and_then(Value::as_array)?;
+                    if arr.len() == 4 {
+                        let cw = arr[2].as_f64().unwrap_or(4096.0).max(1.0);
+                        let ch = arr[3].as_f64().unwrap_or(4096.0).max(1.0);
+                        Some((
+                            arr[0].as_f64().unwrap_or(0.0),
+                            arr[1].as_f64().unwrap_or(0.0),
+                            cw,
+                            ch,
+                        ))
+                    } else {
+                        None
+                    }
+                })
+            })
+            .unwrap_or((0.0, 0.0, 4096.0, 4096.0));
         let db_p = self.metaforge_db_path();
         if !db_p.is_file() {
             return json!({
@@ -352,7 +381,8 @@ impl NativeStore {
         let mut pins = Vec::new();
         let mut cat_counts: HashMap<String, usize> = HashMap::new();
         if let Ok(mut stmt) = mf.prepare(
-            "SELECT pin_id, category_key, category_name, sub_key, sub_name, name, nx, ny, zlayers
+            "SELECT pin_id, category_key, category_name, sub_key, sub_name, name,
+                    COALESCE(lng, nx * 4096.0), COALESCE(lat, ny * 4096.0), zlayers
              FROM HA_MF_MapPin WHERE map_slug=?1 AND COALESCE(is_combat, 0) = 0",
         ) {
             if let Ok(rows) = stmt.query_map(params![slug], |r| {
@@ -368,11 +398,13 @@ impl NativeStore {
                     r.get::<_, i64>(8)?,
                 ))
             }) {
-                for (pid, ckey, cname, skey, sname, nm, nx, ny, zl) in rows.flatten() {
+                for (pid, ckey, cname, skey, sname, nm, lng_4096, lat_4096, zl) in rows.flatten() {
                     *cat_counts.entry(ckey.clone()).or_insert(0) += 1;
                     if !cat_filter.is_empty() && !cat_filter.contains(ckey.as_str()) {
                         continue;
                     }
+                    let nx = ((lng_4096 - crop_4096.0) / crop_4096.2).clamp(-0.10, 1.02);
+                    let ny = ((lat_4096 - crop_4096.1) / crop_4096.3).clamp(-0.10, 1.02);
                     pins.push(json!({
                         "pin_id": pid,
                         "category_key": ckey,
@@ -380,8 +412,8 @@ impl NativeStore {
                         "sub_key": skey,
                         "sub_name": sname,
                         "name": nm,
-                        "nx": nx,
-                        "ny": ny,
+                        "nx": (nx * 100000.0).round() / 100000.0,
+                        "ny": (ny * 100000.0).round() / 100000.0,
                         "zlayers": zl,
                     }));
                 }
