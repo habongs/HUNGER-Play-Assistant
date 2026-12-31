@@ -329,9 +329,80 @@ fn gpu_directcomposition_and_gdi_fallback_present_and_hide() {
         let _ = comp.hide_all();
     }
 
-    // Runtime switch to GDI Layered fallback must succeed cleanly
+    // Runtime switch to explicit GDI Layered & pixel-verified zero-upload DeferWindowPos move check
     assert!(comp.set_backend_mode(CompositorBackendMode::GdiLayered));
     assert_eq!(comp.active_backend_name(), "gdi_layered");
+    {
+        use pa_compositor::SpritePlacement;
+        use windows_sys::Win32::Graphics::Gdi::{GetDC, GetPixel, ReleaseDC};
+
+        let mut sp_cv = NativeCanvas::new(80, 32);
+        sp_cv.fill_rect(0, 0, 80, 32, Rgba::new(0, 230, 120, 255));
+        let strip_rc = ScreenRect {
+            x: 180,
+            y: 160,
+            w: 400,
+            h: 48,
+        };
+        let o1 = comp
+            .present_sprites(
+                "test_pool_vis",
+                strip_rc,
+                255,
+                true,
+                AffinityPolicy::None,
+                &[SpritePlacement {
+                    key: "vis_emerald".into(),
+                    x: 20,
+                    y: 4,
+                    w: 80,
+                    h: 32,
+                }],
+                |_, _, _| sp_cv.bgra.clone(),
+            )
+            .expect("initial gdi_sprite_pool present");
+        assert_eq!(o1.backend, "gdi_sprite_pool");
+        assert_eq!(o1.total_uploads, 1);
+
+        // Move sprite horizontally by +140px via zero-upload DeferWindowPos
+        let o2 = comp
+            .present_sprites(
+                "test_pool_vis",
+                strip_rc,
+                255,
+                true,
+                AffinityPolicy::None,
+                &[SpritePlacement {
+                    key: "vis_emerald".into(),
+                    x: 160,
+                    y: 4,
+                    w: 80,
+                    h: 32,
+                }],
+                |_, _, _| panic!("must NOT re-render cached sprite on move"),
+            )
+            .expect("moved gdi_sprite_pool present");
+        assert_eq!(o2.total_uploads, 1, "DeferWindowPos move must perform 0 uploads");
+        assert_eq!(o2.total_moves, 1);
+        std::thread::sleep(std::time::Duration::from_millis(50));
+
+        let px_moved = unsafe {
+            let sdc = GetDC(core::ptr::null_mut());
+            let c = GetPixel(sdc, 180 + 160 + 40, 160 + 4 + 16);
+            ReleaseDC(core::ptr::null_mut(), sdc);
+            c
+        };
+        let r = px_moved & 0xFF;
+        let g = (px_moved >> 8) & 0xFF;
+        let b = (px_moved >> 16) & 0xFF;
+        println!("[GDI_POOL v4.8.23] Moved sprite desktop readback: RGB=({r},{g},{b})");
+        assert!(
+            r < 40 && g > 190 && b > 80,
+            "Moved GDI sprite pool window must render visible emerald pixels at new coordinate (got RGB=({r},{g},{b}))"
+        );
+        let _ = comp.hide_all();
+    }
+
     let gdi_res = comp
         .upsert_bgra_bytes(
             "test_compass_gdi",
@@ -345,4 +416,46 @@ fn gpu_directcomposition_and_gdi_fallback_present_and_hide() {
         .expect("GDI fallback upsert");
     assert_eq!(gdi_res.backend, "gdi_layered");
     comp.destroy_all();
+}
+
+#[test]
+fn multi_span_outlined_text_preserves_distinct_segment_colors() {
+    let mut cv = NativeCanvas::new(220, 32);
+    let mut cache = GlyphMaskCache::default();
+    let gold = Rgba::from_hex("#FFD24D", 255);
+    let silver = Rgba::from_hex("#DCE6F2", 255);
+    let copper = Rgba::from_hex("#E08B58", 255);
+    let outline = Rgba::from_hex("#0E0D0A", 220);
+
+    let spans = [
+        ("1A", gold),
+        (" ", silver),
+        ("23B", silver),
+        (" ", silver),
+        ("45C", copper),
+    ];
+    let (total_w, max_h) = cache.draw_spans_outlined(&mut cv, 8, 6, &spans, 13, true, outline);
+    let (meas_w, meas_h) = cache.measure_spans(&["1A", " ", "23B", " ", "45C"], 13, true);
+    assert_eq!((total_w, max_h), (meas_w, meas_h));
+    assert!(total_w > 40 && max_h >= 13);
+
+    // Verify each colored segment emitted pixels matching its distinct RGB channel signature!
+    let mut saw_gold = false;
+    let mut saw_silver = false;
+    let mut saw_copper = false;
+    for px in cv.bgra.chunks_exact(4) {
+        let (b, g, r, a) = (px[0], px[1], px[2], px[3]);
+        if a > 200 {
+            if r > 230 && g > 190 && b < 110 {
+                saw_gold = true;
+            }
+            if r > 200 && g > 215 && b > 225 {
+                saw_silver = true;
+            }
+            if r > 200 && (120..165).contains(&g) && b < 115 {
+                saw_copper = true;
+            }
+        }
+    }
+    assert!(saw_gold && saw_silver && saw_copper, "all 3 distinct span colors must be rendered cleanly");
 }

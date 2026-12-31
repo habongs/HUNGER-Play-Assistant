@@ -370,6 +370,51 @@ impl NativeCanvas {
         Self::measure_text_font(text, font_px, bold, "Malgun Gothic")
     }
 
+    /// Truncates `text` strictly on UTF-8 character boundaries so its rendered pixel width in
+    /// `font_px` (`Malgun Gothic` + GDI font linking for CJK/Latin) fits within `max_px`,
+    /// appending `'…'` when shortened. Uses a single GDI DC + binary search (`O(log N)`).
+    pub fn truncate_to_pixel_width(text: &str, max_px: i32, font_px: i32, bold: bool) -> String {
+        let trimmed = text.trim();
+        if trimmed.is_empty() || max_px <= 0 {
+            return String::new();
+        }
+        let fpx = font_px.max(9);
+        let (full_w, _) = Self::measure_text(trimmed, fpx, bold);
+        if full_w <= max_px {
+            return trimmed.to_string();
+        }
+        let char_ends: Vec<usize> = trimmed
+            .char_indices()
+            .map(|(i, ch)| i + ch.len_utf8())
+            .collect();
+        if char_ends.len() <= 1 {
+            return trimmed.to_string();
+        }
+        let (ell_w, _) = Self::measure_text("…", fpx, bold);
+        let budget = (max_px - ell_w).max(fpx / 2);
+        let mut lo = 1usize;
+        let mut hi = char_ends.len().saturating_sub(1);
+        let mut best = 1usize;
+        while lo <= hi {
+            let mid = (lo + hi) / 2;
+            let sub = &trimmed[..char_ends[mid - 1]];
+            let (sw, _) = Self::measure_text(sub, fpx, bold);
+            if sw <= budget {
+                best = mid;
+                lo = mid + 1;
+            } else {
+                if mid == 1 {
+                    break;
+                }
+                hi = mid - 1;
+            }
+        }
+        let mut out = String::with_capacity(char_ends[best - 1] + 4);
+        out.push_str(&trimmed[..char_ends[best - 1]]);
+        out.push('…');
+        out
+    }
+
     /// Measure `(width, height)` of UTF-8 text using an explicit Windows TrueType/OpenType font family.
     pub fn measure_text_font(text: &str, font_px: i32, bold: bool, font_family: &str) -> (i32, i32) {
         if text.is_empty() {
@@ -521,67 +566,130 @@ pub struct GlyphAlphaMask {
     pub width: i32,
     pub height: i32,
     pub pixels: Vec<(i32, i32, u8)>,
+    last_used_tick: u64,
 }
+
+type GlyphBucketEntry = (String, i32, bool, GlyphAlphaMask);
 
 pub struct GlyphMaskCache {
     max_entries: usize,
-    entries: HashMap<(String, i32, bool), GlyphAlphaMask>,
+    total_entries: usize,
+    tick: u64,
+    buckets: HashMap<u64, Vec<GlyphBucketEntry>>,
 }
 
 impl Default for GlyphMaskCache {
     fn default() -> Self {
-        Self::new(512)
+        Self::new(1024)
     }
+}
+
+#[inline]
+fn hash_glyph_key(text: &str, font_px: i32, bold: bool) -> u64 {
+    let mut h: u64 = 0xcbf29ce484222325;
+    for &b in text.as_bytes() {
+        h ^= b as u64;
+        h = h.wrapping_mul(0x100000001b3);
+    }
+    h ^= (font_px as u32 as u64) << 8;
+    h ^= u64::from(bold);
+    h.wrapping_mul(0x100000001b3)
 }
 
 impl GlyphMaskCache {
     pub fn new(max_entries: usize) -> Self {
         Self {
             max_entries: max_entries.max(32),
-            entries: HashMap::new(),
+            total_entries: 0,
+            tick: 0,
+            buckets: HashMap::new(),
         }
     }
 
     pub fn clear(&mut self) {
-        self.entries.clear();
+        self.buckets.clear();
+        self.total_entries = 0;
     }
 
     pub fn len(&self) -> usize {
-        self.entries.len()
+        self.total_entries
     }
 
     pub fn is_empty(&self) -> bool {
-        self.entries.is_empty()
+        self.total_entries == 0
+    }
+
+    fn evict_oldest_half(&mut self) {
+        if self.total_entries <= 1 {
+            self.clear();
+            return;
+        }
+        let mut ticks: Vec<u64> = Vec::with_capacity(self.total_entries);
+        for bucket in self.buckets.values() {
+            for (_, _, _, mask) in bucket {
+                ticks.push(mask.last_used_tick);
+            }
+        }
+        if ticks.is_empty() {
+            self.clear();
+            return;
+        }
+        let mid = ticks.len() / 2;
+        let (_, &mut cutoff, _) = ticks.select_nth_unstable(mid);
+        let mut remaining = 0usize;
+        self.buckets.retain(|_, bucket| {
+            bucket.retain(|(_, _, _, mask)| mask.last_used_tick > cutoff);
+            remaining += bucket.len();
+            !bucket.is_empty()
+        });
+        self.total_entries = remaining;
     }
 
     fn get_or_rasterize(&mut self, text: &str, font_px: i32, bold: bool) -> &GlyphAlphaMask {
         let fpx = font_px.max(9);
-        if self.entries.len() >= self.max_entries
-            && !self.entries.contains_key(&(text.to_string(), fpx, bold))
-        {
-            self.entries.clear();
+        self.tick = self.tick.wrapping_add(1);
+        let cur_tick = self.tick;
+        let hkey = hash_glyph_key(text, fpx, bold);
+
+        // Zero-allocation fast path check
+        let hit_idx = self.buckets.get(&hkey).and_then(|bucket| {
+            bucket
+                .iter()
+                .position(|(t, fp, bd, _)| *fp == fpx && *bd == bold && t == text)
+        });
+        if let Some(idx) = hit_idx {
+            let bucket = self.buckets.get_mut(&hkey).expect("checked bucket");
+            bucket[idx].3.last_used_tick = cur_tick;
+            return &bucket[idx].3;
         }
-        self.entries
-            .entry((text.to_string(), fpx, bold))
-            .or_insert_with(|| {
-                let (w, h) = NativeCanvas::measure_text(text, fpx, bold);
-                let mut tmp = NativeCanvas::new((w + 4).max(4), (h + 4).max(4));
-                tmp.draw_text(1, 1, text, fpx, bold, Rgba::new(255, 255, 255, 255));
-                let mut pixels = Vec::new();
-                for py in 0..tmp.height {
-                    for px in 0..tmp.width {
-                        let a = tmp.bgra[((py * tmp.width + px) as usize) * 4 + 3];
-                        if a > 0 {
-                            pixels.push((px - 1, py - 1, a));
-                        }
-                    }
+
+        if self.total_entries >= self.max_entries {
+            self.evict_oldest_half();
+        }
+
+        let (w, h) = NativeCanvas::measure_text(text, fpx, bold);
+        let mut tmp = NativeCanvas::new((w + 4).max(4), (h + 4).max(4));
+        tmp.draw_text(1, 1, text, fpx, bold, Rgba::new(255, 255, 255, 255));
+        let mut pixels = Vec::new();
+        for py in 0..tmp.height {
+            for px in 0..tmp.width {
+                let a = tmp.bgra[((py * tmp.width + px) as usize) * 4 + 3];
+                if a > 0 {
+                    pixels.push((px - 1, py - 1, a));
                 }
-                GlyphAlphaMask {
-                    width: w,
-                    height: h,
-                    pixels,
-                }
-            })
+            }
+        }
+        let mask = GlyphAlphaMask {
+            width: w,
+            height: h,
+            pixels,
+            last_used_tick: cur_tick,
+        };
+        self.total_entries += 1;
+        let bucket = self.buckets.entry(hkey).or_default();
+        bucket.push((text.to_string(), fpx, bold, mask));
+        let last = bucket.len() - 1;
+        &bucket[last].3
     }
 
     pub fn measure(&mut self, text: &str, font_px: i32, bold: bool) -> (i32, i32) {
@@ -642,5 +750,71 @@ impl GlyphMaskCache {
             canvas.blend_pixel(x + dx, y + dy, fg, cov);
         }
         (w, h)
+    }
+
+    /// Measure `(total_width, max_height)` of multi-span text segments on a single line.
+    pub fn measure_spans(&mut self, spans: &[&str], font_px: i32, bold: bool) -> (i32, i32) {
+        let mut total_w = 0i32;
+        let mut max_h = 0i32;
+        for &txt in spans {
+            if txt.is_empty() {
+                continue;
+            }
+            let (w, h) = self.measure(txt, font_px, bold);
+            total_w += w;
+            max_h = max_h.max(h);
+        }
+        (total_w, max_h)
+    }
+
+    /// Two-pass multi-color outlined text draw: renders unified 1px 4-way dark outline across all
+    /// spans first, then composites each span's foreground color so adjacent outlines never clip glyphs.
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_spans_outlined(
+        &mut self,
+        canvas: &mut NativeCanvas,
+        x: i32,
+        y: i32,
+        spans: &[(&str, Rgba)],
+        font_px: i32,
+        bold: bool,
+        outline: Rgba,
+    ) -> (i32, i32) {
+        if spans.is_empty() {
+            return (0, 0);
+        }
+        if outline.a > 0 {
+            let mut cur_x = x;
+            for &(txt, fg) in spans {
+                if txt.is_empty() || fg.a == 0 {
+                    continue;
+                }
+                let m = self.get_or_rasterize(txt, font_px, bold);
+                let w = m.width;
+                if !m.pixels.is_empty() {
+                    for &(ox, oy) in &[(-1, 0), (1, 0), (0, -1), (0, 1)] {
+                        for &(dx, dy, cov) in &m.pixels {
+                            canvas.blend_pixel(cur_x + dx + ox, y + dy + oy, outline, cov);
+                        }
+                    }
+                }
+                cur_x += w;
+            }
+        }
+        let mut cur_x = x;
+        let mut max_h = 0i32;
+        for &(txt, fg) in spans {
+            if txt.is_empty() || fg.a == 0 {
+                continue;
+            }
+            let m = self.get_or_rasterize(txt, font_px, bold);
+            let (w, h) = (m.width, m.height);
+            for &(dx, dy, cov) in &m.pixels {
+                canvas.blend_pixel(cur_x + dx, y + dy, fg, cov);
+            }
+            cur_x += w;
+            max_h = max_h.max(h);
+        }
+        (cur_x - x, max_h)
     }
 }

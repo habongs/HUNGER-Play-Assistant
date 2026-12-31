@@ -195,8 +195,24 @@ class CoreGameSpecTests(unittest.TestCase):
 
     def test_currency_and_quest_tag_functions(self):
         hunger = get_game_spec("hunger")
-        self.assertEqual(format_currency(12345, hunger.currency), "12,345동")
+        self.assertTrue(hunger.currency.tiered_display)
+        self.assertEqual(format_currency(0, hunger.currency), "0동")
+        self.assertEqual(format_currency(85, hunger.currency), "85동")
+        self.assertEqual(format_currency(100, hunger.currency), "1실")
+        self.assertEqual(format_currency(120, hunger.currency), "1실 20동")
+        self.assertEqual(format_currency(10000, hunger.currency), "1금")
+        self.assertEqual(format_currency(10005, hunger.currency), "1금 5동")
+        self.assertEqual(format_currency(10500, hunger.currency), "1금 5실")
+        self.assertEqual(format_currency(12345, hunger.currency), "1금 23실 45동")
+        self.assertEqual(format_currency(-250, hunger.currency), "-2실 50동")
+        self.assertEqual(format_currency(12345, hunger.currency, lang="en"), "1g 23s 45c")
+        self.assertEqual(format_currency(12345, hunger.currency, lang="zh"), "1金 23银 45铜")
+        self.assertEqual(format_currency(12345, hunger.currency, lang="ja"), "1金 23銀 45銅")
         self.assertEqual(format_currency(None, hunger.currency), "-")
+        self.assertEqual(
+            [t.color_hex for t in hunger.currency.tiers],
+            ["#FFD24D", "#DCE6F2", "#E08B58"],
+        )
         self.assertEqual(decompose_currency(12345, hunger.currency), {"gold": 1, "silver": 23, "copper": 45})
         self.assertAlmostEqual(value_per_slot(250, max_stack=5, slot_size=1), 1250.0)
 

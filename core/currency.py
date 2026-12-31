@@ -5,11 +5,29 @@ from __future__ import annotations
 from core.game_spec import CurrencySpec
 
 
-def format_currency(amount: int | float | None, spec: CurrencySpec) -> str:
+def format_currency(amount: int | float | None, spec: CurrencySpec, lang: str = "ko") -> str:
     """Format an integer/numeric currency amount according to the game's CurrencySpec."""
     if amount is None:
         return "-"
     val = int(round(amount))
+    if spec.tiered_display and spec.tiers:
+        valid_tiers = sorted((t for t in spec.tiers if t.divisor > 0), key=lambda t: t.divisor, reverse=True)
+        if valid_tiers:
+            sign = "-" if val < 0 else ""
+            rem = abs(val)
+            if rem == 0:
+                sym = valid_tiers[-1].symbol_for_lang(lang, spec.base_unit_symbol)
+                return f"0{sym}"
+            parts: list[str] = []
+            for tier in valid_tiers:
+                if rem >= tier.divisor:
+                    q, rem = divmod(rem, tier.divisor)
+                    sym = tier.symbol_for_lang(lang, spec.base_unit_symbol)
+                    parts.append(f"{q:,}{sym}")
+            if rem > 0:
+                sym = valid_tiers[-1].symbol_for_lang(lang, spec.base_unit_symbol)
+                parts.append(f"{rem:,}{sym}")
+            return f"{sign}{' '.join(parts)}"
     return spec.display_template.format(amount=val, symbol=spec.base_unit_symbol)
 
 

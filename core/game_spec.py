@@ -26,6 +26,29 @@ class WindowMatchSpec:
 
 
 @dataclass(frozen=True)
+class CurrencyTierSpec:
+    """Declarative multi-denomination tier (e.g. gold=10000, silver=100, copper=1) with coin color."""
+
+    id: str
+    divisor: int
+    color_hex: str = ""
+    symbols: tuple[tuple[str, str], ...] = ()
+
+    def symbol_for_lang(self, lang: str = "ko", fallback: str = "") -> str:
+        norm = str(lang or "ko").strip().lower()[:2] or "ko"
+        sym_map = dict(self.symbols)
+        return sym_map.get(norm) or sym_map.get("ko") or sym_map.get("en") or fallback
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "id": self.id,
+            "divisor": self.divisor,
+            "color_hex": self.color_hex,
+            "symbols": dict(self.symbols),
+        }
+
+
+@dataclass(frozen=True)
 class CurrencySpec:
     """Currency display and unit-conversion specification."""
 
@@ -33,6 +56,16 @@ class CurrencySpec:
     base_unit_symbol: str = "동"
     display_template: str = "{amount:,}{symbol}"
     sub_units: tuple[tuple[str, int], ...] = ()  # e.g. (("gold", 10000), ("silver", 100), ("copper", 1))
+    tiered_display: bool = False
+    tiers: tuple[CurrencyTierSpec, ...] = ()
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "base_unit_name": self.base_unit_name,
+            "base_unit_symbol": self.base_unit_symbol,
+            "tiered_display": self.tiered_display,
+            "tiers": [t.to_dict() for t in self.tiers],
+        }
 
 
 @dataclass(frozen=True)
@@ -214,6 +247,36 @@ class SafetyProfileSpec:
 
 
 @dataclass(frozen=True)
+class TraderRepRankSpec:
+    """Declarative reputation rank tier (e.g. Rank 1..5 -> x1.00..x1.20 sell price)."""
+
+    rank: int
+    roman: str = "I"
+    sell_multiplier: float = 1.0
+    names: dict[str, str] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class TraderDefSpec:
+    """Declarative merchant definition for per-trader reputation payout modeling."""
+
+    id: str
+    names: dict[str, str] = field(default_factory=dict)
+    roles: dict[str, str] = field(default_factory=dict)
+    specialty_categories: tuple[str, ...] = ()
+    accepted_categories: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class TraderSystemSpec:
+    """Declarative trader roster, reputation ranks, and cycle roll variance."""
+
+    roster: tuple[TraderDefSpec, ...] = ()
+    reputation_ranks: tuple[TraderRepRankSpec, ...] = ()
+    vendor_cycle_roll_range: tuple[float, float] = (1.0, 1.0)
+
+
+@dataclass(frozen=True)
 class GameSpec:
     """Top-level declarative specification for any supported game."""
 
@@ -228,6 +291,7 @@ class GameSpec:
     quest_tags: QuestTagRuleSpec
     recommendation: RecommendationSpec
     safety: SafetyProfileSpec = field(default_factory=SafetyProfileSpec)
+    traders: TraderSystemSpec = field(default_factory=TraderSystemSpec)
     metadata: dict[str, Any] = field(default_factory=dict)
 
 
@@ -250,11 +314,24 @@ def game_spec_from_dict(data: dict[str, Any]) -> GameSpec:
 
     cur_d = data.get("currency", {})
     sub_units = tuple((str(name), int(mult)) for name, mult in cur_d.get("sub_units", ()))
+    raw_tiers = cur_d.get("tiers", ()) or ()
+    tiers = tuple(
+        CurrencyTierSpec(
+            id=str(t.get("id", "")),
+            divisor=int(t.get("divisor", 1)),
+            color_hex=str(t.get("color_hex", "")),
+            symbols=tuple((str(k), str(v)) for k, v in (t.get("symbols") or {}).items()),
+        )
+        for t in raw_tiers
+        if isinstance(t, dict) and int(t.get("divisor", 0)) > 0
+    )
     currency = CurrencySpec(
         base_unit_name=str(cur_d.get("base_unit_name", "copper")),
         base_unit_symbol=str(cur_d.get("base_unit_symbol", "")),
         display_template=str(cur_d.get("display_template", "{amount:,}{symbol}")),
         sub_units=sub_units,
+        tiered_display=bool(cur_d.get("tiered_display", False)),
+        tiers=tiers,
     )
 
     vis_d = data.get("vision", {})
@@ -405,6 +482,42 @@ def game_spec_from_dict(data: dict[str, Any]) -> GameSpec:
         bullet_warnings=bullets,
     )
 
+    tr_d = data.get("traders", {}) or {}
+    raw_ranks = tr_d.get("reputation_ranks") or ()
+    rep_ranks = tuple(
+        TraderRepRankSpec(
+            rank=int(r.get("rank", 1)),
+            roman=str(r.get("roman", "I")),
+            sell_multiplier=float(r.get("sell_multiplier", 1.0)),
+            names={str(k): str(v) for k, v in (r.get("names") or {}).items()},
+        )
+        for r in raw_ranks
+        if isinstance(r, dict)
+    )
+    raw_roster = tr_d.get("roster") or ()
+    roster = tuple(
+        TraderDefSpec(
+            id=str(t.get("id", "")),
+            names={str(k): str(v) for k, v in (t.get("names") or {}).items()},
+            roles={str(k): str(v) for k, v in (t.get("roles") or {}).items()},
+            specialty_categories=tuple(str(c) for c in (t.get("specialty_categories") or ())),
+            accepted_categories=tuple(str(c) for c in (t.get("accepted_categories") or ())),
+        )
+        for t in raw_roster
+        if isinstance(t, dict) and str(t.get("id", "")).strip()
+    )
+    raw_roll = tr_d.get("vendor_cycle_roll_range")
+    roll_range = (
+        (float(raw_roll[0]), float(raw_roll[1]))
+        if isinstance(raw_roll, (list, tuple)) and len(raw_roll) >= 2
+        else (1.0, 1.0)
+    )
+    traders = TraderSystemSpec(
+        roster=roster,
+        reputation_ranks=rep_ranks,
+        vendor_cycle_roll_range=roll_range,
+    )
+
     return GameSpec(
         game_id=str(data["game_id"]),
         display_name=str(data["display_name"]),
@@ -417,6 +530,7 @@ def game_spec_from_dict(data: dict[str, Any]) -> GameSpec:
         quest_tags=quest_tags,
         recommendation=recommendation,
         safety=safety,
+        traders=traders,
         metadata=dict(data.get("metadata", {})),
     )
 
