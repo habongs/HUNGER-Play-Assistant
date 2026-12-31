@@ -13,6 +13,7 @@ use std::collections::HashMap;
 use std::ffi::OsStr;
 use std::os::windows::ffi::OsStrExt;
 use std::ptr::{null, null_mut};
+use std::sync::OnceLock;
 
 use pa_protocol::{resolve_geometric_affinity, AffinityPolicy, CaptureRoiSpec, ScreenRect};
 use windows::core::Interface;
@@ -35,13 +36,60 @@ use windows::Win32::Graphics::Dxgi::{
     IDXGIDevice, IDXGIFactory2, IDXGISwapChain1, DXGI_PRESENT, DXGI_SCALING_STRETCH,
     DXGI_SWAP_CHAIN_DESC1, DXGI_SWAP_EFFECT_FLIP_DISCARD, DXGI_USAGE_RENDER_TARGET_OUTPUT,
 };
-use windows_sys::Win32::Foundation::HWND;
+use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DestroyWindow, SetWindowDisplayAffinity, SetWindowPos, ShowWindow,
-    HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE,
-    SW_SHOWNOACTIVATE, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP,
-    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, RegisterClassExW,
+    SetLayeredWindowAttributes, SetWindowDisplayAffinity, SetWindowPos, ShowWindow,
+    HTTRANSPARENT, HWND_TOPMOST, LWA_ALPHA, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER,
+    SWP_SHOWWINDOW, SW_HIDE, SW_SHOWNOACTIVATE, WM_ERASEBKGND, WM_NCHITTEST, WNDCLASSEXW,
+    WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+    WS_EX_TRANSPARENT, WS_POPUP,
 };
+
+unsafe extern "system" fn overlay_wndproc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    match msg {
+        WM_ERASEBKGND => 1,
+        WM_NCHITTEST => HTTRANSPARENT as LRESULT,
+        _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+    }
+}
+
+/// Registers a clean zero-background Win32 window class (`hbrBackground = NULL`, no GDI Static brush)
+/// shared across both GDI Layered and DirectComposition overlay HWNDs.
+pub fn ensure_overlay_window_class() -> &'static [u16] {
+    static CLASS_NAME: OnceLock<Vec<u16>> = OnceLock::new();
+    CLASS_NAME
+        .get_or_init(|| unsafe {
+            let name: Vec<u16> = OsStr::new("PA_OverlayWindowCls")
+                .encode_wide()
+                .chain(core::iter::once(0))
+                .collect();
+            let hinst = GetModuleHandleW(null());
+            let wc = WNDCLASSEXW {
+                cbSize: core::mem::size_of::<WNDCLASSEXW>() as u32,
+                style: 0,
+                lpfnWndProc: Some(overlay_wndproc),
+                cbClsExtra: 0,
+                cbWndExtra: 0,
+                hInstance: hinst,
+                hIcon: null_mut(),
+                hCursor: null_mut(),
+                hbrBackground: null_mut(),
+                lpszMenuName: null(),
+                lpszClassName: name.as_ptr(),
+                hIconSm: null_mut(),
+            };
+            let _ = RegisterClassExW(&wc);
+            name
+        })
+        .as_slice()
+}
 
 /// Only 2D cursor-visible overlays need `WS_EX_LAYERED` for win32k `WM_MOUSEWHEEL` / `WM_SETCURSOR`
 /// cross-process pass-through over stash/inventory grids. Pure 3D non-interactive HUD layers
@@ -134,10 +182,7 @@ impl DCompLayer {
         layer_id: &str,
         include_ws_ex_layered: bool,
     ) -> Result<Self, String> {
-        let cls: Vec<u16> = OsStr::new("STATIC")
-            .encode_wide()
-            .chain(core::iter::once(0))
-            .collect();
+        let cls = ensure_overlay_window_class();
         let title: Vec<u16> = OsStr::new(&format!("PA_DCompOverlay_{layer_id}"))
             .encode_wide()
             .chain(core::iter::once(0))
@@ -169,6 +214,10 @@ impl DCompLayer {
         );
         if hwnd.is_null() {
             return Err("CreateWindowExW(WS_EX_NOREDIRECTIONBITMAP) failed".into());
+        }
+        if include_ws_ex_layered {
+            // Initialize alpha=255 layered state when combining WS_EX_LAYERED with WS_EX_NOREDIRECTIONBITMAP
+            let _ = SetLayeredWindowAttributes(hwnd, 0, 255, LWA_ALPHA);
         }
 
         let win_hwnd = WinHwnd(hwnd as *mut core::ffi::c_void);
@@ -464,15 +513,13 @@ impl DCompSpriteLayer {
         layer_id: &str,
         include_ws_ex_layered: bool,
     ) -> Result<Self, String> {
-        let cls: Vec<u16> = OsStr::new("STATIC")
-            .encode_wide()
-            .chain(core::iter::once(0))
-            .collect();
+        let cls = ensure_overlay_window_class();
         let title: Vec<u16> = OsStr::new(&format!("PA_DCompSprite_{layer_id}"))
             .encode_wide()
             .chain(core::iter::once(0))
             .collect();
-        // Pure DirectComposition MPO window (NO `WS_EX_LAYERED` by default; optional in `dcomp_layered` A/B mode)
+        // Pure DirectComposition MPO window (NO `WS_EX_LAYERED` in `dcomp_d3d11`; enabled with
+        // `SetLayeredWindowAttributes(LWA_ALPHA)` in `dcomp_layered` A/B mode)
         let mut ex_style = WS_EX_NOACTIVATE
             | WS_EX_NOREDIRECTIONBITMAP
             | WS_EX_TOOLWINDOW
@@ -497,6 +544,11 @@ impl DCompSpriteLayer {
         );
         if hwnd.is_null() {
             return Err("CreateWindowExW(DCompSpriteLayer) failed".into());
+        }
+        if include_ws_ex_layered {
+            // Required on Windows 10/11 when WS_EX_LAYERED is combined with WS_EX_NOREDIRECTIONBITMAP
+            // over IDCompositionSurface child visuals so DWM composites the visual tree cleanly!
+            let _ = SetLayeredWindowAttributes(hwnd, 0, 255, LWA_ALPHA);
         }
 
         let win_hwnd = WinHwnd(hwnd as *mut core::ffi::c_void);

@@ -71,7 +71,7 @@ pub struct DxgiCaptureOptions {
 impl Default for DxgiCaptureOptions {
     fn default() -> Self {
         Self {
-            release_policy: DxgiReleasePolicy::Immediate,
+            release_policy: DxgiReleasePolicy::BeforeNextAcquire,
             sub_phase: DxgiSubPhaseMode::FullReadback,
         }
     }
@@ -80,12 +80,17 @@ impl Default for DxgiCaptureOptions {
 impl DxgiCaptureOptions {
     pub fn from_backend_pref(pref: &str) -> Option<Self> {
         match pref.trim().to_ascii_lowercase().as_str() {
-            "" | "auto" | "dxgi" | "dxgi_duplication" | "dxgi_immediate" => Some(Self {
-                release_policy: DxgiReleasePolicy::Immediate,
+            ""
+            | "auto"
+            | "dxgi"
+            | "dxgi_hold"
+            | "dxgi_duplication_hold"
+            | "dxgi_deferred_release" => Some(Self {
+                release_policy: DxgiReleasePolicy::BeforeNextAcquire,
                 sub_phase: DxgiSubPhaseMode::FullReadback,
             }),
-            "dxgi_hold" | "dxgi_duplication_hold" | "dxgi_deferred_release" => Some(Self {
-                release_policy: DxgiReleasePolicy::BeforeNextAcquire,
+            "dxgi_duplication" | "dxgi_immediate" => Some(Self {
+                release_policy: DxgiReleasePolicy::Immediate,
                 sub_phase: DxgiSubPhaseMode::FullReadback,
             }),
             "dxgi_acquire_only" => Some(Self {
@@ -121,6 +126,46 @@ impl DxgiCaptureOptions {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DxgiPollDetail {
+    /// New desktop frame copied during this poll AND read back immediately (`slot_distance == 0`).
+    FreshSamePoll,
+    /// Read back an older completed staging ring slot (`prev_1` or `prev_2`, `slot_distance >= 1`).
+    OlderReady,
+    /// Newest copied slot returned `DXGI_ERROR_WAS_STILL_DRAWING` and no older slot was ready.
+    NewestNotReady,
+    /// `DXGI_ERROR_WAIT_TIMEOUT` with `0` filled ring slots waiting.
+    NoNewDesktopFrame,
+    /// Desktop frame carried pointer/cursor update only (`LastPresentTime == 0`) with `0` ready slots.
+    PointerOnly,
+    /// Ring had no ready slot without `WAS_STILL_DRAWING`.
+    NoReadySlot,
+    /// Duplication unavailable / `ACCESS_LOST` / invalid ROI — caller should fall back.
+    Fallback,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct DxgiSlotMeta {
+    pub generation: u64,
+    pub frame_seq: u64,
+    pub copied_at: Instant,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct DxgiFrameReadout {
+    pub status: DxgiCaptureStatus,
+    pub detail: DxgiPollDetail,
+    pub frame_seq: u64,
+    pub frame_copied_at: Option<Instant>,
+    pub new_copy_submitted: bool,
+    pub new_copy_requested_at: Option<Instant>,
+    pub read_completed_at: Option<Instant>,
+    pub poll_interval_us: u64,
+    pub slot_age_us: u64,
+    pub slot_distance: u8,
+    pub reused_prev_slot: bool,
+}
+
 const RING_SLOTS: usize = 3;
 
 pub struct DxgiRoiCapturer {
@@ -133,13 +178,25 @@ pub struct DxgiRoiCapturer {
     /// GPU->CPU pipeline stalls while capturing live DX12 games.
     staging_ring: [Option<ID3D11Texture2D>; RING_SLOTS],
     ring_filled: [bool; RING_SLOTS],
+    ring_meta: [Option<DxgiSlotMeta>; RING_SLOTS],
     ring_write_idx: usize,
+    last_generation: u64,
+    next_frame_seq: u64,
+    last_poll_at: Option<Instant>,
     staging_w: u32,
     staging_h: u32,
+    /// L1-cached contiguous scanline staging buffer so uncached/write-combined GPU mapped
+    /// rows are burst-copied via `memcpy` before BGRA->BGR byte packing.
+    row_scratch: Vec<u8>,
     retry_after: Instant,
     pub total_fresh: u64,
     pub total_unchanged: u64,
     pub total_still_drawing_skips: u64,
+    pub total_no_new_desktop_frame: u64,
+    pub total_pointer_only: u64,
+    pub total_newest_not_ready: u64,
+    pub total_older_ready: u64,
+    pub total_no_ready_slot: u64,
     pub total_fallbacks: u64,
     pub total_access_lost: u64,
     pub last_error: Option<String>,
@@ -161,13 +218,23 @@ impl DxgiRoiCapturer {
             monitor_bounds: ScreenRect { x: 0, y: 0, w: 0, h: 0 },
             staging_ring: [None, None, None],
             ring_filled: [false; RING_SLOTS],
+            ring_meta: [None; RING_SLOTS],
             ring_write_idx: 0,
+            last_generation: 0,
+            next_frame_seq: 0,
+            last_poll_at: None,
             staging_w: 0,
             staging_h: 0,
+            row_scratch: Vec::new(),
             retry_after: Instant::now() - Duration::from_secs(10),
             total_fresh: 0,
             total_unchanged: 0,
             total_still_drawing_skips: 0,
+            total_no_new_desktop_frame: 0,
+            total_pointer_only: 0,
+            total_newest_not_ready: 0,
+            total_older_ready: 0,
+            total_no_ready_slot: 0,
             total_fallbacks: 0,
             total_access_lost: 0,
             last_error: None,
@@ -194,11 +261,47 @@ impl DxgiRoiCapturer {
         }
     }
 
+    /// Purges any queued staging ring slots that were copied under an older diagnostic generation
+    /// so stale frames from a prior test mode never bleed into a new measurement (`HUD_4.8.21` §3.A).
+    pub fn invalidate_stale_generation(&mut self, generation: u64) -> usize {
+        let mut purged = 0usize;
+        if self.last_generation != generation {
+            for i in 0..RING_SLOTS {
+                if self.ring_filled[i]
+                    && self.ring_meta[i].is_none_or(|m| m.generation != generation)
+                {
+                    self.ring_filled[i] = false;
+                    self.ring_meta[i] = None;
+                    purged += 1;
+                }
+            }
+            self.last_generation = generation;
+        }
+        purged
+    }
+
+    /// Test/diagnostic helper to seed synthetic ring metadata and verify generation quarantine & slot age.
+    pub fn debug_seed_ring_slot(&mut self, slot: usize, meta: DxgiSlotMeta) {
+        if slot < RING_SLOTS {
+            self.ring_filled[slot] = true;
+            self.ring_meta[slot] = Some(meta);
+        }
+    }
+
+    pub fn debug_ring_slot_meta(&self, slot: usize) -> Option<DxgiSlotMeta> {
+        if slot < RING_SLOTS && self.ring_filled[slot] {
+            self.ring_meta[slot]
+        } else {
+            None
+        }
+    }
+
     pub fn reset(&mut self) {
         self.release_held_frame();
         self.dupl = None;
         self.staging_ring = [None, None, None];
         self.ring_filled = [false; RING_SLOTS];
+        self.ring_meta = [None; RING_SLOTS];
         self.ring_write_idx = 0;
         self.staging_w = 0;
         self.staging_h = 0;
@@ -323,6 +426,7 @@ impl DxgiRoiCapturer {
         }
         self.staging_ring = ring;
         self.ring_filled = [false; RING_SLOTS];
+        self.ring_meta = [None; RING_SLOTS];
         self.ring_write_idx = 0;
         self.staging_w = w;
         self.staging_h = h;
@@ -341,9 +445,42 @@ impl DxgiRoiCapturer {
         out: &mut Vec<u8>,
         opts: DxgiCaptureOptions,
     ) -> DxgiCaptureStatus {
+        self.capture_bgr_readout_with_options(rect, out, opts, self.last_generation)
+            .status
+    }
+
+    /// Full diagnostic capture returning exact staging-slot `frame_seq`, true `frame_copied_at` origin
+    /// timestamp, `slot_age_us`, and `reused_prev_slot` flag (`HUD_4.8.21` §3.B Row 5 & Item 6).
+    pub fn capture_bgr_readout_with_options(
+        &mut self,
+        rect: ScreenRect,
+        out: &mut Vec<u8>,
+        opts: DxgiCaptureOptions,
+        generation: u64,
+    ) -> DxgiFrameReadout {
+        let poll_started_at = Instant::now();
+        let poll_interval_us = self
+            .last_poll_at
+            .map(|prev| poll_started_at.saturating_duration_since(prev).as_micros() as u64)
+            .unwrap_or(0);
+        self.last_poll_at = Some(poll_started_at);
+        self.invalidate_stale_generation(generation);
+        let mk_out = |status: DxgiCaptureStatus, detail: DxgiPollDetail| DxgiFrameReadout {
+            status,
+            detail,
+            frame_seq: 0,
+            frame_copied_at: None,
+            new_copy_submitted: false,
+            new_copy_requested_at: None,
+            read_completed_at: None,
+            poll_interval_us,
+            slot_age_us: 0,
+            slot_distance: 0,
+            reused_prev_slot: false,
+        };
         if !rect.is_valid() {
             self.release_held_frame();
-            return DxgiCaptureStatus::FallbackNeeded;
+            return mk_out(DxgiCaptureStatus::FallbackNeeded, DxgiPollDetail::Fallback);
         }
         if let Err(e) = self.ensure_duplication_for_rect(rect) {
             if e != "dxgi_cooldown" {
@@ -351,7 +488,7 @@ impl DxgiRoiCapturer {
                 self.retry_after = Instant::now() + Duration::from_millis(1200);
             }
             self.total_fallbacks += 1;
-            return DxgiCaptureStatus::FallbackNeeded;
+            return mk_out(DxgiCaptureStatus::FallbackNeeded, DxgiPollDetail::Fallback);
         }
 
         // Clamp ROI strictly within the duplicated monitor bounds
@@ -360,7 +497,7 @@ impl DxgiRoiCapturer {
         if rel_x + rect.w > self.monitor_bounds.w || rel_y + rect.h > self.monitor_bounds.h {
             self.release_held_frame();
             self.total_fallbacks += 1;
-            return DxgiCaptureStatus::FallbackNeeded;
+            return mk_out(DxgiCaptureStatus::FallbackNeeded, DxgiPollDetail::Fallback);
         }
 
         let w = rect.w as u32;
@@ -370,7 +507,7 @@ impl DxgiRoiCapturer {
                 self.release_held_frame();
                 self.last_error = Some(e);
                 self.total_fallbacks += 1;
-                return DxgiCaptureStatus::FallbackNeeded;
+                return mk_out(DxgiCaptureStatus::FallbackNeeded, DxgiPollDetail::Fallback);
             }
         }
 
@@ -387,7 +524,7 @@ impl DxgiRoiCapturer {
                         self.retry_after = Instant::now() + Duration::from_millis(800);
                         self.last_error = Some(format!("ReleaseFrame ACCESS_LOST: {err}"));
                         self.total_fallbacks += 1;
-                        return DxgiCaptureStatus::FallbackNeeded;
+                        return mk_out(DxgiCaptureStatus::FallbackNeeded, DxgiPollDetail::Fallback);
                     }
                 }
             } else {
@@ -401,8 +538,12 @@ impl DxgiRoiCapturer {
             let mut res_opt = None;
             let acq = dupl.AcquireNextFrame(0, &mut info, &mut res_opt);
             let mut submitted_new_copy = false;
+            let mut pointer_only_frame = false;
+            let mut new_copy_seq = 0u64;
+            let mut new_copy_at = Instant::now();
             match acq {
                 Ok(()) => {
+                    pointer_only_frame = info.LastPresentTime == 0;
                     // Skip cursor-only updates (`LastPresentTime == 0`) with 0 GPU copies
                     if info.LastPresentTime != 0
                         && opts.sub_phase != DxgiSubPhaseMode::AcquireReleaseOnly
@@ -430,7 +571,15 @@ impl DxgiRoiCapturer {
                                     0,
                                     Some(&src_box),
                                 );
+                                self.next_frame_seq = self.next_frame_seq.wrapping_add(1).max(1);
+                                new_copy_seq = self.next_frame_seq;
+                                new_copy_at = Instant::now();
                                 self.ring_filled[write_slot] = true;
+                                self.ring_meta[write_slot] = Some(DxgiSlotMeta {
+                                    generation,
+                                    frame_seq: new_copy_seq,
+                                    copied_at: new_copy_at,
+                                });
                                 self.ring_write_idx = (write_slot + 1) % RING_SLOTS;
                                 submitted_new_copy = true;
                             }
@@ -452,22 +601,54 @@ impl DxgiRoiCapturer {
 
                     if opts.sub_phase == DxgiSubPhaseMode::AcquireReleaseOnly {
                         return if info.LastPresentTime != 0 {
+                            self.next_frame_seq = self.next_frame_seq.wrapping_add(1).max(1);
                             self.total_fresh += 1;
-                            DxgiCaptureStatus::Fresh
+                            let ts = Instant::now();
+                            DxgiFrameReadout {
+                                status: DxgiCaptureStatus::Fresh,
+                                detail: DxgiPollDetail::FreshSamePoll,
+                                frame_seq: self.next_frame_seq,
+                                frame_copied_at: Some(ts),
+                                new_copy_submitted: true,
+                                new_copy_requested_at: Some(ts),
+                                read_completed_at: Some(ts),
+                                poll_interval_us,
+                                slot_age_us: 0,
+                                slot_distance: 0,
+                                reused_prev_slot: false,
+                            }
                         } else {
                             self.total_unchanged += 1;
-                            DxgiCaptureStatus::Unchanged
+                            self.total_pointer_only += 1;
+                            mk_out(DxgiCaptureStatus::Unchanged, DxgiPollDetail::PointerOnly)
                         };
                     }
                     if opts.sub_phase == DxgiSubPhaseMode::CopyNoMap {
                         if submitted_new_copy {
                             let last_written = (self.ring_write_idx + RING_SLOTS - 1) % RING_SLOTS;
                             self.ring_filled[last_written] = false;
+                            self.ring_meta[last_written] = None;
                             self.total_fresh += 1;
-                            return DxgiCaptureStatus::Fresh;
+                            return DxgiFrameReadout {
+                                status: DxgiCaptureStatus::Fresh,
+                                detail: DxgiPollDetail::FreshSamePoll,
+                                frame_seq: new_copy_seq,
+                                frame_copied_at: Some(new_copy_at),
+                                new_copy_submitted: true,
+                                new_copy_requested_at: Some(new_copy_at),
+                                read_completed_at: Some(new_copy_at),
+                                poll_interval_us,
+                                slot_age_us: 0,
+                                slot_distance: 0,
+                                reused_prev_slot: false,
+                            };
                         } else {
                             self.total_unchanged += 1;
-                            return DxgiCaptureStatus::Unchanged;
+                            self.total_pointer_only += 1;
+                            return mk_out(
+                                DxgiCaptureStatus::Unchanged,
+                                DxgiPollDetail::PointerOnly,
+                            );
                         }
                     }
                 }
@@ -475,13 +656,21 @@ impl DxgiRoiCapturer {
                     if err.code() == DXGI_ERROR_WAIT_TIMEOUT {
                         if opts.sub_phase != DxgiSubPhaseMode::FullReadback {
                             self.total_unchanged += 1;
-                            return DxgiCaptureStatus::Unchanged;
+                            self.total_no_new_desktop_frame += 1;
+                            return mk_out(
+                                DxgiCaptureStatus::Unchanged,
+                                DxgiPollDetail::NoNewDesktopFrame,
+                            );
                         }
                         // Even when no brand-new desktop frame arrived this tick, drain a previously
-                        // queued ring slot if one is still waiting to be read back!
+                        // queued ring slot (from the SAME generation!) if one is still waiting!
                         if !self.ring_filled.iter().any(|&f| f) {
                             self.total_unchanged += 1;
-                            return DxgiCaptureStatus::Unchanged;
+                            self.total_no_new_desktop_frame += 1;
+                            return mk_out(
+                                DxgiCaptureStatus::Unchanged,
+                                DxgiPollDetail::NoNewDesktopFrame,
+                            );
                         }
                     } else {
                         if err.code() == DXGI_ERROR_ACCESS_LOST {
@@ -491,27 +680,25 @@ impl DxgiRoiCapturer {
                         }
                         self.last_error = Some(format!("AcquireNextFrame: {err}"));
                         self.total_fallbacks += 1;
-                        return DxgiCaptureStatus::FallbackNeeded;
+                        return mk_out(DxgiCaptureStatus::FallbackNeeded, DxgiPollDetail::Fallback);
                     }
                 }
             }
 
             // Probe completed ring slots newest-first WITHOUT EVER BLOCKING the GPU pipeline!
-            // `last_written` was just queued on this call (`(ring_write_idx + 2) % 3`);
-            // `prev_1` (`(ring_write_idx + 1) % 3`) was queued 1 poll ago and is already finished on GPU.
+            // Always try `last_written` FIRST (`D3D11_MAP_FLAG_DO_NOT_WAIT` returns immediately in <1us
+            // if the tiny ~300KB DMA is still in flight, falling back cleanly to `prev_1`, then `prev_2`).
+            // Putting `last_written` first eliminates the mandatory 1-poll (+33~66ms) lag lock that
+            // previously caused an initial freeze + violent catch-up snap on camera turns!
             let ctx = self.d3d_ctx.as_ref().unwrap();
             let last_written = (self.ring_write_idx + RING_SLOTS - 1) % RING_SLOTS;
             let prev_1 = (self.ring_write_idx + RING_SLOTS - 2) % RING_SLOTS;
             let prev_2 = self.ring_write_idx;
-            let probe_order = if submitted_new_copy {
-                [prev_1, prev_2, last_written]
-            } else {
-                [last_written, prev_1, prev_2]
-            };
+            let probe_order = [last_written, prev_1, prev_2];
 
-            let mut read_slot_opt: Option<(usize, D3D11_MAPPED_SUBRESOURCE)> = None;
+            let mut read_slot_opt: Option<(usize, u8, D3D11_MAPPED_SUBRESOURCE)> = None;
             let mut saw_still_drawing = false;
-            for &si in &probe_order {
+            for (dist_idx, &si) in probe_order.iter().enumerate() {
                 if !self.ring_filled[si] {
                     continue;
                 }
@@ -529,7 +716,7 @@ impl DxgiRoiCapturer {
                     Some(&mut mapped),
                 ) {
                     Ok(()) => {
-                        read_slot_opt = Some((si, mapped));
+                        read_slot_opt = Some((si, dist_idx as u8, mapped));
                         break;
                     }
                     Err(e) if e.code() == DXGI_ERROR_WAS_STILL_DRAWING => {
@@ -540,19 +727,40 @@ impl DxgiRoiCapturer {
                         self.release_held_frame();
                         self.last_error = Some(format!("Staging Map failed: {e}"));
                         self.total_fallbacks += 1;
-                        return DxgiCaptureStatus::FallbackNeeded;
+                        return mk_out(DxgiCaptureStatus::FallbackNeeded, DxgiPollDetail::Fallback);
                     }
                 }
             }
 
-            let Some((read_idx, mapped)) = read_slot_opt else {
-                if saw_still_drawing {
+            let Some((read_idx, slot_distance, mapped)) = read_slot_opt else {
+                let detail = if saw_still_drawing {
                     self.total_still_drawing_skips += 1;
-                }
+                    self.total_newest_not_ready += 1;
+                    DxgiPollDetail::NewestNotReady
+                } else if pointer_only_frame {
+                    self.total_pointer_only += 1;
+                    DxgiPollDetail::PointerOnly
+                } else {
+                    self.total_no_ready_slot += 1;
+                    DxgiPollDetail::NoReadySlot
+                };
                 self.total_unchanged += 1;
-                return DxgiCaptureStatus::Unchanged;
+                return DxgiFrameReadout {
+                    status: DxgiCaptureStatus::Unchanged,
+                    detail,
+                    frame_seq: 0,
+                    frame_copied_at: None,
+                    new_copy_submitted: submitted_new_copy,
+                    new_copy_requested_at: submitted_new_copy.then_some(new_copy_at),
+                    read_completed_at: None,
+                    poll_interval_us,
+                    slot_age_us: 0,
+                    slot_distance: 0,
+                    reused_prev_slot: false,
+                };
             };
 
+            let read_meta = self.ring_meta[read_idx];
             let w_us = w as usize;
             let h_us = h as usize;
             let needed = w_us * h_us * 3;
@@ -561,29 +769,68 @@ impl DxgiRoiCapturer {
             }
             let pitch = mapped.RowPitch as usize;
             let base_ptr = mapped.pData as *const u8;
+            let row_bytes = w_us * 4;
+            if self.row_scratch.len() < row_bytes {
+                self.row_scratch.resize(row_bytes, 0);
+            }
             for row in 0..h_us {
-                let srow = core::slice::from_raw_parts(base_ptr.add(row * pitch), w_us * 4);
+                // Burst-copy mapped WC scanline into L1-cached `row_scratch` before 4->3 byte strip
+                let srow_wc = core::slice::from_raw_parts(base_ptr.add(row * pitch), row_bytes);
+                self.row_scratch[..row_bytes].copy_from_slice(srow_wc);
+                let srow = &self.row_scratch[..row_bytes];
                 let drow = &mut out[row * w_us * 3..(row + 1) * w_us * 3];
-                for x in 0..w_us {
-                    let si = x * 4;
-                    let di = x * 3;
-                    drow[di] = srow[si];
-                    drow[di + 1] = srow[si + 1];
-                    drow[di + 2] = srow[si + 2];
+                for (dst_px, src_px) in drow.chunks_exact_mut(3).zip(srow.chunks_exact(4)) {
+                    dst_px[0] = src_px[0];
+                    dst_px[1] = src_px[1];
+                    dst_px[2] = src_px[2];
                 }
             }
             let staging = self.staging_ring[read_idx].as_ref().unwrap();
             ctx.Unmap(staging, 0);
+            let now_read = Instant::now();
             // Consume this slot (and any older stale slot) so we never re-read an old frame
             self.ring_filled[read_idx] = false;
+            self.ring_meta[read_idx] = None;
             if read_idx == prev_1 {
                 self.ring_filled[prev_2] = false;
+                self.ring_meta[prev_2] = None;
             } else if read_idx == last_written {
                 self.ring_filled[prev_1] = false;
+                self.ring_meta[prev_1] = None;
                 self.ring_filled[prev_2] = false;
+                self.ring_meta[prev_2] = None;
             }
             self.total_fresh += 1;
-            DxgiCaptureStatus::Fresh
+            let (frame_seq, frame_copied_at, slot_age_us) = match read_meta {
+                Some(m) => (
+                    m.frame_seq,
+                    Some(m.copied_at),
+                    now_read.saturating_duration_since(m.copied_at).as_micros() as u64,
+                ),
+                None => (0, Some(now_read), 0),
+            };
+            // `reused_prev_slot` is true whenever an older ring slot (`prev_1` / `prev_2`) was returned
+            // rather than a frame copied during this exact poll!
+            let reused_prev_slot = !submitted_new_copy || read_idx != last_written;
+            let detail = if reused_prev_slot {
+                self.total_older_ready += 1;
+                DxgiPollDetail::OlderReady
+            } else {
+                DxgiPollDetail::FreshSamePoll
+            };
+            DxgiFrameReadout {
+                status: DxgiCaptureStatus::Fresh,
+                detail,
+                frame_seq,
+                frame_copied_at,
+                new_copy_submitted: submitted_new_copy,
+                new_copy_requested_at: submitted_new_copy.then_some(new_copy_at),
+                read_completed_at: Some(now_read),
+                poll_interval_us,
+                slot_age_us,
+                slot_distance,
+                reused_prev_slot,
+            }
         }
     }
 }
@@ -633,5 +880,61 @@ mod tests {
             ),
             DxgiCaptureStatus::FallbackNeeded
         );
+    }
+
+    #[test]
+    fn dxgi_ring_slot_origin_timestamp_and_generation_quarantine() {
+        let mut cap = DxgiRoiCapturer::new();
+        let now = Instant::now();
+        let t0 = now.checked_sub(Duration::from_millis(45)).unwrap_or(now);
+        let t1 = now.checked_sub(Duration::from_millis(12)).unwrap_or(now);
+
+        cap.debug_seed_ring_slot(
+            0,
+            DxgiSlotMeta {
+                generation: 1,
+                frame_seq: 101,
+                copied_at: t0,
+            },
+        );
+        cap.debug_seed_ring_slot(
+            1,
+            DxgiSlotMeta {
+                generation: 2,
+                frame_seq: 102,
+                copied_at: t1,
+            },
+        );
+
+        let m0 = cap.debug_ring_slot_meta(0).expect("slot 0 seeded");
+        assert_eq!(m0.generation, 1);
+        assert_eq!(m0.frame_seq, 101);
+        assert!(now.saturating_duration_since(m0.copied_at) >= Duration::from_millis(40));
+
+        // Switching to generation 2 MUST purge generation-1 slot 0 while preserving generation-2 slot 1!
+        let purged = cap.invalidate_stale_generation(2);
+        assert_eq!(purged, 1);
+        assert!(cap.debug_ring_slot_meta(0).is_none());
+        assert_eq!(cap.debug_ring_slot_meta(1).map(|m| m.frame_seq), Some(102));
+
+        // Advancing to generation 3 purges remaining generation-2 slot
+        assert_eq!(cap.invalidate_stale_generation(3), 1);
+        assert!(cap.debug_ring_slot_meta(1).is_none());
+    }
+
+    #[test]
+    fn dxgi_auto_default_uses_before_next_acquire_and_preserves_immediate_option() {
+        let def = DxgiCaptureOptions::default();
+        assert_eq!(def.release_policy, DxgiReleasePolicy::BeforeNextAcquire);
+        assert_eq!(def.label(), "dxgi_duplication_hold");
+
+        let auto_opt = DxgiCaptureOptions::from_backend_pref("auto").expect("auto option");
+        assert_eq!(auto_opt.release_policy, DxgiReleasePolicy::BeforeNextAcquire);
+        assert_eq!(auto_opt.label(), "dxgi_duplication_hold");
+
+        let imm_opt =
+            DxgiCaptureOptions::from_backend_pref("dxgi_duplication").expect("immediate option");
+        assert_eq!(imm_opt.release_policy, DxgiReleasePolicy::Immediate);
+        assert_eq!(imm_opt.label(), "dxgi_duplication");
     }
 }

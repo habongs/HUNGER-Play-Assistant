@@ -5,7 +5,8 @@
 
 pub mod dxgi;
 pub use dxgi::{
-    DxgiCaptureOptions, DxgiCaptureStatus, DxgiReleasePolicy, DxgiRoiCapturer, DxgiSubPhaseMode,
+    DxgiCaptureOptions, DxgiCaptureStatus, DxgiFrameReadout, DxgiPollDetail, DxgiReleasePolicy,
+    DxgiRoiCapturer, DxgiSlotMeta, DxgiSubPhaseMode,
 };
 
 use std::collections::HashMap;
