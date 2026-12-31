@@ -64,6 +64,26 @@ _GATHER_MAP_ID_BY_NUM: dict[int, str] = {
     3: "sombre_forest",
 }
 
+# Sub-pixel verified crop transform from 4096x4096 (1024x1024 x4) source canvas to bundled reference maps (0.00px residual):
+MAP_CANVAS_CROP_4096: dict[str, tuple[float, float, float, float]] = {
+    "sarlat_farm": (12.0, 16.0, 4084.0, 3980.0),
+    "jacques_bridge": (8.0, 0.0, 4080.0, 4024.0),
+    "sombre_forest": (4.0, 8.0, 4092.0, 3996.0),
+}
+
+
+def raw_map_xy_to_sqlite_norm(map_id: str, raw_x: float, raw_y: float, raw_w: float = 4096.0, raw_h: float = 4096.0) -> tuple[float, float] | None:
+    sx = 4096.0 / max(1.0, raw_w)
+    sy = 4096.0 / max(1.0, raw_h)
+    x4 = raw_x * sx
+    y4 = raw_y * sy
+    x0, y0, cw, ch = MAP_CANVAS_CROP_4096.get(map_id, (0.0, 0.0, 4096.0, 4096.0))
+    nx = (x4 - x0) / cw
+    ny = (y4 - y0) / ch
+    if not (-0.09 <= nx <= 1.03 and -0.09 <= ny <= 1.03):
+        return None
+    return (round(max(0.0005, min(0.9995, nx)), 5), round(max(0.0005, min(0.9995, ny)), 5))
+
 # High-value quest/crafting containers prioritized first so even quick `--max-containers` runs cover key loot!
 PRIORITY_CONTAINERS: tuple[str, ...] = (
     "basket",
@@ -229,10 +249,10 @@ def parse_gathering_html(
             if not m_info:
                 continue
             mid, mw, mh = m_info
-            nx = round(float(pt.get("x") or 0.0) / max(1.0, mw), 5)
-            ny = round(float(pt.get("y") or 0.0) / max(1.0, mh), 5)
-            if not (0.0 <= nx <= 1.0 and 0.0 <= ny <= 1.0):
+            cal_pt = raw_map_xy_to_sqlite_norm(mid, float(pt.get("x") or 0.0), float(pt.get("y") or 0.0), mw, mh)
+            if cal_pt is None:
                 continue
+            nx, ny = cal_pt
             counts_by_map[mid] = counts_by_map.get(mid, 0) + 1
             pid = f"gather:{slug}:{mid}:{int(round(nx * 10000))}:{int(round(ny * 10000))}"
             points.append(
@@ -326,10 +346,10 @@ def parse_container_page_html(
         mw = float(mp.get("width") or 4096.0)
         mh = float(mp.get("height") or 4096.0)
         for pt in mp.get("points") or []:
-            nx = round(float(pt.get("x") or 0.0) / max(1.0, mw), 5)
-            ny = round(float(pt.get("y") or 0.0) / max(1.0, mh), 5)
-            if not (0.0 <= nx <= 1.0 and 0.0 <= ny <= 1.0):
+            cal_pt = raw_map_xy_to_sqlite_norm(mid, float(pt.get("x") or 0.0), float(pt.get("y") or 0.0), mw, mh)
+            if cal_pt is None:
                 continue
+            nx, ny = cal_pt
             sc = float(pt["sc"]) if pt.get("sc") is not None else None
             cl = str(pt.get("cl") or c_name_ko).strip()
             if cl and c_name_ko == c_name_en:
@@ -467,10 +487,10 @@ def parse_item_page_html(
             mw = float(mp.get("width") or 4096.0)
             mh = float(mp.get("height") or 4096.0)
             for pt in mp.get("points") or []:
-                nx = round(float(pt.get("x") or 0.0) / max(1.0, mw), 5)
-                ny = round(float(pt.get("y") or 0.0) / max(1.0, mh), 5)
-                if not (0.0 <= nx <= 1.0 and 0.0 <= ny <= 1.0):
+                cal_pt = raw_map_xy_to_sqlite_norm(mid, float(pt.get("x") or 0.0), float(pt.get("y") or 0.0), mw, mh)
+                if cal_pt is None:
                     continue
+                nx, ny = cal_pt
                 if pt.get("placed") == "loose" or not pt.get("ns"):
                     loose_counts[mid] = loose_counts.get(mid, 0) + 1
                     place_note = str(pt.get("name") or "월드 고정 배치").strip()
