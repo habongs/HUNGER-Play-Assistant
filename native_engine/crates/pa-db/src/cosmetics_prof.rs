@@ -56,6 +56,12 @@ fn slugify_id(prefix: &str, text: &str) -> String {
 
 impl NativeStore {
     pub fn ensure_and_seed_professions_cosmetics(&self) {
+        if self
+            .prof_cosmetics_seeded
+            .load(std::sync::atomic::Ordering::Acquire)
+        {
+            return;
+        }
         let _ = self.conn.execute_batch(
             "CREATE TABLE IF NOT EXISTS HA_CosmeticSchema (
                  schema_id     TEXT PRIMARY KEY,
@@ -118,6 +124,8 @@ impl NativeStore {
         let target_rc = seed_recipes.map_or(0, |a| a.len() as i64);
         let target_cc = seed_cosmetics.map_or(0, |a| a.len() as i64);
         if cur_rc >= target_rc && cur_cc >= target_cc {
+            self.prof_cosmetics_seeded
+                .store(true, std::sync::atomic::Ordering::Release);
             return;
         }
 
@@ -186,6 +194,8 @@ impl NativeStore {
                 }
             }
         }
+        self.prof_cosmetics_seeded
+            .store(true, std::sync::atomic::Ordering::Release);
     }
 
     pub fn profile_owned_totals_map(&self, profile_id: i64) -> HashMap<String, (i64, i64, i64)> {
@@ -256,6 +266,29 @@ impl NativeStore {
             }
         }
 
+        let ui_lang = self.ui_language();
+        let mut cos_i18n_by_id: HashMap<&str, (&str, &str, &str)> = HashMap::new();
+        if let Some(seed_arr) = self
+            .bundle
+            .profession_and_cosmetics
+            .get("seed_cosmetics")
+            .and_then(Value::as_array)
+        {
+            for sc in seed_arr {
+                if let Some(sc_id) = sc.get("schema_id").and_then(Value::as_str) {
+                    let szh = sc.get("name_zh").and_then(Value::as_str).unwrap_or("");
+                    let sja = sc.get("name_ja").and_then(Value::as_str).unwrap_or("");
+                    let sn_loc = match ui_lang.as_str() {
+                        "en" => sc.get("source_note_en").and_then(Value::as_str).unwrap_or(""),
+                        "zh" => sc.get("source_note_zh").and_then(Value::as_str).unwrap_or(""),
+                        "ja" => sc.get("source_note_ja").and_then(Value::as_str).unwrap_or(""),
+                        _ => "",
+                    };
+                    cos_i18n_by_id.insert(sc_id, (szh, sja, sn_loc));
+                }
+            }
+        }
+
         let mut out = Vec::new();
         let sql = "SELECT schema_id, character_key, slot_type, name_ko, name_en, status, unlock_level, source_note, updated_at
                    FROM HA_CosmeticSchema
@@ -288,10 +321,21 @@ impl NativeStore {
                     for (iid, rq_opt, sub_q) in reqs {
                         let (st_q, bg_q, sp_q) = owned_map.get(&iid).copied().unwrap_or((0, 0, 0));
                         let owned_tot = st_q + bg_q + sp_q;
-                        let item_ko = self
+                        let (item_ko, item_en, item_zh, item_ja, item_disp) = self
                             .get_item_by_id(&iid)
-                            .map(|it| if it.ko.is_empty() { it.en.clone() } else { it.ko.clone() })
-                            .unwrap_or_else(|| iid.clone());
+                            .map(|it| {
+                                let ko = if it.ko.is_empty() { it.en.clone() } else { it.ko.clone() };
+                                (
+                                    ko,
+                                    it.en.clone(),
+                                    it.zh.clone(),
+                                    it.ja.clone(),
+                                    it.name_for_lang(&ui_lang).to_string(),
+                                )
+                            })
+                            .unwrap_or_else(|| {
+                                (iid.clone(), iid.clone(), iid.clone(), iid.clone(), iid.clone())
+                            });
                         let rem_req = rq_opt.map(|rq| (rq - sub_q).max(0));
                         let shortage = rem_req.map(|rem| (rem - owned_tot).max(0));
                         if shortage.unwrap_or(1) > 0 {
@@ -299,7 +343,11 @@ impl NativeStore {
                         }
                         ings_json.push(json!({
                             "item_id": iid,
+                            "name": item_disp,
                             "name_ko": item_ko,
+                            "name_en": item_en,
+                            "name_zh": item_zh,
+                            "name_ja": item_ja,
                             "required_qty": rq_opt,
                             "submitted_qty": sub_q,
                             "remaining_req": rem_req,
@@ -311,17 +359,40 @@ impl NativeStore {
                     }
                     let lv_rem = ulv.map(|u| (u - cur_lv).max(0));
                     let can_craft = status == "discovered" && all_satisfied;
+                    let (nzh_s, nja_s, sn_loc_s) = cos_i18n_by_id
+                        .get(sid.as_str())
+                        .copied()
+                        .unwrap_or(("", "", ""));
+                    let nzh = if nzh_s.is_empty() { nen.as_str() } else { nzh_s };
+                    let nja = if nja_s.is_empty() { nen.as_str() } else { nja_s };
+                    let disp_name = match ui_lang.as_str() {
+                        "ko" => if nko.is_empty() { nen.as_str() } else { nko.as_str() },
+                        "zh" => if !nzh.is_empty() { nzh } else { nen.as_str() },
+                        "ja" => if !nja.is_empty() { nja } else { nen.as_str() },
+                        _ => if nen.is_empty() { nko.as_str() } else { nen.as_str() },
+                    };
+                    let eff_snote = if ui_lang == "ko" {
+                        snote.as_str()
+                    } else if !sn_loc_s.is_empty() {
+                        sn_loc_s
+                    } else {
+                        ""
+                    };
                     out.push(json!({
                         "schema_id": sid,
                         "character_key": ck,
                         "slot_type": stype,
+                        "name": disp_name,
                         "name_ko": nko,
                         "name_en": nen,
+                        "name_zh": nzh,
+                        "name_ja": nja,
                         "status": status,
                         "unlock_level": ulv,
                         "levels_remaining": lv_rem,
                         "can_craft_now": can_craft,
-                        "source_note": snote,
+                        "source_note": eff_snote,
+                        "source_note_ko": snote,
                         "updated_at": upd,
                         "ingredients": ings_json,
                     }));
@@ -682,8 +753,36 @@ impl NativeStore {
     pub fn build_profession_materials_json(&self) -> Value {
         self.ensure_and_seed_professions_cosmetics();
         let prof = self.active_profile();
+        let ui_lang = self.ui_language();
         let owned_map = self.profile_owned_totals_map(prof.profile_id);
         let profs_meta = self.bundle.profession_and_cosmetics.get("professions");
+        let rank_tiers_arr = self
+            .bundle
+            .profession_and_cosmetics
+            .get("rank_tiers")
+            .and_then(Value::as_array);
+        let seed_recs_arr = self
+            .bundle
+            .profession_and_cosmetics
+            .get("seed_recipes")
+            .and_then(Value::as_array);
+        let localize_rank = |rk_key: &str, rk_ko: &str| -> String {
+            if ui_lang == "ko" {
+                return rk_ko.to_string();
+            }
+            if let Some(arr) = rank_tiers_arr {
+                if let Some(rt) = arr
+                    .iter()
+                    .find(|x| x.get("key").and_then(Value::as_str) == Some(rk_key))
+                {
+                    let v = Self::pick_json_lang_str(rt, "name", &ui_lang);
+                    if !v.is_empty() {
+                        return v.to_string();
+                    }
+                }
+            }
+            rk_key.to_string()
+        };
 
         let mut cards = Vec::new();
         for (raw_name, plvl) in [
@@ -694,15 +793,24 @@ impl NativeStore {
             if pkey.is_empty() {
                 continue;
             }
-            let (cur_t, _cur_rk, cur_rko, next_lv, next_rko) = skill_level_to_tier_meta(plvl);
+            let (cur_t, cur_rk, cur_rko, next_lv, next_rko) = skill_level_to_tier_meta(plvl);
+            let next_rk = RANK_TIERS
+                .iter()
+                .find(|x| x.0 == cur_t + 1)
+                .map_or("", |x| x.1);
             let pmeta = profs_meta.and_then(|m| m.get(&pkey));
             let name_ko = pmeta
                 .and_then(|v| v.get("name_ko").or_else(|| v.get("short_ko")))
                 .and_then(Value::as_str)
                 .unwrap_or(&pkey);
+            let name_disp = pmeta
+                .map(|v| {
+                    let s = Self::pick_json_lang_str(v, "name", &ui_lang);
+                    if s.is_empty() { pkey.as_str() } else { s }
+                })
+                .unwrap_or(&pkey);
             let summary = pmeta
-                .and_then(|v| v.get("summary"))
-                .and_then(Value::as_str)
+                .map(|v| Self::pick_json_lang_str(v, "summary", &ui_lang))
                 .unwrap_or("");
             let cur_tier_obj = pmeta
                 .and_then(|v| v.get("tiers"))
@@ -710,10 +818,14 @@ impl NativeStore {
             let next_tier_obj = pmeta
                 .and_then(|v| v.get("tiers"))
                 .and_then(|t| t.get((cur_t + 1).to_string()));
-            let cur_tier_note = cur_tier_obj
-                .and_then(|t| t.get("note"))
-                .and_then(Value::as_str)
-                .unwrap_or("");
+            let cur_tier_note = if ui_lang == "ko" {
+                cur_tier_obj
+                    .and_then(|t| t.get("note"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+            } else {
+                ""
+            };
 
             let map_mat_ids = |t_obj: Option<&Value>| -> Vec<Value> {
                 let mut list = Vec::new();
@@ -724,7 +836,11 @@ impl NativeStore {
                         let (st_q, bg_q, sp_q) = owned_map.get(iid).copied().unwrap_or((0, 0, 0));
                         list.push(json!({
                             "item_id": iid,
+                            "name": it.name_for_lang(&ui_lang),
                             "name_ko": if it.ko.is_empty() { &it.en } else { &it.ko },
+                            "name_en": it.en,
+                            "name_zh": it.zh,
+                            "name_ja": it.ja,
                             "owned_total": st_q + bg_q + sp_q,
                         }));
                     }
@@ -735,7 +851,7 @@ impl NativeStore {
             let mut cur_recipes = Vec::new();
             let mut next_recipes = Vec::new();
             if let Ok(mut stmt) = self.conn.prepare(
-                "SELECT recipe_key, rank_tier, min_skill_level, name_ko FROM HA_CraftingRecipe WHERE profession=?1 ORDER BY min_skill_level ASC, name_ko ASC",
+                "SELECT recipe_key, rank_tier, min_skill_level, name_ko, COALESCE(name_en, ''), COALESCE(output_item_id, '') FROM HA_CraftingRecipe WHERE profession=?1 ORDER BY min_skill_level ASC, name_ko ASC",
             ) {
                 if let Ok(rows) = stmt.query_map(params![pkey], |r| {
                     Ok((
@@ -743,9 +859,11 @@ impl NativeStore {
                         r.get::<_, String>(1)?,
                         r.get::<_, i64>(2)?,
                         r.get::<_, String>(3)?,
+                        r.get::<_, String>(4)?,
+                        r.get::<_, String>(5)?,
                     ))
                 }) {
-                    for (rkey, rtier, min_lv, rname) in rows.flatten() {
+                    for (rkey, rtier, min_lv, rname, rname_en, out_iid) in rows.flatten() {
                         let rt_num = RANK_TIERS
                             .iter()
                             .find(|x| x.1 == rtier)
@@ -759,12 +877,18 @@ impl NativeStore {
                             }) {
                                 for (iid, rq) in qrows.flatten() {
                                     let (st_q, bg_q, sp_q) = owned_map.get(&iid).copied().unwrap_or((0, 0, 0));
-                                    let ko = self
+                                    let (ko, disp) = self
                                         .get_item_by_id(&iid)
-                                        .map(|it| if it.ko.is_empty() { it.en.clone() } else { it.ko.clone() })
-                                        .unwrap_or_else(|| iid.clone());
+                                        .map(|it| {
+                                            (
+                                                if it.ko.is_empty() { it.en.clone() } else { it.ko.clone() },
+                                                it.name_for_lang(&ui_lang).to_string(),
+                                            )
+                                        })
+                                        .unwrap_or_else(|| (iid.clone(), iid.clone()));
                                     ings.push(json!({
                                         "item_id": iid,
+                                        "name": disp,
                                         "name_ko": ko,
                                         "required_qty": rq,
                                         "owned_total": st_q + bg_q + sp_q,
@@ -772,9 +896,28 @@ impl NativeStore {
                                 }
                             }
                         }
+                        let rec_disp = if ui_lang == "ko" {
+                            rname.clone()
+                        } else if !out_iid.is_empty() {
+                            self.get_item_by_id(&out_iid)
+                                .map(|it| it.name_for_lang(&ui_lang).to_string())
+                                .unwrap_or_else(|| if rname_en.is_empty() { rname.clone() } else { rname_en.clone() })
+                        } else if let Some(sr) = seed_recs_arr.and_then(|arr| {
+                            arr.iter()
+                                .find(|x| x.get("recipe_key").and_then(Value::as_str) == Some(rkey.as_str()))
+                        }) {
+                            let s = Self::pick_json_lang_str(sr, "name", &ui_lang);
+                            if s.is_empty() { rname_en.clone() } else { s.to_string() }
+                        } else if !rname_en.is_empty() {
+                            rname_en.clone()
+                        } else {
+                            rname.clone()
+                        };
                         let rec_obj = json!({
                             "recipe_key": rkey,
+                            "name": rec_disp,
                             "name_ko": rname,
+                            "name_en": rname_en,
                             "min_skill_level": min_lv,
                             "ingredients": ings,
                         });
@@ -787,11 +930,20 @@ impl NativeStore {
                 }
             }
 
+            let cur_rank_disp = localize_rank(cur_rk, cur_rko);
+            let next_rank_disp = if next_rko.is_empty() {
+                Value::Null
+            } else {
+                Value::String(localize_rank(next_rk, next_rko))
+            };
             cards.push(json!({
                 "profession": pkey,
+                "name": name_disp,
                 "name_ko": name_ko,
                 "level": plvl,
+                "rank": cur_rank_disp,
                 "rank_ko": cur_rko,
+                "next_rank": next_rank_disp,
                 "next_rank_ko": if next_rko.is_empty() { Value::Null } else { Value::String(next_rko.into()) },
                 "next_min_level": next_lv,
                 "levels_to_next_tier": next_lv.map(|nl| (nl - plvl).max(0)),

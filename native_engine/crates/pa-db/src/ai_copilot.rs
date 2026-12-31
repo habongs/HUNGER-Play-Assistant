@@ -7,6 +7,8 @@
 //! - Tier 3: Native WinHttp BYOK / Local Ollama Client (Gemini, OpenAI, Ollama)
 //! - Reversible Execution & 1-Click Undo (`HA_AiActionLog`)
 
+use std::sync::OnceLock;
+
 use regex::Regex;
 use rusqlite::{params, OptionalExtension};
 use serde_json::{json, Value};
@@ -58,9 +60,13 @@ fn check_domain_guardrail(prompt: &str) -> Option<(&'static str, &'static str)> 
     let low = prompt.to_lowercase();
 
     // 1. Source-code / system / SQL / cheat-engine tampering
-    let code_re = Regex::new(
-        r"(?i)(\b[a-z0-9_\-]{1,40}\.(?:py|rs|js|mjs|ts|css|html|bat|ps1|sql|exe|dll|pak|locres)\b|소스\s*코드|프로그램\s*코드|코드\s*(?:수정|변경|작성|짜|고쳐|삭제|리팩토링)|drop\s+table|truncate\s+table|alter\s+table|delete\s+from|powershell|cmd\.exe|치트\s*엔진|cheat\s*engine|메모리\s*(?:변조|읽기|쓰기|후킹)|dll\s*인젝션|패킷\s*(?:감청|변조|분석)|오토핫키|매크로\s*(?:제작|만들|실행)|안티치트\s*우회)"
-    ).ok()?;
+    static CODE_RE: OnceLock<Regex> = OnceLock::new();
+    let code_re = CODE_RE.get_or_init(|| {
+        Regex::new(
+            r"(?i)(\b[a-z0-9_\-]{1,40}\.(?:py|rs|js|mjs|ts|css|html|bat|ps1|sql|exe|dll|pak|locres)\b|소스\s*코드|프로그램\s*코드|코드\s*(?:수정|변경|작성|짜|고쳐|삭제|리팩토링)|drop\s+table|truncate\s+table|alter\s+table|delete\s+from|powershell|cmd\.exe|치트\s*엔진|cheat\s*engine|메모리\s*(?:변조|읽기|쓰기|후킹)|dll\s*인젝션|패킷\s*(?:감청|변조|분석)|오토핫키|매크로\s*(?:제작|만들|실행)|안티치트\s*우회)",
+        )
+        .expect("valid code guardrail regex")
+    });
     if code_re.is_match(prompt) {
         return Some((
             "code_or_system",
@@ -69,9 +75,13 @@ fn check_domain_guardrail(prompt: &str) -> Option<(&'static str, &'static str)> 
     }
 
     // 2. Real-time combat assistance / DPS calculators (`AGENTS.md` Rule 2)
-    let combat_re = Regex::new(
-        r"(?i)(무기\s*(?:데미지|피해량|딜량|ttk|btk)\s*(?:계산|비교|표)|타격\s*횟수\s*계산|패링\s*(?:타이밍|보조|알림|자동|봇)|발소리\s*(?:시각화|레이더|방향\s*표시)|교전\s*(?:복기|리플레이)|에임\s*(?:보정|어시스트|봇)|자동\s*(?:공격|사격|패링))"
-    ).ok()?;
+    static COMBAT_RE: OnceLock<Regex> = OnceLock::new();
+    let combat_re = COMBAT_RE.get_or_init(|| {
+        Regex::new(
+            r"(?i)(무기\s*(?:데미지|피해량|딜량|ttk|btk)\s*(?:계산|비교|표)|타격\s*횟수\s*계산|패링\s*(?:타이밍|보조|알림|자동|봇)|발소리\s*(?:시각화|레이더|방향\s*표시)|교전\s*(?:복기|리플레이)|에임\s*(?:보정|어시스트|봇)|자동\s*(?:공격|사격|패링))",
+        )
+        .expect("valid combat guardrail regex")
+    });
     if combat_re.is_match(prompt) {
         return Some((
             "combat_policy",
@@ -97,9 +107,11 @@ fn check_domain_guardrail(prompt: &str) -> Option<(&'static str, &'static str)> 
 
 fn extract_quoted_segments(text: &str) -> Vec<String> {
     let mut out = Vec::new();
-    let Ok(re) = Regex::new(r#"['"“”‘’「」『』]([^'"“”‘’「」『』]{1,64})['"“”‘’「」『』]"#) else {
-        return out;
-    };
+    static QUOTED_RE: OnceLock<Regex> = OnceLock::new();
+    let re = QUOTED_RE.get_or_init(|| {
+        Regex::new(r#"['"“”‘’「」『』]([^'"“”‘’「」『』]{1,64})['"“”‘’「」『』]"#)
+            .expect("valid quoted segment regex")
+    });
     for cap in re.captures_iter(text) {
         let s = cap[1].trim();
         if !s.is_empty() {
@@ -130,6 +142,12 @@ fn extract_first_json_object(raw: &str) -> Option<Value> {
 
 impl NativeStore {
     pub fn ensure_ai_schema(&self) {
+        if self
+            .ai_schema_seeded
+            .load(std::sync::atomic::Ordering::Acquire)
+        {
+            return;
+        }
         let _ = self.conn.execute_batch(
             "CREATE TABLE IF NOT EXISTS HA_CustomItem (
                  item_id       TEXT PRIMARY KEY,
@@ -158,6 +176,8 @@ impl NativeStore {
                  created_at    TEXT NOT NULL DEFAULT (datetime('now'))
              );",
         );
+        self.ai_schema_seeded
+            .store(true, std::sync::atomic::Ordering::Release);
     }
 
     pub fn get_ai_config_json(&self) -> Value {
@@ -261,6 +281,15 @@ impl NativeStore {
             "1) 추천 출격 지역: [{rec_map}] — {rec_rsn} ({})",
             prof.display_tag
         ));
+
+        let rep_info = self.build_trader_reputations_json();
+        if let Some(best_lbl) = rep_info
+            .get("best_active_trader_label")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+        {
+            lines.push(format!("• 상인 평판 매입 보너스 적용 중: {best_lbl}"));
+        }
 
         if let Some(shorts) = br["shortage_items"].as_array() {
             if !shorts.is_empty() {
@@ -416,10 +445,16 @@ impl NativeStore {
                 .and_then(|re| re.captures(prompt))
                 .map(|c| c[1].trim().to_string())
                 .unwrap_or_else(|| ko_name.clone());
-            let price = Regex::new(r"(\d[\d,]*)\s*(?:동|원|루블)")
-                .ok()
-                .and_then(|re| re.captures(prompt))
-                .and_then(|c| c[1].replace(',', "").parse::<i64>().ok())
+            let price = self
+                .spec
+                .currency
+                .parse_amount_from_text(prompt)
+                .or_else(|| {
+                    Regex::new(r"(\d[\d,]*)\s*(?:동|원|루블)")
+                        .ok()
+                        .and_then(|re| re.captures(prompt))
+                        .and_then(|c| c[1].replace(',', "").parse::<i64>().ok())
+                })
                 .unwrap_or(500);
             let stack = Regex::new(r"(\d{1,3})\s*스택")
                 .ok()
@@ -733,12 +768,18 @@ impl NativeStore {
             }
         }
 
-        // 7. High-Price Overlay Threshold (`고가 기준 N동`)
+        // 7. High-Price Overlay Threshold (`고가 기준 N금 M실 K동`)
         if low.contains("고가") {
-            if let Some(hp) = Regex::new(r"(\d[\d,]*)\s*(?:동|원|루블)")
-                .ok()
-                .and_then(|re| re.captures(prompt))
-                .and_then(|c| c[1].replace(',', "").parse::<i64>().ok())
+            if let Some(hp) = self
+                .spec
+                .currency
+                .parse_amount_from_text(prompt)
+                .or_else(|| {
+                    Regex::new(r"(\d[\d,]*)\s*(?:동|원|루블)")
+                        .ok()
+                        .and_then(|re| re.captures(prompt))
+                        .and_then(|c| c[1].replace(',', "").parse::<i64>().ok())
+                })
             {
                 actions.push(json!({"type": "update_overlay_settings", "high_price": hp.max(1)}));
                 preview_lines.push(format!("고가 전리품 기준가 변경: {}", self.spec.format_currency(hp)));

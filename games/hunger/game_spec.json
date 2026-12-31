@@ -15,6 +15,42 @@
     "base_unit_name": "copper",
     "base_unit_symbol": "동",
     "display_template": "{amount:,}{symbol}",
+    "tiered_display": true,
+    "tiers": [
+      {
+        "id": "gold",
+        "divisor": 10000,
+        "color_hex": "#FFD24D",
+        "symbols": {
+          "ko": "금",
+          "en": "g",
+          "zh": "金",
+          "ja": "金"
+        }
+      },
+      {
+        "id": "silver",
+        "divisor": 100,
+        "color_hex": "#DCE6F2",
+        "symbols": {
+          "ko": "실",
+          "en": "s",
+          "zh": "银",
+          "ja": "銀"
+        }
+      },
+      {
+        "id": "copper",
+        "divisor": 1,
+        "color_hex": "#E08B58",
+        "symbols": {
+          "ko": "동",
+          "en": "c",
+          "zh": "铜",
+          "ja": "銅"
+        }
+      }
+    ],
     "sub_units": [
       ["gold", 10000],
       ["silver", 100],
@@ -202,7 +238,100 @@
     "default_character_key": "gabriel",
     "has_safe_pocket": true,
     "death_safe_pocket_behavior": "keep_in_pocket",
-    "map_scale_meters": 1000.0
+    "map_scale_meters": 1000.0,
+    "disposal_excluded_categories": [
+      "Ammunition",
+      "Medicine",
+      "ArmorPatches",
+      "Tools",
+      "Quest",
+      "Recipes",
+      "Herbal",
+      "Spice",
+      "Mechanisms",
+      "Keys",
+      "Maps",
+      "Money"
+    ],
+    "disposal_excluded_item_ids": [
+      "ID_Uncommon_QuarantineDiary"
+    ],
+    "exclude_all_quest_items_from_disposal": true,
+    "exclude_all_crafting_materials_from_disposal": true,
+    "disposal_category_reasons": {
+      "Ammunition": {
+        "ko": "탄약 자동 보호 (처분 제외)",
+        "en": "Ammunition protected (excluded from disposal)",
+        "zh": "弹药自动保护（排除丢弃）",
+        "ja": "弾薬自動保護（処分除外）"
+      },
+      "Medicine": {
+        "ko": "회복·의료품 자동 보호 (처분 제외)",
+        "en": "Medical / healing item protected (excluded from disposal)",
+        "zh": "医疗·恢复品自动保护（排除丢弃）",
+        "ja": "回復・医療品自動保護（処分除外）"
+      },
+      "ArmorPatches": {
+        "ko": "수리·방어판 자동 보호 (처분 제외)",
+        "en": "Armor repair plate protected (excluded from disposal)",
+        "zh": "护甲修补板自动保护（排除丢弃）",
+        "ja": "修理・装甲板自動保護（処分除外）"
+      },
+      "Tools": {
+        "ko": "수리·방어 도구 자동 보호 (처분 제외)",
+        "en": "Repair / utility tool protected (excluded from disposal)",
+        "zh": "修理·防护工具自动保护（排除丢弃）",
+        "ja": "修理・防護道具自動保護（処分除外）"
+      },
+      "Quest": {
+        "ko": "퀘스트 품목 자동 보호 (처분 제외)",
+        "en": "Quest item protected (excluded from disposal)",
+        "zh": "任务物品自动保护（排除丢弃）",
+        "ja": "クエスト品目自動保護（処分除外）"
+      },
+      "Recipes": {
+        "ko": "제작 도안 자동 보호 (처분 제외)",
+        "en": "Crafting recipe protected (excluded from disposal)",
+        "zh": "制作图纸自动保护（排除丢弃）",
+        "ja": "製作図面自動保護（処分除外）"
+      },
+      "Herbal": {
+        "ko": "약초·제작 재료 자동 보호 (처분 제외)",
+        "en": "Herbal crafting material protected (excluded from disposal)",
+        "zh": "草药·制作材料自动保护（排除丢弃）",
+        "ja": "薬草・製作素材自動保護（処分除外）"
+      },
+      "Spice": {
+        "ko": "향신료·제작 재료 자동 보호 (처분 제외)",
+        "en": "Spice crafting material protected (excluded from disposal)",
+        "zh": "香料·制作材料自动保护（排除丢弃）",
+        "ja": "香辛料・製作素材自動保護（処分除外）"
+      },
+      "Mechanisms": {
+        "ko": "기계 부품·제작 재료 자동 보호 (처분 제외)",
+        "en": "Mechanism crafting part protected (excluded from disposal)",
+        "zh": "机械部件·制作材料自动保护（排除丢弃）",
+        "ja": "機械部品・製作素材自動保護（処分除外）"
+      },
+      "Keys": {
+        "ko": "열쇠 자동 보호 (처분 제외)",
+        "en": "Key protected (excluded from disposal)",
+        "zh": "钥匙自动保护（排除丢弃）",
+        "ja": "鍵自動保護（処分除外）"
+      },
+      "Maps": {
+        "ko": "지도 자동 보호 (처분 제외)",
+        "en": "Map item protected (excluded from disposal)",
+        "zh": "地图物品自动保护（排除丢弃）",
+        "ja": "地図アイテム自動保護（処分除外）"
+      },
+      "Money": {
+        "ko": "화폐 자동 보호 (처분 제외)",
+        "en": "Currency protected (excluded from disposal)",
+        "zh": "货币自动保护（排除丢弃）",
+        "ja": "貨幣自動保護（処分除外）"
+      }
+    }
   },
   "localization": {
     "steam_app_dir": "HUNGER",
@@ -240,6 +369,153 @@
     "muted": "#98958C",
     "text_outline": "#0E0D0A",
     "corner_radius_px": 3
+  },
+  "traders": {
+    "vendor_cycle_roll_range": [0.80, 1.20],
+    "reputation_ranks": [
+      {
+        "rank": 1,
+        "roman": "I",
+        "sell_multiplier": 1.00,
+        "names": {
+          "ko": "중립",
+          "en": "Neutral",
+          "zh": "中立",
+          "ja": "中立"
+        }
+      },
+      {
+        "rank": 2,
+        "roman": "II",
+        "sell_multiplier": 1.05,
+        "names": {
+          "ko": "우호",
+          "en": "Friendly",
+          "zh": "友善",
+          "ja": "友好"
+        }
+      },
+      {
+        "rank": 3,
+        "roman": "III",
+        "sell_multiplier": 1.10,
+        "names": {
+          "ko": "존경",
+          "en": "Honoured",
+          "zh": "尊敬",
+          "ja": "尊敬"
+        }
+      },
+      {
+        "rank": 4,
+        "roman": "IV",
+        "sell_multiplier": 1.15,
+        "names": {
+          "ko": "숭배",
+          "en": "Revered",
+          "zh": "崇敬",
+          "ja": "崇敬"
+        }
+      },
+      {
+        "rank": 5,
+        "roman": "V",
+        "sell_multiplier": 1.20,
+        "names": {
+          "ko": "확고",
+          "en": "Exalted",
+          "zh": "崇拜",
+          "ja": "崇拝"
+        }
+      }
+    ],
+    "roster": [
+      {
+        "id": "eloise",
+        "names": {
+          "ko": "엘루아즈",
+          "en": "Eloise",
+          "zh": "埃洛伊丝",
+          "ja": "エロイーズ"
+        },
+        "roles": {
+          "ko": "식료·보급·금고 해금",
+          "en": "Provisions & Lockboxes",
+          "zh": "补给·食品·保险箱解锁",
+          "ja": "食料・補給・金庫解放"
+        },
+        "specialty_categories": ["Food", "Drink", "Spice"],
+        "accepted_categories": []
+      },
+      {
+        "id": "louis",
+        "names": {
+          "ko": "루이",
+          "en": "Louis",
+          "zh": "路易",
+          "ja": "ルイ"
+        },
+        "roles": {
+          "ko": "방어구·가방·창고 확장",
+          "en": "Armor, Bags & Stash Expansion",
+          "zh": "护甲·背包·仓库扩容",
+          "ja": "防具・バッグ・倉庫拡張"
+        },
+        "specialty_categories": ["Armor", "ArmorPatches", "Bags", "Tools"],
+        "accepted_categories": []
+      },
+      {
+        "id": "piro",
+        "names": {
+          "ko": "피로",
+          "en": "Piro",
+          "zh": "皮罗",
+          "ja": "ピロ"
+        },
+        "roles": {
+          "ko": "의약품·약초·연금",
+          "en": "Medical, Herbs & Alchemy",
+          "zh": "医药·草药·炼金",
+          "ja": "医薬品・薬草・錬金"
+        },
+        "specialty_categories": ["Medicine", "Herbal", "Recipes"],
+        "accepted_categories": []
+      },
+      {
+        "id": "reynauld",
+        "names": {
+          "ko": "레이노",
+          "en": "Reynauld",
+          "zh": "雷诺",
+          "ja": "レイノー"
+        },
+        "roles": {
+          "ko": "무기·탄약·군수",
+          "en": "Weapons, Ammo & Ordnance",
+          "zh": "武器·弹药·军需",
+          "ja": "武器・弾薬・軍需"
+        },
+        "specialty_categories": ["Weapons", "Ammunition", "Mechanisms"],
+        "accepted_categories": []
+      },
+      {
+        "id": "mr_sweet",
+        "names": {
+          "ko": "스위트 씨",
+          "en": "Mr. Sweet",
+          "zh": "斯威特先生",
+          "ja": "ミスター・スウィート"
+        },
+        "roles": {
+          "ko": "귀중품·예술품·암거래",
+          "en": "Valuables, Art & Contraband",
+          "zh": "贵重品·艺术品·黑市",
+          "ja": "貴重品・美術品・闇取引"
+        },
+        "specialty_categories": ["Trinkets", "Artwork", "Trophies", "LoreItems", "Keys", "Maps"],
+        "accepted_categories": []
+      }
+    ]
   },
   "metadata": {
     "engine": "Unreal Engine 5",

@@ -790,6 +790,7 @@ fn triage_protection_stale_profile_409_and_raid_settlement_idempotency() {
                 && !it.category.eq_ignore_ascii_case("Recipes")
                 && base_evals.get(&it.id).is_some_and(|e| {
                     e.protected_qty == 0
+                        && !e.disposal_excluded
                         && e.tier == "neutral"
                         && e.active_quest_missing == 0
                         && !e.active_quest_unknown
@@ -1162,8 +1163,19 @@ fn multi_floor_dungeon_maps_key_spawns_and_container_joined_spawns() {
     let mut total_floors = 0usize;
     let mut total_key_spawns = 0usize;
     let mut total_entrances = 0usize;
+    let mut total_boss_spawns = 0usize;
+    let mut total_extractions = 0usize;
+    let mut total_player_spawns = 0usize;
+    let mut total_locked_doors = 0usize;
+    let mut total_locked_chests = 0usize;
+    let mut total_loose_loot = 0usize;
+    let mut total_traps = 0usize;
+    let mut total_breakables = 0usize;
+    let mut total_stations = 0usize;
     let mut multi_floor_map_id = String::new();
     let mut sample_key_item_id = String::new();
+    let mut sample_loose_item_id = String::new();
+    let mut sample_loose_map_id = String::new();
 
     for (mid, _, _) in &declared {
         let mp = st.build_map_pins_json(mid);
@@ -1186,11 +1198,28 @@ fn multi_floor_dungeon_maps_key_spawns_and_container_joined_spawns() {
                     }
                 }
                 Some("entrance") => total_entrances += 1,
+                Some("boss_spawn") => total_boss_spawns += 1,
+                Some("extraction") => total_extractions += 1,
+                Some("player_spawn") => total_player_spawns += 1,
+                Some("locked_door") => total_locked_doors += 1,
+                Some("locked_chest") => total_locked_chests += 1,
+                Some("loose_loot") => {
+                    total_loose_loot += 1;
+                    if sample_loose_item_id.is_empty() {
+                        if let Some(iid) = tp["item_id"].as_str().filter(|s| !s.is_empty()) {
+                            sample_loose_item_id = iid.to_string();
+                            sample_loose_map_id = mid.clone();
+                        }
+                    }
+                }
+                Some("trap") => total_traps += 1,
+                Some("breakable") => total_breakables += 1,
+                Some("station") => total_stations += 1,
                 _ => {}
             }
-            // Non-combat guarantee: zero creatures/miniboss/ai-spawn pins!
+            // Trash mob spawners (`ai-spawn`) and clutter `sound-trap` remain strictly excluded!
             assert_ne!(tp["kind"].as_str(), Some("ai-spawn"));
-            assert_ne!(tp["kind"].as_str(), Some("miniboss"));
+            assert_ne!(tp["kind"].as_str(), Some("sound-trap"));
         }
     }
     assert!(
@@ -1209,7 +1238,25 @@ fn multi_floor_dungeon_maps_key_spawns_and_container_joined_spawns() {
         total_entrances >= 6,
         "expected >= 6 dungeon entrance markers, got {total_entrances}"
     );
+    assert_eq!(
+        total_boss_spawns, 61,
+        "expected 61 verified boss spawn points across 3 maps, got {total_boss_spawns}"
+    );
+    assert_eq!(total_extractions, 38, "expected 38 dirigible extractions");
+    assert_eq!(total_player_spawns, 50, "expected 50 player raid spawns");
+    assert!(total_locked_doors >= 72, "expected >= 72 locked doors, got {total_locked_doors}");
+    assert!(total_locked_chests >= 158, "expected >= 158 locked chests, got {total_locked_chests}");
+    assert!(total_loose_loot >= 340, "expected >= 340 loose loot pins, got {total_loose_loot}");
+    assert!(total_traps >= 175, "expected >= 175 hazard traps, got {total_traps}");
+    assert!(total_breakables >= 130, "expected >= 130 breakable shortcuts, got {total_breakables}");
+    assert!(total_stations >= 6, "expected >= 6 campfire stations, got {total_stations}");
     assert!(!sample_key_item_id.is_empty());
+    assert!(!sample_loose_item_id.is_empty());
+    let loose_spawns = st.get_map_item_spawns_json(&sample_loose_map_id, &sample_loose_item_id);
+    assert!(
+        loose_spawns["total_points"].as_u64().unwrap_or(0) >= 1,
+        "expected world loose spawn points for {sample_loose_item_id}"
+    );
 
     // Ensure key spawn item resolves in `get_map_item_spawns_json` with non-surface floor tags & hotspots!
     let key_spawns = st.get_map_item_spawns_json(&multi_floor_map_id, &sample_key_item_id);
@@ -1602,6 +1649,7 @@ fn v470_stash_swap_cosmetic_dedup_and_prof_protection() {
         profession_note: String::new(),
         protect_prof_mats: true,
         high_price: 500,
+        ..Default::default()
     });
     assert_eq!(ev_double.future_quest_missing, 0);
     assert_eq!(
@@ -1634,6 +1682,7 @@ fn v470_stash_swap_cosmetic_dedup_and_prof_protection() {
         profession_note: "장인 현재 티어 재료".into(),
         protect_prof_mats: true,
         high_price: 500,
+        ..Default::default()
     });
     assert_eq!(ev_prof.safe_dispose_qty, 0, "equipped profession material must be protected when protect_prof_mats=true");
 
@@ -1660,6 +1709,7 @@ fn v470_stash_swap_cosmetic_dedup_and_prof_protection() {
         profession_note: String::new(),
         protect_prof_mats: true,
         high_price: 500,
+        ..Default::default()
     });
     let mut all_map = std::collections::HashMap::new();
     all_map.insert(ev_double.item_id.clone(), ev_double.clone());
@@ -1692,4 +1742,579 @@ fn v470_stash_swap_cosmetic_dedup_and_prof_protection() {
     let (sq, _bq, spq) = owned.get(&first_id).copied().unwrap_or((0, 0, 0));
     assert_eq!(sq, 1);
     assert_eq!(spq, 4, "safe_pocket from settings must be included in cosmetic/profession owned totals!");
+}
+
+#[test]
+fn v4827_crop_calibration_negative_y_dungeon_and_nondestructive_spawn_refresh() {
+    let root = repo_root();
+    let tmp = TempWorkspace::new("v4827_map_cal");
+    let db = tmp.db_path("v4827_map_cal.sqlite3");
+    let mut st = NativeStore::open_for_game(&root, "hunger", Some(&db)).unwrap();
+
+    // 1. Declaratively verify `canvas_crop_4096` + negative-Y northern dungeon tiles & pins
+    let mut neg_y_floor_found = false;
+    let mut neg_y_tactical_pins = 0usize;
+    let mut neg_y_map_id = String::new();
+    let mut neg_y_floor_id = String::new();
+
+    for (mid, _, _) in st.declared_maps() {
+        let mp = st.build_map_pins_json(&mid);
+        let floors = mp["floors"].as_array().cloned().unwrap_or_default();
+        for fl in &floors {
+            if !fl["is_dungeon"].as_bool().unwrap_or(false) {
+                continue;
+            }
+            let ov = &fl["tile_overlay"];
+            let crop = ov["canvas_crop_4096"]
+                .as_array()
+                .expect("every z=4 floor must declare canvas_crop_4096");
+            assert_eq!(crop.len(), 4);
+            assert!(crop[2].as_f64().unwrap_or(0.0) >= 3900.0);
+            assert!(crop[3].as_f64().unwrap_or(0.0) >= 3900.0);
+
+            if fl["box_norm"][1].as_f64().unwrap_or(0.0) < 0.0 {
+                neg_y_floor_found = true;
+                neg_y_map_id = mid.clone();
+                neg_y_floor_id = fl["floor_id"].as_str().unwrap().to_string();
+                let tiles = ov["tiles"].as_array().unwrap();
+                let has_neg_tile = tiles.iter().any(|t| {
+                    let tx = t[0].as_i64().unwrap();
+                    let ty = t[1].as_i64().unwrap();
+                    if ty < 0 {
+                        st.resolve_dungeon_tile_spec(&mid, &neg_y_floor_id, 4, tx, ty)
+                            .is_some()
+                    } else {
+                        false
+                    }
+                });
+                assert!(
+                    has_neg_tile,
+                    "northern dungeon floor must allowlist and resolve negative-ty z=4 tiles"
+                );
+                assert!(st
+                    .resolve_dungeon_tile_spec(&mid, &neg_y_floor_id, 4, 5, -99)
+                    .is_none());
+            }
+        }
+        for tp in mp["dungeon_tactical_pins"].as_array().unwrap() {
+            let nx = tp["nx"].as_f64().unwrap();
+            let ny = tp["ny"].as_f64().unwrap();
+            assert!((-0.10..=1.02).contains(&nx) && (-0.10..=1.02).contains(&ny));
+            if ny < 0.0 {
+                neg_y_tactical_pins += 1;
+            }
+        }
+    }
+    assert!(neg_y_floor_found, "expected a northern dungeon floor with negative by0");
+    assert!(
+        neg_y_tactical_pins >= 25,
+        "expected >=25 northern negative-ny tactical pins preserved without 0.0 squashing, got {neg_y_tactical_pins}"
+    );
+
+    // 2. Verify negative-ny pins survive `add_temp_waypoint`, `optimize_map_route_json`, and `ingame_nodes` (`bosses`)
+    let wp = st.add_temp_waypoint(&neg_y_map_id, 0.41, -0.055, "북부 지하 목표");
+    assert!((wp.ny - (-0.055)).abs() < 1e-6, "negative-ny temp waypoint must not clamp to 0.0");
+
+    let route = st
+        .optimize_map_route_json(
+            &neg_y_map_id,
+            &json!({
+                "nodes": [
+                    {"label": "북부 지하실", "nx": 0.41, "ny": -0.055, "floor_id": neg_y_floor_id},
+                    {"label": "남부 지하실", "nx": 0.40, "ny": 0.085, "floor_id": neg_y_floor_id},
+                ],
+                "include_extract": false,
+                "apply_to_hud": false,
+            }),
+        )
+        .expect("route optimization with negative-ny node must succeed");
+    assert_eq!(route["ordered_nodes"].as_array().map(Vec::len), Some(2));
+
+    let res_nodes = st
+        .update_ingame_map_nodes_config(
+            &json!({
+                "enabled": true,
+                "presets": ["bosses"],
+                "item_ids": [],
+            }),
+            Some(&neg_y_map_id),
+        )
+        .expect("update_ingame_map_nodes_config");
+    let ig_nodes = res_nodes["map"]["ingame_nodes"].as_array().unwrap();
+    assert!(
+        ig_nodes.iter().any(|n| n["ny"].as_f64().unwrap_or(1.0) < 0.0),
+        "in-game M map boss overlay must preserve northern negative-ny dungeon bosses"
+    );
+
+    // 3. Non-destructive existing user DB `HA_ItemSpawnPoint` coordinate refresh (preserving personal tables!)
+    let pid = st.active_profile().profile_id;
+    let keep_item = st.cached_items[0].id.clone();
+    st.update_item_stock_and_pref_checked(
+        Some(pid),
+        Some("hunger"),
+        &keep_item,
+        Some(Some(77)),
+        Some(Some(3)),
+        Some(Some(1)),
+        Some(true),
+        Some(Some(5)),
+        None,
+    )
+    .unwrap();
+    let bm_id = st
+        .add_user_bookmark(&neg_y_map_id, "gathering", "내 북부 채집", "#2DD4BF", 0.42, -0.04, "보존 확인")
+        .unwrap();
+    assert!(bm_id > 0);
+
+    // Simulate a pre-v4.8.27 DB by tampering a master spawn coordinate and clearing `map.item_spawn_cal_tag`
+    let sample_sp_id: String = st
+        .conn
+        .query_row("SELECT point_id FROM HA_ItemSpawnPoint LIMIT 1", [], |r| r.get(0))
+        .unwrap();
+    let true_ny: f64 = st
+        .conn
+        .query_row(
+            "SELECT ny FROM HA_ItemSpawnPoint WHERE point_id=?1",
+            rusqlite::params![sample_sp_id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    st.conn
+        .execute(
+            "UPDATE HA_ItemSpawnPoint SET ny = 0.0001 WHERE point_id=?1",
+            rusqlite::params![sample_sp_id],
+        )
+        .unwrap();
+    st.set_setting("map.item_spawn_cal_tag", "legacy_uncalibrated");
+    drop(st);
+
+    // Reopen DB -> triggers automatic master spawn calibration refresh while keeping personal tables intact!
+    let st2 = NativeStore::open_for_game(&root, "hunger", Some(&db)).unwrap();
+    let _ = st2.search_location_items_json("", &neg_y_map_id, 5);
+    assert_eq!(st2.get_setting("map.item_spawn_cal_tag", ""), "crop_4096_v1");
+    let refreshed_ny: f64 = st2
+        .conn
+        .query_row(
+            "SELECT ny FROM HA_ItemSpawnPoint WHERE point_id=?1",
+            rusqlite::params![sample_sp_id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert!(
+        (refreshed_ny - true_ny).abs() < 1e-6,
+        "master HA_ItemSpawnPoint coordinate must auto-refresh to calibrated crop_4096_v1"
+    );
+    let owned2 = st2.profile_owned_totals_map(pid);
+    assert_eq!(
+        owned2.get(&keep_item).copied(),
+        Some((77, 3, 1)),
+        "personal stash/bag/safe_pocket stock must be 100% preserved across master spawn refresh!"
+    );
+    let mp2 = st2.build_map_pins_json(&neg_y_map_id);
+    let bms2 = mp2["bookmarks"].as_array().unwrap();
+    assert!(
+        bms2.iter().any(|b| b["label"].as_str() == Some("내 북부 채집") && (b["ny"].as_f64().unwrap_or(0.0) - (-0.04)).abs() < 1e-4),
+        "personal bookmarks (including negative-ny) must be 100% preserved!"
+    );
+}
+
+#[test]
+fn v4831_five_essential_groups_excluded_from_low_value_disposal_and_swap() {
+    use pa_db::{
+        evaluate_full_bag_swap_lang, evaluate_live_bag_swap_lang, LiveBagContext, LiveBagSlotInput,
+    };
+
+    let root = repo_root();
+    let tmp = TempWorkspace::new("v4831_disposal_excl");
+    let db = tmp.db_path("v4831.sqlite3");
+    let mut st = NativeStore::open_for_game(&root, "hunger", Some(&db)).unwrap();
+    let pid = st.active_profile().profile_id;
+
+    // Deliberately leave 0 active quests and 0 equipped professions so unaccepted daily quests
+    // and unequipped-profession crafting materials must rely strictly on the v4.8.31 auto-exclusion rules!
+    st.set_equipped_professions_list(&[]);
+
+    let daily_item_id = st
+        .cached_items
+        .iter()
+        .find(|it| it.quests_raw.contains("[일간]"))
+        .expect("must have at least one [일간] daily quest item in catalog")
+        .id
+        .clone();
+
+    let protected_test_ids = [
+        "ID_Ammunition_01_Crude",     // 1. 탄약 (3c)
+        "ID_Ammunition_02_Medium",    // 1. 탄약 (8c)
+        "ID_Med_Common02",            // 2. 회복템 (조잡한 부목 12c)
+        "ID_Med_Rare02",              // 2. 회복템 (얇은 붕대 158c)
+        "ID_ArmorPatch_Common",       // 3. 수리방어도구 (천 방어판 55c)
+        "ID_Tools_Common_Repair01",   // 3. 수리방어도구 (녹슨 집게 75c)
+        "ID_Uncommon_QuarantineDiary",// 4. 퀘템 (약전 1c)
+        daily_item_id.as_str(),       // 4. 퀘템 (미수락 일일 퀘스트 재료)
+        "ID_Common_LeadOre",          // 5. 제작템 (납광석 · 직업 미선택 상태)
+        "ID_Herb_01_Lavender",        // 5. 제작템 (라벤더)
+        "ID_Spice_01_GarlicBulb",     // 5. 제작템 (마늘 한 통)
+        "ID_Mech_02_LeverArm",        // 5. 제작템 (지레 팔)
+        "ID_Common_CanvasPatch",      // 5. 제작템 (캔버스 덧댐천)
+        "ID_Rec_Ammo_Crude",          // 5. 제작 도안
+        "ID_Epic_Painting01",         // 기준가 미확인 (0c Fail-Safe)
+    ];
+    let junk_bone = "ID_Common_CarrionShank"; // 4c pure non-quest non-craft vendor trash
+    let junk_pot = "ID_Common_IronPot";       // 8c pure non-quest non-craft vendor trash
+    let high_loot = "ID_Epic_JewelleryBox_Silver"; // 530c pure vendor valuable
+
+    for iid in &protected_test_ids {
+        st.update_item_stock_and_pref_checked(
+            Some(pid),
+            Some("hunger"),
+            iid,
+            Some(Some(10)),
+            Some(Some(2)),
+            Some(Some(0)),
+            Some(false),
+            None,
+            None,
+        )
+        .unwrap();
+    }
+    for jid in [junk_bone, junk_pot] {
+        st.update_item_stock_and_pref_checked(
+            Some(pid),
+            Some("hunger"),
+            jid,
+            Some(Some(5)),
+            Some(Some(1)),
+            Some(Some(0)),
+            Some(false),
+            None,
+            None,
+        )
+        .unwrap();
+    }
+
+    // 1. Exhaustive catalog invariant: 100% of Ammunition, Medicine, ArmorPatches, Tools, Quest,
+    //    Recipes, Herbal, Spice, Mechanisms, and ALL items with any quest (daily/weekly/story) have
+    //    `disposal_excluded == true` and `safe_dispose_qty == 0`!
+    let evals = st.evaluate_all_items();
+    for it in &st.cached_items {
+        let ev = evals.get(&it.id).expect("evaluated item");
+        let must_excl_cat = matches!(
+            it.category.as_str(),
+            "Ammunition"
+                | "Medicine"
+                | "ArmorPatches"
+                | "Tools"
+                | "Quest"
+                | "Recipes"
+                | "Herbal"
+                | "Spice"
+                | "Mechanisms"
+                | "Keys"
+                | "Maps"
+                | "Money"
+        );
+        let has_any_quest = !it.parsed_quests.is_empty();
+        if must_excl_cat || has_any_quest {
+            assert!(
+                ev.disposal_excluded,
+                "Item {} ({} / cat={}) must be disposal_excluded",
+                it.id, it.ko, it.category
+            );
+            assert!(
+                !ev.disposal_exclude_reason.is_empty(),
+                "Item {} ({}) must carry a localized disposal_exclude_reason",
+                it.id, it.ko
+            );
+        }
+    }
+
+    // 2. Stash Cleanup (`/api/stash/cleanup`): NONE of the 5 groups or 0-price items may appear
+    //    in `recommended` or `all_candidates`, while pure vendor trash (`썩은 정강이`, `철제 냄비`) MUST appear!
+    let cl = st.build_stash_cleanup_json(Some(20), None, Some(10), Some(true), Some(true), Some(true), Some(false));
+    let cand_ids: std::collections::HashSet<&str> = cl["all_candidates"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|c| c["item_id"].as_str())
+        .collect();
+    let rec_ids: std::collections::HashSet<&str> = cl["recommended"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|c| c["item_id"].as_str())
+        .collect();
+    for iid in &protected_test_ids {
+        assert!(
+            !cand_ids.contains(iid),
+            "Protected item {iid} leaked into stash cleanup all_candidates!"
+        );
+        assert!(
+            !rec_ids.contains(iid),
+            "Protected item {iid} leaked into stash cleanup recommended!"
+        );
+    }
+    assert!(cand_ids.contains(junk_bone) && cand_ids.contains(junk_pot));
+    assert!(rec_ids.contains(junk_bone) && rec_ids.contains(junk_pot));
+
+    // 3. In-Game Live-Bag Hover & Full-Bag Swap (`evaluate_live_bag_swap_lang`):
+    //    - Even though Crude Ammo (3c) is cheaper than Iron Pot (8c), full-bag swap MUST skip
+    //      Crude Ammo, Splint (12c), Armor Plate (55c), Daily Quest item, and Lead Ore, and pick Iron Pot (8c)!
+    let names: std::collections::HashMap<String, String> = st
+        .cached_items
+        .iter()
+        .map(|it| (it.id.clone(), it.name_for_lang("ko").to_string()))
+        .collect();
+    let ev_high = evals.get(high_loot).unwrap();
+    let bag_mixed = LiveBagContext {
+        capacity: 6,
+        used: 6,
+        hovered_in_bag: false,
+        hovered_qty: 1,
+        hovered_qty_uncertain: false,
+        hovered_max_stack: 1,
+        slots: vec![
+            LiveBagSlotInput::identified(0, "ID_Ammunition_01_Crude", 1, 30, false), // 3c (protected!)
+            LiveBagSlotInput::identified(1, "ID_Med_Common02", 1, 5, false),         // 12c (protected!)
+            LiveBagSlotInput::identified(2, "ID_ArmorPatch_Common", 1, 5, false),    // 55c (protected!)
+            LiveBagSlotInput::identified(3, &daily_item_id, 1, 10, false),           // daily quest (protected!)
+            LiveBagSlotInput::identified(4, "ID_Common_LeadOre", 1, 10, false),      // crafting mat (protected!)
+            LiveBagSlotInput::identified(5, junk_pot, 1, 5, false),                  // 8c true vendor junk!
+        ],
+    };
+    let sv_swap = evaluate_live_bag_swap_lang(
+        ev_high,
+        &bag_mixed,
+        &evals,
+        &names,
+        |v| st.spec.format_currency_lang(v, "ko"),
+        "ko",
+    )
+    .unwrap();
+    assert_eq!(sv_swap.action, "swap");
+    assert_eq!(
+        sv_swap.replace_item_id.as_deref(),
+        Some(junk_pot),
+        "Must skip 3c ammo / healing / armor plate / daily quest / crafting mat and pick 8c Iron Pot!"
+    );
+    assert_eq!(sv_swap.replace_slot_index, Some(5));
+
+    // Hovering Crude Ammo INSIDE the bag must emit `keep_bag` (NEVER `drop_candidate`)!
+    let mut bag_hover_ammo = bag_mixed.clone();
+    bag_hover_ammo.hovered_in_bag = true;
+    bag_hover_ammo.slots[0].is_hovered = true;
+    let ev_ammo = evals.get("ID_Ammunition_01_Crude").unwrap();
+    let sv_in_bag = evaluate_live_bag_swap_lang(
+        ev_ammo,
+        &bag_hover_ammo,
+        &evals,
+        &names,
+        |v| st.spec.format_currency_lang(v, "ko"),
+        "ko",
+    )
+    .unwrap();
+    assert_eq!(sv_in_bag.action, "keep_bag");
+    assert!(sv_in_bag.label_ko.contains("탄약"));
+
+    // Hovering external Crude Ammo while partial stack (10/30) exists in full bag STILL allows 0-slot stack merge!
+    let mut bag_partial_ammo = bag_mixed.clone();
+    bag_partial_ammo.slots.pop();
+    bag_partial_ammo.capacity = 5;
+    bag_partial_ammo.used = 5;
+    bag_partial_ammo.slots[0].qty = 10;
+    bag_partial_ammo.hovered_qty = 5;
+    bag_partial_ammo.hovered_max_stack = 30;
+    let sv_merge = evaluate_live_bag_swap_lang(
+        ev_ammo,
+        &bag_partial_ammo,
+        &evals,
+        &names,
+        |v| st.spec.format_currency_lang(v, "ko"),
+        "ko",
+    )
+    .unwrap();
+    assert_eq!(sv_merge.action, "stack");
+    assert_eq!(sv_merge.merge_slot_index, Some(0));
+
+    // Town / Item-Drawer full-bag swap also skips all 5 groups and picks pure vendor junk
+    let sv_town = evaluate_full_bag_swap_lang(
+        ev_high,
+        &evals,
+        &names,
+        |v| st.spec.format_currency_lang(v, "ko"),
+        "ko",
+    )
+    .unwrap();
+    assert_eq!(sv_town.action, "swap");
+    assert_eq!(sv_town.replace_item_id.as_deref(), Some(junk_bone));
+
+    // 4. 4-Language (`en`, `zh`, `ja`) Zero-Hangul-Leak check on protected reasons
+    for lang in ["en", "zh", "ja"] {
+        st.set_setting("ui.language.v1", lang);
+        let cl_loc = st.build_stash_cleanup_json(Some(20), None, Some(10), Some(true), Some(true), Some(true), Some(false));
+        for p in cl_loc["protected_items"].as_array().unwrap() {
+            let rsn = p["reason"].as_str().unwrap_or("");
+            let has_hangul = rsn.chars().any(|c| ('\u{AC00}'..='\u{D7A3}').contains(&c));
+            assert!(
+                !has_hangul,
+                "[{lang}] Hangul leaked in stash cleanup protected reason for {:?}: {rsn:?}",
+                p["item_id"]
+            );
+        }
+    }
+}
+
+#[test]
+fn v4832_triage_five_group_protection_655_zero_exposure_and_6plus1_sample() {
+    let root = repo_root();
+    let tmp = TempWorkspace::new("v4832_triage_5group");
+    let db_path = tmp.db_path("triage_5group.sqlite3");
+    let mut st = NativeStore::open_for_game(&root, "hunger", Some(&db_path)).unwrap();
+    let pid = st.active_profile().profile_id;
+
+    // 1) Exact 6 protected samples (1 each in bag, 0 in stash): 0 safe_sell, 0 revenue, all 6 deposited + undo
+    let six_protected = [
+        "ID_Ammunition_01_Crude",
+        "ID_Med_Common02",
+        "ID_ArmorPatch_Common",
+        "ID_Tools_Common_Repair01",
+        "ID_Uncommon_QuarantineDiary",
+        "ID_Common_LeadOre",
+    ];
+    for iid in &six_protected {
+        st.update_item_stock_and_pref_checked(
+            Some(pid),
+            Some("hunger"),
+            iid,
+            Some(Some(0)),
+            Some(Some(1)),
+            Some(Some(0)),
+            Some(false),
+            None,
+            None,
+        )
+        .unwrap();
+    }
+    let tr6 = st.build_triage_json();
+    assert_eq!(tr6["counts"]["safe_sell"].as_u64(), Some(0));
+    assert_eq!(tr6["safe_sell_total_value"].as_i64(), Some(0));
+    assert!(tr6["buckets"]["safe_sell"].as_array().unwrap().is_empty());
+
+    // Settle `deposit_keep_only=true` (and even `clear_surplus_as_sold=true` must NOT sell protected items!)
+    let set6 = st
+        .settle_raid_outcome_checked(&json!({
+            "expected_profile_id": pid,
+            "outcome": "extracted",
+            "deposit_keep_only": true,
+            "clear_surplus_as_sold": true,
+            "settlement_id": "qa-v4832-6prot"
+        }))
+        .unwrap();
+    assert_eq!(set6["saved_to_stash_units"].as_i64(), Some(6));
+    assert_eq!(set6["sold_surplus_units"].as_i64(), Some(0));
+    assert_eq!(set6["remaining_in_bag_units"].as_i64(), Some(0));
+    let ev_after = st.evaluate_all_items();
+    for iid in &six_protected {
+        assert_eq!(ev_after[*iid].stash_qty, Some(1));
+        assert_eq!(ev_after[*iid].bag_qty, Some(0));
+        assert_eq!(ev_after[*iid].safe_dispose_qty, 0);
+        assert!(!ev_after[*iid].action_label.contains("교체 가능"));
+    }
+
+    // Atomic undo restores stash=0, bag=1 across all 6
+    let undo6 = st
+        .undo_last_raid_settlement_checked(&json!({
+            "expected_profile_id": pid,
+            "expected_settlement_id": "qa-v4832-6prot"
+        }))
+        .unwrap();
+    assert_eq!(undo6["ok"].as_bool(), Some(true));
+    let ev_undo = st.evaluate_all_items();
+    for iid in &six_protected {
+        assert_eq!(ev_undo[*iid].stash_qty, Some(0));
+        assert_eq!(ev_undo[*iid].bag_qty, Some(1));
+    }
+
+    // 2) Control item `ID_Common_IronPot` (8 copper) added to bag=1: ONLY IronPot is sellable (8 copper)
+    st.update_item_stock_and_pref_checked(
+        Some(pid),
+        Some("hunger"),
+        "ID_Common_IronPot",
+        Some(Some(0)),
+        Some(Some(1)),
+        Some(Some(0)),
+        Some(false),
+        None,
+        None,
+    )
+    .unwrap();
+    let tr7 = st.build_triage_json();
+    let ss7 = tr7["buckets"]["safe_sell"].as_array().unwrap();
+    assert_eq!(ss7.len(), 1);
+    assert_eq!(ss7[0]["item_id"].as_str(), Some("ID_Common_IronPot"));
+    assert_eq!(tr7["safe_sell_total_value"].as_i64(), Some(8));
+
+    // 3) Full 908-item catalog sweep (stash=10, bag=2, safe_pocket=0, locked=false):
+    //    ALL 655 5-group excluded items MUST have 0 exposure in cleanup (default & strict), triage safe_sell, and bag swap!
+    let all_ids: Vec<String> = st.cached_items.iter().map(|c| c.id.clone()).collect();
+    {
+        let tx = st.conn.transaction().unwrap();
+        for iid in &all_ids {
+            tx.execute(
+                "INSERT OR REPLACE INTO HA_StashInventory(profile_id, item_id, location, owned_qty, source, updated_at)
+                 VALUES(?1, ?2, 'stash', 10, 'qa', datetime('now'))",
+                params![pid, iid],
+            )
+            .unwrap();
+            tx.execute(
+                "INSERT OR REPLACE INTO HA_StashInventory(profile_id, item_id, location, owned_qty, source, updated_at)
+                 VALUES(?1, ?2, 'bag', 2, 'qa', datetime('now'))",
+                params![pid, iid],
+            )
+            .unwrap();
+        }
+        tx.commit().unwrap();
+    }
+    st.bump_revision();
+    let ev_all = st.evaluate_all_items();
+    let flagged_ids: std::collections::HashSet<String> = ev_all
+        .values()
+        .filter(|e| e.disposal_excluded)
+        .map(|e| e.item_id.clone())
+        .collect();
+    assert!(
+        flagged_ids.len() >= 655,
+        "Expected >= 655 5-group protected items, got {}",
+        flagged_ids.len()
+    );
+    for fid in &flagged_ids {
+        assert_eq!(
+            ev_all[fid].safe_dispose_qty, 0,
+            "Protected item {fid} must have safe_dispose_qty == 0"
+        );
+    }
+
+    let cl_def = st.build_stash_cleanup_json(Some(200), Some(200), Some(100), None, None, None, None);
+    let cl_strict = st.build_stash_cleanup_json(
+        Some(200),
+        Some(200),
+        Some(100),
+        Some(false),
+        Some(false),
+        Some(false),
+        Some(false),
+    );
+    let tr_all = st.build_triage_json();
+    for arr in [
+        cl_def["all_candidates"].as_array().unwrap(),
+        cl_strict["all_candidates"].as_array().unwrap(),
+        tr_all["buckets"]["safe_sell"].as_array().unwrap(),
+    ] {
+        for row in arr {
+            let rid = row["item_id"].as_str().unwrap_or("");
+            assert!(
+                !flagged_ids.contains(rid),
+                "Protected item {rid} leaked into disposal/triage candidates!"
+            );
+        }
+    }
 }

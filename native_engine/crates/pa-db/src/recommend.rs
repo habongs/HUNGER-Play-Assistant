@@ -140,8 +140,38 @@ pub struct ItemEvaluation {
     pub cosmetic_note: String,
     pub is_profession_needed: bool,
     pub profession_note: String,
+    pub disposal_excluded: bool,
+    pub disposal_exclude_reason: String,
     pub active_quests: Vec<QuestNeedDetail>,
     pub future_quests: Vec<String>,
+}
+
+impl ItemEvaluation {
+    /// Unified automatic disposal protection policy shared across `evaluate_item`, `/api/stash/cleanup`,
+    /// `/api/triage`, `/api/triage/deposit`, `/api/triage/settle`, live-bag drop, and full-bag swap:
+    /// whenever `true`, automatic sell / discard / swap-victim quantity MUST be `0`.
+    #[inline]
+    pub fn is_auto_disposal_blocked(&self, protect_prof_mats: bool) -> bool {
+        self.locked
+            || self.disposal_excluded
+            || self.unit_price <= 0
+            || self.active_quest_unknown
+            || (self.tier == "protected" && self.personal_target.unwrap_or(0) <= 0)
+            || (self.is_cosmetic_needed && self.cosmetic_need_qty == 0 && self.protected_qty > 0)
+            || (protect_prof_mats && self.is_profession_needed)
+    }
+
+    /// Computes automatically sellable surplus quantity inside `bag_qty` (`0` for all protected
+    /// 5-group items, unverified `0`-price items, locked items, and unknown-qty quest items).
+    #[inline]
+    pub fn auto_sellable_bag_qty(&self, bag_qty: i64, protect_prof_mats: bool) -> i64 {
+        let b = bag_qty.max(0);
+        if b == 0 || self.is_auto_disposal_blocked(protect_prof_mats) {
+            0
+        } else {
+            self.safe_dispose_qty.clamp(0, b)
+        }
+    }
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -742,6 +772,7 @@ pub fn format_compact_hover_card(
     }
 }
 
+#[derive(Default)]
 pub struct EvalInput<'a> {
     pub item_id: &'a str,
     pub name_ko: &'a str,
@@ -764,6 +795,8 @@ pub struct EvalInput<'a> {
     pub profession_note: String,
     pub protect_prof_mats: bool,
     pub high_price: i64,
+    pub disposal_excluded: bool,
+    pub disposal_exclude_reason: String,
 }
 
 pub fn evaluate_item(inp: EvalInput<'_>) -> ItemEvaluation {
@@ -897,6 +930,8 @@ pub fn evaluate_item_with_trust(inp: EvalInput<'_>, trust: StockTrustContext) ->
         bag
     }) + verified_safe_for_dispose;
     let safe_dispose_qty = if inp.locked
+        || inp.disposal_excluded
+        || eff_price <= 0
         || quest_req_unknown
         || is_unlearned_special
         || (inp.protect_prof_mats && is_prof)
@@ -1029,6 +1064,27 @@ pub fn evaluate_item_with_trust(inp: EvalInput<'_>, trust: StockTrustContext) ->
                 personal_req, safe_dispose_qty
             ),
         )
+    } else if inp.disposal_excluded {
+        let act = if !inp.disposal_exclude_reason.trim().is_empty() {
+            format!("{} · 판매·교체 제외", inp.disposal_exclude_reason.trim())
+        } else {
+            "자동 보호 · 판매·교체 제외".to_string()
+        };
+        (
+            "neutral",
+            "",
+            "#C0C9D1",
+            format!("{} · 자동 보호", inp.name_ko),
+            act,
+        )
+    } else if eff_price <= 0 {
+        (
+            "neutral",
+            "",
+            "#C0C9D1",
+            format!("{} · 시세 미확인", inp.name_ko),
+            "기준가 미확인 · 자동 처분 보류".to_string(),
+        )
     } else {
         (
             "neutral",
@@ -1073,6 +1129,8 @@ pub fn evaluate_item_with_trust(inp: EvalInput<'_>, trust: StockTrustContext) ->
         cosmetic_note: inp.cosmetic_note,
         is_profession_needed: is_prof,
         profession_note: inp.profession_note,
+        disposal_excluded: inp.disposal_excluded,
+        disposal_exclude_reason: inp.disposal_exclude_reason,
         active_quests: inp.active_quests,
         future_quests: inp.future_quests.into_iter().map(|(t, _)| t).collect(),
     }
@@ -1276,12 +1334,30 @@ pub fn localize_hover_verdict(
             "ja" => format!("{name} · 職業素材"),
             _ => ev.headline.clone(),
         },
-        _ => match l {
-            "en" => format!("{name} · Common"),
-            "zh" => format!("{name} · 普通"),
-            "ja" => format!("{name} · 一般"),
-            _ => ev.headline.clone(),
-        },
+        _ => {
+            if ev.disposal_excluded {
+                match l {
+                    "en" => format!("{name} · Auto-Protected"),
+                    "zh" => format!("{name} · 自动保护"),
+                    "ja" => format!("{name} · 自動保護"),
+                    _ => ev.headline.clone(),
+                }
+            } else if ev.unit_price <= 0 {
+                match l {
+                    "en" => format!("{name} · Unverified Price"),
+                    "zh" => format!("{name} · 价格未确认"),
+                    "ja" => format!("{name} · 価格未確認"),
+                    _ => ev.headline.clone(),
+                }
+            } else {
+                match l {
+                    "en" => format!("{name} · Common"),
+                    "zh" => format!("{name} · 普通"),
+                    "ja" => format!("{name} · 一般"),
+                    _ => ev.headline.clone(),
+                }
+            }
+        }
     };
 
     let detail = if let Some(aq) = ev.active_quests.first() {
@@ -1353,12 +1429,39 @@ pub fn localize_hover_verdict(
                 "ja" => "個人ロック・目標数保護中".into(),
                 _ => ev.action_label.clone(),
             },
-            _ => match l {
-                "en" => "Loot if space permits / safe to swap".into(),
-                "zh" => "背包有空位可拾取 / 可放心替换".into(),
-                "ja" => "空きがあれば回収 / 入れ替え可".into(),
-                _ => ev.action_label.clone(),
-            },
+            _ => {
+                if ev.disposal_excluded {
+                    if !ev.disposal_exclude_reason.trim().is_empty()
+                        && !ev
+                            .disposal_exclude_reason
+                            .chars()
+                            .any(|c| ('\u{AC00}'..='\u{D7A3}').contains(&c))
+                    {
+                        ev.disposal_exclude_reason.clone()
+                    } else {
+                        match l {
+                            "en" => "Auto-protected · Excluded from sale & swap".into(),
+                            "zh" => "自动保护 · 排除出售与替换".into(),
+                            "ja" => "自動保護 · 売却・入替対象外".into(),
+                            _ => ev.action_label.clone(),
+                        }
+                    }
+                } else if ev.unit_price <= 0 {
+                    match l {
+                        "en" => "Unverified base price · Auto-disposal held".into(),
+                        "zh" => "基准价格未确认 · 暂缓自动处理".into(),
+                        "ja" => "基準価格未確認 · 自動処分保留".into(),
+                        _ => ev.action_label.clone(),
+                    }
+                } else {
+                    match l {
+                        "en" => "Loot if space permits / safe to swap".into(),
+                        "zh" => "背包有空位可拾取 / 可放心替换".into(),
+                        "ja" => "空きがあれば回収 / 入れ替え可".into(),
+                        _ => ev.action_label.clone(),
+                    }
+                }
+            }
         }
     };
 
@@ -1489,14 +1592,8 @@ where
         }
     };
 
-    // Unconditional non-quantitative protections (locks, unknown quest req count, unlearned blueprints, equipped prof mats)
-    let is_unconditionally_protected = |ev: &ItemEvaluation| -> bool {
-        ev.locked
-            || ev.active_quest_unknown
-            || (ev.tier == "protected" && ev.personal_target.unwrap_or(0) <= 0)
-            || (ev.is_cosmetic_needed && ev.cosmetic_need_qty == 0 && ev.protected_qty > 0)
-            || ev.is_profession_needed
-    };
+    let is_unconditionally_protected =
+        |ev: &ItemEvaluation| -> bool { ev.is_auto_disposal_blocked(true) };
 
     // Sum live on-screen bag quantities per `item_id` (counting `qty_uncertain` conservatively as `1`
     // so an unreadable stack NEVER falsely unlocks another required stack for disposal!).
@@ -1618,11 +1715,33 @@ where
         let hov_slot_prot = hov_sl_opt.is_some_and(|s| is_slot_protected_in_bag(s, hovered))
             || is_unconditionally_protected(hovered);
         if hov_slot_prot {
-            let lbl = match l {
-                "en" => format!("Keep in Bag ({used}/{cap}) · Quest/Material protected"),
-                "zh" => format!("务必保留 ({used}/{cap}) · 任务/材料保护"),
-                "ja" => format!("保管必須 ({used}/{cap}) · クエスト/素材保護"),
-                _ => format!("보관 필수 (가방 {used}/{cap}칸 · 퀘스트/재료 보호)"),
+            let only_disposal_rule = !hovered.locked
+                && !hovered.active_quest_unknown
+                && hovered.protected_qty <= 0
+                && !hovered.is_cosmetic_needed
+                && !hovered.is_profession_needed;
+            let lbl = if only_disposal_rule && hovered.disposal_excluded && !hovered.disposal_exclude_reason.is_empty() {
+                let rsn = hovered.disposal_exclude_reason.as_str();
+                match l {
+                    "en" => format!("Keep in Bag ({used}/{cap}) · {rsn}"),
+                    "zh" => format!("保留勿丢 ({used}/{cap}) · {rsn}"),
+                    "ja" => format!("保管維持 ({used}/{cap}) · {rsn}"),
+                    _ => format!("보관 유지 (가방 {used}/{cap}칸 · {rsn})"),
+                }
+            } else if only_disposal_rule && hovered.unit_price <= 0 {
+                match l {
+                    "en" => format!("Keep in Bag ({used}/{cap}) · Unverified price (hold disposal)"),
+                    "zh" => format!("保留勿丢 ({used}/{cap}) · 价格未确认（暂勿丢弃）"),
+                    "ja" => format!("保管維持 ({used}/{cap}) · 価格未確認（処分保留）"),
+                    _ => format!("보관 유지 (가방 {used}/{cap}칸 · 기준가 미확인 처분 보류)"),
+                }
+            } else {
+                match l {
+                    "en" => format!("Keep in Bag ({used}/{cap}) · Quest/Material protected"),
+                    "zh" => format!("务必保留 ({used}/{cap}) · 任务/材料保护"),
+                    "ja" => format!("保管必須 ({used}/{cap}) · クエスト/素材保護"),
+                    "ko" | _ => format!("보관 필수 (가방 {used}/{cap}칸 · 퀘스트/재료 보호)"),
+                }
             };
             return Some(FullBagSwapVerdict {
                 action: "keep_bag".into(),
@@ -2161,7 +2280,7 @@ where
             continue;
         }
         bag_has_any = true;
-        if ev.locked || ev.active_quest_unknown || ev.safe_dispose_qty <= 0 {
+        if ev.auto_sellable_bag_qty(bq, true) <= 0 {
             continue;
         }
         let rk = priority_rank_for_swap(ev);
@@ -2273,7 +2392,14 @@ where
                 color_hex: "#53B4FF".into(),
             });
         }
-        let stash_msg = if h_stash > 0 && hovered.safe_dispose_qty > 0 {
+        let stash_msg = if hovered.disposal_excluded {
+            match l {
+                "en" => format!("Lower price than '{cand_name}' · Loot only if free/stackable (protected)"),
+                "zh" => format!("单价低于 '{cand_name}' · 仅空位/叠放时拾取（已有受保护）"),
+                "ja" => format!("'{cand_name}' より低単価・空き/合流時のみ回収（所持分保護）"),
+                _ => format!("가방 최저가 '{cand_name}'보다 단가 낮음 · 빈칸/스택 시에만 획득 (보유분 보호)"),
+            }
+        } else if h_stash > 0 && hovered.safe_dispose_qty > 0 {
             match l {
                 "en" => format!("Stash has {h_stash} (enough) · Safe to skip"),
                 "zh" => format!("仓库已有 {h_stash} 个（足够）· 无需替换可跳过"),
@@ -2447,6 +2573,91 @@ mod i18n_tests {
         .unwrap();
         assert_eq!(spec_ruble.format_currency_lang(1250, "en"), "1,250₽");
 
+        // Verify declarative 3-tier currency math (100동=1실, 100실=1금) & per-tier colored spans across 4 languages
+        let spec_tiered: GameSpec = serde_json::from_str(
+            r##"{
+                "game_id":"test_tiered",
+                "display_name":"Test Tiered",
+                "currency":{
+                    "base_unit_name":"copper",
+                    "base_unit_symbol":"동",
+                    "tiered_display":true,
+                    "tiers":[
+                        {"id":"gold","divisor":10000,"color_hex":"#FFD24D","symbols":{"ko":"금","en":"g","zh":"金","ja":"金"}},
+                        {"id":"silver","divisor":100,"color_hex":"#DCE6F2","symbols":{"ko":"실","en":"s","zh":"银","ja":"銀"}},
+                        {"id":"copper","divisor":1,"color_hex":"#E08B58","symbols":{"ko":"동","en":"c","zh":"铜","ja":"銅"}}
+                    ]
+                }
+            }"##,
+        )
+        .unwrap();
+        assert_eq!(spec_tiered.format_currency_lang(0, "ko"), "0동");
+        assert_eq!(spec_tiered.format_currency_lang(85, "ko"), "85동");
+        assert_eq!(spec_tiered.format_currency_lang(100, "ko"), "1실");
+        assert_eq!(spec_tiered.format_currency_lang(120, "ko"), "1실 20동");
+        assert_eq!(spec_tiered.format_currency_lang(1250, "ko"), "12실 50동");
+        assert_eq!(spec_tiered.format_currency_lang(10000, "ko"), "1금");
+        assert_eq!(spec_tiered.format_currency_lang(10005, "ko"), "1금 5동");
+        assert_eq!(spec_tiered.format_currency_lang(10500, "ko"), "1금 5실");
+        assert_eq!(spec_tiered.format_currency_lang(12345, "ko"), "1금 23실 45동");
+        assert_eq!(spec_tiered.format_currency_lang(-250, "ko"), "-2실 50동");
+        assert_eq!(spec_tiered.format_currency_lang(12345, "en"), "1g 23s 45c");
+        assert_eq!(spec_tiered.format_currency_lang(12345, "zh"), "1金 23银 45铜");
+        assert_eq!(spec_tiered.format_currency_lang(12345, "ja"), "1金 23銀 45銅");
+
+        let spans_ko = spec_tiered.currency.tokenize_colored_spans(
+            "단가 1금 23실 45동 · 칸당 6금 17실 25동(×5) · 제1실습실 · 1금고",
+            "ko",
+        );
+        let colored_ko: Vec<(&str, &str)> = spans_ko
+            .iter()
+            .filter_map(|s| s.color_hex.as_deref().map(|c| (s.text.as_str(), c)))
+            .collect();
+        assert_eq!(
+            colored_ko,
+            vec![
+                ("1금", "#FFD24D"),
+                ("23실", "#DCE6F2"),
+                ("45동", "#E08B58"),
+                ("6금", "#FFD24D"),
+                ("17실", "#DCE6F2"),
+                ("25동", "#E08B58"),
+            ],
+            "must colorize every gold/silver/copper denomination while ignoring non-currency words like 제1실습실 / 1금고"
+        );
+
+        let spans_en = spec_tiered.currency.tokenize_colored_spans(
+            "Price 1g 23s 45c/slot · Bag 0 slots · 100ms · MP5s",
+            "en",
+        );
+        let colored_en: Vec<(&str, &str)> = spans_en
+            .iter()
+            .filter_map(|s| s.color_hex.as_deref().map(|c| (s.text.as_str(), c)))
+            .collect();
+        assert_eq!(
+            colored_en,
+            vec![("1g", "#FFD24D"), ("23s", "#DCE6F2"), ("45c", "#E08B58")],
+            "must colorize 1g/23s/45c while ignoring 0 slots, 100ms, MP5s"
+        );
+
+        let spans_ja = spec_tiered.currency.tokenize_colored_spans(
+            "単価 2金 5銀 90銅 · 1金庫",
+            "ja",
+        );
+        let colored_ja: Vec<(&str, &str)> = spans_ja
+            .iter()
+            .filter_map(|s| s.color_hex.as_deref().map(|c| (s.text.as_str(), c)))
+            .collect();
+        assert_eq!(
+            colored_ja,
+            vec![("2金", "#FFD24D"), ("5銀", "#DCE6F2"), ("90銅", "#E08B58")],
+            "must colorize 2金/5銀/90銅 while ignoring 1金庫 (Safe Pocket)"
+        );
+
+        assert_eq!(spec_tiered.currency.parse_amount_from_text("기준가 18실 1스택"), Some(1800));
+        assert_eq!(spec_tiered.currency.parse_amount_from_text("1금 50실 25동"), Some(15025));
+        assert_eq!(spec_tiered.currency.parse_amount_from_text("2,600동"), Some(2600));
+
         // Verify localized hover card verdict & swap wording
         let ev = evaluate_item(EvalInput {
             item_id: "ID_Test_Egg",
@@ -2470,6 +2681,7 @@ mod i18n_tests {
             profession_note: String::new(),
             protect_prof_mats: true,
             high_price: 500,
+            ..Default::default()
         });
         let (b_en, h_en, d_en) = localize_hover_verdict(&ev, "Fresh Egg", "en");
         assert_eq!(b_en, "F");
@@ -2522,6 +2734,7 @@ mod i18n_tests {
                 profession_note: String::new(),
                 protect_prof_mats: true,
                 high_price: 1000,
+                ..Default::default()
             })
         };
 
@@ -2643,6 +2856,7 @@ mod i18n_tests {
                 profession_note: String::new(),
                 protect_prof_mats: true,
                 high_price: 500,
+                ..Default::default()
             })
         };
 
@@ -2906,6 +3120,7 @@ mod i18n_tests {
             profession_note: String::new(),
             protect_prof_mats: true,
             high_price: 500,
+            ..Default::default()
         });
         // T01: Must recommend acquiring +3 (`quest_essential`), NOT block as `quest_uncertain`!
         assert_eq!(ev_unscanned_quest.tier, "quest_essential", "T01 failed: unscanned stash degraded active shortage to {}", ev_unscanned_quest.tier);
@@ -2936,6 +3151,7 @@ mod i18n_tests {
             profession_note: String::new(),
             protect_prof_mats: true,
             high_price: 500,
+            ..Default::default()
         });
         let mut evals = std::collections::HashMap::new();
         evals.insert("ID_Herb".into(), ev_herb.clone());
@@ -3039,6 +3255,7 @@ mod i18n_tests {
                 profession_note: String::new(),
                 protect_prof_mats: true,
                 high_price: 500,
+                ..Default::default()
             },
             StockTrustContext {
                 mode: EvaluationMode::RaidLiveBagFirst,
@@ -3078,6 +3295,7 @@ mod i18n_tests {
                 profession_note: String::new(),
                 protect_prof_mats: true,
                 high_price: 500,
+                ..Default::default()
             },
             StockTrustContext {
                 mode: EvaluationMode::RaidLiveBagFirst,
@@ -3117,6 +3335,7 @@ mod i18n_tests {
                 profession_note: String::new(),
                 protect_prof_mats: true,
                 high_price: 500,
+                ..Default::default()
             },
             StockTrustContext {
                 mode: EvaluationMode::RaidLiveBagFirst,
@@ -3154,6 +3373,7 @@ mod i18n_tests {
             profession_note: String::new(),
             protect_prof_mats: true,
             high_price: 500,
+            ..Default::default()
         });
         let ev_loot = evaluate_item(EvalInput {
             item_id: "ID_Silver",
@@ -3177,6 +3397,7 @@ mod i18n_tests {
             profession_note: String::new(),
             protect_prof_mats: true,
             high_price: 300,
+            ..Default::default()
         });
         let ev_q_surplus = evaluate_item_with_trust(
             EvalInput {
@@ -3201,6 +3422,7 @@ mod i18n_tests {
                 profession_note: String::new(),
                 protect_prof_mats: true,
                 high_price: 500,
+                ..Default::default()
             },
             StockTrustContext {
                 mode: EvaluationMode::RaidLiveBagFirst,
@@ -3341,6 +3563,7 @@ mod i18n_tests {
                 profession_note: String::new(),
                 protect_prof_mats: true,
                 high_price: 500,
+                ..Default::default()
             },
             StockTrustContext {
                 mode: EvaluationMode::RaidLiveBagFirst,
@@ -3569,6 +3792,7 @@ mod i18n_tests {
                 profession_note: String::new(),
                 protect_prof_mats: true,
                 high_price: 500,
+                ..Default::default()
             },
             StockTrustContext {
                 mode: EvaluationMode::RaidLiveBagFirst,

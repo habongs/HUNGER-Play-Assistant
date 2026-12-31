@@ -59,12 +59,45 @@ impl Default for WindowMatchSpec {
     }
 }
 
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct CurrencyTierSpec {
+    pub id: String,
+    pub divisor: i64,
+    #[serde(default)]
+    pub color_hex: String,
+    #[serde(default)]
+    pub symbols: HashMap<String, String>,
+}
+
+impl CurrencyTierSpec {
+    pub fn symbol_for_lang<'a>(&'a self, lang: &str, fallback: &'a str) -> &'a str {
+        let l = normalize_ui_language(lang);
+        self.symbols
+            .get(l)
+            .or_else(|| self.symbols.get("ko"))
+            .or_else(|| self.symbols.get("en"))
+            .map(String::as_str)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(fallback)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CurrencyTextSpan {
+    pub text: String,
+    pub color_hex: Option<String>,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct CurrencySpec {
     #[serde(default = "default_currency_name")]
     pub base_unit_name: String,
     #[serde(default = "default_currency_sym")]
     pub base_unit_symbol: String,
+    #[serde(default)]
+    pub tiered_display: bool,
+    #[serde(default)]
+    pub tiers: Vec<CurrencyTierSpec>,
 }
 
 fn default_currency_name() -> String {
@@ -79,7 +112,221 @@ impl Default for CurrencySpec {
         Self {
             base_unit_name: default_currency_name(),
             base_unit_symbol: default_currency_sym(),
+            tiered_display: false,
+            tiers: Vec::new(),
         }
+    }
+}
+
+fn format_u64_with_commas(n: u64) -> String {
+    let s = n.to_string();
+    let mut out = String::with_capacity(s.len() + s.len() / 3);
+    for (i, ch) in s.chars().rev().enumerate() {
+        if i > 0 && i % 3 == 0 {
+            out.push(',');
+        }
+        out.push(ch);
+    }
+    out.chars().rev().collect()
+}
+
+fn is_currency_post_boundary_blocked(ch: char) -> bool {
+    ch.is_ascii_alphanumeric()
+        || ('\u{AC00}'..='\u{D7A3}').contains(&ch)
+        || ('\u{3131}'..='\u{318E}').contains(&ch)
+        || ('\u{4E00}'..='\u{9FFF}').contains(&ch)
+        || ('\u{3040}'..='\u{30FF}').contains(&ch)
+}
+
+fn is_currency_pre_boundary_blocked(ch: char) -> bool {
+    ch.is_ascii_alphanumeric() || matches!(ch, '.' | '_' | '×')
+}
+
+impl CurrencySpec {
+    /// Tokenize an arbitrary UI/HUD text line into plain segments and colored currency-tier spans
+    /// driven strictly by declarative `tiers` (zero game-specific hardcoding).
+    pub fn tokenize_colored_spans(&self, text: &str, lang: &str) -> Vec<CurrencyTextSpan> {
+        if text.is_empty() {
+            return Vec::new();
+        }
+        if !self.tiered_display || self.tiers.is_empty() {
+            return vec![CurrencyTextSpan {
+                text: text.to_string(),
+                color_hex: None,
+            }];
+        }
+
+        let mut sym_colors: Vec<(&str, &str)> = Vec::with_capacity(self.tiers.len());
+        for t in &self.tiers {
+            if t.divisor <= 0 || t.color_hex.trim().is_empty() {
+                continue;
+            }
+            let sym = t.symbol_for_lang(lang, &self.base_unit_symbol);
+            if !sym.is_empty() {
+                sym_colors.push((sym, t.color_hex.as_str()));
+            }
+        }
+        if sym_colors.is_empty() {
+            return vec![CurrencyTextSpan {
+                text: text.to_string(),
+                color_hex: None,
+            }];
+        }
+        sym_colors.sort_by(|a, b| b.0.len().cmp(&a.0.len()));
+
+        let bytes = text.as_bytes();
+        let len = bytes.len();
+        let mut spans: Vec<CurrencyTextSpan> = Vec::new();
+        let mut plain_start = 0usize;
+        let mut i = 0usize;
+
+        while i < len {
+            if bytes[i].is_ascii_digit() {
+                let mut num_end = i + 1;
+                while num_end < len {
+                    let b = bytes[num_end];
+                    if b.is_ascii_digit() {
+                        num_end += 1;
+                    } else if b == b',' && num_end + 1 < len && bytes[num_end + 1].is_ascii_digit() {
+                        num_end += 1;
+                    } else {
+                        break;
+                    }
+                }
+
+                let prev_blocked = text[..i]
+                    .chars()
+                    .next_back()
+                    .is_some_and(is_currency_pre_boundary_blocked);
+
+                if !prev_blocked {
+                    let tail = &text[num_end..];
+                    let mut matched: Option<(usize, &str)> = None;
+                    for &(sym, col) in &sym_colors {
+                        if let Some(after_sym) = tail.strip_prefix(sym) {
+                            let post_blocked = after_sym
+                                .chars()
+                                .next()
+                                .is_some_and(is_currency_post_boundary_blocked);
+                            if !post_blocked {
+                                matched = Some((num_end + sym.len(), col));
+                                break;
+                            }
+                        }
+                    }
+
+                    if let Some((tok_end, col_hex)) = matched {
+                        if plain_start < i {
+                            spans.push(CurrencyTextSpan {
+                                text: text[plain_start..i].to_string(),
+                                color_hex: None,
+                            });
+                        }
+                        spans.push(CurrencyTextSpan {
+                            text: text[i..tok_end].to_string(),
+                            color_hex: Some(col_hex.to_string()),
+                        });
+                        i = tok_end;
+                        plain_start = tok_end;
+                        continue;
+                    }
+                }
+
+                i = num_end;
+                continue;
+            }
+
+            let ch_len = text[i..].chars().next().map(char::len_utf8).unwrap_or(1);
+            i += ch_len;
+        }
+
+        if plain_start < len {
+            spans.push(CurrencyTextSpan {
+                text: text[plain_start..].to_string(),
+                color_hex: None,
+            });
+        }
+        spans
+    }
+
+    /// Parse natural-language single-tier or multi-tier currency amounts (e.g. `"1금 50실"`, `"26실"`, `"2,600동"`)
+    /// into integer base units according to declarative `tiers` + `base_unit_symbol`.
+    pub fn parse_amount_from_text(&self, text: &str) -> Option<i64> {
+        if text.is_empty() {
+            return None;
+        }
+        if self.tiered_display && !self.tiers.is_empty() {
+            let mut sym_divs: Vec<(String, i64)> = Vec::new();
+            for t in &self.tiers {
+                if t.divisor <= 0 {
+                    continue;
+                }
+                for sym in t.symbols.values() {
+                    if !sym.is_empty() && !sym_divs.iter().any(|(s, _)| s == sym) {
+                        sym_divs.push((sym.clone(), t.divisor));
+                    }
+                }
+            }
+            sym_divs.sort_by(|a, b| b.0.len().cmp(&a.0.len()));
+
+            let bytes = text.as_bytes();
+            let len = bytes.len();
+            let mut total = 0i64;
+            let mut found_any = false;
+            let mut i = 0usize;
+            while i < len {
+                if bytes[i].is_ascii_digit() {
+                    let mut num_end = i + 1;
+                    while num_end < len {
+                        let b = bytes[num_end];
+                        if b.is_ascii_digit()
+                            || (b == b',' && num_end + 1 < len && bytes[num_end + 1].is_ascii_digit())
+                        {
+                            num_end += 1;
+                        } else {
+                            break;
+                        }
+                    }
+                    let prev_blocked = text[..i]
+                        .chars()
+                        .next_back()
+                        .is_some_and(is_currency_pre_boundary_blocked);
+                    if !prev_blocked {
+                        if let Ok(val) = text[i..num_end].replace(',', "").parse::<i64>() {
+                            let mut after_ws = num_end;
+                            while after_ws < len && bytes[after_ws].is_ascii_whitespace() {
+                                after_ws += 1;
+                            }
+                            let tail = &text[after_ws..];
+                            for (sym, div) in &sym_divs {
+                                if let Some(rest) = tail.strip_prefix(sym.as_str()) {
+                                    let post_blocked = rest
+                                        .chars()
+                                        .next()
+                                        .is_some_and(is_currency_post_boundary_blocked);
+                                    if !post_blocked {
+                                        total = total.saturating_add(val.saturating_mul(*div));
+                                        found_any = true;
+                                        i = after_ws + sym.len();
+                                        break;
+                                    }
+                                }
+                            }
+                            if i > num_end {
+                                continue;
+                            }
+                        }
+                    }
+                    i = num_end;
+                    continue;
+                }
+                i += text[i..].chars().next().map(char::len_utf8).unwrap_or(1);
+            }
+            if found_any {
+                return Some(total);
+            }
+        }
+        None
     }
 }
 
@@ -350,6 +597,16 @@ pub struct PackRulesSpec {
     pub death_safe_pocket_behavior: String,
     #[serde(default = "default_map_scale_m")]
     pub map_scale_meters: f64,
+    #[serde(default)]
+    pub disposal_excluded_categories: Vec<String>,
+    #[serde(default)]
+    pub disposal_excluded_item_ids: Vec<String>,
+    #[serde(default)]
+    pub exclude_all_quest_items_from_disposal: bool,
+    #[serde(default)]
+    pub exclude_all_crafting_materials_from_disposal: bool,
+    #[serde(default)]
+    pub disposal_category_reasons: HashMap<String, HashMap<String, String>>,
 }
 
 impl Default for PackRulesSpec {
@@ -360,7 +617,50 @@ impl Default for PackRulesSpec {
             has_safe_pocket: true,
             death_safe_pocket_behavior: default_death_safe_pocket(),
             map_scale_meters: default_map_scale_m(),
+            disposal_excluded_categories: Vec::new(),
+            disposal_excluded_item_ids: Vec::new(),
+            exclude_all_quest_items_from_disposal: false,
+            exclude_all_crafting_materials_from_disposal: false,
+            disposal_category_reasons: HashMap::new(),
         }
+    }
+}
+
+impl PackRulesSpec {
+    pub fn is_category_disposal_excluded(&self, category: &str) -> bool {
+        let cat = category.trim();
+        !cat.is_empty()
+            && self
+                .disposal_excluded_categories
+                .iter()
+                .any(|c| c.eq_ignore_ascii_case(cat))
+    }
+
+    pub fn is_item_id_disposal_excluded(&self, item_id: &str) -> bool {
+        let iid = item_id.trim();
+        !iid.is_empty()
+            && self
+                .disposal_excluded_item_ids
+                .iter()
+                .any(|x| x.eq_ignore_ascii_case(iid))
+    }
+
+    pub fn disposal_reason_for_category(&self, category: &str, lang: &str) -> Option<String> {
+        let cat = category.trim();
+        if cat.is_empty() {
+            return None;
+        }
+        let l = normalize_ui_language(lang);
+        let (_, lang_map) = self
+            .disposal_category_reasons
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case(cat))?;
+        lang_map
+            .get(l)
+            .or_else(|| lang_map.get("en"))
+            .or_else(|| lang_map.get("ko"))
+            .filter(|s| !s.trim().is_empty())
+            .cloned()
     }
 }
 
@@ -464,6 +764,145 @@ impl Default for UiThemeSpec {
     }
 }
 
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct TraderRepRankSpec {
+    pub rank: i64,
+    #[serde(default)]
+    pub roman: String,
+    #[serde(default = "default_one_f64")]
+    pub sell_multiplier: f64,
+    #[serde(default)]
+    pub names: HashMap<String, String>,
+}
+
+fn default_one_f64() -> f64 {
+    1.0
+}
+
+impl TraderRepRankSpec {
+    pub fn name_for_lang<'a>(&'a self, lang: &str) -> &'a str {
+        let l = normalize_ui_language(lang);
+        self.names
+            .get(l)
+            .or_else(|| self.names.get("en"))
+            .or_else(|| self.names.get("ko"))
+            .map(String::as_str)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(&self.roman)
+    }
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct TraderDefSpec {
+    pub id: String,
+    #[serde(default)]
+    pub names: HashMap<String, String>,
+    #[serde(default)]
+    pub roles: HashMap<String, String>,
+    #[serde(default)]
+    pub specialty_categories: Vec<String>,
+    #[serde(default)]
+    pub accepted_categories: Vec<String>,
+}
+
+impl TraderDefSpec {
+    pub fn name_for_lang<'a>(&'a self, lang: &str) -> &'a str {
+        let l = normalize_ui_language(lang);
+        self.names
+            .get(l)
+            .or_else(|| self.names.get("en"))
+            .or_else(|| self.names.get("ko"))
+            .map(String::as_str)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(&self.id)
+    }
+
+    pub fn role_for_lang<'a>(&'a self, lang: &str) -> &'a str {
+        let l = normalize_ui_language(lang);
+        self.roles
+            .get(l)
+            .or_else(|| self.roles.get("en"))
+            .or_else(|| self.roles.get("ko"))
+            .map(String::as_str)
+            .unwrap_or("")
+    }
+
+    pub fn accepts_category(&self, category: &str) -> bool {
+        self.accepted_categories.is_empty()
+            || self
+                .accepted_categories
+                .iter()
+                .any(|c| c.eq_ignore_ascii_case(category))
+    }
+
+    pub fn specializes_in_category(&self, category: &str) -> bool {
+        !category.is_empty()
+            && self
+                .specialty_categories
+                .iter()
+                .any(|c| c.eq_ignore_ascii_case(category))
+    }
+}
+
+fn default_cycle_roll_range() -> [f64; 2] {
+    [1.0, 1.0]
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct TraderSystemSpec {
+    #[serde(default)]
+    pub roster: Vec<TraderDefSpec>,
+    #[serde(default)]
+    pub reputation_ranks: Vec<TraderRepRankSpec>,
+    #[serde(default = "default_cycle_roll_range")]
+    pub vendor_cycle_roll_range: [f64; 2],
+}
+
+impl Default for TraderSystemSpec {
+    fn default() -> Self {
+        Self {
+            roster: Vec::new(),
+            reputation_ranks: Vec::new(),
+            vendor_cycle_roll_range: default_cycle_roll_range(),
+        }
+    }
+}
+
+impl TraderSystemSpec {
+    pub fn clamp_rank(&self, rank: i64) -> i64 {
+        if self.reputation_ranks.is_empty() {
+            return rank.clamp(1, 5);
+        }
+        let min_r = self
+            .reputation_ranks
+            .iter()
+            .map(|r| r.rank)
+            .min()
+            .unwrap_or(1);
+        let max_r = self
+            .reputation_ranks
+            .iter()
+            .map(|r| r.rank)
+            .max()
+            .unwrap_or(5);
+        rank.clamp(min_r, max_r)
+    }
+
+    pub fn rank_spec(&self, rank: i64) -> Option<&TraderRepRankSpec> {
+        let clamped = self.clamp_rank(rank);
+        self.reputation_ranks
+            .iter()
+            .find(|r| r.rank == clamped)
+            .or_else(|| self.reputation_ranks.first())
+    }
+
+    pub fn multiplier_for_rank(&self, rank: i64) -> f64 {
+        self.rank_spec(rank)
+            .map(|r| r.sell_multiplier.clamp(0.1, 10.0))
+            .unwrap_or(1.0)
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct GameSpec {
     pub game_id: String,
@@ -492,6 +931,8 @@ pub struct GameSpec {
     pub capabilities: HashMap<String, bool>,
     #[serde(default)]
     pub theme: UiThemeSpec,
+    #[serde(default)]
+    pub traders: TraderSystemSpec,
 }
 
 impl GameSpec {
@@ -529,15 +970,41 @@ impl GameSpec {
 
     pub fn format_currency_lang(&self, amount: i64, lang: &str) -> String {
         let sign = if amount < 0 { "-" } else { "" };
-        let s = amount.unsigned_abs().to_string();
-        let mut out = String::with_capacity(s.len() + s.len() / 3);
-        for (i, ch) in s.chars().rev().enumerate() {
-            if i > 0 && i % 3 == 0 {
-                out.push(',');
+        if self.currency.tiered_display && !self.currency.tiers.is_empty() {
+            let mut valid_tiers: Vec<&CurrencyTierSpec> = self
+                .currency
+                .tiers
+                .iter()
+                .filter(|t| t.divisor > 0)
+                .collect();
+            if !valid_tiers.is_empty() {
+                valid_tiers.sort_by(|a, b| b.divisor.cmp(&a.divisor));
+                let mut rem = amount.unsigned_abs();
+                if rem == 0 {
+                    let lowest = valid_tiers.last().copied().unwrap();
+                    let sym = lowest.symbol_for_lang(lang, &self.currency.base_unit_symbol);
+                    return format!("0{sym}");
+                }
+                let mut parts: Vec<String> = Vec::with_capacity(valid_tiers.len());
+                for tier in &valid_tiers {
+                    let div = tier.divisor as u64;
+                    if rem >= div {
+                        let q = rem / div;
+                        rem %= div;
+                        let sym = tier.symbol_for_lang(lang, &self.currency.base_unit_symbol);
+                        parts.push(format!("{}{}", format_u64_with_commas(q), sym));
+                    }
+                }
+                if rem > 0 {
+                    let lowest = valid_tiers.last().copied().unwrap();
+                    let sym = lowest.symbol_for_lang(lang, &self.currency.base_unit_symbol);
+                    parts.push(format!("{}{}", format_u64_with_commas(rem), sym));
+                }
+                return format!("{sign}{}", parts.join(" "));
             }
-            out.push(ch);
         }
-        let formatted: String = out.chars().rev().collect();
+
+        let formatted = format_u64_with_commas(amount.unsigned_abs());
         let sym: &str = if self.currency.base_unit_name.eq_ignore_ascii_case("copper")
             || self.currency.base_unit_symbol == "동"
         {
@@ -559,6 +1026,7 @@ impl GameSpec {
             "display_name": self.display_name,
             "app_title_prefix": if self.app_title_prefix.is_empty() { &self.display_name } else { &self.app_title_prefix },
             "currency_symbol": self.currency.base_unit_symbol,
+            "currency": self.currency,
             "default_high_price": self.recommendation.default_high_price,
             "colors": self.recommendation.colors,
             "legend": self.recommendation.legend,
@@ -571,6 +1039,7 @@ impl GameSpec {
             "rules": self.rules,
             "capabilities": self.capabilities,
             "theme": self.theme,
+            "traders": self.traders,
         })
     }
 }
@@ -587,6 +1056,7 @@ pub struct GameDataBundle {
     pub item_locations: Value,
     pub starter_items: Value,
     pub starter_icon_templates: Value,
+    pub i18n_dictionary: Value,
 }
 
 impl GameDataBundle {
@@ -628,6 +1098,7 @@ impl GameDataBundle {
             item_locations: read_json("item_locations.json"),
             starter_items: read_json("starter_items.json"),
             starter_icon_templates: read_json("starter_icon_templates.json"),
+            i18n_dictionary: read_json("i18n_dictionary.json"),
         }
     }
 }

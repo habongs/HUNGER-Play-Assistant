@@ -6,7 +6,9 @@
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering as AtomicOrdering};
+use std::sync::{Arc, Mutex};
+use std::time::SystemTime;
 
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
@@ -20,7 +22,12 @@ use crate::recommend::{
     LiveSafePocketObservation, QuestNeedDetail, StockConfidence, StockTrustContext,
 };
 
-pub const ENGINE_VERSION: &str = "4.8.21-native";
+pub const ROOT_VERSION: &str = env!("PA_ROOT_VERSION");
+pub const ENGINE_VERSION: &str = env!("PA_ENGINE_VERSION");
+
+pub fn release_build_id() -> &'static str {
+    env!("PA_RELEASE_BUILD_ID")
+}
 pub const FEEDBACK_EMAIL: &str = "gasigogi14@gmail.com";
 pub const FEEDBACK_DISCORD: &str = "thirty30.";
 
@@ -227,16 +234,21 @@ pub(crate) struct EvalSharedContext {
     pub safe_sync_seq_map: HashMap<String, u64>,
     pub pref_map: HashMap<String, (Option<i64>, bool, bool)>,
     pub quest_status: HashMap<String, String>,
+    pub quest_alias_to_canon: HashMap<String, String>,
     pub passed_preds: HashSet<String>,
     pub obj_submitted: HashMap<(String, String), i64>,
     pub obj_required_map: HashMap<(String, String), i64>,
     pub trader_map: HashMap<String, (String, i64)>,
+    pub active_rep_traders: Vec<(String, f64, Vec<String>, Vec<String>)>,
     pub equipped_profs: HashMap<String, i64>,
     pub prof_recipe_prefixes: Vec<(String, String, String, Vec<String>)>,
     pub prof_material_notes: HashMap<String, String>,
     pub cosmetic_need: HashMap<String, (i64, String)>,
+    pub all_quest_item_ids: HashSet<String>,
+    pub all_crafting_item_ids: HashSet<String>,
     pub protect_prof_mats: bool,
     pub high_price: i64,
+    pub ui_lang: String,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -273,7 +285,35 @@ pub struct UserProfile {
     pub display_tag: String,
 }
 
-fn format_profile_display_tag(name: &str, character_key: &str, level: i64, bundle: &GameDataBundle) -> String {
+pub fn str_contains_hangul(s: &str) -> bool {
+    s.chars().any(|c| {
+        ('\u{AC00}'..='\u{D7A3}').contains(&c) || ('\u{3131}'..='\u{318E}').contains(&c)
+    })
+}
+
+fn localize_default_profile_name(name: &str, lang: &str) -> String {
+    let l = crate::game_pack::normalize_ui_language(lang);
+    if name == "기본 프로필" && l != "ko" {
+        match l {
+            "zh" => "默认档案".to_string(),
+            "ja" => "基本プロフィール".to_string(),
+            _ => "Default Profile".to_string(),
+        }
+    } else {
+        name.to_string()
+    }
+}
+
+fn format_profile_display_tag(
+    name: &str,
+    character_key: &str,
+    level: i64,
+    bundle: &GameDataBundle,
+    lang: &str,
+) -> String {
+    let l = crate::game_pack::normalize_ui_language(lang);
+    let disp_name_owned = localize_default_profile_name(name, l);
+    let disp_name = disp_name_owned.as_str();
     let char_label = bundle
         .growth_seed
         .get("living_characters")
@@ -281,16 +321,16 @@ fn format_profile_display_tag(name: &str, character_key: &str, level: i64, bundl
         .and_then(|arr| {
             arr.iter().find_map(|c| {
                 (c.get("character_key").and_then(Value::as_str) == Some(character_key))
-                    .then(|| c.get("name_ko").and_then(Value::as_str))
-                    .flatten()
+                    .then(|| NativeStore::pick_json_lang_str(c, "name", l))
+                    .filter(|s| !s.is_empty())
             })
         })
         .unwrap_or(character_key)
         .trim();
     if char_label.is_empty() {
-        format!("{name} · Lv.{level}")
+        format!("{disp_name} · Lv.{level}")
     } else {
-        format!("{name} · {char_label} Lv.{level}")
+        format!("{disp_name} · {char_label} Lv.{level}")
     }
 }
 
@@ -305,17 +345,80 @@ fn eval_tier_to_ui_kind(tier: &str) -> &'static str {
 }
 
 pub fn build_item_decision_json(ev: &ItemEvaluation) -> Value {
+    build_item_decision_json_lang(ev, "", "ko")
+}
+
+pub fn build_item_decision_json_lang(ev: &ItemEvaluation, disp_name: &str, lang: &str) -> Value {
+    let l = crate::game_pack::normalize_ui_language(lang);
     let kind = eval_tier_to_ui_kind(&ev.tier);
-    let badge = match ev.badge_short.as_str() {
-        "Q!" => format!("Q! 필수 (+{})", ev.active_quest_missing),
-        "Q?" => "Q? 확인 필요".to_string(),
-        "제출" => "확보·제출 대기".to_string(),
-        "보" => "보호·목표".to_string(),
-        "₩" => "고가 전리품".to_string(),
-        "미" => format!("미래 퀘스트 (+{})", ev.future_quest_missing),
-        "스" => "외형 재료".to_string(),
-        "직" => "직업 재료·도안".to_string(),
-        _ => "일반".to_string(),
+    let (badge, badge_short, card_title, card_detail) = if l == "ko" {
+        let b = match ev.badge_short.as_str() {
+            "Q!" => format!("Q! 필수 (+{})", ev.active_quest_missing),
+            "Q?" => "Q? 확인 필요".to_string(),
+            "제출" => "확보·제출 대기".to_string(),
+            "보" => "보호·목표".to_string(),
+            "₩" => "고가 전리품".to_string(),
+            "미" => format!("미래 퀘스트 (+{})", ev.future_quest_missing),
+            "스" => "외형 재료".to_string(),
+            "직" => "직업 재료·도안".to_string(),
+            _ => "일반".to_string(),
+        };
+        (
+            b,
+            ev.badge_short.clone(),
+            ev.headline.clone(),
+            ev.action_label.clone(),
+        )
+    } else {
+        let (b_short, head_loc, det_loc) = localize_hover_verdict(ev, disp_name, l);
+        let b_full = match ev.tier.as_str() {
+            "quest_essential" => match l {
+                "zh" => format!("急! 任务急需 (+{})", ev.active_quest_missing),
+                "ja" => format!("急! 必須 (+{})", ev.active_quest_missing),
+                _ => format!("Q! Must Keep (+{})", ev.active_quest_missing),
+            },
+            "quest_uncertain" => match l {
+                "zh" => "核? 需核对数量".to_string(),
+                "ja" => "確? 数量要確認".to_string(),
+                _ => "Q? Check Qty".to_string(),
+            },
+            "quest_ready" => match l {
+                "zh" => "已备齐待交".to_string(),
+                "ja" => "納品準備完了".to_string(),
+                _ => "Ready to Turn In".to_string(),
+            },
+            "protected" => match l {
+                "zh" => "锁定·目标保护".to_string(),
+                "ja" => "保護・目標".to_string(),
+                _ => "Protected / Target".to_string(),
+            },
+            "valuable" => match l {
+                "zh" => "高价战利品".to_string(),
+                "ja" => "高額戦利品".to_string(),
+                _ => "High Value".to_string(),
+            },
+            "future_quest" => match l {
+                "zh" => format!("后续任务 (+{})", ev.future_quest_missing),
+                "ja" => format!("今後クエスト (+{})", ev.future_quest_missing),
+                _ => format!("Future Quest (+{})", ev.future_quest_missing),
+            },
+            "cosmetic" => match l {
+                "zh" => "外观材料".to_string(),
+                "ja" => "外見素材".to_string(),
+                _ => "Skin Material".to_string(),
+            },
+            "profession" => match l {
+                "zh" => "职业材料·配方".to_string(),
+                "ja" => "職業素材・図面".to_string(),
+                _ => "Profession Mat / Recipe".to_string(),
+            },
+            _ => match l {
+                "zh" => "普通".to_string(),
+                "ja" => "一般".to_string(),
+                _ => "Common".to_string(),
+            },
+        };
+        (b_full, b_short, head_loc, det_loc)
     };
     let stash = ev.stash_qty.unwrap_or(0).max(0);
     let bag = ev.bag_qty.unwrap_or(0).max(0);
@@ -326,10 +429,10 @@ pub fn build_item_decision_json(ev: &ItemEvaluation) -> Value {
         "kind": kind,
         "tier": ev.tier,
         "badge": badge,
-        "badge_short": ev.badge_short,
+        "badge_short": badge_short,
         "color": ev.color_hex,
-        "card_title": ev.headline,
-        "card_detail": ev.action_label,
+        "card_title": card_title,
+        "card_detail": card_detail,
         "has_active_quest": ev.active_quest_required > 0 || ev.active_quest_unknown,
         "active_quests": ev.active_quests,
         "future_quests": ev.future_quests,
@@ -351,18 +454,79 @@ pub struct CatalogItem {
     pub en: String,
     pub ko: String,
     pub base_ko: String,
+    #[serde(default)]
+    pub zh: String,
+    #[serde(default)]
+    pub ja: String,
     pub category: String,
     pub rarity: String,
     pub price: i64,
     pub stack: i64,
     pub tier: String,
     pub quests_raw: String,
+    #[serde(skip)]
+    pub parsed_quests: Vec<(String, Option<i64>)>,
+    #[serde(skip)]
+    pub search_norm: String,
+}
+
+impl CatalogItem {
+    pub fn name_for_lang<'a>(&'a self, lang: &str) -> &'a str {
+        match crate::game_pack::normalize_ui_language(lang) {
+            "ko" => {
+                if !self.ko.is_empty() {
+                    &self.ko
+                } else if !self.en.is_empty() {
+                    &self.en
+                } else {
+                    &self.id
+                }
+            }
+            "zh" => {
+                if !self.zh.is_empty() {
+                    &self.zh
+                } else if !self.en.is_empty() {
+                    &self.en
+                } else if !self.ko.is_empty() {
+                    &self.ko
+                } else {
+                    &self.id
+                }
+            }
+            "ja" => {
+                if !self.ja.is_empty() {
+                    &self.ja
+                } else if !self.en.is_empty() {
+                    &self.en
+                } else if !self.ko.is_empty() {
+                    &self.ko
+                } else {
+                    &self.id
+                }
+            }
+            _ => {
+                if !self.en.is_empty() {
+                    &self.en
+                } else if !self.ko.is_empty() {
+                    &self.ko
+                } else {
+                    &self.id
+                }
+            }
+        }
+    }
+}
+
+fn default_surface_floor_id() -> String {
+    "surface".into()
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct TempWaypoint {
     pub temp_id: i64,
     pub map_id: String,
+    #[serde(default = "default_surface_floor_id")]
+    pub floor_id: String,
     pub nx: f64,
     pub ny: f64,
     pub label: String,
@@ -420,14 +584,74 @@ pub struct UnknownPatchCacheEntry {
     pub is_wide: bool,
 }
 
+type EvalCacheKey = (u64, i64, u64, u64, usize, usize, u8);
+type QuestAliasCacheEntry = ((usize, usize, usize), Arc<HashMap<String, String>>);
+type DungeonStaticCacheMap = HashMap<(String, String, usize), Arc<(Value, Value, Value)>>;
+
+static VERIFIED_DUNGEON_TILES: std::sync::OnceLock<
+    Mutex<HashMap<PathBuf, (u64, Option<SystemTime>, bool)>>,
+> = std::sync::OnceLock::new();
+
+fn verified_dungeon_tiles_map() -> &'static Mutex<HashMap<PathBuf, (u64, Option<SystemTime>, bool)>> {
+    VERIFIED_DUNGEON_TILES.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+pub fn check_cached_tile_validation(path: &Path) -> Option<bool> {
+    let meta = fs::metadata(path).ok()?;
+    if !meta.is_file() {
+        return None;
+    }
+    let len = meta.len();
+    let mtime = meta.modified().ok();
+    let guard = verified_dungeon_tiles_map().lock().ok()?;
+    let &(c_len, c_mtime, c_valid) = guard.get(path)?;
+    if c_len == len && c_mtime == mtime {
+        Some(c_valid)
+    } else {
+        None
+    }
+}
+
+pub fn record_cached_tile_validation(path: &Path, valid: bool) {
+    if let Ok(meta) = fs::metadata(path) {
+        if meta.is_file() {
+            let len = meta.len();
+            let mtime = meta.modified().ok();
+            if let Ok(mut guard) = verified_dungeon_tiles_map().lock() {
+                guard.insert(path.to_path_buf(), (len, mtime, valid));
+            }
+            return;
+        }
+    }
+    if let Ok(mut guard) = verified_dungeon_tiles_map().lock() {
+        guard.remove(path);
+    }
+}
+
+pub fn invalidate_cached_tile_validation(path: &Path) {
+    if let Ok(mut guard) = verified_dungeon_tiles_map().lock() {
+        guard.remove(path);
+    }
+}
+
 pub struct NativeStore {
     pub conn: Connection,
     pub db_path: PathBuf,
+    pub is_custom_db_path: bool,
     pub workspace_root: PathBuf,
     pub spec: GameSpec,
     pub bundle: GameDataBundle,
     pub profile_epoch: u64,
     pub mutation_seq: AtomicU64,
+    pub(crate) prof_cosmetics_seeded: AtomicBool,
+    pub(crate) extra_logistics_seeded: AtomicBool,
+    pub(crate) ai_schema_seeded: AtomicBool,
+    pub(crate) custom_builds_seeded: AtomicBool,
+    pub(crate) eval_ctx_cache: Mutex<Option<(EvalCacheKey, Arc<EvalSharedContext>)>>,
+    pub(crate) town_evals_cache: Mutex<Option<(EvalCacheKey, Arc<HashMap<String, ItemEvaluation>>)>>,
+    pub(crate) map_image_valid_cache: Mutex<HashMap<PathBuf, (u64, Option<SystemTime>, bool)>>,
+    pub(crate) quest_alias_cache: Mutex<Option<QuestAliasCacheEntry>>,
+    pub(crate) dungeon_static_cache: Mutex<DungeonStaticCacheMap>,
     last_data_version: i64,
     pub cached_items: Vec<CatalogItem>,
     pub(crate) item_by_id: HashMap<String, usize>,
@@ -544,6 +768,55 @@ fn parse_quest_tag_entry(raw_tag: &str) -> (String, Option<i64>) {
     (trimmed.to_string(), None)
 }
 
+fn parse_quest_tags_vec(quests_raw: &str) -> Vec<(String, Option<i64>)> {
+    let Ok(tags) = serde_json::from_str::<Vec<String>>(quests_raw) else {
+        return Vec::new();
+    };
+    let mut out = Vec::with_capacity(tags.len());
+    for raw_t in tags {
+        let (qk, req) = parse_quest_tag_entry(&raw_t);
+        if !qk.is_empty() {
+            out.push((qk, req));
+        }
+    }
+    out
+}
+
+fn build_item_search_norm(
+    id: &str,
+    ko: &str,
+    en: &str,
+    base_ko: &str,
+    zh: &str,
+    ja: &str,
+) -> String {
+    let n_ko = normalize_lookup_key(ko);
+    let n_en = normalize_lookup_key(en);
+    let n_bko = normalize_lookup_key(base_ko);
+    let n_zh = normalize_lookup_key(zh);
+    let n_ja = normalize_lookup_key(ja);
+    let n_id = id.to_ascii_lowercase();
+    let mut s = String::with_capacity(
+        n_ko.len() + n_en.len() + n_bko.len() + n_zh.len() + n_ja.len() + n_id.len() + 5,
+    );
+    s.push_str(&n_ko);
+    s.push('\n');
+    s.push_str(&n_en);
+    s.push('\n');
+    s.push_str(&n_bko);
+    s.push('\n');
+    if !n_zh.is_empty() {
+        s.push_str(&n_zh);
+        s.push('\n');
+    }
+    if !n_ja.is_empty() {
+        s.push_str(&n_ja);
+        s.push('\n');
+    }
+    s.push_str(&n_id);
+    s
+}
+
 impl NativeStore {
     pub fn open_for_game(workspace_root: &Path, game_id: &str, custom_db_path: Option<&Path>) -> Result<Self, String> {
         let req_gid = game_id.trim();
@@ -618,11 +891,21 @@ impl NativeStore {
         let mut store = Self {
             conn,
             db_path,
+            is_custom_db_path: custom_db_path.is_some(),
             workspace_root: workspace_root.to_path_buf(),
             spec,
             bundle,
             profile_epoch: 0,
             mutation_seq: AtomicU64::new(1),
+            prof_cosmetics_seeded: AtomicBool::new(false),
+            extra_logistics_seeded: AtomicBool::new(false),
+            ai_schema_seeded: AtomicBool::new(false),
+            custom_builds_seeded: AtomicBool::new(false),
+            eval_ctx_cache: Mutex::new(None),
+            town_evals_cache: Mutex::new(None),
+            map_image_valid_cache: Mutex::new(HashMap::new()),
+            quest_alias_cache: Mutex::new(None),
+            dungeon_static_cache: Mutex::new(HashMap::new()),
             last_data_version: -1,
             cached_items: Vec::new(),
             item_by_id: HashMap::new(),
@@ -647,6 +930,8 @@ impl NativeStore {
             mirror_board: json!({"enabled": true, "has_snapshot": false, "grids": []}),
         };
         store.seed_starter_items_if_empty();
+        store.seed_canonical_dictionary_if_needed();
+        store.seed_quest_chains_if_needed();
         store.ensure_and_seed_professions_cosmetics();
         store.ensure_ai_schema();
         store.ensure_extra_logistics_schema();
@@ -1103,6 +1388,8 @@ impl NativeStore {
                  locres_ns TEXT NOT NULL DEFAULT '',
                  locres_key TEXT NOT NULL DEFAULT '',
                  name_ko_current TEXT NOT NULL DEFAULT '',
+                 name_zh TEXT NOT NULL DEFAULT '',
+                 name_ja TEXT NOT NULL DEFAULT '',
                  bilingual_display TEXT NOT NULL DEFAULT '',
                  aliases_json TEXT NOT NULL DEFAULT '[]',
                  patch_hash TEXT NOT NULL DEFAULT '',
@@ -1154,6 +1441,7 @@ impl NativeStore {
              CREATE INDEX IF NOT EXISTS IDX_HA_ItemDropSource_Item ON HA_ItemDropSource(item_id, drop_chance_pct DESC);
              CREATE UNIQUE INDEX IF NOT EXISTS IDX_HA_ItemDropSource_UniqueKey ON HA_ItemDropSource(item_id, source_kind, source_slug, map_id);
              CREATE INDEX IF NOT EXISTS IDX_HA_ItemSpawnPoint_ItemMap ON HA_ItemSpawnPoint(item_id, map_id);
+             CREATE INDEX IF NOT EXISTS IDX_aliases_id_norm ON aliases(id, normalized);
              CREATE VIEW IF NOT EXISTS HA_V_ProfileStockSummary AS
              SELECT
                  p.profile_id,
@@ -1208,6 +1496,24 @@ impl NativeStore {
                  LIMIT 1
              );",
         )?;
+
+        if let Ok(mut cstmt) = conn.prepare("PRAGMA table_info(HA_CanonicalDictionary)") {
+            if let Ok(rows) = cstmt.query_map([], |r| r.get::<_, String>(1)) {
+                let cols: Vec<String> = rows.flatten().collect();
+                if !cols.iter().any(|c| c.eq_ignore_ascii_case("name_zh")) {
+                    let _ = conn.execute(
+                        "ALTER TABLE HA_CanonicalDictionary ADD COLUMN name_zh TEXT NOT NULL DEFAULT ''",
+                        [],
+                    );
+                }
+                if !cols.iter().any(|c| c.eq_ignore_ascii_case("name_ja")) {
+                    let _ = conn.execute(
+                        "ALTER TABLE HA_CanonicalDictionary ADD COLUMN name_ja TEXT NOT NULL DEFAULT ''",
+                        [],
+                    );
+                }
+            }
+        }
 
         let has_settlement_col: bool = conn
             .prepare("PRAGMA table_info(HA_raids)")
@@ -1500,11 +1806,27 @@ impl NativeStore {
     }
 
     pub fn set_setting(&self, key: &str, val: &str) {
-        let _ = self.conn.execute(
-            "INSERT OR REPLACE INTO settings(k, v) VALUES(?1, ?2)",
-            params![key, val],
-        );
+        if self
+            .conn
+            .execute(
+                "INSERT OR REPLACE INTO settings(k, v) VALUES(?1, ?2)",
+                params![key, val],
+            )
+            .is_ok()
+        {
+            self.bump_revision();
+        }
+    }
+
+    pub fn set_setting_checked(&self, key: &str, val: &str) -> Result<(), String> {
+        self.conn
+            .execute(
+                "INSERT OR REPLACE INTO settings(k, v) VALUES(?1, ?2)",
+                params![key, val],
+            )
+            .map_err(|e| format!("설정 저장 실패 ({key}): {e}"))?;
         self.bump_revision();
+        Ok(())
     }
 
     pub fn sync_if_external_changed(&mut self) -> bool {
@@ -1520,11 +1842,155 @@ impl NativeStore {
         false
     }
 
+    pub fn seed_canonical_dictionary_if_needed(&self) {
+        let Some(entries) = self
+            .bundle
+            .i18n_dictionary
+            .get("entries")
+            .and_then(Value::as_array)
+        else {
+            return;
+        };
+        if entries.is_empty() {
+            return;
+        }
+        let schema_ver = self
+            .bundle
+            .i18n_dictionary
+            .get("schema_version")
+            .and_then(Value::as_str)
+            .unwrap_or("4.8.29");
+        let cur_ver = self.get_setting("canonical_dict.seed_schema_ver", "");
+        let zh_cnt: i64 = self
+            .conn
+            .query_row(
+                "SELECT COUNT(*) FROM HA_CanonicalDictionary WHERE name_zh != ''",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap_or(0);
+        if cur_ver == schema_ver && zh_cnt >= (entries.len() as i64) / 2 {
+            return;
+        }
+        let _ = self.conn.execute_batch("SAVEPOINT pa_seed_canon_dict;");
+        for e in entries {
+            let Some(etype) = e.get("entity_type").and_then(Value::as_str).filter(|s| !s.is_empty()) else {
+                continue;
+            };
+            let Some(cid) = e.get("canonical_id").and_then(Value::as_str).filter(|s| !s.is_empty()) else {
+                continue;
+            };
+            let en = e.get("en").and_then(Value::as_str).unwrap_or("");
+            if en.is_empty() {
+                continue;
+            }
+            let ko = e.get("ko").and_then(Value::as_str).unwrap_or("");
+            let zh = e.get("zh").and_then(Value::as_str).unwrap_or("");
+            let ja = e.get("ja").and_then(Value::as_str).unwrap_or("");
+            let ue_hash = e.get("ue_source_hash").and_then(Value::as_i64).unwrap_or(0);
+            let bi = if !ko.is_empty() && ko != en && !ko.contains('(') {
+                format!("{ko} ({en})")
+            } else if !ko.is_empty() {
+                ko.to_string()
+            } else {
+                en.to_string()
+            };
+            let _ = self.conn.execute(
+                "INSERT INTO HA_CanonicalDictionary(entity_type, canonical_id, name_en, ue_source_hash, name_ko_current, name_zh, name_ja, bilingual_display)
+                 VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+                 ON CONFLICT(entity_type, canonical_id) DO UPDATE SET
+                   name_en = excluded.name_en,
+                   ue_source_hash = CASE WHEN excluded.ue_source_hash != 0 THEN excluded.ue_source_hash ELSE HA_CanonicalDictionary.ue_source_hash END,
+                   name_ko_current = CASE WHEN HA_CanonicalDictionary.patch_hash != '' AND HA_CanonicalDictionary.name_ko_current != '' THEN HA_CanonicalDictionary.name_ko_current ELSE excluded.name_ko_current END,
+                   name_zh = CASE WHEN excluded.name_zh != '' THEN excluded.name_zh ELSE HA_CanonicalDictionary.name_zh END,
+                   name_ja = CASE WHEN excluded.name_ja != '' THEN excluded.name_ja ELSE HA_CanonicalDictionary.name_ja END,
+                   bilingual_display = CASE WHEN HA_CanonicalDictionary.patch_hash != '' AND HA_CanonicalDictionary.bilingual_display != '' THEN HA_CanonicalDictionary.bilingual_display ELSE excluded.bilingual_display END",
+                params![etype, cid, en, ue_hash, ko, zh, ja, bi],
+            );
+        }
+        let _ = self.conn.execute_batch("RELEASE SAVEPOINT pa_seed_canon_dict;");
+        self.set_setting("canonical_dict.seed_schema_ver", schema_ver);
+    }
+
     pub fn refresh_catalog_cache(&mut self) {
         self.cached_items.clear();
         self.item_by_id.clear();
         self.alias_to_id.clear();
         self.en_to_id.clear();
+
+        let mut i18n_zh_ja: HashMap<String, (String, String)> = HashMap::new();
+        if let Some(s_arr) = self
+            .bundle
+            .starter_items
+            .get("items")
+            .and_then(Value::as_array)
+            .or_else(|| self.bundle.starter_items.as_array())
+        {
+            for row in s_arr {
+                if let Some(id) = row.get("id").and_then(Value::as_str) {
+                    let zh = row.get("zh").and_then(Value::as_str).unwrap_or("").trim();
+                    let ja = row.get("ja").and_then(Value::as_str).unwrap_or("").trim();
+                    if !zh.is_empty() || !ja.is_empty() {
+                        i18n_zh_ja.insert(id.to_string(), (zh.to_string(), ja.to_string()));
+                    }
+                }
+            }
+        }
+        if let Some(d_arr) = self
+            .bundle
+            .i18n_dictionary
+            .get("entries")
+            .and_then(Value::as_array)
+        {
+            for row in d_arr {
+                if row.get("entity_type").and_then(Value::as_str) == Some("item") {
+                    if let Some(cid) = row.get("canonical_id").and_then(Value::as_str) {
+                        let zh = row.get("zh").and_then(Value::as_str).unwrap_or("").trim();
+                        let ja = row.get("ja").and_then(Value::as_str).unwrap_or("").trim();
+                        if !zh.is_empty() || !ja.is_empty() {
+                            i18n_zh_ja
+                                .entry(cid.to_string())
+                                .and_modify(|(ezh, eja)| {
+                                    if ezh.is_empty() && !zh.is_empty() {
+                                        *ezh = zh.to_string();
+                                    }
+                                    if eja.is_empty() && !ja.is_empty() {
+                                        *eja = ja.to_string();
+                                    }
+                                })
+                                .or_insert_with(|| (zh.to_string(), ja.to_string()));
+                        }
+                    }
+                }
+            }
+        }
+        if let Ok(mut dstmt) = self.conn.prepare(
+            "SELECT canonical_id, COALESCE(name_zh, ''), COALESCE(name_ja, '') FROM HA_CanonicalDictionary WHERE entity_type='item'",
+        ) {
+            if let Ok(drows) = dstmt.query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                ))
+            }) {
+                for (cid, zh, ja) in drows.flatten() {
+                    if !zh.is_empty() || !ja.is_empty() {
+                        i18n_zh_ja
+                            .entry(cid)
+                            .and_modify(|(ezh, eja)| {
+                                if !zh.is_empty() {
+                                    *ezh = zh.clone();
+                                }
+                                if !ja.is_empty() {
+                                    *eja = ja.clone();
+                                }
+                            })
+                            .or_insert((zh, ja));
+                    }
+                }
+            }
+        }
 
         if let Ok(mut stmt) = self.conn.prepare(
             "SELECT id, COALESCE(en, ''), COALESCE(ko, ''), COALESCE(base_ko, ''),
@@ -1534,17 +2000,29 @@ impl NativeStore {
              FROM items WHERE active=1 ORDER BY ko, en, id",
         ) {
             if let Ok(rows) = stmt.query_map([], |r| {
+                let id: String = r.get(0)?;
+                let en: String = r.get(1)?;
+                let ko: String = r.get(2)?;
+                let base_ko: String = r.get(3)?;
+                let (zh, ja) = i18n_zh_ja.get(&id).cloned().unwrap_or_default();
+                let quests_raw: String = r.get(9)?;
+                let parsed_quests = parse_quest_tags_vec(&quests_raw);
+                let search_norm = build_item_search_norm(&id, &ko, &en, &base_ko, &zh, &ja);
                 Ok(CatalogItem {
-                    id: r.get(0)?,
-                    en: r.get(1)?,
-                    ko: r.get(2)?,
-                    base_ko: r.get(3)?,
+                    id,
+                    en,
+                    ko,
+                    base_ko,
+                    zh,
+                    ja,
                     category: r.get(4)?,
                     rarity: r.get(5)?,
                     price: r.get(6)?,
                     stack: r.get(7)?,
                     tier: r.get(8)?,
-                    quests_raw: r.get(9)?,
+                    quests_raw,
+                    parsed_quests,
+                    search_norm,
                 })
             }) {
                 for item in rows.flatten() {
@@ -1555,7 +2033,7 @@ impl NativeStore {
                     } else {
                         String::new()
                     };
-                    for name in [&item.ko, &item.en, &item.base_ko, &bilingual] {
+                    for name in [&item.ko, &item.en, &item.base_ko, &item.zh, &item.ja, &bilingual] {
                         let nk = normalize_lookup_key(name);
                         if !nk.is_empty() {
                             match self.alias_to_id.get(&nk) {
@@ -1606,7 +2084,7 @@ impl NativeStore {
         }
 
         if let Ok(mut stmt) = self.conn.prepare(
-            "SELECT canonical_id, name_en, name_ko_current, bilingual_display, aliases_json
+            "SELECT canonical_id, name_en, name_ko_current, COALESCE(name_zh, ''), COALESCE(name_ja, ''), bilingual_display, aliases_json
              FROM HA_CanonicalDictionary WHERE entity_type='item'",
         ) {
             if let Ok(rows) = stmt.query_map([], |r| {
@@ -1616,13 +2094,15 @@ impl NativeStore {
                     r.get::<_, String>(2)?,
                     r.get::<_, String>(3)?,
                     r.get::<_, String>(4)?,
+                    r.get::<_, String>(5)?,
+                    r.get::<_, String>(6)?,
                 ))
             }) {
-                for (cid, d_en, d_ko, d_bi, d_als) in rows.flatten() {
+                for (cid, d_en, d_ko, d_zh, d_ja, d_bi, d_als) in rows.flatten() {
                     if !self.item_by_id.contains_key(&cid) {
                         continue;
                     }
-                    for tok in [&d_en, &d_ko, &d_bi] {
+                    for tok in [&d_en, &d_ko, &d_zh, &d_ja, &d_bi] {
                         let nk = normalize_lookup_key(tok);
                         if !nk.is_empty() {
                             self.alias_to_id.entry(nk).or_insert_with(|| cid.clone());
@@ -1647,18 +2127,28 @@ impl NativeStore {
              FROM HA_CustomItem",
         ) {
             if let Ok(rows) = stmt.query_map([], |r| {
+                let id: String = r.get(0)?;
+                let en: String = r.get(1)?;
+                let ko: String = r.get(2)?;
+                let quests_raw: String = r.get(8)?;
+                let parsed_quests = parse_quest_tags_vec(&quests_raw);
+                let search_norm = build_item_search_norm(&id, &ko, &en, &ko, "", "");
                 Ok((
                     CatalogItem {
-                        id: r.get(0)?,
-                        en: r.get(1)?,
-                        ko: r.get(2)?,
-                        base_ko: r.get::<_, String>(2)?,
+                        id,
+                        en,
+                        base_ko: ko.clone(),
+                        ko,
+                        zh: String::new(),
+                        ja: String::new(),
                         category: r.get(3)?,
                         rarity: r.get(4)?,
                         price: r.get(5)?,
                         stack: r.get(6)?,
                         tier: r.get(7)?,
-                        quests_raw: r.get(8)?,
+                        quests_raw,
+                        parsed_quests,
+                        search_norm,
                     },
                     r.get::<_, String>(9)?,
                 ))
@@ -1701,6 +2191,7 @@ impl NativeStore {
             .conn
             .query_row("PRAGMA data_version", [], |r| r.get(0))
             .unwrap_or(0);
+        self.bump_revision();
     }
 
     pub fn match_ocr_title_to_item(&self, ocr_line: &str) -> Option<&CatalogItem> {
@@ -1860,12 +2351,15 @@ impl NativeStore {
             is_active: true,
             display_tag: String::new(),
         };
+        let ui_lang = self.ui_language();
         fallback.display_tag = format_profile_display_tag(
             &fallback.profile_name,
             &fallback.character_key,
             fallback.character_level,
             &self.bundle,
+            &ui_lang,
         );
+        fallback.profile_name = localize_default_profile_name(&fallback.profile_name, &ui_lang);
         fallback
     }
 
@@ -1898,12 +2392,15 @@ impl NativeStore {
             .optional()
             .ok()
             .flatten()?;
+        let ui_lang = self.ui_language();
         prof.display_tag = format_profile_display_tag(
             &prof.profile_name,
             &prof.character_key,
             prof.character_level,
             &self.bundle,
+            &ui_lang,
         );
+        prof.profile_name = localize_default_profile_name(&prof.profile_name, &ui_lang);
         Some(prof)
     }
 
@@ -2067,9 +2564,237 @@ impl NativeStore {
         Ok(self.active_profile())
     }
 
-    /// Compute passed predecessor quests using `HA_QuestPrerequisite` DAG so completed/active
-    /// successor quests automatically suppress obsolete earlier main quests!
-    fn compute_passed_predecessors(&self, quest_status: &HashMap<String, String>) -> HashSet<String> {
+    /// Seed `HA_QuestChain` & `HA_QuestPrerequisite` natively from `bundle.quest_chains["raw_chains"]`
+    /// so pure-Rust builds always maintain the full story-chain prerequisite DAG without Python bootstrap.
+    pub fn seed_quest_chains_if_needed(&self) {
+        let Some(chains) = self
+            .bundle
+            .quest_chains
+            .get("raw_chains")
+            .and_then(Value::as_array)
+            .filter(|a| !a.is_empty())
+        else {
+            return;
+        };
+        let verified_date = self
+            .bundle
+            .quest_chains
+            .get("verified_date")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        let game_build = self
+            .bundle
+            .quest_chains
+            .get("game_build")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        let default_src = self
+            .bundle
+            .quest_chains
+            .get("default_source_url")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+
+        let mut ck_to_qid: HashMap<&str, &str> = HashMap::with_capacity(chains.len());
+        let mut total_expected_edges = 0usize;
+        for ch in chains {
+            if let (Some(ck), Some(qid)) = (
+                ch.get("chain_key").and_then(Value::as_str).filter(|s| !s.is_empty()),
+                ch.get("quest_id").and_then(Value::as_str).filter(|s| !s.is_empty()),
+            ) {
+                ck_to_qid.insert(ck, qid);
+            }
+            if let Some(pks) = ch.get("prereq_keys").and_then(Value::as_array) {
+                total_expected_edges += pks.len();
+            }
+        }
+
+        let cur_qc: i64 = self
+            .conn
+            .query_row("SELECT COUNT(*) FROM HA_QuestChain", [], |r| r.get(0))
+            .unwrap_or(0);
+        let cur_qp: i64 = self
+            .conn
+            .query_row("SELECT COUNT(*) FROM HA_QuestPrerequisite", [], |r| r.get(0))
+            .unwrap_or(0);
+        let seeded_tag = self.get_setting("quest_chains.seeded_v4828", "");
+        if seeded_tag == "1"
+            && (cur_qc as usize) >= ck_to_qid.len()
+            && (cur_qp as usize) >= total_expected_edges
+        {
+            return;
+        }
+
+        let _ = self.conn.execute_batch("SAVEPOINT pa_seed_quest_chains;");
+        for ch in chains {
+            let Some(qid) = ch.get("quest_id").and_then(Value::as_str).filter(|s| !s.is_empty()) else {
+                continue;
+            };
+            let ck = ch.get("chain_key").and_then(Value::as_str).unwrap_or("");
+            let giver = ch.get("giver").and_then(Value::as_str).unwrap_or("");
+            let cg = ch.get("chain_group").and_then(Value::as_str).unwrap_or("");
+            let ord = ch.get("chain_order").and_then(Value::as_i64).unwrap_or(1);
+            let t_en = ch.get("title_en").and_then(Value::as_str).unwrap_or("");
+            let t_kp = ch.get("title_ko_patch").and_then(Value::as_str).unwrap_or(qid);
+            let t_kc = ch.get("title_ko_companion").and_then(Value::as_str).unwrap_or(t_kp);
+            let mid = ch.get("map_id").and_then(Value::as_str).unwrap_or("");
+            let _ = self.conn.execute(
+                "INSERT OR REPLACE INTO HA_QuestChain(
+                     quest_id, chain_key, giver, chain_group, chain_order,
+                     title_en, title_ko_patch, title_ko_companion, map_id,
+                     source_url, verified_date, game_build, verification_status, updated_at
+                 ) VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, 'verified', datetime('now'))",
+                params![qid, ck, giver, cg, ord, t_en, t_kp, t_kc, mid, default_src, verified_date, game_build],
+            );
+            if let Some(pks) = ch.get("prereq_keys").and_then(Value::as_array) {
+                for pk_v in pks {
+                    if let Some(pk) = pk_v.as_str().filter(|s| !s.is_empty()) {
+                        let pre_qid = ck_to_qid.get(pk).copied().unwrap_or(pk);
+                        if !pre_qid.is_empty() && pre_qid != qid {
+                            let _ = self.conn.execute(
+                                "INSERT OR REPLACE INTO HA_QuestPrerequisite(quest_id, prereq_quest_id, relation_type, verified_date)
+                                 VALUES(?1, ?2, 'story_seq', ?3)",
+                                params![qid, pre_qid, verified_date],
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        let _ = self.conn.execute(
+            "INSERT OR REPLACE INTO settings(k, v) VALUES('quest_chains.seeded_v4828', '1')",
+            [],
+        );
+        let _ = self.conn.execute_batch("RELEASE SAVEPOINT pa_seed_quest_chains;");
+    }
+
+    /// Build normalized quest title/alias -> canonical `quest_id` lookup map across
+    /// `quest_chains.json` (`raw_chains` + `patch_title_aliases`) and `map_guides.json` (`quest_map_pins`).
+    pub fn quest_alias_to_canonical_arc(&self) -> Arc<HashMap<String, String>> {
+        let sig = (
+            self.bundle
+                .quest_chains
+                .get("raw_chains")
+                .and_then(Value::as_array)
+                .map_or(0, Vec::len),
+            self.bundle
+                .quest_chains
+                .get("patch_title_aliases")
+                .and_then(Value::as_object)
+                .map_or(0, |m| m.len()),
+            self.bundle
+                .map_guides
+                .get("quest_map_pins")
+                .and_then(Value::as_array)
+                .map_or(0, Vec::len),
+        );
+        if let Ok(guard) = self.quest_alias_cache.lock() {
+            if let Some((cached_sig, ref arc_map)) = *guard {
+                if cached_sig == sig {
+                    return Arc::clone(arc_map);
+                }
+            }
+        }
+        let fresh = Arc::new(self.build_quest_alias_to_canonical_map_uncached());
+        if let Ok(mut guard) = self.quest_alias_cache.lock() {
+            *guard = Some((sig, Arc::clone(&fresh)));
+        }
+        fresh
+    }
+
+    pub fn build_quest_alias_to_canonical_map(&self) -> HashMap<String, String> {
+        (*self.quest_alias_to_canonical_arc()).clone()
+    }
+
+    fn build_quest_alias_to_canonical_map_uncached(&self) -> HashMap<String, String> {
+        let strip_title = |raw: &str| -> String {
+            let mut s = raw.trim();
+            if let (Some(0), Some(end)) = (s.find('['), s.find(']')) {
+                s = s[end + 1..].trim();
+            }
+            if let Some(dot) = s.find('·') {
+                let after = s[dot + '·'.len_utf8()..].trim();
+                if !after.is_empty() {
+                    return after.to_string();
+                }
+            }
+            s.to_string()
+        };
+        let mut map: HashMap<String, String> = HashMap::new();
+        let mut insert_alias = |raw_tok: &str, canon_qid: &str| {
+            let full_k = normalize_lookup_key(raw_tok);
+            if full_k.chars().count() >= 2 {
+                map.entry(full_k).or_insert_with(|| canon_qid.to_string());
+            }
+            let bare_k = normalize_lookup_key(&strip_title(raw_tok));
+            if bare_k.chars().count() >= 2 {
+                map.entry(bare_k).or_insert_with(|| canon_qid.to_string());
+            }
+        };
+
+        if let Some(chains) = self
+            .bundle
+            .quest_chains
+            .get("raw_chains")
+            .and_then(Value::as_array)
+        {
+            for ch in chains {
+                let Some(qid) = ch.get("quest_id").and_then(Value::as_str).filter(|s| !s.is_empty()) else {
+                    continue;
+                };
+                insert_alias(qid, qid);
+                for key in ["title_ko_patch", "title_ko_companion", "title_en"] {
+                    if let Some(t) = ch.get(key).and_then(Value::as_str) {
+                        insert_alias(t, qid);
+                    }
+                }
+            }
+        }
+        if let Some(als_obj) = self
+            .bundle
+            .quest_chains
+            .get("patch_title_aliases")
+            .and_then(Value::as_object)
+        {
+            for (qid, arr_v) in als_obj {
+                insert_alias(qid, qid);
+                if let Some(arr) = arr_v.as_array() {
+                    for al in arr.iter().filter_map(Value::as_str) {
+                        insert_alias(al, qid);
+                    }
+                }
+            }
+        }
+        if let Some(pins) = self
+            .bundle
+            .map_guides
+            .get("quest_map_pins")
+            .and_then(Value::as_array)
+        {
+            for p in pins {
+                let Some(qid) = p.get("quest_id").and_then(Value::as_str).filter(|s| !s.is_empty()) else {
+                    continue;
+                };
+                insert_alias(qid, qid);
+                for key in ["title_ko", "title_en"] {
+                    if let Some(t) = p.get(key).and_then(Value::as_str) {
+                        insert_alias(t, qid);
+                    }
+                }
+                if let Some(arr) = p.get("aliases").and_then(Value::as_array) {
+                    for al in arr.iter().filter_map(Value::as_str) {
+                        insert_alias(al, qid);
+                    }
+                }
+            }
+        }
+        map
+    }
+
+    /// Compute passed predecessor quests using `HA_QuestPrerequisite` DAG (plus declarative
+    /// `bundle.quest_chains["raw_chains"]` fallback) so completed/active successor quests
+    /// automatically suppress obsolete earlier story quests!
+    pub fn compute_passed_predecessors(&self, quest_status: &HashMap<String, String>) -> HashSet<String> {
         let mut rev_edges: HashMap<String, Vec<String>> = HashMap::new();
         if let Ok(mut stmt) = self
             .conn
@@ -2079,24 +2804,62 @@ impl NativeStore {
                 Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
             }) {
                 for (q, pre) in rows.flatten() {
-                    rev_edges.entry(q).or_default().push(pre);
+                    let list = rev_edges.entry(q).or_default();
+                    if !list.contains(&pre) {
+                        list.push(pre);
+                    }
                 }
             }
         }
-        let mut passed = HashSet::new();
-        let mut stack: Vec<String> = quest_status
-            .iter()
-            .filter_map(|(qid, st)| {
-                if matches!(
-                    st.as_str(),
-                    "in_progress" | "pinned" | "completed" | "ready_to_turn_in" | "satisfied"
+        if let Some(chains) = self
+            .bundle
+            .quest_chains
+            .get("raw_chains")
+            .and_then(Value::as_array)
+        {
+            let mut ck_to_qid: HashMap<&str, &str> = HashMap::with_capacity(chains.len());
+            for ch in chains {
+                if let (Some(ck), Some(qid)) = (
+                    ch.get("chain_key").and_then(Value::as_str),
+                    ch.get("quest_id").and_then(Value::as_str),
                 ) {
-                    Some(qid.clone())
-                } else {
-                    None
+                    ck_to_qid.insert(ck, qid);
                 }
-            })
-            .collect();
+            }
+            for ch in chains {
+                let Some(qid) = ch.get("quest_id").and_then(Value::as_str) else {
+                    continue;
+                };
+                if let Some(pks) = ch.get("prereq_keys").and_then(Value::as_array) {
+                    for pk in pks.iter().filter_map(Value::as_str) {
+                        let pre_qid = ck_to_qid.get(pk).copied().unwrap_or(pk);
+                        if !pre_qid.is_empty() && pre_qid != qid {
+                            let list = rev_edges.entry(qid.to_string()).or_default();
+                            if !list.iter().any(|x| x == pre_qid) {
+                                list.push(pre_qid.to_string());
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let alias_map = self.quest_alias_to_canonical_arc();
+        let mut passed = HashSet::new();
+        let mut stack: Vec<String> = Vec::new();
+        for (qid, st) in quest_status {
+            if matches!(
+                st.as_str(),
+                "in_progress" | "pinned" | "completed" | "ready_to_turn_in" | "satisfied"
+            ) {
+                stack.push(qid.clone());
+                let nk = normalize_lookup_key(qid);
+                if let Some(canon) = alias_map.get(&nk) {
+                    if canon != qid {
+                        stack.push(canon.clone());
+                    }
+                }
+            }
+        }
         while let Some(cur) = stack.pop() {
             if let Some(pres) = rev_edges.get(&cur) {
                 for p in pres {
@@ -2109,6 +2872,299 @@ impl NativeStore {
         passed
     }
 
+    pub fn get_trader_reputations(&self, profile_id: i64) -> (HashMap<String, i64>, String) {
+        let key = format!("profile.trader_reputation.p{profile_id}.v1");
+        let raw = self.get_setting(&key, "");
+        let parsed: Value = serde_json::from_str(&raw).unwrap_or_else(|_| json!({}));
+        let mut ranks: HashMap<String, i64> = HashMap::new();
+        for tr in &self.spec.traders.roster {
+            ranks.insert(tr.id.clone(), self.spec.traders.clamp_rank(1));
+        }
+        if let Some(obj) = parsed
+            .get("ranks")
+            .and_then(Value::as_object)
+            .or_else(|| parsed.as_object())
+        {
+            for (tid, rv) in obj {
+                if tid == "preferred_trader" || tid == "ranks" {
+                    continue;
+                }
+                if let Some(r) = rv.as_i64() {
+                    if self.spec.traders.roster.is_empty()
+                        || self.spec.traders.roster.iter().any(|t| t.id == *tid)
+                    {
+                        ranks.insert(tid.clone(), self.spec.traders.clamp_rank(r));
+                    }
+                }
+            }
+        }
+        let pref = parsed
+            .get("preferred_trader")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| {
+                !s.is_empty()
+                    && (*s == "auto"
+                        || self.spec.traders.roster.is_empty()
+                        || self.spec.traders.roster.iter().any(|t| t.id == *s))
+            })
+            .unwrap_or("auto")
+            .to_string();
+        (ranks, pref)
+    }
+
+    pub fn set_trader_reputations(
+        &self,
+        profile_id: i64,
+        updates: &HashMap<String, i64>,
+        preferred_trader: Option<&str>,
+    ) -> Value {
+        let (mut ranks, mut pref) = self.get_trader_reputations(profile_id);
+        for (tid, &rk) in updates {
+            let clean = tid.trim();
+            if clean.is_empty() {
+                continue;
+            }
+            if self.spec.traders.roster.is_empty()
+                || self.spec.traders.roster.iter().any(|t| t.id == clean)
+            {
+                ranks.insert(clean.to_string(), self.spec.traders.clamp_rank(rk));
+            }
+        }
+        if let Some(p_raw) = preferred_trader.map(str::trim).filter(|s| !s.is_empty()) {
+            if p_raw == "auto"
+                || self.spec.traders.roster.is_empty()
+                || self.spec.traders.roster.iter().any(|t| t.id == p_raw)
+            {
+                pref = p_raw.to_string();
+            }
+        }
+        let key = format!("profile.trader_reputation.p{profile_id}.v1");
+        let payload = json!({
+            "ranks": ranks,
+            "preferred_trader": pref,
+        });
+        self.set_setting(&key, &payload.to_string());
+        self.build_trader_reputations_json()
+    }
+
+    fn format_trader_rep_badge(
+        &self,
+        trader: &crate::game_pack::TraderDefSpec,
+        rank: i64,
+        lang: &str,
+    ) -> (String, f64, i64) {
+        let mult = self.spec.traders.multiplier_for_rank(rank);
+        let pct = ((mult - 1.0) * 100.0).round() as i64;
+        let roman = self
+            .spec
+            .traders
+            .rank_spec(rank)
+            .map(|r| r.roman.as_str())
+            .filter(|s| !s.is_empty())
+            .unwrap_or("I");
+        let name = trader.name_for_lang(lang);
+        let lbl = if pct > 0 {
+            format!("{name} {roman} (+{pct}%)")
+        } else {
+            format!("{name} {roman}")
+        };
+        (lbl, mult, pct)
+    }
+
+    pub fn build_trader_reputations_json(&self) -> Value {
+        let prof = self.active_profile();
+        let pid = prof.profile_id;
+        let ui_lang = self.ui_language();
+        let (ranks_map, pref) = self.get_trader_reputations(pid);
+        let roll = self.spec.traders.vendor_cycle_roll_range;
+
+        let rank_defs: Vec<Value> = self
+            .spec
+            .traders
+            .reputation_ranks
+            .iter()
+            .map(|r| {
+                let pct = ((r.sell_multiplier - 1.0) * 100.0).round() as i64;
+                json!({
+                    "rank": r.rank,
+                    "roman": r.roman,
+                    "name": r.name_for_lang(&ui_lang),
+                    "sell_multiplier": r.sell_multiplier,
+                    "bonus_pct": pct,
+                })
+            })
+            .collect();
+
+        let mut best_mult = 1.0f64;
+        let mut best_lbl = String::new();
+        let mut traders_out = Vec::with_capacity(self.spec.traders.roster.len());
+        for tr in &self.spec.traders.roster {
+            let rk = ranks_map.get(&tr.id).copied().unwrap_or(1);
+            let (badge_lbl, mult, pct) = self.format_trader_rep_badge(tr, rk, &ui_lang);
+            let r_title = self
+                .spec
+                .traders
+                .rank_spec(rk)
+                .map(|r| r.name_for_lang(&ui_lang))
+                .unwrap_or("");
+            let eligible_pref = pref == "auto" || pref == tr.id;
+            if eligible_pref && mult > best_mult + 1e-6 {
+                best_mult = mult;
+                best_lbl = badge_lbl.clone();
+            }
+            traders_out.push(json!({
+                "id": tr.id,
+                "name": tr.name_for_lang(&ui_lang),
+                "role": tr.role_for_lang(&ui_lang),
+                "rank": rk,
+                "roman": self.spec.traders.rank_spec(rk).map(|r| r.roman.as_str()).unwrap_or("I"),
+                "rank_title": r_title,
+                "sell_multiplier": mult,
+                "bonus_pct": pct,
+                "badge_label": badge_lbl,
+                "specialty_categories": tr.specialty_categories,
+                "accepted_categories": tr.accepted_categories,
+                "is_preferred": pref == tr.id,
+            }));
+        }
+
+        json!({
+            "supported": !self.spec.traders.roster.is_empty(),
+            "profile_id": pid,
+            "preferred_trader": pref,
+            "best_active_multiplier": best_mult,
+            "best_active_bonus_pct": ((best_mult - 1.0) * 100.0).round() as i64,
+            "best_active_trader_label": best_lbl,
+            "vendor_cycle_roll_range": roll,
+            "reputation_ranks": rank_defs,
+            "traders": traders_out,
+        })
+    }
+
+    pub fn build_item_trader_payouts_json(&self, base_price: i64, category: &str) -> Value {
+        if self.spec.traders.roster.is_empty() {
+            return json!({
+                "supported": false,
+                "base_price": base_price,
+                "payouts": [],
+            });
+        }
+        let pid = self.active_profile().profile_id;
+        let ui_lang = self.ui_language();
+        let (ranks_map, pref) = self.get_trader_reputations(pid);
+        let [roll_min, roll_max] = self.spec.traders.vendor_cycle_roll_range;
+        let bp = base_price.max(0);
+
+        let mut max_expected = 0i64;
+        let mut rows_tmp = Vec::with_capacity(self.spec.traders.roster.len());
+        for tr in &self.spec.traders.roster {
+            if !tr.accepts_category(category) {
+                continue;
+            }
+            let rk = ranks_map.get(&tr.id).copied().unwrap_or(1);
+            let (badge_lbl, mult, pct) = self.format_trader_rep_badge(tr, rk, &ui_lang);
+            let r_title = self
+                .spec
+                .traders
+                .rank_spec(rk)
+                .map(|r| r.name_for_lang(&ui_lang))
+                .unwrap_or("");
+            let expected = ((bp as f64) * mult).round() as i64;
+            let c_min = ((bp as f64) * mult * roll_min).round() as i64;
+            let c_max = ((bp as f64) * mult * roll_max).round() as i64;
+            let is_spec = tr.specializes_in_category(category);
+            if expected > max_expected {
+                max_expected = expected;
+            }
+            rows_tmp.push((tr, rk, r_title, badge_lbl, mult, pct, expected, c_min, c_max, is_spec));
+        }
+
+        let payouts: Vec<Value> = rows_tmp
+            .into_iter()
+            .map(|(tr, rk, r_title, badge_lbl, mult, pct, expected, c_min, c_max, is_spec)| {
+                let is_best = bp > 0 && expected == max_expected && (pct > 0 || pref == tr.id);
+                json!({
+                    "trader_id": tr.id,
+                    "name": tr.name_for_lang(&ui_lang),
+                    "role": tr.role_for_lang(&ui_lang),
+                    "rank": rk,
+                    "roman": self.spec.traders.rank_spec(rk).map(|r| r.roman.as_str()).unwrap_or("I"),
+                    "rank_title": r_title,
+                    "badge_label": badge_lbl,
+                    "sell_multiplier": mult,
+                    "bonus_pct": pct,
+                    "expected_price": expected,
+                    "expected_formatted": self.spec.format_currency_lang(expected, &ui_lang),
+                    "cycle_min_price": c_min,
+                    "cycle_min_formatted": self.spec.format_currency_lang(c_min, &ui_lang),
+                    "cycle_max_price": c_max,
+                    "cycle_max_formatted": self.spec.format_currency_lang(c_max, &ui_lang),
+                    "is_specialty": is_spec,
+                    "is_preferred": pref == tr.id,
+                    "is_best": is_best,
+                })
+            })
+            .collect();
+
+        json!({
+            "supported": true,
+            "base_price": bp,
+            "base_price_formatted": self.spec.format_currency_lang(bp, &ui_lang),
+            "preferred_trader": pref,
+            "vendor_cycle_roll_range": [roll_min, roll_max],
+            "payouts": payouts,
+        })
+    }
+
+    fn current_eval_cache_key(&self) -> EvalCacheKey {
+        let tc = u64::try_from(self.conn.total_changes()).unwrap_or(0);
+        let bundle_sig = self
+            .bundle
+            .profession_and_cosmetics
+            .as_object()
+            .map_or(0, |m| m.len())
+            ^ (self
+                .bundle
+                .quest_chains
+                .get("raw_chains")
+                .and_then(Value::as_array)
+                .map_or(0, Vec::len)
+                << 8);
+        let lang_code = match self.ui_language().as_str() {
+            "en" => 1u8,
+            "zh" => 2u8,
+            "ja" => 3u8,
+            _ => 0u8,
+        };
+        (
+            self.profile_epoch,
+            self.last_data_version,
+            self.mutation_count(),
+            tc,
+            self.cached_items.len(),
+            bundle_sig,
+            lang_code,
+        )
+    }
+
+    pub(crate) fn load_eval_context_arc(&self) -> Arc<EvalSharedContext> {
+        let key = self.current_eval_cache_key();
+        if let Ok(guard) = self.eval_ctx_cache.lock() {
+            if let Some((cached_key, ref arc_ctx)) = *guard {
+                if cached_key == key {
+                    return Arc::clone(arc_ctx);
+                }
+            }
+        }
+        let fresh = Arc::new(self.build_eval_context_uncached());
+        let final_key = self.current_eval_cache_key();
+        if let Ok(mut guard) = self.eval_ctx_cache.lock() {
+            *guard = Some((final_key, Arc::clone(&fresh)));
+        }
+        fresh
+    }
+
     pub fn high_price_threshold(&self) -> i64 {
         let def = self.spec.recommendation.default_high_price;
         self.get_setting("hover.price.v1", &def.to_string())
@@ -2118,9 +3174,9 @@ impl NativeStore {
             .unwrap_or(def)
     }
 
-    /// Load per-profile evaluation context once per request/batch (O(1) queries).
-    pub(crate) fn load_eval_context(&self) -> EvalSharedContext {
+    fn build_eval_context_uncached(&self) -> EvalSharedContext {
         self.ensure_and_seed_professions_cosmetics();
+        let ui_lang = self.ui_language();
         let prof = self.active_profile();
         let pid = prof.profile_id;
         let high_price = self.high_price_threshold();
@@ -2266,6 +3322,7 @@ impl NativeStore {
         }
 
         // 3. Quest progress & passed predecessors
+        let quest_alias_to_canon = self.build_quest_alias_to_canonical_map();
         let mut quest_status: HashMap<String, String> = HashMap::new();
         let mut completed_quest_ts: HashMap<String, String> = HashMap::new();
         if let Ok(mut stmt) = self.conn.prepare(
@@ -2279,8 +3336,15 @@ impl NativeStore {
                 ))
             }) {
                 for (qid, st, upd) in rows.flatten() {
+                    let canon_opt = quest_alias_to_canon.get(&normalize_lookup_key(&qid)).cloned();
                     if st == "completed" && !upd.is_empty() {
-                        completed_quest_ts.insert(qid.clone(), upd);
+                        completed_quest_ts.insert(qid.clone(), upd.clone());
+                        if let Some(ref cq) = canon_opt {
+                            completed_quest_ts.entry(cq.clone()).or_insert_with(|| upd.clone());
+                        }
+                    }
+                    if let Some(cq) = canon_opt {
+                        quest_status.entry(cq).or_insert_with(|| st.clone());
                     }
                     quest_status.insert(qid, st);
                 }
@@ -2288,12 +3352,16 @@ impl NativeStore {
         }
         if !completed_quest_ts.is_empty() {
             for item in &self.cached_items {
-                if let Ok(tags) = serde_json::from_str::<Vec<String>>(&item.quests_raw) {
-                    for raw_t in tags {
-                        let (q_key, _) = parse_quest_tag_entry(&raw_t);
-                        if let Some(ts) = completed_quest_ts.get(&q_key) {
-                            bump_consumed_ts(item.id.clone(), ts.clone());
-                        }
+                for (q_key, _) in &item.parsed_quests {
+                    let canon_q = quest_alias_to_canon
+                        .get(&normalize_lookup_key(q_key))
+                        .map(String::as_str)
+                        .unwrap_or(q_key.as_str());
+                    if let Some(ts) = completed_quest_ts
+                        .get(q_key)
+                        .or_else(|| completed_quest_ts.get(canon_q))
+                    {
+                        bump_consumed_ts(item.id.clone(), ts.clone());
                     }
                 }
             }
@@ -2327,7 +3395,7 @@ impl NativeStore {
             }
         }
 
-        // 4. Best trader quotes
+        // 4. Best trader quotes + Declarative Per-Trader Reputation (`Rank I..V`) multipliers
         let mut trader_map: HashMap<String, (String, i64)> = HashMap::new();
         if let Ok(mut stmt) = self
             .conn
@@ -2344,6 +3412,30 @@ impl NativeStore {
                     trader_map.entry(iid).or_insert((tr, pr));
                 }
             }
+        }
+        let mut active_rep_traders: Vec<(String, f64, Vec<String>, Vec<String>)> = Vec::new();
+        if !self.spec.traders.roster.is_empty() {
+            let ui_lang = self.ui_language();
+            let (rep_ranks, pref_tr) = self.get_trader_reputations(pid);
+            for tr in &self.spec.traders.roster {
+                if pref_tr != "auto" && pref_tr != tr.id {
+                    continue;
+                }
+                let rk = rep_ranks.get(&tr.id).copied().unwrap_or(1);
+                let (badge_lbl, mult, _) = self.format_trader_rep_badge(tr, rk, &ui_lang);
+                if mult > 1.0001 {
+                    active_rep_traders.push((
+                        badge_lbl,
+                        mult,
+                        tr.accepted_categories.clone(),
+                        tr.specialty_categories.clone(),
+                    ));
+                }
+            }
+            active_rep_traders.sort_by(|a, b| {
+                b.1.partial_cmp(&a.1)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            });
         }
 
         // 5. Declarative Profession ('직') & Cosmetic Skin ('스') evaluation from `bundle.profession_and_cosmetics` + SQLite
@@ -2434,6 +3526,31 @@ impl NativeStore {
             (t, (t + 1) * 75)
         };
 
+        let prof_label_for_lang = |pk: &str| -> String {
+            let Some(pv) = prof_obj.and_then(|m| m.get(pk)) else {
+                return pk.to_string();
+            };
+            if ui_lang == "ko" {
+                pv.get("short_ko")
+                    .or_else(|| pv.get("name_ko"))
+                    .and_then(Value::as_str)
+                    .unwrap_or(pk)
+                    .to_string()
+            } else {
+                let s1 = Self::pick_json_lang_str(pv, "short", &ui_lang);
+                if !s1.is_empty() {
+                    s1.to_string()
+                } else {
+                    let s2 = Self::pick_json_lang_str(pv, "name", &ui_lang);
+                    if !s2.is_empty() {
+                        s2.to_string()
+                    } else {
+                        pk.to_string()
+                    }
+                }
+            }
+        };
+
         // Build recipe prefix classifier from `professions` metadata (longest prefix first)
         let mut prof_recipe_prefixes: Vec<(String, String, String, Vec<String>)> = Vec::new();
         if let Some(pobj) = prof_obj {
@@ -2461,19 +3578,37 @@ impl NativeStore {
                         ko_prefs.push(before_paren.replace(' ', ""));
                     }
                 }
-                prof_recipe_prefixes.push((pk.clone(), format!("{n_en} recipe"), s_ko, ko_prefs));
+                let p_lbl = prof_label_for_lang(pk);
+                prof_recipe_prefixes.push((pk.clone(), format!("{n_en} recipe"), p_lbl, ko_prefs));
             }
         }
         prof_recipe_prefixes.sort_by(|a, b| b.1.len().cmp(&a.1.len()));
 
+        let fmt_prof_note = |p_lbl: &str, kind: &str| -> String {
+            match (kind, ui_lang.as_str()) {
+                ("cur", "en") => format!("{p_lbl} current-tier material"),
+                ("cur", "zh") => format!("{p_lbl} 当前阶材料"),
+                ("cur", "ja") => format!("{p_lbl} 現在Tier素材"),
+                ("cur", _) => format!("{p_lbl} 현재 티어 재료"),
+                ("next", "en") => format!("{p_lbl} next-tier material"),
+                ("next", "zh") => format!("{p_lbl} 下一阶材料"),
+                ("next", "ja") => format!("{p_lbl} 次Tier素材"),
+                ("next", _) => format!("{p_lbl} 다음 티어 재료"),
+                ("workshop", "en") => format!("{p_lbl} workshop crafting material"),
+                ("workshop", "zh") => format!("{p_lbl} 工坊制作材料"),
+                ("workshop", "ja") => format!("{p_lbl} 工房製作素材"),
+                ("workshop", _) => format!("{p_lbl} 샤토 제작 재료"),
+                (_, "en") => format!("{p_lbl} crafting material"),
+                (_, "zh") => format!("{p_lbl} 制作材料"),
+                (_, "ja") => format!("{p_lbl} 製作素材"),
+                (_, _) => format!("{p_lbl} 제작 재료"),
+            }
+        };
+
         let mut prof_material_notes: HashMap<String, String> = HashMap::new();
         for (eq_pk, &eq_lv) in &equipped_profs {
             let (cur_t, next_max_lv) = tier_info_for_level(eq_lv);
-            let short_ko = prof_obj
-                .and_then(|m| m.get(eq_pk))
-                .and_then(|v| v.get("short_ko").or_else(|| v.get("name_ko")))
-                .and_then(Value::as_str)
-                .unwrap_or(eq_pk);
+            let p_lbl = prof_label_for_lang(eq_pk);
             if let Some(tiers_map) = prof_obj
                 .and_then(|m| m.get(eq_pk))
                 .and_then(|v| v.get("tiers"))
@@ -2486,7 +3621,7 @@ impl NativeStore {
                 {
                     for m in mats.iter().filter_map(Value::as_str) {
                         prof_material_notes
-                            .insert(m.to_string(), format!("{short_ko} 현재 티어 재료"));
+                            .insert(m.to_string(), fmt_prof_note(&p_lbl, "cur"));
                     }
                 }
                 if let Some(mats) = tiers_map
@@ -2497,7 +3632,7 @@ impl NativeStore {
                     for m in mats.iter().filter_map(Value::as_str) {
                         prof_material_notes
                             .entry(m.to_string())
-                            .or_insert_with(|| format!("{short_ko} 다음 티어 재료"));
+                            .or_insert_with(|| fmt_prof_note(&p_lbl, "next"));
                     }
                 }
             }
@@ -2520,7 +3655,7 @@ impl NativeStore {
                             if let Some(iid) = ing.get("item_id").and_then(Value::as_str) {
                                 prof_material_notes
                                     .entry(iid.to_string())
-                                    .or_insert_with(|| format!("{short_ko} 제작 재료"));
+                                    .or_insert_with(|| fmt_prof_note(&p_lbl, "craft"));
                             }
                         }
                     }
@@ -2538,14 +3673,10 @@ impl NativeStore {
                 }) {
                     for (p_low, iid) in rows.flatten() {
                         if equipped_profs.contains_key(&p_low) {
-                            let short_ko = prof_obj
-                                .and_then(|m| m.get(&p_low))
-                                .and_then(|v| v.get("short_ko"))
-                                .and_then(Value::as_str)
-                                .unwrap_or(&p_low);
+                            let p_lbl = prof_label_for_lang(&p_low);
                             prof_material_notes
                                 .entry(iid)
-                                .or_insert_with(|| format!("{short_ko} 샤토 제작 재료"));
+                                .or_insert_with(|| fmt_prof_note(&p_lbl, "workshop"));
                         }
                     }
                 }
@@ -2553,6 +3684,31 @@ impl NativeStore {
         }
 
         // Cosmetic requirements: SQLite `HA_CosmeticSchema` (`discovered` + `locked_level`) + seed fallback
+        let mut seed_cos_name_by_id: HashMap<&str, String> = HashMap::new();
+        if let Some(seed_cos) = self
+            .bundle
+            .profession_and_cosmetics
+            .get("seed_cosmetics")
+            .and_then(Value::as_array)
+        {
+            for sc in seed_cos {
+                if let Some(sid) = sc.get("schema_id").and_then(Value::as_str) {
+                    let picked = Self::pick_json_lang_str(sc, "name", &ui_lang);
+                    if !picked.is_empty() {
+                        seed_cos_name_by_id.insert(sid, picked.to_string());
+                    }
+                }
+            }
+        }
+        let fmt_cos_note = |sname: &str| -> String {
+            match ui_lang.as_str() {
+                "en" => format!("Skin '{sname}' material"),
+                "zh" => format!("外观“{sname}”材料"),
+                "ja" => format!("外見「{sname}」素材"),
+                _ => format!("외형 '{sname}' 재료"),
+            }
+        };
+
         let mut db_schema_status: HashMap<String, String> = HashMap::new();
         if let Ok(mut stmt) = self
             .conn
@@ -2568,7 +3724,7 @@ impl NativeStore {
         }
         let mut cosmetic_need: HashMap<String, (i64, String)> = HashMap::new();
         if let Ok(mut stmt) = self.conn.prepare(
-            "SELECT r.item_id, MAX(0, COALESCE(r.required_qty, 1) - COALESCE(r.submitted_qty, 0)), s.name_ko
+            "SELECT r.schema_id, r.item_id, MAX(0, COALESCE(r.required_qty, 1) - COALESCE(r.submitted_qty, 0)), s.name_ko, COALESCE(s.name_en, '')
              FROM HA_CosmeticRequirement r
              JOIN HA_CosmeticSchema s ON s.schema_id = r.schema_id
              WHERE s.status IN ('discovered', 'locked_level', 'unlocked', 'in_progress')
@@ -2577,15 +3733,26 @@ impl NativeStore {
             if let Ok(rows) = stmt.query_map(params![prof.character_key], |r| {
                 Ok((
                     r.get::<_, String>(0)?,
-                    r.get::<_, i64>(1)?,
-                    r.get::<_, String>(2)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, i64>(2)?,
+                    r.get::<_, String>(3)?,
+                    r.get::<_, String>(4)?,
                 ))
             }) {
-                for (iid, rem, sname) in rows.flatten() {
+                for (sid, iid, rem, sname_ko, sname_en) in rows.flatten() {
                     if rem > 0 {
+                        let sname = if ui_lang == "ko" {
+                            sname_ko.as_str()
+                        } else if let Some(loc_s) = seed_cos_name_by_id.get(sid.as_str()) {
+                            loc_s.as_str()
+                        } else if !sname_en.trim().is_empty() {
+                            sname_en.trim()
+                        } else {
+                            sid.as_str()
+                        };
                         let entry = cosmetic_need
                             .entry(iid)
-                            .or_insert_with(|| (0, format!("외형 '{sname}' 재료")));
+                            .or_insert_with(|| (0, fmt_cos_note(sname)));
                         entry.0 += rem;
                     }
                 }
@@ -2612,15 +3779,124 @@ impl NativeStore {
                 if !ck.is_empty() && ck != "all" && !ck.eq_ignore_ascii_case(&prof.character_key) {
                     continue;
                 }
-                let sname = sc.get("name_ko").and_then(Value::as_str).unwrap_or(sid);
+                let sname = seed_cos_name_by_id
+                    .get(sid)
+                    .map(String::as_str)
+                    .unwrap_or_else(|| sc.get("name_ko").and_then(Value::as_str).unwrap_or(sid));
                 if let Some(ings) = sc.get("ingredients").and_then(Value::as_array) {
                     for ing in ings {
                         if let Some(iid) = ing.get("item_id").and_then(Value::as_str) {
                             let rq = ing.get("required_qty").and_then(Value::as_i64).unwrap_or(1).max(1);
                             let entry = cosmetic_need
                                 .entry(iid.to_string())
-                                .or_insert_with(|| (0, format!("외형 '{sname}' 재료")));
+                                .or_insert_with(|| (0, fmt_cos_note(sname)));
                             entry.0 += rq;
+                        }
+                    }
+                }
+            }
+        }
+
+        // 6. Declarative game-wide quest & crafting material membership sets for low-value disposal exclusion
+        let mut all_quest_item_ids: HashSet<String> = HashSet::new();
+        if self.spec.rules.exclude_all_quest_items_from_disposal {
+            for cit in &self.cached_items {
+                if !cit.parsed_quests.is_empty()
+                    || (!cit.quests_raw.trim().is_empty() && cit.quests_raw.trim() != "[]")
+                {
+                    all_quest_item_ids.insert(cit.id.clone());
+                }
+            }
+            for ((_, iid), _) in &obj_required_map {
+                if !iid.is_empty() {
+                    all_quest_item_ids.insert(iid.clone());
+                }
+            }
+            if let Ok(mut qstmt) = self.conn.prepare(
+                "SELECT DISTINCT item_id FROM HA_QuestObjective WHERE item_id IS NOT NULL AND item_id != ''",
+            ) {
+                if let Ok(rows) = qstmt.query_map([], |r| r.get::<_, String>(0)) {
+                    for iid in rows.flatten() {
+                        all_quest_item_ids.insert(iid);
+                    }
+                }
+            }
+            fn collect_bundle_quest_items(
+                val: &Value,
+                known_items: &HashMap<String, usize>,
+                out: &mut HashSet<String>,
+            ) {
+                match val {
+                    Value::Object(map) => {
+                        for (k, v) in map {
+                            if matches!(k.as_str(), "item_id" | "required_item_id" | "key_item_id") {
+                                if let Some(s) = v.as_str() {
+                                    if known_items.contains_key(s) {
+                                        out.insert(s.to_string());
+                                    }
+                                }
+                            } else {
+                                collect_bundle_quest_items(v, known_items, out);
+                            }
+                        }
+                    }
+                    Value::Array(arr) => {
+                        for elem in arr {
+                            collect_bundle_quest_items(elem, known_items, out);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            collect_bundle_quest_items(&self.bundle.quest_chains, &self.item_by_id, &mut all_quest_item_ids);
+            collect_bundle_quest_items(&self.bundle.map_guides, &self.item_by_id, &mut all_quest_item_ids);
+        }
+
+        let mut all_crafting_item_ids: HashSet<String> = HashSet::new();
+        if self.spec.rules.exclude_all_crafting_materials_from_disposal {
+            if let Some(pobj) = prof_obj {
+                for pv in pobj.values() {
+                    if let Some(tiers_map) = pv.get("tiers").and_then(Value::as_object) {
+                        for tv in tiers_map.values() {
+                            if let Some(mats) = tv.get("materials").and_then(Value::as_array) {
+                                for m in mats.iter().filter_map(Value::as_str) {
+                                    if !m.is_empty() {
+                                        all_crafting_item_ids.insert(m.to_string());
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            for arr_key in ["seed_recipes", "seed_cosmetics"] {
+                if let Some(arr) = self
+                    .bundle
+                    .profession_and_cosmetics
+                    .get(arr_key)
+                    .and_then(Value::as_array)
+                {
+                    for entry in arr {
+                        if let Some(ings) = entry.get("ingredients").and_then(Value::as_array) {
+                            for ing in ings {
+                                if let Some(iid) = ing.get("item_id").and_then(Value::as_str) {
+                                    if !iid.is_empty() {
+                                        all_crafting_item_ids.insert(iid.to_string());
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            for sql in [
+                "SELECT DISTINCT item_id FROM HA_CraftingRequirement WHERE item_id IS NOT NULL AND item_id != ''",
+                "SELECT DISTINCT item_id FROM HA_CosmeticRequirement WHERE item_id IS NOT NULL AND item_id != ''",
+            ] {
+                if let Ok(mut cstmt) = self.conn.prepare(sql) {
+                    if let Ok(rows) = cstmt.query_map([], |r| r.get::<_, String>(0)) {
+                        for iid in rows.flatten() {
+                            all_crafting_item_ids.insert(iid);
                         }
                     }
                 }
@@ -2642,16 +3918,21 @@ impl NativeStore {
             safe_sync_seq_map,
             pref_map,
             quest_status,
+            quest_alias_to_canon,
             passed_preds,
             obj_submitted,
             obj_required_map,
             trader_map,
+            active_rep_traders,
             equipped_profs,
             prof_recipe_prefixes,
             prof_material_notes,
             cosmetic_need,
+            all_quest_item_ids,
+            all_crafting_item_ids,
             protect_prof_mats,
             high_price,
+            ui_lang,
         }
     }
 
@@ -2824,18 +4105,45 @@ impl NativeStore {
         let mut active_quests = Vec::new();
         let mut future_quests = Vec::new();
         let mut has_unknown_active_req = false;
-        if let Ok(tags) = serde_json::from_str::<Vec<String>>(&item.quests_raw) {
-            for raw_t in tags {
-                let (q_key, explicit_req) = parse_quest_tag_entry(&raw_t);
-                if q_key.is_empty() {
+        let parsed_fallback;
+        let quest_tags_slice: &[(String, Option<i64>)] =
+            if !item.parsed_quests.is_empty() || item.quests_raw == "[]" || item.quests_raw.is_empty() {
+                &item.parsed_quests
+            } else {
+                parsed_fallback = parse_quest_tags_vec(&item.quests_raw);
+                &parsed_fallback
+            };
+        if !quest_tags_slice.is_empty() {
+            // Deduplicate tags pointing to the same canonical quest_id (keeping max explicit_req)
+            let mut dedup_tags: Vec<(String, Option<i64>)> = Vec::with_capacity(quest_tags_slice.len());
+            for (raw_qk, explicit_req) in quest_tags_slice {
+                if raw_qk.is_empty() {
                     continue;
                 }
+                let canon_q = ctx
+                    .quest_alias_to_canon
+                    .get(&normalize_lookup_key(raw_qk))
+                    .cloned()
+                    .unwrap_or_else(|| raw_qk.clone());
+                if let Some(existing) = dedup_tags.iter_mut().find(|(eq, _)| *eq == canon_q) {
+                    existing.1 = match (existing.1, *explicit_req) {
+                        (Some(a), Some(b)) => Some(a.max(b)),
+                        (Some(a), None) => Some(a),
+                        (None, Some(b)) => Some(b),
+                        (None, None) => None,
+                    };
+                } else {
+                    dedup_tags.push((canon_q, *explicit_req));
+                }
+            }
+
+            for (q_key, explicit_req) in dedup_tags {
                 let st = ctx
                     .quest_status
                     .get(&q_key)
                     .map(String::as_str)
                     .unwrap_or("reference_candidate");
-                if matches!(st, "completed" | "excluded") {
+                if matches!(st, "completed" | "excluded") || ctx.passed_preds.contains(&q_key) {
                     continue;
                 }
                 let sub = ctx
@@ -2906,10 +4214,15 @@ impl NativeStore {
                     break;
                 }
             }
-            if let Some((owner_pk, s_ko)) = matched_recipe_prof {
+            if let Some((owner_pk, p_lbl)) = matched_recipe_prof {
                 if ctx.equipped_profs.contains_key(owner_pk) && !recipe_known {
                     item_prof_need = true;
-                    item_prof_note = format!("{s_ko} 미습득 제작법");
+                    item_prof_note = match ctx.ui_lang.as_str() {
+                        "en" => format!("Unlearned {p_lbl} recipe"),
+                        "zh" => format!("未学习 {p_lbl} 配方"),
+                        "ja" => format!("未習得 {p_lbl} 製作法"),
+                        _ => format!("{p_lbl} 미습득 제작법"),
+                    };
                 }
             } else if item.category.eq_ignore_ascii_case("Recipes") && !recipe_known {
                 is_cosmetic_blueprint = true;
@@ -2922,8 +4235,86 @@ impl NativeStore {
             .cloned()
             .unwrap_or_else(|| (0, String::new()));
         if cos_note.is_empty() && is_cosmetic_blueprint {
-            cos_note = "미습득 외형(스킨) 도안".to_string();
+            cos_note = match ctx.ui_lang.as_str() {
+                "en" => "Unlearned skin blueprint".to_string(),
+                "zh" => "未学习外观图纸".to_string(),
+                "ja" => "未習得外見図面".to_string(),
+                _ => "미습득 외형(스킨) 도안".to_string(),
+            };
         }
+
+        let mut best_trader_price = ctx.trader_map.get(&item.id).cloned();
+        if item.price > 0 && !ctx.active_rep_traders.is_empty() {
+            let mut best_rep: Option<(&str, i64, bool)> = None;
+            for (tr_lbl, mult, accepted_cats, spec_cats) in &ctx.active_rep_traders {
+                if accepted_cats.is_empty()
+                    || accepted_cats
+                        .iter()
+                        .any(|c| c.eq_ignore_ascii_case(&item.category))
+                {
+                    let rep_p = ((item.price as f64) * (*mult)).round() as i64;
+                    if rep_p <= item.price {
+                        continue;
+                    }
+                    let is_spec = !item.category.is_empty()
+                        && spec_cats
+                            .iter()
+                            .any(|c| c.eq_ignore_ascii_case(&item.category));
+                    let replace = match best_rep {
+                        None => true,
+                        Some((_, prev_p, prev_spec)) => {
+                            rep_p > prev_p || (rep_p == prev_p && is_spec && !prev_spec)
+                        }
+                    };
+                    if replace {
+                        best_rep = Some((tr_lbl.as_str(), rep_p, is_spec));
+                    }
+                }
+            }
+            if let Some((tr_lbl, rep_p, _)) = best_rep {
+                if best_trader_price.as_ref().map_or(true, |(_, bp)| rep_p > *bp) {
+                    best_trader_price = Some((tr_lbl.to_string(), rep_p));
+                }
+            }
+        }
+
+        let (disposal_excluded, disposal_exclude_reason) =
+            if self.spec.rules.is_category_disposal_excluded(&item.category) {
+                let rsn = self
+                    .spec
+                    .rules
+                    .disposal_reason_for_category(&item.category, &ctx.ui_lang)
+                    .unwrap_or_else(|| match ctx.ui_lang.as_str() {
+                        "en" => "Essential item protected (excluded from disposal)".to_string(),
+                        "zh" => "必需品自动保护（排除丢弃）".to_string(),
+                        "ja" => "必需品自動保護（処分除外）".to_string(),
+                        _ => "필수 품목 자동 보호 (처분 제외)".to_string(),
+                    });
+                (true, rsn)
+            } else if self.spec.rules.is_item_id_disposal_excluded(&item.id)
+                || (self.spec.rules.exclude_all_quest_items_from_disposal
+                    && ctx.all_quest_item_ids.contains(&item.id))
+            {
+                let rsn = match ctx.ui_lang.as_str() {
+                    "en" => "Quest item (incl. daily/repeatable) protected".to_string(),
+                    "zh" => "任务物品（含日常/周常）自动保护".to_string(),
+                    "ja" => "依頼品目（日課・反復含む）自動保護".to_string(),
+                    _ => "퀘스트(일일·반복 포함) 품목 자동 보호".to_string(),
+                };
+                (true, rsn)
+            } else if self.spec.rules.exclude_all_crafting_materials_from_disposal
+                && ctx.all_crafting_item_ids.contains(&item.id)
+            {
+                let rsn = match ctx.ui_lang.as_str() {
+                    "en" => "Crafting / refining material protected".to_string(),
+                    "zh" => "制作·精炼材料自动保护".to_string(),
+                    "ja" => "製作・精錬素材自動保護".to_string(),
+                    _ => "제작·정제 재료 자동 보호".to_string(),
+                };
+                (true, rsn)
+            } else {
+                (false, String::new())
+            };
 
         evaluate_item_with_trust(
             EvalInput {
@@ -2931,7 +4322,7 @@ impl NativeStore {
                 name_ko: if item.ko.is_empty() { &item.en } else { &item.ko },
                 category: &item.category,
                 base_price: item.price,
-                best_trader_price: ctx.trader_map.get(&item.id).cloned(),
+                best_trader_price,
                 stash_qty,
                 bag_qty,
                 safe_pocket_qty: safe_p,
@@ -2948,6 +4339,8 @@ impl NativeStore {
                 profession_note: item_prof_note,
                 protect_prof_mats: ctx.protect_prof_mats,
                 high_price: ctx.high_price,
+                disposal_excluded,
+                disposal_exclude_reason,
             },
             StockTrustContext {
                 mode,
@@ -3139,15 +4532,18 @@ impl NativeStore {
         if qk.is_empty() {
             return;
         }
+        let qk_norm = normalize_lookup_key(qk);
+        let qk_canon = self
+            .build_quest_alias_to_canonical_map()
+            .get(&qk_norm)
+            .cloned()
+            .unwrap_or_else(|| qk.to_string());
         let mut affected: Vec<String> = Vec::new();
         for it in &self.cached_items {
-            if let Ok(tags) = serde_json::from_str::<Vec<String>>(&it.quests_raw) {
-                for rt in tags {
-                    let (tq, _) = parse_quest_tag_entry(&rt);
-                    if tq == qk {
-                        affected.push(it.id.clone());
-                        break;
-                    }
+            for (tq, _) in &it.parsed_quests {
+                if tq == qk || tq == &qk_canon || normalize_lookup_key(tq) == qk_norm {
+                    affected.push(it.id.clone());
+                    break;
                 }
             }
         }
@@ -3219,7 +4615,10 @@ impl NativeStore {
         live_safe_pocket: Option<&LiveSafePocketObservation>,
         in_town_stash: bool,
     ) -> HashMap<String, ItemEvaluation> {
-        let ctx = self.load_eval_context();
+        if live_bag.is_none() && live_safe_pocket.is_none() && in_town_stash {
+            return (*self.evaluate_all_items_arc()).clone();
+        }
+        let ctx = self.load_eval_context_arc();
         let mode = if in_town_stash {
             EvaluationMode::TownComprehensive
         } else {
@@ -3239,9 +4638,38 @@ impl NativeStore {
         out
     }
 
+    pub fn evaluate_all_items_arc(&self) -> Arc<HashMap<String, ItemEvaluation>> {
+        let key = self.current_eval_cache_key();
+        if let Ok(guard) = self.town_evals_cache.lock() {
+            if let Some((cached_key, ref arc_map)) = *guard {
+                if cached_key == key {
+                    return Arc::clone(arc_map);
+                }
+            }
+        }
+        let ctx = self.load_eval_context_arc();
+        let mut out = HashMap::with_capacity(self.cached_items.len());
+        for item in &self.cached_items {
+            let ev = self.evaluate_single_item_with_ctx_ex(
+                item,
+                &ctx,
+                None,
+                None,
+                EvaluationMode::TownComprehensive,
+            );
+            out.insert(item.id.clone(), ev);
+        }
+        let arc_out = Arc::new(out);
+        let final_key = self.current_eval_cache_key();
+        if let Ok(mut guard) = self.town_evals_cache.lock() {
+            *guard = Some((final_key, Arc::clone(&arc_out)));
+        }
+        arc_out
+    }
+
     /// Fast bulk evaluation map (`item_id -> ItemEvaluation`) for town / dashboard views.
     pub fn evaluate_all_items(&self) -> HashMap<String, ItemEvaluation> {
-        self.evaluate_all_items_with_live_bag(None, None, true)
+        (*self.evaluate_all_items_arc()).clone()
     }
 
     pub fn current_db_revision(&self) -> String {
@@ -3489,31 +4917,91 @@ impl NativeStore {
         if !raw.trim().is_empty() {
             return crate::game_pack::normalize_ui_language(&raw).to_string();
         }
+        if self.is_custom_db_path {
+            return "ko".to_string();
+        }
         crate::game_pack::normalize_ui_language(&load_launcher_config().ui_language).to_string()
     }
 
+    pub fn parse_ui_language_strict(raw: &str) -> Result<&'static str, String> {
+        let s = raw.trim().to_ascii_lowercase();
+        match s.as_str() {
+            "ko" | "ko-kr" | "ko_kr" | "korean" | "한국어" => Ok("ko"),
+            "en" | "en-us" | "en_us" | "en-gb" | "en_gb" | "english" => Ok("en"),
+            "zh" | "zh-cn" | "zh_cn" | "zh-hans" | "zh_hans" | "zh-tw" | "zh_tw" | "zh-hk" | "chinese" | "简体中文" => Ok("zh"),
+            "ja" | "ja-jp" | "ja_jp" | "jp" | "japanese" | "日本語" => Ok("ja"),
+            _ => Err(format!("지원하지 않는 표시 언어 코드입니다: {raw}")),
+        }
+    }
+
+    pub fn set_ui_language_checked(&self, raw: &str) -> Result<String, ApiMutationError> {
+        let norm = Self::parse_ui_language_strict(raw).map_err(ApiMutationError::BadRequest)?;
+        self.conn
+            .execute_batch("SAVEPOINT pa_set_ui_lang;")
+            .map_err(|e| ApiMutationError::Internal(format!("언어 설정 트랜잭션 시작 실패: {e}")))?;
+        let write_res = (|| -> Result<(), String> {
+            let affected = self
+                .conn
+                .execute(
+                    "INSERT OR REPLACE INTO settings(k, v) VALUES('ui.language.v1', ?1)",
+                    params![norm],
+                )
+                .map_err(|e| format!("언어 설정 DB 저장 실패: {e}"))?;
+            if affected != 1 {
+                return Err(format!("언어 설정 반영 행 수 불일치 (affected={affected})"));
+            }
+            let readback: String = self
+                .conn
+                .query_row(
+                    "SELECT v FROM settings WHERE k='ui.language.v1'",
+                    [],
+                    |r| r.get(0),
+                )
+                .map_err(|e| format!("언어 설정 DB 재조회 실패: {e}"))?;
+            if readback.trim() != norm {
+                return Err(format!("언어 설정 DB 재조회 불일치 ({readback} != {norm})"));
+            }
+            Ok(())
+        })();
+        if let Err(msg) = write_res {
+            let _ = self
+                .conn
+                .execute_batch("ROLLBACK TO pa_set_ui_lang; RELEASE pa_set_ui_lang;");
+            return Err(ApiMutationError::Internal(msg));
+        }
+        self.conn
+            .execute_batch("RELEASE pa_set_ui_lang;")
+            .map_err(|e| ApiMutationError::Internal(format!("언어 설정 커밋 실패: {e}")))?;
+        self.bump_revision();
+        // SQLite `settings('ui.language.v1')` is the single authoritative source of truth;
+        // sync `launcher_config.json` best-effort when running on the default DB path.
+        if !self.is_custom_db_path {
+            let mut cfg = load_launcher_config();
+            cfg.ui_language = norm.to_string();
+            save_launcher_config(&cfg);
+        }
+        Ok(norm.to_string())
+    }
+
     pub fn set_ui_language(&self, raw: &str) -> String {
-        let norm = crate::game_pack::normalize_ui_language(raw).to_string();
-        self.set_setting("ui.language.v1", &norm);
-        let mut cfg = load_launcher_config();
-        cfg.ui_language = norm.clone();
-        save_launcher_config(&cfg);
-        norm
+        let norm = crate::game_pack::normalize_ui_language(raw);
+        let _ = self.set_ui_language_checked(norm);
+        self.ui_language()
     }
 
     pub fn build_health_json(&self) -> Value {
         let prof = self.active_profile();
-        let profile_tag = format!(
-            "{} · {} Lv.{}",
-            prof.profile_name, prof.character_key, prof.character_level
-        );
+        let profile_tag = prof.display_tag.clone();
         let rev = self.current_db_revision();
         let ui_lang = self.ui_language();
         let port = load_launcher_config().port;
+        let build_id = release_build_id();
         json!({
             "status": "ok",
             "product": "play_assistant",
             "version": ENGINE_VERSION,
+            "root_version": ROOT_VERSION,
+            "release_build_id": build_id,
             "db_revision": rev,
             "ui_language": ui_lang,
             "port": port,
@@ -3528,6 +5016,7 @@ impl NativeStore {
             "game": self.spec.to_health_game_json(),
             "runtime": {
                 "pid": std::process::id(),
+                "release_build_id": build_id,
                 "engine": "pure_rust_native_phase_c",
                 "vision_backend": "rust_simd_winrt",
                 "overlay_engine": "rust_native_compositor",
@@ -3761,6 +5250,59 @@ impl NativeStore {
         out
     }
 
+    /// Returns `(aspect_x, aspect_y) = (cw / 4096.0, ch / 4096.0)` from declarative
+    /// `bundle.dungeon_maps["maps"][map_id]["canvas_crop_4096"]`, defaulting to `(1.0, 1.0)`.
+    /// Eliminates angular & N-S/E-W distance anisotropy when full-map normalized `[0, 1]`
+    /// coordinates come from non-square cropped 4096 map canvases.
+    pub fn map_canvas_aspect_xy(&self, map_id: &str) -> (f64, f64) {
+        let mid = map_id.trim();
+        if mid.is_empty() {
+            return (1.0, 1.0);
+        }
+        if let Some(arr) = self
+            .bundle
+            .dungeon_maps
+            .get("maps")
+            .and_then(|m| m.get(mid))
+            .and_then(|d| d.get("canvas_crop_4096"))
+            .and_then(Value::as_array)
+        {
+            if arr.len() >= 2 {
+                if let (Some(cw), Some(ch)) = (arr[0].as_f64(), arr[1].as_f64()) {
+                    if cw > 512.0 && ch > 512.0 {
+                        return (
+                            (cw / 4096.0).clamp(0.75, 1.25),
+                            (ch / 4096.0).clamp(0.75, 1.25),
+                        );
+                    }
+                }
+            }
+        }
+        (1.0, 1.0)
+    }
+
+    /// Returns `(map_id, aspect_xy, effective_scale_m, is_calibrated, reference_beacons)` across
+    /// all declared expedition maps so live 3D beacon triangulation can auto-recover the true
+    /// raid map even if the player spawned into a different map before opening `M`.
+    pub fn all_maps_beacon_sets(
+        &self,
+    ) -> Vec<(String, (f64, f64), f64, bool, Vec<MapReferenceBeacon>)> {
+        let mut sets = Vec::new();
+        for (mid, _, _) in self.declared_maps() {
+            let refs = self.map_reference_beacons(&mid);
+            if refs.len() >= 2 {
+                sets.push((
+                    mid.clone(),
+                    self.map_canvas_aspect_xy(&mid),
+                    self.effective_map_scale_meters(&mid),
+                    self.has_calibrated_map_scale(&mid),
+                    refs,
+                ));
+            }
+        }
+        sets
+    }
+
     /// Returns `Some(scale_m)` only when `map_id` has a verified multi-beacon `.v2` calibrated scale.
     pub fn calibrated_map_scale_entry(&self, map_id: &str) -> Option<f64> {
         let mid = map_id.trim();
@@ -3890,24 +5432,486 @@ impl NativeStore {
             .unwrap_or_default()
     }
 
+    pub fn pick_json_lang_str<'a>(obj: &'a Value, base: &str, lang: &str) -> &'a str {
+        let l = crate::game_pack::normalize_ui_language(lang);
+        let get_ne = |k: &str| -> Option<&'a str> {
+            obj.get(k)
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+        };
+        if l == "ko" {
+            let k_ko = format!("{base}_ko");
+            let k_kop = format!("{base}_ko_patch");
+            let k_en = format!("{base}_en");
+            return get_ne(&k_ko)
+                .or_else(|| get_ne(&k_kop))
+                .or_else(|| (base == "name").then(|| get_ne("ko")).flatten())
+                .or_else(|| get_ne(base))
+                .or_else(|| (base == "name").then(|| get_ne("display_en")).flatten())
+                .or_else(|| get_ne(&k_en))
+                .or_else(|| (base == "name").then(|| get_ne("en")).flatten())
+                .unwrap_or("");
+        }
+        let k_lang = format!("{base}_{l}");
+        let k_en = format!("{base}_en");
+        let k_ko = format!("{base}_ko");
+        if let Some(v) = get_ne(&k_lang) {
+            return v;
+        }
+        if base == "name" {
+            if let Some(v) = get_ne(l) {
+                return v;
+            }
+            if let Some(v) = get_ne("display_en") {
+                return v;
+            }
+        }
+        if let Some(v) = get_ne(&k_en) {
+            return v;
+        }
+        if base == "name" {
+            if let Some(v) = get_ne("en") {
+                return v;
+            }
+        }
+        if let Some(v) = get_ne(base).filter(|s| !str_contains_hangul(s)) {
+            return v;
+        }
+        get_ne(&k_ko)
+            .or_else(|| get_ne(base))
+            .or_else(|| (base == "name").then(|| get_ne("ko")).flatten())
+            .unwrap_or("")
+    }
+
+    pub fn giver_for_lang(&self, giver_ko: &str, lang: &str) -> String {
+        let l = crate::game_pack::normalize_ui_language(lang);
+        let g = giver_ko.trim();
+        if g.is_empty() || l == "ko" {
+            return g.to_string();
+        }
+        for tbl in [
+            self.bundle.i18n_dictionary.get("givers"),
+            self.bundle.quest_chains.get("giver_i18n"),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            if let Some(obj) = tbl.get(g) {
+                if let Some(s) = obj
+                    .get(l)
+                    .or_else(|| obj.get("en"))
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.trim().is_empty())
+                {
+                    return s.trim().to_string();
+                }
+            }
+        }
+        g.to_string()
+    }
+
+    pub fn chain_group_label_for_lang(&self, cg: &str, fallback_ko: &str, lang: &str) -> String {
+        let l = crate::game_pack::normalize_ui_language(lang);
+        if l == "ko" {
+            return fallback_ko.to_string();
+        }
+        for tbl in [
+            self.bundle.quest_chains.get("chain_group_labels_i18n"),
+            self.bundle.i18n_dictionary.get("chain_groups"),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            if let Some(obj) = tbl.get(cg) {
+                if let Some(s) = obj
+                    .get(l)
+                    .or_else(|| obj.get("en"))
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.trim().is_empty())
+                {
+                    return s.trim().to_string();
+                }
+            }
+        }
+        if !str_contains_hangul(fallback_ko) && !fallback_ko.is_empty() {
+            fallback_ko.to_string()
+        } else {
+            cg.to_string()
+        }
+    }
+
+    pub fn canonical_cadence_code(cad_raw: &str, is_story: bool) -> &'static str {
+        match cad_raw.trim().to_ascii_lowercase().as_str() {
+            "일일" | "일간" | "daily" => "daily",
+            "주간" | "weekly" => "weekly",
+            "월간" | "monthly" => "monthly",
+            "스토리" | "메인" | "story" | "main" => "story",
+            "탐험" | "exploration" => {
+                if is_story {
+                    "story"
+                } else {
+                    "exploration"
+                }
+            }
+            "서브" | "보조" | "side" => "side",
+            _ => {
+                if is_story {
+                    "story"
+                } else {
+                    "repeatable"
+                }
+            }
+        }
+    }
+
+    pub fn cadence_for_lang(&self, cad_raw: &str, lang: &str) -> String {
+        let l = crate::game_pack::normalize_ui_language(lang);
+        let c = cad_raw.trim();
+        if l == "ko" {
+            return c.to_string();
+        }
+        for tbl in [
+            self.bundle.quest_chains.get("cadence_i18n"),
+            self.bundle.i18n_dictionary.get("cadences"),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            if let Some(obj) = tbl.get(c) {
+                if let Some(s) = obj
+                    .get(l)
+                    .or_else(|| obj.get("en"))
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.trim().is_empty())
+                {
+                    return s.trim().to_string();
+                }
+            }
+        }
+        match (c, l) {
+            ("스토리" | "메인" | "story" | "main", "zh") => "主线".into(),
+            ("스토리" | "메인" | "story" | "main", "ja") => "ストーリー".into(),
+            ("스토리" | "메인" | "story" | "main", _) => "Story".into(),
+            ("일일" | "일간" | "daily", "zh") => "每日".into(),
+            ("일일" | "일간" | "daily", "ja") => "デイリー".into(),
+            ("일일" | "일간" | "daily", _) => "Daily".into(),
+            ("주간" | "weekly", "zh") => "每周".into(),
+            ("주간" | "weekly", "ja") => "ウィークリー".into(),
+            ("주간" | "weekly", _) => "Weekly".into(),
+            ("월간" | "monthly", "zh") => "每月".into(),
+            ("월간" | "monthly", "ja") => "マンスリー".into(),
+            ("월간" | "monthly", _) => "Monthly".into(),
+            ("탐험" | "exploration", "zh" | "ja") => "探索".into(),
+            ("탐험" | "exploration", _) => "Exploration".into(),
+            ("반복" | "repeatable", "zh") => "重复".into(),
+            ("반복" | "repeatable", "ja") => "反復".into(),
+            ("반복" | "repeatable", _) => "Repeatable".into(),
+            ("기타" | "other", "zh") => "其他".into(),
+            ("기타" | "other", "ja") => "その他".into(),
+            ("기타" | "other", _) => "Other".into(),
+            _ => c.to_string(),
+        }
+    }
+
+    pub fn quest_tip_for_lang(
+        &self,
+        qid: &str,
+        title_en: &str,
+        fallback_ko: &str,
+        lang: &str,
+    ) -> String {
+        let l = crate::game_pack::normalize_ui_language(lang);
+        if l == "ko" {
+            return fallback_ko.to_string();
+        }
+        if let Some(obj) = self
+            .bundle
+            .quest_tips
+            .get("tips_i18n")
+            .and_then(|m| m.get(qid))
+        {
+            if let Some(s) = obj
+                .get(l)
+                .or_else(|| obj.get("en"))
+                .and_then(Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+            {
+                return s.trim().to_string();
+            }
+        }
+        let ten = title_en.trim();
+        if !ten.is_empty() {
+            if let Some(obj) = self
+                .bundle
+                .quest_tips
+                .get("tips_by_title_en")
+                .and_then(|m| m.get(ten))
+            {
+                if let Some(s) = obj
+                    .get(l)
+                    .or_else(|| obj.get("en"))
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.trim().is_empty())
+                {
+                    return s.trim().to_string();
+                }
+            }
+        }
+        if !str_contains_hangul(fallback_ko) {
+            fallback_ko.to_string()
+        } else {
+            String::new()
+        }
+    }
+
+    pub fn quest_title_for_id_and_lang(&self, qid: &str, lang: &str) -> String {
+        let l = crate::game_pack::normalize_ui_language(lang);
+        let q_trim = qid.trim();
+        if q_trim.is_empty() {
+            return String::new();
+        }
+        let bare = {
+            let mut s = q_trim;
+            if let (Some(0), Some(end)) = (s.find('['), s.find(']')) {
+                s = s[end + 1..].trim();
+            }
+            if let Some(dot) = s.find('·') {
+                let after = s[dot + '·'.len_utf8()..].trim();
+                if !after.is_empty() {
+                    s = after;
+                }
+            }
+            s
+        };
+        if l == "ko" {
+            return bare.to_string();
+        }
+        let bare_norm = normalize_lookup_key(bare);
+        if let Some(chains) = self
+            .bundle
+            .quest_chains
+            .get("raw_chains")
+            .and_then(Value::as_array)
+        {
+            for ch in chains {
+                let cq = ch.get("quest_id").and_then(Value::as_str).unwrap_or("");
+                let tko = ch.get("title_ko_patch").and_then(Value::as_str).unwrap_or("");
+                let ten = ch.get("title_en").and_then(Value::as_str).unwrap_or("");
+                if cq == q_trim
+                    || (!bare_norm.is_empty()
+                        && (normalize_lookup_key(tko) == bare_norm
+                            || normalize_lookup_key(ten) == bare_norm))
+                {
+                    let picked = Self::pick_json_lang_str(ch, "title", l);
+                    if !picked.is_empty() {
+                        return picked.to_string();
+                    }
+                }
+            }
+        }
+        if let Some(pins) = self
+            .bundle
+            .map_guides
+            .get("quest_map_pins")
+            .and_then(Value::as_array)
+        {
+            for p in pins {
+                let pq = p.get("quest_id").and_then(Value::as_str).unwrap_or("");
+                let tko = p.get("title_ko").and_then(Value::as_str).unwrap_or("");
+                let ten = p.get("title_en").and_then(Value::as_str).unwrap_or("");
+                if pq == q_trim
+                    || (!bare_norm.is_empty()
+                        && (normalize_lookup_key(tko) == bare_norm
+                            || normalize_lookup_key(ten) == bare_norm))
+                {
+                    let picked = Self::pick_json_lang_str(p, "title", l);
+                    if !picked.is_empty() {
+                        return picked.to_string();
+                    }
+                }
+            }
+        }
+        if let Some(entries) = self
+            .bundle
+            .i18n_dictionary
+            .get("entries")
+            .and_then(Value::as_array)
+        {
+            for e in entries {
+                if e.get("entity_type").and_then(Value::as_str) == Some("quest") {
+                    let cid = e.get("canonical_id").and_then(Value::as_str).unwrap_or("");
+                    let eko = e.get("ko").and_then(Value::as_str).unwrap_or("");
+                    if cid == q_trim || (!bare_norm.is_empty() && normalize_lookup_key(eko) == bare_norm) {
+                        if let Some(s) = e
+                            .get(l)
+                            .or_else(|| e.get("en"))
+                            .and_then(Value::as_str)
+                            .filter(|s| !s.trim().is_empty())
+                        {
+                            return s.trim().to_string();
+                        }
+                    }
+                }
+            }
+        }
+        if let (_, Some(en_part), _) = split_bilingual_smart_rust(bare) {
+            if !en_part.is_empty() {
+                return en_part;
+            }
+        }
+        bare.to_string()
+    }
+
+    pub fn map_name_for_lang(&self, map_id: &str, lang: &str) -> String {
+        let l = crate::game_pack::normalize_ui_language(lang);
+        let mid = map_id.trim().to_lowercase();
+        if let Some(mobj) = self
+            .bundle
+            .i18n_dictionary
+            .get("maps")
+            .and_then(|m| m.get(&mid))
+        {
+            if let Some(s) = mobj
+                .get(l)
+                .or_else(|| mobj.get(if l == "ko" { "ko" } else { "en" }))
+                .and_then(Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+            {
+                return s.trim().to_string();
+            }
+        }
+        if let Some(mobj) = self
+            .bundle
+            .map_guides
+            .get("expedition_maps")
+            .and_then(|m| m.get(&mid))
+        {
+            let picked = Self::pick_json_lang_str(mobj, "name", l);
+            if !picked.is_empty() {
+                return picked.to_string();
+            }
+        }
+        self.declared_maps()
+            .into_iter()
+            .find(|(id, _, _)| id == &mid)
+            .map(|(_, ko, en)| {
+                if l == "ko" {
+                    ko
+                } else if !en.is_empty() {
+                    en
+                } else {
+                    ko
+                }
+            })
+            .unwrap_or_else(|| map_id.to_string())
+    }
+
+    pub fn drop_source_name_for_lang(
+        &self,
+        kind: &str,
+        slug: &str,
+        sko: &str,
+        sen: &str,
+        lang: &str,
+    ) -> String {
+        let l = crate::game_pack::normalize_ui_language(lang);
+        if l == "ko" {
+            return if !sko.trim().is_empty() {
+                sko.trim().to_string()
+            } else {
+                sen.trim().to_string()
+            };
+        }
+        if let Some(tbl) = self.bundle.item_locations.get("source_i18n") {
+            let composite = format!("{}|{}|{}", kind.trim(), slug.trim(), sen.trim());
+            for k in [composite.as_str(), slug.trim(), sko.trim()] {
+                if k.is_empty() {
+                    continue;
+                }
+                if let Some(obj) = tbl.get(k) {
+                    if let Some(s) = obj
+                        .get(l)
+                        .or_else(|| obj.get("en"))
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.trim().is_empty())
+                    {
+                        return s.trim().to_string();
+                    }
+                }
+            }
+        }
+        if !sen.trim().is_empty() {
+            sen.trim().to_string()
+        } else if !str_contains_hangul(sko) && !sko.trim().is_empty() {
+            sko.trim().to_string()
+        } else {
+            slug.trim().to_string()
+        }
+    }
+
+    pub fn localize_evaluation_quests(&self, ev: &ItemEvaluation, lang: &str) -> ItemEvaluation {
+        let l = crate::game_pack::normalize_ui_language(lang);
+        if l == "ko" {
+            return ev.clone();
+        }
+        let mut out = ev.clone();
+        for aq in &mut out.active_quests {
+            let loc_t = self.quest_title_for_id_and_lang(&aq.quest_id, l);
+            if !loc_t.is_empty() {
+                aq.title_ko = loc_t;
+            }
+        }
+        for fq in &mut out.future_quests {
+            let loc_t = self.quest_title_for_id_and_lang(fq, l);
+            if !loc_t.is_empty() {
+                *fq = loc_t;
+            }
+        }
+        out
+    }
+
     pub fn build_briefing_json(&self) -> Value {
         let prof = self.active_profile();
         let pid = prof.profile_id;
-        let evals = self.evaluate_all_items();
+        let evals = self.evaluate_all_items_arc();
+        let alias_to_canon = self.quest_alias_to_canonical_arc();
 
-        let mut active_quests: Vec<String> = Vec::new();
+        let mut raw_quest_status: HashMap<String, String> = HashMap::new();
+        let mut active_quests_raw: Vec<String> = Vec::new();
         if let Ok(mut stmt) = self.conn.prepare(
-            "SELECT quest_id FROM HA_UserQuestProgress WHERE profile_id=?1 AND status IN ('in_progress', 'pinned') ORDER BY updated_at DESC",
+            "SELECT quest_id, status FROM HA_UserQuestProgress WHERE profile_id=?1 ORDER BY updated_at DESC",
         ) {
-            if let Ok(rows) = stmt.query_map(params![pid], |r| r.get::<_, String>(0)) {
-                active_quests.extend(rows.flatten());
+            if let Ok(rows) = stmt.query_map(params![pid], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+            }) {
+                for (qid, st) in rows.flatten() {
+                    let canon = alias_to_canon
+                        .get(&normalize_lookup_key(&qid))
+                        .cloned()
+                        .unwrap_or_else(|| qid.clone());
+                    raw_quest_status.insert(canon.clone(), st.clone());
+                    if matches!(
+                        st.as_str(),
+                        "in_progress" | "pinned" | "satisfied" | "ready_to_turn_in"
+                    ) && !active_quests_raw.contains(&canon)
+                    {
+                        active_quests_raw.push(canon);
+                    }
+                }
             }
         }
+        let passed_preds = self.compute_passed_predecessors(&raw_quest_status);
+        let active_quests: Vec<String> = active_quests_raw
+            .into_iter()
+            .filter(|q| !passed_preds.contains(q))
+            .collect();
         let active_daily_count = active_quests
             .iter()
             .filter(|q| q.starts_with("[일간]"))
             .count();
 
+        let ui_lang = self.ui_language();
         let tips_obj = self
             .bundle
             .quest_tips
@@ -3920,16 +5924,27 @@ impl NativeStore {
             .filter_map(|e| {
                 let it = self.get_item_by_id(&e.item_id)?;
                 let kind = eval_tier_to_ui_kind(&e.tier);
+                let disp = it.name_for_lang(&ui_lang);
+                let badge_txt = match ui_lang.as_str() {
+                    "en" => format!("Need +{}", e.active_quest_missing),
+                    "zh" => format!("还缺 +{}", e.active_quest_missing),
+                    "ja" => format!("不足 +{}", e.active_quest_missing),
+                    _ => format!("부족 +{}", e.active_quest_missing),
+                };
                 Some(json!({
                     "item_id": it.id,
-                    "name_ko": if it.ko.is_empty() { &it.en } else { &it.ko },
+                    "name": disp,
+                    "name_ko": if ui_lang == "ko" { if it.ko.is_empty() { &it.en } else { &it.ko } } else { disp },
+                    "name_en": it.en,
+                    "name_zh": it.zh,
+                    "name_ja": it.ja,
                     "missing_qty": e.active_quest_missing,
                     "additional_needed": e.active_quest_missing,
                     "required_qty": e.active_quest_required,
                     "stash_qty": e.stash_qty,
                     "bag_qty": e.bag_qty,
                     "kind": kind,
-                    "badge": format!("부족 +{}", e.active_quest_missing),
+                    "badge": badge_txt,
                     "color_hex": e.color_hex,
                 }))
             })
@@ -3951,18 +5966,17 @@ impl NativeStore {
 
         let mut map_cards = Vec::new();
         let mut unique_map_quests: HashSet<String> = HashSet::new();
+        let first_mid = maps_meta
+            .first()
+            .map(|m| m.0.clone())
+            .unwrap_or_else(|| self.active_map_id.clone());
         let mut best_map = (
-            maps_meta
-                .first()
-                .map(|m| m.0.clone())
-                .unwrap_or_else(|| self.active_map_id.clone()),
-            maps_meta
-                .first()
-                .map(|m| m.1.clone())
-                .unwrap_or_else(|| self.spec.display_name.clone()),
+            first_mid.clone(),
+            self.map_name_for_lang(&first_mid, &ui_lang),
             0usize,
         );
         for (mid, mko, men) in &maps_meta {
+            let m_disp = self.map_name_for_lang(mid, &ui_lang);
             let mut m_quest_ids = Vec::new();
             let mut m_quest_objs = Vec::new();
             if let Some(pins) = pins_arr {
@@ -3985,37 +5999,56 @@ impl NativeStore {
                         } else {
                             "메인"
                         };
-                        let tip = p
+                        let t_en = p.get("title_en").and_then(Value::as_str).unwrap_or("");
+                        let t_disp = Self::pick_json_lang_str(p, "title", &ui_lang);
+                        let giver_ko = p.get("giver").and_then(Value::as_str).unwrap_or("");
+                        let giver_disp = self.giver_for_lang(giver_ko, &ui_lang);
+                        let cad_disp = self.cadence_for_lang(cadence, &ui_lang);
+                        let lm_disp = Self::pick_json_lang_str(p, "landmark", &ui_lang);
+                        let sum_disp = Self::pick_json_lang_str(p, "summary", &ui_lang);
+                        let tip_ko = p
                             .get("tip_ko")
                             .and_then(Value::as_str)
                             .filter(|s| !s.is_empty())
                             .or_else(|| tips_obj.and_then(|m| m.get(qid)).and_then(Value::as_str))
                             .unwrap_or("");
+                        let tip_disp = self.quest_tip_for_lang(qid, t_en, tip_ko, &ui_lang);
                         let pin_id = p
                             .get("pin_id")
                             .and_then(Value::as_str)
                             .map(String::from)
                             .unwrap_or_else(|| format!("{mid}:{qid}#{p_idx}"));
+                        let title_eff = if t_disp.is_empty() { qid } else { t_disp };
                         m_quest_objs.push(json!({
                             "quest_id": qid,
                             "pin_id": pin_id,
-                            "title_ko": p.get("title_ko").and_then(Value::as_str).unwrap_or(qid),
-                            "giver": p.get("giver").and_then(Value::as_str).unwrap_or(""),
-                            "cadence": cadence,
-                            "landmark_ko": p.get("landmark_ko").and_then(Value::as_str).unwrap_or(""),
-                            "summary_ko": p.get("summary_ko").and_then(Value::as_str).unwrap_or(""),
-                            "tip_ko": tip,
+                            "title": title_eff,
+                            "title_ko": title_eff,
+                            "title_en": t_en,
+                            "giver": giver_disp,
+                            "giver_ko": giver_ko,
+                            "cadence": cad_disp,
+                            "cadence_ko": cadence,
+                            "cadence_code": Self::canonical_cadence_code(cadence, false),
+                            "cadence_display": cad_disp,
+                            "landmark": lm_disp,
+                            "landmark_ko": lm_disp,
+                            "summary": sum_disp,
+                            "summary_ko": sum_disp,
+                            "tip": tip_disp,
+                            "tip_ko": tip_disp,
                             "stock_lines": [],
                         }));
                     }
                 }
             }
             if m_quest_objs.len() > best_map.2 {
-                best_map = (mid.clone(), mko.clone(), m_quest_objs.len());
+                best_map = (mid.clone(), m_disp.clone(), m_quest_objs.len());
             }
             map_cards.push(json!({
                 "map_id": mid,
-                "name_ko": mko,
+                "name": m_disp,
+                "name_ko": if ui_lang == "ko" { mko.as_str() } else { m_disp.as_str() },
                 "name_en": men,
                 "active_quest_count": m_quest_objs.len(),
                 "active_quests": m_quest_ids,
@@ -4028,9 +6061,19 @@ impl NativeStore {
         }
 
         let rec_reason = if best_map.2 > 0 {
-            format!("진행 중 의뢰 {}건이 집중된 추천 원정 지역", best_map.2)
+            match ui_lang.as_str() {
+                "en" => format!("Recommended expedition zone with {} active quests concentrated", best_map.2),
+                "zh" => format!("集中了 {} 项进行中任务的推荐出击区域", best_map.2),
+                "ja" => format!("進行中の依頼 {} 件が集中している推奨遠征地域", best_map.2),
+                _ => format!("진행 중 의뢰 {}건이 집중된 추천 원정 지역", best_map.2),
+            }
         } else {
-            "진행 중 의뢰 선택 대기 (퀘스트 & 지도 탭에서 의뢰 상태를 선택하세요)".to_string()
+            match ui_lang.as_str() {
+                "en" => "Awaiting active quests (sync via F5 or select quests in Quests & Map)".to_string(),
+                "zh" => "等待选择进行中任务（按 F5 同步或在“任务与地图”中选择状态）".to_string(),
+                "ja" => "進行中の依頼待機中（F5同期または「クエスト＆マップ」で状態を選択）".to_string(),
+                _ => "진행 중 의뢰 선택 대기 (퀘스트 & 지도 탭에서 의뢰 상태를 선택하세요)".to_string(),
+            }
         };
 
         json!({
@@ -4043,6 +6086,7 @@ impl NativeStore {
             "recommended_reason": rec_reason,
             "recommended_map": {
                 "map_id": best_map.0,
+                "name": best_map.1,
                 "name_ko": best_map.1,
                 "active_quest_count": best_map.2,
                 "reason": rec_reason,
@@ -4053,20 +6097,158 @@ impl NativeStore {
         })
     }
 
-    fn serialize_item_row_json(&self, it: &CatalogItem, ev: &ItemEvaluation) -> Value {
-        let decision = build_item_decision_json(ev);
+    pub fn describe_item_price_source(&self, it: &CatalogItem, ev: &ItemEvaluation) -> Value {
+        let ctx = self.load_eval_context_arc();
+        let ui_lang = self.ui_language();
+        self.describe_item_price_source_with_ctx(it, ev, &ctx, &ui_lang)
+    }
+
+    fn describe_item_price_source_with_ctx(
+        &self,
+        it: &CatalogItem,
+        ev: &ItemEvaluation,
+        ctx: &EvalSharedContext,
+        ui_lang: &str,
+    ) -> Value {
+        let recorded = ctx.trader_map.get(&it.id).cloned();
+        let mut rep_best: Option<(String, i64, bool)> = None;
+        if it.price > 0 && !ctx.active_rep_traders.is_empty() {
+            for (tr_lbl, mult, accepted_cats, spec_cats) in &ctx.active_rep_traders {
+                if accepted_cats.is_empty()
+                    || accepted_cats
+                        .iter()
+                        .any(|c| c.eq_ignore_ascii_case(&it.category))
+                {
+                    let rep_p = ((it.price as f64) * (*mult)).round() as i64;
+                    if rep_p <= it.price {
+                        continue;
+                    }
+                    let is_spec = !it.category.is_empty()
+                        && spec_cats
+                            .iter()
+                            .any(|c| c.eq_ignore_ascii_case(&it.category));
+                    let replace = match rep_best {
+                        None => true,
+                        Some((_, prev_p, prev_spec)) => {
+                            rep_p > prev_p || (rep_p == prev_p && is_spec && !prev_spec)
+                        }
+                    };
+                    if replace {
+                        rep_best = Some((tr_lbl.clone(), rep_p, is_spec));
+                    }
+                }
+            }
+        }
+        let rep_pair = rep_best.map(|(lbl, p, _)| (lbl, p));
+
+        let src = if ev.best_trader.is_empty() {
+            "catalog_base"
+        } else if rep_pair
+            .as_ref()
+            .is_some_and(|(_, rp)| recorded.as_ref().map_or(true, |(_, qp)| *rp > *qp))
+        {
+            "reputation_estimate"
+        } else {
+            "recorded_quote"
+        };
+
+        let src_lbl = match (src, ui_lang) {
+            ("recorded_quote", "en") => "Recorded Quote",
+            ("recorded_quote", "zh") => "实录收购价",
+            ("recorded_quote", "ja") => "記録買取価",
+            ("recorded_quote", _) => "기록 매입가",
+            ("reputation_estimate", "en") => "Rep. Est. Payout",
+            ("reputation_estimate", "zh") => "声望预估价",
+            ("reputation_estimate", "ja") => "評判基準予想価",
+            ("reputation_estimate", _) => "평판 기준 예상가",
+            (_, "en") => "Catalog Base",
+            (_, "zh") => "基础原价",
+            (_, "ja") => "基本基準価",
+            (_, _) => "기본 기준가",
+        };
+
+        json!({
+            "price_source": src,
+            "price_source_label": src_lbl,
+            "recorded_quote_trader": recorded.as_ref().map(|(t, _)| t.clone()),
+            "recorded_quote_price": recorded.as_ref().map(|(_, p)| *p),
+            "recorded_quote_price_formatted": recorded
+                .as_ref()
+                .map(|(_, p)| self.spec.format_currency_lang(*p, ui_lang)),
+            "reputation_expected_trader": rep_pair.as_ref().map(|(t, _)| t.clone()),
+            "reputation_expected_price": rep_pair.as_ref().map(|(_, p)| *p),
+            "reputation_expected_price_formatted": rep_pair
+                .as_ref()
+                .map(|(_, p)| self.spec.format_currency_lang(*p, ui_lang)),
+        })
+    }
+
+    fn serialize_item_row_json(
+        &self,
+        it: &CatalogItem,
+        ev: &ItemEvaluation,
+        ctx: &EvalSharedContext,
+        ui_lang: &str,
+    ) -> Value {
+        let disp_name = it.name_for_lang(ui_lang);
+        let loc_ev_owned;
+        let loc_ev_ref: &ItemEvaluation = if ui_lang == "ko" {
+            ev
+        } else {
+            loc_ev_owned = self.localize_evaluation_quests(ev, ui_lang);
+            &loc_ev_owned
+        };
+        let decision = build_item_decision_json_lang(loc_ev_ref, disp_name, ui_lang);
+        let card_title = decision
+            .get("card_title")
+            .and_then(Value::as_str)
+            .unwrap_or(&ev.headline)
+            .to_string();
+        let card_detail = decision
+            .get("card_detail")
+            .and_then(Value::as_str)
+            .unwrap_or(&ev.action_label)
+            .to_string();
+        let badge_short = decision
+            .get("badge_short")
+            .and_then(Value::as_str)
+            .unwrap_or(&ev.badge_short)
+            .to_string();
         let vps = ev.unit_price.saturating_mul(it.stack.max(1));
-        let price_fmt = self.spec.format_currency(ev.unit_price);
-        let vps_fmt = self.spec.format_currency(vps);
+        let base_fmt = self.spec.format_currency_lang(it.price, ui_lang);
+        let price_fmt = if ev.unit_price == it.price {
+            base_fmt.clone()
+        } else {
+            self.spec.format_currency_lang(ev.unit_price, ui_lang)
+        };
+        let vps_fmt = if it.stack <= 1 {
+            price_fmt.clone()
+        } else {
+            self.spec.format_currency_lang(vps, ui_lang)
+        };
+        let psrc = self.describe_item_price_source_with_ctx(it, ev, ctx, ui_lang);
         json!({
             "id": it.id,
             "item_id": it.id,
+            "name": disp_name,
             "ko": if it.ko.is_empty() { &it.en } else { &it.ko },
             "en": it.en,
+            "zh": it.zh,
+            "ja": it.ja,
             "category": it.category,
             "rarity": it.rarity,
+            "base_price": it.price,
+            "base_price_formatted": base_fmt,
             "price": ev.unit_price,
             "price_formatted": price_fmt,
+            "price_source": psrc["price_source"],
+            "price_source_label": psrc["price_source_label"],
+            "recorded_quote_trader": psrc["recorded_quote_trader"],
+            "recorded_quote_price": psrc["recorded_quote_price"],
+            "recorded_quote_price_formatted": psrc["recorded_quote_price_formatted"],
+            "reputation_expected_trader": psrc["reputation_expected_trader"],
+            "reputation_expected_price": psrc["reputation_expected_price"],
+            "reputation_expected_price_formatted": psrc["reputation_expected_price_formatted"],
             "best_trader": if ev.best_trader.is_empty() { Value::Null } else { Value::String(ev.best_trader.clone()) },
             "best_trader_price_formatted": price_fmt,
             "value_per_slot": vps,
@@ -4081,10 +6263,10 @@ impl NativeStore {
             "locked": ev.locked,
             "personal_target": ev.personal_target,
             "tier": ev.tier,
-            "badge_short": ev.badge_short,
+            "badge_short": badge_short,
             "color_hex": ev.color_hex,
-            "headline": ev.headline,
-            "action_label": ev.action_label,
+            "headline": card_title,
+            "action_label": card_detail,
             "active_quest_missing": ev.active_quest_missing,
             "future_quest_missing": ev.future_quest_missing,
             "profession_material": ev.is_profession_needed,
@@ -4120,10 +6302,14 @@ impl NativeStore {
                 continue;
             }
             if has_q {
-                let matched_q = normalize_lookup_key(&it.ko).contains(&q_norm)
-                    || normalize_lookup_key(&it.en).contains(&q_norm)
-                    || normalize_lookup_key(&it.base_ko).contains(&q_norm)
-                    || it.id.to_ascii_lowercase().contains(&q_norm);
+                let matched_q = if !it.search_norm.is_empty() {
+                    it.search_norm.contains(&q_norm)
+                } else {
+                    normalize_lookup_key(&it.ko).contains(&q_norm)
+                        || normalize_lookup_key(&it.en).contains(&q_norm)
+                        || normalize_lookup_key(&it.base_ko).contains(&q_norm)
+                        || it.id.to_ascii_lowercase().contains(&q_norm)
+                };
                 if !matched_q {
                     continue;
                 }
@@ -4131,13 +6317,19 @@ impl NativeStore {
             text_matched.push(it);
         }
 
-        let ctx = self.load_eval_context();
+        let ui_lang = self.ui_language();
+        let evals_arc = self.evaluate_all_items_arc();
+        let ctx_arc = self.load_eval_context_arc();
         if !has_macro {
             let total = text_matched.len();
             let mut page_items = Vec::with_capacity(eff_limit.min(total.saturating_sub(offset)));
             for it in text_matched.into_iter().skip(offset).take(eff_limit) {
-                let ev = self.evaluate_single_item_with_ctx(it, &ctx);
-                page_items.push(self.serialize_item_row_json(it, &ev));
+                if let Some(ev) = evals_arc.get(&it.id) {
+                    page_items.push(self.serialize_item_row_json(it, ev, &ctx_arc, &ui_lang));
+                } else {
+                    let ev = self.evaluate_single_item_with_ctx(it, &ctx_arc);
+                    page_items.push(self.serialize_item_row_json(it, &ev, &ctx_arc, &ui_lang));
+                }
             }
             return json!({
                 "total": total,
@@ -4147,9 +6339,11 @@ impl NativeStore {
             });
         }
 
-        let mut macro_matched: Vec<(&CatalogItem, ItemEvaluation)> = Vec::new();
+        let mut macro_matched: Vec<(&CatalogItem, &ItemEvaluation)> = Vec::new();
         for it in text_matched {
-            let ev = self.evaluate_single_item_with_ctx(it, &ctx);
+            let Some(ev) = evals_arc.get(&it.id) else {
+                continue;
+            };
             let keep = match mac.as_str() {
                 "NEEDED" => ev.active_quest_missing > 0 || ev.active_quest_unknown,
                 "FUTURE" => ev.future_quest_missing > 0,
@@ -4164,7 +6358,7 @@ impl NativeStore {
         let total = macro_matched.len();
         let mut page_items = Vec::with_capacity(eff_limit.min(total.saturating_sub(offset)));
         for (it, ev) in macro_matched.into_iter().skip(offset).take(eff_limit) {
-            page_items.push(self.serialize_item_row_json(it, &ev));
+            page_items.push(self.serialize_item_row_json(it, ev, &ctx_arc, &ui_lang));
         }
         json!({
             "total": total,
@@ -4180,6 +6374,7 @@ impl NativeStore {
 
         let mut active_set = HashSet::new();
         let mut completed_set = HashSet::new();
+        let mut raw_status_map: HashMap<String, String> = HashMap::new();
         if let Ok(mut stmt) = self.conn.prepare(
             "SELECT quest_id, status FROM HA_UserQuestProgress WHERE profile_id=?1",
         ) {
@@ -4187,13 +6382,22 @@ impl NativeStore {
                 Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
             }) {
                 for (qid, st) in rows.flatten() {
-                    if matches!(st.as_str(), "in_progress" | "pinned") {
+                    raw_status_map.insert(qid.clone(), st.clone());
+                    if matches!(
+                        st.as_str(),
+                        "in_progress" | "pinned" | "satisfied" | "ready_to_turn_in"
+                    ) {
                         active_set.insert(qid);
                     } else if matches!(st.as_str(), "completed" | "excluded") {
                         completed_set.insert(qid);
                     }
                 }
             }
+        }
+        let passed_preds = self.compute_passed_predecessors(&raw_status_map);
+        for pq in passed_preds {
+            active_set.remove(&pq);
+            completed_set.insert(pq);
         }
 
         // Load user 1-click pin coordinate overrides (`HA_MapBookmark` where `related_quest_id != ''`)
@@ -4303,6 +6507,7 @@ impl NativeStore {
             false
         };
 
+        let ui_lang = self.ui_language();
         let mut pins_out = Vec::new();
         let raw_pins = self
             .bundle
@@ -4353,6 +6558,7 @@ impl NativeStore {
                 } else {
                     "반복"
                 };
+                let cadence_disp = self.cadence_for_lang(cadence_ko, &ui_lang);
                 let pin_kind = if is_story { "story" } else { "repeatable" };
                 let color_hex = if is_story { "#53F291" } else { "#53B4FF" };
 
@@ -4373,6 +6579,7 @@ impl NativeStore {
                     .and_then(Value::as_str)
                     .unwrap_or("")
                     .to_string();
+                let mut lm_disp = Self::pick_json_lang_str(p, "landmark", &ui_lang).to_string();
                 if let Some((ox, oy, olbl)) = pin_overrides
                     .get(&pin_id)
                     .or_else(|| pin_overrides.get(qid))
@@ -4382,25 +6589,59 @@ impl NativeStore {
                     precision = "user_bookmark".into();
                     if !olbl.trim().is_empty() && !lm_ko.contains("보정") {
                         lm_ko = format!("{} (내 보정 좌표)", olbl.trim());
+                        lm_disp = match ui_lang.as_str() {
+                            "en" => format!("{} (Calibrated)", olbl.trim()),
+                            "zh" => format!("{}（已校准坐标）", olbl.trim()),
+                            "ja" => format!("{}（補正座標）", olbl.trim()),
+                            _ => lm_ko.clone(),
+                        };
                     }
                 }
+                let t_ko = p.get("title_ko").and_then(Value::as_str).unwrap_or(qid);
+                let t_en = p.get("title_en").and_then(Value::as_str).unwrap_or("");
+                let t_zh = p.get("title_zh").and_then(Value::as_str).unwrap_or("");
+                let t_ja = p.get("title_ja").and_then(Value::as_str).unwrap_or("");
+                let t_disp = {
+                    let s = Self::pick_json_lang_str(p, "title", &ui_lang);
+                    if s.is_empty() { t_ko } else { s }
+                };
+                let giver_ko = p.get("giver").and_then(Value::as_str).unwrap_or("");
+                let giver_disp = self.giver_for_lang(giver_ko, &ui_lang);
+                let sum_ko = p.get("summary_ko").and_then(Value::as_str).unwrap_or("");
+                let sum_disp = Self::pick_json_lang_str(p, "summary", &ui_lang);
                 pins_out.push(json!({
                     "pin_id": pin_id,
                     "quest_id": qid,
-                    "title_ko": p.get("title_ko").and_then(Value::as_str).unwrap_or(qid),
-                    "title_en": p.get("title_en").and_then(Value::as_str).unwrap_or(""),
-                    "giver": p.get("giver").and_then(Value::as_str).unwrap_or(""),
+                    "title": t_disp,
+                    "title_ko": t_ko,
+                    "title_en": t_en,
+                    "title_zh": t_zh,
+                    "title_ja": t_ja,
+                    "giver": giver_disp,
+                    "giver_ko": giver_ko,
+                    "giver_display": giver_disp,
                     "status": if is_act { "in_progress" } else { "reference_candidate" },
                     "is_active": is_act,
-                    "cadence": cadence_ko,
+                    "cadence": cadence_disp,
+                    "cadence_ko": cadence_ko,
+                    "cadence_code": Self::canonical_cadence_code(cadence_ko, is_story),
+                    "cadence_display": cadence_disp,
                     "pin_kind": pin_kind,
                     "is_repeatable": !is_story,
                     "color_hex": color_hex,
                     "nx": nx,
                     "ny": ny,
                     "precision": precision,
+                    "landmark": lm_disp,
                     "landmark_ko": lm_ko,
-                    "summary_ko": p.get("summary_ko").and_then(Value::as_str).unwrap_or(""),
+                    "landmark_en": p.get("landmark_en").and_then(Value::as_str).unwrap_or(""),
+                    "landmark_zh": p.get("landmark_zh").and_then(Value::as_str).unwrap_or(""),
+                    "landmark_ja": p.get("landmark_ja").and_then(Value::as_str).unwrap_or(""),
+                    "summary": sum_disp,
+                    "summary_ko": sum_ko,
+                    "summary_en": p.get("summary_en").and_then(Value::as_str).unwrap_or(""),
+                    "summary_zh": p.get("summary_zh").and_then(Value::as_str).unwrap_or(""),
+                    "summary_ja": p.get("summary_ja").and_then(Value::as_str).unwrap_or(""),
                 }));
             }
         }
@@ -4416,7 +6657,11 @@ impl NativeStore {
                 let cat: String = r.get(1)?;
                 let raw_col: String = r.get(3)?;
                 // User's personal pings/bookmarks use Red (`#FF4757`) so they never collide with Blue repeatable quests!
-                let col = if matches!(cat.as_str(), "bookmark" | "landmark" | "ping" | "")
+                let col = if matches!(cat.as_str(), "gathering" | "herb" | "ore" | "resource")
+                    && (raw_col.is_empty() || raw_col.eq_ignore_ascii_case("#FF4757"))
+                {
+                    "#2DD4BF".to_string()
+                } else if matches!(cat.as_str(), "bookmark" | "landmark" | "ping" | "")
                     && (raw_col.is_empty() || raw_col.eq_ignore_ascii_case("#38BDF8"))
                 {
                     "#FF4757".to_string()
@@ -4426,6 +6671,7 @@ impl NativeStore {
                     raw_col
                 };
                 let sym = match cat.as_str() {
+                    "gathering" | "herb" | "ore" | "resource" => "❖",
                     "extract" => "▲",
                     "container" | "loot" => "◆",
                     "key" => "✦",
@@ -4470,21 +6716,83 @@ impl NativeStore {
             .find(|(id, _, _)| id == &mid)
             .map(|(_, ko, en)| (ko, en))
             .unwrap_or_else(|| (mid.clone(), mid.clone()));
+        let map_name_disp = self.map_name_for_lang(&mid, &ui_lang);
 
         let dg_entry = self
             .bundle
             .dungeon_maps
             .get("maps")
             .and_then(|m| m.get(&mid));
-        let dungeons_val = dg_entry
-            .and_then(|d| d.get("dungeons"))
-            .cloned()
-            .unwrap_or_else(|| json!([]));
-        let mut floors_val = dg_entry
-            .and_then(|d| d.get("floors"))
-            .cloned()
-            .unwrap_or_else(|| json!([]));
+        let dg_sig_len = dg_entry
+            .and_then(|d| d.get("tactical_pins"))
+            .and_then(Value::as_array)
+            .map_or(0, Vec::len);
+        let static_key = (mid.clone(), ui_lang.clone(), dg_sig_len);
+        let static_arc = {
+            let hit = self
+                .dungeon_static_cache
+                .lock()
+                .ok()
+                .and_then(|g| g.get(&static_key).cloned());
+            if let Some(found) = hit {
+                found
+            } else {
+                let mut d_val = dg_entry
+                    .and_then(|d| d.get("dungeons"))
+                    .cloned()
+                    .unwrap_or_else(|| json!([]));
+                if let Some(darr) = d_val.as_array_mut() {
+                    for dg in darr.iter_mut() {
+                        let dn = Self::pick_json_lang_str(dg, "name", &ui_lang).to_string();
+                        if let Some(obj) = dg.as_object_mut() {
+                            obj.insert("display_name".into(), json!(dn));
+                        }
+                    }
+                }
+                let mut f_val = dg_entry
+                    .and_then(|d| d.get("floors"))
+                    .cloned()
+                    .unwrap_or_else(|| json!([]));
+                if let Some(farr) = f_val.as_array_mut() {
+                    for fl in farr.iter_mut() {
+                        let fl_disp = Self::pick_json_lang_str(fl, "name", &ui_lang).to_string();
+                        let dg_disp =
+                            Self::pick_json_lang_str(fl, "dungeon_name", &ui_lang).to_string();
+                        if let Some(obj) = fl.as_object_mut() {
+                            obj.insert("display_name".into(), json!(fl_disp));
+                            obj.insert("dungeon_display_name".into(), json!(dg_disp));
+                        }
+                    }
+                }
+                let mut tp_val = dg_entry
+                    .and_then(|d| d.get("tactical_pins"))
+                    .cloned()
+                    .unwrap_or_else(|| json!([]));
+                if let Some(tarr) = tp_val.as_array_mut() {
+                    for tp in tarr.iter_mut() {
+                        let dn = Self::pick_json_lang_str(tp, "name", &ui_lang).to_string();
+                        let rk =
+                            Self::pick_json_lang_str(tp, "required_key", &ui_lang).to_string();
+                        let nt = Self::pick_json_lang_str(tp, "note", &ui_lang).to_string();
+                        if let Some(obj) = tp.as_object_mut() {
+                            obj.insert("display_name".into(), json!(dn));
+                            obj.insert("required_key".into(), json!(rk));
+                            obj.insert("note".into(), json!(nt));
+                        }
+                    }
+                }
+                let built = Arc::new((d_val, f_val, tp_val));
+                if let Ok(mut g) = self.dungeon_static_cache.lock() {
+                    g.insert(static_key, Arc::clone(&built));
+                }
+                built
+            }
+        };
+        let dungeons_val = static_arc.0.clone();
+        let mut floors_val = static_arc.1.clone();
+        let dungeon_tactical_pins = static_arc.2.clone();
         if let Some(farr) = floors_val.as_array_mut() {
+            let v_guard = verified_dungeon_tiles_map().lock().ok();
             for fl in farr.iter_mut() {
                 let fid = fl
                     .get("floor_id")
@@ -4503,6 +6811,7 @@ impl NativeStore {
                         );
                     }
                     // Inject same-origin CSP-safe local caching proxy URL & offline cache progress
+                    // without performing WebP pixel decoding inside `store.lock()`!
                     if let Some(ov) = obj.get_mut("tile_overlay").and_then(Value::as_object_mut) {
                         let z = ov.get("zoom").and_then(Value::as_i64).unwrap_or(4);
                         let tile_arr = ov
@@ -4511,6 +6820,9 @@ impl NativeStore {
                             .cloned()
                             .unwrap_or_default();
                         let total_tiles = tile_arr.len();
+                        let mut existing_tile_files = 0usize;
+                        let mut verified_tiles = 0usize;
+                        let mut corrupt_tiles = 0usize;
                         let mut cached_tiles = 0usize;
                         let cache_dir = self.dungeon_tile_cache_dir(&mid, &fid);
                         for t in &tile_arr {
@@ -4518,8 +6830,36 @@ impl NativeStore {
                                 if pair.len() >= 2 {
                                     let tx = pair[0].as_i64().unwrap_or(-1);
                                     let ty = pair[1].as_i64().unwrap_or(-1);
-                                    if cache_dir.join(format!("{z}_{tx}_{ty}.webp")).is_file() {
-                                        cached_tiles += 1;
+                                    let tp = cache_dir.join(format!("{z}_{tx}_{ty}.webp"));
+                                    if let Ok(meta) = fs::metadata(&tp) {
+                                        if meta.is_file() {
+                                            existing_tile_files += 1;
+                                            let len = meta.len();
+                                            let mtime = meta.modified().ok();
+                                            let verdict = v_guard
+                                                .as_ref()
+                                                .and_then(|g| g.get(&tp))
+                                                .and_then(|&(c_len, c_mt, c_ok)| {
+                                                    (c_len == len && c_mt == mtime)
+                                                        .then_some(c_ok)
+                                                });
+                                            match verdict {
+                                                Some(true) => {
+                                                    verified_tiles += 1;
+                                                    cached_tiles += 1;
+                                                }
+                                                Some(false) => {
+                                                    corrupt_tiles += 1;
+                                                }
+                                                None => {
+                                                    if (30..=4 * 1024 * 1024).contains(&len) {
+                                                        cached_tiles += 1;
+                                                    } else {
+                                                        corrupt_tiles += 1;
+                                                    }
+                                                }
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -4531,33 +6871,65 @@ impl NativeStore {
                             )),
                         );
                         ov.insert("cached_tiles".into(), json!(cached_tiles));
+                        ov.insert("verified_tiles".into(), json!(verified_tiles));
+                        ov.insert("existing_tile_files".into(), json!(existing_tile_files));
+                        ov.insert("corrupt_tiles".into(), json!(corrupt_tiles));
                         ov.insert("total_tiles".into(), json!(total_tiles));
                     }
                 }
             }
         }
-        let dungeon_tactical_pins = dg_entry
-            .and_then(|d| d.get("tactical_pins"))
-            .cloned()
-            .unwrap_or_else(|| json!([]));
+        let (ingame_nodes_cfg, ingame_nodes) =
+            self.build_ingame_map_nodes_for_map(&mid, &dungeon_tactical_pins);
+
+        let bm_cats = match ui_lang.as_str() {
+            "en" => json!([
+                {"key": "bookmark", "label": "My Ping · Waypoint", "color": "#FF4757", "color_hex": "#FF4757", "symbol": "★"},
+                {"key": "gathering", "label": "Gathering · Resource", "color": "#2DD4BF", "color_hex": "#2DD4BF", "symbol": "❖"},
+                {"key": "extract", "label": "Extraction", "color": "#53F291", "color_hex": "#53F291", "symbol": "▲"},
+                {"key": "container", "label": "Loot · Container", "color": "#FBBF24", "color_hex": "#FBBF24", "symbol": "◆"},
+                {"key": "key", "label": "Key · Locked Door", "color": "#C084FC", "color_hex": "#C084FC", "symbol": "✦"},
+            ]),
+            "zh" => json!([
+                {"key": "bookmark", "label": "我的标点 · 据点", "color": "#FF4757", "color_hex": "#FF4757", "symbol": "★"},
+                {"key": "gathering", "label": "采集 · 资源", "color": "#2DD4BF", "color_hex": "#2DD4BF", "symbol": "❖"},
+                {"key": "extract", "label": "撤离点", "color": "#53F291", "color_hex": "#53F291", "symbol": "▲"},
+                {"key": "container", "label": "搜刮 · 箱子", "color": "#FBBF24", "color_hex": "#FBBF24", "symbol": "◆"},
+                {"key": "key", "label": "钥匙 · 上锁", "color": "#C084FC", "color_hex": "#C084FC", "symbol": "✦"},
+            ]),
+            "ja" => json!([
+                {"key": "bookmark", "label": "マイピン・拠点", "color": "#FF4757", "color_hex": "#FF4757", "symbol": "★"},
+                {"key": "gathering", "label": "採集・資源", "color": "#2DD4BF", "color_hex": "#2DD4BF", "symbol": "❖"},
+                {"key": "extract", "label": "脱出地点", "color": "#53F291", "color_hex": "#53F291", "symbol": "▲"},
+                {"key": "container", "label": "探索・コンテナ", "color": "#FBBF24", "color_hex": "#FBBF24", "symbol": "◆"},
+                {"key": "key", "label": "鍵・施錠", "color": "#C084FC", "color_hex": "#C084FC", "symbol": "✦"},
+            ]),
+            _ => json!([
+                {"key": "bookmark", "label": "내 핑 · 거점", "color": "#FF4757", "color_hex": "#FF4757", "symbol": "★"},
+                {"key": "gathering", "label": "채집 · 자원", "color": "#2DD4BF", "color_hex": "#2DD4BF", "symbol": "❖"},
+                {"key": "extract", "label": "탈출구", "color": "#53F291", "color_hex": "#53F291", "symbol": "▲"},
+                {"key": "container", "label": "파밍 · 상자", "color": "#FBBF24", "color_hex": "#FBBF24", "symbol": "◆"},
+                {"key": "key", "label": "열쇠 · 잠금", "color": "#C084FC", "color_hex": "#C084FC", "symbol": "✦"},
+            ]),
+        };
 
         json!({
             "map_id": mid,
+            "name": map_name_disp,
             "name_ko": name_ko,
             "name_en": name_en,
+            "name_zh": self.map_name_for_lang(&mid, "zh"),
+            "name_ja": self.map_name_for_lang(&mid, "ja"),
             "has_image": self.resolve_map_image_path(&mid).is_some()
                 || self.get_embedded_map_image_bytes(&mid).is_some(),
             "image_url": format!("/api/maps/{mid}/image?v={}", ENGINE_VERSION),
             "dungeons": dungeons_val,
             "floors": floors_val,
             "dungeon_tactical_pins": dungeon_tactical_pins,
+            "ingame_nodes_config": ingame_nodes_cfg,
+            "ingame_nodes": ingame_nodes,
             "other_maps_active": {},
-            "bookmark_categories": [
-                {"key": "bookmark", "label": "내 핑 · 거점", "color": "#FF4757", "color_hex": "#FF4757", "symbol": "★"},
-                {"key": "extract", "label": "탈출구", "color": "#53F291", "color_hex": "#53F291", "symbol": "▲"},
-                {"key": "container", "label": "파밍 · 상자", "color": "#FBBF24", "color_hex": "#FBBF24", "symbol": "◆"},
-                {"key": "key", "label": "열쇠 · 잠금", "color": "#C084FC", "color_hex": "#C084FC", "symbol": "✦"},
-            ],
+            "bookmark_categories": bm_cats,
             "bookmarks": bookmarks,
             "temp_bookmarks": temp_bms,
             "player_position": ppos,
@@ -4697,6 +7069,31 @@ impl NativeStore {
         None
     }
 
+    fn is_valid_raster_file_cached(&self, path: &Path) -> bool {
+        let Ok(meta) = fs::metadata(path) else {
+            return false;
+        };
+        if !meta.is_file() || meta.len() < 64 {
+            return false;
+        }
+        let len = meta.len();
+        let mtime = meta.modified().ok();
+        if let Ok(guard) = self.map_image_valid_cache.lock() {
+            if let Some(&(c_len, c_mtime, c_valid)) = guard.get(path) {
+                if c_len == len && c_mtime == mtime {
+                    return c_valid;
+                }
+            }
+        }
+        let valid = fs::read(path)
+            .map(|b| is_valid_raster_image_bytes(&b))
+            .unwrap_or(false);
+        if let Ok(mut guard) = self.map_image_valid_cache.lock() {
+            guard.insert(path.to_path_buf(), (len, mtime, valid));
+        }
+        valid
+    }
+
     pub fn resolve_map_image_path(&self, map_id: &str) -> Option<PathBuf> {
         let mid = map_id.trim().to_lowercase();
         let name_en = self
@@ -4745,12 +7142,10 @@ impl NativeStore {
                 }
             }
         }
-        if let Some(found) = candidates.into_iter().find(|p| {
-            p.is_file()
-                && fs::read(p)
-                    .map(|b| is_valid_raster_image_bytes(&b))
-                    .unwrap_or(false)
-        }) {
+        if let Some(found) = candidates
+            .into_iter()
+            .find(|p| self.is_valid_raster_file_cached(p))
+        {
             return Some(found);
         }
 
@@ -4766,10 +7161,8 @@ impl NativeStore {
                     .unwrap_or_else(|| std::env::temp_dir().join("PlayAssistant_maps"));
                 let _ = fs::create_dir_all(&target_dir);
                 let out_path = target_dir.join(format!("{mid}.{ext}"));
-                if out_path.is_file()
-                    && fs::read(&out_path)
-                        .map(|b| b.len() == bytes.len() && is_valid_raster_image_bytes(&b))
-                        .unwrap_or(false)
+                if fs::metadata(&out_path).is_ok_and(|m| m.len() == bytes.len() as u64)
+                    && self.is_valid_raster_file_cached(&out_path)
                 {
                     return Some(out_path);
                 }
@@ -4880,7 +7273,26 @@ impl NativeStore {
     }
 
     pub fn add_temp_waypoint(&mut self, map_id: &str, nx: f64, ny: f64, label: &str) -> TempWaypoint {
+        self.add_temp_waypoint_on_floor(map_id, nx, ny, "surface", label)
+    }
+
+    pub fn add_temp_waypoint_on_floor(
+        &mut self,
+        map_id: &str,
+        nx: f64,
+        ny: f64,
+        floor_id: &str,
+        label: &str,
+    ) -> TempWaypoint {
         let mid = map_id.trim().to_lowercase();
+        let fid = {
+            let f = floor_id.trim();
+            if f.is_empty() {
+                "surface".to_string()
+            } else {
+                f.to_string()
+            }
+        };
         let order_num = self.temp_waypoints.iter().filter(|t| t.map_id == mid).count() + 1;
         let is_primary = order_num == 1;
         let id = self.next_temp_id;
@@ -4888,8 +7300,9 @@ impl NativeStore {
         let wp = TempWaypoint {
             temp_id: id,
             map_id: mid.clone(),
-            nx: nx.clamp(0.0, 1.0),
-            ny: ny.clamp(0.0, 1.0),
+            floor_id: fid,
+            nx: nx.clamp(-0.10, 1.02),
+            ny: ny.clamp(-0.10, 1.02),
             label: if label.trim().is_empty() {
                 format!("내 핑 {order_num}")
             } else {
@@ -4910,14 +7323,23 @@ impl NativeStore {
         let Some(pos) = self.temp_waypoints.iter().position(|t| t.temp_id == temp_id) else {
             return false;
         };
-        let removed_map = self.temp_waypoints.remove(pos).map_id;
+        let target_map = self.temp_waypoints[pos].map_id.clone();
+        let surviving_primary_id: Option<i64> = self
+            .temp_waypoints
+            .iter()
+            .find(|w| w.map_id == target_map && w.temp_id != temp_id && w.is_primary)
+            .map(|w| w.temp_id);
+        self.temp_waypoints.remove(pos);
         let mut ord = 1usize;
         for wp in &mut self.temp_waypoints {
-            if wp.map_id == removed_map {
+            if wp.map_id == target_map {
                 let was_auto = wp.label == format!("내 핑 {}", wp.order_num)
                     || wp.label == format!("임시 #{}", wp.order_num);
                 wp.order_num = ord;
-                wp.is_primary = ord == 1;
+                wp.is_primary = match surviving_primary_id {
+                    Some(pid) => wp.temp_id == pid,
+                    None => ord == 1,
+                };
                 if was_auto {
                     wp.label = format!("내 핑 {ord}");
                 }
@@ -4967,12 +7389,20 @@ impl NativeStore {
             category.trim()
         };
         let col = if color_hex.trim().is_empty() {
-            "#FF4757"
+            if matches!(cat, "gathering" | "herb" | "ore" | "resource") {
+                "#2DD4BF"
+            } else {
+                "#FF4757"
+            }
         } else {
             color_hex.trim()
         };
         let lbl = if label.trim().is_empty() {
-            "내 거점 핑"
+            if matches!(cat, "gathering" | "herb" | "ore" | "resource") {
+                "내 채집 장소"
+            } else {
+                "내 거점 핑"
+            }
         } else {
             label.trim()
         };
@@ -4986,8 +7416,8 @@ impl NativeStore {
                     cat,
                     lbl,
                     col,
-                    nx.clamp(0.0, 1.0),
-                    ny.clamp(0.0, 1.0),
+                    nx.clamp(-0.10, 1.02),
+                    ny.clamp(-0.10, 1.02),
                     memo.trim()
                 ],
             )
@@ -5789,6 +8219,7 @@ impl NativeStore {
         let mut cnt_profession = 0usize;
         let mut cnt_unknown = 0usize;
 
+        let ui_lang = self.ui_language();
         for g in &self.stitched_mirror_grids {
             let mut occupied_cnt = 0usize;
             let mut identified_cnt = 0usize;
@@ -5797,11 +8228,18 @@ impl NativeStore {
                 for cell in row {
                     match cell.state.as_str() {
                         "occluded" => {
+                            let (sh, det) = match ui_lang.as_str() {
+                                "en" => ("Occl", "Slot occluded by tooltip (prior stock preserved)"),
+                                "zh" => ("遮挡", "被悬浮窗遮挡的格子（保留原有库存）"),
+                                "ja" => ("遮蔽", "ツールチップで隠れた枠（既存在庫を保持）"),
+                                _ => ("가림", "툴팁에 가려진 슬롯 (기존 재고 보존)"),
+                            };
                             cells_json.push(json!({
                                 "state": "occluded",
                                 "is_wide": cell.is_wide,
-                                "short_ko": "가림",
-                                "detail_line": "툴팁에 가려진 슬롯 (기존 재고 보존)",
+                                "short": sh,
+                                "short_ko": sh,
+                                "detail_line": det,
                             }));
                         }
                         "empty" => {
@@ -5813,16 +8251,24 @@ impl NativeStore {
                         "scroll" => {
                             occupied_cnt += 1;
                             identified_cnt += 1;
+                            let (nm_s, sh_s, tg_s, det_s) = match ui_lang.as_str() {
+                                "en" => ("Recipe / Schematic Scroll", "📜Scroll", "Scroll", "Shared scroll artwork (hover in-game to OCR exact recipe title)"),
+                                "zh" => ("配方 · 图纸卷轴", "📜图纸", "图纸", "通用羊皮卷轴图标（游戏内鼠标悬停即可OCR识别具体配方）"),
+                                "ja" => ("製作法・図面スクロール", "📜図面", "図面", "共用羊皮紙アイコン（ゲーム内でホバーするとOCRで正確な図面名を判別）"),
+                                _ => ("제작법 · 도안 두루마리", "📜도안", "도안", "공용 양피지 도안 아이콘 (인게임 마우스 호버 시 정확한 도안명을 OCR로 판별합니다)"),
+                            };
                             cells_json.push(json!({
                                 "state": "item",
                                 "is_wide": cell.is_wide,
                                 "item_id": cell.item_id.clone().unwrap_or_default(),
-                                "name_ko": "제작법 · 도안 두루마리",
-                                "short_ko": "📜도안",
+                                "name": nm_s,
+                                "name_ko": nm_s,
+                                "short": sh_s,
+                                "short_ko": sh_s,
                                 "qty": cell.qty.max(1),
-                                "tag": "도안",
+                                "tag": tg_s,
                                 "color": "#C084FC",
-                                "detail_line": "공용 양피지 도안 아이콘 (인게임 마우스 호버 시 정확한 도안명을 OCR로 판별합니다)",
+                                "detail_line": det_s,
                             }));
                         }
                         "item" => {
@@ -5839,17 +8285,17 @@ impl NativeStore {
                                 entry.1 += 1;
                                 entry.2 = entry.2.min(cell.score);
                             }
-                            let (name_ko, name_en) = self
+                            let (name_ko, name_en, disp_name) = self
                                 .get_item_by_id(&iid)
                                 .map(|it| {
                                     let ko = if it.ko.is_empty() { it.en.clone() } else { it.ko.clone() };
                                     let en = if it.en.is_empty() { ko.clone() } else { it.en.clone() };
-                                    (ko, en)
+                                    (ko, en, it.name_for_lang(&ui_lang).to_string())
                                 })
-                                .unwrap_or_else(|| (iid.clone(), iid.clone()));
-                            let short_ko: String = name_ko.chars().take(6).collect();
+                                .unwrap_or_else(|| (iid.clone(), iid.clone(), iid.clone()));
+                            let take_n = if ui_lang == "en" { 9 } else { 6 };
+                            let short_disp: String = disp_name.chars().take(take_n).collect();
                             let short_en: String = name_en.chars().take(9).collect();
-                            let ui_lang = self.ui_language();
                             if let Some(ev) = evals.get(&iid) {
                                 if ev.locked {
                                     cnt_locked += 1;
@@ -5862,8 +8308,8 @@ impl NativeStore {
                                     "profession" => cnt_profession += 1,
                                     _ => {}
                                 }
-                                let disp_name = if ui_lang == "ko" { name_ko.as_str() } else { name_en.as_str() };
-                                let (tag_disp, head_disp, _) = localize_hover_verdict(ev, disp_name, &ui_lang);
+                                let loc_ev = self.localize_evaluation_quests(ev, &ui_lang);
+                                let (tag_disp, head_disp, _) = localize_hover_verdict(&loc_ev, &disp_name, &ui_lang);
                                 let mirror_col = if ev.tier == "neutral" || ev.tier == "quest_ready" {
                                     String::new()
                                 } else {
@@ -5873,9 +8319,11 @@ impl NativeStore {
                                     "state": "item",
                                     "is_wide": cell.is_wide,
                                     "item_id": iid,
-                                    "name_ko": name_ko,
+                                    "name": disp_name,
+                                    "name_ko": if ui_lang == "ko" { name_ko } else { disp_name.clone() },
                                     "name_en": name_en,
-                                    "short_ko": short_ko,
+                                    "short": short_disp,
+                                    "short_ko": short_disp,
                                     "short_en": short_en,
                                     "qty": qty,
                                     "tier": ev.tier,
@@ -5889,9 +8337,11 @@ impl NativeStore {
                                     "state": "item",
                                     "is_wide": cell.is_wide,
                                     "item_id": iid,
-                                    "name_ko": name_ko,
+                                    "name": disp_name,
+                                    "name_ko": if ui_lang == "ko" { name_ko } else { disp_name.clone() },
                                     "name_en": name_en,
-                                    "short_ko": short_ko,
+                                    "short": short_disp,
+                                    "short_ko": short_disp,
                                     "short_en": short_en,
                                     "qty": qty,
                                 }));
@@ -5900,16 +8350,26 @@ impl NativeStore {
                         _ => {
                             occupied_cnt += 1;
                             cnt_unknown += 1;
+                            let def_unk = match ui_lang.as_str() {
+                                "en" => "Unlearned icon — click to select item & teach permanently!",
+                                "zh" => "未学习图标 — 点击选择物品即可一键永久学习！",
+                                "ja" => "未学習アイコン — クリックしてアイテムを選ぶと1クリック永久学習！",
+                                _ => "미학습 아이콘 — 클릭해 아이템을 선택하면 1클릭 영구 학습됩니다!",
+                            };
+                            let det_u = if ui_lang == "ko" {
+                                cell.detail_override.clone().unwrap_or_else(|| def_unk.to_string())
+                            } else {
+                                def_unk.to_string()
+                            };
                             cells_json.push(json!({
                                 "state": "unknown",
                                 "is_wide": cell.is_wide,
+                                "short": "?",
                                 "short_ko": "?",
                                 "qty": cell.qty.max(1),
                                 "patch_key": cell.patch_key.clone().unwrap_or_default(),
                                 "thumb_url": cell.thumb_url.clone().unwrap_or_default(),
-                                "detail_line": cell.detail_override.clone().unwrap_or_else(|| {
-                                    "미학습 아이콘 — 클릭해 아이템을 선택하면 1클릭 영구 학습됩니다!".into()
-                                }),
+                                "detail_line": det_u,
                             }));
                         }
                     }
@@ -5987,14 +8447,15 @@ impl NativeStore {
             }
         }
 
+        let ui_lang = self.ui_language();
         let mut candidates = Vec::new();
         let mut changed_cnt = 0usize;
         let mut conflict_cnt = 0usize;
         if self.stash_sync_profile_id == pid {
             for (iid, &(obs_qty, stack_cnt, min_sc, baseline_qty)) in &self.stash_sync_observed {
-                let name_ko = self
+                let disp_nm = self
                     .get_item_by_id(iid)
-                    .map(|it| if it.ko.is_empty() { it.en.clone() } else { it.ko.clone() })
+                    .map(|it| it.name_for_lang(&ui_lang).to_string())
                     .unwrap_or_else(|| iid.clone());
                 let live_now = prior_map.get(iid).copied();
                 let manual_modified = live_now != baseline_qty;
@@ -6007,7 +8468,8 @@ impl NativeStore {
                 }
                 candidates.push(json!({
                     "item_id": iid,
-                    "name_ko": name_ko,
+                    "name": disp_nm,
+                    "name_ko": disp_nm,
                     "place": place,
                     "before_qty": baseline_qty,
                     "live_qty": live_now,
@@ -6030,19 +8492,37 @@ impl NativeStore {
         });
 
         let can_commit = !candidates.is_empty() && changed_cnt > 0;
+        let place_disp = match (place, ui_lang.as_str()) {
+            ("bag", "en") => "Bag",
+            ("bag", "zh") => "背包",
+            ("bag", "ja") => "バッグ",
+            (_, "en") => "Stash",
+            (_, "zh") => "仓库",
+            (_, "ja") => "倉庫",
+            _ => place_ko,
+        };
+        let pages_n = self.stash_sync_pages.max(1);
         let note = if candidates.is_empty() {
-            "게임에서 창고·무기함·소지품을 연 뒤 F4(또는 [창고 스캔])를 누르세요.".to_string()
+            match ui_lang.as_str() {
+                "en" => "Open your Stash / Weapon Locker / Inventory in-game and press F4 (or click [Scan Stash]).".to_string(),
+                "zh" => "请在游戏内打开仓库·武器柜·背包后按 F4（或点击 [扫描仓库]）。".to_string(),
+                "ja" => "ゲーム内で倉庫・武器庫・所持品を開いて F4（または［倉庫スキャン］）を押してください。".to_string(),
+                _ => "게임에서 창고·무기함·소지품을 연 뒤 F4(또는 [창고 스캔])를 누르세요.".to_string(),
+            }
         } else if conflict_cnt > 0 {
-            format!(
-                "{place_ko} {}p 스캔됨 · 변경 {changed_cnt}종 · 스캔 후 수동 수정 보호 {conflict_cnt}종",
-                self.stash_sync_pages.max(1)
-            )
+            match ui_lang.as_str() {
+                "en" => format!("{place_disp} {pages_n}p scanned · {changed_cnt} changed · {conflict_cnt} manual edits protected"),
+                "zh" => format!("{place_disp} 已扫描 {pages_n}页 · 变更 {changed_cnt}种 · 手动修改保护 {conflict_cnt}种"),
+                "ja" => format!("{place_disp} {pages_n}p スキャン済 · 変更 {changed_cnt}種 · 手動編集保護 {conflict_cnt}種"),
+                _ => format!("{place_ko} {pages_n}p 스캔됨 · 변경 {changed_cnt}종 · 스캔 후 수동 수정 보호 {conflict_cnt}종"),
+            }
         } else {
-            format!(
-                "{place_ko} {}p 스캔됨 · 고신뢰 {}종 인식 (변경 {changed_cnt}종 · 미확인 항목 기존 재고 보존)",
-                self.stash_sync_pages.max(1),
-                candidates.len()
-            )
+            match ui_lang.as_str() {
+                "en" => format!("{place_disp} {pages_n}p scanned · {} items identified ({changed_cnt} changed · unseen stock preserved)", candidates.len()),
+                "zh" => format!("{place_disp} 已扫描 {pages_n}页 · 识别 {}种（变更 {changed_cnt}种 · 未见库存保留）", candidates.len()),
+                "ja" => format!("{place_disp} {pages_n}p スキャン済 · 高信頼 {}種認識（変更 {changed_cnt}種 · 未確認在庫は保持）", candidates.len()),
+                _ => format!("{place_ko} {pages_n}p 스캔됨 · 고신뢰 {}종 인식 (변경 {changed_cnt}종 · 미확인 항목 기존 재고 보존)", candidates.len()),
+            }
         };
 
         json!({
@@ -6316,7 +8796,7 @@ impl NativeStore {
     pub fn load_dictionary_aliases(&self, entity_type: &str) -> HashMap<String, Vec<String>> {
         let mut out: HashMap<String, Vec<String>> = HashMap::new();
         if let Ok(mut stmt) = self.conn.prepare(
-            "SELECT canonical_id, name_en, name_ko_current, bilingual_display, aliases_json
+            "SELECT canonical_id, name_en, name_ko_current, COALESCE(name_zh, ''), COALESCE(name_ja, ''), bilingual_display, aliases_json
              FROM HA_CanonicalDictionary WHERE entity_type=?1",
         ) {
             if let Ok(rows) = stmt.query_map(params![entity_type], |r| {
@@ -6326,11 +8806,13 @@ impl NativeStore {
                     r.get::<_, String>(2)?,
                     r.get::<_, String>(3)?,
                     r.get::<_, String>(4)?,
+                    r.get::<_, String>(5)?,
+                    r.get::<_, String>(6)?,
                 ))
             }) {
-                for (cid, en, ko, bi, als_j) in rows.flatten() {
+                for (cid, en, ko, zh, ja, bi, als_j) in rows.flatten() {
                     let entry = out.entry(cid).or_default();
-                    for tok in [ko, en, bi] {
+                    for tok in [ko, en, zh, ja, bi] {
                         let t = tok.trim().to_string();
                         if !t.is_empty() && !entry.contains(&t) {
                             entry.push(t);
@@ -6378,6 +8860,12 @@ impl NativeStore {
     }
 
     pub fn ensure_custom_build_tables(&self) {
+        if self
+            .custom_builds_seeded
+            .load(AtomicOrdering::Acquire)
+        {
+            return;
+        }
         let _ = self.conn.execute_batch(
             "CREATE TABLE IF NOT EXISTS HA_Build(
                 build_id TEXT PRIMARY KEY,
@@ -6403,6 +8891,8 @@ impl NativeStore {
                 PRIMARY KEY(build_id, step_order)
             );",
         );
+        self.custom_builds_seeded
+            .store(true, AtomicOrdering::Release);
     }
 
     fn load_custom_builds_for_profile(
@@ -7084,6 +9574,7 @@ impl NativeStore {
     }
 
     pub fn get_xp_snapshot(&self) -> Value {
+        let ui_lang = self.ui_language();
         let prof = self.active_profile();
         let pid = prof.profile_id;
         let lvl = prof.character_level.clamp(1, 100);
@@ -7100,14 +9591,40 @@ impl NativeStore {
             }
         }
         let prestige = saved.get("prestige_level").and_then(Value::as_i64).unwrap_or(0);
-        let milestones_def = [
-            (3i64, "캐릭터 패시브 능력 자동 해금"),
-            (6, "캐릭터 전술 [Q] 능력 자동 해금"),
-            (9, "캐릭터 궁극 [E] 능력 자동 해금"),
-            (10, "첫 숙련 포인트 획득 시작 (Lv.10~100 매 레벨 +1, 총 91pt)"),
-            (45, "최단 Tier 8 캡스톤 숙련 도달 가능 구간 (36pt 누적)"),
-            (100, "최대 레벨 · 프레스티지 가능 (창고·직업·평판 유지, 정신의 씨앗 획득)"),
-        ];
+        let milestones_def: [(i64, &str); 6] = match ui_lang.as_str() {
+            "en" => [
+                (3, "Character Passive Ability unlocked automatically"),
+                (6, "Character Tactical [Q] Ability unlocked automatically"),
+                (9, "Character Ultimate [E] Ability unlocked automatically"),
+                (10, "First Mastery Point earned (+1 per level Lv.10–100, 91pt total)"),
+                (45, "Earliest Tier 8 Capstone Mastery reachable (36pt invested)"),
+                (100, "Max Level · Prestige ready (keeps Stash, Professions & Rep; grants Seed of Mind)"),
+            ],
+            "zh" => [
+                (3, "角色被动技能自动解锁"),
+                (6, "角色战术 [Q] 技能自动解锁"),
+                (9, "角色终极 [E] 技能自动解锁"),
+                (10, "开始获得首个专精点（Lv.10～100每级+1，共91点）"),
+                (45, "最早可触及第8阶终极基石专精（累计36点）"),
+                (100, "满级 · 可进行转生（保留仓库·职业·声望，获得精神之种）"),
+            ],
+            "ja" => [
+                (3, "キャラクターパッシブ能力が自動解放"),
+                (6, "キャラクター戦術 [Q] 能力が自動解放"),
+                (9, "キャラクター究極 [E] 能力が自動解放"),
+                (10, "最初のマスタリーポイント獲得開始（Lv.10〜100毎レベル+1、計91pt）"),
+                (45, "最短Tier 8キャップストーン到達可能区間（累計36pt）"),
+                (100, "最大レベル · プレステージ可能（倉庫・職業・評判維持、精神の種獲得）"),
+            ],
+            _ => [
+                (3, "캐릭터 패시브 능력 자동 해금"),
+                (6, "캐릭터 전술 [Q] 능력 자동 해금"),
+                (9, "캐릭터 궁극 [E] 능력 자동 해금"),
+                (10, "첫 숙련 포인트 획득 시작 (Lv.10~100 매 레벨 +1, 총 91pt)"),
+                (45, "최단 Tier 8 캡스톤 숙련 도달 가능 구간 (36pt 누적)"),
+                (100, "최대 레벨 · 프레스티지 가능 (창고·직업·평판 유지, 정신의 씨앗 획득)"),
+            ],
+        };
         let mut ms_list = Vec::new();
         let mut next_ms = Value::Null;
         for (mlv, desc) in milestones_def {
@@ -7124,12 +9641,20 @@ impl NativeStore {
             }
             ms_list.push(item);
         }
-        let tips = self
-            .bundle
-            .growth_seed
-            .get("xp_leveling_tips")
-            .cloned()
-            .unwrap_or_else(|| json!([]));
+        let tips = if ui_lang == "ko" {
+            self.bundle
+                .growth_seed
+                .get("xp_leveling_tips")
+                .cloned()
+                .unwrap_or_else(|| json!([]))
+        } else {
+            self.bundle
+                .growth_seed
+                .get("xp_leveling_tips_i18n")
+                .and_then(|m| m.get(&ui_lang).or_else(|| m.get("en")))
+                .cloned()
+                .unwrap_or_else(|| json!([]))
+        };
         json!({
             "profile_id": pid,
             "level": lvl,
@@ -7201,6 +9726,7 @@ impl NativeStore {
 
     /// Build complete declarative Growth & Archetype state (`/api/growth` & `[` overlay planner).
     pub fn build_full_growth_json(&self) -> Value {
+        let ui_lang = self.ui_language();
         let prof = self.active_profile();
         let pid = prof.profile_id;
         let rank_map = self.user_skill_ranks_map(pid);
@@ -7225,18 +9751,49 @@ impl NativeStore {
             }
         }
 
+        let skill_name_disp = |sk_opt: Option<&Value>, sid: &str| -> String {
+            let Some(v) = sk_opt else {
+                return sid.to_string();
+            };
+            if ui_lang == "ko" {
+                let raw = v.get("name_ko").and_then(Value::as_str).unwrap_or(sid);
+                raw.split('(').next().unwrap_or(raw).trim().to_string()
+            } else {
+                let picked = Self::pick_json_lang_str(v, "name", &ui_lang);
+                if picked.is_empty() {
+                    sid.to_string()
+                } else {
+                    picked.to_string()
+                }
+            }
+        };
+        let skill_summary_disp = |sk_opt: Option<&Value>| -> String {
+            let Some(v) = sk_opt else {
+                return String::new();
+            };
+            let s1 = Self::pick_json_lang_str(v, "summary", &ui_lang);
+            if !s1.is_empty() {
+                return s1.to_string();
+            }
+            Self::pick_json_lang_str(v, "effect_summary", &ui_lang).to_string()
+        };
+
         // Branch metadata from `mastery_branches`
-        let mut branch_order: Vec<(String, String, String, bool)> = Vec::new();
-        let mut branch_ko_by_key: HashMap<String, String> = HashMap::new();
+        let mut branch_order: Vec<(String, String, String, String, bool)> = Vec::new();
+        let mut branch_disp_by_key: HashMap<String, String> = HashMap::new();
         if let Some(brs) = self.bundle.growth_seed.get("mastery_branches").and_then(Value::as_array) {
             for b in brs {
                 let bk = b.get("branch").and_then(Value::as_str).unwrap_or("").to_string();
                 let bko = b.get("name_ko").and_then(Value::as_str).unwrap_or(&bk).to_string();
                 let ben = b.get("name_en").and_then(Value::as_str).unwrap_or(&bk).to_string();
+                let bdisp = {
+                    let s = Self::pick_json_lang_str(b, "name", &ui_lang);
+                    if s.is_empty() { bk.clone() } else { s.to_string() }
+                };
                 let is_combat_def = b.get("excluded_combat").and_then(Value::as_bool).unwrap_or(false);
                 if !bk.is_empty() {
-                    branch_ko_by_key.insert(bk.clone(), bko.clone());
-                    branch_order.push((bk, bko, ben, is_combat_def));
+                    branch_disp_by_key.insert(bk.clone(), bdisp.clone());
+                    branch_order.push((bk, bko, ben, bdisp, is_combat_def));
                 }
             }
         }
@@ -7248,8 +9805,23 @@ impl NativeStore {
                 let sid = u.get("skill_id").and_then(Value::as_str).unwrap_or("");
                 let tgt = u.get("target_rank").and_then(Value::as_i64).unwrap_or(1);
                 let cur = rank_map.get(sid).copied().unwrap_or(0);
+                let u_name = {
+                    let s = Self::pick_json_lang_str(u, "name", &ui_lang);
+                    if s.is_empty() { skill_name_disp(skill_meta.get(sid), sid) } else { s.to_string() }
+                };
+                let u_rsn = Self::pick_json_lang_str(u, "reason", &ui_lang).to_string();
+                let u_br = u.get("branch").and_then(Value::as_str).unwrap_or("");
+                let u_br_disp = branch_disp_by_key.get(u_br).cloned().unwrap_or_else(|| u_br.to_string());
                 let mut item = u.clone();
                 if let Some(obj) = item.as_object_mut() {
+                    obj.insert("name".into(), json!(u_name));
+                    if ui_lang != "ko" {
+                        obj.insert("name_ko".into(), json!(u_name));
+                    }
+                    obj.insert("branch_label".into(), json!(u_br_disp));
+                    if !u_rsn.is_empty() {
+                        obj.insert("reason".into(), json!(u_rsn));
+                    }
                     obj.insert("current_rank".into(), json!(cur));
                     obj.insert("completed".into(), json!(cur >= tgt));
                 }
@@ -7304,19 +9876,72 @@ impl NativeStore {
                 .or_else(|| b.get("role_kind"))
                 .and_then(Value::as_str)
                 .unwrap_or("farming");
+            let b_name = if *is_custom {
+                b.get("name").and_then(Value::as_str).unwrap_or(bid).to_string()
+            } else {
+                let s = Self::pick_json_lang_str(b, "name", &ui_lang);
+                if s.is_empty() {
+                    b.get("name").and_then(Value::as_str).unwrap_or(bid).to_string()
+                } else {
+                    s.to_string()
+                }
+            };
+            let b_desc = {
+                let d = Self::pick_json_lang_str(b, "description", &ui_lang);
+                if !d.is_empty() && (ui_lang == "ko" || !str_contains_hangul(d)) {
+                    d.to_string()
+                } else {
+                    let sm = Self::pick_json_lang_str(b, "summary", &ui_lang);
+                    if ui_lang == "ko" || !str_contains_hangul(sm) {
+                        sm.to_string()
+                    } else {
+                        String::new()
+                    }
+                }
+            };
+            let raw_sn = b.get("source_note").and_then(Value::as_str).unwrap_or("");
+            let b_sn = if ui_lang == "ko" || !str_contains_hangul(raw_sn) {
+                raw_sn
+            } else {
+                ""
+            };
+            let steps_loc = if ui_lang == "ko" || *is_custom {
+                b.get("steps").cloned().unwrap_or_else(|| json!([]))
+            } else if let Some(sarr) = b.get("steps").and_then(Value::as_array) {
+                let mapped: Vec<Value> = sarr
+                    .iter()
+                    .map(|row| {
+                        if let Some(ra) = row.as_array() {
+                            if ra.len() >= 4 {
+                                let sid = ra[1].as_str().unwrap_or("");
+                                let rsn = ra[3].as_str().unwrap_or("");
+                                if str_contains_hangul(rsn) {
+                                    let mut cloned = ra.clone();
+                                    cloned[3] = json!(skill_summary_disp(skill_meta.get(sid)));
+                                    return Value::Array(cloned);
+                                }
+                            }
+                        }
+                        row.clone()
+                    })
+                    .collect();
+                Value::Array(mapped)
+            } else {
+                json!([])
+            };
             builds_out.push(json!({
                 "build_id": bid,
-                "name": b.get("name").and_then(Value::as_str).unwrap_or(bid),
+                "name": b_name,
                 "archetype_kind": kind,
                 "is_archetype": *is_arch,
                 "is_custom": *is_custom,
                 "color_hex": b.get("color_hex").and_then(Value::as_str).unwrap_or("#14B8A6"),
-                "description": b.get("description").and_then(Value::as_str).unwrap_or(""),
-                "source_note": b.get("source_note").and_then(Value::as_str).unwrap_or(""),
+                "description": b_desc,
+                "source_note": b_sn,
                 "total_points": b.get("total_points").and_then(Value::as_i64),
                 "tree_points": b.get("tree_points").cloned().unwrap_or_else(|| json!({})),
                 "recommended_characters": b.get("recommended_characters").cloned().unwrap_or_else(|| json!([])),
-                "steps": b.get("steps").cloned().unwrap_or_else(|| json!([])),
+                "steps": steps_loc,
                 "is_active": is_act,
             }));
         }
@@ -7340,12 +9965,23 @@ impl NativeStore {
             .and_then(Value::as_str)
             .unwrap_or("#38BDF8")
             .to_string();
+        let unset_bname = match ui_lang.as_str() {
+            "en" => "Not Set (Create your tree in Mastery Planner)",
+            "zh" => "未设置（请在专精规划器中创建专属路线）",
+            "ja" => "未設定（マスタリープランナーでツリーを作成）",
+            _ => "미설정 (숙련 플래너에서 내 트리 만들기)",
+        };
         let active_bname = active_build_val
             .as_ref()
-            .and_then(|b| b.get("name"))
-            .and_then(Value::as_str)
-            .unwrap_or("미설정 (숙련 플래너에서 내 트리 만들기)")
-            .to_string();
+            .map(|b| {
+                let s = Self::pick_json_lang_str(b, "name", &ui_lang);
+                if s.is_empty() {
+                    b.get("name").and_then(Value::as_str).unwrap_or(unset_bname).to_string()
+                } else {
+                    s.to_string()
+                }
+            })
+            .unwrap_or_else(|| unset_bname.to_string());
         let active_kind = active_build_val
             .as_ref()
             .and_then(|b| b.get("archetype_kind").or_else(|| b.get("role_kind")))
@@ -7368,18 +10004,50 @@ impl NativeStore {
         let mut investable_rank = 0i64;
 
         let active_weapon_pref = self.get_weapon_preference(pid);
-        let weapon_prefs_catalog = self
+        let mut weapon_prefs_catalog = self
             .bundle
             .growth_seed
             .get("weapon_preferences")
             .cloned()
             .unwrap_or_else(|| json!([]));
-        let meta_banner = self
+        if let Some(warr) = weapon_prefs_catalog.as_array_mut() {
+            for w in warr.iter_mut() {
+                let lbl = Self::pick_json_lang_str(w, "label", &ui_lang).to_string();
+                let nt = Self::pick_json_lang_str(w, "note", &ui_lang).to_string();
+                if let Some(obj) = w.as_object_mut() {
+                    if !lbl.is_empty() {
+                        obj.insert("label".into(), json!(lbl));
+                        if ui_lang != "ko" {
+                            obj.insert("label_ko".into(), json!(lbl));
+                        }
+                    }
+                    if !nt.is_empty() {
+                        obj.insert("note".into(), json!(nt));
+                        if ui_lang != "ko" {
+                            obj.insert("note_ko".into(), json!(nt));
+                        }
+                    }
+                }
+            }
+        }
+        let mut meta_banner = self
             .bundle
             .growth_seed
             .get("meta_guidance_banner")
             .cloned()
             .unwrap_or_else(|| json!({}));
+        {
+            let hl = Self::pick_json_lang_str(&meta_banner, "headline", &ui_lang).to_string();
+            let sm = Self::pick_json_lang_str(&meta_banner, "summary", &ui_lang).to_string();
+            if let Some(obj) = meta_banner.as_object_mut() {
+                if !hl.is_empty() {
+                    obj.insert("headline".into(), json!(hl));
+                }
+                if !sm.is_empty() {
+                    obj.insert("summary".into(), json!(sm));
+                }
+            }
+        }
 
         let adapted_steps_vec: Vec<Value> = active_build_val
             .as_ref()
@@ -7397,17 +10065,14 @@ impl NativeStore {
                 let ord = arr[0].as_i64().unwrap_or(1);
                 let sid = arr[1].as_str().unwrap_or("");
                 let tgt = arr[2].as_i64().unwrap_or(1);
-                let reason = arr[3].as_str().unwrap_or("");
+                let raw_reason = arr[3].as_str().unwrap_or("");
                 let sk = skill_meta.get(sid);
-                let name_ko = sk
-                    .and_then(|v| v.get("name_ko"))
-                    .and_then(Value::as_str)
-                    .unwrap_or(sid)
-                    .split('(')
-                    .next()
-                    .unwrap_or(sid)
-                    .trim()
-                    .to_string();
+                let disp_sk_name = skill_name_disp(sk, sid);
+                let reason_disp = if ui_lang == "ko" || (!raw_reason.is_empty() && !str_contains_hangul(raw_reason)) {
+                    raw_reason.to_string()
+                } else {
+                    skill_summary_disp(sk)
+                };
                 let name_en = sk
                     .and_then(|v| v.get("name_en"))
                     .and_then(Value::as_str)
@@ -7418,7 +10083,7 @@ impl NativeStore {
                     .and_then(Value::as_str)
                     .unwrap_or("cunning")
                     .to_string();
-                let br_ko = branch_ko_by_key.get(&br).cloned().unwrap_or_else(|| br.clone());
+                let br_disp = branch_disp_by_key.get(&br).cloned().unwrap_or_else(|| br.clone());
                 let tier = sk.and_then(|v| v.get("tier")).and_then(Value::as_i64).unwrap_or(1);
                 let max_r = sk
                     .and_then(|v| v.get("max_rank"))
@@ -7444,7 +10109,13 @@ impl NativeStore {
                 let mut prereq_met = is_prest_kept || have_br_pts >= need_br_pts;
                 let mut unmet_reasons: Vec<String> = Vec::new();
                 if have_br_pts < need_br_pts {
-                    unmet_reasons.push(format!("{br_ko} {need_br_pts}pt 필요(현재 {have_br_pts}pt)"));
+                    let msg = match ui_lang.as_str() {
+                        "en" => format!("{br_disp} {need_br_pts}pt required (have {have_br_pts}pt)"),
+                        "zh" => format!("需 {br_disp} 累计 {need_br_pts}pt（当前 {have_br_pts}pt）"),
+                        "ja" => format!("{br_disp} {need_br_pts}pt必要（現在 {have_br_pts}pt）"),
+                        _ => format!("{br_disp} {need_br_pts}pt 필요(현재 {have_br_pts}pt)"),
+                    };
+                    unmet_reasons.push(msg);
                 }
                 if let Some(pr_sid) = sk.and_then(|v| v.get("prereq_skill_id")).and_then(Value::as_str) {
                     if !pr_sid.is_empty() {
@@ -7455,12 +10126,14 @@ impl NativeStore {
                         let pr_have = rank_map.get(pr_sid).copied().unwrap_or(0);
                         if pr_have < pr_need {
                             prereq_met = false;
-                            let pr_ko = skill_meta
-                                .get(pr_sid)
-                                .and_then(|v| v.get("name_ko"))
-                                .and_then(Value::as_str)
-                                .unwrap_or(pr_sid);
-                            unmet_reasons.push(format!("선행 {pr_ko} {pr_have}/{pr_need}"));
+                            let pr_disp = skill_name_disp(skill_meta.get(pr_sid), pr_sid);
+                            let msg = match ui_lang.as_str() {
+                                "en" => format!("Prereq {pr_disp} {pr_have}/{pr_need}"),
+                                "zh" => format!("前置 {pr_disp} {pr_have}/{pr_need}"),
+                                "ja" => format!("前提 {pr_disp} {pr_have}/{pr_need}"),
+                                _ => format!("선행 {pr_disp} {pr_have}/{pr_need}"),
+                            };
+                            unmet_reasons.push(msg);
                         }
                     }
                 }
@@ -7472,26 +10145,52 @@ impl NativeStore {
                     0
                 };
                 let action_label = if done {
-                    "달성 완료".to_string()
+                    match ui_lang.as_str() {
+                        "en" => "Completed".to_string(),
+                        "zh" => "已达成".to_string(),
+                        "ja" => "達成済み".to_string(),
+                        _ => "달성 완료".to_string(),
+                    }
                 } else if prio == 1 {
                     if rem_pts > 0 {
-                        "다음 투자 1순위".to_string()
+                        match ui_lang.as_str() {
+                            "en" => "Invest Next (#1)".to_string(),
+                            "zh" => "立即投入（第1优先）".to_string(),
+                            "ja" => "次の投資 第1優先".to_string(),
+                            _ => "다음 투자 1순위".to_string(),
+                        }
                     } else {
-                        "다음 포인트 1순위".to_string()
+                        match ui_lang.as_str() {
+                            "en" => "Next Point (#1)".to_string(),
+                            "zh" => "下一点第1优先".to_string(),
+                            "ja" => "次ポイント第1優先".to_string(),
+                            _ => "다음 포인트 1순위".to_string(),
+                        }
                     }
                 } else if prereq_met {
-                    format!("대기 ({prio}순위)")
+                    match ui_lang.as_str() {
+                        "en" => format!("Queued (#{prio})"),
+                        "zh" => format!("排队（第{prio}顺位）"),
+                        "ja" => format!("待機（第{prio}優先）"),
+                        _ => format!("대기 ({prio}순위)"),
+                    }
                 } else {
-                    unmet_reasons.first().cloned().unwrap_or_else(|| "선행 미충족".into())
+                    unmet_reasons.first().cloned().unwrap_or_else(|| match ui_lang.as_str() {
+                        "en" => "Prereq unmet".into(),
+                        "zh" => "前置未满足".into(),
+                        "ja" => "前提未充足".into(),
+                        _ => "선행 미충족".into(),
+                    })
                 };
 
                 steps_out.push(json!({
                     "step_order": ord,
                     "skill_id": sid,
-                    "name_ko": name_ko,
+                    "name": disp_sk_name,
+                    "name_ko": disp_sk_name,
                     "name_en": name_en,
                     "branch": br,
-                    "branch_label": br_ko,
+                    "branch_label": br_disp,
                     "tier": tier,
                     "current_rank": cur,
                     "target_rank": tgt,
@@ -7501,7 +10200,7 @@ impl NativeStore {
                     "unmet_reasons": unmet_reasons,
                     "priority_rank": prio,
                     "action_label": action_label,
-                    "reason": reason,
+                    "reason": reason_disp,
                 }));
 
                 // Record earliest pending step order (or final target rank) per skill for branch card
@@ -7513,10 +10212,10 @@ impl NativeStore {
                         }
                         if !done && ord < e.0 {
                             e.0 = ord;
-                            e.2 = reason.to_string();
+                            e.2 = reason_disp.clone();
                         }
                     })
-                    .or_insert((ord, tgt, reason.to_string()));
+                    .or_insert((ord, tgt, reason_disp.clone()));
 
                 // Simulated cumulative roadmap progression (Lv.10 = 1st point)
                 let prev_sim = sim_skill_alloc.get(sid).copied().unwrap_or(0);
@@ -7530,7 +10229,12 @@ impl NativeStore {
                 sim_total_pts += delta_sim;
                 let target_lvl = (9 + sim_total_pts).clamp(10, 100);
                 let switch_lbl = if !prev_stage_branch.is_empty() && prev_stage_branch != br {
-                    format!("{br_ko} 탭 이동")
+                    match ui_lang.as_str() {
+                        "en" => format!("Switch to {br_disp}"),
+                        "zh" => format!("切换至 {br_disp}"),
+                        "ja" => format!("{br_disp} タブへ移動"),
+                        _ => format!("{br_disp} 탭 이동"),
+                    }
                 } else {
                     String::new()
                 };
@@ -7540,9 +10244,11 @@ impl NativeStore {
                 let st_obj = json!({
                     "stage_num": ord,
                     "branch": br,
-                    "branch_ko": br_ko,
+                    "branch_label": br_disp,
+                    "branch_ko": br_disp,
                     "skill_id": sid,
-                    "skill_name_ko": name_ko,
+                    "skill_name": disp_sk_name,
+                    "skill_name_ko": disp_sk_name,
                     "current_rank": cur,
                     "target_rank": tgt,
                     "points_needed": pts_needed,
@@ -7552,7 +10258,7 @@ impl NativeStore {
                     "is_active": is_act_stage,
                     "phase": "core",
                     "branch_switch_label": switch_lbl,
-                    "reason": reason,
+                    "reason": reason_disp,
                 });
                 if is_act_stage {
                     active_stage_val = st_obj.clone();
@@ -7568,21 +10274,28 @@ impl NativeStore {
         let mut next_overall_val = Value::Null;
         let mut best_overall_ord = i64::MAX;
 
-        for (br_key, br_ko, br_en, def_excl) in &branch_order {
+        for (br_key, _br_ko, br_en, br_disp, def_excl) in &branch_order {
             let has_build_steps = branches_with_steps.contains(br_key);
             let is_excl = has_active_plan && *def_excl && !has_build_steps && active_kind != "combat";
             let inv_pts = branch_invested.get(br_key).copied().unwrap_or(0);
             let alloc_pts = branch_allocated.get(br_key).copied();
             if is_excl {
+                let excl_badge = match ui_lang.as_str() {
+                    "en" => "Excluded in non-combat preset",
+                    "zh" => "非战斗预设已排除",
+                    "ja" => "非戦闘プリセット除外",
+                    _ => "비전투 프리셋 제외",
+                };
                 excluded_branches_tmp.push(json!({
                     "branch": br_key,
-                    "name_ko": br_ko,
+                    "name": br_disp,
+                    "name_ko": br_disp,
                     "name_en": br_en,
                     "rank": Value::Null,
                     "excluded_combat": true,
                     "invested_points": inv_pts,
                     "remaining_build_points": 0,
-                    "badge_text": "비전투 프리셋 제외",
+                    "badge_text": excl_badge,
                     "top_skill": Value::Null,
                     "skills": [],
                 }));
@@ -7601,13 +10314,15 @@ impl NativeStore {
                     continue;
                 }
                 let max_r = sk.get("max_rank").and_then(Value::as_i64).unwrap_or(5);
+                let off_rsn = match ui_lang.as_str() {
+                    "en" => "Invested off-build skill (counts toward branch tier gate)",
+                    "zh" => "当前已投入的路线外技能（计入系别阶数累计）",
+                    "ja" => "現在投資済みのビルド外スキル（ツリーTier累積に算入）",
+                    _ => "현재 투자된 빌드 외 스킬 (기존 포인트 티어 누적 인정)",
+                };
                 let (ord, tgt, rsn) = match in_b {
                     Some((o, t, r)) => (*o, (*t).min(max_r), r.clone()),
-                    None => (
-                        999,
-                        cur.min(max_r),
-                        "현재 투자된 빌드 외 스킬 (기존 포인트 티어 누적 인정)".into(),
-                    ),
+                    None => (999, cur.min(max_r), off_rsn.to_string()),
                 };
                 let tier = sk.get("tier").and_then(Value::as_i64).unwrap_or(1);
                 let done = cur >= tgt;
@@ -7621,28 +10336,40 @@ impl NativeStore {
                         }
                     }
                 }
-                let name_ko = sk
-                    .get("name_ko")
-                    .and_then(Value::as_str)
-                    .unwrap_or(sid)
-                    .split('(')
-                    .next()
-                    .unwrap_or(sid)
-                    .trim()
-                    .to_string();
+                let sk_disp = skill_name_disp(Some(sk), sid);
                 let name_en = sk
                     .get("name_en")
                     .and_then(Value::as_str)
                     .unwrap_or("")
                     .to_string();
                 let status_lbl = if done {
-                    "완료"
+                    match ui_lang.as_str() {
+                        "en" => "Done",
+                        "zh" => "已完成",
+                        "ja" => "完了",
+                        _ => "완료",
+                    }
                 } else if !pre_ok {
-                    "선행 필요"
+                    match ui_lang.as_str() {
+                        "en" => "Prereq Needed",
+                        "zh" => "需前置",
+                        "ja" => "前提必要",
+                        _ => "선행 필요",
+                    }
                 } else if rem_pts > 0 {
-                    "즉시 투자"
+                    match ui_lang.as_str() {
+                        "en" => "Invest Now",
+                        "zh" => "可立即投入",
+                        "ja" => "即時投資可",
+                        _ => "즉시 투자",
+                    }
                 } else {
-                    "다음 포인트"
+                    match ui_lang.as_str() {
+                        "en" => "Next Point",
+                        "zh" => "下一点投入",
+                        "ja" => "次ポイント",
+                        _ => "다음 포인트",
+                    }
                 };
                 let sort_group = if done {
                     2
@@ -7658,7 +10385,8 @@ impl NativeStore {
                     json!({
                         "skill_id": sid,
                         "branch": br_key,
-                        "name_ko": name_ko,
+                        "name": sk_disp,
+                        "name_ko": sk_disp,
                         "name_en": name_en,
                         "tier": tier,
                         "sub_rank": Value::Null,
@@ -7711,7 +10439,8 @@ impl NativeStore {
                 top_ord,
                 json!({
                     "branch": br_key,
-                    "name_ko": br_ko,
+                    "name": br_disp,
+                    "name_ko": br_disp,
                     "name_en": br_en,
                     "rank": 1,
                     "excluded_combat": false,
@@ -7733,19 +10462,41 @@ impl NativeStore {
             let badge = if !has_active_plan {
                 let ap = bv.get("allocated_points").and_then(Value::as_i64);
                 let ip = bv.get("invested_points").and_then(Value::as_i64).unwrap_or(0);
-                match ap {
-                    Some(a) if a > ip => format!("할당 {a}pt · 스캔 {ip}pt (세부 탭 [ 스캔)"),
-                    Some(a) => format!("할당 {a}pt (숙련 플래너에서 목표 설정)"),
-                    None if ip > 0 => format!("투자 {ip}pt (숙련 플래너에서 목표 설정)"),
-                    None => "미설정 · 숙련 플래너에서 직접 구성".to_string(),
+                match (ap, ui_lang.as_str()) {
+                    (Some(a), "en") if a > ip => format!("Alloc {a}pt · Scanned {ip}pt (press [ in sub-tab)"),
+                    (Some(a), "zh") if a > ip => format!("已分配 {a}pt · 已扫 {ip}pt（在子页按 [ 扫描）"),
+                    (Some(a), "ja") if a > ip => format!("割当 {a}pt · スキャン {ip}pt（詳細タブで [）"),
+                    (Some(a), _) if a > ip => format!("할당 {a}pt · 스캔 {ip}pt (세부 탭 [ 스캔)"),
+                    (Some(a), "en") => format!("Allocated {a}pt (set target in Mastery Planner)"),
+                    (Some(a), "zh") => format!("已分配 {a}pt（可在专精规划器设目标）"),
+                    (Some(a), "ja") => format!("割当 {a}pt（プランナーで目標設定）"),
+                    (Some(a), _) => format!("할당 {a}pt (숙련 플래너에서 목표 설정)"),
+                    (None, "en") if ip > 0 => format!("Invested {ip}pt (set target in Mastery Planner)"),
+                    (None, "zh") if ip > 0 => format!("已投入 {ip}pt（可在专精规划器设目标）"),
+                    (None, "ja") if ip > 0 => format!("投資 {ip}pt（プランナーで目標設定）"),
+                    (None, _) if ip > 0 => format!("투자 {ip}pt (숙련 플래너에서 목표 설정)"),
+                    (None, "en") => "Not set · Build in Mastery Planner".to_string(),
+                    (None, "zh") => "未设置 · 请在专精规划器中配置".to_string(),
+                    (None, "ja") => "未設定 · プランナーで直接構成".to_string(),
+                    (None, _) => "미설정 · 숙련 플래너에서 직접 구성".to_string(),
                 }
             } else if let Some(ts) = bv.get("top_skill").filter(|v| !v.is_null()) {
                 let tname = ts.get("name_ko").and_then(Value::as_str).unwrap_or("");
                 let cur = ts.get("current_rank").and_then(Value::as_i64).unwrap_or(0);
                 let tgt = ts.get("target_rank").and_then(Value::as_i64).unwrap_or(1);
-                format!("{sym} {rk}순위 · {tname} {cur}→{tgt}")
+                match ui_lang.as_str() {
+                    "en" => format!("{sym} #{rk} · {tname} {cur}→{tgt}"),
+                    "zh" => format!("{sym} 第{rk}顺位 · {tname} {cur}→{tgt}"),
+                    "ja" => format!("{sym} 第{rk}優先 · {tname} {cur}→{tgt}"),
+                    _ => format!("{sym} {rk}순위 · {tname} {cur}→{tgt}"),
+                }
             } else {
-                format!("{sym} 목표 달성 완료")
+                match ui_lang.as_str() {
+                    "en" => format!("{sym} All Targets Reached"),
+                    "zh" => format!("{sym} 目标已全部达成"),
+                    "ja" => format!("{sym} 目標達成完了"),
+                    _ => format!("{sym} 목표 달성 완료"),
+                }
             };
             if let Some(obj) = bv.as_object_mut() {
                 obj.insert("rank".into(), if has_active_plan { json!(rk) } else { Value::Null });
@@ -7760,58 +10511,130 @@ impl NativeStore {
         let allocated_total: i64 = branch_allocated.values().copied().filter(|&v| v > 0).sum();
         let eff_invested = invested_total.max(allocated_total);
         let unaccounted = (earned_by_lvl - eff_invested - rem_pts).max(0);
-        let mut budget_parts = vec![
-            format!("Lv.{} 누적 {earned_by_lvl}pt", prof.character_level),
-            format!("확인 투자 {invested_total}pt"),
-        ];
+        let mut budget_parts = match ui_lang.as_str() {
+            "en" => vec![
+                format!("Lv.{} Earned {earned_by_lvl}pt", prof.character_level),
+                format!("Verified {invested_total}pt"),
+            ],
+            "zh" => vec![
+                format!("Lv.{} 累计 {earned_by_lvl}pt", prof.character_level),
+                format!("已确认 {invested_total}pt"),
+            ],
+            "ja" => vec![
+                format!("Lv.{} 累計 {earned_by_lvl}pt", prof.character_level),
+                format!("確認投資 {invested_total}pt"),
+            ],
+            _ => vec![
+                format!("Lv.{} 누적 {earned_by_lvl}pt", prof.character_level),
+                format!("확인 투자 {invested_total}pt"),
+            ],
+        };
         if allocated_total > 0 {
-            budget_parts.push(format!("카테고리 할당 {allocated_total}pt"));
+            budget_parts.push(match ui_lang.as_str() {
+                "en" => format!("Branch Alloc {allocated_total}pt"),
+                "zh" => format!("系别分配 {allocated_total}pt"),
+                "ja" => format!("ツリー割当 {allocated_total}pt"),
+                _ => format!("카테고리 할당 {allocated_total}pt"),
+            });
         }
         if prestige_count > 0 || !prestige_kept_skills.is_empty() {
-            budget_parts.push(format!(
-                "프레스티지 P{prestige_count} (7티어 영구 계승 {}개 · 0pt)",
-                prestige_kept_skills.len()
-            ));
+            budget_parts.push(match ui_lang.as_str() {
+                "en" => format!("Prestige P{prestige_count} (Tier 7 kept {} · 0pt)", prestige_kept_skills.len()),
+                "zh" => format!("转生 P{prestige_count}（7阶永久继承 {}个 · 0pt）", prestige_kept_skills.len()),
+                "ja" => format!("プレステージ P{prestige_count}（Tier7永久継承 {}個 · 0pt）", prestige_kept_skills.len()),
+                _ => format!("프레스티지 P{prestige_count} (7티어 영구 계승 {}개 · 0pt)", prestige_kept_skills.len()),
+            });
         }
-        budget_parts.push(format!("보유 잔여 {rem_pts}pt"));
+        budget_parts.push(match ui_lang.as_str() {
+            "en" => format!("Available {rem_pts}pt"),
+            "zh" => format!("可用剩余 {rem_pts}pt"),
+            "ja" => format!("保有残り {rem_pts}pt"),
+            _ => format!("보유 잔여 {rem_pts}pt"),
+        });
         if unaccounted > 0 {
-            budget_parts.push(format!("미스캔 {unaccounted}pt"));
+            budget_parts.push(match ui_lang.as_str() {
+                "en" => format!("Unscanned {unaccounted}pt"),
+                "zh" => format!("未扫描 {unaccounted}pt"),
+                "ja" => format!("未スキャン {unaccounted}pt"),
+                _ => format!("미스캔 {unaccounted}pt"),
+            });
         }
         let budget_note = budget_parts.join(" · ");
         let pt_status = if !has_active_plan {
-            "내 숙련 계획 미설정 (숙련 플래너에서 직접 구성)".to_string()
+            match ui_lang.as_str() {
+                "en" => "No active Mastery Plan (configure in Mastery Planner)".to_string(),
+                "zh" => "尚未设置专精计划（请在专精规划器中自行配置）".to_string(),
+                "ja" => "マスタリー計画未設定（マスタリープランナーで構成）".to_string(),
+                _ => "내 숙련 계획 미설정 (숙련 플래너에서 직접 구성)".to_string(),
+            }
         } else if rem_pts > 0 {
-            format!("잔여 숙련 포인트 {rem_pts}pt · 즉시 투자 가능")
+            match ui_lang.as_str() {
+                "en" => format!("{rem_pts} Mastery Point(s) available · Ready to invest"),
+                "zh" => format!("剩余专精点 {rem_pts}pt · 可立即投入"),
+                "ja" => format!("残りマスタリー {rem_pts}pt · 即時投資可能"),
+                _ => format!("잔여 숙련 포인트 {rem_pts}pt · 즉시 투자 가능"),
+            }
         } else {
-            "다음 포인트 획득 시 추천 (현재 0pt)".to_string()
+            match ui_lang.as_str() {
+                "en" => "Next level-up recommendation (0pt available)".to_string(),
+                "zh" => "下次获得专精点时推荐（当前 0pt）".to_string(),
+                "ja" => "次ポイント獲得時の推奨（現在 0pt）".to_string(),
+                _ => "다음 포인트 획득 시 추천 (현재 0pt)".to_string(),
+            }
         };
         let spend_note = if !has_active_plan {
-            "기본 추천 트리를 자동으로 채우지 않습니다. [5. 숙련 플래너]에서 내 트리를 직접 만들거나, 인게임 해골 화면에서 각 계열에 마우스를 올린 채 [ 키로 할당 포인트를 스캔하세요.".to_string()
+            match ui_lang.as_str() {
+                "en" => "No preset skills are forced automatically. Build your own tree in [5. Mastery Planner] or hover each branch on the in-game skull screen and press [ to scan allocated points.".to_string(),
+                "zh" => "不会自动强加默认技能树。请在 [5. 专精规划器] 中自行创建路线，或在游戏内骷髅界面悬停各系别按 [ 键扫描已分配点数。".to_string(),
+                "ja" => "初期状態で勝手にスキル推奨を埋めません。［5. マスタリープランナー］で自作するか、ゲーム内の骸骨画面で各ツリーにホバーして [ キーで割当ptをスキャンしてください。".to_string(),
+                _ => "기본 추천 트리를 자동으로 채우지 않습니다. [5. 숙련 플래너]에서 내 트리를 직접 만들거나, 인게임 해골 화면에서 각 계열에 마우스를 올린 채 [ 키로 할당 포인트를 스캔하세요.".to_string(),
+            }
         } else if !next_overall_val.is_null() {
-            let n_ko = next_overall_val.get("name_ko").and_then(Value::as_str).unwrap_or("");
+            let n_disp = next_overall_val.get("name_ko").and_then(Value::as_str).unwrap_or("");
             let n_br = next_overall_val
                 .get("branch")
                 .and_then(Value::as_str)
-                .and_then(|b| branch_ko_by_key.get(b))
+                .and_then(|b| branch_disp_by_key.get(b))
                 .cloned()
                 .unwrap_or_default();
             let c_r = next_overall_val.get("current_rank").and_then(Value::as_i64).unwrap_or(0);
             let t_r = next_overall_val.get("target_rank").and_then(Value::as_i64).unwrap_or(1);
             if rem_pts > 0 {
-                format!("지금 바로 투자 1순위: [{n_br}] {n_ko} ({c_r}→{t_r})")
+                match ui_lang.as_str() {
+                    "en" => format!("Invest #1 now: [{n_br}] {n_disp} ({c_r}→{t_r})"),
+                    "zh" => format!("当前第1优先投入：[{n_br}] {n_disp} ({c_r}→{t_r})"),
+                    "ja" => format!("今すぐ投資 第1優先：[{n_br}] {n_disp} ({c_r}→{t_r})"),
+                    _ => format!("지금 바로 투자 1순위: [{n_br}] {n_disp} ({c_r}→{t_r})"),
+                }
             } else {
-                format!("다음 레벨업 시 1순위: [{n_br}] {n_ko} ({c_r}→{t_r})")
+                match ui_lang.as_str() {
+                    "en" => format!("Next level-up #1: [{n_br}] {n_disp} ({c_r}→{t_r})"),
+                    "zh" => format!("下次升级第1优先：[{n_br}] {n_disp} ({c_r}→{t_r})"),
+                    "ja" => format!("次回レベルアップ第1優先：[{n_br}] {n_disp} ({c_r}→{t_r})"),
+                    _ => format!("다음 레벨업 시 1순위: [{n_br}] {n_disp} ({c_r}→{t_r})"),
+                }
             }
         } else {
-            "활성 아키타입의 모든 목표 스킬을 달성했습니다!".to_string()
+            match ui_lang.as_str() {
+                "en" => "All target skills in the active build are completed!".to_string(),
+                "zh" => "当前启用路线的全部目标技能均已达成！".to_string(),
+                "ja" => "有効なビルドの全目標スキルを達成しました！".to_string(),
+                _ => "활성 아키타입의 모든 목표 스킬을 달성했습니다!".to_string(),
+            }
         };
 
         let surplus_100 = (91 - sim_total_pts).max(0);
+        let lv100_sum = match ui_lang.as_str() {
+            "en" => format!("{active_bname} · Core {sim_total_pts}pt complete + {surplus_100}pt free flex at Lv.100"),
+            "zh" => format!("{active_bname} · 核心 {sim_total_pts}pt 完成后满级剩余 {surplus_100}pt 自由分配"),
+            "ja" => format!("{active_bname} · コア {sim_total_pts}pt 完成後、Lv.100余剰 {surplus_100}pt 自由配分"),
+            _ => format!("{active_bname} · 핵심 {sim_total_pts}pt 완성 후 만렙 여유 {surplus_100}pt 자유 배분"),
+        };
         let roadmap_val = json!({
             "invested_points": invested_total,
             "remaining_points": rem_pts,
             "surplus_points_at_100": surplus_100,
-            "level_100_summary": format!("{active_bname} · 핵심 {sim_total_pts}pt 완성 후 만렙 여유 {surplus_100}pt 자유 배분"),
+            "level_100_summary": lv100_sum,
             "active_stage": if active_stage_val.is_null() { Value::Null } else { active_stage_val },
             "stages": roadmap_stages,
             "surplus_recommendations": [],
@@ -7831,10 +10654,29 @@ impl NativeStore {
                         if let Some(ua) = u.as_array() {
                             if ua.len() >= 3 {
                                 let ulv = ua[0].as_i64().unwrap_or(3);
+                                let raw_slot = ua[1].as_str().unwrap_or("");
+                                let raw_desc = ua[2].as_str().unwrap_or("");
+                                let (slot_disp, desc_disp) = if ui_lang == "ko" || !str_contains_hangul(raw_desc) {
+                                    (raw_slot.to_string(), raw_desc.to_string())
+                                } else {
+                                    let sd = match (ulv, ui_lang.as_str()) {
+                                        (3, "zh") => ("被动技能", "Lv.3 自动解锁角色专属被动能力"),
+                                        (6, "zh") => ("战术 [Q]", "Lv.6 自动解锁角色专属战术 [Q] 技能"),
+                                        (9, "zh") => ("终极 [E]", "Lv.9 自动解锁角色专属终极 [E] 技能"),
+                                        (3, "ja") => ("パッシブ", "Lv.3 到達でキャラクター固有パッシブ自動解放"),
+                                        (6, "ja") => ("戦術 [Q]", "Lv.6 到達でキャラクター固有戦術 [Q] 自動解放"),
+                                        (9, "ja") => ("究極 [E]", "Lv.9 到達でキャラクター固有究極 [E] 自動解放"),
+                                        (3, _) => ("Passive", "Character signature Passive ability unlocked at Lv.3"),
+                                        (6, _) => ("Tactical [Q]", "Character signature Tactical [Q] ability unlocked at Lv.6"),
+                                        (9, _) => ("Ultimate [E]", "Character signature Ultimate [E] ability unlocked at Lv.9"),
+                                        (_, _) => ("Unlock", "Character level milestone ability"),
+                                    };
+                                    (sd.0.to_string(), sd.1.to_string())
+                                };
                                 unlocks_out.push(json!({
                                     "level": ulv,
-                                    "slot": ua[1].as_str().unwrap_or(""),
-                                    "desc": ua[2].as_str().unwrap_or(""),
+                                    "slot": slot_disp,
+                                    "desc": desc_disp,
                                     "unlocked": prof.character_level >= ulv,
                                     "remaining_levels": (ulv - prof.character_level).max(0),
                                 }));
@@ -7842,15 +10684,20 @@ impl NativeStore {
                         }
                     }
                 }
+                let ch_disp = Self::pick_json_lang_str(cm, "name", &ui_lang);
+                let role_disp = Self::pick_json_lang_str(cm, "role_summary", &ui_lang);
+                let p_pass_raw = cm.get("prestige_cross_passive").and_then(Value::as_str).unwrap_or("");
+                let p_tac_raw = cm.get("prestige_cross_tactical").and_then(Value::as_str).unwrap_or("");
                 ability_guide = json!({
                     "character_key": cm.get("character_key").and_then(Value::as_str).unwrap_or(&prof.character_key),
-                    "character_name_ko": cm.get("name_ko").and_then(Value::as_str).unwrap_or(&prof.character_key),
+                    "character_name": ch_disp,
+                    "character_name_ko": ch_disp,
                     "character_name_en": cm.get("name_en").and_then(Value::as_str).unwrap_or(""),
                     "character_level": prof.character_level,
-                    "role_summary": cm.get("role_summary").and_then(Value::as_str).unwrap_or(""),
+                    "role_summary": role_disp,
                     "unlocks": unlocks_out,
-                    "prestige_cross_passive": cm.get("prestige_cross_passive").and_then(Value::as_str).unwrap_or(""),
-                    "prestige_cross_tactical": cm.get("prestige_cross_tactical").and_then(Value::as_str).unwrap_or(""),
+                    "prestige_cross_passive": if ui_lang == "ko" || !str_contains_hangul(p_pass_raw) { p_pass_raw } else { "" },
+                    "prestige_cross_tactical": if ui_lang == "ko" || !str_contains_hangul(p_tac_raw) { p_tac_raw } else { "" },
                 });
             }
         }
@@ -7867,15 +10714,36 @@ impl NativeStore {
                     .profession_and_cosmetics
                     .get("professions")
                     .and_then(|m| m.get(&p_low));
-                let name_ko = p_meta
-                    .and_then(|v| v.get("short_ko").or_else(|| v.get("name_ko")))
-                    .and_then(Value::as_str)
+                let p_disp = p_meta
+                    .map(|v| {
+                        if ui_lang == "ko" {
+                            v.get("short_ko")
+                                .or_else(|| v.get("name_ko"))
+                                .and_then(Value::as_str)
+                                .unwrap_or(pname)
+                        } else {
+                            let s = Self::pick_json_lang_str(v, "short", &ui_lang);
+                            if !s.is_empty() {
+                                s
+                            } else {
+                                let s2 = Self::pick_json_lang_str(v, "name", &ui_lang);
+                                if s2.is_empty() { pname.as_str() } else { s2 }
+                            }
+                        }
+                    })
                     .unwrap_or(pname);
+                let tier_lbl = match ui_lang.as_str() {
+                    "en" => format!("Skill Lv.{plvl}"),
+                    "zh" => format!("熟练 Lv.{plvl}"),
+                    "ja" => format!("熟練 Lv.{plvl}"),
+                    _ => format!("숙련 Lv.{plvl}"),
+                };
                 profs_out.push(json!({
                     "name": p_low,
-                    "name_ko": name_ko,
+                    "display_name": p_disp,
+                    "name_ko": p_disp,
                     "level": plvl,
-                    "tier_label": format!("숙련 Lv.{plvl}"),
+                    "tier_label": tier_lbl,
                     "material_hint": "",
                 }));
             }
@@ -7889,18 +10757,38 @@ impl NativeStore {
                 let mut obj = v.clone();
                 let is_kept = prestige_kept_set.contains(sid);
                 let tier_n = v.get("tier").and_then(Value::as_i64).unwrap_or(1);
+                let sk_disp = skill_name_disp(Some(v), sid);
+                let sk_sum = skill_summary_disp(Some(v));
+                let br_k = v.get("branch").and_then(Value::as_str).unwrap_or("");
+                let br_lbl = branch_disp_by_key.get(br_k).cloned().unwrap_or_else(|| br_k.to_string());
                 if tier_n == 7 {
-                    let br_k = v.get("branch").and_then(Value::as_str).unwrap_or("");
                     tier7_skills_out.push(json!({
                         "skill_id": sid,
-                        "name_ko": v.get("name_ko").and_then(Value::as_str).unwrap_or(sid),
+                        "name": sk_disp,
+                        "name_ko": sk_disp,
                         "name_en": v.get("name_en").and_then(Value::as_str).unwrap_or(""),
                         "branch": br_k,
-                        "branch_ko": branch_ko_by_key.get(br_k).cloned().unwrap_or_else(|| br_k.to_string()),
+                        "branch_label": br_lbl,
+                        "branch_ko": br_lbl,
                         "kept": is_kept,
                     }));
                 }
                 if let Some(m) = obj.as_object_mut() {
+                    m.insert("name".into(), json!(sk_disp));
+                    if ui_lang != "ko" {
+                        m.insert("name_ko".into(), json!(sk_disp));
+                        if m.contains_key("bilingual_label") {
+                            m.insert("bilingual_label".into(), json!(sk_disp));
+                        }
+                    }
+                    if !sk_sum.is_empty() {
+                        m.insert("summary".into(), json!(sk_sum));
+                        if ui_lang != "ko" {
+                            m.insert("effect_summary".into(), json!(sk_sum));
+                            m.insert("effect_summary_ko".into(), json!(sk_sum));
+                        }
+                    }
+                    m.insert("branch_label".into(), json!(br_lbl));
                     m.insert(
                         "current_rank".into(),
                         json!(rank_map.get(sid).copied().unwrap_or(0)),
@@ -7918,10 +10806,11 @@ impl NativeStore {
         });
         let planner_branches: Vec<Value> = branch_order
             .iter()
-            .map(|(bk, bko, ben, _)| {
+            .map(|(bk, _bko, ben, bdisp, _)| {
                 json!({
                     "branch": bk,
-                    "name_ko": bko,
+                    "name": bdisp,
+                    "name_ko": bdisp,
                     "name_en": ben,
                     "invested_points": branch_invested.get(bk).copied().unwrap_or(0),
                     "allocated_points": branch_allocated.get(bk).copied(),
@@ -7934,6 +10823,12 @@ impl NativeStore {
             .get("tier_row_slots")
             .cloned()
             .unwrap_or_else(|| json!({}));
+        let syn_note = match ui_lang.as_str() {
+            "en" => "Press [ in-game to live-scan Mastery, Branch Points, XP, Abilities, Professions, Skins & Château crafting",
+            "zh" => "游戏内按 [ 键可实时扫描专精·系别点数·经验·技能·双职业·外观与庄园制作材料",
+            "ja" => "ゲーム内で [ キーを押すとマスタリー・割当pt・経験値・能力・職業・外見・シャトー製作を即時スキャン",
+            _ => "인게임 [ 키로 숙련·할당 포인트·경험치·능력·직업·외형·샤토 제작 실시간 스캔 지원",
+        };
 
         json!({
             "profile": prof,
@@ -7977,7 +10872,7 @@ impl NativeStore {
                 "point_status_label": pt_status,
                 "budget_summary_note": budget_note,
                 "spend_plan_note": spend_note,
-                "profession_synergy_note": "인게임 [ 키로 숙련·할당 포인트·경험치·능력·직업·외형·샤토 제작 실시간 스캔 지원",
+                "profession_synergy_note": syn_note,
                 "off_build_note": "",
                 "next_overall": next_overall_val,
                 "branches": final_branches,
@@ -7989,6 +10884,191 @@ impl NativeStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_v4830_version_id_quote_atomicity_primary_pin_delete_and_readonly_floors() {
+        assert_eq!(ROOT_VERSION, "4.8.32");
+        assert_eq!(ENGINE_VERSION, "4.8.32-native");
+        assert!(!release_build_id().trim().is_empty());
+
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "pa_v4830_store_p0_test_{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        let spec_dir = tmp_dir.join("games").join("generic_test");
+        std::fs::create_dir_all(&spec_dir).unwrap();
+        std::fs::write(
+            spec_dir.join("game_spec.json"),
+            r#"{"game_id":"generic_test","display_name":"Generic Test"}"#,
+        )
+        .unwrap();
+        let db_path = tmp_dir.join("test_p0.sqlite3");
+        let mut store =
+            NativeStore::open_for_game(&tmp_dir, "generic_test", Some(&db_path)).expect("open");
+
+        // Seed 1 generic catalog item & 2 maps with multi-floor layout
+        store
+            .conn
+            .execute(
+                "INSERT INTO items(id, en, ko, base_ko, category, rarity, price, stack, tier, quests, active)
+                 VALUES('ID_Generic_Vial', 'Generic Vial', '테스트 약병', '테스트 약병', 'Medical', 'Rare', 520, 1, '', '[]', 1)",
+                [],
+            )
+            .unwrap();
+        store.bundle.map_guides = json!({
+            "expedition_maps": {
+                "zone_a": { "map_id": "zone_a", "name_ko": "구역 A", "name_en": "Zone A" },
+                "zone_b": { "map_id": "zone_b", "name_ko": "구역 B", "name_en": "Zone B" }
+            }
+        });
+        store.bundle.dungeon_maps = json!({
+            "maps": {
+                "zone_a": { "floors": [{ "floor_id": "surface", "name_en": "Surface" }] },
+                "zone_b": {
+                    "floors": [
+                        { "floor_id": "surface", "name_en": "Surface" },
+                        { "floor_id": "vault-lower", "floor_idx": 1, "name_en": "Lower Vault" }
+                    ]
+                }
+            }
+        });
+        store.active_map_id = "zone_a".into();
+        store.refresh_catalog_cache();
+
+        // 1) P0-4: get_map_floors_readonly_json on zone_b MUST NOT mutate active_map_id, primary pins, or db_revision!
+        let w_a1 = store.add_temp_waypoint("zone_a", 0.2, 0.3, "A1");
+        let rev_before_floors = store.current_db_revision();
+        let floors_b = store
+            .get_map_floors_readonly_json("zone_b")
+            .expect("zone_b floors");
+        assert_eq!(store.active_map_id, "zone_a");
+        assert_eq!(store.current_db_revision(), rev_before_floors);
+        assert_eq!(
+            floors_b["floor_ids"],
+            json!(["surface", "vault-lower"])
+        );
+        assert!(store.get_map_floors_readonly_json("nonexistent_zone").is_err());
+        let _ = w_a1;
+        store.clear_temp_waypoints(None);
+
+        // 2) P0-3: Select 6th pin -> delete 2nd pin (6th stays primary!) -> delete 6th pin (falls back to 1st!)
+        //    + cross-map primary pin on zone_b remains untouched!
+        let b1 = store.add_temp_waypoint("zone_b", 0.4, 0.4, "B1");
+        let b2 = store.add_temp_waypoint("zone_b", 0.5, 0.5, "B2");
+        for wp in &mut store.temp_waypoints {
+            if wp.map_id == "zone_b" {
+                wp.is_primary = wp.temp_id == b2.temp_id;
+            }
+        }
+        let mut a_ids = Vec::new();
+        for idx in 1..=6 {
+            let wp = store.add_temp_waypoint("zone_a", 0.1 * (idx as f64), 0.2, &format!("P{idx}"));
+            a_ids.push(wp.temp_id);
+        }
+        for wp in &mut store.temp_waypoints {
+            if wp.map_id == "zone_a" {
+                wp.is_primary = wp.temp_id == a_ids[5]; // select #6
+            }
+        }
+        assert!(store.remove_temp_waypoint(a_ids[1])); // remove #2
+        let prim_after_del2: Vec<i64> = store
+            .temp_waypoints
+            .iter()
+            .filter(|w| w.map_id == "zone_a" && w.is_primary)
+            .map(|w| w.temp_id)
+            .collect();
+        assert_eq!(
+            prim_after_del2,
+            vec![a_ids[5]],
+            "Deleting #2 must preserve surviving primary #6!"
+        );
+        let prim_zone_b: Vec<i64> = store
+            .temp_waypoints
+            .iter()
+            .filter(|w| w.map_id == "zone_b" && w.is_primary)
+            .map(|w| w.temp_id)
+            .collect();
+        assert_eq!(prim_zone_b, vec![b2.temp_id], "Other map primary must be untouched");
+        assert!(store.remove_temp_waypoint(a_ids[5])); // now delete primary #6 itself
+        let prim_after_del6: Vec<i64> = store
+            .temp_waypoints
+            .iter()
+            .filter(|w| w.map_id == "zone_a" && w.is_primary)
+            .map(|w| w.temp_id)
+            .collect();
+        assert_eq!(
+            prim_after_del6,
+            vec![a_ids[0]],
+            "Deleting primary #6 must fall back to surviving #1!"
+        );
+        let _ = b1;
+
+        // 3) P0-2: record_trader_quote input validation (400), normal write, ABORT (500), IGNORE (500), recovery
+        assert_eq!(
+            store
+                .record_trader_quote(&json!({"item_id": "ID_Generic_Vial", "trader": "qa", "price": 0}))
+                .unwrap_err()
+                .http_status(),
+            400
+        );
+        let ok790 = store
+            .record_trader_quote(&json!({"item_id": "ID_Generic_Vial", "trader": "qa", "price": 790}))
+            .expect("save 790");
+        assert_eq!(ok790["ok"], json!(true));
+        assert_eq!(ok790["price"], json!(790));
+
+        for (trig_name, action) in [("qa_block_abort", "ABORT"), ("qa_block_ignore", "IGNORE")] {
+            let sql = if action == "ABORT" {
+                format!(
+                    "CREATE TRIGGER {trig_name} BEFORE UPDATE ON HA_quotes BEGIN SELECT RAISE(ABORT, 'blocked'); END;
+                     CREATE TRIGGER {trig_name}_ins BEFORE INSERT ON HA_quotes BEGIN SELECT RAISE(ABORT, 'blocked'); END;"
+                )
+            } else {
+                format!(
+                    "CREATE TRIGGER {trig_name} BEFORE UPDATE ON HA_quotes BEGIN SELECT RAISE(IGNORE); END;
+                     CREATE TRIGGER {trig_name}_ins BEFORE INSERT ON HA_quotes BEGIN SELECT RAISE(IGNORE); END;"
+                )
+            };
+            store.conn.execute_batch(&sql).unwrap();
+            let rev_pre = store.current_db_revision();
+            let err = store
+                .record_trader_quote(&json!({"item_id": "ID_Generic_Vial", "trader": "qa", "price": 999}))
+                .expect_err("must fail on blocked write");
+            assert_eq!(err.http_status(), 500);
+            assert_eq!(err.message(), "매입가를 저장하지 못했습니다.");
+            assert_eq!(
+                store.current_db_revision(),
+                rev_pre,
+                "Failed quote write must not bump db_revision"
+            );
+            let db_p: i64 = store
+                .conn
+                .query_row(
+                    "SELECT price FROM HA_quotes WHERE item_id='ID_Generic_Vial' AND trader='qa'",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(db_p, 790);
+            store
+                .conn
+                .execute_batch(&format!(
+                    "DROP TRIGGER {trig_name}; DROP TRIGGER {trig_name}_ins;"
+                ))
+                .unwrap();
+        }
+        let ok999 = store
+            .record_trader_quote(&json!({"item_id": "ID_Generic_Vial", "trader": "qa", "price": 999}))
+            .expect("recover 999");
+        assert_eq!(ok999["price"], json!(999));
+
+        drop(store);
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
 
     #[test]
     fn test_split_bilingual_smart_rust_balanced_and_wrapped() {
@@ -8874,6 +11954,204 @@ mod tests {
         assert_eq!(ev_syn.stash_confidence, StockConfidence::TrustedRecentSync);
         assert_eq!(ev_syn.tier, "quest_ready");
         assert_eq!(ev_syn.active_quest_missing, 0);
+
+        drop(st);
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn test_v4828_quest_dag_reset_dedup_and_trader_reputation_pricing() {
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "pa_v4828_dag_rep_test_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        let spec_dir = tmp_dir.join("games").join("generic_v4828");
+        std::fs::create_dir_all(&spec_dir).expect("create spec dir");
+        std::fs::write(
+            spec_dir.join("game_spec.json"),
+            r#"{
+                "game_id": "generic_v4828",
+                "display_name": "Generic V4828",
+                "traders": {
+                    "vendor_cycle_roll_range": [0.80, 1.20],
+                    "reputation_ranks": [
+                        {"rank": 1, "roman": "I", "sell_multiplier": 1.00, "names": {"ko": "중립", "en": "Neutral"}},
+                        {"rank": 2, "roman": "II", "sell_multiplier": 1.05, "names": {"ko": "우호", "en": "Friendly"}},
+                        {"rank": 3, "roman": "III", "sell_multiplier": 1.10, "names": {"ko": "존경", "en": "Honoured"}},
+                        {"rank": 4, "roman": "IV", "sell_multiplier": 1.15, "names": {"ko": "숭배", "en": "Revered"}},
+                        {"rank": 5, "roman": "V", "sell_multiplier": 1.20, "names": {"ko": "확고", "en": "Exalted"}}
+                    ],
+                    "roster": [
+                        {
+                            "id": "merchant_alpha",
+                            "names": {"ko": "상인알파", "en": "Alpha"},
+                            "roles": {"ko": "보급", "en": "Supply"},
+                            "specialty_categories": ["Armor"],
+                            "accepted_categories": []
+                        },
+                        {
+                            "id": "merchant_beta",
+                            "names": {"ko": "상인베타", "en": "Beta"},
+                            "roles": {"ko": "의무", "en": "Medical"},
+                            "specialty_categories": ["Medicine"],
+                            "accepted_categories": []
+                        }
+                    ]
+                }
+            }"#,
+        )
+        .expect("write spec");
+        let db_path = tmp_dir.join("test_v4828.sqlite3");
+
+        let mut st =
+            NativeStore::open_for_game(&tmp_dir, "generic_v4828", Some(&db_path)).expect("open");
+        st.bundle.quest_chains = json!({
+            "verified_date": "2026-12-30",
+            "game_build": "test",
+            "patch_title_aliases": {
+                "[월간] 상인알파 · 은닉처 회수": ["요원 은닉처"]
+            },
+            "raw_chains": [
+                {
+                    "chain_key": "alpha:step1",
+                    "quest_id": "[메인] 상인알파 · 1단계 의뢰",
+                    "giver": "상인알파",
+                    "chain_group": "alpha_main",
+                    "chain_order": 1,
+                    "title_en": "Step One",
+                    "title_ko_patch": "1단계 의뢰",
+                    "map_id": "zone_a",
+                    "prereq_keys": []
+                },
+                {
+                    "chain_key": "alpha:step2",
+                    "quest_id": "[메인] 상인알파 · 2단계 의뢰",
+                    "giver": "상인알파",
+                    "chain_group": "alpha_main",
+                    "chain_order": 2,
+                    "title_en": "Step Two",
+                    "title_ko_patch": "2단계 의뢰",
+                    "map_id": "zone_a",
+                    "prereq_keys": ["alpha:step1"]
+                }
+            ]
+        });
+        st.seed_quest_chains_if_needed();
+
+        let qc_cnt: i64 = st
+            .conn
+            .query_row("SELECT COUNT(*) FROM HA_QuestChain", [], |r| r.get(0))
+            .unwrap();
+        let qp_cnt: i64 = st
+            .conn
+            .query_row("SELECT COUNT(*) FROM HA_QuestPrerequisite", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(qc_cnt, 2);
+        assert_eq!(qp_cnt, 1);
+
+        // Insert dual-tagged quest item (`요원 은닉처` alias + canonical `[월간] 상인알파 · 은닉처 회수`)
+        st.conn
+            .execute(
+                "INSERT INTO items(id, en, ko, base_ko, category, rarity, price, stack, tier, quests, active)
+                 VALUES('ID_Test_Med', 'Field Tonic', '야전 강장제', '야전 강장제', 'Medicine', 'Rare', 1000, 3, '희귀', ?1, 1)",
+                params![json!([
+                    "요원 은닉처 × 1",
+                    "[월간] 상인알파 · 은닉처 회수 × 1"
+                ])
+                .to_string()],
+            )
+            .unwrap();
+        st.refresh_catalog_cache();
+
+        // 1. Activate Step 1 (auto-synced) and two daily quests, then activate Step 2:
+        //    - Step 1 must auto-reconcile to `completed` via DAG!
+        //    - Resetting `quest_keys: ["[일간] 상인알파 · 일퀘A"]` must ONLY delete `일퀘A`, preserving `일퀘B`!
+        st.apply_scanned_quests_batch_with_scope(
+            &[
+                ("[메인] 상인알파 · 1단계 의뢰".into(), "in_progress".into(), "ocr".into()),
+                ("[일간] 상인알파 · 일퀘A".into(), "in_progress".into(), "ocr".into()),
+                ("[일간] 상인베타 · 일퀘B".into(), "in_progress".into(), "ocr".into()),
+                ("[월간] 상인알파 · 은닉처 회수".into(), "satisfied".into(), "ocr".into()),
+            ],
+            "test_f5",
+            "generic",
+        )
+        .unwrap();
+
+        let pid = st.active_profile().profile_id;
+        let evals_dedup = st.evaluate_all_items();
+        assert_eq!(
+            evals_dedup["ID_Test_Med"].active_quest_required,
+            1,
+            "Dual-tagged quest aliases must deduplicate to 1 required item (never 1+1=2)"
+        );
+
+        // Activating Step 2 auto-completes ancestor Step 1!
+        st.update_quest_status_logged("[메인] 상인알파 · 2단계 의뢰", "in_progress", "native_ui")
+            .unwrap();
+        let step1_st: String = st
+            .conn
+            .query_row(
+                "SELECT status FROM HA_UserQuestProgress WHERE profile_id=?1 AND quest_id='[메인] 상인알파 · 1단계 의뢰'",
+                params![pid],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(step1_st, "completed", "Ancestor story quest must auto-complete when successor is active");
+
+        // Single-quest `quest_keys` reset from Web UI must NOT wipe other daily quests!
+        let reset_res = st.reset_quests_logged(&json!({
+            "quest_keys": ["[일간] 상인알파 · 일퀘A"]
+        }));
+        assert_eq!(reset_res["reset_count"].as_u64(), Some(1));
+        let daily_b_st: Option<String> = st
+            .conn
+            .query_row(
+                "SELECT status FROM HA_UserQuestProgress WHERE profile_id=?1 AND quest_id='[일간] 상인베타 · 일퀘B'",
+                params![pid],
+                |r| r.get(0),
+            )
+            .optional()
+            .unwrap();
+        assert_eq!(
+            daily_b_st.as_deref(),
+            Some("in_progress"),
+            "Other active daily quests must remain intact when resetting quest_keys=[single]"
+        );
+
+        // 2. Per-Trader Reputation Pricing:
+        //    - Default Rank I -> unit_price = 1000, best_trader = ""
+        assert_eq!(evals_dedup["ID_Test_Med"].unit_price, 1000);
+        assert!(evals_dedup["ID_Test_Med"].best_trader.is_empty());
+
+        //    - Both Alpha & Beta at Rank IV (x1.15 -> 1150): Medicine specialty tie-breaker picks Beta!
+        let mut rep_upd = HashMap::new();
+        rep_upd.insert("merchant_alpha".to_string(), 4);
+        rep_upd.insert("merchant_beta".to_string(), 4);
+        st.set_trader_reputations(pid, &rep_upd, Some("auto"));
+        let evals_rep4 = st.evaluate_all_items();
+        assert_eq!(evals_rep4["ID_Test_Med"].unit_price, 1150);
+        assert!(evals_rep4["ID_Test_Med"].best_trader.contains("상인베타"));
+        assert!(evals_rep4["ID_Test_Med"].best_trader.contains("+15%"));
+
+        //    - Payout table exposes 80%..120% cycle roll range (`920..1380` at 1150 expected)
+        let payouts = st.build_item_trader_payouts_json(1000, "Medicine");
+        let p_arr = payouts["payouts"].as_array().unwrap();
+        assert_eq!(p_arr.len(), 2);
+        assert_eq!(p_arr[0]["expected_price"].as_i64(), Some(1150));
+        assert_eq!(p_arr[0]["cycle_min_price"].as_i64(), Some(920));
+        assert_eq!(p_arr[0]["cycle_max_price"].as_i64(), Some(1380));
+
+        //    - Backup & restore preserves per-profile trader reputation ranks
+        let bak = st.export_personal_backup_json();
+        rep_upd.insert("merchant_beta".to_string(), 1);
+        rep_upd.insert("merchant_alpha".to_string(), 1);
+        st.set_trader_reputations(pid, &rep_upd, Some("auto"));
+        assert_eq!(st.evaluate_all_items()["ID_Test_Med"].unit_price, 1000);
+        st.import_personal_backup_json(&json!({"mode": "replace", "backup": bak}))
+            .expect("restore backup");
+        assert_eq!(st.evaluate_all_items()["ID_Test_Med"].unit_price, 1150);
 
         drop(st);
         let _ = std::fs::remove_dir_all(&tmp_dir);
