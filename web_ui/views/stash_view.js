@@ -1,5 +1,5 @@
 /* ==================== TAB 2: 창고 & 루팅 (Unified Stash + Cleanup + Sync + Equipment) ==================== */
-import { formatCurrencyLang, getLang, localizedBadge, localizedItemName } from "../i18n.js";
+import { colorizeCurrencyHtml, formatCurrencyLang, getLang, localizedBadge, localizedItemName, t } from "../i18n.js";
 import { attachCardWidthResizer } from "../layout_resizer.js";
 
 let searchTimer = null;
@@ -60,7 +60,7 @@ export function renderStashView(root, ctx) {
             ${(state.mirrorTeachMatches || [])
               .map(
                 (it) => `<button type="button" class="btn btn-ghost btn-sm" data-teach-pick-id="${esc(it.id)}" style="border-color:rgba(83,242,145,0.45); font-size:11.5px; padding:3px 8px">
-                  <strong>${esc(it.ko || it.en)}</strong> <span class="muted" style="font-size:10.5px">(${esc(it.en)} · ${esc(it.rarity || "")})</span>
+                  <strong data-no-i18n="1">${esc(localizedItemName(it, uiLang))}</strong> <span class="muted" style="font-size:10.5px" data-no-i18n="1">(${esc(it.en)} · ${esc(it.rarity || "")})</span>
                 </button>`
               )
               .join("") || `<span class="muted" style="font-size:11px">2글자 이상 입력하면 일치하는 카탈로그 아이템 후보가 표시됩니다.</span>`}
@@ -172,8 +172,8 @@ export function renderStashView(root, ctx) {
                         .filter(Boolean)
                         .join(" ");
                       const styleCol = slotBorderCol ? `style="--slot-color:${esc(slotBorderCol)}"` : "";
-                      const cellDispName = uiLang === "ko" ? (cell.name_ko || cell.name_en || "") : (cell.name_en || cell.name_ko || "");
-                      const cellShort = uiLang === "ko" ? (cell.short_ko || cell.short_en || "") : (cell.short_en || cell.short_ko || "");
+                      const cellDispName = cell.name || localizedItemName(cell, uiLang) || (uiLang === "ko" ? (cell.name_ko || cell.name_en || "") : (cell.name_en || cell.name_ko || ""));
+                      const cellShort = cell.short || (uiLang === "ko" ? (cell.short_ko || cell.short_en || "") : (cell.short_en || cell.short_ko || ""));
                       const rawTag = isOrdinary ? "" : localizedBadge(cell.tier || cell.tag, uiLang);
                       const cellTag = isPriority || cell.tag === "도안" ? rawTag : "";
                       const cellDetail = formatCurrencyLang(cell.detail_line || cell.badge || "", uiLang);
@@ -207,7 +207,7 @@ export function renderStashView(root, ctx) {
                   return `
                     <div class="mirror-grid-card" data-grid-cols="${cols}" data-grid-region="${esc(g.region || `grid_${gi}`)}">
                       <div class="row-between" style="gap:6px">
-                        <strong style="font-size:12px">${esc(g.region_ko)} (${g.cols}×${g.rows}${pageMeta})</strong>
+                        <strong style="font-size:12px">${esc(g.region_label || g.region_ko)} (${g.cols}×${g.rows}${pageMeta})</strong>
                         <span class="muted mono" style="font-size:11px">점유 ${g.occupied_count} · 식별 ${g.identified_count}</span>
                       </div>
                       <div class="mirror-slot-grid" style="grid-template-columns: repeat(${cols}, minmax(0, 1fr))">
@@ -263,11 +263,11 @@ export function renderStashView(root, ctx) {
         .map(
           (c) => `
           <tr data-open-item="${esc(c.item_id)}" tabindex="0" style="cursor:pointer">
-            <td><strong>${esc(c.name_ko)}</strong></td>
+            <td><strong data-no-i18n="1">${esc(c.name || localizedItemName(c, uiLang) || c.name_ko)}</strong></td>
             <td class="mono">${c.dispose_qty ?? c.remove_qty ?? 0}개</td>
             <td class="mono">${c.keep_qty ?? c.keep_after_qty ?? 0}개</td>
             <td class="mono" style="color:var(--green); font-weight:700">+${c.slots_freed ?? c.freed_slots ?? 0}칸</td>
-            <td class="mono">${esc(c.est_value_formatted)}</td>
+            <td class="mono">${colorizeCurrencyHtml(c.est_value_formatted, uiLang)}</td>
             <td class="muted">${esc(c.reason)}</td>
           </tr>
         `
@@ -281,7 +281,7 @@ export function renderStashView(root, ctx) {
         .map(
           (c) => `
           <tr>
-            <td>${c.place === "safe_pocket" ? '<span class="badge badge-ready" style="margin-right:5px">🔒 금고</span>' : ""}${esc(c.name_ko)}</td>
+            <td>${c.place === "safe_pocket" ? '<span class="badge badge-ready" style="margin-right:5px">🔒 금고</span>' : ""}<span data-no-i18n="1">${esc(c.name || localizedItemName(c, uiLang) || c.name_ko)}</span></td>
             <td class="mono">${c.before_qty ?? "미등록"}</td>
             <td class="mono" style="color:var(--green); font-weight:700">${c.observed_qty}</td>
             <td class="mono">${c.stack_count}칸</td>
@@ -326,6 +326,7 @@ export function renderStashView(root, ctx) {
             <label style="display:flex; align-items:center; gap:5px; cursor:pointer" title="자투리 부분 스택을 제외하고 온전한 최대 스택 단위로만 처분"><input id="cl-full-stack" type="checkbox" ${cl.full_stacks_only ? "checked" : ""} /> 완전 스택만 처분</label>
             <button type="button" class="btn btn-primary btn-sm" id="btn-cl-apply">계산</button>
           </div>
+          <div class="muted" style="margin-bottom:8px; font-size:11.5px">자동 처분 제외: 탄약 · 회복템 · 수리/방어 도구 · 퀘스트(일퀘 포함) · 제작 재료</div>
           <div class="table-wrap">
             <table class="data-table">
               <thead><tr><th>안전 정리 추천</th><th>처분</th><th>남김</th><th>확보</th><th>기준가</th><th>사유</th></tr></thead>
@@ -343,27 +344,50 @@ export function renderStashView(root, ctx) {
         .map((it) => {
           const d = it.decision;
           const primaryName = localizedItemName(it, uiLang);
-          const secondaryName = uiLang === "ko" ? (it.en || "") : (it.ko && it.ko !== primaryName ? it.ko : "");
+          const secondaryName =
+            uiLang === "ko"
+              ? it.en || ""
+              : uiLang === "en"
+                ? ""
+                : it.en && it.en !== primaryName
+                  ? it.en
+                  : "";
           const futureBadge =
             d.future_quests?.length && !d.has_active_quest
               ? `<span class="badge" style="background:rgba(251,191,36,0.16); color:#FBBF24">${esc(bFut)} ×${d.future_required_total ?? "?"}</span>`
               : "";
           const profBadge = it.profession_material
-            ? `<span class="badge badge-neutral" style="border-color:rgba(249,115,22,0.45); color:#FDBA74">${esc(bProf)} ${esc(uiLang === "ko" ? (it.profession_note || "직업 재료") : "직업")}</span>`
+            ? `<span class="badge badge-neutral" style="border-color:rgba(249,115,22,0.45); color:#FDBA74" data-no-i18n="1">${esc(bProf)} ${esc(it.profession_note || "직업")}</span>`
             : "";
           const safeBadge =
             (it.safe_pocket_qty || 0) > 0
               ? `<span class="badge badge-ready" title="사망 시에도 보존되는 금고 수량">금고 ×${it.safe_pocket_qty}</span>`
               : "";
-          const fmtBest = formatCurrencyLang(it.best_trader_price_formatted, uiLang);
-          const fmtBase = formatCurrencyLang(it.price_formatted, uiLang);
-          const fmtVps = formatCurrencyLang(it.value_per_slot_formatted, uiLang);
+          const fmtBestHtml = colorizeCurrencyHtml(it.best_trader_price_formatted, uiLang);
+          const fmtBaseHtml = colorizeCurrencyHtml(it.base_price_formatted || it.price_formatted, uiLang);
+          const fmtVpsHtml = colorizeCurrencyHtml(it.value_per_slot_formatted, uiLang);
           const slotLbl = uiLang === "en" ? "/slot" : uiLang === "zh" ? "/格" : uiLang === "ja" ? "/枠" : "칸당 ";
-          const priceMain = it.best_trader
-            ? `<div><strong>${esc(fmtBest)}</strong> <span class="muted" style="font-size:11px">(${esc(it.best_trader)})</span></div>`
-            : `<div>${esc(fmtBase)}</div>`;
+          const pSrc = it.price_source || (it.best_trader ? "reputation_estimate" : "catalog_base");
+          const priceMain = (() => {
+            if (pSrc === "recorded_quote" && it.best_trader) {
+              const repSub = it.reputation_expected_price_formatted
+                ? `<div class="muted" style="font-size:10.5px">평판 기준 예상가 ${colorizeCurrencyHtml(it.reputation_expected_price_formatted, uiLang)}</div>`
+                : "";
+              return `<div><strong>${fmtBestHtml}</strong> <span class="badge badge-essential" style="font-size:10px; padding:1px 5px">기록 매입가</span> <span class="muted" style="font-size:11px">(${esc(it.best_trader)})</span></div>${repSub}`;
+            }
+            if (pSrc === "reputation_estimate" && it.best_trader) {
+              const recSub = it.recorded_quote_price_formatted
+                ? `<div class="muted" style="font-size:10.5px">기록 매입가 ${colorizeCurrencyHtml(it.recorded_quote_price_formatted, uiLang)}${it.recorded_quote_trader ? ` (${esc(it.recorded_quote_trader)})` : ""}</div>`
+                : "";
+              return `<div><strong>${fmtBestHtml}</strong> <span class="badge badge-valuable" style="font-size:10px; padding:1px 5px">평판 예상가</span> <span class="muted" style="font-size:11px">(${esc(it.best_trader)})</span></div>${recSub}`;
+            }
+            const recSub = it.recorded_quote_price_formatted
+              ? `<div class="muted" style="font-size:10.5px">기록 매입가 ${colorizeCurrencyHtml(it.recorded_quote_price_formatted, uiLang)}${it.recorded_quote_trader ? ` (${esc(it.recorded_quote_trader)})` : ""}</div>`
+              : "";
+            return `<div>${fmtBaseHtml} <span class="muted" style="font-size:10.5px">(기본 기준가)</span></div>${recSub}`;
+          })();
           const vpsSub = it.stack > 1 && it.value_per_slot
-            ? `<div class="muted" style="font-size:11px">${uiLang === "ko" ? `${slotLbl}${esc(fmtVps)}` : `${esc(fmtVps)}${slotLbl}`} (×${it.stack})</div>`
+            ? `<div class="muted" style="font-size:11px">${uiLang === "ko" ? `${esc(slotLbl)}${fmtVpsHtml}` : `${fmtVpsHtml}${esc(slotLbl)}`} (×${it.stack})</div>`
             : "";
           const isNeutralRow = !d || d.kind === "neutral" || it.tier === "neutral";
           const badgeTag = isNeutralRow ? "" : localizedBadge(it.tier || d.badge_short || d.kind, uiLang);
@@ -376,7 +400,7 @@ export function renderStashView(root, ctx) {
                 : d.badge;
           return `
             <tr>
-              <td data-open-item="${esc(it.id)}" tabindex="0" role="button" aria-label="${esc(primaryName)} 상세 설정 열기" style="cursor:pointer">
+              <td data-open-item="${esc(it.id)}" tabindex="0" role="button" aria-label="${esc(t("stash.open_item_aria", { name: primaryName }))}" style="cursor:pointer">
                 <div class="item-name-ko" data-no-i18n="1">${esc(primaryName)}</div>
                 <div class="item-name-en" data-no-i18n="1">${secondaryName ? `${esc(secondaryName)} · ` : ""}${esc(it.category || "-")}</div>
               </td>
@@ -390,16 +414,16 @@ export function renderStashView(root, ctx) {
               </td>
               <td>
                 <div class="stepper">
-                  <button type="button" class="step-btn" aria-label="${esc(it.ko)} 창고 1개 감소" data-step="${esc(it.id)}" data-place="stash" data-delta="-1" data-cur="${it.stash_qty ?? 0}">−</button>
+                  <button type="button" class="step-btn" aria-label="${esc(t("stash.step_aria.stash_dec", { name: primaryName }))}" data-step="${esc(it.id)}" data-place="stash" data-delta="-1" data-cur="${it.stash_qty ?? 0}">−</button>
                   <span class="step-val mono">${it.stash_qty ?? "—"}</span>
-                  <button type="button" class="step-btn" aria-label="${esc(it.ko)} 창고 1개 추가" data-step="${esc(it.id)}" data-place="stash" data-delta="1" data-cur="${it.stash_qty ?? 0}">+</button>
+                  <button type="button" class="step-btn" aria-label="${esc(t("stash.step_aria.stash_inc", { name: primaryName }))}" data-step="${esc(it.id)}" data-place="stash" data-delta="1" data-cur="${it.stash_qty ?? 0}">+</button>
                 </div>
               </td>
               <td>
                 <div class="stepper">
-                  <button type="button" class="step-btn" aria-label="${esc(it.ko)} 가방 1개 감소" data-step="${esc(it.id)}" data-place="bag" data-delta="-1" data-cur="${it.bag_qty ?? 0}">−</button>
+                  <button type="button" class="step-btn" aria-label="${esc(t("stash.step_aria.bag_dec", { name: primaryName }))}" data-step="${esc(it.id)}" data-place="bag" data-delta="-1" data-cur="${it.bag_qty ?? 0}">−</button>
                   <span class="step-val mono">${it.bag_qty ?? "—"}</span>
-                  <button type="button" class="step-btn" aria-label="${esc(it.ko)} 가방 1개 추가" data-step="${esc(it.id)}" data-place="bag" data-delta="1" data-cur="${it.bag_qty ?? 0}">+</button>
+                  <button type="button" class="step-btn" aria-label="${esc(t("stash.step_aria.bag_inc", { name: primaryName }))}" data-step="${esc(it.id)}" data-place="bag" data-delta="1" data-cur="${it.bag_qty ?? 0}">+</button>
                 </div>
               </td>
               <td class="mono">${priceMain}${vpsSub}</td>
@@ -426,62 +450,108 @@ export function renderStashView(root, ctx) {
        </td></tr>`;
 
   const tr = state.triage;
-  const activeTag = state.summary?.active_profile?.display_tag || "현재 캐릭터";
+  const activeTag = state.summary?.active_profile?.display_tag || t("triage.current_char");
+  const hasSpRules = state.health?.game?.rules?.has_safe_pocket !== false;
   const triageReasonRows = tr
     ? [
-        ...(tr.buckets?.turn_in_ready || []).map((x) => `• [제출 가능] ${esc(x.name_ko)} (가방 ${x.bag_qty} / 금고 ${x.safe_pocket_qty || 0}) — ${esc(x.reason || "탈출 성공 시 제출 가능")}`),
-        ...(tr.buckets?.keep_store || []).map((x) => `• [보존 대상] ${esc(x.name_ko)} (가방 ${x.bag_qty} / 금고 ${x.safe_pocket_qty || 0}) — ${esc(x.reason || "목표·의뢰 보존")}`),
-        ...(tr.buckets?.safe_sell || []).map((x) => `• [잉여 판매] ${esc(x.name_ko)} ×${x.sellable_qty ?? x.bag_qty} (${esc(x.est_value_formatted)}) — ${esc(x.reason || "보존 수량 충족 후 잉여")}`),
-        ...(tr.buckets?.verify_needed || []).map((x) => `• [판단 보류] ${esc(x.name_ko)} (가방 ${x.bag_qty}) — ${esc(x.reason || "수량·시세 확인 필요")}`),
+        ...(tr.buckets?.turn_in_ready || []).map((x) =>
+          t("triage.row_turn_in", {
+            name: esc(x.name || localizedItemName(x, uiLang) || x.name_ko),
+            bag: esc(x.bag_qty ?? 0),
+            sp: esc(x.safe_pocket_qty || 0),
+            reason: esc(x.reason || t("triage.default_reason_turn_in")),
+          })
+        ),
+        ...(tr.buckets?.keep_store || []).map((x) =>
+          t("triage.row_keep", {
+            name: esc(x.name || localizedItemName(x, uiLang) || x.name_ko),
+            bag: esc(x.bag_qty ?? 0),
+            sp: esc(x.safe_pocket_qty || 0),
+            reason: esc(x.reason || t("triage.default_reason_keep")),
+          })
+        ),
+        ...(tr.buckets?.safe_sell || []).map((x) =>
+          t("triage.row_sell", {
+            name: esc(x.name || localizedItemName(x, uiLang) || x.name_ko),
+            qty: esc(x.sellable_qty ?? x.bag_qty ?? 0),
+            val: colorizeCurrencyHtml(x.est_value_formatted, uiLang),
+            reason: esc(x.reason || t("triage.default_reason_sell")),
+          })
+        ),
+        ...(tr.buckets?.verify_needed || []).map((x) =>
+          t("triage.row_verify", {
+            name: esc(x.name || localizedItemName(x, uiLang) || x.name_ko),
+            bag: esc(x.bag_qty ?? 0),
+            reason: esc(x.reason || t("triage.default_reason_verify")),
+          })
+        ),
       ]
     : [];
+  const triageTitleText = tr
+    ? hasSpRules && (tr.safe_pocket_total_units || 0) > 0
+      ? t("triage.title_with_sp", {
+          profile: activeTag,
+          types: tr.bag_item_types,
+          units: tr.bag_total_units,
+          sp: tr.safe_pocket_total_units,
+        })
+      : t("triage.title_no_sp", {
+          profile: activeTag,
+          types: tr.bag_item_types,
+          units: tr.bag_total_units,
+        })
+    : "";
+  const triageSubHtml = tr
+    ? hasSpRules
+      ? t("triage.sub_with_sp", {
+          bag: esc(tr.bag_total_units),
+          sp: esc(tr.safe_pocket_total_units || 0),
+          rev: colorizeCurrencyHtml(tr.safe_sell_total_formatted, uiLang),
+        })
+      : t("triage.sub_no_sp", {
+          bag: esc(tr.bag_total_units),
+          rev: colorizeCurrencyHtml(tr.safe_sell_total_formatted, uiLang),
+        })
+    : "";
   const triagePanel = state.triageError
     ? `
-      <div class="panel" style="margin-bottom:14px; border-color: rgba(255, 96, 104, 0.4)">
-        <div class="muted" style="color:var(--red)">⚠ 귀환 정산 계산 중 오류가 발생했습니다: ${esc(state.triageError)} (확인 전 자동 처분을 보류합니다)</div>
+      <div class="panel" style="margin-bottom:14px; border-color: rgba(255, 96, 104, 0.4)" data-no-i18n="1">
+        <div class="muted" style="color:var(--red)">${esc(t("triage.error_banner", { err: state.triageError }))}</div>
       </div>
     `
     : tr && (tr.bag_item_types > 0 || (tr.safe_pocket_total_units || 0) > 0 || tr.can_undo_raid)
       ? `
-      <div class="panel" style="margin-bottom:14px; border-color: rgba(83, 242, 145, 0.28)">
+      <div class="panel" style="margin-bottom:14px; border-color: rgba(83, 242, 145, 0.28)" data-no-i18n="1">
         <div class="panel-header">
           <div>
-            <h2 class="panel-title">귀환 정산 (${esc(activeTag)} · 가방 ${tr.bag_item_types}종 / ${tr.bag_total_units}개${state.health?.game?.rules?.has_safe_pocket !== false && (tr.safe_pocket_total_units || 0) > 0 ? ` · 금고 보호 ${tr.safe_pocket_total_units}개` : ""})</h2>
-            <div class="muted">${
-              state.health?.game?.rules?.has_safe_pocket !== false
-                ? `사망 시 일반 가방 <strong>${tr.bag_total_units}개 손실</strong> · 금고 <strong style="color:var(--green)">${tr.safe_pocket_total_units || 0}개 보존</strong> | `
-                : `사망 시 가방 <strong>${tr.bag_total_units}개 손실</strong> | `
-            }목표·의뢰 보존 후 판매 가능 잉여 예상 수익: <strong style="color:var(--blue)">${esc(tr.safe_sell_total_formatted)}</strong></div>
+            <h2 class="panel-title">${esc(triageTitleText)}</h2>
+            <div class="muted">${triageSubHtml}</div>
           </div>
           <div class="chip-row" style="gap:6px; flex-wrap:wrap">
             ${
               (tr.safe_sell_total_value || 0) > 0
-                ? `<button type="button" class="btn btn-ghost btn-sm" id="btn-triage-record-raid" style="border-color:rgba(83,180,255,0.45); color:var(--blue)" title="생존율 통계에 산입하지 않고 원정 예상 수익 초안으로만 임시 보관합니다">₩ 예상 수익 초안 저장</button>`
+                ? `<button type="button" class="btn btn-ghost btn-sm" id="btn-triage-record-raid" style="border-color:rgba(83,180,255,0.45); color:var(--blue)" title="${esc(t("triage.btn_draft_raid_tt"))}">${esc(t("triage.btn_draft_raid"))}</button>`
                 : ""
             }
             ${
               tr.bag_item_types > 0 || (tr.safe_pocket_total_units || 0) > 0
-                ? `<button type="button" class="btn btn-primary btn-sm" id="btn-triage-deposit-keep" ${state.triageBusy ? "disabled" : ""} title="보호·의뢰 수량만 창고로 반출하고, 판매 가능 잉여는 가방에 남깁니다">탈출 · 보관품만 창고 반출</button>
-                   <button type="button" class="btn btn-ghost btn-sm" id="btn-triage-deposit-all" ${state.triageBusy ? "disabled" : ""}>탈출 · 전체 반출</button>
-                   <button type="button" class="btn btn-ghost btn-sm" id="btn-triage-settle-died" ${state.triageBusy ? "disabled" : ""} style="border-color:rgba(255,96,104,0.42); color:var(--red)" title="${
-                     state.health?.game?.rules?.has_safe_pocket !== false
-                       ? "일반 가방은 손실 처리하고 금고 보호품만 보존합니다 (직전 정산 되돌리기 가능)"
-                       : "일반 가방을 손실 처리합니다 (직전 정산 되돌리기 가능)"
-                   }">${state.health?.game?.rules?.has_safe_pocket !== false ? "사망 · 금고만 보존" : "사망 · 가방 손실 정산"}</button>`
+                ? `<button type="button" class="btn btn-primary btn-sm" id="btn-triage-deposit-keep" ${state.triageBusy ? "disabled" : ""} title="${esc(t("triage.btn_deposit_keep_tt"))}">${esc(t("triage.btn_deposit_keep"))}</button>
+                   <button type="button" class="btn btn-ghost btn-sm" id="btn-triage-deposit-all" ${state.triageBusy ? "disabled" : ""}>${esc(t("triage.btn_deposit_all"))}</button>
+                   <button type="button" class="btn btn-ghost btn-sm" id="btn-triage-settle-died" ${state.triageBusy ? "disabled" : ""} style="border-color:rgba(255,96,104,0.42); color:var(--red)" title="${esc(t(hasSpRules ? "triage.btn_died_sp_tt" : "triage.btn_died_nosp_tt"))}">${esc(t(hasSpRules ? "triage.btn_died_sp" : "triage.btn_died_nosp"))}</button>`
                 : ""
             }
             ${
               tr.can_undo_raid
-                ? `<button type="button" class="btn btn-ghost btn-sm" id="btn-triage-undo-raid" ${state.triageBusy ? "disabled" : ""} title="직전 원정 정산(창고·가방·금고·원정 통계)을 한 번에 되돌립니다">↩ 원정 정산 되돌리기</button>`
+                ? `<button type="button" class="btn btn-ghost btn-sm" id="btn-triage-undo-raid" ${state.triageBusy ? "disabled" : ""} title="${esc(t("triage.btn_undo_tt"))}">${esc(t("triage.btn_undo"))}</button>`
                 : ""
             }
           </div>
         </div>
         <div class="chip-row" style="gap:8px; flex-wrap:wrap; margin-bottom:8px">
-          <span class="badge badge-essential">탈출 시 제출 가능 ${tr.counts?.turn_in_ready ?? 0}</span>
-          <span class="badge badge-ready">목표·의뢰 보존 ${tr.counts?.keep_store ?? 0}</span>
-          <span class="badge badge-valuable">판매 가능 잉여 ${tr.counts?.safe_sell ?? 0} (${esc(tr.safe_sell_total_formatted)})</span>
-          <span class="badge badge-quest">판단 보류 (확인 필요) ${tr.counts?.verify_needed ?? 0}</span>
+          <span class="badge badge-essential">${esc(t("triage.badge_turn_in", { n: tr.counts?.turn_in_ready ?? 0 }))}</span>
+          <span class="badge badge-ready">${esc(t("triage.badge_keep", { n: tr.counts?.keep_store ?? 0 }))}</span>
+          <span class="badge badge-valuable">${t("triage.badge_sell", { n: esc(tr.counts?.safe_sell ?? 0), rev: colorizeCurrencyHtml(tr.safe_sell_total_formatted, uiLang) })}</span>
+          <span class="badge badge-quest">${esc(t("triage.badge_verify", { n: tr.counts?.verify_needed ?? 0 }))}</span>
         </div>
         ${
           tr.scenario_forecast
@@ -493,37 +563,50 @@ export function renderStashView(root, ctx) {
                 return `
                   <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(240px, 1fr)); gap:8px; margin:8px 0">
                     <div style="padding:8px 10px; border-radius:8px; background:rgba(83,242,145,0.06); border:1px solid rgba(83,242,145,0.28); font-size:11.5px">
-                      <div style="font-weight:700; color:var(--green); margin-bottom:4px">✓ 탈출 성공 시 예측</div>
-                      <div>가방 총 가치: <strong class="mono">${esc(sf.on_extract?.total_bag_value_formatted || "0")}</strong></div>
+                      <div style="font-weight:700; color:var(--green); margin-bottom:4px">${esc(t("triage.extract_title"))}</div>
+                      <div>${t("triage.extract_bag_val", { val: colorizeCurrencyHtml(sf.on_extract?.total_bag_value_formatted || "0", uiLang) })}</div>
                       <div class="muted" style="margin-top:2px">${
                         exQ.length
-                          ? `새로 충족될 의뢰 <strong style="color:var(--green)">${exQ.length}건</strong>: ${exQ.slice(0, 3).map((q) => esc(q.title_ko)).join(", ")}`
-                          : "추가 충족되는 진행 의뢰 없음"
+                          ? t("triage.extract_quests_hit", {
+                              n: esc(exQ.length),
+                              titles: exQ.slice(0, 3).map((q) => esc(q.title || q.title_ko)).join(", "),
+                            })
+                          : esc(t("triage.extract_quests_none"))
                       }</div>
                     </div>
                     <div style="padding:8px 10px; border-radius:8px; background:rgba(255,96,104,0.06); border:1px solid rgba(255,96,104,0.28); font-size:11.5px">
-                      <div style="font-weight:700; color:var(--red); margin-bottom:4px">⚠ 지금 사망 시 손실 위험</div>
-                      <div>가방 손실: <strong class="mono" style="color:var(--red)">-${esc(sf.on_death?.bag_loss_value_formatted || "0")}</strong> (${sf.on_death?.bag_loss_units ?? 0}개)${
+                      <div style="font-weight:700; color:var(--red); margin-bottom:4px">${esc(t("triage.death_title"))}</div>
+                      <div>${
                         sf.has_safe_pocket
-                          ? ` · 금고 보존 <strong style="color:var(--green)">${esc(sf.on_death?.safe_pocket_preserved_value_formatted || "0")}</strong>`
-                          : ""
+                          ? t("triage.death_loss_sp", {
+                              loss: colorizeCurrencyHtml(sf.on_death?.bag_loss_value_formatted || "0", uiLang),
+                              units: esc(sf.on_death?.bag_loss_units ?? 0),
+                              sp_val: colorizeCurrencyHtml(sf.on_death?.safe_pocket_preserved_value_formatted || "0", uiLang),
+                            })
+                          : t("triage.death_loss_nosp", {
+                              loss: colorizeCurrencyHtml(sf.on_death?.bag_loss_value_formatted || "0", uiLang),
+                              units: esc(sf.on_death?.bag_loss_units ?? 0),
+                            })
                       }</div>
                       <div class="muted" style="margin-top:2px">${
                         riskQ.length
-                          ? `위험 노출 핵심품 <strong style="color:#FBBF24">${riskQ.length}종</strong>: ${riskQ.slice(0, 3).map((r) => `${esc(r.name_ko)}×${r.bag_qty}`).join(", ")}`
-                          : "사망 시 소실되는 의뢰·잠금 핵심품 없음"
+                          ? t("triage.death_risk_items", {
+                              n: esc(riskQ.length),
+                              items: riskQ.slice(0, 3).map((r) => `${esc(r.name || localizedItemName(r, uiLang) || r.name_ko)}×${esc(r.bag_qty)}`).join(", "),
+                            })
+                          : esc(t("triage.death_risk_none"))
                       }</div>
                     </div>
                   </div>
                   ${
                     spRecs.length
                       ? `<div style="padding:7px 10px; margin-bottom:8px; border-radius:8px; background:rgba(56,189,248,0.08); border:1px solid rgba(56,189,248,0.32); font-size:11.5px">
-                          <strong style="color:#7DD3FC">🔒 금고 이동 최우선 추천:</strong>
+                          <strong style="color:#7DD3FC">${esc(t("triage.sp_rec_title"))}</strong>
                           ${spRecs
                             .slice(0, 3)
                             .map(
                               (r) =>
-                                `<span data-open-item="${esc(r.item_id)}" style="cursor:pointer; margin-left:8px; text-decoration:underline; color:${r.protects_quest ? "#53F291" : "var(--text-0)"}"><strong>${esc(r.name_ko)}×${r.bag_qty}</strong> (${esc(r.reason_ko)})</span>`
+                                `<span data-open-item="${esc(r.item_id)}" style="cursor:pointer; margin-left:8px; text-decoration:underline; color:${r.protects_quest ? "#53F291" : "var(--text-0)"}"><strong data-no-i18n="1">${esc(r.name || localizedItemName(r, uiLang) || r.name_ko)}×${esc(r.bag_qty)}</strong> (${colorizeCurrencyHtml(r.reason || r.reason_ko, uiLang)})</span>`
                             )
                             .join("")}
                         </div>`
@@ -535,22 +618,31 @@ export function renderStashView(root, ctx) {
         }
         ${
           (tr.buckets?.turn_in_ready || []).length
-            ? `<div class="muted" style="font-size:12px; color:var(--green)">✓ 탈출 시 제출 가능: ${(tr.buckets.turn_in_ready || [])
-                .map((x) => `${esc(x.name_ko)} ×${x.bag_qty}`)
-                .join(", ")}</div>`
+            ? `<div class="muted" style="font-size:12px; color:var(--green)">${esc(
+                t("triage.turn_in_list", {
+                  items: (tr.buckets.turn_in_ready || [])
+                    .map((x) => `${x.name || localizedItemName(x, uiLang) || x.name_ko} ×${x.bag_qty}`)
+                    .join(", "),
+                })
+              )}</div>`
             : ""
         }
         ${
           (tr.buckets?.safe_sell || []).length
-            ? `<div class="muted" style="font-size:12px; margin-top:4px">₩ 판매 가능 잉여 상위: ${(tr.buckets.safe_sell || [])
-                .slice(0, 6)
-                .map((x) => `${esc(x.name_ko)} ×${x.sellable_qty ?? x.bag_qty} (${esc(x.est_value_formatted)})`)
-                .join(" · ")}</div>`
+            ? `<div class="muted" style="font-size:12px; margin-top:4px">${t("triage.top_surplus_list", {
+                items: (tr.buckets.safe_sell || [])
+                  .slice(0, 6)
+                  .map(
+                    (x) =>
+                      `${esc(x.name || localizedItemName(x, uiLang) || x.name_ko)} ×${esc(x.sellable_qty ?? x.bag_qty)} (${colorizeCurrencyHtml(x.est_value_formatted, uiLang)})`
+                  )
+                  .join(" · "),
+              })}</div>`
             : ""
         }
         ${
           triageReasonRows.length
-            ? `<details style="margin-top:8px; font-size:12px"><summary class="muted" style="cursor:pointer; user-select:none">정산 분류 근거 펼쳐 보기 (${triageReasonRows.length}건)</summary><div class="muted" style="margin-top:6px; display:flex; flex-direction:column; gap:3px">${triageReasonRows.join("<br/>")}</div></details>`
+            ? `<details style="margin-top:8px; font-size:12px"><summary class="muted" style="cursor:pointer; user-select:none">${esc(t("triage.details_summary", { n: triageReasonRows.length }))}</summary><div class="muted" style="margin-top:6px; display:flex; flex-direction:column; gap:3px">${triageReasonRows.join("<br/>")}</div></details>`
             : ""
         }
       </div>
@@ -567,8 +659,8 @@ export function renderStashView(root, ctx) {
             <h2 class="panel-title">출격 손익 기록 · 지역별 생존/수익 통계 (${raSum.total_runs ?? 0}회)</h2>
             <div class="muted">
               생존율: <strong>${raSum.survival_pct != null ? `${raSum.survival_pct}%` : "—"}</strong>
-              · 누적 순이익: <strong style="color:var(--green)">${esc(raSum.total_net_formatted || "—")}</strong>
-              · 평균 순이익: <span class="mono">${esc(raSum.avg_net_formatted || "—")}</span>
+              · 누적 순이익: <strong style="color:var(--green)">${colorizeCurrencyHtml(raSum.total_net_formatted || "—", uiLang)}</strong>
+              · 평균 순이익: <span class="mono">${colorizeCurrencyHtml(raSum.avg_net_formatted || "—", uiLang)}</span>
               ${raSum.best_area ? ` · 최고 수익 지역: <strong>${esc(raSum.best_area)}</strong>` : ""}
             </div>
           </div>
@@ -595,8 +687,8 @@ export function renderStashView(root, ctx) {
                         <td class="mono">${a.runs}</td>
                         <td class="mono">${a.escaped} / ${a.died}</td>
                         <td class="mono">${a.survival_pct != null ? `${a.survival_pct}%` : "—"}</td>
-                        <td class="mono" style="color:var(--green)">${esc(a.net_formatted)}</td>
-                        <td class="mono">${esc(a.avg_net_formatted)}</td>
+                        <td class="mono" style="color:var(--green)">${colorizeCurrencyHtml(a.net_formatted, uiLang)}</td>
+                        <td class="mono">${colorizeCurrencyHtml(a.avg_net_formatted, uiLang)}</td>
                       </tr>`
                     )
                     .join("")}</tbody>
@@ -608,9 +700,59 @@ export function renderStashView(root, ctx) {
     `
     : "";
 
+  const trRep = state.traderReputations;
+  const traderRepBarHtml =
+    trRep?.supported && Array.isArray(trRep.traders) && trRep.traders.length > 0
+      ? `
+      <div class="panel" style="margin-bottom:12px; padding:8px 12px">
+        <div class="row-between" style="gap:8px; flex-wrap:wrap">
+          <div style="display:flex; align-items:center; gap:7px; flex-wrap:wrap">
+            <strong style="font-size:12.5px">⚖ 상인 평판 매입가 연동</strong>
+            <span class="badge ${trRep.best_active_bonus_pct > 0 ? "badge-valuable" : "badge-neutral"} mono">
+              ${
+                trRep.best_active_bonus_pct > 0 && trRep.best_active_trader_label
+                  ? esc(trRep.best_active_trader_label)
+                  : "I단계 기본 (+0%)"
+              }
+            </span>
+            <span class="muted" style="font-size:11px">평판 I~V단계(+0~+20%)가 인게임 호버·가방 교체·귀환 정산·창고 정리에 자동 반영됩니다</span>
+          </div>
+          <div class="chip-row" style="gap:6px; align-items:center; flex-wrap:wrap">
+            ${trRep.traders
+              .map(
+                (trItem) => `
+                <label style="display:inline-flex; align-items:center; gap:4px; font-size:11.5px; background:var(--bg-1); border:1px solid ${trItem.bonus_pct > 0 ? "rgba(83,180,255,0.45)" : "var(--border)"}; border-radius:6px; padding:2px 6px" title="${esc(trItem.role || "")}">
+                  <span style="font-weight:600; color:${trItem.bonus_pct > 0 ? "var(--text-0)" : "var(--text-1)"}">${esc(trItem.name)}</span>
+                  <select class="select-input mono" data-stash-trader-rep="${esc(trItem.id)}" style="padding:1px 4px; font-size:11px; height:22px; width:auto; border:none; background:transparent">
+                    ${(trRep.reputation_ranks || [])
+                      .map(
+                        (rk) =>
+                          `<option value="${rk.rank}" ${Number(trItem.rank) === Number(rk.rank) ? "selected" : ""}>${esc(rk.roman)}${rk.bonus_pct > 0 ? ` (+${rk.bonus_pct}%)` : ""}</option>`
+                      )
+                      .join("")}
+                  </select>
+                </label>`
+              )
+              .join("")}
+            <select id="sel-preferred-trader" class="select-input" style="padding:2px 6px; font-size:11.5px; height:26px; width:auto" title="아이템 판매가 계산 시 기준으로 삼을 상인">
+              <option value="auto" ${!trRep.preferred_trader || trRep.preferred_trader === "auto" ? "selected" : ""}>기준: 자동 최고가</option>
+              ${trRep.traders
+                .map(
+                  (trItem) =>
+                    `<option value="${esc(trItem.id)}" ${trRep.preferred_trader === trItem.id ? "selected" : ""}>기준: ${esc(trItem.name)}</option>`
+                )
+                .join("")}
+            </select>
+          </div>
+        </div>
+      </div>
+    `
+      : "";
+
   root.innerHTML = `
     ${mirrorPanel}
     ${triagePanel}
+    ${traderRepBarHtml}
     <div class="toolbar" style="margin-bottom:12px; flex-wrap:wrap; gap:8px">
       <input id="item-search" class="text-input" style="min-width:220px; flex:1" type="search" placeholder="아이템 한글·영문 검색 (/)" value="${esc(state.itemQuery)}" />
       <select id="item-category" class="select-input" style="width:168px">
@@ -733,9 +875,35 @@ export function renderStashView(root, ctx) {
     state.mirrorCompact = !(state.mirrorCompact !== false);
     renderView();
   });
+  root.querySelectorAll("[data-stash-trader-rep]").forEach((sel) => {
+    sel.addEventListener("change", async () => {
+      const tid = sel.getAttribute("data-stash-trader-rep");
+      const rk = Number(sel.value || 1);
+      if (!tid) return;
+      try {
+        state.traderReputations = await api.saveTraderReputations({ trader_id: tid, rank: rk });
+        await loadCoreState();
+        await loadCurrentViewData();
+        renderView();
+      } catch (err) {
+        toast(err.message, "err");
+      }
+    });
+  });
+  root.querySelector("#sel-preferred-trader")?.addEventListener("change", async (e) => {
+    try {
+      state.traderReputations = await api.saveTraderReputations({ preferred_trader: e.target.value || "auto" });
+      await loadCoreState();
+      await loadCurrentViewData();
+      renderView();
+    } catch (err) {
+      toast(err.message, "err");
+    }
+  });
+
   root.querySelector("#btn-mirror-commit-db")?.addEventListener("click", async () => {
     try {
-      const res = await api.commitStashSync({
+      const res = await api.stashSyncCommit({
         expected_profile_id: state.activeProfileId,
         expected_game_id: state.health?.game?.game_id || "",
         expected_revision: state.health?.db_revision || "",
@@ -817,7 +985,7 @@ export function renderStashView(root, ctx) {
     cellEl.addEventListener("mouseenter", () => {
       if (!inspectorText) return;
       const qtyTxt = qty > 1 ? ` ×${qty}` : "";
-      inspectorText.innerHTML = `<strong style="color:var(--text-0)">${esc(nm)}${esc(qtyTxt)}</strong> · ${esc(det)}`;
+      inspectorText.innerHTML = `<strong style="color:var(--text-0)">${esc(nm)}${esc(qtyTxt)}</strong> · ${colorizeCurrencyHtml(det, uiLang)}`;
       if (inspectorActions) {
         inspectorActions.innerHTML = iid
           ? `

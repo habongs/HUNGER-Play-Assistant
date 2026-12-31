@@ -3,12 +3,19 @@ import { api } from "./api.js";
 import { closeFeedbackModal, isFeedbackModalOpen, openFeedbackModal } from "./feedback_modal.js";
 import { openGameHubModal } from "./hub.js";
 import {
+  colorizeCurrencyHtml,
+  formatCurrencyAmount,
+  formatCurrencyAmountHtml,
   getLang,
   langDisplayName,
+  localizedItemName,
   localizedQuestStatusOptions,
+  normalizeLang,
+  setActiveCurrencySpec,
   setLang,
   t,
   translateDomTree,
+  translateString,
 } from "./i18n.js";
 import { ICONS } from "./icons.js";
 import { bindItemLocationsDrawerEvents, renderItemLocationsDrawerSection } from "./item_locations_ui.js";
@@ -44,7 +51,8 @@ const state = {
   quests: [], questFilter: "CHAIN", showPassedChain: false, selectedMapId: "sarlat_farm", mapData: null,
   selectedPinIdx: 0, calibratingPin: null, growth: null, overlaySettings: null, samples: null,
   preflight: null, gamePacks: null, drawerMode: null, selectedItemId: null, drawerProfileId: null,
-  activeProfileId: null, lastDbRevision: null,
+  activeProfileId: null, lastDbRevision: null, traderReputations: null,
+  _briefingLoadedAt: 0, _lastBgSyncAt: 0, _pendingBgSync: false,
   onboardingStatus: null, onboardingResult: null, onboardingMode: "auto",
 };
 
@@ -56,7 +64,8 @@ function toast(msg, kind = "ok") {
   const host = document.getElementById("toast-stack");
   const el = document.createElement("div");
   el.className = `toast ${kind === "err" ? "toast-err" : "toast-ok"}`;
-  el.textContent = msg;
+  const curL = getLang();
+  el.textContent = curL === "ko" ? String(msg ?? "") : translateString(String(msg ?? ""), curL);
   host.appendChild(el);
   setTimeout(() => el.remove(), 3400);
 }
@@ -93,6 +102,7 @@ function navLabelAndSub(item) {
 }
 
 function applyStaticShellTranslations() {
+  const curL = getLang();
   const setText = (id, key) => {
     const el = document.getElementById(id);
     if (el) el.textContent = t(key);
@@ -109,25 +119,110 @@ function applyStaticShellTranslations() {
   setText("btn-top-quest-sync", "topbar.f5");
   setText("btn-refresh", "topbar.refresh");
   const langSel = document.getElementById("topbar-lang-select");
-  if (langSel) langSel.value = getLang();
+  if (langSel) langSel.value = curL;
+
+  // Reversibly localize static shell title & aria-label attributes without leaking Hangul in EN/ZH/JA
+  document.querySelectorAll(".sidebar, .sidebar [title], .topbar [title], #item-drawer, #item-drawer [title], #drawer-close").forEach((el) => {
+    const curTitle = el.getAttribute("title");
+    if (curTitle != null) {
+      if (!el.dataset.koTitle) el.dataset.koTitle = curTitle;
+      el.setAttribute("title", curL === "ko" ? el.dataset.koTitle : translateString(el.dataset.koTitle, curL));
+    }
+    const curAria = el.getAttribute("aria-label");
+    if (curAria != null && el.id !== "topbar-lang-select") {
+      if (!el.dataset.koAria) el.dataset.koAria = curAria;
+      el.setAttribute("aria-label", curL === "ko" ? el.dataset.koAria : translateString(el.dataset.koAria, curL));
+    }
+  });
+  const drTitleEl = document.getElementById("drawer-title");
+  if (drTitleEl && !state.drawerMode) {
+    drTitleEl.textContent = curL === "ko" ? "아이템" : translateString("아이템", curL);
+  }
 }
 
+let _langSwitchSeq = 0;
+
 async function switchUiLanguage(langCode) {
-  const norm = setLang(langCode);
+  const prevLang = getLang();
+  const targetNorm = normalizeLang(langCode);
+  const seq = ++_langSwitchSeq;
+  const syncLangSelectors = (code) => {
+    const topSel = document.getElementById("topbar-lang-select");
+    if (topSel) topSel.value = code;
+    const drSel = document.getElementById("set-ui-language");
+    if (drSel) drSel.value = code;
+  };
+  let confirmedSettings = null;
+  try {
+    const res = await api.updateOverlaySettings({ ui_language: targetNorm });
+    if (seq !== _langSwitchSeq) return;
+    const savedLang = normalizeLang(res?.settings?.ui_language || res?.ui_language || "");
+    if (!res || res.ok === false || savedLang !== targetNorm) {
+      const err = new Error(res?.error || "Language persistence check failed");
+      err.definiteFailure = true;
+      throw err;
+    }
+    confirmedSettings = res.settings || res;
+  } catch (err) {
+    if (seq !== _langSwitchSeq) return;
+    let fallbackLang = prevLang;
+    if (err && err.uncertain && !err.definiteFailure) {
+      try {
+        const chk = await api.overlaySettings();
+        if (seq !== _langSwitchSeq) return;
+        const chkLang = normalizeLang(chk?.settings?.ui_language || chk?.ui_language || prevLang);
+        if (chkLang === targetNorm) {
+          confirmedSettings = chk.settings || chk;
+        } else {
+          fallbackLang = chkLang;
+        }
+      } catch (_) {}
+    }
+    if (!confirmedSettings) {
+      setLang(fallbackLang);
+      syncLangSelectors(fallbackLang);
+      applyStaticShellTranslations();
+      toast(t("settings.locale_failed"), "err");
+      return;
+    }
+  }
+
+  setLang(targetNorm);
+  state._langInitialized = true;
+  syncLangSelectors(targetNorm);
+  if (confirmedSettings) state.overlaySettings = confirmedSettings;
+  else if (state.overlaySettings) state.overlaySettings.ui_language = targetNorm;
   applyStaticShellTranslations();
+  state._briefingLoadedAt = 0;
+  state.onboardingStatus = null;
+  state.mapLootSearchResults = null;
+  try {
+    await loadCoreState();
+    if (seq !== _langSwitchSeq) return;
+    await loadCurrentViewData();
+    if (seq !== _langSwitchSeq) return;
+    if (Array.isArray(state.mapLootLayers)) {
+      for (const layer of state.mapLootLayers) {
+        if (layer?.spawnsData?.item_name) {
+          layer.name_ko = layer.spawnsData.item_name;
+        }
+      }
+    }
+  } catch (_) {}
+  if (seq !== _langSwitchSeq) return;
   renderNav();
   renderHeader();
   renderStatus();
   renderView();
-  try {
-    const res = await api.updateOverlaySettings({ ui_language: norm });
-    if (res?.settings) state.overlaySettings = res.settings;
-    else if (state.overlaySettings) state.overlaySettings.ui_language = norm;
-  } catch (_) {}
   if (state.drawerMode === "settings") {
     await openSettingsDrawer();
+  } else if (state.drawerMode === "item" && state.selectedItemId) {
+    await openItemDrawer(state.selectedItemId);
+  } else {
+    const drBody = document.getElementById("drawer-body");
+    if (drBody) drBody.innerHTML = "";
   }
-  toast(t("brief.lang_saved", { lang: langDisplayName(norm) }));
+  toast(t("brief.lang_saved", { lang: langDisplayName(targetNorm) }));
 }
 
 function renderNav() {
@@ -235,8 +330,15 @@ async function loadCoreState() {
     api.overlaySettings(),
   ]);
   const supportsMaps = health?.game?.capabilities?.maps !== false;
-  const briefData = supportsMaps ? await api.briefing().catch(() => null) : null;
+  const supportsTraders = Array.isArray(health?.game?.traders?.roster) && health.game.traders.roster.length > 0;
+  const [briefData, traderRepData] = await Promise.all([
+    supportsMaps ? api.briefing().catch(() => null) : Promise.resolve(null),
+    supportsTraders ? api.traderReputations().catch(() => null) : Promise.resolve(null),
+  ]);
   state.health = health;
+  state.traderReputations = traderRepData;
+  if (briefData) state._briefingLoadedAt = Date.now();
+  setActiveCurrencySpec(health?.game?.currency || null);
   state.lastDbRevision = health.db_revision ?? health.runtime?.db_revision ?? null;
   state.activeProfileId =
     profData.active_profile_id ?? health.active_profile_id ?? health.runtime?.active_profile_id ?? null;
@@ -268,12 +370,14 @@ async function loadCoreState() {
 async function loadCurrentViewData() {
   if (state.view === "briefing") {
     const needOnboardStatus = !state.overlaySettings?.onboarding_dismissed && !state.onboardingStatus;
+    const reuseFreshBriefing = state.briefing && Date.now() - (state._briefingLoadedAt || 0) < 600;
     const [briefData, cleanupData, onboardData] = await Promise.all([
-      api.briefing(),
+      reuseFreshBriefing ? Promise.resolve(state.briefing) : api.briefing(),
       api.stashCleanup(),
       needOnboardStatus ? api.onboardingStatus(false).catch(() => null) : Promise.resolve(state.onboardingStatus),
     ]);
     state.briefing = briefData;
+    state._briefingLoadedAt = Date.now();
     state.stashCleanup = cleanupData;
     if (onboardData) state.onboardingStatus = onboardData;
     if (!state.selectedBriefingMap) {
@@ -316,14 +420,42 @@ async function loadCurrentViewData() {
   } else if (state.view === "quests") {
     const hasMaps = state.health?.game?.capabilities?.maps !== false;
     const [qRes, mRes, mfMapRes, locHints] = await Promise.all([
-      api.quests({}),
-      hasMaps ? api.mapPins(state.selectedMapId).catch(() => null) : Promise.resolve(null),
+      api.quests({ view: "dashboard" }),
+      hasMaps ? api.mapPins(state.selectedMapId, { view: "dashboard" }).catch(() => null) : Promise.resolve(null),
       hasMaps ? api.metaforgeMapIntel(state.selectedMapId, ["hg-navigation", "hg-quest", "hg-gathering"]).catch(() => null) : Promise.resolve(null),
       hasMaps && !state.mapLootSearchResults ? api.searchLocationItems({ q: state.mapLootQuery || "", map_id: state.selectedMapId, limit: 14 }).catch(() => null) : Promise.resolve(null),
     ]);
     state.quests = qRes.quests || [];
     state.mapData = mRes;
     state.metaforgeMapIntel = mfMapRes;
+    if (
+      hasMaps &&
+      !state._hydratedIngameNodes &&
+      Array.isArray(mRes?.ingame_nodes_config?.item_ids) &&
+      mRes.ingame_nodes_config.item_ids.length
+    ) {
+      state._hydratedIngameNodes = true;
+      for (const iid of mRes.ingame_nodes_config.item_ids) {
+        if (!Array.isArray(state.mapLootLayers)) state.mapLootLayers = [];
+        if (!state.mapLootLayers.some((l) => l.item_id === iid)) {
+          try {
+            const sp = await api.mapItemSpawns(state.selectedMapId, iid);
+            state.mapLootLayers.push({
+              item_id: iid,
+              name_ko: sp?.item_name || sp?.item_name_ko || sp?.item_ko || iid,
+              color: ["#FBBF24", "#2DD4BF", "#38BDF8", "#F472B6", "#C084FC", "#A3E635", "#FB923C", "#FB7185"][
+                state.mapLootLayers.length % 8
+              ],
+              visible: true,
+              map_id: state.selectedMapId,
+              spawnsData: sp,
+            });
+          } catch (_) {}
+        }
+      }
+    } else {
+      state._hydratedIngameNodes = true;
+    }
     if (hasMaps && Array.isArray(state.mapLootLayers) && state.mapLootLayers.length) {
       await Promise.all(
         state.mapLootLayers.map(async (layer) => {
@@ -460,47 +592,125 @@ async function openItemDrawer(itemId) {
     const currencySym = state.health?.game?.currency_symbol || "단위";
     const d = item.decision;
     const itTmpl = tmplStats?.item || { square_templates: 0, wide_templates: 0, tooltip_75: 0 };
-    document.getElementById("drawer-title").textContent = item.ko;
+    const curL = getLang();
+    const profNoteDisp = item.profession_note
+      ? curL === "ko"
+        ? item.profession_note
+        : t(item.profession_material ? "item_drawer.prof_badge_needed" : "item_drawer.prof_badge_ref")
+      : "";
+    const cosNoteDisp = item.cosmetic_note
+      ? curL === "ko"
+        ? item.cosmetic_note
+        : t("item_drawer.cos_badge")
+      : "";
+    const unregTxt = t("item_drawer.unregistered");
+    const riskStockLine = hasSafePocket
+      ? t("item_drawer.risk_stock_sp", {
+          stash: item.stash_qty ?? unregTxt,
+          sp: item.safe_pocket_qty ?? 0,
+          bag: item.bag_qty ?? unregTxt,
+          res: d.reserved_qty ?? 0,
+        })
+      : t("item_drawer.risk_stock_nosp", {
+          stash: item.stash_qty ?? unregTxt,
+          bag: item.bag_qty ?? unregTxt,
+          res: d.reserved_qty ?? 0,
+        });
+    const riskForecastHtml = t("item_drawer.risk_forecast", {
+      ext: esc(d.total_if_extracted ?? "?"),
+      lost: esc(d.at_risk_if_died ?? 0),
+      shortage: d.shortage_if_died > 0 ? esc(t("item_drawer.risk_shortage", { n: d.shortage_if_died })) : "",
+    });
+    document.getElementById("drawer-title").textContent = item.name || localizedItemName(item) || item.ko;
     document.getElementById("drawer-body").innerHTML = `
       <div id="dr-profile-warn" class="hidden" style="padding:8px 10px; border-radius:8px; background:rgba(255,96,104,0.14); border:1px solid rgba(255,96,104,0.45); color:var(--red); font-size:12px">
-        ⚠ 다른 화면에서 활성 ${hasCharacters ? "캐릭터" : "프로필"}가 변경되었습니다. 오기록 방지를 위해 다시 불러온 뒤 저장하세요.
+        ${esc(t(hasCharacters ? "item_drawer.profile_changed_char" : "item_drawer.profile_changed_prof"))}
       </div>
       <div class="settings-section">
         <div class="chip-row" style="gap:6px; margin-bottom:8px; flex-wrap:wrap">
           <span class="badge ${badgeClass(d.kind)}">${esc(d.badge)}</span>
           <span class="badge badge-neutral">${esc(item.category || "-")}</span>
-          <span class="badge badge-neutral mono">기준 ${esc(item.price_formatted)}</span>
-          ${item.best_trader ? `<span class="badge badge-valuable mono">최고 ${esc(item.best_trader)} ${esc(item.best_trader_price_formatted)}</span>` : ""}
-          ${item.value_per_slot ? `<span class="badge badge-neutral mono">칸당 ${esc(item.value_per_slot_formatted)}</span>` : ""}
-          ${item.profession_note ? `<span class="badge badge-neutral" style="color:${item.profession_material ? "#2DD4BF" : "#67E8F9"}">${esc(item.profession_note)}</span>` : ""}
-          ${item.cosmetic_note ? `<span class="badge badge-neutral" style="color:#C084FC">${esc(item.cosmetic_note)}</span>` : ""}
+          <span class="badge badge-neutral mono">기본 원가 ${colorizeCurrencyHtml(item.base_price_formatted || item.price_formatted)}</span>
+          ${
+            item.price_source === "recorded_quote" && item.best_trader
+              ? `<span class="badge badge-essential mono">기록 매입가 · ${esc(item.best_trader)} ${colorizeCurrencyHtml(item.best_trader_price_formatted)}</span>`
+              : item.best_trader
+                ? `<span class="badge badge-valuable mono">평판 기준 예상가 · ${esc(item.best_trader)} ${colorizeCurrencyHtml(item.best_trader_price_formatted)}</span>`
+                : ""
+          }
+          ${
+            item.price_source === "recorded_quote" && item.reputation_expected_price_formatted
+              ? `<span class="badge badge-neutral mono">평판 기준 예상가 · ${esc(item.reputation_expected_trader || "")} ${colorizeCurrencyHtml(item.reputation_expected_price_formatted)}</span>`
+              : ""
+          }
+          ${
+            item.price_source !== "recorded_quote" && item.recorded_quote_price_formatted
+              ? `<span class="badge badge-neutral mono">기록 매입가 · ${esc(item.recorded_quote_trader || "")} ${colorizeCurrencyHtml(item.recorded_quote_price_formatted)}</span>`
+              : ""
+          }
+          ${item.value_per_slot ? `<span class="badge badge-neutral mono">칸당 ${colorizeCurrencyHtml(item.value_per_slot_formatted)}</span>` : ""}
+          ${profNoteDisp ? `<span class="badge badge-neutral" style="color:${item.profession_material ? "#2DD4BF" : "#67E8F9"}" data-no-i18n="1">${esc(profNoteDisp)}</span>` : ""}
+          ${cosNoteDisp ? `<span class="badge badge-neutral" style="color:#C084FC" data-no-i18n="1">${esc(cosNoteDisp)}</span>` : ""}
         </div>
         <div class="muted" style="font-size:12px; margin-bottom:6px">${esc(item.en)} · ${esc(item.id)}</div>
-        <div style="white-space:pre-line; font-size:13px">${esc(d.card_detail)}</div>
+        <div style="white-space:pre-line; font-size:13px">${colorizeCurrencyHtml(d.card_detail)}</div>
         ${
-          item.swap_verdict?.label_ko
+          (item.swap_verdict?.label || item.swap_verdict?.label_ko)
             ? `<div style="margin-top:8px; padding:7px 10px; border-radius:7px; background:rgba(8,18,24,0.88); border:1px solid ${esc(item.swap_verdict.color_hex || "#53F291")}66; color:${esc(item.swap_verdict.color_hex || "#53F291")}; font-size:12px; font-weight:700">
-                 🎒 ${esc(item.swap_verdict.label_ko)}
+                 🎒 ${colorizeCurrencyHtml(item.swap_verdict.label || item.swap_verdict.label_ko)}
                </div>`
             : ""
         }
         <div style="margin-top:10px; padding:8px 10px; border-radius:8px; background:var(--bg-1); border:1px solid var(--border); font-size:12px">
-          <div style="font-weight:700; margin-bottom:4px">원정 위험 분리 상태</div>
-          <div class="muted mono">
-            창고 확정 ${item.stash_qty ?? "미등록"}${hasSafePocket ? ` · 금고 보호 ${item.safe_pocket_qty ?? 0}` : ""} · 가방 위험 ${item.bag_qty ?? "미등록"} · 예약 ${d.reserved_qty ?? 0}
-          </div>
-          <div class="muted" style="margin-top:2px">
-            탈출 성공 시 총 <strong class="mono" style="color:var(--green)">${d.total_if_extracted ?? "?"}</strong>개 확보 · 사망 시 가방 <strong class="mono" style="color:var(--red)">${d.at_risk_if_died ?? 0}</strong>개 손실${d.shortage_if_died > 0 ? ` (부족 ${d.shortage_if_died}개)` : ""}
-          </div>
+          <div style="font-weight:700; margin-bottom:4px" data-no-i18n="1">${esc(t("item_drawer.risk_title"))}</div>
+          <div class="muted mono" data-no-i18n="1">${esc(riskStockLine)}</div>
+          <div class="muted" style="margin-top:2px" data-no-i18n="1">${riskForecastHtml}</div>
         </div>
       </div>
       ${renderItemLocationsDrawerSection(item, esc)}
+      ${
+        item.trader_payouts?.supported && Array.isArray(item.trader_payouts?.payouts) && item.trader_payouts.payouts.length > 0
+          ? `<div class="settings-section">
+              <div class="row-between" style="margin-bottom:6px; gap:6px; flex-wrap:wrap">
+                <h3 style="margin:0">샤토 상인 평판 기준 예상가 (주기 변동 참고폭 80%~120%)</h3>
+                <span class="muted mono" style="font-size:11px">기본 원가 ${colorizeCurrencyHtml(item.trader_payouts.base_price_formatted || item.base_price_formatted || item.price_formatted)}</span>
+              </div>
+              <div style="display:flex; flex-direction:column; gap:4px">
+                ${item.trader_payouts.payouts
+                  .map(
+                    (p) => `<div class="row-between" style="padding:4px 7px; border-radius:6px; font-size:12px; background:${p.is_best ? "rgba(83,242,145,0.09)" : "var(--bg-1)"}; border:1px solid ${p.is_best ? "rgba(83,242,145,0.38)" : "var(--border)"}; gap:6px; flex-wrap:wrap">
+                      <div style="display:flex; align-items:center; gap:5px; flex-wrap:wrap">
+                        <strong style="color:${p.is_best ? "var(--green)" : "var(--text-0)"}">${esc(p.name)}</strong>
+                        <select class="select-input mono" data-dr-trader-rep="${esc(p.trader_id)}" style="padding:1px 4px; font-size:11px; height:22px; width:auto">
+                          ${[1, 2, 3, 4, 5]
+                            .map((rk) => {
+                              const rom = ["I", "II", "III", "IV", "V"][rk - 1];
+                              const pct = (rk - 1) * 5;
+                              return `<option value="${rk}" ${Number(p.rank) === rk ? "selected" : ""}>${rom} (${pct > 0 ? `+${pct}%` : "기본"})</option>`;
+                            })
+                            .join("")}
+                        </select>
+                        ${p.is_specialty ? `<span class="badge badge-neutral" style="font-size:10px; padding:1px 5px; color:#38BDF8">전문</span>` : ""}
+                        ${p.is_best ? `<span class="badge badge-valuable" style="font-size:10px; padding:1px 5px">평판 예상 최고</span>` : ""}
+                      </div>
+                      <div class="mono" style="text-align:right">
+                        <strong>예상 ${colorizeCurrencyHtml(p.expected_formatted)}</strong>
+                        <span class="muted" style="font-size:10.5px; margin-left:4px">(주기 변동폭 ${colorizeCurrencyHtml(p.cycle_min_formatted)}~${colorizeCurrencyHtml(p.cycle_max_formatted)})</span>
+                      </div>
+                    </div>`
+                  )
+                  .join("")}
+              </div>
+              <div class="muted" style="font-size:11px; margin-top:6px">위 금액은 평판 단계(I~V, 단계당 +5%) 기준 예상가이며 확정 매입가가 아닙니다. 상점 갱신 주기마다 80%~120% 변동 배율이 적용되며, 직접 입력한 실제 거래가는 아래 '상인 기록 매입가'에 별도로 구분됩니다.</div>
+            </div>`
+          : ""
+      }
       <div class="settings-section">
-        <h3>상인 실매입가 기록 (시세·칸당 가치 반영)</h3>
+        <h3>상인 기록 매입가 (직접 확인한 실제 거래가 기록)</h3>
         ${
           (item.quotes || []).length
             ? `<div style="margin-bottom:8px">${item.quotes
-                .map((q) => `<div class="row-between" style="font-size:12.5px; padding:3px 0"><span>${esc(q.trader)}</span><strong class="mono">${esc(q.price_formatted)}</strong></div>`)
+                .map((q) => `<div class="row-between" style="font-size:12.5px; padding:3px 0"><span>${esc(q.trader)}</span><strong class="mono">${colorizeCurrencyHtml(q.price_formatted)}</strong></div>`)
                 .join("")}</div>`
             : `<div class="muted" style="font-size:12px; margin-bottom:8px">기록된 상인 매입가가 없습니다.</div>`
         }
@@ -509,6 +719,11 @@ async function openItemDrawer(itemId) {
           <input id="dr-q-price" class="text-input mono" type="number" min="0" placeholder="${esc(currencySym)}" />
           <button type="button" class="btn btn-ghost btn-sm" id="btn-dr-quote">기록</button>
         </div>
+        ${
+          state.health?.game?.currency?.tiered_display
+            ? `<div id="dr-q-price-preview" class="muted mono" style="font-size:11px; margin-top:4px">동화 단위 입력 (100동 = 1실 · 100실 = 1금)</div>`
+            : ""
+        }
       </div>
 
       <div class="settings-section">
@@ -552,18 +767,133 @@ async function openItemDrawer(itemId) {
         }
       </div>
     `;
-    document.getElementById("btn-dr-quote")?.addEventListener("click", async () => {
+    document.querySelectorAll("[data-dr-trader-rep]").forEach((sel) => {
+      sel.addEventListener("change", async () => {
+        const tid = sel.getAttribute("data-dr-trader-rep");
+        const rk = Number(sel.value || 1);
+        if (!tid) return;
+        try {
+          state.traderReputations = await api.saveTraderReputations({ trader_id: tid, rank: rk });
+          await loadCoreState();
+          await loadCurrentViewData();
+          renderView();
+          await openItemDrawer(item.id);
+        } catch (err) {
+          toast(err.message, "err");
+        }
+      });
+    });
+    document.getElementById("dr-q-price")?.addEventListener("input", (ev) => {
+      const prevEl = document.getElementById("dr-q-price-preview");
+      if (!prevEl) return;
+      const raw = String(ev.target.value || "").trim();
+      prevEl.innerHTML =
+        raw === "" || Number.isNaN(Number(raw))
+          ? esc(t("quotes.unit_hint"))
+          : t("quotes.converted_preview", { amount: formatCurrencyAmountHtml(Number(raw)) });
+    });
+    let quoteSaveBusy = false;
+    document.getElementById("btn-dr-quote")?.addEventListener("click", async (ev) => {
+      if (quoteSaveBusy) return;
+      const btn = ev.currentTarget;
+      const traderEl = document.getElementById("dr-q-trader");
+      const priceEl = document.getElementById("dr-q-price");
+      const trader = (traderEl?.value || "").trim();
+      const priceRaw = (priceEl?.value || "").trim();
+      if (!trader || priceRaw === "") {
+        toast(t("quotes.enter_trader_price", { sym: currencySym }), "err");
+        return;
+      }
+      if (!/^\d+$/.test(priceRaw)) {
+        toast(t("quotes.positive_int"), "err");
+        return;
+      }
+      const priceInt = Number(priceRaw);
+      if (!Number.isSafeInteger(priceInt) || priceInt <= 0) {
+        toast(t("quotes.safe_positive_int"), "err");
+        return;
+      }
+
+      const reqGameId = state.health?.game?.game_id || "";
+      const reqProfileId = drawerProfileId;
+      const reqItemId = item.id;
+      const isSameSession = () =>
+        (state.health?.game?.game_id || "") === reqGameId &&
+        state.activeProfileId === reqProfileId;
+
+      quoteSaveBusy = true;
+      if (btn) btn.disabled = true;
+      let confirmedSaved = false;
       try {
-        const trader = document.getElementById("dr-q-trader").value.trim();
-        const priceRaw = document.getElementById("dr-q-price").value.trim();
-        if (!trader || priceRaw === "") throw new Error(`상인명과 금액(${currencySym})을 입력하세요.`);
-        await api.recordQuote({ item_id: item.id, trader, price: Number(priceRaw) });
-        toast(`${trader} 매입가 ${Number(priceRaw).toLocaleString()}${currencySym}을 기록했습니다.`);
+        const res = await api.recordQuote({ item_id: reqItemId, trader, price: priceInt });
+        const exactMatch =
+          res &&
+          res.ok === true &&
+          res.item_id === reqItemId &&
+          String(res.trader || "").trim().toLowerCase() === trader.toLowerCase() &&
+          Number(res.price) === priceInt;
+        if (!exactMatch) {
+          const mismatchErr = new Error(
+            (res && typeof res.error === "string" && res.error) || t("quotes.verify_mismatch")
+          );
+          mismatchErr.uncertain = !(res && res.ok === false);
+          mismatchErr.definiteFailure = Boolean(res && res.ok === false);
+          throw mismatchErr;
+        }
+        confirmedSaved = true;
+      } catch (err) {
+        if (err && err.uncertain && !err.definiteFailure) {
+          // Response lost / malformed: recheck ONLY this individual trader's stored row on `item.quotes`!
+          try {
+            const detail = await api.itemDetail(reqItemId);
+            const quotesList = Array.isArray(detail?.item?.quotes) ? detail.item.quotes : [];
+            const found = quotesList.find(
+              (qRow) => String(qRow?.trader || "").trim().toLowerCase() === trader.toLowerCase()
+            );
+            if (found && Number(found.price) === priceInt) {
+              confirmedSaved = true;
+            }
+          } catch (_) {}
+          if (!confirmedSaved) {
+            if (isSameSession()) {
+              toast(t("quotes.verify_keep_prev"), "err");
+            }
+            quoteSaveBusy = false;
+            if (btn) btn.disabled = false;
+            return;
+          }
+        } else {
+          if (isSameSession()) {
+            toast(err?.message || t("quotes.save_failed"), "err");
+          }
+          quoteSaveBusy = false;
+          if (btn) btn.disabled = false;
+          return;
+        }
+      }
+
+      if (!isSameSession()) {
+        quoteSaveBusy = false;
+        if (btn) btn.disabled = false;
+        return;
+      }
+      toast(t("quotes.saved", { trader, amount: formatCurrencyAmount(priceInt) }));
+      try {
         await loadCoreState();
         await loadCurrentViewData();
+        if (!isSameSession()) return;
         renderView();
-        await openItemDrawer(item.id);
-      } catch (err) { toast(err.message, "err"); }
+        if (state.drawerMode === "item" && state.selectedItemId === reqItemId) {
+          await openItemDrawer(reqItemId);
+        }
+      } catch (_) {
+        if (isSameSession()) {
+          toast(t("quotes.saved_refresh_failed"), "err");
+        }
+      } finally {
+        quoteSaveBusy = false;
+        if (btn) btn.disabled = false;
+      }
     });
     bindItemLocationsDrawerEvents({ item, state, api, toast, closeDrawer, switchView, openItemDrawer });
     document.getElementById("btn-dr-clear-target")?.addEventListener("click", () => {
@@ -612,7 +942,7 @@ async function openItemDrawer(itemId) {
         if (hasChange) {
           await api.updateStock(item.id, payload);
         }
-        toast("아이템 정보를 저장했습니다.");
+        toast(t("item_drawer.saved"));
         await loadCoreState();
         await loadCurrentViewData();
         renderView();
@@ -627,16 +957,16 @@ async function openItemDrawer(itemId) {
     document.getElementById("btn-dr-forget")?.addEventListener("click", async () => {
       try {
         const res = await api.forgetTemplates({ item_id: item.id });
-        toast(`학습된 아이콘 ${res.total_removed}건을 초기화했습니다. 인게임에서 마우스를 올리면 새로 학습됩니다.`);
+        toast(t("item_drawer.forget_done", { n: res.total_removed }));
         await openItemDrawer(item.id);
       } catch (err) { toast(err.message, "err"); }
     });
     document.getElementById("btn-dr-reassign")?.addEventListener("click", async () => {
       try {
         const toId = document.getElementById("dr-reassign-to").value.trim();
-        if (!toId) throw new Error("이전할 대상 item_id를 입력하세요.");
+        if (!toId) throw new Error(t("item_drawer.reassign_enter_id"));
         const res = await api.reassignTemplates({ from_item_id: item.id, to_item_id: toId });
-        toast(`${res.to_name_ko}(${toId})로 아이콘 ${res.total_moved}건을 이동했습니다.`);
+        toast(t("item_drawer.reassign_done", { name: res.to_name_ko, id: toId, n: res.total_moved }));
         await openItemDrawer(item.id);
       } catch (err) { toast(err.message, "err"); }
     });
@@ -680,6 +1010,8 @@ function closeDrawer() {
   state.drawerMode = state.selectedItemId = state.drawerProfileId = null;
   document.getElementById("drawer-backdrop").classList.add("hidden");
   document.getElementById("item-drawer").classList.add("hidden");
+  const drBody = document.getElementById("drawer-body");
+  if (drBody) drBody.innerHTML = "";
 }
 
 /* ==================== GLOBAL INIT & LIVE SYNC ==================== */
@@ -766,6 +1098,9 @@ document.addEventListener("DOMContentLoaded", async () => {
       e.preventDefault();
       const next = !isDeveloperMode();
       setDeveloperMode(next);
+      if (!next) {
+        api.setHudDiagnostics({ mode: "full", clear_overrides: true }).catch(() => {});
+      }
       toast(
         next
           ? "🛠 개발자 모드가 켜졌습니다 (그래픽 엔진 · HUD 프로파일러 · 진단 도구 표시)."
@@ -822,6 +1157,18 @@ document.addEventListener("DOMContentLoaded", async () => {
     openAICommandModal({ esc, toast, onApplied: () => refreshAll(true) });
   }
 
+  window.addEventListener("focus", async () => {
+    if (state._pendingBgSync && !state.drawerMode && !state.stashSyncBusy && !state.calibratingPin) {
+      state._pendingBgSync = false;
+      state._lastBgSyncAt = Date.now();
+      try {
+        await loadCoreState();
+        await loadCurrentViewData();
+        renderView();
+      } catch (_) {}
+    }
+  });
+
   // Live cross-process SQLite sync every 3 seconds when tab is visible
   setInterval(async () => {
     if (document.hidden || state.stashSyncBusy || state.calibratingPin) return;
@@ -838,6 +1185,14 @@ document.addEventListener("DOMContentLoaded", async () => {
       if ((nextRev && nextRev !== state.lastDbRevision) || (nextProf != null && nextProf !== state.activeProfileId)) {
         state.lastDbRevision = nextRev;
         state.activeProfileId = nextProf;
+        // Throttle background WebView2 DOM rebuilds while game window holds focus (`!document.hasFocus()`)
+        const nowMs = Date.now();
+        if (!document.hasFocus() && nowMs - (state._lastBgSyncAt || 0) < 12000) {
+          state._pendingBgSync = true;
+          return;
+        }
+        state._pendingBgSync = false;
+        state._lastBgSyncAt = nowMs;
         await loadCoreState();
         await loadCurrentViewData();
         renderView();

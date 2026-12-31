@@ -11,47 +11,168 @@
     "sweet_side": "스위트 씨 사이드"
   },
   "npc_synonyms": [
-    ["eloise", "엘로이즈", "엘루아즈"],
-    ["louis", "루이"],
-    ["piro", "피로"],
-    ["reynauld", "레이노", "레노"],
-    ["mr sweet", "mrsweet", "미스터 스위트", "스위트 씨", "스위트씨"]
+    [
+      "eloise",
+      "엘로이즈",
+      "엘루아즈"
+    ],
+    [
+      "louis",
+      "루이"
+    ],
+    [
+      "piro",
+      "피로"
+    ],
+    [
+      "reynauld",
+      "레이노",
+      "레노"
+    ],
+    [
+      "mr sweet",
+      "mrsweet",
+      "미스터 스위트",
+      "스위트 씨",
+      "스위트씨"
+    ]
   ],
   "patch_title_aliases": {
-    "[일간] 피로 · 쓴 약 한 모금": ["쓴 물약", "A Bitter Draught"],
-    "[메인] 엘루아즈 · 최소한의 생필품": ["꼭 필요한 것들", "Bare Necessities", "The Bare Necessities"],
-    "[메인] 스위트 씨 · 길쭉한 녀석": ["롱 보이", "롱보이", "A Long Boy"],
-    "[메인] 루이 · 아이 장난": ["애들 장난", "식은 죽 먹기", "Child's Play"],
-    "[메인] 피로 · 표본 채취": ["물 떠보기", "분위기를 살피다", "Testing The Waters"],
-    "[메인] 레이노 · 일기 챙기기": ["달콤한 비밀", "Sweet Secrets"],
-    "[월간] 레이노 · 피치스킨 처치하기": ["역청피부 처치", "Slay Pitchskin"],
-    "[메인] 피로 · 조직과 혈액": ["피부 아래", "Tissue and Blood", "Under the Skin"],
-    "[메인] 레이노 · 샤코 모자": ["샤코 모자", "The Shako"],
-    "[메인] 루이 · 음울한 진실": ["음울한 계시", "A Sombre Revelation"],
-    "[메인] 루이 · 잠든 눈 제분소": ["잠든 눈 방앗간", "Sleeping Eye Mill"],
-    "[메인] 스위트 씨 · 기묘한 목걸이": ["특이한 목걸이", "An Unusual Necklace"],
-    "[메인] 스위트 씨 · 시체 수색": ["황금빛 연기", "Golden Smoke"],
-    "[메인] 엘루아즈 · 그림자를 밀어내며": ["어둠을 밀어내다", "Pushing Back The Shadows"],
-    "[메인] 피로 · 선명한 시야": ["또렷한 시야", "Seeing Clearly"],
-    "[메인] 피로 · 옛 시대의 보존물": ["옛 시대의 보존물", "The Preserves of Old"],
-    "[메인] 루이 · 가르동의 승부수": ["가르동의 묘수", "Gardon's Gambit"],
-    "[월간] 엘루아즈 · 탈출 요원의 은닉처": ["탈출자의 은닉처", "The Extractor's Cache"],
-    "[일간] 루이 · 과묵한 친구 먹이기": ["조용한 녀석 먹이기", "Feed The Quiet One"],
-    "[일간] 스위트 씨 · 응석받이의 전리품": ["응석받이를 위한 전리품", "Spoils For The Spoiled"],
-    "[일간] 엘루아즈 · 덧대고 기우는 일": ["기워 입는 임무", "Patchwork Duty"],
-    "[일간] 엘루아즈 · 아이들을 위하여": ["아이들을 위하여", "For The Children"],
-    "[일간] 엘루아즈 · 아직 호밀이 자라는 곳": ["호밀이 아직 자라는 곳", "Where The Rye Still Grows"],
-    "[일간] 피로 · 때를 벗기고 갈아 내기": ["때와 연마", "Grime and Grind"],
-    "[일간] 피로 · 사람의 틀": ["인간의 거푸집", "Moulds of Men"],
-    "[일간] 피로 · 산 자를 꿰매다": ["산 자를 기우다", "Patching the Living"],
-    "[일간] 피로 · 이 땅의 기름진 선물": ["대지의 라드", "Lard of the Land"],
-    "[주간] 레이노 · 높으신 분들": ["윗선의 황동", "Brass Above"],
-    "[주간] 레이노 · 브루투스, 너마저?": ["Et Tu, Brute?"],
-    "[주간] 루이 · 베푸는 이를 위한 또 다른 선물": ["More Gifts For The Giver"],
-    "[주간] 스위트 씨 · 비길 수 없는 촛불": ["Can't Hold a Candle"],
-    "[주간] 엘루아즈 · 빨래하는 날": ["Wash Day"],
-    "[주간] 엘루아즈 · 포근한 자비": ["Soft Mercy"],
-    "[주간] 피로 · 블로트 유인하기": ["Bait the Bloat"]
+    "[일간] 피로 · 쓴 약 한 모금": [
+      "쓴 물약",
+      "A Bitter Draught"
+    ],
+    "[메인] 엘루아즈 · 최소한의 생필품": [
+      "꼭 필요한 것들",
+      "Bare Necessities",
+      "The Bare Necessities"
+    ],
+    "[메인] 스위트 씨 · 길쭉한 녀석": [
+      "롱 보이",
+      "롱보이",
+      "A Long Boy"
+    ],
+    "[메인] 루이 · 아이 장난": [
+      "애들 장난",
+      "식은 죽 먹기",
+      "Child's Play"
+    ],
+    "[메인] 피로 · 표본 채취": [
+      "물 떠보기",
+      "분위기를 살피다",
+      "Testing The Waters"
+    ],
+    "[메인] 레이노 · 일기 챙기기": [
+      "달콤한 비밀",
+      "Sweet Secrets"
+    ],
+    "[월간] 레이노 · 피치스킨 처치하기": [
+      "역청피부 처치",
+      "Slay Pitchskin"
+    ],
+    "[메인] 피로 · 조직과 혈액": [
+      "조직과 피",
+      "조직과 혈액",
+      "Tissue and Blood"
+    ],
+    "[메인] 레이노 · 샤코 모자": [
+      "샤코 모자",
+      "The Shako"
+    ],
+    "[메인] 루이 · 음울한 진실": [
+      "음울한 계시",
+      "A Sombre Revelation"
+    ],
+    "[메인] 루이 · 잠든 눈 제분소": [
+      "잠든 눈 방앗간",
+      "Sleeping Eye Mill"
+    ],
+    "[메인] 스위트 씨 · 기묘한 목걸이": [
+      "특이한 목걸이",
+      "An Unusual Necklace"
+    ],
+    "[메인] 스위트 씨 · 시체 수색": [
+      "황금빛 연기",
+      "Golden Smoke"
+    ],
+    "[메인] 엘루아즈 · 그림자를 밀어내며": [
+      "어둠을 밀어내다",
+      "Pushing Back The Shadows"
+    ],
+    "[메인] 피로 · 선명한 시야": [
+      "또렷한 시야",
+      "Seeing Clearly"
+    ],
+    "[메인] 피로 · 옛 시대의 보존물": [
+      "옛 시대의 보존물",
+      "The Preserves of Old"
+    ],
+    "[메인] 루이 · 가르동의 승부수": [
+      "가르동의 묘수",
+      "Gardon's Gambit"
+    ],
+    "[월간] 엘루아즈 · 탈출 요원의 은닉처": [
+      "탈출자의 은닉처",
+      "The Extractor's Cache"
+    ],
+    "[일간] 루이 · 과묵한 친구 먹이기": [
+      "조용한 녀석 먹이기",
+      "Feed The Quiet One"
+    ],
+    "[일간] 스위트 씨 · 응석받이의 전리품": [
+      "응석받이를 위한 전리품",
+      "Spoils For The Spoiled"
+    ],
+    "[일간] 엘루아즈 · 덧대고 기우는 일": [
+      "기워 입는 임무",
+      "Patchwork Duty"
+    ],
+    "[일간] 엘루아즈 · 아이들을 위하여": [
+      "아이들을 위하여",
+      "For The Children"
+    ],
+    "[일간] 엘루아즈 · 아직 호밀이 자라는 곳": [
+      "호밀이 아직 자라는 곳",
+      "Where The Rye Still Grows"
+    ],
+    "[일간] 피로 · 때를 벗기고 갈아 내기": [
+      "때와 연마",
+      "Grime and Grind"
+    ],
+    "[일간] 피로 · 사람의 틀": [
+      "인간의 거푸집",
+      "Moulds of Men"
+    ],
+    "[일간] 피로 · 산 자를 꿰매다": [
+      "산 자를 기우다",
+      "Patching the Living"
+    ],
+    "[일간] 피로 · 이 땅의 기름진 선물": [
+      "대지의 라드",
+      "Lard of the Land"
+    ],
+    "[주간] 레이노 · 높으신 분들": [
+      "윗선의 황동",
+      "Brass Above"
+    ],
+    "[주간] 레이노 · 브루투스, 너마저?": [
+      "Et Tu, Brute?"
+    ],
+    "[주간] 루이 · 베푸는 이를 위한 또 다른 선물": [
+      "More Gifts For The Giver"
+    ],
+    "[주간] 스위트 씨 · 비길 수 없는 촛불": [
+      "Can't Hold a Candle"
+    ],
+    "[주간] 엘루아즈 · 빨래하는 날": [
+      "Wash Day"
+    ],
+    "[주간] 엘루아즈 · 포근한 자비": [
+      "Soft Mercy"
+    ],
+    "[주간] 피로 · 블로트 유인하기": [
+      "Bait the Bloat"
+    ]
   },
   "raw_chains": [
     {
@@ -64,7 +185,16 @@
       "title_ko_patch": "따뜻한 환영",
       "title_ko_companion": "따뜻한 환영",
       "map_id": "chateau",
-      "prereq_keys": []
+      "prereq_keys": [],
+      "title_zh": "热情的欢迎",
+      "title_ja": "温かい歓迎",
+      "giver_en": "Eloise",
+      "giver_zh": "埃洛伊丝",
+      "giver_ja": "エロイーズ",
+      "summary_en": "Talk to Louis.\nTalk to Piro.\nTalk to Reynauld.\nAfter managing to make it inside the Chateau on this Godforsaken island, I met Eloise - the young woman by the main gate. She's advised me to start introducing myself to the others here in this place known as the Outer Ramparts.\n\nThe first person I must talk to is a child named Louis. Inexplicably, it seems he is in charge of organising the Stash for those who go back to the mainland on Expeditions. \n\nAfterwards, I must speak with a Leper named Piro. He has a number of items for sale that will come in handy.\n\nFinally, I should talk to Reynauld - up at the top of the hill behind Louis' camp. He'll organise an Expedition to the mainland when I'm ready to go.",
+      "summary_zh": "与 Louis（路易）交谈。\n与 Piro（皮罗）交谈。\n与 Reynauld（雷诺）交谈。\n在这座被上帝遗弃的岛上设法进了城堡后，我遇到了 Eloise（埃洛伊丝），守在正门旁的年轻女子。她建议我先去认识这片名为 Outer Ramparts（外城墙）之地的其他人。\n\n第一个要见的是一个叫 Louis（路易）的孩子。说来费解，他似乎负责为那些远征返回大陆的人打理仓库。\n\n之后，我得去找一个叫 Piro（皮罗）的麻风病人。他有不少用得上的东西在卖。\n\n最后，我该去找 Reynauld（雷诺），他在 Louis 营地后方的山顶上。等我准备好了，他会安排前往大陆的远征。",
+      "summary_ja": "Louis（ルイ）と話す。\nPiro（ピロ）と話す。\nReynauld（レイノー）と話す。\nこの神に見放された島で、どうにかシャトーの中へたどり着いた私は、正門のそばにいる若い女性Eloise（エロイーズ）と出会った。彼女の勧めで、Outer Ramparts（外郭城壁）と呼ばれるこの場所の者たちに挨拶して回ることにした。\n\n最初に話すべきはLouis（ルイ）という子供だ。どういうわけか、遠征で本土へ戻る者たちのスタッシュを取り仕切っているのは彼らしい。\n\n次に、Piro（ピロ）という癩者と話さねばならない。役に立つ品をいくつも売っている。\n\n最後に、Louisの野営地の裏手、丘の頂にいるReynauld（レイノー）と話すこと。準備ができたら、本土への遠征を手配してくれる。",
+      "summary_ko": "루이와 대화하기.\n피로와 대화하기.\n레이노와 대화하기.\n신께 버림받은 이 섬의 샤토 안으로 겨우 들어온 뒤, 정문 곁에 있던 젊은 여성 엘루아즈를 만났다. 그녀는 외성벽이라 불리는 이곳의 다른 사람들에게 먼저 인사를 건네 보라고 권했다.\n\n가장 먼저 이야기해야 할 상대는 루이라는 아이다. 영문은 알 수 없지만, 본토로 원정을 나갔다 돌아오는 사람들의 창고 정리를 그 아이가 도맡고 있는 듯하다.\n\n그다음에는 피로라는 나병 환자와 대화해야 한다. 요긴하게 쓸 만한 물건들을 여럿 팔고 있다.\n\n마지막으로 루이의 야영지 뒤편 언덕 꼭대기에 있는 레이노를 찾아가야 한다. 준비가 끝나면 본토로 향하는 원정을 주선해 줄 것이다."
     },
     {
       "chain_key": "eloise:making_dough",
@@ -78,7 +208,16 @@
       "map_id": "sarlat_farm",
       "prereq_keys": [
         "eloise:a_warm_welcome"
-      ]
+      ],
+      "title_zh": "揉面制团",
+      "title_ja": "生地作り",
+      "giver_en": "Eloise",
+      "giver_zh": "埃洛伊丝",
+      "giver_ja": "エロイーズ",
+      "summary_en": "Find 10x Flour.\nEloise has asked me to find enough flour to provide bread for those on the Ramparts. She's said that it shouldn’t be too hard to find some that is not yet spoiled. She’s advised me to look around storehouses, sheds and settlements. I am convinced I shall find enough if I can locate some flour sacks. Failing that, I should be able to find some at Garnier's Windmill in Sarlat Farm. She's given me a map to help me locate these places.",
+      "summary_zh": "找到 10x Flour（面粉）。\nEloise（埃洛伊丝）让我找足够的面粉，给城墙上的人做面包。她说找些还没变质的应该不难，建议我去仓库、棚屋和定居点看看。我相信只要找到几个面粉袋就够了。再不济，Sarlat Farm（萨尔拉农场）的 Garnier's Windmill（加尼耶的风车）也该有。她给了我一张地图，帮我找到这些地方。",
+      "summary_ja": "10x Flour（小麦粉）を見つける。\nEloise（エロイーズ）に、城壁の人々にパンを行き渡らせるだけの小麦粉を探すよう頼まれた。まだ傷んでいないものを見つけるのはさほど難しくないはずだという。倉庫や物置、集落を探せと勧められた。小麦粉の袋さえ見つかれば十分な量が手に入るだろう。駄目なら、Sarlat Farm（サルラ農場）のGarnier's Windmill（ガルニエの風車）で見つかるはずだ。場所を探す助けにと、彼女は地図をくれた。",
+      "summary_ko": "10x 밀가루 찾기.\n엘루아즈는 성벽 사람들에게 빵을 만들어 줄 수 있도록 충분한 양의 밀가루를 구해 달라고 부탁했다. 아직 상하지 않은 밀가루를 찾는 일이 그리 어렵지는 않을 것이라며, 창고와 헛간, 정착지 주변을 살펴보라고 조언했다. 밀가루 자루만 몇 개 찾으면 충분한 양을 모을 수 있을 것이다. 여의치 않다면 사를라 농장의 가르니에의 풍차에서 구할 수 있을 터다. 위치를 찾을 수 있도록 그녀가 지도를 건네주었다."
     },
     {
       "chain_key": "eloise:the_gavroche_family",
@@ -92,7 +231,16 @@
       "map_id": "jacques_bridge",
       "prereq_keys": [
         "eloise:making_dough"
-      ]
+      ],
+      "title_zh": "加夫罗什一家",
+      "title_ja": "ガヴローシュ一家",
+      "giver_en": "Eloise",
+      "giver_zh": "埃洛伊丝",
+      "giver_ja": "エロイーズ",
+      "summary_en": "Locate the Gavroche Family Camp.\nA father and his two sons left the Chateau to seek out a supposedly treasure laden crypt deep in the woods of Jacques Bridge. Eloise asked me to try to find their encampment. It is described as being high in the hills, due north of The Gentle Hand Inn.",
+      "summary_zh": "找到 Gavroche Family Camp（加夫罗什一家的营地）。\n一位父亲带着两个儿子离开城堡，去 Jacques Bridge（雅克桥）的密林深处寻找一座据说满是财宝的墓穴。Eloise（埃洛伊丝）让我设法找到他们的营地。据说营地在高处的山丘上，The Gentle Hand Inn（温柔之手）的正北方。",
+      "summary_ja": "Gavroche Family Camp（ガヴローシュ一家の野営地）を見つける。\nある父親と二人の息子が、Jacques Bridge（ジャック橋）の森の奥にあるという財宝だらけの地下墓所を探しにシャトーを出ていった。Eloise（エロイーズ）に、彼らの野営地を探してくれと頼まれた。The Gentle Hand Inn（優しき手）の真北、丘の高みにあるという。",
+      "summary_ko": "가브로슈 가족 야영지 찾기.\n한 아버지와 두 아들이 자크 다리 깊은 숲속에 보물이 가득 잠들어 있다는 지하 묘실을 찾아 샤토를 떠났다. 엘루아즈는 그들의 야영지를 찾아봐 달라고 부탁했다. 야영지는 젠틀 핸드 여관 정북쪽의 높은 언덕 위에 있다고 한다."
     },
     {
       "chain_key": "eloise:last_embers",
@@ -106,7 +254,16 @@
       "map_id": "jacques_bridge",
       "prereq_keys": [
         "eloise:the_gavroche_family"
-      ]
+      ],
+      "title_zh": "最后的余烬",
+      "title_ja": "最後の残り火",
+      "giver_en": "Eloise",
+      "giver_zh": "埃洛伊丝",
+      "giver_ja": "エロイーズ",
+      "summary_en": "Find 15x Charcoal.\nEloise has asked me to gather charcoal to keep the fires burning for those on the Ramparts. With the cold settling in, she fears many may not make it through the night without warmth. She’s mentioned the smithy, old forges, stoves and abandoned camps as good places to search. If all else fails, she suggested that Cutter's Hamlet in Sombre Forest will have large amounts of charcoal.",
+      "summary_zh": "找到 15x Charcoal（木炭）。\nEloise（埃洛伊丝）让我收集木炭，为城墙上的人维持炉火。寒意渐深，她担心没有温暖，许多人熬不过今夜。她提到铁匠铺、旧熔炉、炉灶和废弃营地都值得一搜。实在不行，她说 Sombre Forest（松布尔森林）的 Cutter's Hamlet（切割者的小村）会有大量木炭。",
+      "summary_ja": "15x Charcoal（木炭）を見つける。\nEloise（エロイーズ）に、城壁の人々のために火を絶やさぬよう木炭を集めてくれと頼まれた。寒さが居座りはじめた今、温もりがなければ多くの者が夜を越せないのではと彼女は恐れている。鍛冶場、古い炉、かまど、打ち捨てられた野営地が探しどころだという。それでも駄目なら、Sombre Forest（ソンブルの森）のCutter's Hamlet（木こりの集落）に大量の木炭があるはずだと教えてくれた。",
+      "summary_ko": "15x 목탄 찾기.\n엘루아즈는 성벽 사람들의 모닥불이 꺼지지 않도록 목탄을 모아 달라고 부탁했다. 추위가 깊어지면서 온기가 없으면 밤을 넘기지 못하는 이들이 많을지 모른다고 걱정하고 있다. 대장간과 낡은 화덕, 난로, 버려진 야영지를 뒤져 보라고 알려 주었다. 그래도 부족하다면 솜브르 숲의 벌목꾼 촌락에 목탄이 많이 있을 것이라고 귀띔해 주었다."
     },
     {
       "chain_key": "eloise:mapping_the_front",
@@ -120,7 +277,16 @@
       "map_id": "sarlat_farm",
       "prereq_keys": [
         "eloise:last_embers"
-      ]
+      ],
+      "title_zh": "测绘前线",
+      "title_ja": "前線の地図作成",
+      "giver_en": "Eloise",
+      "giver_zh": "埃洛伊丝",
+      "giver_ja": "エロイーズ",
+      "summary_en": "Locate the Gunline Fort.\nInspect the Tactical Map.\nEloise has asked me to explore the Gunline Fort near Garnier's Windmill in Sarlat Farm in order to find and inspect the Southwest Defence Map. The map should have the positions of most Infirmary Camps. This will open up a way for us to gather the medical supplies we need for those who are suffering on the Outer Ramparts.",
+      "summary_zh": "找到 Gunline Fort（炮线堡）。\n查看战术地图。\nEloise（埃洛伊丝）让我探索 Sarlat Farm（萨尔拉农场）Garnier's Windmill（加尼耶的风车）附近的 Gunline Fort（炮线堡），找到并查看西南防御图。图上应标有大部分医疗营地的位置。这样我们就能收集 Outer Ramparts（外城墙）上受苦之人急需的医疗物资。",
+      "summary_ja": "Gunline Fort（ガンライン砦）を見つける。\n戦術地図を調べる。\nEloise（エロイーズ）に、Sarlat Farm（サルラ農場）のGarnier's Windmill（ガルニエの風車）近くにあるGunline Fort（ガンライン砦）を探索し、南西防衛図を見つけて調べるよう頼まれた。その地図には救護野営地のほとんどの位置が記されているはずだ。そうすれば、Outer Ramparts（外郭城壁）で苦しむ者たちに必要な医薬品を集める道が開ける。",
+      "summary_ko": "포열 요새 찾기.\n전술 지도 조사하기.\n엘루아즈는 사를라 농장의 가르니에의 풍차 근처에 있는 포열 요새를 탐색해 남서부 방어 지도를 찾아 조사해 달라고 부탁했다. 그 지도에는 대부분의 의무 야영지 위치가 표시되어 있을 것이다. 이를 확인하면 외성벽에서 고통받는 사람들에게 필요한 의료 물자를 구할 길이 열릴 것이다."
     },
     {
       "chain_key": "eloise:bare_necessities",
@@ -134,7 +300,16 @@
       "map_id": "jacques_bridge",
       "prereq_keys": [
         "eloise:mapping_the_front"
-      ]
+      ],
+      "title_zh": "基本必需品",
+      "title_ja": "最低限の必需品",
+      "giver_en": "Eloise",
+      "giver_zh": "埃洛伊丝",
+      "giver_ja": "エロイーズ",
+      "summary_en": "Find 5x Damp Rag for Eloise.\nFind 10x Tallow Balm for Eloise.\nFind 20x Saltpetre for Eloise.\nEloise has asked me to gather a large number of ingredients used in medicines. By gathering these raw materials, more medicines can be produced than if she were to purchase them from physicians across the bridge. I need to find Damp Rags, Tallow Balm and Saltpetre. She recommended I search Camp Lazaret, the infirmary camp southeast of Jacques Bridge.",
+      "summary_zh": "为 Eloise（埃洛伊丝）找到 5x Damp Rag（湿抹布）。\n为 Eloise（埃洛伊丝）找到 10x Tallow Balm（牛脂膏）。\n为 Eloise（埃洛伊丝）找到 20x Saltpetre（硝石）。\nEloise（埃洛伊丝）让我收集大量制药原料。自己收集原料，比她从桥对岸的医师那里买药能做出更多药品。我需要找到 Damp Rags（湿抹布）、Tallow Balm（牛脂膏）和 Saltpetre（硝石）。她建议我去搜 Camp Lazaret（拉扎雷营地），Jacques Bridge（雅克桥）东南的医疗营地。",
+      "summary_ja": "Eloise（エロイーズ）のために5x Damp Rag（湿ったぼろ布）を見つける。\nEloise（エロイーズ）のために10x Tallow Balm（獣脂のバーム）を見つける。\nEloise（エロイーズ）のために20x Saltpetre（硝石）を見つける。\nEloise（エロイーズ）に、薬の材料を大量に集めるよう頼まれた。原料を自分たちで集めれば、橋の向こうの医師から買うよりも多くの薬が作れる。必要なのはDamp Rags（湿ったぼろ布）、Tallow Balm（獣脂のバーム）、Saltpetre（硝石）だ。Jacques Bridge（ジャック橋）の南東にある救護野営地、Camp Lazaret（隔離病院野営地）を探すよう勧められた。",
+      "summary_ko": "엘루아즈를 위해 5x 젖은 천 찾기.\n엘루아즈를 위해 10x 수지 연고 찾기.\n엘루아즈를 위해 20x 초석 찾기.\n엘루아즈는 의약품 제조에 쓰이는 재료를 대량으로 모아 달라고 부탁했다. 다리 건너편 의원들에게 완제품을 사들이는 것보다 원재료를 직접 모으는 편이 훨씬 더 많은 약을 만들 수 있기 때문이다. 젖은 천과 수지 연고, 초석을 찾아야 한다. 그녀는 자크 다리 남동쪽의 의무 야영지인 라자레 야영지를 수색해 보라고 권했다."
     },
     {
       "chain_key": "eloise:ink_in_the_ashes",
@@ -148,7 +323,16 @@
       "map_id": "chateau",
       "prereq_keys": [
         "eloise:bare_necessities"
-      ]
+      ],
+      "title_zh": "灰烬中的墨迹",
+      "title_ja": "灰の中のインク",
+      "giver_en": "Eloise",
+      "giver_zh": "埃洛伊丝",
+      "giver_ja": "エロイーズ",
+      "summary_en": "Speak with Mr Sweet.\nEloise wishes to end the cycle of survival by beginning to assemble a library from which she and others can use to learn and build. She is not entirely sure which documents are useful, but she believes Mr Sweet - despite his abrasive nature - will have some ideas.",
+      "summary_zh": "与 Mr Sweet（斯威特先生）谈谈。\nEloise（埃洛伊丝）想打破只求苟活的循环，开始筹建一座图书馆，让她和其他人能从中学习、重建。她不确定哪些文献有用，但她相信 Mr Sweet（斯威特先生）尽管为人刻薄，会有些主意。",
+      "summary_ja": "Mr Sweet（ミスター・スウィート）と話す。\nEloise（エロイーズ）は、ただ生き延びるだけの日々を終わらせたいと願い、皆が学び、築くための書庫を作りはじめようとしている。どの文書が役立つのか彼女にもはっきりとはわからないが、Mr Sweet（ミスター・スウィート）なら、あの刺々しい性格はさておき、何か心当たりがあるはずだと考えている。",
+      "summary_ko": "스위트 씨와 대화하기.\n엘루아즈는 하루하루 연명하는 악순환을 끝내기 위해 자신과 다른 사람들이 배우고 재건하는 데 쓸 도서관을 꾸리기 시작하려 한다. 어떤 문헌이 유용할지 확신하지 못하지만, 까칠한 성미에도 불구하고 스위트 씨라면 좋은 생각이 있을 것이라 믿고 있다."
     },
     {
       "chain_key": "eloise:pushing_back_the_shadows",
@@ -162,7 +346,16 @@
       "map_id": "sarlat_farm",
       "prereq_keys": [
         "eloise:ink_in_the_ashes"
-      ]
+      ],
+      "title_zh": "驱散阴影",
+      "title_ja": "闇を押し返す",
+      "giver_en": "Eloise",
+      "giver_zh": "埃洛伊丝",
+      "giver_ja": "エロイーズ",
+      "summary_en": "Locate the Chapel.\nFind a red Votive Candle.\nEloise has asked me to search a Chapel east of Sarlat to see if I can retrieve a Red Votive Candle for her.",
+      "summary_zh": "找到礼拜堂。\n找到一支红色 Votive Candle（还愿蜡烛）。\nEloise（埃洛伊丝）让我去萨尔拉东边的一座礼拜堂，看能否为她取回一支红色 Votive Candle（还愿蜡烛）。",
+      "summary_ja": "礼拝堂を見つける。\n赤いVotive Candle（奉納ろうそく）を見つける。\nEloise（エロイーズ）に、サルラの東にある礼拝堂を探り、赤いVotive Candle（奉納ろうそく）を持ち帰れないか確かめてほしいと頼まれた。",
+      "summary_ko": "예배당 찾기.\n붉은 봉헌 양초 찾기.\n엘루아즈는 사를라 동쪽의 예배당을 수색해 자신을 위해 붉은 봉헌 양초를 구해 올 수 있는지 알아봐 달라고 부탁했다."
     },
     {
       "chain_key": "eloise:down_from_mount_sinai",
@@ -176,7 +369,16 @@
       "map_id": "multi",
       "prereq_keys": [
         "eloise:pushing_back_the_shadows"
-      ]
+      ],
+      "title_zh": "自西奈山而下",
+      "title_ja": "シナイ山から下りて",
+      "giver_en": "Eloise",
+      "giver_zh": "埃洛伊丝",
+      "giver_ja": "エロイーズ",
+      "summary_en": "Find the Course in Agriculture - Rozier.\nFind the Catechisme of Christian Doctrine, 1567.\nFind the Census of 1806.\nFind The Spirit of the Laws - Montesquieu.\nFind the Natural History, General and Particular - Buffon.\nFind the Codex Medicamentarius.\nFind the Course in Civil Architecture - Rondelet.\nEloise believes that our survival depends on information I can collect from a variety of locations. She needs practical records that will help us run our daily lives on the Ramparts. \n\nAt Sarlat Farm, I must retrieve Rozier’s Course in Agriculture from Garnier’s Windmill, and A Catechisme of Christian Doctrine, 1567 from the Chapel of Weeping Virgins. The Census of 1806 can be found in the Farmhouse.\n\nIn the tower of Jacques Bridge, I must secure The Spirit of the Laws by Montesquieu. Not too far from there I should be able to find Buffon's Natural History, General and Particular in the Carriage House. \n\nFinally, in Sombre Forest, I should be able to find a copy of the Codex Medicamentarius in the infirmary camp, and lastly, Course in Civil Architecture by Rondelet in the Black Wood Mill.\n\nTogether, these documents will help us manage resources, people and structures more effectively - giving us a chance to rebuild after The End.",
+      "summary_zh": "找到 Course in Agriculture - Rozier（农业教程 - 罗齐耶）。\n找到 Catechisme of Christian Doctrine, 1567（基督教教义问答）。\n找到 Census of 1806（人口普查）。\n找到 The Spirit of the Laws - Montesquieu（论法的精神 - 孟德斯鸠）。\n找到 Natural History, General and Particular - Buffon（自然史 - 布丰）。\n找到 Codex Medicamentarius（药典）。\n找到 Course in Civil Architecture - Rondelet（民用建筑教程 - 龙德莱）。\nEloise（埃洛伊丝）相信，我们能否活下去，取决于我从各处搜集来的资料。她需要实用的记录，帮我们打理城墙上的日常生活。\n\n在 Sarlat Farm（萨尔拉农场），我得从 Garnier’s Windmill（加尼耶的风车）取回罗齐耶的《农业教程》，从 Chapel of Weeping Virgins（泣泪圣女礼拜堂）取回 Catechisme of Christian Doctrine, 1567（基督教教义问答）。Census of 1806（人口普查）在农舍里。\n\n在 Jacques Bridge（雅克桥）的塔楼里，我得取得孟德斯鸠的《论法的精神》。离那不远，我应该能在 Carriage House（马车房）找到布丰的《自然史》。\n\n最后，在 Sombre Forest（松布尔森林），我应该能在医疗营地找到一本 Codex Medicamentarius（药典），还有 Black Wood Mill（黑林磨坊）里龙德莱的《民用建筑教程》。\n\n这些文献合在一起，能帮我们更有效地管理资源、人手和建筑，让我们有机会在末日之后重建。",
+      "summary_ja": "Course in Agriculture - Rozier（農業講義 - ロジエ）を見つける。\nCatechisme of Christian Doctrine, 1567（キリスト教教理問答）を見つける。\nCensus of 1806（国勢調査）を見つける。\nThe Spirit of the Laws - Montesquieu（法の精神 - モンテスキュー）を見つける。\nNatural History, General and Particular - Buffon（一般と個別の博物誌 - ビュフォン）を見つける。\nCodex Medicamentarius（コデクス・メディカメンタリウス）を見つける。\nCourse in Civil Architecture - Rondelet（土木建築講義 - ロンドレ）を見つける。\nEloise（エロイーズ）は、私たちの存続が、私が各地から集める情報にかかっていると考えている。城壁での日々の暮らしを回すための、実用的な記録が必要なのだ。\n\nSarlat Farm（サルラ農場）では、Garnier’s Windmill（ガルニエの風車）からロジエの『農業講義』を、Chapel of Weeping Virgins（泣く乙女の礼拝堂）から『Catechisme of Christian Doctrine, 1567（キリスト教教理問答）』を回収する。『Census of 1806（国勢調査）』は農家にある。\n\nJacques Bridge（ジャック橋）の塔では、モンテスキューの『法の精神』を確保しなければならない。そこからさほど遠くないCarriage House（馬車小屋）で、ビュフォンの『一般と個別の博物誌』が見つかるはずだ。\n\n最後にSombre Forest（ソンブルの森）では、救護野営地で『Codex Medicamentarius（コデクス・メディカメンタリウス）』の写しが、そしてBlack Wood Mill（黒い森の粉挽き小屋）でロンドレの『土木建築講義』が見つかるはずだ。\n\nこれらの文書がそろえば、資源も人も建物もより上手く管理できる。終末の後に再建する機会が得られるのだ。",
+      "summary_ko": "농업 강의 - 로지에 찾기.\n그리스도교 교리문답, 1567 찾기.\n1806년 인구조사서 찾기.\n법의 정신 - 몽테스키외 찾기.\n박물지 - 뷔퐁 찾기.\n약전(코덱스 메디카멘타리우스) 찾기.\n토목 건축 강의 - 롱들레 찾기.\n엘루아즈는 우리의 생존이 각지에서 수집할 수 있는 지식과 기록에 달려 있다고 믿는다. 성벽에서의 일상을 꾸려 나가는 데 도움이 될 실용적인 문헌들이 필요하다.\n\n사를라 농장에서는 가르니에의 풍차에서 로지에의 『농업 강의』를, 울고 있는 처녀들의 예배당에서 『그리스도교 교리문답, 1567』을 회수해야 한다. 『1806년 인구조사서』는 농가에서 찾을 수 있다.\n\n자크 다리의 탑에서는 몽테스키외의 『법의 정신』을 확보해야 한다. 거기서 멀지 않은 마차 보관소에서는 뷔퐁의 『박물지』를 찾을 수 있을 것이다.\n\n마지막으로 솜브르 숲에서는 의무 야영지에서 『약전(코덱스 메디카멘타리우스)』 사본을, 그리고 검은 숲 제분소에서 롱들레의 『토목 건축 강의』를 찾을 수 있을 것이다.\n\n이 문헌들을 모두 모으면 자원과 사람, 시설을 훨씬 효율적으로 관리할 수 있어 종말 이후 다시 일어설 기회를 얻게 될 것이다."
     },
     {
       "chain_key": "eloise:crossing_the_threshold",
@@ -190,7 +392,16 @@
       "map_id": "jacques_bridge",
       "prereq_keys": [
         "eloise:down_from_mount_sinai"
-      ]
+      ],
+      "title_zh": "跨过门槛",
+      "title_ja": "敷居を越えて",
+      "giver_en": "Eloise",
+      "giver_zh": "埃洛伊丝",
+      "giver_ja": "エロイーズ",
+      "summary_en": "Speak to Prelate Castiel at the Bridge.\nEloise has told me the truth: everything I have done here in the Ramparts, the flour for bread, the small kindnesses, the supplies, was as much for me as for them. A proving ground, she called it.\n\nNow I have proven I can do more than survive, she says it is time to leave this place behind. Beyond the Bridge lies the Cauldron, no sanctuary, but a harsher world of soldiers, merchants, and opportunists. Yet it also offers what the Ramparts cannot: better weapons, stronger allies, and the means to endure what lies beyond.\n\nMy task is simple: speak to Prelate Castiel at the Bridge and return to Eloise once I have leave to pass. She promises me one last gift before I go.",
+      "summary_zh": "去大桥与高级教士 Castiel（卡斯蒂尔）交谈。\nEloise（埃洛伊丝）对我说了实话：我在城墙上做的一切，为面包找面粉、那些小小的善举、那些物资，既是为了他们，也是为了我自己。她称之为试炼场。\n\n如今我已证明自己不只是能活下去，她说是时候离开这里了。大桥那头是 Cauldron（大锅），那里不是避难所，而是一个满是士兵、商人和投机者的更严酷的世界。但它也能给我城墙给不了的东西：更好的武器、更强的盟友，以及撑过前路的手段。\n\n我的任务很简单：去大桥找高级教士 Castiel（卡斯蒂尔），获准通行后回到 Eloise 身边。她答应在我走前送我最后一份礼物。",
+      "summary_ja": "橋で高位聖職者Castiel（カスティエル）と話す。\nEloise（エロイーズ）は本当のことを話してくれた。私がこの城壁でしてきたこと、パンのための小麦粉も、ささやかな親切も、物資も、すべては彼らのためであると同時に私のためでもあったのだと。試練の場、と彼女は呼んだ。\n\n生き延びる以上のことができると証明した今、ここを後にする時だと彼女は言う。橋の向こうにはCauldron（大釜）がある。聖域ではなく、兵士と商人と機会を狙う者たちの、より過酷な世界だ。だがそこには城壁にはないものがある。より良い武器、より強い味方、そしてその先に待つものに耐える術が。\n\nやるべきことは単純だ。橋で高位聖職者Castiel（カスティエル）と話し、通行の許しを得たらEloiseのもとへ戻る。旅立つ前に、最後の贈り物をくれると彼女は約束した。",
+      "summary_ko": "다리에서 카스티엘 고위 성직자와 대화하기.\n엘루아즈가 진실을 털어놓았다. 빵을 만들 밀가루와 작은 친절, 보급품까지 내가 이곳 성벽에서 해 온 모든 일은 그들뿐만 아니라 나 자신을 위한 것이기도 했다는 것이다. 그녀는 이곳을 시험장이라 불렀다.\n\n단순히 살아남는 수준을 넘어섰음을 증명한 지금, 그녀는 이제 이곳을 뒤로하고 떠날 때라고 말한다. 다리 너머에는 안식처가 아니라 군인과 상인, 기회주의자들이 들끓는 더 가혹한 세계인 대가마솥이 펼쳐져 있다. 하지만 그곳에는 더 나은 무기와 든든한 동료, 그리고 그 너머의 시련을 버텨 낼 수단처럼 성벽에서는 얻을 수 없는 것들도 있다.\n\n할 일은 간단하다. 다리에서 카스티엘 고위 성직자와 대화해 통행 허가를 받은 뒤 엘루아즈에게 돌아가는 것이다. 떠나기 전에 마지막 선물을 주겠다고 그녀는 약속했다."
     },
     {
       "chain_key": "louis:still_alive",
@@ -204,7 +415,16 @@
       "map_id": "multi",
       "prereq_keys": [
         "eloise:a_warm_welcome"
-      ]
+      ],
+      "title_zh": "尚在人间",
+      "title_ja": "まだ生きている",
+      "giver_en": "Louis",
+      "giver_zh": "路易",
+      "giver_ja": "ルイ",
+      "summary_en": "Successfully Extract from an Expedition.\nLouis has placed some initial supplies in my Stash and is willing to provide me with additional supplies should I perform the “greatest trick of all” and return successfully from an Expedition.",
+      "summary_zh": "从远征中成功撤离。\nLouis（路易）在我的仓库里放了些初始物资，并愿意在我完成“最了不起的戏法”、从远征中成功归来后，再给我更多物资。",
+      "summary_ja": "遠征から無事に脱出する。\nLouis（ルイ）は私のスタッシュに最初の物資を入れてくれた。「とっておきの大技」をやってのけて遠征から無事に戻れば、さらに物資をくれるという。",
+      "summary_ko": "원정에서 무사히 탈출하기.\n루이가 내 창고에 기본 보급품을 넣어 두었으며, ‘가장 위대한 묘기’를 부려 원정에서 무사히 생환한다면 추가 보급품을 내어 주겠다고 했다."
     },
     {
       "chain_key": "louis:gardons_gambit",
@@ -218,7 +438,16 @@
       "map_id": "jacques_bridge",
       "prereq_keys": [
         "louis:still_alive"
-      ]
+      ],
+      "title_zh": "加尔东的妙计",
+      "title_ja": "ガルドンの策",
+      "giver_en": "Louis",
+      "giver_zh": "路易",
+      "giver_ja": "ルイ",
+      "summary_en": "Find 5x Fresh Eggs.\nLouis has asked me to bring him five Fresh Eggs for Gardon. I’ll need to check chicken coops.",
+      "summary_zh": "找到 5x Fresh Eggs（新鲜鸡蛋）。\nLouis（路易）要我给加尔东带五个 Fresh Eggs（新鲜鸡蛋）。我得去鸡舍看看。",
+      "summary_ja": "5x Fresh Eggs（新鮮な卵）を見つける。\nLouis（ルイ）に、ガルドンのためにFresh Eggs（新鮮な卵）を五つ持ってきてほしいと頼まれた。鶏小屋を調べる必要がある。",
+      "summary_ko": "5x 신선한 달걀 찾기.\n루이가 가르동에게 줄 신선한 달걀 다섯 개를 구해 달라고 부탁했다. 닭장을 살펴봐야겠다."
     },
     {
       "chain_key": "louis:a_friend_in_need",
@@ -232,7 +461,16 @@
       "map_id": "chateau",
       "prereq_keys": [
         "louis:gardons_gambit"
-      ]
+      ],
+      "title_zh": "患难之交",
+      "title_ja": "困っている友",
+      "giver_en": "Louis",
+      "giver_zh": "路易",
+      "giver_ja": "ルイ",
+      "summary_en": "Ask Eloise about Little Pierre.\nLouis has asked me to find his friend - another boy known as “Little Pierre”. I think I’d best speak to Eloise before I set out. Otherwise, Louis thinks his friend could be at an orchard near the windmill.",
+      "summary_zh": "向 Eloise（埃洛伊丝）打听小皮埃尔。\nLouis（路易）要我去找他的朋友，另一个叫“小皮埃尔”的男孩。我想出发前最好先跟 Eloise（埃洛伊丝）谈谈。不然的话，Louis 觉得他朋友可能在风车磨坊附近的果园。",
+      "summary_ja": "Eloise（エロイーズ）にチビのピエールのことを尋ねる。\nLouis（ルイ）に、友達を探してほしいと頼まれた。「チビのピエール」と呼ばれる別の少年だ。出発前にEloise（エロイーズ）と話しておいたほうがよさそうだ。Louisは、友達が風車近くの果樹園にいるかもしれないと考えている。",
+      "summary_ko": "엘루아즈에게 꼬마 피에르에 대해 묻기.\n루이가 ‘꼬마 피에르’라 불리는 다른 소년, 자신의 친구를 찾아 달라고 부탁했다. 출발하기 전에 먼저 엘루아즈와 이야기해 보는 편이 좋겠다. 그렇지 않다면 루이는 풍차 근처 과수원에 친구가 있을지도 모른다고 생각한다."
     },
     {
       "chain_key": "louis:a_gift_for_the_giver",
@@ -246,7 +484,16 @@
       "map_id": "sarlat_farm",
       "prereq_keys": [
         "louis:a_friend_in_need"
-      ]
+      ],
+      "title_zh": "赠予施予者之礼",
+      "title_ja": "贈り主への贈り物",
+      "giver_en": "Louis",
+      "giver_zh": "路易",
+      "giver_ja": "ルイ",
+      "summary_en": "Locate Garnier's Farmhouse\nFind a Red Ribbon for Eloise.\nLouis wants to give Eloise a gift. We’ve agreed that I’ll try and find her a ribbon. He has remembered a woman used to wear one. I should search the master bedroom in Garnier’s Farm near Sarlat.",
+      "summary_zh": "找到 Garnier's Farmhouse（加尼耶的农场）\n为 Eloise（埃洛伊丝）找到一条 Red Ribbon（红丝带）。\nLouis（路易）想送 Eloise（埃洛伊丝）一份礼物。我们说好由我去给她找一条丝带。他记得有个女人以前戴过一条。我该去搜萨尔拉附近 Garnier’s Farm（加尼耶的农场）的主卧。",
+      "summary_ja": "Garnier's Farmhouse（ガルニエ農場）を見つける\nEloise（エロイーズ）のためにRed Ribbon（赤いリボン）を見つける。\nLouis（ルイ）はEloise（エロイーズ）に贈り物をしたがっている。私がリボンを探してみることで話がまとまった。リボンをつけていた女性がいたのを彼が思い出したのだ。サルラ近くのGarnier’s Farm（ガルニエ農場）の主寝室を探すべきだろう。",
+      "summary_ko": "가르니에의 농가 찾기.\n엘루아즈에게 줄 붉은 리본 찾기.\n루이가 엘루아즈에게 선물을 주고 싶어 한다. 내가 그녀에게 줄 리본을 찾아보기로 뜻을 모았다. 예전에 어떤 여인이 리본을 매고 다녔던 기억이 난다고 하니, 사를라 근처 가르니에의 농장 안방을 수색해 봐야겠다."
     },
     {
       "chain_key": "louis:childs_play",
@@ -260,7 +507,16 @@
       "map_id": "multi",
       "prereq_keys": [
         "louis:a_gift_for_the_giver"
-      ]
+      ],
+      "title_zh": "儿戏而已",
+      "title_ja": "子どもの遊び",
+      "giver_en": "Louis",
+      "giver_zh": "路易",
+      "giver_ja": "ルイ",
+      "summary_en": "Find 2x Thick Branch.\nLouis has asked me to bring him two Thick Branches so that he and his friend Pierre might become grand knights of old - like Bayard. Wooded areas seems like the obvious place to start - I’d be sensible to check Kindling Piles in Sombre Forest.",
+      "summary_zh": "找到 2x Thick Branch（粗树枝）。\nLouis（路易）要我给他带两根 Thick Branches（粗树枝），好让他和朋友皮埃尔成为像巴亚尔那样的古代大骑士。林地显然是首选，最好去查看 Sombre Forest（松布尔森林）的 Kindling Piles（引火柴堆）。",
+      "summary_ja": "2x Thick Branch（太い枝）を見つける。\nLouis（ルイ）に、Thick Branches（太い枝）を二本持ってきてほしいと頼まれた。友達のピエールと二人で、バヤールのような古の偉大な騎士になるのだという。まずは森が当然の探し場所だろう。Sombre Forest（ソンブルの森）のKindling Piles（焚き付けの山）を調べるのが賢明だ。",
+      "summary_ko": "2x 굵은 나뭇가지 찾기.\n루이가 친구 피에르와 함께 옛 바야르 같은 위대한 기사가 될 수 있도록 굵은 나뭇가지 두 개를 구해 달라고 부탁했다. 숲이 우거진 곳부터 찾아보는 게 당연할 테니, 솜브르 숲의 잔가지 더미를 확인하는 것이 현명하겠다."
     },
     {
       "chain_key": "louis:returning_home",
@@ -274,7 +530,16 @@
       "map_id": "sarlat_farm",
       "prereq_keys": [
         "louis:childs_play"
-      ]
+      ],
+      "title_zh": "重返故居",
+      "title_ja": "故郷への帰還",
+      "giver_en": "Louis",
+      "giver_zh": "路易",
+      "giver_ja": "ルイ",
+      "summary_en": "Find a sign of life at Louis' family home.\nLouis has asked me to travel to his family’s house in Sarlat. He says his mother used to hide things in the cellar. I should search the house for anything she left behind.",
+      "summary_zh": "在 Louis（路易）家中寻找生还的迹象。\nLouis（路易）要我去他在萨尔拉的家。他说母亲以前常把东西藏在地窖里。我该把房子搜一遍，看她留下了什么。",
+      "summary_ja": "Louis（ルイ）の家族の家で生存の手がかりを見つける。\nLouis（ルイ）に、サルラにある彼の家族の家へ行ってほしいと頼まれた。母親はよく地下室に物を隠していたという。彼女が残していったものがないか、家を探すべきだろう。",
+      "summary_ko": "루이의 본가에서 생존 흔적 찾기.\n루이가 사를라에 있는 자신의 가족 집으로 가 달라고 부탁했다. 어머니가 지하 저장실에 물건을 숨겨 두곤 했다고 한다. 어머니가 남긴 흔적이 있는지 집 안을 수색해 봐야겠다."
     },
     {
       "chain_key": "louis:sleeping_eye_mill",
@@ -288,7 +553,16 @@
       "map_id": "jacques_bridge",
       "prereq_keys": [
         "louis:returning_home"
-      ]
+      ],
+      "title_zh": "眠眼磨坊",
+      "title_ja": "眠れる目の製粉所",
+      "giver_en": "Louis",
+      "giver_zh": "路易",
+      "giver_ja": "ルイ",
+      "summary_en": "Travel to the Sleeping Eye Mill.\nInspect the first clue.\nInspect the second clue.\nInspect the third clue.\nThe letter left by Louis' mother indicates that the family fled to be with her brother, Bastian. It seems that he was the head miller of the Sleeping Eye Mill, to the east of Jacques Bridge. I should search there to see if I can find any traces of Louis' family.",
+      "summary_zh": "前往 Sleeping Eye Mill（睡眼磨坊）。\n查看第一条线索。\n查看第二条线索。\n查看第三条线索。\nLouis（路易）母亲留下的信表明，一家人逃去投奔她的兄弟巴斯蒂安。他似乎是 Jacques Bridge（雅克桥）东边 Sleeping Eye Mill（睡眼磨坊）的磨坊总管。我该去那里搜搜，看能否找到 Louis 一家的踪迹。",
+      "summary_ja": "Sleeping Eye Mill（眠れる目の粉挽き小屋）へ向かう。\n一つ目の手がかりを調べる。\n二つ目の手がかりを調べる。\n三つ目の手がかりを調べる。\nLouis（ルイ）の母が残した手紙によれば、一家は彼女の兄弟バスティアンのもとへ逃れたらしい。彼はJacques Bridge（ジャック橋）の東にあるSleeping Eye Mill（眠れる目の粉挽き小屋）の粉屋頭だったようだ。Louisの家族の痕跡がないか、そこを探すべきだろう。",
+      "summary_ko": "잠든 눈 방앗간으로 이동하기.\n첫 번째 단서 조사하기.\n두 번째 단서 조사하기.\n세 번째 단서 조사하기.\n루이의 어머니가 남긴 편지에 따르면 가족들은 외삼촌 바스티앙이 있는 곳으로 피신했다고 한다. 그는 자크 다리 동쪽에 있는 잠든 눈 방앗간의 제분소장이었던 듯하다. 루이 가족의 흔적을 찾을 수 있는지 그곳을 수색해 봐야겠다."
     },
     {
       "chain_key": "louis:a_sombre_revelation",
@@ -302,7 +576,16 @@
       "map_id": "sombre_forest",
       "prereq_keys": [
         "louis:sleeping_eye_mill"
-      ]
+      ],
+      "title_zh": "沉痛真相",
+      "title_ja": "陰鬱な真実",
+      "giver_en": "Louis",
+      "giver_zh": "路易",
+      "giver_ja": "ルイ",
+      "summary_en": "Search the river for signs of Louis' mother.\nTake Louis' Mother's Locket.\nTake Louis' Mother's Note.\nThe note left by Louis' mother at the Sleeping Eye Mill said that she planned to travel by river to Sombre Forest, hoping to find the Voltigeurs and enlist their help in the rescue of her husband and daughter. To pick up her trail, I must search the shoreline of the rivers in Sombre Forest.",
+      "summary_zh": "在河边搜寻 Louis（路易）母亲的踪迹。\n拿走 Louis' Mother's Locket（路易母亲的挂坠盒）。\n拿走 Louis（路易）母亲的字条。\nLouis（路易）母亲在 Sleeping Eye Mill（睡眼磨坊）留下的字条说，她打算走水路去 Sombre Forest（松布尔森林），希望找到腾跃兵，请他们帮忙营救她的丈夫和女儿。要追上她的踪迹，我得搜索 Sombre Forest 的河岸。",
+      "summary_ja": "川沿いでLouis（ルイ）の母の痕跡を探す。\nLouis' Mother's Locket（ルイの母のロケット）を手に入れる。\nLouis（ルイ）の母のメモを手に入れる。\nLouis（ルイ）の母がSleeping Eye Mill（眠れる目の粉挽き小屋）に残したメモには、川を下ってSombre Forest（ソンブルの森）へ向かうつもりだと書かれていた。ヴォルティジュールを見つけ、夫と娘の救出に力を貸してもらおうとしたのだ。彼女の足取りを追うには、Sombre Forestの川岸を探さねばならない。",
+      "summary_ko": "강가에서 루이 어머니의 흔적 수색하기.\n루이 어머니의 로켓 챙기기.\n루이 어머니의 쪽지 챙기기.\n잠든 눈 방앗간에 남겨진 루이 어머니의 쪽지에는 강을 따라 솜브르 숲으로 이동해 볼티죄르 부대를 찾아 남편과 딸을 구출하는 데 도움을 청할 계획이라고 적혀 있었다. 그녀의 행적을 추적하려면 솜브르 숲의 강변을 수색해야 한다."
     },
     {
       "chain_key": "louis:the_black_swordsman",
@@ -316,7 +599,16 @@
       "map_id": "chateau",
       "prereq_keys": [
         "louis:a_sombre_revelation"
-      ]
+      ],
+      "title_zh": "黑衣剑士",
+      "title_ja": "黒き剣士",
+      "giver_en": "Louis",
+      "giver_zh": "路易",
+      "giver_ja": "ルイ",
+      "summary_en": "Speak to Reynauld.\nI have learnt the fate of Louis’ mother… But there is a chance that his father and sister still survive. There is a single clue: I found a strange banner at the Sleeping Eye Mill, amongst the corpses of the millers. Louis suggested that I speak with Reynauld about it.",
+      "summary_zh": "与 Reynauld（雷诺）交谈。\n我已得知 Louis（路易）母亲的下场……但他的父亲和姐妹或许还活着。线索只有一条：我在 Sleeping Eye Mill（睡眼磨坊）磨坊工人的尸体间发现了一面奇怪的旗帜。Louis 建议我去找 Reynauld（雷诺）谈谈。",
+      "summary_ja": "Reynauld（レイノー）と話す。\nLouis（ルイ）の母の運命を知った……。だが、父と姉妹はまだ生きているかもしれない。手がかりは一つだけ。Sleeping Eye Mill（眠れる目の粉挽き小屋）の粉屋たちの死体の中で、奇妙な旗を見つけたのだ。Louisは、それについてReynauld（レイノー）と話してみてはと言った。",
+      "summary_ko": "레이노와 대화하기.\n루이 어머니의 최후를 알게 되었다… 하지만 아버지와 누이는 아직 살아 있을 가능성이 남아 있다. 단서는 단 하나, 잠든 눈 방앗간의 제분소 인부 시신들 사이에서 발견한 기묘한 깃발이다. 루이는 그것에 대해 레이노와 상의해 보라고 권했다."
     },
     {
       "chain_key": "louis:the_last_prisoner",
@@ -330,7 +622,16 @@
       "map_id": "jacques_bridge",
       "prereq_keys": [
         "louis:the_black_swordsman"
-      ]
+      ],
+      "title_zh": "最后的囚徒",
+      "title_ja": "最後の囚人",
+      "giver_en": "Louis",
+      "giver_zh": "路易",
+      "giver_ja": "ルイ",
+      "summary_en": "Find Jacques Folly.\nRetrieve Louis' fathers ring.\nRetrieve Louis' sisters Handkerchief.\nRetrieve Louis' Fathers Note.\nOn Reynauld’s advice, I’m going to seek out the fate of Louis' father and sister in one last place - the dangerous subterranean dungeon known as “Jacques Folly”. I’ll need to find the entrance near Jacques Bridge. It’s said to be in the hills north of the bridge. Reynauld has warned that I should prepare carefully.",
+      "summary_zh": "找到 Jacques Folly（雅克愚楼）。\n取回 Louis（路易）父亲的戒指。\n取回 Louis（路易）姐妹的手帕。\n取回 Louis（路易）父亲的字条。\n按 Reynauld（雷诺）的建议，我要去最后一个地方查明 Louis（路易）父亲和姐妹的下落：名为 Jacques Folly（雅克愚楼）的危险地下城。我得在 Jacques Bridge（雅克桥）附近找到入口，据说在桥北的山丘里。Reynauld 提醒我要做好充分准备。",
+      "summary_ja": "Jacques Folly（ジャック・フォリー）を見つける。\nLouis（ルイ）の父の指輪を回収する。\nLouis（ルイ）の姉妹のハンカチを回収する。\nLouis（ルイ）の父のメモを回収する。\nReynauld（レイノー）の助言に従い、Louis（ルイ）の父と姉妹の運命を最後の一か所で確かめることにした。「Jacques Folly（ジャック・フォリー）」と呼ばれる危険な地下ダンジョンだ。入口はJacques Bridge（ジャック橋）の近く、橋の北の丘にあるという。念入りに準備しろとReynauldに念を押された。",
+      "summary_ko": "자크 폴리 찾기.\n루이 아버지의 반지 회수하기.\n루이 누이의 손수건 회수하기.\n루이 아버지의 쪽지 회수하기.\n레이노의 조언에 따라 마지막 장소인 위험한 지하 던전 ‘자크 폴리’에서 루이의 아버지와 누이의 행방을 확인하려 한다. 자크 다리 북쪽 언덕에 있다고 알려진 입구를 찾아야 한다. 레이노는 단단히 준비하고 들어가라고 경고했다."
     },
     {
       "chain_key": "piro:remains_of_the_day",
@@ -344,7 +645,16 @@
       "map_id": "jacques_bridge",
       "prereq_keys": [
         "eloise:a_warm_welcome"
-      ]
+      ],
+      "title_zh": "长日残骸",
+      "title_ja": "日の名残り",
+      "giver_en": "Piro",
+      "giver_zh": "皮罗",
+      "giver_ja": "ピロ",
+      "summary_en": "Locate Piro’s missing convoy on Jacques Bridge.\nPiro has asked me to locate his missing convoy near Jacques Bridge. It is somewhere south of Fort Sang Rouge. He believes it to be near an old Woodsman’s Hut on the eastern side of the High Fort Path. He's given me a map of the area to assist me.",
+      "summary_zh": "找到 Piro（皮罗）在 Jacques Bridge（雅克桥）失踪的车队。\nPiro（皮罗）要我找到他在 Jacques Bridge（雅克桥）附近失踪的车队。车队在 Fort Sang Rouge（桑鲁日堡）以南某处。他认为它靠近高堡小径东侧的一间旧樵夫小屋。他给了我一张该区域的地图。",
+      "summary_ja": "Jacques Bridge（ジャック橋）で消息を絶ったPiro（ピロ）の輸送隊を見つける。\nPiro（ピロ）に、Jacques Bridge（ジャック橋）の近くで消息を絶った輸送隊を探すよう頼まれた。Fort Sang Rouge（サン・ルージュ砦）の南のどこかにあるという。高砦の小道の東側、古い木こり小屋の近くだろうと彼は考えている。助けにと、一帯の地図をくれた。",
+      "summary_ko": "자크 다리에서 실종된 피로의 수송대 찾기.\n피로가 자크 다리 근처에서 연락이 끊긴 자신의 수송대를 찾아 달라고 부탁했다. 상 루주 요새 남쪽 어딘가, 높은 요새 길 동편의 낡은 나무꾼 오두막 근처에 있을 것이라 추측하고 있다. 수색에 참고하라며 일대의 지도를 건네주었다."
     },
     {
       "chain_key": "piro:seeing_clearly",
@@ -358,7 +668,16 @@
       "map_id": "jacques_bridge",
       "prereq_keys": [
         "piro:remains_of_the_day"
-      ]
+      ],
+      "title_zh": "重获清晰",
+      "title_ja": "澄んだ視界",
+      "giver_en": "Piro",
+      "giver_zh": "皮罗",
+      "giver_ja": "ピロ",
+      "summary_en": "Search rat's nests for Piro's Lens.\nPiro has had a novel idea. He suspects rats may have taken his lens. I need to go back to his camp near Jacques Bridge. He mentioned a cave at the bottom of the cliffs to the east of the campsite just before the Overrun Rearguard outpost. That is where the rats are likely to make their nest.",
+      "summary_zh": "在鼠窝里搜寻 Piro's Lens（皮罗的镜片）。\nPiro（皮罗）有了个新奇的想法：他怀疑是老鼠叼走了他的镜片。我得回到他在 Jacques Bridge（雅克桥）附近的营地。他提到营地以东的悬崖底部有个洞穴，就在 Overrun Rearguard（沦陷后卫营）之前。老鼠很可能在那里筑巢。",
+      "summary_ja": "ネズミの巣でPiro's Lens（ピロのレンズ）を探す。\nPiro（ピロ）が妙案を思いついた。ネズミがレンズを持ち去ったのではと疑っているのだ。Jacques Bridge（ジャック橋）近くの彼の野営地へ戻らねばならない。野営地の東、Overrun Rearguard（制圧された後衛陣地）の前哨地の手前にある崖の下に洞窟があるという。ネズミが巣を作るならそこだろう。",
+      "summary_ko": "쥐 둥지에서 피로의 렌즈 수색하기.\n피로가 기발한 생각을 떠올렸다. 쥐들이 자신의 렌즈를 물어 갔을지도 모른다는 것이다. 자크 다리 근처 그의 야영지로 다시 가 봐야 한다. 야영지 동쪽, 함락된 후위 전초기지 직전 절벽 아래에 동굴이 있다고 했으니 쥐들이 둥지를 틀었다면 바로 그곳일 가능성이 높다."
     },
     {
       "chain_key": "piro:under_the_skin",
@@ -372,7 +691,16 @@
       "map_id": "jacques_bridge",
       "prereq_keys": [
         "piro:seeing_clearly"
-      ]
+      ],
+      "title_zh": "皮下之物",
+      "title_ja": "皮膚の下",
+      "giver_en": "Piro",
+      "giver_zh": "皮罗",
+      "giver_ja": "ピロ",
+      "summary_en": "Find a Sealed Bloodbag.\nFind 5x Seamstress Needles.\nFind a Silver Dish.\nFind a Glass Vial.\nPiro has tasked me with finding bloodletting devices for his tests. I should check homes for Seamstress Needles and a Silver Dish. For the Sealed Bloodbag and the Glass Vial, it’s best I check for a Physician's Cabinet in either of the two quarantine camps - Camp Lazaret near Jacques Bridge and the unnamed quarantine camp in Sombre Forest.",
+      "summary_zh": "找到一个 Sealed Bloodbag（密封血袋）。\n找到 5x Seamstress Needles（裁缝针）。\n找到一只 Silver Dish（银盘）。\n找到一个 Glass Vial（玻璃小瓶）。\nPiro（皮罗）派我去找放血器具来做检验。我该在民宅里找 Seamstress Needles（裁缝针）和一只 Silver Dish（银盘）。至于 Sealed Bloodbag（密封血袋）和 Glass Vial（玻璃小瓶），最好去两处隔离营地里找 Physician's Cabinet（医师柜）：Jacques Bridge（雅克桥）附近的 Camp Lazaret（拉扎雷营地），以及 Sombre Forest（松布尔森林）那座无名隔离营地。",
+      "summary_ja": "Sealed Bloodbag（封印された血液バッグ）を見つける。\n5x Seamstress Needles（お針子の針）を見つける。\nSilver Dish（銀の皿）を見つける。\nGlass Vial（ガラスの小瓶）を見つける。\nPiro（ピロ）に、検査に使う瀉血の道具を探すよう任された。Seamstress Needles（お針子の針）とSilver Dish（銀の皿）は民家を探すべきだ。Sealed Bloodbag（封印された血液バッグ）とGlass Vial（ガラスの小瓶）は、二つの隔離野営地、つまりJacques Bridge（ジャック橋）近くのCamp Lazaret（隔離病院野営地）か、Sombre Forest（ソンブルの森）の名もない隔離野営地にあるPhysician's Cabinet（医師の戸棚）を調べるのがいい。",
+      "summary_ko": "밀봉된 혈액 주머니 찾기.\n5x 재봉 바늘 찾기.\n은 접시 찾기.\n유리 약병 찾기.\n피로가 실험에 쓸 사혈 도구들을 구해 오라는 임무를 맡겼다. 재봉 바늘과 은 접시는 민가를 뒤져 보는 편이 좋겠다. 밀봉된 혈액 주머니와 유리 약병은 자크 다리 근처의 라자레 야영지나 솜브르 숲의 이름 없는 격리 야영지 두 곳 중 한 곳에서 의사의 약장을 찾아보는 것이 가장 확실하다."
     },
     {
       "chain_key": "piro:testing_the_waters",
@@ -386,7 +714,16 @@
       "map_id": "multi",
       "prereq_keys": [
         "piro:under_the_skin"
-      ]
+      ],
+      "title_zh": "取水试探",
+      "title_ja": "水質調査",
+      "giver_en": "Piro",
+      "giver_zh": "皮罗",
+      "giver_ja": "ピロ",
+      "summary_en": "Draw water from the Sombre Forest spring.\nDraw water from the Sarlat Farm spring.\nDraw water from the Jacques Bridge spring.\nPiro has tasked me with collecting samples of spring water of Jacques Bridge, Sarlat Farm and Sombre Forest. According to Piro, the spring in Sombre Forest is somewhere near the Constantius Tower. The spring near Sarlat Farm lays south of the village down the river, on the eastern side of the bank. Lastly, the spring near Jacques Bridge is east of Piro’s convoy, but before the Overrun Rearguard.",
+      "summary_zh": "从 Sombre Forest（松布尔森林）的泉眼取水。\n从 Sarlat Farm（萨尔拉农场）的泉眼取水。\n从 Jacques Bridge（雅克桥）的泉眼取水。\nPiro（皮罗）派我去采集 Jacques Bridge（雅克桥）、Sarlat Farm（萨尔拉农场）和 Sombre Forest（松布尔森林）的泉水样本。据 Piro 说，Sombre Forest 的泉眼在 Constantius Tower（君士坦提乌斯塔）附近。Sarlat Farm 附近的泉眼在村南顺河而下，位于河的东岸。最后，Jacques Bridge 附近的泉眼在 Piro’s convoy（皮罗的车队）以东、Overrun Rearguard（沦陷后卫营）之前。",
+      "summary_ja": "Sombre Forest（ソンブルの森）の泉で水を汲む。\nSarlat Farm（サルラ農場）の泉で水を汲む。\nJacques Bridge（ジャック橋）の泉で水を汲む。\nPiro（ピロ）に、Jacques Bridge（ジャック橋）、Sarlat Farm（サルラ農場）、Sombre Forest（ソンブルの森）の湧き水のサンプルを集めるよう任された。Piroによれば、Sombre Forestの泉はConstantius Tower（コンスタンティウスの塔）の近くのどこかにある。Sarlat Farmの近くの泉は、村の南、川を下った東岸にある。最後に、Jacques Bridgeの近くの泉はPiro’s convoy（ピロの輸送隊）の東、Overrun Rearguard（制圧された後衛陣地）の手前にある。",
+      "summary_ko": "솜브르 숲 샘에서 물 길어 오기.\n사를라 농장 샘에서 물 길어 오기.\n자크 다리 샘에서 물 길어 오기.\n피로가 자크 다리, 사를라 농장, 솜브르 숲 세 지역의 샘물 표본을 채취해 오라고 맡겼다. 피로의 말로는 솜브르 숲의 샘은 콘스탄티우스 감시탑 근처 어딘가에 있고, 사를라 농장 근처의 샘은 마을 남쪽으로 강을 따라 내려간 동쪽 강변에 있다고 한다. 마지막으로 자크 다리 근처의 샘은 피로의 수송대 동쪽, 함락된 후위 전초기지 못 미친 곳에 있다."
     },
     {
       "chain_key": "piro:of_blight_and_bezoars",
@@ -400,7 +737,16 @@
       "map_id": "multi",
       "prereq_keys": [
         "piro:testing_the_waters"
-      ]
+      ],
+      "title_zh": "枯疫与牛黄",
+      "title_ja": "疫病と胃石",
+      "giver_en": "Piro",
+      "giver_zh": "皮罗",
+      "giver_ja": "ピロ",
+      "summary_en": "Find 3x Bezoars.\nFind 2x Hartshorn.\nFind 1x Arsenic.\nWhile Piro tests the water samples he’s asked me to fetch him several other ingredients. He wants me to fetch Bezoars, Hartshorn, and Arsenic. He’ll use them to test blood against the Bacterium. He believes the camp infirmaries might possess what we need. For the poison, he pointed me to old kitchens or hunters’ cabins.",
+      "summary_zh": "找到 3x Bezoars（牛黄）。\n找到 2x Hartshorn（鹿角粉）。\n找到 1x Arsenic（砒霜）。\nPiro（皮罗）在检验水样的同时，要我再给他取几样原料：Bezoars（牛黄）、Hartshorn（鹿角粉）和 Arsenic（砒霜）。他要用它们检测血液对细菌的反应。他认为营地医务所里也许有我们要的东西。至于毒药，他让我去旧厨房或猎人小屋找。",
+      "summary_ja": "3x Bezoars（ベゾアール石）を見つける。\n2x Hartshorn（鹿角）を見つける。\n1x Arsenic（ヒ素）を見つける。\nPiro（ピロ）は水のサンプルを調べるあいだに、ほかの材料もいくつか取ってきてほしいという。Bezoars（ベゾアール石）、Hartshorn（鹿角）、Arsenic（ヒ素）だ。それらを使って、細菌に対する血液の反応を調べるのだ。必要なものは野営地の救護所にあるかもしれないという。毒については、古い台所か猟師小屋を当たれと教えられた。",
+      "summary_ko": "3x 위석 찾기.\n2x 사슴뿔 가루 찾기.\n1x 비소 찾기.\n피로가 수질 표본을 검사하는 동안 몇 가지 추가 재료를 구해 와 달라고 부탁했다. 위석과 사슴뿔 가루, 비소를 가져와야 한다. 박테리아에 대한 혈액 반응을 시험하는 데 쓸 예정이다. 야영지 의무실에 필요한 물품이 남아 있을지도 모른다고 했으며, 독약인 비소는 낡은 부엌이나 사냥꾼 오두막을 뒤져 보라고 알려 주었다."
     },
     {
       "chain_key": "piro:notes_of_experiments",
@@ -414,7 +760,16 @@
       "map_id": "jacques_bridge",
       "prereq_keys": [
         "piro:of_blight_and_bezoars"
-      ]
+      ],
+      "title_zh": "实验笔记",
+      "title_ja": "実験記録",
+      "giver_en": "Piro",
+      "giver_zh": "皮罗",
+      "giver_ja": "ピロ",
+      "summary_en": "Locate Jacques Folly.\nTake Jacques De Molay's Diary.\nPiro has asked me to discover the site of the Hunger experiments in Jacques Folly. I am to look for a diary that states the pre-mortem symptoms and speaks about a location of experiments on the Hunger.",
+      "summary_zh": "找到 Jacques Folly（雅克愚楼）。\n拿走雅克·德莫莱的日记。\nPiro（皮罗）要我在 Jacques Folly（雅克愚楼）找到饥尸实验的地点。我要找一本日记，上面记载着死前症状，并提到对饥尸进行实验的地点。",
+      "summary_ja": "Jacques Folly（ジャック・フォリー）を見つける。\nジャック・ド・モレーの日記を手に入れる。\nPiro（ピロ）に、Jacques Folly（ジャック・フォリー）で飢えし者の実験が行われた場所を突き止めるよう頼まれた。死の前の症状を記し、飢えし者への実験の場所に触れた日記を探すことになっている。",
+      "summary_ko": "자크 폴리 찾기.\n자크 드 몰레의 일기 챙기기.\n피로가 자크 폴리 안에서 헝거 실험이 자행된 장소를 밝혀 달라고 부탁했다. 사망 전 증상을 기록하고 헝거 생체 실험 장소를 언급한 일기를 찾아야 한다."
     },
     {
       "chain_key": "piro:tissue_and_blood",
@@ -428,7 +783,16 @@
       "map_id": "multi",
       "prereq_keys": [
         "piro:notes_of_experiments"
-      ]
+      ],
+      "title_zh": "组织与血液",
+      "title_ja": "組織と血液",
+      "giver_en": "Piro",
+      "giver_zh": "皮罗",
+      "giver_ja": "ピロ",
+      "summary_en": "Obtain 10x Waif Head.\nObtain 10x Dreg Head.\nObtain 5x Shambler Hand.\nObtain 5x Bloat Spine.\nObtain 1x Drooler Jaw.\nObtain 1x Brute Foot.\nPiro has asked me to find him several specimens of the different types of Hunger, such that he may use them to discover the nature of the Bacterium and the way it works within the human body. Ideally the samples must be freshly acquired…",
+      "summary_zh": "取得 10x Waif Head（弃儿头颅）。\n取得 10x Dreg Head（渣滓头颅）。\n取得 5x Shambler Hand（蹒跚者手掌）。\n取得 5x Bloat Spine（胀尸脊骨）。\n取得 1x Drooler Jaw（流涎者下颚）。\n取得 1x Brute Foot（巨蛮脚掌）。\nPiro（皮罗）要我为他找来各类饥尸的样本，好让他借此弄清细菌的本质，以及它在人体内的作用方式。样本最好是新鲜取得的……",
+      "summary_ja": "10x Waif Head（ウェイフの頭）を手に入れる。\n10x Dreg Head（ドレッグの頭）を手に入れる。\n5x Shambler Hand（シャンブラーの手）を手に入れる。\n5x Bloat Spine（ブロートの背骨）を手に入れる。\n1x Drooler Jaw（ドローラーの顎）を手に入れる。\n1x Brute Foot（ブルートの足）を手に入れる。\nPiro（ピロ）に、さまざまな種類の飢えし者の標本をいくつか持ってきてほしいと頼まれた。それを使って、細菌の正体と、人体の中でどう働くのかを解き明かすのだという。できれば、標本は新鮮なものに限る……",
+      "summary_ko": "10x 웨이프 머리 획득하기.\n10x 드레그 머리 획득하기.\n5x 섐블러 손 획득하기.\n5x 블로트 척추 획득하기.\n1x 드룰러 턱뼈 획득하기.\n1x 브루트 발 획득하기.\n피로가 박테리아의 본질과 인체 내 작용 방식을 규명할 수 있도록 여러 변이 헝거 개체들의 표본을 구해 달라고 부탁했다. 가급적 갓 채취한 신선한 표본이어야 한다고 한다…"
     },
     {
       "chain_key": "piro:the_preserves_of_old",
@@ -442,7 +806,16 @@
       "map_id": "sarlat_farm",
       "prereq_keys": [
         "piro:tissue_and_blood"
-      ]
+      ],
+      "title_zh": "旧日标本",
+      "title_ja": "古き保存物",
+      "giver_en": "Piro",
+      "giver_zh": "皮罗",
+      "giver_ja": "ピロ",
+      "summary_en": "Locate the Undercroft.\nCollect the Preserved Hand.\nPiro seeks a human hand, preserved in formaldehyde since the 17th century, untouched by the Bacterium’s rise. It lies in the Undercroft, a tunnel network near Sarlat village, where old physicians hoarded relics of the past.",
+      "summary_zh": "找到 Undercroft（地下墓室）。\n收集 Preserved Hand（防腐断手）。\nPiro（皮罗）在找一只人手，自 17 世纪起就泡在福尔马林里，未受细菌兴起的沾染。它在 Undercroft（地下墓室），Sarlat village（萨尔拉村）附近的一片地道网络，旧时的医师在那里囤积往昔的遗物。",
+      "summary_ja": "地下聖堂を見つける。\nPreserved Hand（保存された手）を回収する。\nPiro（ピロ）は、17世紀からホルムアルデヒドに漬けて保存され、細菌の蔓延に触れていない人間の手を求めている。それはthe Undercroft（地下聖堂）にある。Sarlat village（サルラ村）の近くに広がる地下道で、かつての医師たちが過去の遺物を溜め込んでいた場所だ。",
+      "summary_ko": "지하 납골당 찾기.\n보존된 손 회수하기.\n피로는 17세기부터 포름알데히드에 담겨 박테리아 창궐에 오염되지 않은 인간의 손을 찾고 있다. 그 표본은 옛 의원들이 과거의 유물을 쌓아 두었던 사를라 마을 근처의 지하 터널망, 지하 납골당에 잠들어 있다."
     },
     {
       "chain_key": "piro:a_lucid_dream",
@@ -456,7 +829,16 @@
       "map_id": "jacques_bridge",
       "prereq_keys": [
         "piro:the_preserves_of_old"
-      ]
+      ],
+      "title_zh": "清醒梦",
+      "title_ja": "明晰夢",
+      "giver_en": "Piro",
+      "giver_zh": "皮罗",
+      "giver_ja": "ピロ",
+      "summary_en": "Locate Jacques Folly.\nFind the first blood sample.\nFind the second blood sample.\nFind the third blood sample.\nFind the fourth blood sample.\nFind the fifth blood sample.\nFind the sixth blood sample.\nPiro has asked me to return to Jacques Folly. I must search the ruins for corpses of those who died without turning, and bring back a sample of their blood. When I return, Piro will compare it with my blood to test the reach of the Bacterium.",
+      "summary_zh": "找到 Jacques Folly（雅克愚楼）。\n找到第一份血样。\n找到第二份血样。\n找到第三份血样。\n找到第四份血样。\n找到第五份血样。\n找到第六份血样。\nPiro（皮罗）要我回到 Jacques Folly（雅克愚楼）。我得在废墟里搜寻那些死去却没有转化之人的尸体，带回他们的血样。等我回来，Piro 会拿它和我的血比对，检验细菌的影响范围。",
+      "summary_ja": "Jacques Folly（ジャック・フォリー）を見つける。\n一つ目の血液サンプルを見つける。\n二つ目の血液サンプルを見つける。\n三つ目の血液サンプルを見つける。\n四つ目の血液サンプルを見つける。\n五つ目の血液サンプルを見つける。\n六つ目の血液サンプルを見つける。\nPiro（ピロ）に、Jacques Folly（ジャック・フォリー）へ戻るよう頼まれた。廃墟で、変異せずに死んだ者たちの死体を探し、その血のサンプルを持ち帰らねばならない。戻ったら、Piroがそれを私の血と比べ、細菌がどこまで及んでいるかを調べるのだ。",
+      "summary_ko": "자크 폴리 찾기.\n첫 번째 혈액 표본 찾기.\n두 번째 혈액 표본 찾기.\n세 번째 혈액 표본 찾기.\n네 번째 혈액 표본 찾기.\n다섯 번째 혈액 표본 찾기.\n여섯 번째 혈액 표본 찾기.\n피로가 다시 자크 폴리로 가 달라고 부탁했다. 폐허 속에서 변이하지 않은 채 숨진 시신들을 찾아 그들의 혈액 표본을 가져와야 한다. 돌아가면 피로가 그 표본을 내 피와 대조해 박테리아가 어디까지 퍼졌는지 시험할 것이다."
     },
     {
       "chain_key": "reynauld:along_the_watchtowers",
@@ -470,7 +852,16 @@
       "map_id": "sombre_forest",
       "prereq_keys": [
         "eloise:making_dough"
-      ]
+      ],
+      "title_zh": "巡行瞭望塔",
+      "title_ja": "監視塔に沿って",
+      "giver_en": "Reynauld",
+      "giver_zh": "雷诺",
+      "giver_ja": "レイノー",
+      "summary_en": "Locate the Constantius Watchtower.\nLocate the Galerius Watchtower.\nLocate the Maximian Watchtower.\nLocate the Diocletian Watchtower.\nReynauld has asked me to locate each of the four tetrarch towers of Sombre Forest, and check whether they are still standing. I must survive and report back to him.\n\nDiocletian Tower sits high on the north western hill, north of the Westway Stables on the other side of the ravine. Galerius Tower lies in the north and sits to the east of the Annecy Road. \n\nConstantius Tower perches far on the eastern bluff, above the basin. Finally, Maximian Tower lies in the far south west above two ravines, deep in the forest past the Pale Quarry.",
+      "summary_zh": "找到 Constantius Watchtower（君士坦提乌斯塔）。\n找到 Galerius Watchtower（伽列里乌斯塔）。\n找到 Maximian Watchtower（马克西米安塔）。\n找到 Diocletian Watchtower（戴克里先塔）。\nReynauld（雷诺）要我找到 Sombre Forest（松布尔森林）的四座四帝塔，确认它们是否还矗立着。我得活下来，回去向他报告。\n\nDiocletian Tower（戴克里先塔）高踞西北的山丘上，在 Westway Stables（西道马厩）以北、峡谷的另一侧。Galerius Tower（伽列里乌斯塔）位于北部，在阿讷西路以东。\n\nConstantius Tower（君士坦提乌斯塔）远在东边的断崖上，俯瞰盆地。最后，Maximian Tower（马克西米安塔）位于遥远的西南，在两道峡谷之上，深入 Pale Quarry（苍白采石场）之后的森林。",
+      "summary_ja": "Constantius Watchtower（コンスタンティウスの塔）を見つける。\nGalerius Watchtower（ガレリウスの塔）を見つける。\nMaximian Watchtower（マクシミアヌスの塔）を見つける。\nDiocletian Watchtower（ディオクレティアヌスの塔）を見つける。\nReynauld（レイノー）に、Sombre Forest（ソンブルの森）にある四分統治の塔を四つすべて見つけ、まだ立っているか確かめるよう頼まれた。生きて戻り、報告しなければならない。\n\nDiocletian Tower（ディオクレティアヌスの塔）は北西の丘の高み、峡谷の向こう側、Westway Stables（ウェストウェイ厩舎）の北にある。Galerius Tower（ガレリウスの塔）は北、アヌシー街道の東にある。\n\nConstantius Tower（コンスタンティウスの塔）は東の断崖のはるか先、盆地の上にそびえる。最後に、Maximian Tower（マクシミアヌスの塔）は南西の果て、二つの峡谷の上、Pale Quarry（青白い採石場）を越えた森の奥深くにある。",
+      "summary_ko": "콘스탄티우스 감시탑 찾기.\n갈레리우스 감시탑 찾기.\n막시미아누스 감시탑 찾기.\n디오클레티아누스 감시탑 찾기.\n레이노가 솜브르 숲의 사두정치 감시탑 네 곳을 모두 찾아 아직 무너지지 않고 서 있는지 확인해 달라고 부탁했다. 살아남아 그에게 복귀 보고를 해야 한다.\n\n디오클레티아누스 감시탑은 북서쪽 높은 언덕 위, 서부 가도 마구간 북쪽 협곡 건너편에 자리 잡고 있다. 갈레리우스 감시탑은 북쪽 안시 가도 동편에 위치해 있다.\n\n콘스탄티우스 감시탑은 분지 위쪽 동쪽 절벽 끝에 우뚝 솟아 있다. 마지막으로 막시미아누스 감시탑은 창백한 채석장을 지나 깊은 숲속, 두 협곡 너머 남서쪽 끝에 자리하고 있다."
     },
     {
       "chain_key": "reynauld:bearing_arms",
@@ -484,7 +875,16 @@
       "map_id": "multi",
       "prereq_keys": [
         "reynauld:along_the_watchtowers"
-      ]
+      ],
+      "title_zh": "武装补给",
+      "title_ja": "武装準備",
+      "giver_en": "Reynauld",
+      "giver_zh": "雷诺",
+      "giver_ja": "レイノー",
+      "summary_en": "Find 10x Heavy Ammunition.\nReynauld has asked me to bring him a stock of ammunition to supply his Extractors.",
+      "summary_zh": "找到 10x Heavy Ammunition（重型弹药）。\nReynauld（雷诺）要我给他带一批弹药，补给他的撤离者。",
+      "summary_ja": "10x Heavy Ammunition（重型弾薬）を見つける。\nReynauld（レイノー）に、配下のエクストラクターに回す弾薬を持ってきてほしいと頼まれた。",
+      "summary_ko": "10x 중형 탄약 찾기.\n레이노가 휘하 탈출 요원들에게 보급할 탄약 비축분을 구해 달라고 부탁했다."
     },
     {
       "chain_key": "reynauld:call_to_the_fallen",
@@ -498,7 +898,16 @@
       "map_id": "jacques_bridge",
       "prereq_keys": [
         "reynauld:bearing_arms"
-      ]
+      ],
+      "title_zh": "呼唤阵亡者",
+      "title_ja": "倒れし者への呼び声",
+      "giver_en": "Reynauld",
+      "giver_zh": "雷诺",
+      "giver_ja": "レイノー",
+      "summary_en": "Travel to Fort Sang Rouge.\nSound the signal horn at Fort Sang Rouge near Jacques' Bridge.\nReynauld has asked me to travel to Jacques' Bridge, to the ruins of Fort Sang Rouge. An old castle, now a tomb. At the top of its Keep is a signal horn - once used to warn of bandits, now meant to call lost Extractors to safety.\n\nMy task is simple: get inside, climb to the top, and sound the horn. I expect a fight.",
+      "summary_zh": "前往 Fort Sang Rouge（桑鲁日堡）。\n在 Jacques' Bridge（雅克桥）附近的 Fort Sang Rouge（桑鲁日堡）吹响信号号角。\nReynauld（雷诺）要我前往 Jacques' Bridge（雅克桥），去 Fort Sang Rouge 的废墟。那是一座古堡，如今是一座坟墓。它的主楼顶上有一支信号号角，过去用来警示土匪，如今用来召唤迷途的撤离者到安全之处。\n\n我的任务很简单：进去，爬到顶，吹响号角。我料想会有一场恶战。",
+      "summary_ja": "Fort Sang Rouge（サン・ルージュ砦）へ向かう。\nJacques' Bridge（ジャック橋）近くのFort Sang Rouge（サン・ルージュ砦）で信号角笛を鳴らす。\nReynauld（レイノー）に、Jacques' Bridge（ジャック橋）のFort Sang Rouge（サン・ルージュ砦）の廃墟へ行くよう頼まれた。古い城で、今は墓所だ。その天守の頂に信号角笛がある。かつては山賊を警戒するためのもので、今は迷ったエクストラクターを安全な場所へ呼び寄せるためのものだ。\n\nやるべきことは単純だ。中に入り、頂まで登り、角笛を鳴らす。戦いになるだろう。",
+      "summary_ko": "상 루주 요새로 이동하기.\n자크 다리 근처 상 루주 요새에서 신호 나팔 불기.\n레이노가 자크 다리 인근 상 루주 요새의 폐허로 가 달라고 부탁했다. 옛 성채였으나 이제는 무덤이 된 곳이다. 아성 꼭대기에는 과거 도적떼의 습격을 알리던 신호 나팔이 있는데, 이제는 길 잃은 탈출 요원들을 안전한 곳으로 부르는 데 쓰려 한다.\n\n임무는 단순하다. 안으로 진입해 꼭대기까지 올라가 나팔을 부는 것이다. 교전을 각오해야 한다."
     },
     {
       "chain_key": "reynauld:eat_the_messenger",
@@ -512,7 +921,16 @@
       "map_id": "jacques_bridge",
       "prereq_keys": [
         "reynauld:call_to_the_fallen"
-      ]
+      ],
+      "title_zh": "吞噬信使",
+      "title_ja": "伝令を喰らえ",
+      "giver_en": "Reynauld",
+      "giver_zh": "雷诺",
+      "giver_ja": "レイノー",
+      "summary_en": "Explore Bellefontaine.\nExplore Jacques Bridge.\nFind the Dispatch Rider.\nReynauld has asked me to travel to Jacques Bridge, in search of a Dispatch Rider who went missing on the way to Paris. I must explore Bellefontaine Village, the bridge itself, and failing that, travel along the river’s north bank, to the west of the bridge. It is possible that he made camp in one of these places - and equally possible that he died in one of them. If I find him, I must retrieve the missive that he was to deliver.",
+      "summary_zh": "探索贝勒丰泰纳。\n探索 Jacques Bridge（雅克桥）。\n找到传令骑手。\nReynauld（雷诺）要我前往 Jacques Bridge（雅克桥），寻找一名在前往巴黎途中失踪的传令骑手。我得探索 Bellefontaine Village（贝勒方丹村）、大桥本身，若都没有，就沿河北岸往大桥以西走。他可能在其中某处扎过营，也同样可能死在其中某处。如果找到他，我得取回他要送的急件。",
+      "summary_ja": "ベルフォンテーヌを探索する。\nJacques Bridge（ジャック橋）を探索する。\n伝令騎兵を見つける。\nReynauld（レイノー）に、パリへ向かう途中で行方を絶った伝令騎兵を探しにJacques Bridge（ジャック橋）へ行くよう頼まれた。Bellefontaine Village（ベルフォンテーヌ村）と橋そのものを探索し、それでも見つからなければ、橋の西、川の北岸に沿って進む。そのどこかで野営したのかもしれないし、同じくらい、そのどこかで死んだのかもしれない。見つけたら、届けるはずだった書状を回収しなければならない。",
+      "summary_ko": "벨퐁텐 탐색하기.\n자크 다리 탐색하기.\n파발 기수 찾기.\n레이노가 파리로 향하던 중 실종된 파발 기수를 찾기 위해 자크 다리로 가 달라고 부탁했다. 벨퐁텐 마을과 다리 본체를 수색하고, 거기에도 없다면 다리 서쪽의 북측 강변을 따라 이동해 봐야 한다. 그중 한 곳에 야영지를 차렸을 수도 있고, 반대로 그곳에서 목숨을 잃었을 가능성도 충분하다. 그를 찾으면 전달하려던 밀서를 반드시 회수해야 한다."
     },
     {
       "chain_key": "reynauld:brother_in_arms",
@@ -526,7 +944,16 @@
       "map_id": "sombre_forest",
       "prereq_keys": [
         "reynauld:eat_the_messenger"
-      ]
+      ],
+      "title_zh": "同袍战友",
+      "title_ja": "戦友",
+      "giver_en": "Reynauld",
+      "giver_zh": "雷诺",
+      "giver_ja": "レイノー",
+      "summary_en": "Explore the Voltigeur Billet.\nInspect the Hung Bodies.\nInspect the Decree on the table.\nExplore the Fusiliers Garrison.\nInspect Ambrose's Diary.\nReynauld has asked me to investigate the Voltigeur Billet in Sombre Forest. Etienne, his old comrade, was stationed there with his men. The billet lies beneath the Westway Road. I must search it and find out what became of them. If the evidence is inconclusive, Reynauld mentioned that it may also be worth checking the Fusiliers Garrison, north of Cutter’s Hamlet, where Ambrose and his Fusiliers were stationed.",
+      "summary_zh": "探索 Voltigeur Billet（腾跃兵营房）。\n查看吊着的尸体。\n查看桌上的法令。\n探索 Fusiliers Garrison（燧发枪兵驻地）。\n查看 Ambrose's Diary（安布罗斯的日记）。\nReynauld（雷诺）要我调查 Sombre Forest（松布尔森林）的 Voltigeur Billet（腾跃兵营房）。他的老战友艾蒂安曾和手下驻扎在那里。营房在西路下方。我得搜查那里，查明他们的下落。如果证据不足，Reynauld 提到，也值得去 Cutter’s Hamlet（切割者的小村）以北的 Fusiliers Garrison（燧发枪兵驻地）看看，安布罗斯和他的燧发枪兵曾驻扎在那里。",
+      "summary_ja": "Voltigeur Billet（ヴォルティジュール宿営所）を探索する。\n吊るされた死体を調べる。\nテーブルの上の布告を調べる。\nFusiliers Garrison（フュジリエ駐屯地）を探索する。\nAmbrose's Diary（アンブローズの日記）を調べる。\nReynauld（レイノー）に、Sombre Forest（ソンブルの森）のVoltigeur Billet（ヴォルティジュール宿営所）を調べるよう頼まれた。彼の古い戦友エティエンヌが、部下とともにそこに駐屯していたのだ。宿営地は西街道の下にある。そこを探り、彼らがどうなったのかを突き止めねばならない。決め手に欠けるなら、Cutter’s Hamlet（木こりの集落）の北、アンブローズと彼のフュージリア兵が駐屯していたFusiliers Garrison（フュジリエ駐屯地）も調べる価値があるとReynauldは言っていた。",
+      "summary_ko": "볼티죄르 주둔지 탐색하기.\n매달린 시신 조사하기.\n탁자 위의 포고문 조사하기.\n퓌질리에 주둔지 탐색하기.\n앙브로즈의 일기 조사하기.\n레이노가 솜브르 숲의 볼티죄르 주둔지를 조사해 달라고 부탁했다. 그의 옛 전우 에티엔이 부하들과 함께 그곳에 주둔하고 있었다. 주둔지는 서부 가도 아래쪽에 자리해 있으며, 그곳을 수색해 그들에게 무슨 일이 벌어졌는지 밝혀내야 한다. 증거가 불충분하다면 벌목꾼 촌락 북쪽, 앙브로즈와 그의 전열보병들이 머물던 퓌질리에 주둔지도 함께 확인해 볼 가치가 있다고 레이노가 언급했다."
     },
     {
       "chain_key": "reynauld:the_hide",
@@ -540,7 +967,16 @@
       "map_id": "sombre_forest",
       "prereq_keys": [
         "reynauld:brother_in_arms"
-      ]
+      ],
+      "title_zh": "藏身处",
+      "title_ja": "隠れ家",
+      "giver_en": "Reynauld",
+      "giver_zh": "雷诺",
+      "giver_ja": "レイノー",
+      "summary_en": "Find Etienne's hide and retrieve his Logbook.\nReynauld has asked me to find Etienne’s logbook. He believes Etienne fell back to a picket in the northwest of Sombre Forest - he suggested I locate the bridge that crosses the ravine there, go east of the bridge where the ravine bends north, and then search the forest on the plateau. The picket should look like a hunter’s hide, with stacked stones, a small tent, and cached supplies.",
+      "summary_zh": "找到艾蒂安的隐蔽处，取回他的日志。\nReynauld（雷诺）要我找到艾蒂安的日志。他认为艾蒂安退守到了 Sombre Forest（松布尔森林）西北的一处哨点。他建议我找到那里横跨峡谷的桥，到桥东峡谷向北拐弯处，然后搜索高原上的森林。哨点看上去应该像猎人的隐蔽处，有堆起的石头、一顶小帐篷和藏起的补给。",
+      "summary_ja": "エティエンヌの隠れ場を見つけ、彼の日誌を回収する。\nReynauld（レイノー）に、エティエンヌの日誌を探すよう頼まれた。エティエンヌはSombre Forest（ソンブルの森）北西の哨所まで退いたと彼は考えている。そこの峡谷に架かる橋を見つけ、峡谷が北へ曲がるあたりで橋の東へ進み、台地の森を探せという。哨所は猟師の隠れ場のように見えるはずだ。積まれた石、小さな天幕、隠された物資がある。",
+      "summary_ko": "에티엔의 은신처를 찾아 기록부 회수하기.\n레이노가 에티엔의 기록부를 찾아 달라고 부탁했다. 그는 에티엔이 솜브르 숲 북서쪽의 초소로 후퇴했을 것이라 보고 있다. 협곡을 가로지르는 다리를 찾은 뒤, 협곡이 북쪽으로 꺾이는 다리 동편으로 건너가 고원 위 숲을 수색해 보라고 조언했다. 초소는 쌓아 올린 돌무더기와 작은 천막, 숨겨 둔 보급품이 있는 사냥꾼의 은신처 같은 모습일 것이다."
     },
     {
       "chain_key": "reynauld:sweet_secrets",
@@ -554,7 +990,16 @@
       "map_id": "sarlat_farm",
       "prereq_keys": [
         "reynauld:the_hide"
-      ]
+      ],
+      "title_zh": "甜蜜秘密",
+      "title_ja": "甘い秘密",
+      "giver_en": "Reynauld",
+      "giver_zh": "雷诺",
+      "giver_ja": "レイノー",
+      "summary_en": "Ask Mr Sweet for the map.\nSearch for the Diary.\nReturn to Mr Sweet.\nAfter finding the logbook at his hide, we discovered that Etienne and a small group of surviving Voltigeurs escaped with military gear plundered from the Fusiliers Garrison. They hid the weapons in the cave systems beneath Sombre Forest. Mr Sweet, of all people, may have a map - though I doubt he will part with it for free.",
+      "summary_zh": "向 Mr Sweet（斯威特先生）要地图。\n寻找日记。\n返回 Mr Sweet（斯威特先生）处。\n在他的隐蔽处找到日志后，我们发现艾蒂安和一小群幸存的腾跃兵带着从 Fusiliers Garrison（燧发枪兵驻地）掠来的军械逃走了。他们把武器藏在了 Sombre Forest（松布尔森林）地下的洞穴系统里。偏偏是 Mr Sweet（斯威特先生）可能有一张地图，不过我怀疑他不会白白交出来。",
+      "summary_ja": "Mr Sweet（ミスター・スウィート）に地図を求める。\n日記を探す。\nMr Sweet（ミスター・スウィート）のもとへ戻る。\n隠れ場で日誌を見つけたことで、エティエンヌと生き残った少数のヴォルティジュールが、Fusiliers Garrison（フュジリエ駐屯地）から奪った軍需品を持って逃れたことがわかった。彼らはSombre Forest（ソンブルの森）の地下に広がる洞窟に武器を隠したのだ。よりにもよってMr Sweet（ミスター・スウィート）が地図を持っているかもしれない。もっとも、ただで手放すとは思えないが。",
+      "summary_ko": "스위트 씨에게 지도를 요청하기.\n일기 수색하기.\n스위트 씨에게 돌아가기.\n은신처에서 기록부를 찾은 덕분에 에티엔과 소수의 생존 볼티죄르 대원들이 퓌질리에 주둔지에서 노획한 군장비를 챙겨 탈출했다는 사실을 알게 되었다. 그들은 솜브르 숲 지하 동굴망에 무기를 숨겨 두었다. 하필이면 스위트 씨가 그 일대의 지도를 갖고 있을지도 모른다는데, 공짜로 순순히 내어 줄 것 같지는 않다."
     },
     {
       "chain_key": "reynauld:the_hidden_cache",
@@ -568,7 +1013,16 @@
       "map_id": "sombre_forest",
       "prereq_keys": [
         "reynauld:sweet_secrets"
-      ]
+      ],
+      "title_zh": "隐秘藏匿处",
+      "title_ja": "隠された隠し場所",
+      "giver_en": "Reynauld",
+      "giver_zh": "雷诺",
+      "giver_ja": "レイノー",
+      "summary_en": "Locate the Powder Cache.\nLocate the Rifle Cache.\nLocate the Munition Cache.\nLocate the Fuse Cache.\nLocate the Supplies Cache.\nReynauld has asked me to recover Etienne’s hidden cache of weapons and supplies. He says it lies in the caves of the Sombre Forest. I must search the tunnels and collect all five sealed crates.",
+      "summary_zh": "找到火药储藏点。\n找到步枪储藏点。\n找到弹药储藏点。\n找到引信储藏点。\n找到补给储藏点。\nReynauld（雷诺）要我找回艾蒂安藏匿的武器和补给。他说藏在 Sombre Forest（松布尔森林）的洞穴里。我得搜索地道，收集全部五个密封箱。",
+      "summary_ja": "火薬の隠し場所を見つける。\nライフルの隠し場所を見つける。\n弾薬の隠し場所を見つける。\n導火線の隠し場所を見つける。\n補給品の隠し場所を見つける。\nReynauld（レイノー）に、エティエンヌが隠した武器と物資を回収するよう頼まれた。Sombre Forest（ソンブルの森）の洞窟にあるという。地下道を探し、封をされた木箱を五つすべて集めねばならない。",
+      "summary_ko": "화약 은닉처 찾기.\n소총 은닉처 찾기.\n탄약 은닉처 찾기.\n도화선 은닉처 찾기.\n보급품 은닉처 찾기.\n레이노가 에티엔이 숨겨 둔 무기와 보급품 저장고를 회수해 달라고 부탁했다. 솜브르 숲의 지하 동굴 안에 있다고 하니, 땅굴을 수색해 봉인된 상자 다섯 개를 모두 모아야 한다."
     },
     {
       "chain_key": "reynauld:the_shako",
@@ -582,7 +1036,16 @@
       "map_id": "sombre_forest",
       "prereq_keys": [
         "reynauld:the_hidden_cache"
-      ]
+      ],
+      "title_zh": "军礼筒帽",
+      "title_ja": "シャコー帽",
+      "giver_en": "Reynauld",
+      "giver_zh": "雷诺",
+      "giver_ja": "レイノー",
+      "summary_en": "Enter The Pit.\nSearch for Etienne.\nTake Etienne's Shako.\nThe cache is secured, but there was no sign of Etienne in the caves. Reynauld believes he may have gone to the Pit in search of Captain Ambrose - a place from which few return. I’m to search for him there and find out what happened. Etienne was said to always wear an old Spanish shako from his Peninsula days. If I find that, I’ll have my answer.",
+      "summary_zh": "进入 The Pit（深坑）。\n寻找艾蒂安。\n拿走艾蒂安的高筒军帽。\n储藏点已经安全了，但洞穴里没有艾蒂安的踪迹。Reynauld（雷诺）认为他可能去了 Pit（深坑）寻找安布罗斯上尉，那是个少有人能生还的地方。我要去那里找他，查明发生了什么。据说艾蒂安总戴着一顶他半岛战争时期的旧西班牙高筒军帽。如果找到它，我就有答案了。",
+      "summary_ja": "The Pit（大穴）に入る。\nエティエンヌを探す。\nエティエンヌのシャコー帽を手に入れる。\n隠し場所は確保したが、洞窟にエティエンヌの姿はなかった。Reynauld（レイノー）は、彼がアンブローズ大尉を探して大穴へ向かったのではと考えている。戻る者はほとんどいない場所だ。そこで彼を探し、何があったのかを突き止める。エティエンヌは半島戦争の頃からの古いスペイン式シャコー帽をいつもかぶっていたという。それが見つかれば、答えは出る。",
+      "summary_ko": "더 핏(구덩이) 진입하기.\n에티엔 수색하기.\n에티엔의 샤코 모자 챙기기.\n저장고는 확보했지만 동굴 안에서 에티엔의 흔적은 보이지 않았다. 레이노는 그가 앙브로즈 대위를 찾아 살아 돌아온 자가 거의 없는 ‘더 핏’으로 들어갔을지도 모른다고 생각한다. 그곳을 수색해 무슨 일이 있었는지 확인해야 한다. 에티엔은 이베리아 반도 전역 시절부터 쓰던 낡은 스페인식 샤코 군모를 늘 착용하고 다녔다고 하니, 그 모자를 찾으면 답을 얻을 수 있을 것이다."
     },
     {
       "chain_key": "sweet:sweet_lubrication",
@@ -596,7 +1059,16 @@
       "map_id": "multi",
       "prereq_keys": [
         "eloise:a_warm_welcome"
-      ]
+      ],
+      "title_zh": "甜味润滑",
+      "title_ja": "甘い潤滑油",
+      "giver_en": "Mr. Sweet",
+      "giver_zh": "斯威特先生",
+      "giver_ja": "ミスター・スウィート",
+      "summary_en": "Find 3x Tavern Wine.\nFind 3x Thin Mead.\nAn unpleasant and bedraggled aristocrat who goes by the name “Mr Sweet\" has asked me to find him some Tavern Wine and Thin Mead. He's offering a modest reward for what seems like a fairly basic request.",
+      "summary_zh": "找到 3x Tavern Wine（酒馆葡萄酒）。\n找到 3x Thin Mead（淡蜂蜜酒）。\n一个自称“Mr Sweet（斯威特先生）”的讨厌又邋遢的贵族要我给他找些 Tavern Wine（酒馆葡萄酒）和 Thin Mead（淡蜂蜜酒）。这请求看起来相当简单，他给的报酬也不多。",
+      "summary_ja": "3x Tavern Wine（酒場のワイン）を見つける。\n3x Thin Mead（薄いミード）を見つける。\n「Mr Sweet（ミスター・スウィート）」と名乗る、不愉快でみすぼらしい貴族に、Tavern Wine（酒場のワイン）とThin Mead（薄いミード）を探してこいと頼まれた。ごく簡単な頼みに思えるが、ささやかな報酬を出すという。",
+      "summary_ko": "3x 선술집 와인 찾기.\n3x 묽은 벌꿀술 찾기.\n‘스위트 씨’라 자칭하는 불쾌하고 초라한 행색의 귀족이 선술집 와인과 묽은 벌꿀술을 구해 달라고 부탁했다. 꽤 단순한 요구인 만큼 그에 걸맞은 소박한 보상을 내걸었다."
     },
     {
       "chain_key": "sweet:a_long_boy",
@@ -610,7 +1082,16 @@
       "map_id": "sombre_forest",
       "prereq_keys": [
         "sweet:sweet_lubrication"
-      ]
+      ],
+      "title_zh": "长管手枪",
+      "title_ja": "ロングボーイ",
+      "giver_en": "Mr. Sweet",
+      "giver_zh": "斯威特先生",
+      "giver_ja": "ミスター・スウィート",
+      "summary_en": "Obtain a Longboy for Mr Sweet.\nThe ever unpleasant Mr Sweet has asked me to find him a Longboy pistol to use as self defence. I am only entertaining this request for the fact that I not only doubt he knows how to use one, but that he will also fail to spot that I’ve spiked the one I’ll give him. I have done worse to better people.",
+      "summary_zh": "为 Mr Sweet（斯威特先生）弄到一把 Longboy（长仔）。\n一向讨人嫌的 Mr Sweet（斯威特先生）要我给他找一把 Longboy（长仔）手枪防身。我之所以答应，不仅因为我怀疑他根本不会用，还因为他也看不出我给他的那把已被我做了手脚。我对更好的人做过更糟的事。",
+      "summary_ja": "Mr Sweet（ミスター・スウィート）のためにLongboy（ロングボーイ）を手に入れる。\n相変わらず不愉快なMr Sweet（ミスター・スウィート）に、護身用にLongboy（ロングボーイ）の拳銃を探してこいと頼まれた。この頼みを聞いてやるのは、彼が使い方を知っているとは思えないうえ、渡す銃に細工をしておいても気づかないだろうからにすぎない。もっとましな人間に、もっとひどいことをしてきたのだ。",
+      "summary_ko": "스위트 씨를 위해 롱보이 권총 구하기.\n여전히 불쾌하기 짝이 없는 스위트 씨가 호신용으로 쓸 롱보이 권총을 한 자루 구해 달라고 요청했다. 이 부탁을 들어주는 이유는 그가 총을 제대로 다룰 줄 모를 뿐 아니라, 내가 건네줄 총에 미리 손을 써 두어도 전혀 눈치채지 못할 것이 뻔하기 때문이다. 나는 더 나은 사람들에게도 이보다 더 심한 짓을 해 왔다."
     },
     {
       "chain_key": "sweet:a_walk_in_the_woods",
@@ -624,7 +1105,16 @@
       "map_id": "sarlat_farm",
       "prereq_keys": [
         "sweet:a_long_boy"
-      ]
+      ],
+      "title_zh": "林间漫步",
+      "title_ja": "森の散歩",
+      "giver_en": "Mr. Sweet",
+      "giver_zh": "斯威特先生",
+      "giver_ja": "ミスター・スウィート",
+      "summary_en": "Locate Mr. Sweet's Woodland Retreat in Sarlat Farm.\nMr Sweet has described some kind of summer home in the woods that he wants me to find - especially to see if any of his artworks are still there. I need to travel to Sarlat Farm and find the bridge known as Farrier’s Crossing. I then need to follow the road east until it starts to bend to the south, near an old Woodsman’s Hut. As it bends, I need to leave the road and explore in the forest to the east, up a hill.",
+      "summary_zh": "在 Sarlat Farm（萨尔拉农场）找到斯威特先生的林间别墅。\nMr Sweet（斯威特先生）描述了一座林中避暑别墅，要我去找，尤其要看看他的艺术品还在不在。我得去 Sarlat Farm（萨尔拉农场），找到名为 Farrier’s Crossing（蹄铁匠渡口）的桥。然后沿路向东，直到路开始向南拐，附近有一间旧樵夫小屋。在拐弯处，我得离开大路，往东进入森林，爬上一座山丘。",
+      "summary_ja": "Sarlat Farm（サルラ農場）にあるミスター・スウィートの森の隠れ家を見つける。\nMr Sweet（ミスター・スウィート）が森の中にある夏の別荘のようなものについて語り、それを探してほしいという。とりわけ、彼の美術品がまだ残っているかを確かめたいらしい。Sarlat Farm（サルラ農場）へ行き、Farrier’s Crossing（蹄鉄工の渡し）と呼ばれる橋を見つける。そこから道を東へたどり、古い木こり小屋の近くで南へ曲がりはじめるところまで進む。曲がり角で道を外れ、東の森の丘を登って探索する。",
+      "summary_ko": "사를라 농장에서 스위트 씨의 숲속 별장 찾기.\n스위트 씨가 숲속에 있던 자신의 여름 별장 같은 거처를 찾아 달라고 부탁했다. 특히 자신이 모아 둔 미술품들이 아직 남아 있는지 확인하고 싶어 한다. 사를라 농장으로 가서 편자공의 나루터라 불리는 다리를 찾은 뒤, 낡은 나무꾼 오두막 근처에서 길이 남쪽으로 굽어지기 시작할 때까지 동쪽으로 길을 따라가야 한다. 길이 굽어지는 지점에서 가도를 벗어나 동쪽 숲 언덕 위로 올라가 탐색해야 한다."
     },
     {
       "chain_key": "sweet:an_unusual_necklace",
@@ -638,7 +1128,16 @@
       "map_id": "jacques_bridge",
       "prereq_keys": [
         "sweet:a_walk_in_the_woods"
-      ]
+      ],
+      "title_zh": "奇异项链",
+      "title_ja": "奇妙な首飾り",
+      "giver_en": "Mr. Sweet",
+      "giver_zh": "斯威特先生",
+      "giver_ja": "ミスター・スウィート",
+      "summary_en": "Locate The Gentle Hand Inn.\nSearch The Gentle Hand Inn for the necklace.\nMr Sweet has asked me to recover an Agarwood Necklace that he lost in a card game before the End. I need to travel to Jacques Bridge and look for The Gentle Hand Inn. I should search the lodgings there for sign of the Lieutenant and the necklace.",
+      "summary_zh": "找到 The Gentle Hand Inn（温柔之手）。\n在 The Gentle Hand Inn（温柔之手）中搜寻项链。\nMr Sweet（斯威特先生）要我找回一条 Agarwood Necklace（沉香木项链），那是他在末日前的一场牌局中输掉的。我得去 Jacques Bridge（雅克桥）找 The Gentle Hand Inn（温柔之手），在那里的客房中搜寻那位中尉和项链的踪迹。",
+      "summary_ja": "The Gentle Hand Inn（優しき手）を見つける。\nThe Gentle Hand Inn（優しき手）で首飾りを探す。\nMr Sweet（ミスター・スウィート）に、終末の前にカード賭博で失ったAgarwood Necklace（沈香の首飾り）を取り戻してほしいと頼まれた。Jacques Bridge（ジャック橋）へ行き、The Gentle Hand Inn（優しき手）を探す。そこの客室で、中尉と首飾りの手がかりを探すべきだろう。",
+      "summary_ko": "젠틀 핸드 여관 찾기.\n젠틀 핸드 여관에서 목걸이 수색하기.\n스위트 씨가 종말 이전에 카드 도박에서 잃었던 침향나무 목걸이를 되찾아 달라고 부탁했다. 자크 다리로 가서 젠틀 핸드 여관을 찾은 뒤, 객실을 뒤져 중위와 목걸이의 흔적을 찾아봐야 한다."
     },
     {
       "chain_key": "sweet:an_aristocratic_vice",
@@ -652,7 +1151,16 @@
       "map_id": "sarlat_farm",
       "prereq_keys": [
         "sweet:an_unusual_necklace"
-      ]
+      ],
+      "title_zh": "贵族恶习",
+      "title_ja": "貴族の悪徳",
+      "giver_en": "Mr. Sweet",
+      "giver_zh": "斯威特先生",
+      "giver_ja": "ミスター・スウィート",
+      "summary_en": "Locate the Chapel of Weeping Virgins.\nExamine the diary of Bishop Marais.\nMr Sweet has asked me to look for the diary of the disgraced Bishop Marais. It should be somewhere in the Chapel of Weeping Virgins near Sarlat. The Chapel sits east of the village on a small escarpment in the woods. The diary will hopefully contain the location of where the Bishop kept store of his vices - including the Golden Leaf tobacco.",
+      "summary_zh": "找到 Chapel of Weeping Virgins（泣泪圣女礼拜堂）。\n查看马雷主教的日记。\nMr Sweet（斯威特先生）要我寻找声名狼藉的马雷主教的日记。日记应该在萨尔拉附近的 Chapel of Weeping Virgins（泣泪圣女礼拜堂）里。礼拜堂位于村东林中的一处小陡坡上。但愿日记里记着主教藏匿那些嗜好之物的地点，其中包括金叶烟草。",
+      "summary_ja": "Chapel of Weeping Virgins（泣く乙女の礼拝堂）を見つける。\nマレー司教の日記を調べる。\nMr Sweet（ミスター・スウィート）に、失脚したマレー司教の日記を探すよう頼まれた。サルラ近くのChapel of Weeping Virgins（泣く乙女の礼拝堂）のどこかにあるはずだ。礼拝堂は村の東、森の中の小さな崖の上に建っている。日記には、司教が悪徳の品々を蓄えていた場所が書かれているかもしれない。金葉タバコもそこにあるはずだ。",
+      "summary_ko": "울고 있는 처녀들의 예배당 찾기.\n마레 주교의 일기 조사하기.\n스위트 씨가 불명예스럽게 실각한 마레 주교의 일기를 찾아 달라고 부탁했다. 사를라 근처 울고 있는 처녀들의 예배당 어딘가에 있을 것이다. 예배당은 마을 동쪽 숲속의 작은 단애 위에 자리 잡고 있다. 그 일기에는 황금 잎 담배를 비롯해 주교가 자신의 은밀한 기호품들을 숨겨 둔 장소가 적혀 있을 것이다."
     },
     {
       "chain_key": "sweet:sweet_sylvette",
@@ -666,7 +1174,16 @@
       "map_id": "sombre_forest",
       "prereq_keys": [
         "sweet:an_aristocratic_vice"
-      ]
+      ],
+      "title_zh": "甜美的西尔薇特",
+      "title_ja": "愛しきシルヴェット",
+      "giver_en": "Mr. Sweet",
+      "giver_zh": "斯威特先生",
+      "giver_ja": "ミスター・スウィート",
+      "summary_en": "Locate the Black Wood Mill.\nFind Lacourt's Ledger in the Black Wood Mill.\nMr Sweet has tasked me with finding his favourite companion, a woman known only as Sylvette. He claims her last known place of work before the End was in the Black Wood Mill of Sombre Forest. He has suggested that I search for the ledger of the clerk - a man named Lacourt who had quarters on the top floor of the mill. He recorded the comings and goings of the site and should have record of Sylvette - if she was there at all.",
+      "summary_zh": "找到 Black Wood Mill（黑林磨坊）。\n在 Black Wood Mill（黑林磨坊）找到 Lacourt's Ledger（拉库尔的账簿）。\nMr Sweet（斯威特先生）托我寻找他最喜爱的伴侣，一个只知道叫西尔薇特的女人。他说她在末日前最后已知的工作地点是 Sombre Forest（松布尔森林）的 Black Wood Mill（黑林磨坊）。他建议我去找书记员的账簿，那人叫拉库尔，住在磨坊顶楼。他记录了这里的人员往来，如果西尔薇特真在那里，账簿上应该有她的记录。",
+      "summary_ja": "Black Wood Mill（黒い森の粉挽き小屋）を見つける。\nBlack Wood Mill（黒い森の粉挽き小屋）でLacourt's Ledger（ラクールの帳簿）を見つける。\nMr Sweet（ミスター・スウィート）に、お気に入りの連れを探すよう任された。シルヴェットとだけ呼ばれる女だ。彼によれば、終末の前に彼女が最後に働いていたのはSombre Forest（ソンブルの森）のBlack Wood Mill（黒い森の粉挽き小屋）だという。製材所の最上階に部屋を持っていた書記、ラクールという男の帳簿を探せと言われた。彼は現場の出入りを記録していたから、シルヴェットのことも記されているはずだ。そもそも彼女がそこにいたのなら。",
+      "summary_ko": "검은 숲 제분소 찾기.\n검은 숲 제분소에서 라쿠르의 장부 찾기.\n스위트 씨가 자신이 가장 아끼던 말벗이자 실베트라는 이름으로만 알려진 여인을 찾아 달라는 임무를 맡겼다. 종말 전 그녀의 마지막 행적은 솜브르 숲의 검은 숲 제분소였다고 한다. 제분소 꼭대기 층에 숙소를 두었던 서기 라쿠르의 장부를 찾아보라고 조언했다. 현장의 출입을 기록하던 자이니, 실베트가 그곳에 있었다면 장부에 기록이 남아 있을 것이다."
     },
     {
       "chain_key": "sweet:golden_smoke",
@@ -680,7 +1197,16 @@
       "map_id": "sarlat_farm",
       "prereq_keys": [
         "sweet:sweet_sylvette"
-      ]
+      ],
+      "title_zh": "金色烟草",
+      "title_ja": "黄金の煙",
+      "giver_en": "Mr. Sweet",
+      "giver_zh": "斯威特先生",
+      "giver_ja": "ミスター・スウィート",
+      "summary_en": "Obtain the Golden Leaf Tobacco.\nMr Sweet believes Bishop Marais’ stolen possessions, including the Golden Leaf tobacco, lie in a cave at the end of the ravine south of the Chapel of Weeping Virgins near Sarlat. A thief perished there with the relics. I must search the cave and recover what remains.",
+      "summary_zh": "取得 Golden Leaf Tobacco（金叶烟草）。\nMr Sweet（斯威特先生）认为，马雷主教被盗的财物，包括金叶烟草，都在萨尔拉附近 Chapel of Weeping Virgins（泣泪圣女礼拜堂）以南那条峡谷尽头的一个洞穴里。一个小偷带着那些遗物死在了那里。我得搜索洞穴，找回剩下的东西。",
+      "summary_ja": "Golden Leaf Tobacco（金葉タバコ）を手に入れる。\nMr Sweet（ミスター・スウィート）は、金葉タバコを含むマレー司教の盗まれた所持品が、サルラ近くのChapel of Weeping Virgins（泣く乙女の礼拝堂）の南、峡谷の突き当たりにある洞窟にあると考えている。盗人が遺物とともにそこで息絶えたのだ。洞窟を探し、残されたものを回収しなければならない。",
+      "summary_ko": "황금 잎 담배 획득하기.\n스위트 씨는 황금 잎 담배를 비롯한 마레 주교의 도난당한 유품들이 사를라 근처 울고 있는 처녀들의 예배당 남쪽 협곡 끝 동굴에 있을 것이라 믿고 있다. 유품을 훔친 도둑이 그곳에서 목숨을 잃었다고 하니, 동굴을 수색해 남은 물건을 회수해야 한다."
     },
     {
       "chain_key": "sweet:the_garrison",
@@ -694,7 +1220,16 @@
       "map_id": "sombre_forest",
       "prereq_keys": [
         "sweet:golden_smoke"
-      ]
+      ],
+      "title_zh": "驻军营地",
+      "title_ja": "駐屯地",
+      "giver_en": "Mr. Sweet",
+      "giver_zh": "斯威特先生",
+      "giver_ja": "ミスター・スウィート",
+      "summary_en": "Locate the Fusiliers Garrison.\nFind Sylvette.\nMr Sweet has asked me to investigate the Fusiliers Garrison in Sombre Forest in order to discover what happened to Sylvette. It appears from Lacourt’s Ledger that she was taken up to the Garrison by the garrisoned soldiers for ill intent. While Mr Sweet feigns detachment, it's clear the matter is of great personal importance.",
+      "summary_zh": "找到 Fusiliers Garrison（燧发枪兵驻地）。\n找到西尔薇特。\nMr Sweet（斯威特先生）要我调查 Sombre Forest（松布尔森林）的 Fusiliers Garrison（燧发枪兵驻地），查明西尔薇特的遭遇。从 Lacourt’s Ledger（拉库尔的账簿）看，她被驻军士兵带上了驻地，居心不良。尽管 Mr Sweet 装作漠不关心，但这件事显然对他意义重大。",
+      "summary_ja": "Fusiliers Garrison（フュジリエ駐屯地）を見つける。\nシルヴェットを見つける。\nMr Sweet（ミスター・スウィート）に、シルヴェットの身に何が起きたのかを突き止めるため、Sombre Forest（ソンブルの森）のFusiliers Garrison（フュジリエ駐屯地）を調べるよう頼まれた。Lacourt’s Ledger（ラクールの帳簿）によれば、彼女は駐屯兵たちによって良からぬ目的で駐屯地へ連れていかれたらしい。Mr Sweetは素知らぬふりをしているが、彼にとって極めて大事な問題なのは明らかだ。",
+      "summary_ko": "퓌질리에 주둔지 찾기.\n실베트 찾기.\n스위트 씨가 실베트에게 무슨 일이 벌어졌는지 알아내기 위해 솜브르 숲의 퓌질리에 주둔지를 조사해 달라고 부탁했다. 라쿠르의 장부를 보면 주둔군 병사들이 불순한 의도로 그녀를 주둔지로 끌고 간 듯하다. 스위트 씨는 초연한 척하고 있지만, 이 일이 그에게 개인적으로 매우 중대한 문제임은 분명하다."
     },
     {
       "chain_key": "sweet:a_token_of_remembrance",
@@ -705,10 +1240,19 @@
       "title_en": "A Token of Remembrance",
       "title_ko_patch": "추모의 징표",
       "title_ko_companion": "추모의 징표",
-      "map_id": "sombre_forest",
+      "map_id": "jacques_bridge",
       "prereq_keys": [
         "sweet:the_garrison"
-      ]
+      ],
+      "title_zh": "追思信物",
+      "title_ja": "追悼の証",
+      "giver_en": "Mr. Sweet",
+      "giver_zh": "斯威特先生",
+      "giver_ja": "ミスター・スウィート",
+      "summary_en": "Place Sylvette’s trinket.\nMr Sweet seeks a quiet act of closure, entrusting me with a delicate trinket Sylvette once wore, to be placed on a gravestone overlooking her childhood home in Bellefontaine. The unmarked gravestone is described as being found on a cliff edge in the hills to the southwest of the village.",
+      "summary_zh": "放下西尔薇特的饰物。\nMr Sweet（斯威特先生）想悄悄了结一桩心事，托我把西尔薇特曾戴过的一件精致饰物放到一块墓碑上，墓碑俯瞰着她在贝勒丰泰纳的童年故居。据说那块无名墓碑在村子西南山丘的悬崖边上。",
+      "summary_ja": "シルヴェットの装身具を供える。\nMr Sweet（ミスター・スウィート）は静かに区切りをつけたいと願い、シルヴェットがかつて身につけていた繊細な装身具を私に託した。ベルフォンテーヌにある彼女の生家を見下ろす墓石に供えてほしいという。銘のない墓石は、村の南西の丘、崖の縁にあるそうだ。",
+      "summary_ko": "실베트의 장신구 놓아두기.\n스위트 씨는 조용히 마음의 매듭을 짓고 싶다며, 실베트가 생전에 지녔던 섬세한 장신구를 내게 맡기고 벨퐁텐에 있는 그녀의 옛집이 내려다보이는 묘비 위에 놓아 달라고 부탁했다. 이름 없는 그 묘비는 마을 남서쪽 언덕의 절벽 끝에 있다고 한다."
     },
     {
       "chain_key": "sweet:a_touch_of_bribery",
@@ -722,7 +1266,130 @@
       "map_id": "multi",
       "prereq_keys": [
         "eloise:pushing_back_the_shadows"
-      ]
+      ],
+      "title_zh": "略施贿赂",
+      "title_ja": "ささやかな賄賂",
+      "giver_en": "Mr. Sweet",
+      "giver_zh": "斯威特先生",
+      "giver_ja": "ミスター・スウィート",
+      "summary_en": "Find 1x Opium.\nFind 1x Opium Pipe.\nFind 1x China Bowl.\nMr Sweet has asked me to reacquaint him with his friend “Chandoo”. As such, I will need to acquire for him some Opium, an Opium Pipe and a China Bowl. He recommend I search the dungeon of Fort Sang Rouge for the Opium, as for the China Bowl, I’m sure I could find one in the more well established homes. If I manage to do this then it will help spur his memory as to the books that Eloise will need.",
+      "summary_zh": "找到 1x Opium（鸦片）。\n找到 1x Opium Pipe（鸦片烟枪）。\n找到 1x China Bowl（瓷碗）。\nMr Sweet（斯威特先生）要我让他和老朋友“钱杜”重逢。为此，我得给他弄来 Opium（鸦片）、一根 Opium Pipe（鸦片烟枪）和一只 China Bowl（瓷碗）。他建议我去 Fort Sang Rouge（桑鲁日堡）的地牢找 Opium，至于 China Bowl，我相信在较殷实的人家能找到。如果办成了，这能帮他想起 Eloise（埃洛伊丝）需要哪些书。",
+      "summary_ja": "1x Opium（アヘン）を見つける。\n1x Opium Pipe（アヘン煙管）を見つける。\n1x China Bowl（磁器の椀）を見つける。\nMr Sweet（ミスター・スウィート）に、旧友「チャンドゥー」との再会を取り持ってくれと頼まれた。つまり、Opium（アヘン）、Opium Pipe（アヘン煙管）、China Bowl（磁器の椀）を手に入れてやらねばならない。OpiumはFort Sang Rouge（サン・ルージュ砦）のダンジョンを探せと勧められた。China Bowlのほうは、裕福な家ならきっと見つかるだろう。うまくいけば、Eloise（エロイーズ）が必要とする本について彼の記憶を呼び起こす助けになる。",
+      "summary_ko": "1x 아편 찾기.\n1x 아편 파이프 찾기.\n1x 도자기 사발 찾기.\n스위트 씨가 자신의 오랜 친구 ‘찬두’와 다시 회포를 풀 수 있게 해 달라고 부탁했다. 이를 위해 아편과 아편 파이프, 도자기 사발을 구해다 주어야 한다. 아편은 상 루주 요새의 지하 감옥을 뒤져 보라고 권했고, 도자기 사발은 부유한 저택들을 살피면 어렵지 않게 찾을 수 있을 것이다. 이 일을 해내면 엘루아즈에게 필요한 책들이 무엇인지 그가 기억을 떠올리는 데 도움이 될 것이다."
     }
-  ]
+  ],
+  "chain_group_labels_i18n": {
+    "eloise_main": {
+      "ko": "엘루아즈 메인",
+      "en": "Eloise Story Chain",
+      "zh": "埃洛伊丝 主线任务链",
+      "ja": "エロイーズ メイン連鎖"
+    },
+    "louis_main": {
+      "ko": "루이 메인",
+      "en": "Louis Story Chain",
+      "zh": "路易 主线任务链",
+      "ja": "ルイ メイン連鎖"
+    },
+    "piro_main": {
+      "ko": "피로 메인",
+      "en": "Piro Story Chain",
+      "zh": "皮罗 主线任务链",
+      "ja": "ピロ メイン連鎖"
+    },
+    "reynauld_main": {
+      "ko": "레이노 메인",
+      "en": "Reynauld Story Chain",
+      "zh": "雷诺 主线任务链",
+      "ja": "レイノー メイン連鎖"
+    },
+    "sweet_main": {
+      "ko": "스위트 씨 메인",
+      "en": "Mr. Sweet Story Chain",
+      "zh": "斯威特先生 主线任务链",
+      "ja": "ミスター・スウィート メイン連鎖"
+    },
+    "sweet_side": {
+      "ko": "스위트 씨 사이드",
+      "en": "Mr. Sweet Side Quests",
+      "zh": "斯威特先生 支线任务",
+      "ja": "ミスター・スウィート サブ依頼"
+    }
+  },
+  "giver_i18n": {
+    "엘루아즈": {
+      "ko": "엘루아즈",
+      "en": "Eloise",
+      "zh": "埃洛伊丝",
+      "ja": "エロイーズ"
+    },
+    "루이": {
+      "ko": "루이",
+      "en": "Louis",
+      "zh": "路易",
+      "ja": "ルイ"
+    },
+    "피로": {
+      "ko": "피로",
+      "en": "Piro",
+      "zh": "皮罗",
+      "ja": "ピロ"
+    },
+    "레이노": {
+      "ko": "레이노",
+      "en": "Reynauld",
+      "zh": "雷诺",
+      "ja": "レイノー"
+    },
+    "스위트 씨": {
+      "ko": "스위트 씨",
+      "en": "Mr. Sweet",
+      "zh": "斯威特先生",
+      "ja": "ミスター・スウィート"
+    }
+  },
+  "cadence_i18n": {
+    "메인": {
+      "ko": "메인",
+      "en": "Story",
+      "zh": "主线",
+      "ja": "メイン"
+    },
+    "탐험": {
+      "ko": "탐험",
+      "en": "Exploration",
+      "zh": "探索",
+      "ja": "探索"
+    },
+    "일간": {
+      "ko": "일간",
+      "en": "Daily",
+      "zh": "每日",
+      "ja": "デイリー"
+    },
+    "주간": {
+      "ko": "주간",
+      "en": "Weekly",
+      "zh": "每周",
+      "ja": "ウィークリー"
+    },
+    "월간": {
+      "ko": "월간",
+      "en": "Monthly",
+      "zh": "每月",
+      "ja": "マンスリー"
+    },
+    "서브": {
+      "ko": "서브",
+      "en": "Side",
+      "zh": "支线",
+      "ja": "サブ"
+    },
+    "보조": {
+      "ko": "보조",
+      "en": "Side",
+      "zh": "支线",
+      "ja": "サブ"
+    }
+  }
 }

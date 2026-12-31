@@ -17,9 +17,23 @@ use serde_json::Value;
 use crate::ocr::{recognize_bgr_winrt_boxes, recognize_bgr_winrt_lines, OcrTextBox};
 use crate::ops::resize_bgr_area;
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GrowthScanStatusKind {
+    #[default]
+    Synced,
+    PartialSynced,
+    ProtectedHold,
+    UnreadableHold,
+    PreviewOnly,
+    UnknownScreen,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct NativeGrowthScanResult {
     pub screen_kind: String, // "mastery_overview" | "mastery_branch" | "xp" | "profession" | "ability" | "cosmetic" | "chateau_crafting" | "unknown"
+    #[serde(default)]
+    pub status_kind: GrowthScanStatusKind,
     pub detected_branch: Option<String>,
     pub branch_boxes: HashMap<String, ScreenRect>,
     pub node_boxes: HashMap<String, ScreenRect>,
@@ -1770,8 +1784,20 @@ pub fn scan_and_persist_growth_screen_with_boxes(
         } else {
             format!(" · {}", updates.join(" / "))
         };
+        let ui_lang = store.ui_language();
+        let status_msg = match ui_lang.as_str() {
+            "en" => format!("Mastery overview scanned · {bname} ({pt_lbl}){upd_suffix}"),
+            "zh" => format!("熟练度总览扫描完成 · {bname} ({pt_lbl}){upd_suffix}"),
+            "ja" => format!("熟練度概要スキャン完了 · {bname} ({pt_lbl}){upd_suffix}"),
+            _ => format!("숙련 개요(해골) 스캔 완료 · {bname} ({pt_lbl}){upd_suffix}"),
+        };
         return NativeGrowthScanResult {
             screen_kind: "mastery_overview".into(),
+            status_kind: if persist {
+                GrowthScanStatusKind::Synced
+            } else {
+                GrowthScanStatusKind::PreviewOnly
+            },
             detected_branch: None,
             branch_boxes,
             node_boxes: HashMap::new(),
@@ -1784,7 +1810,7 @@ pub fn scan_and_persist_growth_screen_with_boxes(
             scanned_professions: Vec::new(),
             scanned_skill_ranks: HashMap::new(),
             updates_applied: updates,
-            status_message: format!("숙련 개요(해골) 스캔 완료 · {bname} ({pt_lbl}){upd_suffix}"),
+            status_message: status_msg,
             growth_state: gstate,
             cosmetic_detail: None,
         };
@@ -1917,6 +1943,7 @@ pub fn scan_and_persist_growth_screen_with_boxes(
                 .take(2)
                 .map(|(name, level, _)| ProfessionObs { name, level })
                 .collect();
+            let ui_lang = store.ui_language();
             let prof_meta_map = store
                 .bundle
                 .profession_and_cosmetics
@@ -1925,16 +1952,33 @@ pub fn scan_and_persist_growth_screen_with_boxes(
             let prof_disp = |k: &str| -> String {
                 prof_meta_map
                     .and_then(|m| m.get(k))
-                    .and_then(|v| v.get("short_ko").or_else(|| v.get("name_ko")))
-                    .and_then(Value::as_str)
-                    .map(String::from)
+                    .map(|v| {
+                        let p = pa_db::NativeStore::pick_json_lang_str(v, "name", &ui_lang);
+                        if !p.is_empty() {
+                            p.to_string()
+                        } else {
+                            v.get("short_ko")
+                                .or_else(|| v.get("name_ko"))
+                                .and_then(Value::as_str)
+                                .unwrap_or(k)
+                                .to_string()
+                        }
+                    })
                     .unwrap_or_else(|| k.to_string())
             };
             let status_msg;
+            let status_kind;
             let mut saved_pairs: Vec<(String, i64)> = Vec::new();
             if persist {
                 match store.apply_profession_observations(&obs_vec, false) {
                     Ok(ProfessionSaveOutcome::Updated(final_slots)) => {
+                        let is_full_two =
+                            obs_vec.len() >= 2 && obs_vec.iter().all(|o| o.level.is_some());
+                        status_kind = if is_full_two {
+                            GrowthScanStatusKind::Synced
+                        } else {
+                            GrowthScanStatusKind::PartialSynced
+                        };
                         saved_pairs = final_slots;
                         for o in &obs_vec {
                             let eff_lv = saved_pairs
@@ -1946,33 +1990,76 @@ pub fn scan_and_persist_growth_screen_with_boxes(
                             let lv_note = if o.level.is_some() {
                                 format!("Lv.{eff_lv}")
                             } else {
-                                format!("Lv.{eff_lv} 유지")
+                                match ui_lang.as_str() {
+                                    "en" => format!("Lv.{eff_lv} kept"),
+                                    "zh" => format!("保留 Lv.{eff_lv}"),
+                                    "ja" => format!("Lv.{eff_lv} 維持"),
+                                    _ => format!("Lv.{eff_lv} 유지"),
+                                }
                             };
-                            updates.push(format!("{} {lv_note} 자동 저장", prof_disp(&o.name)));
+                            updates.push(match ui_lang.as_str() {
+                                "en" => format!("{} {lv_note} synced", prof_disp(&o.name)),
+                                "zh" => format!("{} {lv_note} 已保存", prof_disp(&o.name)),
+                                "ja" => format!("{} {lv_note} 自動保存", prof_disp(&o.name)),
+                                _ => format!("{} {lv_note} 자동 저장", prof_disp(&o.name)),
+                            });
                         }
                         let desc = saved_pairs
                             .iter()
                             .map(|(k, l)| format!("{} Lv.{l}", prof_disp(k)))
                             .collect::<Vec<_>>()
                             .join(" + ");
-                        status_msg = format!(
-                            "직업 {}개 자동 저장 완료 (별도 저장 불필요): {desc}",
-                            saved_pairs.len()
-                        );
+                        status_msg = match ui_lang.as_str() {
+                            "en" => format!("Saved {} profession(s): {desc}", saved_pairs.len()),
+                            "zh" => format!("已自动保存 {} 个职业: {desc}", saved_pairs.len()),
+                            "ja" => format!("職業{}枠を自動保存: {desc}", saved_pairs.len()),
+                            _ => format!(
+                                "직업 {}개 자동 저장 완료 (별도 저장 불필요): {desc}",
+                                saved_pairs.len()
+                            ),
+                        };
                     }
                     Ok(ProfessionSaveOutcome::HeldThirdProfession { observed, existing }) => {
-                        status_msg = format!(
-                            "기존 2직업({} · {}) 보호됨 — '{}' 1개만 인식되어 덮어쓰지 않음 (교체는 대시보드에서 선택)",
-                            prof_disp(&existing.0),
-                            prof_disp(&existing.1),
-                            prof_disp(&observed)
-                        );
+                        status_kind = GrowthScanStatusKind::ProtectedHold;
+                        status_msg = match ui_lang.as_str() {
+                            "en" => format!(
+                                "Existing 2 slots ({} · {}) protected — only '{}' detected (change in Dashboard)",
+                                prof_disp(&existing.0),
+                                prof_disp(&existing.1),
+                                prof_disp(&observed)
+                            ),
+                            "zh" => format!(
+                                "已保护现有双职业（{} · {}）— 仅识别到“{}”（请在面板中切换）",
+                                prof_disp(&existing.0),
+                                prof_disp(&existing.1),
+                                prof_disp(&observed)
+                            ),
+                            "ja" => format!(
+                                "既存2職業（{} · {}）を保護 — 「{}」1件のみ検出（変更はダッシュボードで選択）",
+                                prof_disp(&existing.0),
+                                prof_disp(&existing.1),
+                                prof_disp(&observed)
+                            ),
+                            _ => format!(
+                                "기존 2직업({} · {}) 보호됨 — '{}' 1개만 인식되어 덮어쓰지 않음 (교체는 대시보드에서 선택)",
+                                prof_disp(&existing.0),
+                                prof_disp(&existing.1),
+                                prof_disp(&observed)
+                            ),
+                        };
                     }
                     Err(e) => {
-                        status_msg = format!("직업 스캔 저장 보류: {e}");
+                        status_kind = GrowthScanStatusKind::UnreadableHold;
+                        status_msg = match ui_lang.as_str() {
+                            "en" => format!("Profession scan held: {e}"),
+                            "zh" => format!("职业扫描暂缓保存: {e}"),
+                            "ja" => format!("職業スキャン保存保留: {e}"),
+                            _ => format!("직업 스캔 저장 보류: {e}"),
+                        };
                     }
                 }
             } else {
+                status_kind = GrowthScanStatusKind::PreviewOnly;
                 saved_pairs = obs_vec
                     .iter()
                     .map(|o| (o.name.clone(), o.level.unwrap_or(1)))
@@ -1982,11 +2069,17 @@ pub fn scan_and_persist_growth_screen_with_boxes(
                     .map(|(k, l)| format!("{} Lv.{l}", prof_disp(k)))
                     .collect::<Vec<_>>()
                     .join(" + ");
-                status_msg = format!("직업 인식 미리보기: {desc}");
+                status_msg = match ui_lang.as_str() {
+                    "en" => format!("Profession preview: {desc}"),
+                    "zh" => format!("职业识别预览: {desc}"),
+                    "ja" => format!("職業認識プレビュー: {desc}"),
+                    _ => format!("직업 인식 미리보기: {desc}"),
+                };
             }
             let gstate = store.build_full_growth_json();
             return NativeGrowthScanResult {
                 screen_kind: "profession".into(),
+                status_kind,
                 detected_branch: None,
                 branch_boxes: HashMap::new(),
                 node_boxes: HashMap::new(),
@@ -2359,8 +2452,25 @@ pub fn scan_and_persist_growth_screen_with_boxes(
             } else {
                 format!(" · {}", updates.join(" / "))
             };
+            let ui_lang = store.ui_language();
+            let br_disp = gstate["mastery_plan"]["branches"]
+                .as_array()
+                .and_then(|arr| arr.iter().find(|b| b["branch"].as_str() == Some(br.as_str())))
+                .and_then(|b| b.get("name").or_else(|| b.get("name_ko")).and_then(Value::as_str))
+                .unwrap_or(br_ko);
+            let status_msg = match ui_lang.as_str() {
+                "en" => format!("[{br_disp}] Branch scanned ({pos_cnt} invested · {bname}){upd_suffix}"),
+                "zh" => format!("[{br_disp}] 节点扫描完成（已投入 {pos_cnt}项 · {bname}）{upd_suffix}"),
+                "ja" => format!("[{br_disp}] タイル認識完了（投資 {pos_cnt}種 · {bname}）{upd_suffix}"),
+                _ => format!("[{br_disp}] 타일 스캔 완료 (투자 {pos_cnt}종 · {bname}){upd_suffix}"),
+            };
             return NativeGrowthScanResult {
                 screen_kind: "mastery_branch".into(),
+                status_kind: if persist {
+                    GrowthScanStatusKind::Synced
+                } else {
+                    GrowthScanStatusKind::PreviewOnly
+                },
                 detected_branch: Some(br.clone()),
                 branch_boxes,
                 node_boxes,
@@ -2373,7 +2483,7 @@ pub fn scan_and_persist_growth_screen_with_boxes(
                 scanned_professions: Vec::new(),
                 scanned_skill_ranks: scanned_ranks,
                 updates_applied: updates,
-                status_message: format!("[{br_ko}] 타일 스캔 완료 (투자 {pos_cnt}종 · {bname}){upd_suffix}"),
+                status_message: status_msg,
                 growth_state: gstate,
                 cosmetic_detail: None,
             };
@@ -2446,16 +2556,46 @@ pub fn scan_and_persist_growth_screen_with_boxes(
                 updates.push(format!("경험치 {cx}/{nx} 동기화"));
             }
         }
+        let ui_lang = store.ui_language();
         let gstate = store.build_full_growth_json();
-        let xp_status = if let Some(lv) = eff_lvl {
-            format!("경험치 탭 스캔 완료 · Lv.{lv}")
+        let (xp_kind, xp_status) = if let Some(lv) = eff_lvl {
+            (
+                GrowthScanStatusKind::Synced,
+                match ui_lang.as_str() {
+                    "en" => format!("XP screen scanned · Lv.{lv}"),
+                    "zh" => format!("经验页面扫描完成 · Lv.{lv}"),
+                    "ja" => format!("経験値画面スキャン完了 · Lv.{lv}"),
+                    _ => format!("경험치 탭 스캔 완료 · Lv.{lv}"),
+                },
+            )
         } else if tl_cur.is_some() || xp_pct_opt.is_some() || prestige_opt.is_some() {
-            format!("경험치 수치 동기화 완료 · 레벨 미판독 (기존 Lv.{old_lvl} 유지)")
+            (
+                GrowthScanStatusKind::PartialSynced,
+                match ui_lang.as_str() {
+                    "en" => format!("XP synced · Level unreadable (kept Lv.{old_lvl})"),
+                    "zh" => format!("经验数值已同步 · 等级未读出（保留 Lv.{old_lvl}）"),
+                    "ja" => format!("経験値同期完了 · レベル未判読（Lv.{old_lvl} 維持）"),
+                    _ => format!("경험치 수치 동기화 완료 · 레벨 미판독 (기존 Lv.{old_lvl} 유지)"),
+                },
+            )
         } else {
-            format!("경험치 탭 감지됨 · 레벨/수치 미판독 (기존 Lv.{old_lvl} 유지)")
+            (
+                GrowthScanStatusKind::UnreadableHold,
+                match ui_lang.as_str() {
+                    "en" => format!("XP screen detected · Level/XP unreadable (kept Lv.{old_lvl})"),
+                    "zh" => format!("检测到经验页 · 等级/数值未读出（保留 Lv.{old_lvl}）"),
+                    "ja" => format!("経験値画面検出 · レベル/数値未判読（Lv.{old_lvl} 維持）"),
+                    _ => format!("경험치 탭 감지됨 · 레벨/수치 미판독 (기존 Lv.{old_lvl} 유지)"),
+                },
+            )
         };
         return NativeGrowthScanResult {
             screen_kind: "xp".into(),
+            status_kind: if persist {
+                xp_kind
+            } else {
+                GrowthScanStatusKind::PreviewOnly
+            },
             detected_branch: None,
             branch_boxes: HashMap::new(),
             node_boxes: HashMap::new(),
@@ -2478,12 +2618,24 @@ pub fn scan_and_persist_growth_screen_with_boxes(
         if persist {
             store.set_character_level_and_key(scanned_lvl, scanned_char.as_deref());
             if let Some(lv) = scanned_lvl {
-                updates.push(format!("레벨 Lv.{lv} 반영"));
+                updates.push(format!("Lv.{lv}"));
             }
         }
+        let ui_lang = store.ui_language();
         let gstate = store.build_full_growth_json();
+        let ab_msg = match ui_lang.as_str() {
+            "en" => "Ability screen scanned · Showing character unlock & build roadmap".into(),
+            "zh" => "能力页面扫描完成 · 显示角色解锁与育成路线".into(),
+            "ja" => "能力タブスキャン完了 · キャラ解放と育成ロードマップを表示".into(),
+            _ => "능력 탭 스캔 완료 · 캐릭터 자동 해금 및 육성 로드맵 표시".into(),
+        };
         return NativeGrowthScanResult {
             screen_kind: "ability".into(),
+            status_kind: if persist {
+                GrowthScanStatusKind::Synced
+            } else {
+                GrowthScanStatusKind::PreviewOnly
+            },
             detected_branch: None,
             branch_boxes: HashMap::new(),
             node_boxes: HashMap::new(),
@@ -2496,15 +2648,23 @@ pub fn scan_and_persist_growth_screen_with_boxes(
             scanned_professions: Vec::new(),
             scanned_skill_ranks: HashMap::new(),
             updates_applied: updates,
-            status_message: "능력 탭 스캔 완료 · 캐릭터 자동 해금 및 육성 로드맵 표시".into(),
+            status_message: ab_msg,
             growth_state: gstate,
             cosmetic_detail: None,
         };
     }
 
+    let ui_lang = store.ui_language();
     let gstate = store.build_full_growth_json();
+    let unk_msg = match ui_lang.as_str() {
+        "en" => "Showing active build summary (press [ on Mastery, XP, Ability, Profession, Cosmetic, or Crafting screens)".into(),
+        "zh" => "显示当前育成路线摘要（在熟练度·经验·能力·职业·外观·制作页面按 [ 键精准扫描）".into(),
+        "ja" => "現在の育成ロードマップ要約を表示（熟練・経験値・能力・職業・外見・製作画面で [ キーを押してスキャン）".into(),
+        _ => "현재 활성 아키타입 성장 로드맵 요약 표시 (숙련·경험치·능력·직업·외형·샤토 제작 탭에서 [ 키로 정밀 스캔)".into(),
+    };
     NativeGrowthScanResult {
         screen_kind: "unknown".into(),
+        status_kind: GrowthScanStatusKind::UnknownScreen,
         detected_branch: None,
         branch_boxes: HashMap::new(),
         node_boxes: HashMap::new(),
@@ -2517,7 +2677,7 @@ pub fn scan_and_persist_growth_screen_with_boxes(
         scanned_professions: Vec::new(),
         scanned_skill_ranks: HashMap::new(),
         updates_applied: Vec::new(),
-        status_message: "현재 활성 아키타입 성장 로드맵 요약 표시 (숙련·경험치·능력·직업·외형·샤토 제작 탭에서 [ 키로 정밀 스캔)".into(),
+        status_message: unk_msg,
         growth_state: gstate,
         cosmetic_detail: None,
     }

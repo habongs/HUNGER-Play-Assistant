@@ -50,6 +50,10 @@ def _clone_live_or_temp_db(dst_path: Path) -> bool:
         dst = sqlite3.connect(str(dst_path))
         try:
             src.backup(dst)
+            # Pin cloned test DB to default Korean (`ko`) at startup regardless of what language
+            # the developer/user currently selected in their live running app!
+            dst.execute("DELETE FROM settings WHERE k='ui.language.v1'")
+            dst.commit()
         finally:
             dst.close()
             src.close()
@@ -383,6 +387,19 @@ class PhaseB2AndPhaseCNativeEngineTests(unittest.TestCase):
                     self.assertEqual(xp_res["xp"]["current_xp"], 5150)
 
                 # Verify v4.1.1-native 1-click Map Pin Override round-trip + v4.1.3-native 3-color pin palette
+                req_story_q = urllib.request.Request(
+                    f"{base}/api/quests/status",
+                    data=json.dumps(
+                        {
+                            "quest_key": "[탐험] 엘루아즈 · 문턱을 넘어",
+                            "state": "in_progress",
+                        }
+                    ).encode("utf-8"),
+                    headers={"Content-Type": "application/json"},
+                    method="PATCH",
+                )
+                with urllib.request.urlopen(req_story_q, timeout=2.5) as r_sq:
+                    self.assertEqual(r_sq.status, 200)
                 with urllib.request.urlopen(f"{base}/api/maps/jacques_bridge/pins", timeout=2.5) as r_mp0:
                     mp0 = json.loads(r_mp0.read().decode("utf-8"))
                     self.assertEqual(mp0["map_id"], "jacques_bridge")
@@ -1273,6 +1290,92 @@ class PhaseB2AndPhaseCNativeEngineTests(unittest.TestCase):
                 self.assertIn("on_extract", tr_sf["scenario_forecast"])
                 self.assertIn("on_death", tr_sf["scenario_forecast"])
                 self.assertIn("move_to_safe_pocket_recommendations", tr_sf["scenario_forecast"])
+
+                # 6b) v4.8.29 4-Language (`en`, `zh`, `ja`) Zero-Hangul-Leak & Zero-Raw-ID_* E2E Verification!
+                import re as _re
+
+                _hangul = _re.compile(r"[\uAC00-\uD7A3]")
+                for target_lang in ("en", "zh", "ja"):
+                    c_lng, r_lng = _req(
+                        f"{base}/api/settings/overlay",
+                        "POST",
+                        {"ui_language": target_lang},
+                    )
+                    self.assertEqual(c_lng, 200)
+                    self.assertEqual(r_lng["settings"]["ui_language"], target_lang)
+
+                    # Quests: 0 raw `ID_*` requirement names and 0 Hangul leaks in titles/givers/cadence/tips/requirements
+                    _, q_loc = _req(f"{base}/api/quests")
+                    self.assertGreater(len(q_loc.get("quests", [])), 50)
+                    for qr in q_loc["quests"]:
+                        for fld in ("title", "giver_display", "cadence_display", "chain_group_label", "tip"):
+                            val = str(qr.get(fld) or "")
+                            self.assertIsNone(
+                                _hangul.search(val),
+                                f"[{target_lang}] Hangul leak in /api/quests {qr.get('key')} field {fld}: {val!r}",
+                            )
+                        for req_it in qr.get("requirements", []):
+                            rnm = str(req_it.get("name") or "")
+                            self.assertTrue(rnm and not rnm.startswith("ID_"), f"[{target_lang}] Raw ID_* in quest req: {req_it}")
+                            self.assertIsNone(
+                                _hangul.search(rnm),
+                                f"[{target_lang}] Hangul leak in quest req {req_it.get('item_id')}: {rnm!r}",
+                            )
+
+                    # Briefing: 0 Hangul leaks in map names, quest titles/landmarks/summaries/tips, keys, loot
+                    _, br_loc = _req(f"{base}/api/briefing")
+                    self.assertIsNone(_hangul.search(str(br_loc.get("recommended_reason") or "")))
+                    for bm in br_loc.get("maps", []):
+                        self.assertIsNone(_hangul.search(str(bm.get("name") or "")))
+                        for bq in bm.get("quests", []):
+                            for fld in ("title", "giver_display", "landmark", "summary", "tip"):
+                                val = str(bq.get(fld) or "")
+                                self.assertIsNone(
+                                    _hangul.search(val),
+                                    f"[{target_lang}] Hangul leak in /api/briefing quest {fld}: {val!r}",
+                                )
+
+                    # Map Pins & Multi-Floor Dungeons & Loot Search: 0 Hangul leaks
+                    _, mp_loc = _req(f"{base}/api/maps/sarlat_farm/pins")
+                    self.assertIsNone(_hangul.search(str(mp_loc.get("name") or "")))
+                    for fl in mp_loc.get("floors", []):
+                        dnm = str(fl.get("display_name") or "")
+                        self.assertTrue(dnm)
+                        self.assertIsNone(_hangul.search(dnm), f"[{target_lang}] Hangul leak in floor display_name: {dnm!r}")
+                    for dp in mp_loc.get("dungeon_tactical_pins", [])[:120]:
+                        for fld in ("display_name", "required_key", "note"):
+                            val = str(dp.get(fld) or "")
+                            self.assertIsNone(
+                                _hangul.search(val),
+                                f"[{target_lang}] Hangul leak in dungeon pin {dp.get('pin_id')} {fld}: {val!r}",
+                            )
+                    _, sr_loc = _req(f"{base}/api/items/locations/search?map_id=sarlat_farm&limit=14")
+                    for sit in sr_loc.get("items", []):
+                        snm = str(sit.get("name") or "")
+                        self.assertTrue(snm and not snm.startswith("ID_"))
+                        self.assertIsNone(_hangul.search(snm), f"[{target_lang}] Hangul leak in loot search chip: {snm!r}")
+
+                    # Items & Item Detail (`ID_Uncommon_LouisFathersRing`) & Growth: 0 Hangul leaks
+                    _, it_det = _req(f"{base}/api/items/ID_Uncommon_LouisFathersRing")
+                    det_item = it_det["item"]
+                    self.assertFalse(str(det_item.get("name") or "").startswith("ID_"))
+                    for fld in ("name", "price_formatted", "profession_note", "cosmetic_note"):
+                        self.assertIsNone(_hangul.search(str(det_item.get(fld) or "")))
+                    for fld in ("badge", "card_title", "card_detail"):
+                        self.assertIsNone(
+                            _hangul.search(str(det_item.get("decision", {}).get(fld) or "")),
+                            f"[{target_lang}] Hangul leak in item decision.{fld}: {det_item.get('decision', {}).get(fld)!r}",
+                        )
+                    _, gr_loc = _req(f"{base}/api/growth")
+                    for sk in gr_loc.get("skills", [])[:40]:
+                        self.assertIsNone(_hangul.search(str(sk.get("name") or "")))
+                        self.assertIsNone(_hangul.search(str(sk.get("summary") or "")))
+                    for mp_u in gr_loc.get("universal_must_picks", []):
+                        for fld in ("name", "branch_label", "reason"):
+                            self.assertIsNone(_hangul.search(str(mp_u.get(fld) or "")))
+
+                # Restore Korean (`ko`) cleanly before continuing remaining checks
+                _req(f"{base}/api/settings/overlay", "POST", {"ui_language": "ko"})
 
                 # 7) `/api/hub/acknowledge` switches live store to `tarkov`:
                 #    verify P2 capability gates (403 on unsupported maps/growth/briefing) + full lifecycle E2E (#18)!

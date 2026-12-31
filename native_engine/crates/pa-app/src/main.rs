@@ -245,6 +245,10 @@ fn main() {
     };
 
     let overlay_state = Arc::new(SharedOverlayState::default());
+    {
+        let st = store.lock().unwrap();
+        overlay_state.sync_from_store(&st);
+    }
 
     if cli.headless {
         let overlay_quit = Arc::clone(&overlay_state);

@@ -10,7 +10,7 @@ use pa_db::{normalize_lookup_key, split_bilingual_smart_rust, NativeStore};
 use regex::Regex;
 use serde_json::{json, Value};
 
-use crate::growth_scan::NativeGrowthScanResult;
+use crate::growth_scan::{GrowthScanStatusKind, NativeGrowthScanResult};
 use crate::ocr::{recognize_bgr_winrt_boxes, recognize_bgr_winrt_lines, OcrTextBox};
 use crate::ops::resize_bgr_area;
 
@@ -660,16 +660,40 @@ fn scan_cosmetic_screen_native(
         (String::new(), skin_name.clone(), Vec::new())
     };
 
-    let status_ko = match status {
-        "discovered" => "도안 발견 · 재료 수집 중".to_string(),
-        "locked_level" => unlock_level
+    let ui_lang = store.ui_language();
+    let status_lbl = match (ui_lang.as_str(), status) {
+        ("en", "discovered") => "Blueprint discovered · Collecting materials".to_string(),
+        ("zh", "discovered") => "已发现图纸 · 材料收集中".to_string(),
+        ("ja", "discovered") => "図案発見済 · 素材収集中".to_string(),
+        (_, "discovered") => "도안 발견 · 재료 수집 중".to_string(),
+        ("en", "locked_level") => unlock_level
+            .map(|l| format!("Level cosmetic · Unlocks at Lv.{l}"))
+            .unwrap_or_else(|| "Level cosmetic · Level-up unlock".into()),
+        ("zh", "locked_level") => unlock_level
+            .map(|l| format!("成长外观 · Lv.{l} 解锁"))
+            .unwrap_or_else(|| "成长外观 · 升级解锁".into()),
+        ("ja", "locked_level") => unlock_level
+            .map(|l| format!("成長外見 · Lv.{l} 解放"))
+            .unwrap_or_else(|| "成長外見 · レベル解放".into()),
+        (_, "locked_level") => unlock_level
             .map(|l| format!("성장 외형 · Lv.{l} 해제"))
             .unwrap_or_else(|| "성장 외형 · 레벨업 해제".into()),
-        "locked_drop" => "발견 외형 · 원정/상점 도안 필요".to_string(),
-        _ => "보유/제작 완료 ('스' 강조 해제)".to_string(),
+        ("en", "locked_drop") => "Drop/Shop blueprint required".to_string(),
+        ("zh", "locked_drop") => "需远征/商店图纸解锁".to_string(),
+        ("ja", "locked_drop") => "遠征/商店の図案が必要".to_string(),
+        (_, "locked_drop") => "발견 외형 · 원정/상점 도안 필요".to_string(),
+        ("en", _) => "Owned / Crafted (material border cleared)".to_string(),
+        ("zh", _) => "已拥有/已完成（材料边框已解除）".to_string(),
+        ("ja", _) => "保有/製作完了（素材枠ハイライト解除）".to_string(),
+        (_, _) => "보유/제작 완료 ('스' 강조 해제)".to_string(),
     };
     let disp_title = if resolved_name.is_empty() {
-        "외형 스킨".to_string()
+        match ui_lang.as_str() {
+            "en" => "Cosmetic Skin".to_string(),
+            "zh" => "外观皮肤".to_string(),
+            "ja" => "外見スキン".to_string(),
+            _ => "외형 스킨".to_string(),
+        }
     } else {
         resolved_name.clone()
     };
@@ -678,7 +702,7 @@ fn scan_cosmetic_screen_native(
         "kind": "cosmetic",
         "schema_id": saved_id,
         "title": disp_title,
-        "subtitle": status_ko,
+        "subtitle": status_lbl,
         "character_key": char_key,
         "slot_type": slot_type,
         "status": status,
@@ -686,8 +710,19 @@ fn scan_cosmetic_screen_native(
         "consumed_checkmarks": consumed_marks,
         "ingredients": ing_details,
     });
+    let status_msg = match ui_lang.as_str() {
+        "en" => format!("[Cosmetic Scan] {} · {}", disp_title, status_lbl),
+        "zh" => format!("[外观扫描] {} · {}", disp_title, status_lbl),
+        "ja" => format!("[外見スキャン] {} · {}", disp_title, status_lbl),
+        _ => format!("[외형 스캔] {} · {}", disp_title, status_lbl),
+    };
     NativeGrowthScanResult {
         screen_kind: "cosmetic".into(),
+        status_kind: if persist {
+            GrowthScanStatusKind::Synced
+        } else {
+            GrowthScanStatusKind::PreviewOnly
+        },
         detected_branch: None,
         branch_boxes: Default::default(),
         node_boxes: Default::default(),
@@ -700,7 +735,7 @@ fn scan_cosmetic_screen_native(
         scanned_professions: Vec::new(),
         scanned_skill_ranks: Default::default(),
         updates_applied: updates,
-        status_message: format!("[외형 스캔] {} · {}", disp_title, status_ko),
+        status_message: status_msg,
         growth_state: gstate,
         cosmetic_detail: Some(detail),
     }
@@ -942,21 +977,70 @@ fn scan_chateau_crafting_screen_native(
         (String::new(), Vec::new())
     };
 
+    let ui_lang = store.ui_language();
+    let prof_disp = store
+        .bundle
+        .profession_and_cosmetics
+        .get("professions")
+        .and_then(|m| m.get(&prof_key))
+        .map(|v| pa_db::NativeStore::pick_json_lang_str(v, "name", &ui_lang))
+        .filter(|s| !s.is_empty())
+        .unwrap_or(&prof_ko)
+        .to_string();
     let lv_s = skill_level
         .map(|l| format!("Lv.{l}"))
         .unwrap_or_else(|| "Lv.?".into());
     let gstate = store.build_full_growth_json();
+    let fallback_rec = match ui_lang.as_str() {
+        "en" => "Recipe",
+        "zh" => "配方",
+        "ja" => "レシピ",
+        _ => "레시피",
+    };
+    let craft_title = if recipe_name.is_empty() {
+        match ui_lang.as_str() {
+            "en" => format!("{prof_disp} Crafting"),
+            "zh" => format!("{prof_disp} 制作"),
+            "ja" => format!("{prof_disp} 製作"),
+            _ => format!("{prof_disp} 샤토 제작"),
+        }
+    } else {
+        recipe_name.clone()
+    };
     let detail = json!({
         "kind": "chateau_crafting",
         "recipe_key": rkey,
-        "title": if recipe_name.is_empty() { format!("{prof_ko} 샤토 제작") } else { recipe_name.clone() },
-        "subtitle": format!("{prof_ko} {lv_s}"),
+        "title": craft_title,
+        "subtitle": format!("{prof_disp} {lv_s}"),
         "profession": prof_key,
         "skill_level": skill_level,
         "ingredients": ing_details,
     });
+    let craft_msg = match ui_lang.as_str() {
+        "en" => format!(
+            "[Crafting Scan] {prof_disp} {lv_s} · {}",
+            if recipe_name.is_empty() { fallback_rec } else { &recipe_name }
+        ),
+        "zh" => format!(
+            "[制作扫描] {prof_disp} {lv_s} · {}",
+            if recipe_name.is_empty() { fallback_rec } else { &recipe_name }
+        ),
+        "ja" => format!(
+            "[製作スキャン] {prof_disp} {lv_s} · {}",
+            if recipe_name.is_empty() { fallback_rec } else { &recipe_name }
+        ),
+        _ => format!(
+            "[샤토 제작 스캔] {prof_disp} {lv_s} · {}",
+            if recipe_name.is_empty() { fallback_rec } else { &recipe_name }
+        ),
+    };
     NativeGrowthScanResult {
         screen_kind: "chateau_crafting".into(),
+        status_kind: if persist {
+            GrowthScanStatusKind::Synced
+        } else {
+            GrowthScanStatusKind::PreviewOnly
+        },
         detected_branch: None,
         branch_boxes: Default::default(),
         node_boxes: Default::default(),
@@ -969,10 +1053,7 @@ fn scan_chateau_crafting_screen_native(
         scanned_professions: Vec::new(),
         scanned_skill_ranks: Default::default(),
         updates_applied: updates,
-        status_message: format!(
-            "[샤토 제작 스캔] {prof_ko} {lv_s} · {}",
-            if recipe_name.is_empty() { "레시피" } else { &recipe_name }
-        ),
+        status_message: craft_msg,
         growth_state: gstate,
         cosmetic_detail: Some(detail),
     }

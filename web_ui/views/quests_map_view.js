@@ -1,7 +1,16 @@
 /* ==================== TAB 3: 퀘스트 & 지도 (Story Chain Timeline + Interactive Zoom/Pan + Permanent Bookmarks) ==================== */
 import {
+  getLang,
+  localizedItemName,
+  localizedMapName,
+  pickLangField,
+  t,
+} from "../i18n.js";
+import {
+  applyConfirmedBossRunState,
   bindMapLootLayerEvents,
   ensureMultiNodeState,
+  isBossRunActiveInMapData,
   refreshAllLootLayersForMap,
   renderMapItemSpawnsOverlay,
   renderMapLootSearchBar,
@@ -30,6 +39,25 @@ export function renderQuestsAndMapView(root, ctx) {
   const playerPos = md?.player_position || null;
   const floors = Array.isArray(md?.floors) && md.floors.length ? md.floors : [];
   const dungeonPins = Array.isArray(md?.dungeon_tactical_pins) ? md.dungeon_tactical_pins : [];
+  const curLang = getLang();
+  const floorFullName = (f) => {
+    if (!f) return curLang === "en" ? "Surface" : curLang === "zh" ? "地面" : curLang === "ja" ? "地上" : "지상 (Surface)";
+    if (!f.is_dungeon && curLang !== "ko") {
+      return curLang === "en" ? "Surface" : curLang === "zh" ? "地面" : "地上";
+    }
+    return f.display_name || pickLangField(f, "name", curLang) || f.name_ko || f.floor_id;
+  };
+  const floorShortName = (f) => {
+    if (!f || !f.is_dungeon) {
+      return curLang === "en" ? "Surface" : curLang === "zh" ? "地面" : curLang === "ja" ? "地上" : "지상";
+    }
+    const base = f.display_name || pickLangField(f, "name", curLang) || f.name_ko || f.floor_id;
+    return String(base).replace(new RegExp("\\s*\\([^)]*\\)\\s*", "g"), "").trim();
+  };
+  const dgPinName = (dp) => (dp ? dp.display_name || pickLangField(dp, "name", curLang) || dp.name_ko || dp.pin_id : "");
+  const dgPinReqKey = (dp) => (dp ? dp.required_key || pickLangField(dp, "required_key", curLang) || dp.required_key_ko || "" : "");
+  const dgPinNote = (dp) => (dp ? dp.note || pickLangField(dp, "note", curLang) || dp.note_ko || "" : "");
+
   if (!state.selectedFloorId || (floors.length && !floors.some((f) => f.floor_id === state.selectedFloorId))) {
     state.selectedFloorId = floors[0]?.floor_id || "surface";
   }
@@ -45,19 +73,29 @@ export function renderQuestsAndMapView(root, ctx) {
       entrance: true,
       key_spawn: true,
       vault: true,
+      boss_spawn: false,
+      extraction: false,
+      player_spawn: false,
+      locked_door: false,
+      locked_chest: false,
+      loose_loot: false,
+      trap: false,
+      station: false,
+      breakable: false,
       traversal: true,
       dungeon_quest: true,
-      locked_door: false,
       dungeon_loot: false,
-      breakable: false,
     };
   }
+  const bossRunActive = isBossRunActiveInMapData(md);
+  state.dungeonLayers.boss_spawn = bossRunActive;
   const bmCats = md?.bookmark_categories || [
+    { key: "bookmark", label: "내 핑 · 거점", color: "#FF4757", symbol: "★" },
+    { key: "gathering", label: "채집 · 자원", color: "#2DD4BF", symbol: "❖" },
     { key: "extract", label: "탈출구", color: "#53F291", symbol: "▲" },
     { key: "container", label: "파밍 · 상자", color: "#FBBF24", symbol: "◆" },
     { key: "key", label: "열쇠 · 잠금", color: "#C084FC", symbol: "✦" },
     { key: "item", label: "주요 아이템 · 위험", color: "#FF6068", symbol: "▲" },
-    { key: "bookmark", label: "거점 · 여관 · 메모", color: "#38BDF8", symbol: "★" },
     { key: "quest", label: "퀘스트 지점", color: "#E2E8F0", symbol: "●" },
   ];
 
@@ -66,7 +104,7 @@ export function renderQuestsAndMapView(root, ctx) {
     state.mapView = { zoom: 1.0, tx: 0, ty: 0 };
   }
   if (!state.bmDraft) {
-    state.bmDraft = { label: "", category: "bookmark", memo: "", shared: true };
+    state.bmDraft = { label: "", category: "bookmark", memo: "", shared: true, continuous: false };
   }
   if (!state.mfMapLayers) {
     state.mfMapLayers = { extract: false, locked: false, quest: false, gathering: false };
@@ -124,8 +162,11 @@ export function renderQuestsAndMapView(root, ctx) {
   let activeWeeklyCount = 0;
   for (const q of state.quests) {
     const isActQ = ["in_progress", "pinned"].includes(q.state);
-    const isDaily = q.cadence === "일간" || String(q.key || "").startsWith("[일간]");
+    const isDaily =
+      q.cadence_code === "daily" || q.cadence === "일간" || String(q.key || "").startsWith("[일간]");
     const isWeeklyOrMonthly =
+      q.cadence_code === "weekly" ||
+      q.cadence_code === "monthly" ||
       q.cadence === "주간" ||
       q.cadence === "월간" ||
       String(q.key || "").startsWith("[주간]") ||
@@ -151,13 +192,15 @@ export function renderQuestsAndMapView(root, ctx) {
     const isAct = q.state === "in_progress" || q.state === "pinned";
     const isDone = q.state === "completed";
     const isRep =
+      ["daily", "weekly", "monthly", "repeatable"].includes(q.cadence_code || "") ||
       q.cadence === "일간" ||
       q.cadence === "주간" ||
       q.cadence === "월간" ||
       String(q.key || "").startsWith("[일간]") ||
       String(q.key || "").startsWith("[주간]") ||
       String(q.key || "").startsWith("[월간]");
-    const cadLabel = q.cadence && q.cadence !== "메인" && q.cadence !== "미분류" ? q.cadence : "";
+    const cadRaw = q.cadence_code !== "story" && q.cadence && q.cadence !== "메인" && q.cadence !== "미분류" ? q.cadence : "";
+    const cadLabel = cadRaw ? (q.cadence_display || cadRaw) : "";
     const cadBadge = cadLabel
       ? `<span class="badge ${isRep ? "badge-valuable" : "badge-neutral"}">${esc(cadLabel)}</span>`
       : "";
@@ -166,33 +209,42 @@ export function renderQuestsAndMapView(root, ctx) {
     ).join("");
     const stepTag = q.chain_order ? `<span class="badge badge-neutral mono">#${q.chain_order}</span>` : "";
     const infTag = q.inferred_completed ? `<span class="badge badge-essential">선행 자동 완료</span>` : "";
-    const titleDisp = q.title_ko_patch || q.key.split(" · ").slice(-1)[0];
-    const compDisp = q.title_ko_companion && q.title_ko_companion !== titleDisp ? ` (${q.title_ko_companion})` : "";
+    const titleDisp = pickLangField(q, "title", curLang) || q.title || q.title_ko_patch || q.key.split(" · ").slice(-1)[0];
+    const compDisp =
+      curLang === "ko" && q.title_ko_companion && q.title_ko_companion !== titleDisp
+        ? ` (${q.title_ko_companion})`
+        : "";
+    const giverDisp = q.giver_display || pickLangField(q, "giver", curLang) || q.giver || "";
+    const summaryDisp = pickLangField(q, "summary", curLang) || q.summary || "";
+    const tipDisp = (curLang === "ko" ? q.tip_ko || q.tip : q.tip || "") || "";
     return `
       <div class="chain-step-row ${isAct ? "is-active" : isDone ? "is-done" : ""}">
         <div style="min-width:0; flex:1">
           <div class="chip-row" style="gap:6px; align-items:center; flex-wrap:wrap">
             ${stepTag}
             ${cadBadge}
-            <strong style="font-size:13px">${esc(titleDisp)}${esc(compDisp)}</strong>
-            ${q.giver ? `<span class="muted" style="font-size:11.5px">· ${esc(q.giver)}</span>` : ""}
+            <strong style="font-size:13px" data-no-i18n="1">${esc(titleDisp)}${esc(compDisp)}</strong>
+            ${giverDisp ? `<span class="muted" style="font-size:11.5px" data-no-i18n="1">· ${esc(giverDisp)}</span>` : ""}
             ${infTag}
           </div>
           ${
             q.requirements?.length
               ? `<div class="muted" style="font-size:11.5px; margin-top:2px">${q.requirements
-                  .map((r) => `${esc(r.ko || r.item_id)} ×${r.required_qty ?? "?"}`)
+                  .map((r) => {
+                    const rName = localizedItemName(r, curLang) || "미확인 재료";
+                    return `<span data-no-i18n="1">${esc(rName)} ×${r.required_qty ?? "?"}</span>`;
+                  })
                   .join(" · ")}</div>`
               : ""
           }
           ${
-            isAct && q.summary_ko
-              ? `<div class="muted" style="font-size:11.5px; margin-top:3px; color:var(--text-1)">${esc(q.summary_ko)}</div>`
+            isAct && summaryDisp
+              ? `<div class="muted" style="font-size:11.5px; margin-top:3px; color:var(--text-1)" data-no-i18n="1">${esc(summaryDisp)}</div>`
               : ""
           }
           ${
-            q.tip_ko && !isDone
-              ? `<div style="font-size:11.5px; line-height:1.4; margin-top:4px; color:#FDE68A; background:rgba(251,191,36,0.08); border-left:2px solid #FBBF24; padding:4px 7px; border-radius:4px">💡 ${esc(q.tip_ko)}</div>`
+            tipDisp && !isDone
+              ? `<div style="font-size:11.5px; line-height:1.4; margin-top:4px; color:#FDE68A; background:rgba(251,191,36,0.08); border-left:2px solid #FBBF24; padding:4px 7px; border-radius:4px" data-no-i18n="1">💡 ${esc(tipDisp)}</div>`
               : ""
           }
         </div>
@@ -305,13 +357,13 @@ export function renderQuestsAndMapView(root, ctx) {
   }
 
   const mapTabs = [
-    ["jacques_bridge", "자크 다리"],
-    ["sarlat_farm", "사를라 농장"],
-    ["sombre_forest", "어두운 숲"],
+    ["jacques_bridge", localizedMapName("jacques_bridge", "자크 다리", "Jacques Bridge", curLang)],
+    ["sarlat_farm", localizedMapName("sarlat_farm", "사를라 농장", "Sarlat Farm", curLang)],
+    ["sombre_forest", localizedMapName("sombre_forest", "어두운 숲", "Sombre Forest", curLang)],
   ];
 
-  // Counter-scale pins cleanly when zoomed in so 50%-compact markers stay crisp & never bloat
-  const invScale = 1 / Math.max(1, Math.pow(mv.zoom, 0.72));
+  // Counter-scale pins cleanly via single CSS variable `--map-pin-scale` on `#map-zoom-stage` (O(1) DOM updates during pan/zoom!)
+  const invScale = 1 / Math.max(1, Math.pow(mv.zoom, 0.65));
   const showSurfacePinsHere = !activeFloor.is_dungeon || Boolean(state.showSurfacePinsOnDungeon);
   const pinDots = showSurfacePinsHere
     ? pins
@@ -321,23 +373,26 @@ export function renderQuestsAndMapView(root, ctx) {
             !isPing &&
             (Boolean(p.is_repeatable) ||
               p.pin_kind === "repeatable" ||
+              ["daily", "weekly", "monthly", "repeatable"].includes(p.cadence_code || "") ||
               ["일일", "일간", "주간", "월간", "반복"].includes(p.cadence || ""));
           const kindCls = isPing ? "pin-ping" : isRep ? "pin-repeatable" : "pin-story";
           const calCls = !isPing && p.precision === "user_bookmark" ? "pin-user" : "";
           const cadTag = isPing
-            ? "[내 핑] "
+            ? (curLang === "en" ? "[My Ping] " : curLang === "zh" ? "[我的标记] " : curLang === "ja" ? "[マイピン] " : "[내 핑] ")
             : isRep
-              ? `[${p.cadence && p.cadence !== "탐험" ? p.cadence : "반복"}] `
-              : "[스토리] ";
+              ? `[${p.cadence_display || (p.cadence && p.cadence !== "탐험" ? p.cadence : curLang === "en" ? "Repeatable" : curLang === "zh" ? "循环" : curLang === "ja" ? "反復" : "반복")}] `
+              : (curLang === "en" ? "[Story] " : curLang === "zh" ? "[主线] " : curLang === "ja" ? "[ストーリー] " : "[스토리] ");
           const isSel = !selBm && idx === state.selectedPinIdx;
           const dimOp = activeFloor.is_dungeon ? "opacity:0.42;" : !p.is_active ? "opacity:0.84;" : "";
+          const pTitle = p.title || pickLangField(p, "title", curLang) || p.title_ko || "";
+          const pLandmark = p.landmark || pickLangField(p, "landmark", curLang) || p.landmark_ko || "";
           return `
             <button
               type="button"
               class="map-pin-dot ${kindCls} ${calCls} ${isSel ? "selected" : ""}"
-              style="left:${(p.nx * 100).toFixed(2)}%; top:${(p.ny * 100).toFixed(2)}%; ${dimOp} transform:translate(-50%,-50%) scale(${invScale.toFixed(3)})"
+              style="left:${(p.nx * 100).toFixed(2)}%; top:${(p.ny * 100).toFixed(2)}%; ${dimOp} transform:translate(-50%,-50%) scale(var(--map-pin-scale, 1))"
               data-pin-idx="${idx}"
-              title="${esc(cadTag + p.title_ko)} — ${esc(p.landmark_ko)}"
+              title="${esc(cadTag + pTitle)} — ${esc(pLandmark)}"
             >${idx + 1}</button>
           `;
         })
@@ -351,7 +406,7 @@ export function renderQuestsAndMapView(root, ctx) {
         <button
           type="button"
           class="map-bookmark-dot ${isSel ? "selected" : ""}"
-          style="left:${(bm.nx * 100).toFixed(2)}%; top:${(bm.ny * 100).toFixed(2)}%; --bm-color:${esc(bm.color_hex)}; transform:translate(-50%,-50%) scale(${invScale.toFixed(3)})"
+          style="left:${(bm.nx * 100).toFixed(2)}%; top:${(bm.ny * 100).toFixed(2)}%; --bm-color:${esc(bm.color_hex)}; transform:translate(-50%,-50%) scale(var(--map-pin-scale, 1))"
           data-bm-id="${bm.bookmark_id}"
           title="${esc(bm.symbol)} ${esc(bm.label)} (${esc(bm.category_label)} · ${esc(bm.bearing_ko)} ${bm.bearing_deg}°)"
         >${esc(bm.symbol)}</button>
@@ -377,8 +432,8 @@ export function renderQuestsAndMapView(root, ctx) {
               <button
                 type="button"
                 class="map-mf-dot"
-                style="left:${(p.nx * 100).toFixed(2)}%; top:${(p.ny * 100).toFixed(2)}%; --mf-color:${ld.color}; transform:translate(-50%,-50%) scale(${invScale.toFixed(3)})"
-                title="[MetaForge ${esc(ld.label)} · ${esc(activeFloor.name_ko)}] ${esc(p.name)}${p.sub_name && p.sub_name !== p.name ? ` · ${esc(p.sub_name)}` : ""}"
+                style="left:${(p.nx * 100).toFixed(2)}%; top:${(p.ny * 100).toFixed(2)}%; --mf-color:${ld.color}; transform:translate(-50%,-50%) scale(var(--map-pin-scale, 1))"
+                title="[MetaForge ${esc(ld.label)} · ${esc(floorFullName(activeFloor))}] ${esc(p.name)}${p.sub_name && p.sub_name !== p.name ? ` · ${esc(p.sub_name)}` : ""}"
               >${ld.symbol}</button>`
             )
         )
@@ -388,7 +443,7 @@ export function renderQuestsAndMapView(root, ctx) {
   const mfLayerBar = mfIntel?.has_map_data
     ? `
       <div class="chip-row" style="gap:5px; margin-bottom:8px; align-items:center; flex-wrap:wrap">
-        <span class="muted" style="font-size:11px">MetaForge 레이어 (${esc(activeFloor.name_ko)}):</span>
+        <span class="muted" style="font-size:11px">MetaForge 레이어 (${esc(floorFullName(activeFloor))}):</span>
         ${mfLayerDefs
           .map((ld) => {
             const cnt = mfFloorPins.filter(ld.match).length;
@@ -405,17 +460,26 @@ export function renderQuestsAndMapView(root, ctx) {
     `
     : "";
 
-  // Dungeon Multi-Floor Tactical Pins (Entrances, Internal Key Spawns, Vaults, Lifts, Dungeon Quests)
+  // Dungeon & Tactical Multi-Floor Pins (Entrances, Internal Key Spawns, Vaults, Boss Spawns, Lifts, Dungeon Quests)
   const dgCatDefs = [
+    { key: "boss_spawn", label: "보스 스폰", symbol: "💀", color: "#FF5A6E" },
+    { key: "extraction", label: "탈출구", symbol: "▲", color: "#53F291" },
+    { key: "player_spawn", label: "시작 스폰", symbol: "◎", color: "#60A5FA" },
     { key: "entrance", label: "입구", symbol: "🚪", color: "#10B981" },
     { key: "key_spawn", label: "열쇠 스폰", symbol: "🔑", color: "#FBBF24" },
     { key: "vault", label: "전설 금고", symbol: "👑", color: "#EF4444" },
-    { key: "traversal", label: "층 이동", symbol: "⇅", color: "#38BDF8" },
-    { key: "dungeon_quest", label: "던전 퀘스트", symbol: "📜", color: "#A78BFA" },
     { key: "locked_door", label: "잠금문", symbol: "🔒", color: "#C084FC" },
-    { key: "dungeon_loot", label: "고가 상자", symbol: "📦", color: "#F59E0B" },
+    { key: "locked_chest", label: "열쇠 금고·무기고", symbol: "🗝", color: "#F59E0B" },
+    { key: "loose_loot", label: "바닥 도안·전리품", symbol: "✦", color: "#38BDF8" },
+    { key: "trap", label: "위험 함정", symbol: "⚠", color: "#FB7185" },
+    { key: "station", label: "모닥불", symbol: "🔥", color: "#FB923C" },
+    { key: "breakable", label: "파괴 지름길", symbol: "🪓", color: "#A3E635" },
+    { key: "traversal", label: "층 이동", symbol: "⇅", color: "#38BDF8" },
+    { key: "dungeon_quest", label: "특수·퀘스트", symbol: "📜", color: "#A78BFA" },
+    { key: "dungeon_loot", label: "던전 상자", symbol: "📦", color: "#F59E0B" },
   ];
   const floorDungeonPins = dungeonPins.filter((dp) => dp.floor_id === activeFloor.floor_id);
+  const floorBossPins = floorDungeonPins.filter((dp) => dp.kind === "boss_spawn");
   const pickedNodeKeys = new Set(
     (state.selectedMapNodes || []).filter((n) => n.map_id === state.selectedMapId).map((n) => n.key)
   );
@@ -425,13 +489,15 @@ export function renderQuestsAndMapView(root, ctx) {
       const def = dgCatDefs.find((c) => c.key === dp.kind) || { symbol: "◆", color: "#FBBF24" };
       const isSel = selDungeonPin && selDungeonPin.pin_id === dp.pin_id;
       const isPicked = pickedNodeKeys.has(`dg:${dp.pin_id}`);
+      const dpDisp = dgPinName(dp);
+      const dpKey = dgPinReqKey(dp);
       return `
         <button
           type="button"
           class="map-dungeon-pin kind-${esc(dp.kind)} ${isSel ? "selected" : ""} ${isPicked ? "is-picked" : ""}"
           data-dg-pin-id="${esc(dp.pin_id)}"
-          style="left:${(dp.nx * 100).toFixed(2)}%; top:${(dp.ny * 100).toFixed(2)}%; --dg-col:${def.color}; transform:translate(-50%,-50%) scale(${invScale.toFixed(3)})"
-          title="[${esc(activeFloor.name_ko)}] ${esc(dp.name_ko)}${dp.required_key_ko ? ` · 열쇠: ${esc(dp.required_key_ko)}` : ""} (클릭: 상세 / Shift+클릭: 다중 선택)"
+          style="left:${(dp.nx * 100).toFixed(2)}%; top:${(dp.ny * 100).toFixed(2)}%; --dg-col:${def.color}; transform:translate(-50%,-50%) scale(var(--map-pin-scale, 1))"
+          title="[${esc(floorFullName(activeFloor))}] ${esc(dpDisp)}${dpKey ? ` · ${esc(dpKey)}` : ""}"
         >${def.symbol}</button>
       `;
     })
@@ -444,47 +510,65 @@ export function renderQuestsAndMapView(root, ctx) {
         ${floors
           .map((f) => {
             const isAct = f.floor_id === activeFloor.floor_id;
-            const shortName = !f.is_dungeon
-              ? "지상"
-              : String(f.name_ko || f.floor_id).replace(/\s*\([^)]*\)\s*/g, "").trim();
-            const badge = f.key_spawn_count ? ` 🔑${f.key_spawn_count}` : f.entrance_count ? ` 🚪${f.entrance_count}` : "";
-            return `<button type="button" class="chip ${isAct ? "active" : ""}" data-floor-pick="${esc(f.floor_id)}" style="padding:3px 9px; font-size:11.5px; ${isAct ? "border-color:#FBBF24; color:#FEF08A; background:rgba(251,191,36,0.18)" : ""}">
+            const shortName = floorShortName(f);
+            const keyB = f.key_spawn_count ? ` 🔑${f.key_spawn_count}` : f.entrance_count ? ` 🚪${f.entrance_count}` : "";
+            const bossB = bossRunActive && f.boss_spawn_count ? ` 💀${f.boss_spawn_count}` : "";
+            const badge = `${keyB}${bossB}`;
+            return `<button type="button" class="chip ${isAct ? "active" : ""}" data-floor-pick="${esc(f.floor_id)}" data-no-i18n="1" style="padding:3px 9px; font-size:11.5px; ${isAct ? "border-color:#FBBF24; color:#FEF08A; background:rgba(251,191,36,0.18)" : ""}">
               ${esc(shortName)}${badge}
             </button>`;
           })
           .join("")}
         ${
           activeFloor.is_dungeon
-            ? `<button type="button" class="chip ${state.showSurfacePinsOnDungeon ? "active" : ""}" id="btn-toggle-surface-pins" style="padding:2px 7px; font-size:11px; margin-left:auto" title="지하 층에서 지상 퀘스트 핀을 반투명으로 함께 표시">지상 핀 ${state.showSurfacePinsOnDungeon ? "표시 중" : "숨김"}</button>`
+            ? `<button type="button" class="chip ${state.showSurfacePinsOnDungeon ? "active" : ""}" id="btn-toggle-surface-pins" style="padding:2px 7px; font-size:11px; margin-left:auto" title="지하 층에서 지상 퀘스트 핀을 반투명으로 함께 표시">${state.showSurfacePinsOnDungeon ? "지상 핀 표시 중" : "지상 핀 숨김"}</button>`
             : ""
         }
       </div>
     `
     : "";
 
+  const igPresetCnt =
+    md?.ingame_nodes_config?.enabled !== false && Array.isArray(md?.ingame_nodes_config?.presets)
+      ? md.ingame_nodes_config.presets.length
+      : 0;
   const mapFiltersActiveCnt =
     (state.mapLootLayers?.length || 0) +
+    igPresetCnt +
     Object.values(state.mfMapLayers || {}).filter(Boolean).length;
-  const filtersAutoOpen =
-    Boolean(state.mapFiltersFoldOpen) ||
-    Boolean(state.mapLootQuery && state.mapLootQuery.trim()) ||
-    (state.mapLootLayers?.length || 0) > 0 ||
-    activeFloor.is_dungeon;
+  // Separate explicit user fold choice (`state.mapFiltersUserFoldChoice`) from scroll-0 intersection auto-fold (`state.mapFiltersAutoFoldOpen`)
+  const hasExplicitUserFold = typeof state.mapFiltersUserFoldChoice === "boolean";
+  const initialAutoGuess = () => {
+    if (typeof state.mapFiltersAutoFoldOpen === "boolean") return state.mapFiltersAutoFoldOpen;
+    if (typeof window === "undefined") return true;
+    const vpH = window.innerHeight || 900;
+    const vpW = window.innerWidth || 1600;
+    const existingStageW = root.querySelector(".map-stage-panel")?.clientWidth || 0;
+    const estStageW = existingStageW > 0 ? existingStageW : Math.round(Math.max(320, vpW - 252) * 0.56);
+    return vpH > 960 && estStageW >= 760;
+  };
+  const filtersAutoOpen = hasExplicitUserFold ? state.mapFiltersUserFoldChoice : initialAutoGuess();
 
-  const dungeonMarkerRowHtml = floors.length > 1
+  const dungeonMarkerRowHtml = floors.length > 1 || floorDungeonPins.length > 0
     ? `
       <div class="chip-row" style="gap:5px; margin-bottom:7px; align-items:center; flex-wrap:wrap">
-        <span style="font-size:11px; font-weight:700; color:#FBBF24">🏰 던전 마커:</span>
+        <span style="font-size:11px; font-weight:700; color:#FBBF24">🏰 층·전술 마커:</span>
         ${dgCatDefs
           .map((d) => {
             const cnt = floorDungeonPins.filter((p) => p.kind === d.key).length;
-            if (cnt === 0 && !activeFloor.is_dungeon && d.key !== "entrance") return "";
+            if (cnt === 0) return "";
             const on = Boolean(state.dungeonLayers[d.key]);
-            return `<button type="button" class="chip ${on ? "active" : ""}" data-dg-layer="${d.key}" style="padding:2px 7px; font-size:11px; border-color:${on ? d.color : "rgba(255,255,255,0.14)"}">
+            const busyAttr = d.key === "boss_spawn" && state._bossSaveInFlight ? "disabled" : "";
+            return `<button type="button" class="chip ${on ? "active" : ""}" data-dg-layer="${d.key}" ${busyAttr} style="padding:2px 7px; font-size:11px; border-color:${on ? d.color : "rgba(255,255,255,0.14)"}">
               ${d.symbol} ${d.label} (${cnt})
             </button>`;
           })
           .join("")}
+        ${
+          bossRunActive && floorBossPins.length > 0
+            ? `<button type="button" class="btn btn-ghost btn-sm" id="btn-basket-floor-bosses" style="padding:2px 8px; font-size:11px; border-color:rgba(255,90,110,0.55); color:#FDA4AF; margin-left:auto" title="현재 층의 보스 출현 지점을 다중 선택 바구니에 담아 최단 보스런 동선을 계산합니다">🧭 현재 층 보스 ${floorBossPins.length}곳 동선 담기</button>`
+            : ""
+        }
       </div>
     `
     : "";
@@ -494,16 +578,26 @@ export function renderQuestsAndMapView(root, ctx) {
   // Render crisp active dungeon floor tiles via SAME-ORIGIN CSP-safe local caching proxy (`/api/maps/.../tile/...`).
   // Note: Each floor tile already includes dimmed silhouettes of sibling floors, so stacking ghost tiles is unnecessary!
   let floorOverlayHtml = "";
+  let dungeonNoTileSource = false;
   if (activeFloor.is_dungeon) {
     const renderActiveFloor = (fl) => {
       if (fl.has_local_image && fl.local_image_url) {
         const [bx0, by0, bx1, by1] = fl.box_norm || [0, 0, 1, 1];
-        return `<img class="map-floor-tile" src="${esc(fl.local_image_url)}" alt="${esc(fl.name_ko)}" style="left:${(bx0 * 100).toFixed(2)}%; top:${(by0 * 100).toFixed(2)}%; width:${((bx1 - bx0) * 100).toFixed(2)}%; height:${((by1 - by0) * 100).toFixed(2)}%" draggable="false" />`;
+        return `<img class="map-floor-tile" data-tile-src="${esc(fl.local_image_url)}" src="${esc(fl.local_image_url)}" alt="${esc(fl.name_ko)}" style="left:${(bx0 * 100).toFixed(2)}%; top:${(by0 * 100).toFixed(2)}%; width:${((bx1 - bx0) * 100).toFixed(2)}%; height:${((by1 - by0) * 100).toFixed(2)}%" draggable="false" />`;
       }
       const ov = fl.tile_overlay;
-      if (!ov || !Array.isArray(ov.tiles) || !ov.tiles.length) return "";
+      if (!ov || !Array.isArray(ov.tiles) || !ov.tiles.length) {
+        dungeonNoTileSource = true;
+        return "";
+      }
       const grid = ov.grid || 16;
-      const cellPct = 100 / grid;
+      const [cx0, cy0, cw, ch] =
+        Array.isArray(ov.canvas_crop_4096) && ov.canvas_crop_4096.length === 4
+          ? ov.canvas_crop_4096.map(Number)
+          : [0, 0, 4096, 4096];
+      const tilePx = 4096 / grid;
+      const wPct = (tilePx / cw) * 100 + 0.08;
+      const hPct = (tilePx / ch) * 100 + 0.08;
       // Prefer same-origin caching proxy (100% CSP `img-src 'self'` compliant + 100% offline after first view!)
       const tpl = String(ov.proxy_url_template || ov.url_template || "");
       return ov.tiles
@@ -512,14 +606,16 @@ export function renderQuestsAndMapView(root, ctx) {
             .replace("{z}", String(ov.zoom ?? 4))
             .replace("{x}", String(tx))
             .replace("{y}", String(ty));
-          return `<img class="map-floor-tile" src="${esc(url)}" alt="" decoding="async" style="left:${(tx * cellPct).toFixed(4)}%; top:${(ty * cellPct).toFixed(4)}%; width:${(cellPct + 0.12).toFixed(4)}%; height:${(cellPct + 0.12).toFixed(4)}%" draggable="false" />`;
+          const leftPct = ((tx * tilePx - cx0) / cw) * 100;
+          const topPct = ((ty * tilePx - cy0) / ch) * 100;
+          return `<img class="map-floor-tile" data-tile-src="${esc(url)}" src="${esc(url)}" alt="" decoding="async" style="left:${leftPct.toFixed(4)}%; top:${topPct.toFixed(4)}%; width:${wPct.toFixed(4)}%; height:${hPct.toFixed(4)}%" draggable="false" />`;
         })
         .join("");
     };
     const activeTiles = renderActiveFloor(activeFloor);
     const cpts = Array.isArray(activeFloor.corridor_points) ? activeFloor.corridor_points : [];
     const svgFallback = cpts.length
-      ? `<svg class="map-floor-svg-fallback" viewBox="0 0 1000 1000" preserveAspectRatio="none">
+      ? `<svg class="map-floor-svg-fallback" viewBox="0 0 1000 1000" preserveAspectRatio="none" style="overflow:visible">
           ${cpts
             .map(
               ([cx, cy]) =>
@@ -531,24 +627,46 @@ export function renderQuestsAndMapView(root, ctx) {
     floorOverlayHtml = `<div class="map-floor-overlay-stack">${svgFallback}${activeTiles}</div>`;
   }
 
+  const floorTileStatusBannerHtml = activeFloor.is_dungeon
+    ? `<div id="map-tile-status-banner" class="${dungeonNoTileSource ? "" : "hidden"}" style="position:absolute; left:10px; right:10px; bottom:10px; z-index:26; padding:7px 10px; border-radius:8px; background:rgba(9,17,23,0.94); border:1px solid rgba(251,191,36,0.55); color:#FDE68A; font-size:11.5px; display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap">
+         <span id="map-tile-status-msg">${
+           dungeonNoTileSource
+             ? "지하 층 타일 원본 정보가 등록되지 않아 윤곽선과 핀 좌표만 표시합니다 (지상 지도 3종은 기본 내장됨)."
+             : "지하 층 고해상도 지도 타일을 불러오지 못했습니다 (오프라인 또는 외부 타일 응답 지연 · 핀 좌표는 정상 표시 중)."
+         }</span>
+         ${
+           dungeonNoTileSource
+             ? ""
+             : `<button type="button" class="btn btn-primary btn-sm" id="btn-retry-floor-tiles" style="padding:2px 8px; font-size:11px">↻ 타일 다시 불러오기</button>`
+         }
+       </div>`
+    : "";
+
   const floorQuickListHtml = activeFloor.is_dungeon
     ? (() => {
         const keyItems = floorDungeonPins.filter((p) =>
-          ["entrance", "key_spawn", "vault", "dungeon_quest"].includes(p.kind)
+          ["entrance", "key_spawn", "vault", "dungeon_quest", ...(bossRunActive ? ["boss_spawn"] : [])].includes(p.kind)
         );
         if (!keyItems.length) return "";
         const cachedN = activeFloor.tile_overlay?.cached_tiles ?? 0;
+        const verifiedN = activeFloor.tile_overlay?.verified_tiles ?? 0;
+        const existingN = activeFloor.tile_overlay?.existing_tile_files ?? cachedN;
+        const corruptN = activeFloor.tile_overlay?.corrupt_tiles ?? 0;
         const totalN = activeFloor.tile_overlay?.total_tiles ?? 0;
         const cacheTag =
           totalN > 0
-            ? cachedN >= totalN
-              ? `<span class="badge badge-essential" style="font-size:10px">오프라인 캐시 완료 (${cachedN}/${totalN})</span>`
-              : `<span class="badge badge-neutral" style="font-size:10px">고해상도 타일 자동 캐싱 중 (${cachedN}/${totalN})</span>`
+            ? corruptN > 0
+              ? `<span class="badge badge-quest" style="font-size:10px">손상 타일 ${corruptN}장 감지 (검증 ${verifiedN}/${totalN} · 파일 ${existingN}개)</span>`
+              : verifiedN >= totalN
+                ? `<span class="badge badge-essential" style="font-size:10px">오프라인 캐시 검증 (${verifiedN}/${totalN} · 파일 ${existingN}개)</span>`
+                : cachedN >= totalN
+                  ? `<span class="badge badge-essential" style="font-size:10px">오프라인 캐시 완료 (${cachedN}/${totalN} · 검증 ${verifiedN}장)</span>`
+                  : `<span class="badge badge-neutral" style="font-size:10px">고해상도 타일 자동 캐싱 중 (${cachedN}/${totalN} · 검증 ${verifiedN}장)</span>`
             : "";
         return `
           <div style="margin-top:10px; padding:8px 10px; border-radius:8px; background:rgba(251,191,36,0.06); border:1px solid rgba(251,191,36,0.28)">
             <div class="row-between" style="margin-bottom:6px; gap:6px; flex-wrap:wrap">
-              <span style="font-size:11.5px; font-weight:700; color:#FDE68A">🏰 ${esc(activeFloor.name_ko)} 주요 입구 · 열쇠 · 금고 (${keyItems.length}곳)</span>
+              <span style="font-size:11.5px; font-weight:700; color:#FDE68A">🏰 <span data-no-i18n="1">${esc(floorFullName(activeFloor))}</span> 주요 입구 · 열쇠 · 금고 (${keyItems.length}곳)</span>
               ${cacheTag}
             </div>
             <div class="chip-row" style="gap:5px; flex-wrap:wrap">
@@ -556,8 +674,8 @@ export function renderQuestsAndMapView(root, ctx) {
                 .map((dp) => {
                   const def = dgCatDefs.find((c) => c.key === dp.kind) || { symbol: "◆", color: "#FBBF24" };
                   const isSel = selDungeonPin && selDungeonPin.pin_id === dp.pin_id;
-                  return `<button type="button" class="chip ${isSel ? "active" : ""}" data-dg-pin-id="${esc(dp.pin_id)}" style="padding:2px 7px; font-size:11px; border-color:${def.color}66">
-                    <span>${def.symbol}</span> ${esc(dp.name_ko)}
+                  return `<button type="button" class="chip ${isSel ? "active" : ""}" data-dg-pin-id="${esc(dp.pin_id)}" data-no-i18n="1" style="padding:2px 7px; font-size:11px; border-color:${def.color}66">
+                    <span>${def.symbol}</span> ${esc(dgPinName(dp))}
                   </button>`;
                 })
                 .join("")}
@@ -571,11 +689,13 @@ export function renderQuestsAndMapView(root, ctx) {
     floors.length > 1
       ? `
       <div class="map-floor-floating-ctrl" id="map-floor-ctrl">
-        <select id="sel-map-floor" class="select-input" style="font-size:12px; padding:3px 8px; background:#091318; border-color:rgba(251,191,36,0.5); color:#FDE68A; font-weight:700">
+        <select id="sel-map-floor" class="select-input" data-no-i18n="1" style="font-size:12px; padding:3px 8px; background:#091318; border-color:rgba(251,191,36,0.5); color:#FDE68A; font-weight:700">
           ${floors
             .map((f) => {
-              const badge = f.key_spawn_count ? ` · 🔑${f.key_spawn_count}` : f.entrance_count ? ` · 🚪${f.entrance_count}` : "";
-              return `<option value="${esc(f.floor_id)}" ${f.floor_id === activeFloor.floor_id ? "selected" : ""}>${esc(f.name_ko)}${badge}</option>`;
+              const keyB = f.key_spawn_count ? ` · 🔑${f.key_spawn_count}` : f.entrance_count ? ` · 🚪${f.entrance_count}` : "";
+              const bossB = bossRunActive && f.boss_spawn_count ? ` · 💀${f.boss_spawn_count}` : "";
+              const badge = `${keyB}${bossB}`;
+              return `<option value="${esc(f.floor_id)}" ${f.floor_id === activeFloor.floor_id ? "selected" : ""}>${esc(floorFullName(f))}${badge}</option>`;
             })
             .join("")}
         </select>
@@ -591,13 +711,18 @@ export function renderQuestsAndMapView(root, ctx) {
   const tempBookmarkDots = tempBookmarks
     .map((tbm) => {
       const isSel = selTemp && selTemp.temp_id === tbm.temp_id;
+      const tFloor = tbm.floor_id || "surface";
+      const dimDiffFloor = tFloor !== activeFloor.floor_id ? "opacity:0.52;" : "";
+      const flObj = floors.find((f) => f.floor_id === tFloor);
+      const flTag = tFloor !== "surface" ? ` · ${floorShortName(flObj || { is_dungeon: true, name_ko: tFloor })}` : "";
+      const bearTxt = tbm.bearing_ko ? ` (${tbm.bearing_ko} ${tbm.bearing_deg}°)` : "";
       return `
         <button
           type="button"
           class="map-bookmark-dot map-temp-bookmark-dot ${isSel ? "selected" : ""}"
-          style="left:${(tbm.nx * 100).toFixed(2)}%; top:${(tbm.ny * 100).toFixed(2)}%; --bm-color:${esc(tbm.color_hex || "#FF4757")}; transform:translate(-50%,-50%) scale(${invScale.toFixed(3)})"
+          style="left:${(tbm.nx * 100).toFixed(2)}%; top:${(tbm.ny * 100).toFixed(2)}%; ${dimDiffFloor} --bm-color:${esc(tbm.color_hex || "#FF4757")}; transform:translate(-50%,-50%) scale(var(--map-pin-scale, 1))"
           data-temp-bm-id="${tbm.temp_id}"
-          title="[내 핑 · 임시] ${esc(tbm.label)} (${esc(tbm.bearing_ko)} ${tbm.bearing_deg}°)"
+          title="[내 핑 · 임시${esc(flTag)}] ${esc(tbm.label)}${esc(bearTxt)}"
         >${esc(tbm.symbol || "◈")}</button>
       `;
     })
@@ -607,7 +732,7 @@ export function renderQuestsAndMapView(root, ctx) {
     ? `
       <div
         class="map-player-dot"
-        style="left:${(playerPos.nx * 100).toFixed(2)}%; top:${(playerPos.ny * 100).toFixed(2)}%; transform:translate(-50%,-50%) scale(${invScale.toFixed(3)})"
+        style="left:${(playerPos.nx * 100).toFixed(2)}%; top:${(playerPos.ny * 100).toFixed(2)}%; transform:translate(-50%,-50%) scale(var(--map-pin-scale, 1))"
         title="최근 감지된 내 위치 (${playerPos.nx.toFixed(3)}, ${playerPos.ny.toFixed(3)})"
       >▲</div>
     `
@@ -628,14 +753,20 @@ export function renderQuestsAndMapView(root, ctx) {
 
   const bmModeBanner = state.bookmarkMode
     ? `
-      <div class="panel" style="margin-bottom:10px; padding:10px 12px; border-color:var(--accent); background:rgba(56,189,248,0.10)">
+      <div class="panel" style="margin-bottom:10px; padding:10px 12px; border-color:${state.bmDraft.category === "gathering" ? "#2DD4BF" : "var(--accent)"}; background:${state.bmDraft.category === "gathering" ? "rgba(45,212,191,0.10)" : "rgba(56,189,248,0.10)"}">
         <div class="row-between" style="margin-bottom:8px">
-          <span style="color:var(--accent); font-weight:700">
-            ${state.bookmarkMode.relocateId ? "★ 영구 북마크 위치 이동 — 지도를 클릭해 새 위치를 지정하세요" : "★ 영구 북마크 추가 — 정보를 입력하고 지도를 클릭해 찍으세요"}
+          <span style="color:${state.bmDraft.category === "gathering" ? "#2DD4BF" : "var(--accent)"}; font-weight:700">
+            ${
+              state.bookmarkMode.relocateId
+                ? "★ 영구 북마크 위치 이동 — 지도를 클릭해 새 위치를 지정하세요"
+                : state.bmDraft.category === "gathering"
+                  ? "❖ 내 채집 장소 직접 찍기 — 이름을 적고 지도를 클릭해 여러 군데 연속 추가하세요 (인게임 M 지도에 즉시 표시)"
+                  : "★ 영구 북마크 추가 — 정보를 입력하고 지도를 클릭해 찍으세요"
+            }
           </span>
-          <button type="button" class="btn btn-ghost btn-sm" id="btn-cancel-bm">취소</button>
+          <button type="button" class="btn btn-ghost btn-sm" id="btn-cancel-bm">완료 · 닫기</button>
         </div>
-        <div style="display:grid; grid-template-columns:130px 1fr; gap:6px; margin-bottom:6px">
+        <div style="display:grid; grid-template-columns:138px 1fr; gap:6px; margin-bottom:6px">
           <select id="bm-cat" class="select-input" style="font-size:12px">
             ${bmCats
               .map(
@@ -644,10 +775,17 @@ export function renderQuestsAndMapView(root, ctx) {
               )
               .join("")}
           </select>
-          <input id="bm-label" class="text-input" placeholder="북마크 이름 (예: 여관 부인, 열쇠 상자)" value="${esc(state.bmDraft.label)}" style="font-size:12px" />
+          <input id="bm-label" class="text-input" placeholder="${state.bmDraft.category === "gathering" ? "채집물 이름 (예: 라벤더 군락, 금광석 바위 · 비워두면 '내 채집 장소')" : "북마크 이름 (예: 여관 부인, 열쇠 상자)"}" value="${esc(state.bmDraft.label)}" style="font-size:12px" />
         </div>
-        <div style="display:flex; gap:8px; align-items:center">
-          <input id="bm-memo" class="text-input" placeholder="메모 (선택 · 예: 2층 금고 열쇠 필요)" value="${esc(state.bmDraft.memo)}" style="font-size:12px; flex:1" />
+        <div style="display:flex; gap:10px; align-items:center; flex-wrap:wrap">
+          <input id="bm-memo" class="text-input" placeholder="메모 (선택 · 예: 바위 뒤 2개 고정 스폰)" value="${esc(state.bmDraft.memo)}" style="font-size:12px; flex:1; min-width:160px" />
+          ${
+            !state.bookmarkMode.relocateId
+              ? `<label style="display:flex; align-items:center; gap:4px; font-size:11.5px; color:#2DD4BF; font-weight:700; white-space:nowrap; cursor:pointer">
+                   <input id="bm-continuous" type="checkbox" ${state.bmDraft.continuous ? "checked" : ""} /> 연속 찍기 유지
+                 </label>`
+              : ""
+          }
           <label class="muted" style="display:flex; align-items:center; gap:4px; font-size:11.5px; white-space:nowrap; cursor:pointer">
             <input id="bm-shared" type="checkbox" ${state.bmDraft.shared !== false ? "checked" : ""} /> 전 캐릭 공용
           </label>
@@ -673,8 +811,8 @@ export function renderQuestsAndMapView(root, ctx) {
       <div class="panel" style="margin-top:12px; border-color:#FBBF24">
         <div class="row-between" style="margin-bottom:6px; gap:6px; flex-wrap:wrap">
           <div>
-            <strong style="color:#FDE68A">${esc(selDungeonPin.name_ko)}</strong>
-            <div class="muted" style="font-size:12px">${esc(activeFloor.name_ko)} · 출처 ${esc(selDungeonPin.source || "MetaForge/Companion")}${selDungeonPin.required_key_ko ? ` · 필요 열쇠: ${esc(selDungeonPin.required_key_ko)}` : ""}</div>
+            <strong style="color:#FDE68A" data-no-i18n="1">${esc(dgPinName(selDungeonPin))}</strong>
+            <div class="muted" style="font-size:12px"><span data-no-i18n="1">${esc(floorFullName(activeFloor))}</span> · 출처 ${esc(selDungeonPin.source || "MetaForge/Companion")}${dgPinReqKey(selDungeonPin) ? ` · 필요 열쇠: <span data-no-i18n="1">${esc(dgPinReqKey(selDungeonPin))}</span>` : ""}</div>
           </div>
           <div class="chip-row" style="gap:5px; flex-wrap:wrap">
             <button type="button" class="btn btn-primary btn-sm" id="btn-dg-pin-temp">◈ HUD 임시 핑</button>
@@ -682,7 +820,7 @@ export function renderQuestsAndMapView(root, ctx) {
             <button type="button" class="btn btn-ghost btn-sm" id="btn-dg-pin-perm">★ 영구 북마크</button>
           </div>
         </div>
-        ${selDungeonPin.note_ko ? `<div style="font-size:12.5px; color:var(--text-1); margin-bottom:6px">${esc(selDungeonPin.note_ko)}</div>` : ""}
+        ${dgPinNote(selDungeonPin) ? `<div style="font-size:12.5px; color:var(--text-1); margin-bottom:6px" data-no-i18n="1">${esc(dgPinNote(selDungeonPin))}</div>` : ""}
         <div class="muted mono" style="font-size:11px">좌표 (${selDungeonPin.nx.toFixed(4)}, ${selDungeonPin.ny.toFixed(4)})${selDungeonPin.z != null ? ` · 고도 Z=${selDungeonPin.z}` : ""}</div>
       </div>
     `
@@ -717,12 +855,27 @@ export function renderQuestsAndMapView(root, ctx) {
       </div>
     `
     : selPin
-      ? `
+      ? (() => {
+          const spTitle = pickLangField(selPin, "title", curLang) || selPin.title || selPin.title_ko || "";
+          const spGiver = selPin.giver_display || pickLangField(selPin, "giver", curLang) || selPin.giver || "";
+          const spLandmark = pickLangField(selPin, "landmark", curLang) || selPin.landmark || selPin.landmark_ko || "";
+          const spSummary = pickLangField(selPin, "summary", curLang) || selPin.summary || selPin.summary_ko || "";
+          const spTip = (curLang === "ko" ? selPin.tip_ko || selPin.tip : selPin.tip || "") || "";
+          const spCad = selPin.is_repeatable
+            ? selPin.cadence_display || (selPin.cadence && selPin.cadence !== "탐험" ? selPin.cadence : "반복")
+            : curLang === "en"
+              ? "Story"
+              : curLang === "zh"
+                ? "主线"
+                : curLang === "ja"
+                  ? "ストーリー"
+                  : "스토리";
+          return `
       <div class="panel" style="margin-top:12px; border-color:${selPin.color_hex || (selPin.is_repeatable ? "#53B4FF" : "#53F291")}66">
         <div class="row-between" style="margin-bottom:6px">
           <div>
-            <strong><span style="color:${selPin.color_hex || (selPin.is_repeatable ? "#53B4FF" : "#53F291")}">[${esc(selPin.is_repeatable ? (selPin.cadence && selPin.cadence !== "탐험" ? selPin.cadence : "반복") : "스토리")}]</span> #${state.selectedPinIdx + 1} ${esc(selPin.title_ko)}</strong>
-            <div class="muted" style="font-size:12px">${esc(selPin.giver)}${selPin.chain_label ? ` · ${esc(selPin.chain_label)}` : ""} · ${esc(selPin.landmark_ko)}</div>
+            <strong><span style="color:${selPin.color_hex || (selPin.is_repeatable ? "#53B4FF" : "#53F291")}" data-no-i18n="1">[${esc(spCad)}]</span> #${state.selectedPinIdx + 1} <span data-no-i18n="1">${esc(spTitle)}</span></strong>
+            <div class="muted" style="font-size:12px" data-no-i18n="1">${esc(spGiver)}${selPin.chain_label ? ` · ${esc(selPin.chain_label)}` : ""} · ${esc(spLandmark)}</div>
           </div>
           <div class="chip-row" style="gap:6px">
             <button type="button" class="btn btn-primary btn-sm" id="btn-start-cal">핀 위치 보정</button>
@@ -733,22 +886,23 @@ export function renderQuestsAndMapView(root, ctx) {
             }
           </div>
         </div>
-        <div style="font-size:12.5px; color:var(--text-1); white-space:pre-line">${esc(selPin.summary_ko)}</div>
+        <div style="font-size:12.5px; color:var(--text-1); white-space:pre-line" data-no-i18n="1">${esc(spSummary)}</div>
         ${
-          selPin.tip_ko
-            ? `<div style="font-size:12px; line-height:1.45; margin-top:7px; color:#FDE68A; background:rgba(251,191,36,0.09); border-left:3px solid #FBBF24; padding:6px 9px; border-radius:4px">💡 <strong>실전 팁:</strong> ${esc(selPin.tip_ko)}</div>`
+          spTip
+            ? `<div style="font-size:12px; line-height:1.45; margin-top:7px; color:#FDE68A; background:rgba(251,191,36,0.09); border-left:3px solid #FBBF24; padding:6px 9px; border-radius:4px">💡 <strong>실전 팁:</strong> <span data-no-i18n="1">${esc(spTip)}</span></div>`
             : ""
         }
         ${
           selPin.stock_lines?.length
             ? `<div class="chip-row" style="margin-top:8px; gap:6px; flex-wrap:wrap">${selPin.stock_lines
-                .map((s) => `<span class="badge badge-neutral">${esc(s)}</span>`)
+                .map((s) => `<span class="badge badge-neutral" data-no-i18n="1">${esc(s)}</span>`)
                 .join("")}</div>`
             : ""
         }
         <div class="muted mono" style="margin-top:8px; font-size:11px">좌표 (${selPin.nx.toFixed(3)}, ${selPin.ny.toFixed(3)}) · ${esc(selPin.source_note)}</div>
       </div>
-    `
+    `;
+        })()
       : `<div class="muted" style="margin-top:10px">이 지도에 표시할 핀이 없습니다.</div>`;
 
   const bmListBar = bookmarks.length
@@ -791,9 +945,11 @@ export function renderQuestsAndMapView(root, ctx) {
     : "";
 
   const wrapModeCls = state.calibratingPin ? "calibrating" : (state.bookmarkMode || state.tempBookmarkMode) ? "bookmarking" : "";
+  const mapCrop4096 = floors.find((f) => Array.isArray(f.tile_overlay?.canvas_crop_4096) && f.tile_overlay.canvas_crop_4096.length === 4)?.tile_overlay?.canvas_crop_4096;
+  const wrapAspectStyle = mapCrop4096 ? `style="aspect-ratio:${Number(mapCrop4096[2])} / ${Number(mapCrop4096[3])}"` : "";
 
   root.innerHTML = `
-    <div class="toolbar" style="margin-bottom:12px; gap:8px; flex-wrap:wrap">
+    <div class="toolbar quest-map-toolbar" style="margin-bottom:12px; gap:8px; flex-wrap:wrap">
       <div class="chip-row" style="gap:6px; flex-wrap:wrap">
         <button type="button" class="chip ${state.questFilter === "CHAIN" ? "active" : ""}" data-qfilt="CHAIN">스토리 체인</button>
         <button type="button" class="chip ${state.questFilter === "ACTIVE" ? "active" : ""}" data-qfilt="ACTIVE">진행 중만</button>
@@ -811,6 +967,11 @@ export function renderQuestsAndMapView(root, ctx) {
             : ""
         }
         <button type="button" class="btn btn-ghost btn-sm" id="btn-undo-quest-batch" title="직전 퀘스트 리셋·동기화·상태 변경 되돌리기">↩ 되돌리기</button>
+        ${
+          hasMaps
+            ? `<button type="button" class="btn btn-ghost btn-sm map-single-col-jump" id="btn-jump-to-map-panel">🗺 지도로 바로 이동</button>`
+            : ""
+        }
       </div>
       <label class="muted" style="display:flex; align-items:center; gap:6px; cursor:pointer; margin-left:auto">
         <input id="chk-show-passed" type="checkbox" ${state.showPassedChain ? "checked" : ""} /> 완료·선행 퀘스트 펼치기
@@ -822,8 +983,8 @@ export function renderQuestsAndMapView(root, ctx) {
         ? `<div class="quest-map-split">
             <div>${leftHtml}</div>
             <div class="map-stage-panel">
-              <div class="panel">
-                <div class="row-between" style="margin-bottom:8px; gap:6px; flex-wrap:wrap">
+              <div class="panel map-main-panel">
+                <div class="row-between map-top-controls-row" style="margin-bottom:8px; gap:6px; flex-wrap:wrap">
                   <div class="chip-row" style="gap:6px">
                     ${mapTabs
                       .map(
@@ -832,8 +993,10 @@ export function renderQuestsAndMapView(root, ctx) {
                       )
                       .join("")}
                   </div>
-                  <div class="chip-row" style="gap:6px; align-items:center">
+                  <div class="chip-row" style="gap:6px; align-items:center; flex-wrap:wrap">
+                    <button type="button" class="btn ${bossRunActive ? "btn-primary" : "btn-ghost"} btn-sm" id="btn-toggle-boss-run" ${state._bossSaveInFlight ? "disabled" : ""} style="${bossRunActive ? "background:rgba(255,90,110,0.22); border-color:#FF5A6E; color:#FECDD3; font-weight:800" : "border-color:rgba(255,90,110,0.58); color:#FF5A6E; font-weight:700"}" title="HUNGER Companion 기준 지상·지하 보스 스폰 지점을 웹 지도와 인게임 M 지도에 동시 표시 (인게임 Alt+G 지원)">💀 보스런${floorBossPins.length > 0 ? ` (${floorBossPins.length})` : ""}</button>
                     <button type="button" class="btn btn-ghost btn-sm" id="btn-add-temp-bm" style="border-color:#FF475788; color:#FF4757">+ 내 핑 (임시)</button>
+                    <button type="button" class="btn btn-ghost btn-sm" id="btn-add-gather-bm" style="border-color:rgba(45,212,191,0.6); color:#2DD4BF; font-weight:700" title="내가 발견한 채집 장소·자원 위치를 연속 클릭으로 여러 곳 찍어 인게임 M 지도에 표시">❖ 채집 장소 찍기</button>
                     <button type="button" class="btn btn-primary btn-sm" id="btn-add-bm">+ 영구 북마크</button>
                     <button type="button" class="btn btn-ghost btn-sm" id="btn-zoom-out" title="축소">−</button>
                     <span class="mono muted" id="map-zoom-pct" style="font-size:11.5px; min-width:38px; text-align:center">${Math.round(mv.zoom * 100)}%</span>
@@ -841,14 +1004,14 @@ export function renderQuestsAndMapView(root, ctx) {
                     <button type="button" class="btn btn-ghost btn-sm" id="btn-zoom-reset" title="원본 배율">100%</button>
                   </div>
                 </div>
-                <div class="muted" style="font-size:11px; margin-bottom:7px">
-                  <span style="color:#53F291">● 스토리</span> · <span style="color:#53B4FF">● 반복</span> · <span style="color:#FF4757">● 내 핑</span> · <span style="color:#FF4D6D">▲ 내 위치</span> · 호버 삭제(Del/Alt+X)
+                <div class="muted map-legend-bar" style="font-size:11px; margin-bottom:7px">
+                  <span style="color:#53F291">● 스토리</span> · <span style="color:#53B4FF">● 반복</span> · <span style="color:#FF4757">● 내 핑</span> · <span style="color:#FF5A6E">💀 보스 스폰</span> · <span style="color:#2DD4BF">❖ 채집·노드 (인게임 Alt+G / Alt+Shift+B)</span> · <span style="color:#FF4D6D">▲ 내 위치</span> · 호버 삭제(Del/Alt+X)
                 </div>
                 ${dungeonBarHtml}
                 <details class="map-controls-fold" id="map-controls-fold" ${filtersAutoOpen ? "open" : ""}>
-                  <summary>
-                    <span>🔍 아이템 파밍 검색 · 던전/MetaForge 레이어 필터</span>
-                    <span class="muted mono" style="font-size:10.5px">${mapFiltersActiveCnt > 0 ? `활성 ${mapFiltersActiveCnt}` : "펼치기 ▾"}</span>
+                  <summary id="map-controls-fold-summary">
+                    <span>🌿 인게임 M 지도 채집·파밍 노드 · 아이템 검색 · 던전 레이어</span>
+                    <span class="muted mono" style="font-size:10.5px">${mapFiltersActiveCnt > 0 ? `활성 ${mapFiltersActiveCnt}` : "접기/펼치기 ▾"}</span>
                   </summary>
                   ${dungeonMarkerRowHtml}
                   ${mfLayerBar}
@@ -858,9 +1021,10 @@ export function renderQuestsAndMapView(root, ctx) {
                 ${calBanner}
                 ${bmModeBanner}
                 ${tempModeBanner}
-                <div class="map-canvas-wrap ${wrapModeCls}" id="map-canvas-wrap">
+                <div class="map-canvas-wrap ${wrapModeCls}" id="map-canvas-wrap" ${wrapAspectStyle}>
                   ${floorDropdownHtml}
-                  <div class="map-zoom-stage" id="map-zoom-stage" style="transform:translate(${mv.tx}px, ${mv.ty}px) scale(${mv.zoom})">
+                  ${floorTileStatusBannerHtml}
+                  <div class="map-zoom-stage" id="map-zoom-stage" style="transform:translate(${mv.tx}px, ${mv.ty}px) scale(${mv.zoom}); --map-pin-scale:${invScale.toFixed(3)}">
                     ${
                       md?.image_url
                         ? `<img class="map-canvas-img ${activeFloor.is_dungeon ? "dimmed-for-dungeon" : ""}" src="${esc(md.image_url)}" alt="${esc(md.name_ko)}" draggable="false" />`
@@ -894,8 +1058,84 @@ export function renderQuestsAndMapView(root, ctx) {
     maxPct: 65,
     breakpointPx: 1080,
   });
-  root.querySelector("#map-controls-fold")?.addEventListener("toggle", (e) => {
-    state.mapFiltersFoldOpen = Boolean(e.currentTarget?.open);
+  const foldEl = root.querySelector("#map-controls-fold");
+  const foldSummaryEl = root.querySelector("#map-controls-fold-summary");
+  const mapImgEl = root.querySelector("img.map-canvas-img");
+
+  // Scroll-position-invariant (`scrollTop = 0` reference) intersection measurement of visible map height (`P1-6`):
+  // - Evaluated ONLY on initial layout, map image load, and window/panel resize when `mapFiltersUserFoldChoice` is unset.
+  // - Measures in the `open` state synchronously and caches by `(vpW, vpH, stageW)` so auto-folding NEVER re-opens or oscillates!
+  const evaluateAutoMapFoldAtScrollZero = (forceMeasure = false) => {
+    if (!foldEl || typeof window === "undefined") return;
+    if (typeof state.mapFiltersUserFoldChoice === "boolean") {
+      if (Boolean(foldEl.open) !== state.mapFiltersUserFoldChoice) {
+        foldEl.open = state.mapFiltersUserFoldChoice;
+      }
+      return;
+    }
+    const targetEl = mapImgEl && mapImgEl.getBoundingClientRect().height > 0
+      ? mapImgEl
+      : root.querySelector("#map-canvas-wrap");
+    if (!targetEl) return;
+    const stagePanelW = Math.round(root.querySelector(".map-stage-panel")?.clientWidth || 0);
+    const vpW = Math.round(window.innerWidth || 0);
+    const vpH = Math.round(window.innerHeight || 0);
+    const imgReady = Boolean(mapImgEl && mapImgEl.complete && mapImgEl.naturalWidth > 0);
+    const layoutKey = `${vpW}x${vpH}:${stagePanelW}:${imgReady ? 1 : 0}`;
+    if (!forceMeasure && state._mapFiltersAutoLayoutKey === layoutKey && typeof state.mapFiltersAutoFoldOpen === "boolean") {
+      if (Boolean(foldEl.open) !== state.mapFiltersAutoFoldOpen) {
+        foldEl.open = state.mapFiltersAutoFoldOpen;
+      }
+      return;
+    }
+
+    // Measure visible height with `#map-controls-fold` OPEN compensated to `scrollTop = 0` across all scrollable ancestors
+    foldEl.open = true;
+    let totalScrollOffset = 0;
+    for (let anc = targetEl.parentElement; anc; anc = anc.parentElement) {
+      const oy = window.getComputedStyle(anc).overflowY;
+      if (["auto", "scroll"].includes(oy)) {
+        totalScrollOffset += anc.scrollTop || 0;
+      }
+    }
+    totalScrollOffset += window.scrollY || document.documentElement?.scrollTop || 0;
+
+    const r = targetEl.getBoundingClientRect();
+    let visTop = Math.max(r.top + totalScrollOffset, 0);
+    let visBottom = Math.min(r.bottom + totalScrollOffset, vpH);
+    let remScroll = totalScrollOffset - (window.scrollY || document.documentElement?.scrollTop || 0);
+    for (let p = targetEl.parentElement; p; p = p.parentElement) {
+      const oy = window.getComputedStyle(p).overflowY;
+      if (["auto", "scroll"].includes(oy)) {
+        remScroll -= p.scrollTop || 0;
+      }
+      if (["hidden", "auto", "scroll", "clip"].includes(oy)) {
+        const ar = p.getBoundingClientRect();
+        visTop = Math.max(visTop, ar.top + Math.max(0, remScroll));
+        visBottom = Math.min(visBottom, ar.bottom + Math.max(0, remScroll));
+      }
+    }
+    const openVisiblePx = Math.max(0, visBottom - visTop);
+    const autoOpen = openVisiblePx >= 240;
+    foldEl.open = autoOpen;
+    state.mapFiltersAutoFoldOpen = autoOpen;
+    state._mapFiltersAutoLayoutKey = layoutKey;
+  };
+
+  evaluateAutoMapFoldAtScrollZero(false);
+  if (mapImgEl && !(mapImgEl.complete && mapImgEl.naturalWidth > 0)) {
+    mapImgEl.addEventListener("load", () => evaluateAutoMapFoldAtScrollZero(true), { once: true });
+  }
+
+  foldSummaryEl?.addEventListener("click", () => {
+    window.requestAnimationFrame(() => {
+      if (foldEl) {
+        state.mapFiltersUserFoldChoice = Boolean(foldEl.open);
+      }
+    });
+  });
+  root.querySelector("#btn-jump-to-map-panel")?.addEventListener("click", () => {
+    root.querySelector("#map-canvas-wrap")?.scrollIntoView({ behavior: "smooth", block: "center" });
   });
   root.querySelectorAll("[data-qfilt]").forEach((btn) => {
     btn.addEventListener("click", () => {
@@ -911,7 +1151,7 @@ export function renderQuestsAndMapView(root, ctx) {
     sel.addEventListener("change", async () => {
       try {
         await api.updateQuestStatus(sel.dataset.questState, sel.value);
-        toast("퀘스트 상태를 변경했습니다.");
+        toast(t("quests.status_updated"));
         await loadCoreState();
         await loadCurrentViewData();
         renderView();
@@ -929,7 +1169,7 @@ export function renderQuestsAndMapView(root, ctx) {
           quest_keys: [qk],
           expected_profile_id: state.activeProfileId,
         });
-        toast(res.message || "퀘스트를 초기화했습니다.");
+        toast(res.message || t("quests.reset_done"));
         await loadCoreState();
         await loadCurrentViewData();
         renderView();
@@ -1007,8 +1247,9 @@ export function renderQuestsAndMapView(root, ctx) {
     const cy = (by0 + by1) * 0.5;
     const w = wrapElLocal.clientWidth || 560;
     const h = wrapElLocal.clientHeight || 560;
+    const maxTy = by0 < 0 ? Math.ceil((-by0 + 0.06) * h * z) : 0;
     const tx = Math.min(0, Math.max(w - w * z, w * 0.5 - cx * w * z));
-    const ty = Math.min(0, Math.max(h - h * z, h * 0.5 - cy * h * z));
+    const ty = Math.min(maxTy, Math.max(h - h * z, h * 0.5 - cy * h * z));
     state.mapView = { zoom: z, tx, ty };
   };
 
@@ -1030,20 +1271,119 @@ export function renderQuestsAndMapView(root, ctx) {
     state.showSurfacePinsOnDungeon = !state.showSurfacePinsOnDungeon;
     renderView();
   });
-  // CSP-safe error handler for floor tile images (never use inline onerror=!)
-  root.querySelectorAll(".map-floor-tile").forEach((img) => {
+  // CSP-safe error & offline status handler for underground floor tile images (never use inline onerror=!)
+  const tileImgs = Array.from(root.querySelectorAll(".map-floor-tile"));
+  const tileBanner = root.querySelector("#map-tile-status-banner");
+  const tileBannerMsg = root.querySelector("#map-tile-status-msg");
+  const tileRetryBtn = root.querySelector("#btn-retry-floor-tiles");
+  let pendingRetryCount = 0;
+  tileBanner?.addEventListener("click", (e) => e.stopPropagation());
+  tileBanner?.addEventListener("mousedown", (e) => e.stopPropagation());
+  const updateTileBannerState = () => {
+    if (!tileBanner || !tileImgs.length) return;
+    const failed = tileImgs.filter((im) => im.dataset.tileFailed === "1").length;
+    if (tileRetryBtn) {
+      tileRetryBtn.disabled = pendingRetryCount > 0 || failed === 0;
+    }
+    if (failed > 0) {
+      tileBanner.classList.remove("hidden");
+      if (tileBannerMsg) {
+        tileBannerMsg.textContent = t("quests.tile_failed", {
+          failed,
+          total: tileImgs.length,
+        });
+      }
+    } else if (pendingRetryCount === 0) {
+      tileBanner.classList.add("hidden");
+    }
+  };
+  tileImgs.forEach((img) => {
     img.addEventListener("error", () => {
+      if (img.dataset.tileRetrying === "1") {
+        delete img.dataset.tileRetrying;
+        pendingRetryCount = Math.max(0, pendingRetryCount - 1);
+      }
+      img.dataset.tileFailed = "1";
       img.style.display = "none";
+      updateTileBannerState();
     });
+    img.addEventListener("load", () => {
+      if (img.dataset.tileRetrying === "1") {
+        delete img.dataset.tileRetrying;
+        pendingRetryCount = Math.max(0, pendingRetryCount - 1);
+      }
+      if (img.dataset.tileFailed === "1") {
+        delete img.dataset.tileFailed;
+      }
+      img.style.display = "";
+      updateTileBannerState();
+    });
+  });
+  tileRetryBtn?.addEventListener("click", (e) => {
+    e.stopPropagation();
+    if (pendingRetryCount > 0) return;
+    const failedImgs = tileImgs.filter((im) => im.dataset.tileFailed === "1");
+    if (!failedImgs.length) return;
+    const nonce = Date.now();
+    pendingRetryCount = failedImgs.length;
+    if (tileRetryBtn) tileRetryBtn.disabled = true;
+    failedImgs.forEach((img) => {
+      const baseSrc = img.dataset.tileSrc || img.getAttribute("src") || "";
+      if (!baseSrc) {
+        pendingRetryCount = Math.max(0, pendingRetryCount - 1);
+        return;
+      }
+      delete img.dataset.tileFailed;
+      img.dataset.tileRetrying = "1";
+      img.style.display = "";
+      const cleanBase = baseSrc.replace(/([?&])retry=[^&]*/g, "").replace(/[?&]$/, "");
+      const sep = cleanBase.includes("?") ? "&" : "?";
+      img.src = `${cleanBase}${sep}retry=${nonce}`;
+    });
+    updateTileBannerState();
   });
   root.querySelector("#btn-focus-dungeon")?.addEventListener("click", (e) => {
     e.stopPropagation();
     focusFloorBox(activeFloor);
     renderView();
   });
+  root.querySelector("#btn-toggle-boss-run")?.addEventListener("click", async () => {
+    await applyConfirmedBossRunState(ctx, !bossRunActive);
+  });
+  root.querySelector("#btn-basket-floor-bosses")?.addEventListener("click", () => {
+    let addedCnt = 0;
+    for (const dp of floorBossPins) {
+      const key = `dg:${dp.pin_id}`;
+      const exists = (state.selectedMapNodes || []).some((n) => n.key === key && n.map_id === state.selectedMapId);
+      if (!exists) {
+        toggleSelectedMapNode(state, {
+          key,
+          map_id: state.selectedMapId,
+          floor_id: dp.floor_id,
+          nx: dp.nx,
+          ny: dp.ny,
+          label: dp.name_ko.slice(0, 22),
+          category: "item",
+          memo: dp.note_ko || "",
+          color: "#FF5A6E",
+        });
+        addedCnt += 1;
+      }
+    }
+    toast(
+      addedCnt > 0
+        ? `현재 층 보스 ${addedCnt}곳을 선택 바구니에 담았습니다! [최단 동선 계산]으로 보스런 루트를 만들 수 있습니다.`
+        : "현재 층의 모든 보스 지점이 이미 선택 바구니에 담겨 있습니다."
+    );
+    renderView();
+  });
   root.querySelectorAll("[data-dg-layer]").forEach((btn) => {
-    btn.addEventListener("click", () => {
+    btn.addEventListener("click", async () => {
       const k = btn.dataset.dgLayer;
+      if (k === "boss_spawn") {
+        await applyConfirmedBossRunState(ctx, !bossRunActive);
+        return;
+      }
       state.dungeonLayers[k] = !state.dungeonLayers[k];
       renderView();
     });
@@ -1082,6 +1422,7 @@ export function renderQuestsAndMapView(root, ctx) {
     try {
       const res = await api.saveTempMapBookmark({
         map_id: state.selectedMapId,
+        floor_id: selDungeonPin.floor_id || activeFloor.floor_id || "surface",
         nx: selDungeonPin.nx,
         ny: selDungeonPin.ny,
         label: selDungeonPin.name_ko.slice(0, 22),
@@ -1098,7 +1439,7 @@ export function renderQuestsAndMapView(root, ctx) {
     const added = toggleSelectedMapNode(state, {
       key: `dg:${selDungeonPin.pin_id}`,
       map_id: state.selectedMapId,
-      floor_id: selDungeonPin.floor_id,
+      floor_id: selDungeonPin.floor_id || activeFloor.floor_id || "surface",
       nx: selDungeonPin.nx,
       ny: selDungeonPin.ny,
       label: selDungeonPin.name_ko.slice(0, 22),
@@ -1111,9 +1452,18 @@ export function renderQuestsAndMapView(root, ctx) {
   });
   root.querySelector("#btn-dg-pin-perm")?.addEventListener("click", async () => {
     if (!selDungeonPin) return;
+    const pinFloor = selDungeonPin.floor_id || activeFloor.floor_id || "surface";
+    if (pinFloor !== "surface") {
+      toast(
+        "영구 북마크는 지상(surface) 지점만 저장할 수 있습니다. 지하 지점은 [◈ HUD 임시 핑] 또는 [🧺 다중 선택 담기]를 사용해 주세요.",
+        "err"
+      );
+      return;
+    }
     try {
       const res = await api.saveMapBookmark({
         map_id: state.selectedMapId,
+        floor_id: pinFloor,
         nx: selDungeonPin.nx,
         ny: selDungeonPin.ny,
         label: selDungeonPin.name_ko.slice(0, 24),
@@ -1208,22 +1558,63 @@ export function renderQuestsAndMapView(root, ctx) {
     const l = root.querySelector("#bm-label");
     const m = root.querySelector("#bm-memo");
     const s = root.querySelector("#bm-shared");
+    const cont = root.querySelector("#bm-continuous");
     if (c) state.bmDraft.category = c.value;
     if (l) state.bmDraft.label = l.value;
     if (m) state.bmDraft.memo = m.value;
     if (s) state.bmDraft.shared = Boolean(s.checked);
+    if (cont) state.bmDraft.continuous = Boolean(cont.checked);
   };
-  root.querySelector("#bm-cat")?.addEventListener("change", syncBmDraft);
+  root.querySelector("#bm-cat")?.addEventListener("change", () => {
+    syncBmDraft();
+    renderView();
+  });
   root.querySelector("#bm-label")?.addEventListener("input", syncBmDraft);
   root.querySelector("#bm-memo")?.addEventListener("input", syncBmDraft);
   root.querySelector("#bm-shared")?.addEventListener("change", syncBmDraft);
+  root.querySelector("#bm-continuous")?.addEventListener("change", syncBmDraft);
 
-  root.querySelector("#btn-add-bm")?.addEventListener("click", () => {
+  root.querySelector("#btn-add-gather-bm")?.addEventListener("click", () => {
+    if (activeFloor.is_dungeon) {
+      toast(
+        "영구 채집 북마크는 지상(surface) 지도에서만 저장할 수 있습니다. 지하 층은 [+ 내 핑 (임시)]을 사용해 주세요.",
+        "err"
+      );
+      return;
+    }
     state.calibratingPin = null;
     state.tempBookmarkMode = false;
-    if (state.bookmarkMode && !state.bookmarkMode.relocateId) {
+    if (
+      state.bookmarkMode &&
+      !state.bookmarkMode.relocateId &&
+      state.bmDraft.category === "gathering"
+    ) {
       state.bookmarkMode = null;
     } else {
+      state.bmDraft.category = "gathering";
+      state.bmDraft.continuous = true;
+      state.bookmarkMode = { map_id: state.selectedMapId, relocateId: null };
+    }
+    renderView();
+  });
+  root.querySelector("#btn-add-bm")?.addEventListener("click", () => {
+    if (activeFloor.is_dungeon) {
+      toast(
+        "영구 북마크는 지상(surface) 지도에서만 저장할 수 있습니다. 지하 층은 [+ 내 핑 (임시)]을 사용해 주세요.",
+        "err"
+      );
+      return;
+    }
+    state.calibratingPin = null;
+    state.tempBookmarkMode = false;
+    if (
+      state.bookmarkMode &&
+      !state.bookmarkMode.relocateId &&
+      state.bmDraft.category !== "gathering"
+    ) {
+      state.bookmarkMode = null;
+    } else {
+      if (state.bmDraft.category === "gathering") state.bmDraft.category = "bookmark";
       state.bookmarkMode = { map_id: state.selectedMapId, relocateId: null };
     }
     renderView();
@@ -1297,23 +1688,34 @@ export function renderQuestsAndMapView(root, ctx) {
   // Interactive Zoom & Pan on Web map
   const wrapEl = root.querySelector("#map-canvas-wrap");
   const stageEl = root.querySelector("#map-zoom-stage");
+  if (wrapEl && mapImgEl) {
+    const syncNaturalAspect = () => {
+      if (mapImgEl.naturalWidth > 0 && mapImgEl.naturalHeight > 0) {
+        wrapEl.style.aspectRatio = `${mapImgEl.naturalWidth} / ${mapImgEl.naturalHeight}`;
+      }
+    };
+    if (mapImgEl.complete) syncNaturalAspect();
+    else mapImgEl.addEventListener("load", syncNaturalAspect, { once: true });
+  }
+  const minFloorY =
+    activeFloor?.is_dungeon && Array.isArray(activeFloor?.box_norm)
+      ? Math.min(0, Number(activeFloor.box_norm[1]) || 0)
+      : 0;
   const applyTransform = () => {
     if (!wrapEl || !stageEl) return;
     const w = wrapEl.clientWidth || 1;
     const h = wrapEl.clientHeight || 1;
     const maxTx = 0;
     const minTx = Math.min(0, w - w * mv.zoom);
-    const maxTy = 0;
+    const maxTy = minFloorY < 0 ? Math.ceil((-minFloorY + 0.06) * h * mv.zoom) : 0;
     const minTy = Math.min(0, h - h * mv.zoom);
     mv.tx = Math.max(minTx, Math.min(maxTx, mv.tx));
     mv.ty = Math.max(minTy, Math.min(maxTy, mv.ty));
     stageEl.style.transform = `translate(${mv.tx.toFixed(1)}px, ${mv.ty.toFixed(1)}px) scale(${mv.zoom.toFixed(3)})`;
+    const isc = (1 / Math.max(1, Math.pow(mv.zoom, 0.65))).toFixed(3);
+    stageEl.style.setProperty("--map-pin-scale", isc);
     const zLbl = root.querySelector("#map-zoom-pct");
     if (zLbl) zLbl.textContent = `${Math.round(mv.zoom * 100)}%`;
-    const isc = (1 / Math.max(1, Math.sqrt(mv.zoom))).toFixed(3);
-    stageEl.querySelectorAll(".map-pin-dot, .map-bookmark-dot, .map-player-dot, .map-mf-dot, .map-dungeon-pin, .map-loot-spawn-dot").forEach((el) => {
-      el.style.transform = `translate(-50%,-50%) scale(${isc})`;
-    });
   };
   const setZoomAround = (nextZoom, clientX, clientY) => {
     if (!wrapEl) return;
@@ -1349,6 +1751,14 @@ export function renderQuestsAndMapView(root, ctx) {
   let draggedDist = 0;
   let lastX = 0;
   let lastY = 0;
+  let panRafId = 0;
+  const scheduleTransform = () => {
+    if (panRafId) return;
+    panRafId = window.requestAnimationFrame(() => {
+      panRafId = 0;
+      applyTransform();
+    });
+  };
   wrapEl?.addEventListener(
     "wheel",
     (e) => {
@@ -1377,7 +1787,7 @@ export function renderQuestsAndMapView(root, ctx) {
       lastY = e.clientY;
       mv.tx += dx;
       mv.ty += dy;
-      applyTransform();
+      scheduleTransform();
     },
     { signal: dragAbort.signal }
   );
@@ -1385,6 +1795,15 @@ export function renderQuestsAndMapView(root, ctx) {
     "mouseup",
     () => {
       dragging = false;
+    },
+    { signal: dragAbort.signal }
+  );
+  window.addEventListener(
+    "resize",
+    () => {
+      if (foldEl && typeof state.mapFiltersUserFoldChoice !== "boolean") {
+        evaluateAutoMapFoldAtScrollZero(false);
+      }
     },
     { signal: dragAbort.signal }
   );
@@ -1397,8 +1816,9 @@ export function renderQuestsAndMapView(root, ctx) {
     }
     if (!state.calibratingPin && !state.bookmarkMode && !state.tempBookmarkMode) return;
     const rect = (stageEl || wrapEl).getBoundingClientRect();
+    const minClickY = minFloorY < 0 ? minFloorY - 0.015 : 0.01;
     const nx = Math.max(0.01, Math.min(0.99, (e.clientX - rect.left) / rect.width));
-    const ny = Math.max(0.01, Math.min(0.99, (e.clientY - rect.top) / rect.height));
+    const ny = Math.max(minClickY, Math.min(0.99, (e.clientY - rect.top) / rect.height));
 
     if (state.tempBookmarkMode) {
       const lbl = (root.querySelector("#temp-bm-label")?.value || state.tempBmLabel || "").trim();
@@ -1407,6 +1827,7 @@ export function renderQuestsAndMapView(root, ctx) {
       try {
         const res = await api.saveTempMapBookmark({
           map_id: state.selectedMapId,
+          floor_id: activeFloor.floor_id || "surface",
           nx: Number(nx.toFixed(4)),
           ny: Number(ny.toFixed(4)),
           label: lbl,
@@ -1446,11 +1867,15 @@ export function renderQuestsAndMapView(root, ctx) {
     if (state.bookmarkMode) {
       syncBmDraft();
       const mode = state.bookmarkMode;
-      state.bookmarkMode = null;
+      const keepOpen = !mode.relocateId && Boolean(state.bmDraft.continuous);
+      if (!keepOpen) {
+        state.bookmarkMode = null;
+      }
       try {
         const res = await api.saveMapBookmark({
           bookmark_id: mode.relocateId || undefined,
           map_id: mode.map_id,
+          floor_id: activeFloor.floor_id || "surface",
           nx: Number(nx.toFixed(4)),
           ny: Number(ny.toFixed(4)),
           label: state.bmDraft.label,
@@ -1459,12 +1884,16 @@ export function renderQuestsAndMapView(root, ctx) {
           shared: state.bmDraft.shared !== false,
         });
         state.mapData = res.map;
-        state.selectedBookmarkId = res.bookmark?.bookmark_id || null;
-        if (!mode.relocateId) {
+        state.selectedBookmarkId = res.bookmark?.bookmark_id || res.bookmark_id || null;
+        if (!mode.relocateId && !keepOpen) {
           state.bmDraft.label = "";
           state.bmDraft.memo = "";
         }
-        toast(res.message);
+        toast(
+          keepOpen
+            ? `${res.message || "채집 장소를 저장했습니다."} (연속 찍기 중 · 지도를 계속 클릭해 추가하세요)`
+            : res.message || "영구 북마크를 저장했습니다."
+        );
         renderView();
       } catch (err) {
         toast(err.message, "err");

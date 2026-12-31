@@ -80,37 +80,47 @@ export function renderBriefingView(root, ctx) {
         .map(
           (q) => {
             const isRep =
+              ["daily", "weekly", "monthly", "repeatable"].includes(q.cadence_code || "") ||
               q.cadence === "일간" ||
               q.cadence === "주간" ||
               q.cadence === "월간" ||
               String(q.quest_id || "").startsWith("[일간]") ||
               String(q.quest_id || "").startsWith("[주간]") ||
               String(q.quest_id || "").startsWith("[월간]");
-            const cadTag = q.cadence && q.cadence !== "메인"
-              ? `<span class="badge ${isRep ? "badge-valuable" : "badge-neutral"}" style="margin-right:6px">${esc(q.cadence)}</span>`
+            const cadDisp =
+              q.cadence_code !== "story" && q.cadence && q.cadence !== "메인" && q.cadence !== "Story"
+                ? q.cadence_display || q.cadence
+                : "";
+            const cadTag = cadDisp
+              ? `<span class="badge ${isRep ? "badge-valuable" : "badge-neutral"}" style="margin-right:6px" data-no-i18n="1">${esc(cadDisp)}</span>`
               : "";
+            const qTitle = q.title || q.title_ko || "";
+            const qGiver = q.giver_display || q.giver || "";
+            const qLandmark = q.landmark || q.landmark_ko || "";
+            const qSummary = q.summary || q.summary_ko || "";
+            const qTip = (curLang === "ko" ? q.tip_ko || q.tip : q.tip || q.tip_ko) || "";
             return `
           <div class="chain-step-row is-active" style="flex-direction:column; align-items:stretch; gap:6px; padding:12px">
             <div class="row-between" style="gap:8px; flex-wrap:wrap">
               <div>
-                <div style="font-weight:800; font-size:14.5px">${cadTag}${esc(q.title_ko)}</div>
-                <div class="muted">${esc(q.giver)}${q.chain_label ? ` · ${esc(q.chain_label)}` : ""} · ${esc(q.landmark_ko)}</div>
+                <div style="font-weight:800; font-size:14.5px">${cadTag}<span data-no-i18n="1">${esc(qTitle)}</span></div>
+                <div class="muted" data-no-i18n="1">${esc(qGiver)}${q.chain_label ? ` · ${esc(q.chain_label)}` : ""} · ${esc(qLandmark)}</div>
               </div>
               <div class="chip-row" style="gap:6px">
                 <button type="button" class="btn btn-ghost btn-sm" data-brief-reset-quest="${esc(q.quest_id)}" style="color:#FB7185">${esc(t("brief.unpin"))}</button>
                 <button type="button" class="btn btn-ghost btn-sm" data-goto-map="${curMap.map_id}" data-focus-quest="${esc(q.quest_id)}" data-focus-pin="${esc(q.pin_id || "")}">${esc(t("brief.view_pin"))}</button>
               </div>
             </div>
-            <div class="muted" style="white-space:pre-line; font-size:12.5px; color:var(--text-1)">${esc(q.summary_ko)}</div>
+            <div class="muted" style="white-space:pre-line; font-size:12.5px; color:var(--text-1)" data-no-i18n="1">${esc(qSummary)}</div>
             ${
-              q.tip_ko
-                ? `<div style="font-size:12px; line-height:1.45; color:#FDE68A; background:rgba(251,191,36,0.09); border-left:3px solid #FBBF24; padding:6px 9px; border-radius:4px">💡 <strong>${esc(t("brief.tip_label"))}</strong> ${esc(q.tip_ko)}</div>`
+              qTip
+                ? `<div style="font-size:12px; line-height:1.45; color:#FDE68A; background:rgba(251,191,36,0.09); border-left:3px solid #FBBF24; padding:6px 9px; border-radius:4px">💡 <strong>${esc(t("brief.tip_label"))}</strong> <span data-no-i18n="1">${esc(qTip)}</span></div>`
                 : ""
             }
             ${
               q.stock_lines?.length
                 ? `<div class="chip-row" style="gap:6px; flex-wrap:wrap">${q.stock_lines
-                    .map((line) => `<span class="badge badge-neutral">${esc(line)}</span>`)
+                    .map((line) => `<span class="badge badge-neutral" data-no-i18n="1">${esc(line)}</span>`)
                     .join("")}</div>`
                 : ""
             }

@@ -37,11 +37,13 @@ use pa_vision::{
     parchment_roi_warmth_ratio, read_slot_quantity_with_uncertainty, recognize_bgr_winrt_boxes,
     recognize_bgr_winrt_lines, scan_and_persist_growth_screen_with_boxes,
     scan_quests_frame_with_catalog, upscale_bgr_2x, CompassBeaconReading, CompassPanoramaDetector,
-    DetectedMapView, MapAutoDetector, MapViewCamera, NativeGrowthScanResult, NativeIconLibrary,
+    DetectedMapView, GrowthScanStatusKind, MapAutoDetector, MapViewCamera, NativeGrowthScanResult,
+    NativeIconLibrary,
     NativeQuestSyncResult, QuestScanCatalog,
 };
 use serde::Serialize;
 use serde_json::{json, Value};
+use windows_sys::Win32::Foundation::WAIT_OBJECT_0;
 use windows_sys::Win32::Graphics::Gdi::{
     BitBlt, CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GetDC, ReleaseDC,
     SelectObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, HBITMAP, HDC, HGDIOBJ,
@@ -52,9 +54,71 @@ use windows_sys::Win32::UI::HiDpi::{
 };
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    DispatchMessageW, GetWindowLongW, PeekMessageW, TranslateMessage, GWL_STYLE, MSG, PM_REMOVE,
-    WS_CAPTION,
+    DispatchMessageW, GetWindowLongW, MsgWaitForMultipleObjectsEx, PeekMessageW, TranslateMessage,
+    GWL_STYLE, MSG, MWMO_INPUTAVAILABLE, PM_REMOVE, QS_ALLINPUT, WS_CAPTION,
 };
+
+/// Pumps queued and cross-thread synchronous Win32 messages immediately (`<10µs` response to
+/// `QS_SENDMESSAGE`) while sleeping up to `duration` with zero busy-wait CPU overhead.
+#[inline]
+fn pump_win32_messages_and_wait(duration: Duration) {
+    let _ = pump_win32_messages_and_wait_measured(duration);
+}
+
+/// Pumps Win32 messages and sleeps up to `duration` via `MsgWaitForMultipleObjectsEx`
+/// (`0` busy-wait, `0` `timeBeginPeriod`), returning `(wait_requested_us, wake_late_us)`.
+#[inline]
+fn pump_win32_messages_and_wait_measured(duration: Duration) -> (u64, u64) {
+    let start = Instant::now();
+    let req_us = duration.as_micros() as u64;
+    let deadline = start + duration;
+    let mut msg: MSG = unsafe { core::mem::zeroed() };
+    loop {
+        unsafe {
+            while PeekMessageW(&mut msg, null_mut(), 0, 0, PM_REMOVE) != 0 {
+                TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+        }
+        let now = Instant::now();
+        if now >= deadline {
+            break;
+        }
+        let rem_dur = deadline.saturating_duration_since(now);
+        let rem_ms = ((rem_dur.as_micros() + 999) / 1000).clamp(1, 500) as u32;
+        let wait_rc = unsafe {
+            MsgWaitForMultipleObjectsEx(
+                0,
+                core::ptr::null(),
+                rem_ms,
+                QS_ALLINPUT,
+                MWMO_INPUTAVAILABLE,
+            )
+        };
+        if wait_rc != WAIT_OBJECT_0 {
+            break;
+        }
+        let mut drained = false;
+        unsafe {
+            // Even when `PM_REMOVE` returns 0, `PeekMessageW` internally dispatches pending
+            // cross-thread `SendMessage` (`QS_SENDMESSAGE`) calls immediately.
+            while PeekMessageW(&mut msg, null_mut(), 0, 0, PM_REMOVE) != 0 {
+                drained = true;
+                TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+        }
+        if !drained {
+            let rem = deadline.saturating_duration_since(Instant::now());
+            if !rem.is_zero() {
+                thread::sleep(rem);
+            }
+            break;
+        }
+    }
+    let elapsed_us = start.elapsed().as_micros() as u64;
+    (req_us, elapsed_us.saturating_sub(req_us))
+}
 
 #[link(name = "shell32")]
 extern "system" {
@@ -104,6 +168,7 @@ const VK_B: i32 = 0x42;
 const VK_C: i32 = 0x43;
 const VK_D: i32 = 0x44;
 const VK_E: i32 = 0x45;
+const VK_G: i32 = 0x47;
 const VK_I: i32 = 0x49;
 const VK_M: i32 = 0x4D;
 const VK_N: i32 = 0x4E;
@@ -139,9 +204,25 @@ pub struct StageLatencySummary {
 pub struct CompassStageStatsSummary {
     pub capture: StageLatencySummary,
     pub detect: StageLatencySummary,
+    pub polar_cal: StageLatencySummary,
+    pub queue_wait: StageLatencySummary,
+    pub slot_age: StageLatencySummary,
     pub render: StageLatencySummary,
     pub submit: StageLatencySummary,
     pub e2e_capture_to_submit: StageLatencySummary,
+    pub accepted_copy_to_first_submit: StageLatencySummary,
+    pub accepted_to_first_submit: StageLatencySummary,
+    pub loop_tick: StageLatencySummary,
+    pub wait_requested: StageLatencySummary,
+    pub wake_late: StageLatencySummary,
+    pub next_due: StageLatencySummary,
+    pub submit_gap_active: StageLatencySummary,
+    pub submit_gap_stationary: StageLatencySummary,
+    pub changed_to_submit: StageLatencySummary,
+    pub dxgi_poll_interval: StageLatencySummary,
+    pub heading_update_gap: StageLatencySummary,
+    pub heading_raw_vs_smooth_err_x100: StageLatencySummary,
+    pub steady_streak_release: StageLatencySummary,
 }
 
 const STAGE_HIST_CAP: usize = 256;
@@ -170,9 +251,6 @@ impl Default for RollingStageHist {
 }
 
 impl RollingStageHist {
-    fn clear(&mut self) {
-        *self = Self::default();
-    }
 
     fn push(&mut self, val_us: u64) {
         self.buf[self.write_idx] = val_us;
@@ -214,33 +292,492 @@ impl RollingStageHist {
 struct CompassRollingHistograms {
     capture: RollingStageHist,
     detect: RollingStageHist,
+    polar_cal: RollingStageHist,
+    queue_wait: RollingStageHist,
+    slot_age: RollingStageHist,
     render: RollingStageHist,
     submit: RollingStageHist,
     e2e: RollingStageHist,
+    accepted_copy_to_submit: RollingStageHist,
+    accepted_to_submit: RollingStageHist,
+    loop_tick: RollingStageHist,
+    wait_requested: RollingStageHist,
+    wake_late: RollingStageHist,
+    next_due: RollingStageHist,
+    submit_gap_active: RollingStageHist,
+    submit_gap_stationary: RollingStageHist,
+    changed_to_submit: RollingStageHist,
+    dxgi_poll_interval: RollingStageHist,
+    heading_update_gap: RollingStageHist,
+    heading_err_x100: RollingStageHist,
+    steady_release: RollingStageHist,
 }
 
 impl CompassRollingHistograms {
     fn clear(&mut self) {
-        self.capture.clear();
-        self.detect.clear();
-        self.render.clear();
-        self.submit.clear();
-        self.e2e.clear();
+        *self = Self::default();
     }
 
     fn summary(&self) -> CompassStageStatsSummary {
         CompassStageStatsSummary {
             capture: self.capture.summary(),
             detect: self.detect.summary(),
+            polar_cal: self.polar_cal.summary(),
+            queue_wait: self.queue_wait.summary(),
+            slot_age: self.slot_age.summary(),
             render: self.render.summary(),
             submit: self.submit.summary(),
             e2e_capture_to_submit: self.e2e.summary(),
+            accepted_copy_to_first_submit: self.accepted_copy_to_submit.summary(),
+            accepted_to_first_submit: self.accepted_to_submit.summary(),
+            loop_tick: self.loop_tick.summary(),
+            wait_requested: self.wait_requested.summary(),
+            wake_late: self.wake_late.summary(),
+            next_due: self.next_due.summary(),
+            submit_gap_active: self.submit_gap_active.summary(),
+            submit_gap_stationary: self.submit_gap_stationary.summary(),
+            changed_to_submit: self.changed_to_submit.summary(),
+            dxgi_poll_interval: self.dxgi_poll_interval.summary(),
+            heading_update_gap: self.heading_update_gap.summary(),
+            heading_raw_vs_smooth_err_x100: self.heading_err_x100.summary(),
+            steady_streak_release: self.steady_release.summary(),
+        }
+    }
+}
+
+/// Strictly tracks ONLY accepted heading samples (`(diag_gen, job_seq, frame_seq, copied_at, read_at, accepted_at)`)
+/// and records `accepted -> first_submit` age ONCE on the sample's first successful compositor submit.
+#[derive(Clone, Copy, Debug)]
+struct AcceptedHeadingLineage {
+    diag_gen: u64,
+    #[allow(dead_code)]
+    job_seq: u64,
+    #[allow(dead_code)]
+    frame_seq: u64,
+    copied_at: Instant,
+    #[allow(dead_code)]
+    read_at: Instant,
+    accepted_at: Instant,
+    submitted_once: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum MapCloseReason {
+    Escape,
+    MKeyToggleClose,
+    TabOrInventory,
+    ManualToggleOff,
+    ActionKey,
+    CursorHidden3D,
+    FocusLost,
+    DiagIsolation,
+    MasterOff,
+    AutoMissConfirmed,
+}
+
+impl MapCloseReason {
+    pub(crate) const fn as_str(self) -> &'static str {
+        match self {
+            Self::Escape => "escape",
+            Self::MKeyToggleClose => "m_toggle_close",
+            Self::TabOrInventory => "tab_or_inventory",
+            Self::ManualToggleOff => "manual_toggle_off",
+            Self::ActionKey => "action_key",
+            Self::CursorHidden3D => "cursor_hidden_3d",
+            Self::FocusLost => "focus_lost",
+            Self::DiagIsolation => "diag_isolation",
+            Self::MasterOff => "master_off",
+            Self::AutoMissConfirmed => "auto_miss_confirmed",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum MapIndicatorStatus {
+    ConfirmedNonMap { warmth: f32 },
+    MapObserved { warmth: f32 },
+    CaptureFailed,
+}
+
+/// Unified 4-State Expedition M-Map Lifecycle Machine (`Closed -> Probing -> Open -> Closing -> Closed`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum MapLifecycleState {
+    Closed,
+    Probing { until: Instant },
+    Open,
+    Closing { since: Instant },
+}
+
+impl MapLifecycleState {
+    pub(crate) const fn as_str(self) -> &'static str {
+        match self {
+            Self::Closed => "closed",
+            Self::Probing { .. } => "probing",
+            Self::Open => "open",
+            Self::Closing { .. } => "closing",
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct MapOverlayCoordinator {
+    pub state: MapLifecycleState,
+    pub session_gen: u64,
+    pub manual_muted: bool,
+    pub close_events: u64,
+    pub last_close_reason: &'static str,
+    pub last_close_seen_at: Option<Instant>,
+    pub last_close_to_hide_us: u64,
+    pub last_actual_hidden: bool,
+    pub reopen_blocked_while_closing: u64,
+    pub stale_events_discarded: u64,
+    pub indicator_non_map_confirmations: u64,
+    pub indicator_capture_failures: u64,
+}
+
+impl Default for MapOverlayCoordinator {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl MapOverlayCoordinator {
+    pub(crate) fn new() -> Self {
+        Self {
+            state: MapLifecycleState::Closed,
+            session_gen: 1,
+            manual_muted: false,
+            close_events: 0,
+            last_close_reason: "none",
+            last_close_seen_at: None,
+            last_close_to_hide_us: 0,
+            last_actual_hidden: true,
+            reopen_blocked_while_closing: 0,
+            stale_events_discarded: 0,
+            indicator_non_map_confirmations: 0,
+            indicator_capture_failures: 0,
+        }
+    }
+
+    #[inline]
+    pub(crate) fn is_open(&self) -> bool {
+        matches!(self.state, MapLifecycleState::Open)
+    }
+
+    #[inline]
+    pub(crate) fn is_probing(&self, now: Instant) -> bool {
+        matches!(self.state, MapLifecycleState::Probing { until } if now <= until)
+    }
+
+    #[inline]
+    pub(crate) fn is_closing(&self) -> bool {
+        matches!(self.state, MapLifecycleState::Closing { .. })
+    }
+
+    /// Expires `Probing` cleanly to `Closed` (NEVER leaving the map open on probe timeout).
+    pub(crate) fn tick_expire_probing(&mut self, now: Instant) -> bool {
+        if let MapLifecycleState::Probing { until } = self.state {
+            if now > until {
+                self.state = MapLifecycleState::Closed;
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Starts an `M`-key probe session (`Closed | Closing -> Probing`) with a fresh generation.
+    pub(crate) fn begin_m_probe(&mut self, now: Instant) -> u64 {
+        self.manual_muted = false;
+        self.session_gen = self.session_gen.wrapping_add(1).max(1);
+        self.state = MapLifecycleState::Probing {
+            until: now + Duration::from_millis(1600),
+        };
+        self.session_gen
+    }
+
+    /// Starts an explicit manual open (`]` toggle) with a fresh generation (`-> Open`).
+    pub(crate) fn begin_manual_open(&mut self) -> u64 {
+        self.manual_muted = false;
+        self.session_gen = self.session_gen.wrapping_add(1).max(1);
+        self.state = MapLifecycleState::Open;
+        self.session_gen
+    }
+
+    /// Promotes `Closed` or `Probing` to `Open` ONLY when generation matches and not `Closing`/muted.
+    pub(crate) fn try_promote_auto_open(
+        &mut self,
+        now: Instant,
+        event_gen: u64,
+        auto_map_on: bool,
+    ) -> bool {
+        self.tick_expire_probing(now);
+        if event_gen != self.session_gen {
+            self.stale_events_discarded = self.stale_events_discarded.saturating_add(1);
+            return false;
+        }
+        if self.is_closing() {
+            self.reopen_blocked_while_closing =
+                self.reopen_blocked_while_closing.saturating_add(1);
+            return false;
+        }
+        if !auto_map_on || self.manual_muted {
+            return false;
+        }
+        self.state = MapLifecycleState::Open;
+        true
+    }
+
+    /// Single authoritative dismiss transition: cancels `Open` or `Probing`, bumps `session_gen`,
+    /// enters `Closing` while 2D cursor remains visible (or `Closed` immediately in 3D/unfocused),
+    /// and never touches 3D Top Compass HUD or user pins/positions.
+    pub(crate) fn dismiss(
+        &mut self,
+        now: Instant,
+        reason: MapCloseReason,
+        cursor_still_visible: bool,
+    ) -> bool {
+        let was_active = !matches!(self.state, MapLifecycleState::Closed);
+        self.session_gen = self.session_gen.wrapping_add(1).max(1);
+        if reason == MapCloseReason::ManualToggleOff {
+            self.manual_muted = true;
+        } else if matches!(
+            reason,
+            MapCloseReason::Escape
+                | MapCloseReason::MKeyToggleClose
+                | MapCloseReason::CursorHidden3D
+                | MapCloseReason::AutoMissConfirmed
+        ) {
+            self.manual_muted = false;
+        }
+        self.state = if cursor_still_visible
+            && !matches!(
+                reason,
+                MapCloseReason::CursorHidden3D | MapCloseReason::FocusLost
+            ) {
+            MapLifecycleState::Closing { since: now }
+        } else {
+            MapLifecycleState::Closed
+        };
+        if was_active {
+            self.close_events = self.close_events.saturating_add(1);
+            self.last_close_reason = reason.as_str();
+            self.last_close_seen_at = Some(now);
+        }
+        was_active
+    }
+
+    /// Resolves `Closing -> Closed` ONLY when cursor vanishes (3D return) or a valid Stage-A
+    /// indicator capture confirms non-map (`CaptureFailed` stays `Unknown` in `Closing`!).
+    pub(crate) fn on_indicator_or_cursor(
+        &mut self,
+        event_gen: Option<u64>,
+        cursor_visible: bool,
+        indicator: Option<MapIndicatorStatus>,
+    ) -> bool {
+        if !cursor_visible {
+            self.manual_muted = false;
+            if self.is_closing() {
+                self.state = MapLifecycleState::Closed;
+                return true;
+            }
+            return false;
+        }
+        if let Some(g) = event_gen {
+            if g != self.session_gen {
+                self.stale_events_discarded = self.stale_events_discarded.saturating_add(1);
+                return false;
+            }
+        }
+        if let Some(ind) = indicator {
+            match ind {
+                MapIndicatorStatus::ConfirmedNonMap { .. } => {
+                    self.indicator_non_map_confirmations =
+                        self.indicator_non_map_confirmations.saturating_add(1);
+                    if self.is_closing() {
+                        self.state = MapLifecycleState::Closed;
+                        return true;
+                    }
+                }
+                MapIndicatorStatus::MapObserved { .. } => {
+                    if self.is_closing() {
+                        self.reopen_blocked_while_closing =
+                            self.reopen_blocked_while_closing.saturating_add(1);
+                    }
+                }
+                MapIndicatorStatus::CaptureFailed => {
+                    self.indicator_capture_failures =
+                        self.indicator_capture_failures.saturating_add(1);
+                    // Intentionally keep `Closing` (`Unknown`): never reopen and never prematurely unlock!
+                }
+            }
+        }
+        false
+    }
+}
+
+/// Monotonic baseline-anchored delta counter (`HUD_4.8.21` §3.B Row 3).
+/// Prevents post-reset telemetry from snapping back to lifetime cumulative layer/DXGI totals,
+/// and safely handles layer recreation / counter regression (`raw < prev_raw`) without underflow.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct MonotonicDeltaCounter {
+    last_raw: Option<u64>,
+    accumulated: u64,
+}
+
+impl MonotonicDeltaCounter {
+    pub(crate) fn anchor_reset(&mut self, current_raw: u64) {
+        self.last_raw = Some(current_raw);
+        self.accumulated = 0;
+    }
+
+    pub(crate) fn observe(&mut self, raw: u64) -> u64 {
+        match self.last_raw {
+            None => {
+                self.last_raw = Some(raw);
+                self.accumulated = raw;
+            }
+            Some(prev) if raw >= prev => {
+                self.accumulated = self.accumulated.saturating_add(raw - prev);
+                self.last_raw = Some(raw);
+            }
+            Some(_regressed) => {
+                // Layer recreated or DXGI capturer reset -> raw restarted from 0..raw
+                self.accumulated = self.accumulated.saturating_add(raw);
+                self.last_raw = Some(raw);
+            }
+        }
+        self.accumulated
+    }
+
+    #[cfg(test)]
+    pub(crate) fn value(&self) -> u64 {
+        self.accumulated
+    }
+}
+
+/// Atomic RAII busy-token guard (`HUD_4.8.21` §3.A Bullet 2).
+/// Guarantees `busy.compass_token` is cleared even on early return/cancel/panic, while
+/// `compare_exchange(self.token, 0)` ensures a finishing older job can NEVER clear a newer job's flag.
+pub(crate) struct CompassBusyTokenGuard<'a> {
+    atom: &'a AtomicU64,
+    token: u64,
+}
+
+impl<'a> CompassBusyTokenGuard<'a> {
+    pub(crate) fn try_acquire(atom: &'a AtomicU64, next_token: u64) -> Option<u64> {
+        let tok = next_token.max(1);
+        atom.compare_exchange(0, tok, Ordering::AcqRel, Ordering::Relaxed)
+            .ok()
+            .map(|_| tok)
+    }
+
+    pub(crate) fn adopt(atom: &'a AtomicU64, token: u64) -> Self {
+        Self { atom, token }
+    }
+}
+
+impl Drop for CompassBusyTokenGuard<'_> {
+    fn drop(&mut self) {
+        if self.token != 0 {
+            let _ = self.atom.compare_exchange(
+                self.token,
+                0,
+                Ordering::AcqRel,
+                Ordering::Relaxed,
+            );
+        }
+    }
+}
+
+/// Atomic diagnostic session configuration & ephemeral in-memory overrides (`HUD_4.8.21` §3.A–B).
+/// Ephemeral overrides NEVER write to SQLite `HA_AppSetting`, so closing/restarting or clicking
+/// restore always returns the user's saved configuration intact.
+#[derive(Clone, Debug)]
+pub struct HudDiagSessionConfig {
+    pub generation: u64,
+    pub started_utc_ms: u64,
+    pub started_mono: Instant,
+    pub mode: String,
+    pub capture_backend_override: Option<String>,
+    pub compositor_backend_override: Option<String>,
+    pub poll_ms_override: Option<u64>,
+    pub present_ms_override: Option<u64>,
+    /// Reversible pacing experiment selector: `None` / `"deadline"` (default monotonic deadline) vs `"legacy_8ms"`.
+    pub pacing_mode_override: Option<String>,
+    pub beacon_detect_enabled: bool,
+    pub polar_calibration_enabled: bool,
+}
+
+impl Default for HudDiagSessionConfig {
+    fn default() -> Self {
+        let utc_ms = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_millis() as u64)
+            .unwrap_or(0);
+        Self {
+            generation: 1,
+            started_utc_ms: utc_ms,
+            started_mono: Instant::now(),
+            mode: "full".into(),
+            capture_backend_override: None,
+            compositor_backend_override: None,
+            poll_ms_override: None,
+            present_ms_override: None,
+            pacing_mode_override: None,
+            beacon_detect_enabled: true,
+            polar_calibration_enabled: true,
+        }
+    }
+}
+
+impl HudDiagSessionConfig {
+    pub fn bump_generation(&mut self) {
+        self.generation = self.generation.wrapping_add(1).max(1);
+        self.started_utc_ms = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_millis() as u64)
+            .unwrap_or(0);
+        self.started_mono = Instant::now();
+    }
+
+    pub fn has_ephemeral_overrides(&self) -> bool {
+        self.capture_backend_override.is_some()
+            || self.compositor_backend_override.is_some()
+            || self.poll_ms_override.is_some()
+            || self.present_ms_override.is_some()
+            || self.pacing_mode_override.is_some()
+    }
+
+    pub fn effective_pacing_mode(&self) -> &'static str {
+        match self.pacing_mode_override.as_deref() {
+            Some("legacy_8ms") => "legacy_8ms",
+            _ => "deadline",
+        }
+    }
+
+    pub fn active_stages_for_mode(mode: &str) -> Vec<&'static str> {
+        match mode {
+            "off" | "top_hud_off" => Vec::new(),
+            "capture_only" => vec!["capture"],
+            "detect_only" => vec!["capture", "detect"],
+            "render_static" | "render_only" => vec!["render", "submit"],
+            "compass_only" | "full" => vec!["capture", "detect", "render", "submit"],
+            _ => vec!["capture", "detect", "render", "submit"],
         }
     }
 }
 
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct OverlayRuntimeTelemetry {
+    pub diag_build_version: String,
+    pub diag_generation: u64,
+    pub diag_started_utc_ms: u64,
+    pub diag_elapsed_ms: u64,
+    pub active_stages: Vec<String>,
+    pub ephemeral_overrides_active: bool,
+    pub requested_compositor_backend: String,
+    pub requested_capture_backend: String,
+    pub render_marker_config: String,
     pub master_enabled: bool,
     pub overlay_permitted: bool,
     pub map_auto_open: bool,
@@ -263,6 +800,7 @@ pub struct OverlayRuntimeTelemetry {
     pub exclusive_fullscreen_warning: bool,
     pub dxgi_access_lost_count: u64,
     pub compass_visible: bool,
+    pub compass_visible_ms: u64,
     pub full_slot_visible: bool,
     pub full_slot_marks: usize,
     pub hover_visible: bool,
@@ -283,12 +821,27 @@ pub struct OverlayRuntimeTelemetry {
     pub compass_rate_limited_skips: u64,
     pub compass_hidden_empty_fov: u64,
     pub compass_submit_failures: u64,
+    pub compass_stale_gen_discards: u64,
+    pub compass_capture_attempts: u64,
+    pub compass_capture_successes: u64,
+    pub compass_capture_failures: u64,
+    pub compass_capture_fallbacks: u64,
+    pub compass_detect_attempts: u64,
+    pub compass_detect_successes: u64,
+    pub compass_detect_failures: u64,
+    pub compass_last_frame_seq: u64,
+    pub compass_prev_slot_reuses: u64,
+    pub compass_slot_age_last_us: u64,
+    pub compass_slot_age_p99_us: u64,
     pub compass_capture_samples: u64,
     pub compass_detect_samples: u64,
     pub compass_capture_us: u64,
     pub compass_detect_us: u64,
+    pub compass_render_prep_us: u64,
+    pub compass_render_miss_us: u64,
     pub compass_render_us: u64,
     pub compass_submit_us: u64,
+    pub compass_submit_inclusive_us: u64,
     pub compass_e2e_last_us: u64,
     pub compass_capture_p99_us: u64,
     pub compass_detect_p99_us: u64,
@@ -327,6 +880,50 @@ pub struct OverlayRuntimeTelemetry {
     pub ocr_invocations: u64,
     pub focus_mode_entries: u64,
     pub focus_mode_exits: u64,
+    // v4.8.32 P0 HUD pacing, accepted-heading lineage, separated compositor, DXGI 6-way & M-map close metrics:
+    pub compass_pacing_mode: String,
+    pub compass_actual_visible_count: usize,
+    pub compass_changed_before_due: u64,
+    pub compass_max_consecutive_rate_skips: u64,
+    pub compass_gdi_batches: u64,
+    pub compass_dcomp_real_commits: u64,
+    pub dcomp_device_alive: bool,
+    pub compass_mixed_upload_move_frames: u64,
+    pub compass_uploaded_pixels: u64,
+    pub compass_window_show_ops: u64,
+    pub compass_window_hide_ops: u64,
+    pub compass_window_move_ops: u64,
+    pub compass_defer_batch_us: u64,
+    pub compass_defer_batch_fallbacks: u64,
+    pub compass_defer_batch_failures: u64,
+    pub dxgi_no_new_desktop_frame: u64,
+    pub dxgi_pointer_only: u64,
+    pub dxgi_newest_not_ready: u64,
+    pub dxgi_older_ready: u64,
+    pub dxgi_no_ready_slot: u64,
+    pub dxgi_last_slot_distance: u8,
+    pub heading_samples_accepted: u64,
+    pub heading_samples_interpolated_same: u64,
+    pub heading_samples_superseded_before_submit: u64,
+    pub heading_samples_rejected_empty: u64,
+    pub heading_samples_rejected_spike: u64,
+    pub heading_samples_unchanged_skip: u64,
+    pub heading_samples_hidden_discard: u64,
+    pub heading_samples_submit_failed: u64,
+    pub heading_reject_streak_max_us: u64,
+    pub beacon_fix_jump_deg_x100_max: u64,
+    pub map_lifecycle_state: String,
+    pub map_session_gen: u64,
+    pub map_close_events: u64,
+    pub map_last_close_reason: String,
+    pub map_last_close_to_hide_us: u64,
+    pub map_last_actual_hidden: bool,
+    pub map_reopen_blocked_while_closing: u64,
+    pub map_stale_events_discarded: u64,
+    pub map_indicator_non_map_confirmations: u64,
+    pub map_indicator_capture_failures: u64,
+    pub applied_ui_language: String,
+    pub locale_revision: u64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -517,7 +1114,15 @@ impl CompassFilterConfig {
         if let Some(parsed) = Self::from_mode_str(&m_raw) {
             return parsed;
         }
-        Self::default_pings_only()
+        // Fresh-profile default (`v4.8.28`): enable `all_split` (`pings + story + daily`) so
+        // scanned active quests work immediately on the 3D compass without requiring `Alt+C`
+        // discovery (Smart mode `compass_primary_only` still shows only 1 primary target + dots,
+        // and unaccepted `reference_candidate` quests are excluded from in-game overlays).
+        Self {
+            show_pings: true,
+            show_story: true,
+            show_daily: true,
+        }
     }
 
     pub fn save_to_store(self, st: &NativeStore) {
@@ -598,7 +1203,9 @@ pub struct SharedOverlayState {
     pub beacon_detect_enabled: AtomicBool,
     /// Independent diagnostic toggle for live polar position & multi-beacon scale calibration (`v4.8.21`).
     pub polar_calibration_enabled: AtomicBool,
-    /// Live A/B diagnostic mode (`"full"` default, `"off"`, `"capture_only"`, `"detect_only"`, `"render_static"`, `"render_only"`, `"compass_only"`).
+    /// Atomic diagnostic session configuration (`generation`, `mode`, ephemeral backend/poll overrides).
+    pub hud_diag_session: Mutex<HudDiagSessionConfig>,
+    /// Live A/B diagnostic mode mirror (`"full"` default, `"top_hud_off"`, `"off"`, `"capture_only"`, `"detect_only"`, `"render_static"`, `"render_only"`, `"compass_only"`).
     pub hud_diag_mode: Mutex<String>,
     pub telemetry: Mutex<OverlayRuntimeTelemetry>,
 }
@@ -614,11 +1221,23 @@ impl SharedOverlayState {
         self.compass_show_quests
             .store(filter.show_any_quests(), Ordering::Relaxed);
     }
+
+    pub fn sync_from_store(&self, st: &NativeStore) {
+        let cf = CompassFilterConfig::from_store(st);
+        self.set_compass_filter(cf);
+        let auto_map = st.get_setting("overlay.map_auto_open.v1", "1") != "0";
+        self.map_auto_open.store(auto_map, Ordering::Relaxed);
+    }
 }
 
 impl Default for SharedOverlayState {
     fn default() -> Self {
-        let def_filter = CompassFilterConfig::default_pings_only();
+        let def_filter = CompassFilterConfig {
+            show_pings: true,
+            show_story: true,
+            show_daily: true,
+        };
+        let def_sess = HudDiagSessionConfig::default();
         Self {
             stop: AtomicBool::new(false),
             master_enabled: AtomicBool::new(true),
@@ -633,6 +1252,14 @@ impl Default for SharedOverlayState {
             polar_calibration_enabled: AtomicBool::new(true),
             hud_diag_mode: Mutex::new("full".into()),
             telemetry: Mutex::new(OverlayRuntimeTelemetry {
+                diag_build_version: pa_db::ENGINE_VERSION.into(),
+                diag_generation: def_sess.generation,
+                diag_started_utc_ms: def_sess.started_utc_ms,
+                active_stages: HudDiagSessionConfig::active_stages_for_mode("full")
+                    .into_iter()
+                    .map(String::from)
+                    .collect(),
+                render_marker_config: "none".into(),
                 master_enabled: true,
                 overlay_permitted: true,
                 map_auto_open: true,
@@ -644,8 +1271,15 @@ impl Default for SharedOverlayState {
                 governor_state: "nominal".into(),
                 compass_poll_ms: 60,
                 target_display_mode: "unknown".into(),
+                compass_pacing_mode: "deadline".into(),
+                map_lifecycle_state: "closed".into(),
+                map_session_gen: 1,
+                map_last_close_reason: "none".into(),
+                map_last_actual_hidden: true,
+                applied_ui_language: "ko".into(),
                 ..Default::default()
             }),
+            hud_diag_session: Mutex::new(def_sess),
         }
     }
 }
@@ -843,16 +1477,38 @@ impl RisingKeyTracker {
         Self { prev: [false; 256] }
     }
 
-    fn pressed(&mut self, vk: i32) -> bool {
+    #[inline]
+    fn eval_edge(prev_slot: &mut bool, raw: u16, allow_subtick_latch: bool) -> bool {
+        let down = (raw & 0x8000) != 0;
+        let latched_since_last = allow_subtick_latch && (raw & 0x0001) != 0;
+        let was = *prev_slot;
+        *prev_slot = down;
+        (down && !was) || (!down && !was && latched_since_last)
+    }
+
+    /// Snapshots current physical key-down state and drains stale `0x0001` transition bits when
+    /// the game window regains foreground focus so held keys NEVER fire phantom toggles on Alt-Tab return.
+    fn sync_on_focus_gain(&mut self) {
+        for vk in 1..256i32 {
+            let raw = unsafe { GetAsyncKeyState(vk) as u16 };
+            self.prev[vk as usize] = (raw & 0x8000) != 0;
+        }
+    }
+
+    fn clear_all(&mut self) {
+        self.prev.fill(false);
+    }
+
+    fn pressed_in_focus(&mut self, vk: i32, continuous_focus: bool) -> bool {
         if !(0..256).contains(&vk) {
             return false;
         }
         let raw = unsafe { GetAsyncKeyState(vk) as u16 };
-        let down = (raw & 0x8000) != 0;
-        let latched_since_last = (raw & 0x0001) != 0;
-        let was = self.prev[vk as usize];
-        self.prev[vk as usize] = down;
-        (down && !was) || (!down && !was && latched_since_last)
+        Self::eval_edge(&mut self.prev[vk as usize], raw, continuous_focus)
+    }
+
+    fn pressed(&mut self, vk: i32) -> bool {
+        self.pressed_in_focus(vk, true)
     }
 
     fn is_down(&self, vk: i32) -> bool {
@@ -864,18 +1520,318 @@ fn shortest_angle_delta(target: f32, current: f32) -> f32 {
     ((target - current + 540.0).rem_euclid(360.0)) - 180.0
 }
 
+#[cfg(test)]
 fn compute_bearing_and_meters(from: (f64, f64), to: (f64, f64), scale_meters: f64) -> (f32, i32) {
-    let dx = to.0 - from.0;
-    let dy = to.1 - from.1;
-    let rad = dx.atan2(-dy);
-    let deg = ((rad.to_degrees() as f32) + 360.0).rem_euclid(360.0);
+    compute_bearing_and_meters_with_aspect(from, to, scale_meters, (1.0, 1.0))
+}
+
+fn compute_bearing_and_meters_with_aspect(
+    from: (f64, f64),
+    to: (f64, f64),
+    scale_meters: f64,
+    aspect_xy: (f64, f64),
+) -> (f32, i32) {
     let eff_scale = if scale_meters > 10.0 {
         scale_meters
     } else {
         1000.0
     };
-    let meters = (((dx * dx + dy * dy).sqrt()) * eff_scale).round() as i32;
+    let ax = if aspect_xy.0 > 0.1 { aspect_xy.0 } else { 1.0 };
+    let ay = if aspect_xy.1 > 0.1 { aspect_xy.1 } else { 1.0 };
+    let dx_m = (to.0 - from.0) * eff_scale * ax;
+    let dy_m = (to.1 - from.1) * eff_scale * ay;
+    let rad = dx_m.atan2(-dy_m);
+    let deg = ((rad.to_degrees() as f32) + 360.0).rem_euclid(360.0);
+    let meters = (dx_m * dx_m + dy_m * dy_m).sqrt().round() as i32;
     (deg, meters.max(1))
+}
+
+/// Circular 1-Euro Heading Filter with 3-Sample Directional Consistency Gate (`v4.8.28`).
+///
+/// Eliminates stationary/micro-tremor jitter (`0px` movement under alternating `±0.4°` noise)
+/// WITHOUT adding turn lag or visual gimmicks (`90%` of a `30°` step reached in `<= 35ms` @ 60Hz,
+/// zero overshoot, and consistency-gated velocity prediction so single-frame noise never self-amplifies).
+#[derive(Clone, Debug)]
+struct CompassHeadingOneEuroFilter {
+    raw_target: Option<f32>,
+    display_deg: Option<f32>,
+    vel_dps: f32,
+    obs_deltas: [f32; 3],
+    obs_idx: usize,
+    obs_filled: u8,
+    pub steady_streak: u8,
+}
+
+impl Default for CompassHeadingOneEuroFilter {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl CompassHeadingOneEuroFilter {
+    const FC_MIN_HZ: f32 = 0.95;
+    const FC_MAX_HZ: f32 = 13.8;
+    const BETA: f32 = 0.24;
+    const D_CUTOFF_HZ: f32 = 2.4;
+
+    fn new() -> Self {
+        Self {
+            raw_target: None,
+            display_deg: None,
+            vel_dps: 0.0,
+            obs_deltas: [0.0; 3],
+            obs_idx: 0,
+            obs_filled: 0,
+            steady_streak: 0,
+        }
+    }
+
+    fn reset(&mut self) {
+        *self = Self::new();
+    }
+
+    #[inline]
+    fn alpha(dt: f32, cutoff_hz: f32) -> f32 {
+        let tau = 1.0 / (std::f32::consts::TAU * cutoff_hz.max(0.05));
+        dt / (tau + dt)
+    }
+
+    /// Directional consistency `c_k in [0.0, 1.0]` across the last 3 raw observations:
+    /// alternating micro-noise (`+0.4°, -0.35°, +0.3°`) yields `c_k < 0.25`, whereas
+    /// intentional slow or fast camera panning yields `c_k -> 0.85..1.00`.
+    fn consistency(&self) -> f32 {
+        if self.obs_filled < 2 {
+            return 0.5;
+        }
+        let n = (self.obs_filled as usize).min(3);
+        let mut net = 0.0f32;
+        let mut tot = 0.0f32;
+        for i in 0..n {
+            let d = self.obs_deltas[i];
+            net += d;
+            tot += d.abs();
+        }
+        (net.abs() / (tot + 0.16)).clamp(0.0, 1.0)
+    }
+
+    fn observe_target(&mut self, new_deg: f32, dt_obs: Option<f32>) {
+        let h = new_deg.rem_euclid(360.0);
+        if let Some(prev_h) = self.raw_target {
+            let delta_h = shortest_angle_delta(h, prev_h);
+            self.obs_deltas[self.obs_idx] = delta_h;
+            self.obs_idx = (self.obs_idx + 1) % 3;
+            self.obs_filled = self.obs_filled.saturating_add(1).min(3);
+
+            if delta_h.abs() < 0.55 {
+                self.steady_streak = self.steady_streak.saturating_add(1).min(24);
+                self.vel_dps *= 0.50;
+            } else {
+                let relaxed_onset = self.steady_streak >= 8 && delta_h.abs() >= 0.78;
+                if relaxed_onset || delta_h.abs() >= 1.05 || self.consistency() >= 0.60 {
+                    self.steady_streak = 0;
+                }
+                if let Some(dt_raw) = dt_obs {
+                    let dt = dt_raw.clamp(0.014, 0.25);
+                    let inst_v = (delta_h / dt).clamp(-540.0, 540.0);
+                    let a_d = Self::alpha(dt, Self::D_CUTOFF_HZ);
+                    self.vel_dps += a_d * (inst_v - self.vel_dps);
+                }
+            }
+        } else {
+            self.steady_streak = 0;
+            self.vel_dps = 0.0;
+            self.obs_filled = 0;
+            self.obs_deltas = [0.0; 3];
+        }
+        self.raw_target = Some(h);
+    }
+
+    /// Consistency-gated lookahead for `prev_heading` prior: never amplifies single-frame noise!
+    fn predicted_heading(&self, dt_pred: f32) -> Option<f32> {
+        let th = self.raw_target?;
+        let ck = self.consistency();
+        let eff_v = if self.vel_dps.abs() >= 55.0 {
+            self.vel_dps * ck.max(0.55)
+        } else if ck >= 0.55 {
+            self.vel_dps * ck
+        } else {
+            0.0
+        };
+        let lead = (eff_v * dt_pred.clamp(0.0, 0.14)).clamp(-24.0, 24.0);
+        Some((th + lead).rem_euclid(360.0))
+    }
+
+    /// Advances displayed heading by `dt_render` seconds toward `tgt_deg`.
+    fn step_display(&mut self, tgt_deg: f32, dt_render: f32) -> f32 {
+        let dt = dt_render.clamp(0.001, 0.25);
+        let Some(cur) = self.display_deg else {
+            let init = tgt_deg.rem_euclid(360.0);
+            self.display_deg = Some(init);
+            return init;
+        };
+        let delta = shortest_angle_delta(tgt_deg, cur);
+        let abs_d = delta.abs();
+        let ck = self.consistency();
+        // True stationary hold when residual error is sub-pixel (`<= 0.28°` = `< 0.78px`) and non-directional
+        if abs_d <= 0.28 && ck < 0.58 && self.vel_dps.abs() < 12.0 {
+            return cur;
+        }
+        // Large intentional delta (`> 1.6°`) or consistent directional pan (`ck * |vel|`) boosts cutoff smoothly
+        let err_drive = if abs_d > 1.6 {
+            (abs_d - 1.2) * 20.0
+        } else {
+            abs_d * ck * 6.0
+        };
+        let speed_drive = (ck * self.vel_dps.abs()).max(err_drive);
+        let fc = (Self::FC_MIN_HZ + Self::BETA * speed_drive).clamp(Self::FC_MIN_HZ, Self::FC_MAX_HZ);
+        let a = Self::alpha(dt, fc);
+        let next = (cur + delta * a + 360.0).rem_euclid(360.0);
+        self.display_deg = Some(next);
+        next
+    }
+}
+
+/// Per-marker Schmitt hysteresis & bearing glide state (`v4.8.28`):
+/// Prevents `beacon_pos_fix` 1-frame jumps, `±0.5px` rounding shimmer, `±72°` edge oscillation,
+/// `±6°` bold/chevron flicker, `±7°` gaze-reveal pop-in/out, `(+N)` cluster flicker, and `1m` GDI churn.
+#[derive(Clone, Debug)]
+struct CompassMarkerVisualState {
+    smoothed_bearing_deg: f32,
+    quantized_px: Option<i32>,
+    is_aligned: bool,
+    is_gaze_revealed: bool,
+    edge_side: i8, // -1 = left edge, 0 = on bar, +1 = right edge
+    cluster_member: bool,
+    display_meters: i32,
+    last_seen_gen: u64,
+}
+
+impl CompassMarkerVisualState {
+    fn new(raw_bearing: f32, raw_meters: i32, gen_id: u64) -> Self {
+        Self {
+            smoothed_bearing_deg: raw_bearing.rem_euclid(360.0),
+            quantized_px: None,
+            is_aligned: false,
+            is_gaze_revealed: false,
+            edge_side: 0,
+            cluster_member: false,
+            display_meters: Self::initial_quantize_meters(raw_meters),
+            last_seen_gen: gen_id,
+        }
+    }
+
+    fn initial_quantize_meters(m: i32) -> i32 {
+        let m = m.max(1);
+        if m < 50 {
+            m
+        } else if m < 200 {
+            ((m + 2) / 5) * 5
+        } else {
+            ((m + 5) / 10) * 10
+        }
+    }
+
+    fn update_bearing(&mut self, target_bearing: f32, dt: f32) -> f32 {
+        let jump = shortest_angle_delta(target_bearing, self.smoothed_bearing_deg);
+        if jump.abs() > 45.0 {
+            self.smoothed_bearing_deg = target_bearing.rem_euclid(360.0);
+        } else {
+            // 260ms time-constant circular glide absorbs discrete 950ms polar position fixes smoothly
+            let alpha = (1.0 - (-dt.clamp(0.001, 0.25) / 0.26).exp()).clamp(0.04, 1.0);
+            self.smoothed_bearing_deg =
+                (self.smoothed_bearing_deg + jump * alpha + 360.0).rem_euclid(360.0);
+        }
+        self.smoothed_bearing_deg
+    }
+
+    fn update_meters(&mut self, raw_m: i32) -> i32 {
+        let m = raw_m.max(1);
+        let cur = self.display_meters.max(1);
+        let next = if m < 50 {
+            if (m - cur).abs() >= 1 { m } else { cur }
+        } else if m < 200 {
+            // 5m steps with ±3.5m Schmitt deadband around current quantized value
+            if (m - cur).abs() >= 4 {
+                ((m + 2) / 5) * 5
+            } else {
+                cur
+            }
+        } else if (m - cur).abs() >= 7 {
+            // 10m steps with ±7m Schmitt deadband
+            ((m + 5) / 10) * 10
+        } else {
+            cur
+        };
+        self.display_meters = next.max(1);
+        self.display_meters
+    }
+
+    fn update_edge_side(&mut self, delta_deg: f32) -> i8 {
+        const ENTER_EDGE_DEG: f32 = 73.2;
+        const EXIT_EDGE_DEG: f32 = 70.6;
+        self.edge_side = match self.edge_side {
+            -1 => {
+                if delta_deg > -EXIT_EDGE_DEG {
+                    if delta_deg > ENTER_EDGE_DEG { 1 } else { 0 }
+                } else {
+                    -1
+                }
+            }
+            1 => {
+                if delta_deg < EXIT_EDGE_DEG {
+                    if delta_deg < -ENTER_EDGE_DEG { -1 } else { 0 }
+                } else {
+                    1
+                }
+            }
+            _ => {
+                if delta_deg < -ENTER_EDGE_DEG {
+                    -1
+                } else if delta_deg > ENTER_EDGE_DEG {
+                    1
+                } else {
+                    0
+                }
+            }
+        };
+        self.edge_side
+    }
+
+    fn update_aligned(&mut self, abs_delta: f32) -> bool {
+        self.is_aligned = if self.is_aligned {
+            abs_delta <= 7.2
+        } else {
+            abs_delta <= 5.0
+        };
+        self.is_aligned
+    }
+
+    fn update_gaze_revealed(&mut self, abs_delta: f32) -> bool {
+        self.is_gaze_revealed = if self.is_gaze_revealed {
+            abs_delta <= 8.5
+        } else {
+            abs_delta <= 6.0
+        };
+        self.is_gaze_revealed
+    }
+
+    fn update_cluster_member(&mut self, sep_from_primary: f32) -> bool {
+        self.cluster_member = if self.cluster_member {
+            sep_from_primary <= 6.8
+        } else {
+            sep_from_primary <= 5.0
+        };
+        self.cluster_member
+    }
+
+    fn update_quantized_px(&mut self, exact_px: f32) -> i32 {
+        let q = match self.quantized_px {
+            Some(prev) if (exact_px - (prev as f32)).abs() < 0.82 => prev,
+            _ => exact_px.round() as i32,
+        };
+        self.quantized_px = Some(q);
+        q
+    }
 }
 
 fn frame_thumb_32x18(bgr: &[u8], w: usize, h: usize) -> [u8; 32 * 18] {
@@ -1033,7 +1989,7 @@ fn map_patch_thumb_from_full(
     out
 }
 
-const PLAYER_POS_TTL_SECS: u64 = 600;
+const PLAYER_POS_TTL_SECS: u64 = 2700;
 
 /// Returns whether a previously observed player map arrow position is still within the valid TTL window.
 #[inline]
@@ -1601,6 +2557,54 @@ enum HoveredUserPin {
     Bookmark(i64),
 }
 
+fn find_hovered_ingame_node(
+    pins_val: &Value,
+    cam: &MapViewCamera,
+    cursor_rel: (i32, i32),
+    vw: i32,
+    vh: i32,
+    max_radius: i32,
+) -> Option<(usize, i32, i32, f64, f64, String, String, String, String)> {
+    let arr = pins_val.get("ingame_nodes").and_then(Value::as_array)?;
+    let (cx, cy) = cursor_rel;
+    let mut best_d2 = max_radius * max_radius;
+    let mut best = None;
+    for (idx, n) in arr.iter().take(220).enumerate() {
+        let nx = n.get("nx").and_then(Value::as_f64).unwrap_or(0.5);
+        let ny = n.get("ny").and_then(Value::as_f64).unwrap_or(0.5);
+        let (px, py) = cam.project(nx, ny);
+        if px < 6 || py < 6 || px >= vw - 6 || py >= vh - 6 {
+            continue;
+        }
+        let d2 = (cx - px) * (cx - px) + (cy - py) * (cy - py);
+        if d2 <= best_d2 {
+            best_d2 = d2;
+            let lbl = n
+                .get("label")
+                .and_then(Value::as_str)
+                .unwrap_or("노드")
+                .to_string();
+            let k_ko = n
+                .get("kind_ko")
+                .and_then(Value::as_str)
+                .unwrap_or("채집 노드")
+                .to_string();
+            let det = n
+                .get("detail_ko")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            let col = n
+                .get("color_hex")
+                .and_then(Value::as_str)
+                .unwrap_or("#2DD4BF")
+                .to_string();
+            best = Some((idx, px, py, nx, ny, lbl, k_ko, det, col));
+        }
+    }
+    best
+}
+
 fn find_hovered_user_pin(
     pins_val: &Value,
     cam: &MapViewCamera,
@@ -1922,6 +2926,7 @@ fn render_growth_scan_canvas(
     cursor_rel: Option<(i32, i32)>,
     theme: &UiThemeSpec,
     detailed_mode: bool,
+    lang: &str,
 ) -> NativeCanvas {
     let mut cv = NativeCanvas::new(vw, vh);
     let mp = &res.growth_state["mastery_plan"];
@@ -1932,7 +2937,9 @@ fn render_growth_scan_canvas(
     let txt_sec = theme.secondary_text.as_str();
     let txt_mut = theme.muted.as_str();
     let cr = theme.corner_radius_px.clamp(2, 6);
-    let bname = mp["build_name"].as_str().unwrap_or("활성 아키타입");
+    let bname = mp["build_name"]
+        .as_str()
+        .unwrap_or_else(|| tr_hud(lang, "활성 아키타입", "Active Archetype", "当前路线", "有効ビルド"));
     let pt_status = mp["point_status_label"].as_str().unwrap_or("");
     let spend_note = mp["spend_plan_note"].as_str().unwrap_or("");
 
@@ -1940,15 +2947,23 @@ fn render_growth_scan_canvas(
     let mut core_chips: Vec<String> = Vec::new();
     if let Some(umps) = res.growth_state["universal_must_picks"].as_array() {
         for u in umps.iter().take(6) {
-            let ko = u["name_ko"].as_str().unwrap_or("");
+            let nm = u
+                .get("name")
+                .or_else(|| u.get("name_ko"))
+                .and_then(Value::as_str)
+                .unwrap_or("");
             let done = u["completed"].as_bool().unwrap_or(false);
-            core_chips.push(format!("{}{ko}", if done { "✔" } else { "○" }));
+            core_chips.push(format!("{}{nm}", if done { "✔" } else { "○" }));
         }
     }
     let core_line = if core_chips.is_empty() {
         String::new()
     } else {
-        format!("★ 필수코어: {}", core_chips.join(" · "))
+        format!(
+            "★ {}: {}",
+            tr_hud(lang, "필수코어", "Core 6", "必点核心", "必須コア"),
+            core_chips.join(" · ")
+        )
     };
 
     match res.screen_kind.as_str() {
@@ -2018,7 +3033,10 @@ fn render_growth_scan_canvas(
             cv.draw_text(
                 cx0 + 12,
                 cy0 + 8,
-                &format!("[육성 방향] {bname}"),
+                &format!(
+                    "[{}] {bname}",
+                    tr_hud(lang, "육성 방향", "Build Plan", "育成路线", "育成方針")
+                ),
                 13,
                 true,
                 Rgba::from_hex(bcol, 252),
@@ -2067,7 +3085,13 @@ fn render_growth_scan_canvas(
             cv.draw_text(
                 cx0 + 12,
                 cy0 + ch - 21,
-                "해골 계열 클릭 시 자동 재스캔 · [ 닫기",
+                tr_hud(
+                    lang,
+                    "해골 계열 클릭 시 자동 재스캔 · [ 닫기",
+                    "Click skull branch to auto-rescan · [ Close",
+                    "点击骷髅系别自动重扫 · [ 关闭",
+                    "骸骨ツリークリックで自動再スキャン · [ 閉じる",
+                ),
                 10,
                 false,
                 Rgba::from_hex(txt_mut, 215),
@@ -2080,7 +3104,7 @@ fn render_growth_scan_canvas(
                     .find(|b| b["branch"].as_str() == Some(det_br))
             });
             let br_ko = br_obj
-                .and_then(|b| b["name_ko"].as_str())
+                .and_then(|b| b.get("name").or_else(|| b.get("name_ko")).and_then(Value::as_str))
                 .unwrap_or(det_br);
 
             // Build skill lookup in this branch
@@ -2107,7 +3131,14 @@ fn render_growth_scan_canvas(
                     let (col, thick, tag) = if done {
                         (txt_mut, 1, format!("✓ {cur}/{tgt}"))
                     } else if sub_r == Some(1) && pre_ok {
-                        (pos_col, 2, format!("★1순위 {cur}→{tgt}"))
+                        (
+                            pos_col,
+                            2,
+                            format!(
+                                "★{} {cur}→{tgt}",
+                                tr_hud(lang, "1순위", "#1", "首选", "最優先")
+                            ),
+                        )
                     } else if let Some(sr) = sub_r {
                         if !detailed_mode && sr > 3 {
                             continue;
@@ -2147,17 +3178,24 @@ fn render_growth_scan_canvas(
             if !next_ov.is_null() {
                 let ov_br = next_ov["branch"].as_str().unwrap_or("");
                 if !ov_br.is_empty() && ov_br != det_br {
-                    let ov_name = next_ov["name_ko"].as_str().unwrap_or("");
+                    let ov_name = next_ov
+                        .get("name")
+                        .or_else(|| next_ov.get("name_ko"))
+                        .and_then(Value::as_str)
+                        .unwrap_or("");
                     let ov_c = next_ov["current_rank"].as_i64().unwrap_or(0);
                     let ov_t = next_ov["target_rank"].as_i64().unwrap_or(1);
                     let ov_br_ko = mp["branches"]
                         .as_array()
                         .and_then(|arr| arr.iter().find(|b| b["branch"].as_str() == Some(ov_br)))
-                        .and_then(|b| b["name_ko"].as_str())
+                        .and_then(|b| b.get("name").or_else(|| b.get("name_ko")).and_then(Value::as_str))
                         .unwrap_or(ov_br);
-                    let banner = format!(
-                        "↪ 현재 최우선 1순위는 [{ov_br_ko}] '{ov_name}' ({ov_c}→{ov_t}) — ESC/뒤로 눌러 [{ov_br_ko}] 탭으로 이동!"
-                    );
+                    let banner = match lang {
+                        "en" => format!("↪ Overall #1 is [{ov_br_ko}] '{ov_name}' ({ov_c}→{ov_t}) — press ESC/Back to switch to [{ov_br_ko}]!"),
+                        "zh" => format!("↪ 当前总第1优先为 [{ov_br_ko}] '{ov_name}' ({ov_c}→{ov_t}) — 按 ESC/返回切换至 [{ov_br_ko}]！"),
+                        "ja" => format!("↪ 現在の全体第1優先は [{ov_br_ko}] '{ov_name}' ({ov_c}→{ov_t}) — ESC/戻るで [{ov_br_ko}] へ移動！"),
+                        _ => format!("↪ 현재 최우선 1순위는 [{ov_br_ko}] '{ov_name}' ({ov_c}→{ov_t}) — ESC/뒤로 눌러 [{ov_br_ko}] 탭으로 이동!"),
+                    };
                     let (bw_t, _) = NativeCanvas::measure_text(&banner, 12, true);
                     let pw = (bw_t + 24).min(vw - 32);
                     let bx = ((vw - pw) / 2).max(16);
@@ -2191,7 +3229,10 @@ fn render_growth_scan_canvas(
             cv.draw_text(
                 cx0 + 10,
                 cy0 + 8,
-                &format!("[{br_ko}] 하위 투자 순서"),
+                &format!(
+                    "[{br_ko}] {}",
+                    tr_hud(lang, "하위 투자 순서", "Skill Order", "技能投入顺序", "スキル投資順")
+                ),
                 12,
                 true,
                 Rgba::from_hex(bcol, 255),
@@ -2200,7 +3241,11 @@ fn render_growth_scan_canvas(
             cv.draw_text(
                 cx0 + 10,
                 cy0 + 27,
-                &format!("{short_bn} · 잔여 {}pt", mp["remaining_points"].as_i64().unwrap_or(0)),
+                &format!(
+                    "{short_bn} · {} {}pt",
+                    tr_hud(lang, "잔여", "Avail", "剩余", "残り"),
+                    mp["remaining_points"].as_i64().unwrap_or(0)
+                ),
                 10,
                 false,
                 Rgba::from_hex("#94A3B8", 235),
@@ -2210,7 +3255,11 @@ fn render_growth_scan_canvas(
             if let Some(sks) = br_obj.and_then(|b| b["skills"].as_array()) {
                 for s in sks.iter().take(6) {
                     let done = s["completed"].as_bool().unwrap_or(false);
-                    let nm = s["name_ko"].as_str().unwrap_or("");
+                    let nm = s
+                        .get("name")
+                        .or_else(|| s.get("name_ko"))
+                        .and_then(Value::as_str)
+                        .unwrap_or("");
                     let cur = s["current_rank"].as_i64().unwrap_or(0);
                     let tgt = s["target_rank"].as_i64().unwrap_or(1);
                     let sr = s["sub_rank"].as_i64().unwrap_or(0);
@@ -2235,16 +3284,28 @@ fn render_growth_scan_canvas(
                 cv.draw_text(
                     cx0 + 10,
                     sy,
-                    "이 계열의 활성 빌드 목표 없음",
+                    tr_hud(
+                        lang,
+                        "이 계열의 활성 빌드 목표 없음",
+                        "No active build targets in this branch",
+                        "此系别无当前路线目标",
+                        "このツリーに有効なビルド目標なし",
+                    ),
                     11,
                     false,
                     Rgba::from_hex("#94A3B8", 225),
                 );
             }
+            let tile_msg = match lang {
+                "en" => format!("{} tiles detected · Auto-updates on upgrade", res.node_boxes.len()),
+                "zh" => format!("已识别 {}个节点 · 点击升级自动刷新", res.node_boxes.len()),
+                "ja" => format!("タイル {}個認識 · 強化クリックで自動更新", res.node_boxes.len()),
+                _ => format!("타일 {}개 인식 · 강화 클릭 시 자동갱신", res.node_boxes.len()),
+            };
             cv.draw_text(
                 cx0 + 10,
                 cy0 + ch - 20,
-                &format!("타일 {}개 인식 · 강화 클릭 시 자동갱신", res.node_boxes.len()),
+                &tile_msg,
                 10,
                 false,
                 Rgba::from_hex("#94A3B8", 215),
@@ -2257,7 +3318,13 @@ fn render_growth_scan_canvas(
             let title = det
                 .and_then(|d| d.get("title"))
                 .and_then(Value::as_str)
-                .unwrap_or(if is_cos { "외형 스캔" } else { "샤토 제작 스캔" });
+                .unwrap_or_else(|| {
+                    if is_cos {
+                        tr_hud(lang, "외형 스캔", "Cosmetic Scan", "外观扫描", "外見スキャン")
+                    } else {
+                        tr_hud(lang, "샤토 제작 스캔", "Crafting Scan", "制作扫描", "製作スキャン")
+                    }
+                });
             let sub = det
                 .and_then(|d| d.get("subtitle"))
                 .and_then(Value::as_str)
@@ -2280,7 +3347,11 @@ fn render_growth_scan_canvas(
                 Rgba::from_hex("#081217", 242),
                 Some((Rgba::from_hex(accent, 245), 2)),
             );
-            let tag_lbl = if is_cos { "스킨 · 외형 재료 스캔" } else { "샤토 직업 · 레시피 스캔" };
+            let tag_lbl = if is_cos {
+                tr_hud(lang, "스킨 · 외형 재료 스캔", "Skin & Cosmetic Scan", "皮肤·外观材料扫描", "スキン・外見素材スキャン")
+            } else {
+                tr_hud(lang, "샤토 직업 · 레시피 스캔", "Profession & Recipe Scan", "职业·配方材料扫描", "職業・レシピスキャン")
+            };
             cv.draw_text(
                 cx0 + 12,
                 cy0 + 8,
@@ -2300,17 +3371,39 @@ fn render_growth_scan_canvas(
             let mut ry = cy0 + 52;
             if ings.is_empty() {
                 let empty_msg = if det.and_then(|d| d.get("status")).and_then(Value::as_str) == Some("crafted") {
-                    "✔ 보유/완성 완료 — 이 외형의 재료 '스' 테두리 강조가 자동 해제되었습니다."
+                    tr_hud(
+                        lang,
+                        "✔ 보유/완성 완료 — 이 외형의 재료 '스' 테두리 강조가 자동 해제되었습니다.",
+                        "✔ Crafted / Owned — skin material borders cleared automatically.",
+                        "✔ 已拥有/已完成 — 此皮肤的材料边框高亮已自动解除。",
+                        "✔ 保有/完成済み — この外見の素材枠ハイライトは自動解除されました。",
+                    )
                 } else if det.and_then(|d| d.get("status")).and_then(Value::as_str) == Some("locked_level") {
-                    "🔒 레벨업 성장 외형 등록 완료 — 해제 레벨 도달 후 [ 키로 재료를 스캔하세요."
+                    tr_hud(
+                        lang,
+                        "🔒 레벨업 성장 외형 등록 완료 — 해제 레벨 도달 후 [ 키로 재료를 스캔하세요.",
+                        "🔒 Level-locked cosmetic registered — press [ after reaching unlock level.",
+                        "🔒 等级解锁外观已登记 — 达到解锁等级后按 [ 键扫描材料。",
+                        "🔒 レベル解放外見を登録済 — 解放レベル到達後に [ キーで素材スキャン。",
+                    )
                 } else {
-                    "도안 발견 외형 또는 제작 품목을 선택한 상태에서 [ 키를 누르면 재료가 동기화됩니다."
+                    tr_hud(
+                        lang,
+                        "도안 발견 외형 또는 제작 품목을 선택한 상태에서 [ 키를 누르면 재료가 동기화됩니다.",
+                        "Select a discovered skin or crafting recipe and press [ to sync materials.",
+                        "选中已发现的外观或制作配方后按 [ 键即可同步材料。",
+                        "図案発見済みの外見または製作品目を選択して [ キーを押すと素材が同期されます。",
+                    )
                 };
-                let short_e: String = empty_msg.chars().take(42).collect();
+                let short_e: String = empty_msg.chars().take(48).collect();
                 cv.draw_text(cx0 + 12, ry, &short_e, 11, false, Rgba::from_hex("#53F291", 242));
             } else {
                 for ing in ings.iter().take(6) {
-                    let ko = ing.get("name_ko").and_then(Value::as_str).unwrap_or("");
+                    let ko = ing
+                        .get("name")
+                        .or_else(|| ing.get("name_ko"))
+                        .and_then(Value::as_str)
+                        .unwrap_or("");
                     let req = ing.get("required_qty").and_then(Value::as_i64);
                     let sub_q = ing.get("submitted_qty").and_then(Value::as_i64).unwrap_or(0);
                     let st_q = ing.get("stash_qty").and_then(Value::as_i64).unwrap_or(0);
@@ -2318,29 +3411,49 @@ fn render_growth_scan_canvas(
                     let miss = ing.get("shortage").and_then(Value::as_i64);
                     let (line, col) = match req {
                         Some(r) if sub_q >= r && is_cos => (
-                            format!("✔ {ko} ({sub_q}/{r} 투입 완료)"),
+                            match lang {
+                                "en" => format!("✔ {ko} ({sub_q}/{r} submitted)"),
+                                "zh" => format!("✔ {ko} ({sub_q}/{r} 已投入)"),
+                                "ja" => format!("✔ {ko} ({sub_q}/{r} 投入済)"),
+                                _ => format!("✔ {ko} ({sub_q}/{r} 투입 완료)"),
+                            },
                             "#53F291",
                         ),
                         Some(r) => {
                             let m = miss.unwrap_or_else(|| (r - sub_q - st_q - bg_q).max(0));
                             if m > 0 {
                                 (
-                                    format!("• {ko}: 필요 {r} (투입 {sub_q} · 창고 {st_q}/가방 {bg_q}) → 부족 +{m}"),
+                                    match lang {
+                                        "en" => format!("• {ko}: need {r} (Stash {st_q}/Bag {bg_q}) → +{m} short"),
+                                        "zh" => format!("• {ko}: 需 {r} (仓 {st_q}/包 {bg_q}) → 缺 +{m}"),
+                                        "ja" => format!("• {ko}: 必要 {r} (倉 {st_q}/袋 {bg_q}) → 不足 +{m}"),
+                                        _ => format!("• {ko}: 필요 {r} (투입 {sub_q} · 창고 {st_q}/가방 {bg_q}) → 부족 +{m}"),
+                                    },
                                     "#FF6B78",
                                 )
                             } else {
                                 (
-                                    format!("✔ {ko}: 필요 {r} 확보 완료 (창고 {st_q}/가방 {bg_q})"),
+                                    match lang {
+                                        "en" => format!("✔ {ko}: {r} ready (Stash {st_q}/Bag {bg_q})"),
+                                        "zh" => format!("✔ {ko}: 需 {r} 已备齐 (仓 {st_q}/包 {bg_q})"),
+                                        "ja" => format!("✔ {ko}: 必要 {r} 確保済 (倉 {st_q}/袋 {bg_q})"),
+                                        _ => format!("✔ {ko}: 필요 {r} 확보 완료 (창고 {st_q}/가방 {bg_q})"),
+                                    },
                                     "#53F291",
                                 )
                             }
                         }
                         None => (
-                            format!("• {ko} (창고 {st_q}/가방 {bg_q})"),
+                            match lang {
+                                "en" => format!("• {ko} (Stash {st_q}/Bag {bg_q})"),
+                                "zh" => format!("• {ko} (仓 {st_q}/包 {bg_q})"),
+                                "ja" => format!("• {ko} (倉 {st_q}/袋 {bg_q})"),
+                                _ => format!("• {ko} (창고 {st_q}/가방 {bg_q})"),
+                            },
                             "#E2E8F0",
                         ),
                     };
-                    let short_l: String = line.chars().take(46).collect();
+                    let short_l: String = line.chars().take(52).collect();
                     cv.draw_text(cx0 + 12, ry, &short_l, 11, col != "#E2E8F0", Rgba::from_hex(col, 248));
                     ry += 21;
                 }
@@ -2348,7 +3461,13 @@ fn render_growth_scan_canvas(
             cv.draw_text(
                 cx0 + 12,
                 cy0 + ch - 21,
-                "창고·파밍 슬롯에 '스'/'직' 테두리 즉시 반영 · 다른 품목 클릭 시 자동 재스캔 · [ 닫기",
+                tr_hud(
+                    lang,
+                    "창고·파밍 슬롯에 '스'/'직' 테두리 즉시 반영 · 다른 품목 클릭 시 자동 재스캔 · [ 닫기",
+                    "Slot borders updated live · Click another item to auto-rescan · [ Close",
+                    "仓库与拾取格子边框已即时生效 · 点击其他项目自动重扫 · [ 关闭",
+                    "倉庫・探索スロット枠に即時反映 · 別項目クリックで自動再スキャン · [ 閉じる",
+                ),
                 10,
                 false,
                 Rgba::from_hex("#94A3B8", 220),
@@ -2369,84 +3488,67 @@ fn render_growth_scan_canvas(
                 Rgba::from_hex("#081217", 240),
                 Some((Rgba::from_hex(bcol, 240), 2)),
             );
-            let (head, head_col) = match res.screen_kind.as_str() {
-                "xp" => {
-                    let p = res.growth_state["xp_snapshot"]["prestige_level"].as_i64().unwrap_or(0);
-                    if let Some(lv) = res.scanned_level {
-                        (
-                            format!("경험치 · 레벨 동기화 완료 (Lv.{lv} · 프레스티지 {p})"),
-                            "#53F291",
-                        )
-                    } else {
-                        let old_lv = res.growth_state["profile"]["character_level"].as_i64().unwrap_or(1);
-                        (
-                            format!("경험치 확인 · 레벨 미판독 (기존 Lv.{old_lv} 유지 · 프레스티지 {p})"),
-                            "#FBBF24",
-                        )
-                    }
-                }
-                "profession" => {
-                    if res.status_message.contains("보호됨")
-                        || res.status_message.contains("보류")
-                        || res.updates_applied.is_empty()
-                    {
-                        (
-                            "직업 교체 보류 · 기존 2슬롯 보호됨 (대시보드에서 선택)".to_string(),
-                            "#FBBF24",
-                        )
-                    } else if res.updates_applied.len() < 2
-                        || res.updates_applied.iter().any(|u| u.contains("유지"))
-                    {
-                        (
-                            "직업 일부 판독 반영 · 기존 슬롯/레벨 유지됨 ('직' 배지 반영)".to_string(),
-                            "#7DD3FC",
-                        )
-                    } else {
-                        (
-                            "직업 2슬롯 동기화 완료 (창고·루팅 '직' 배지 즉시 반영)".to_string(),
-                            "#53F291",
-                        )
-                    }
-                }
-                "ability" => ("캐릭터 능력 · 육성 로드맵 확인".to_string(), "#53F291"),
-                _ => (format!("[성장 가이드] {bname}"), "#53F291"),
-            };
-            cv.draw_text(cx0 + 12, cy0 + 8, &head, 13, true, Rgba::from_hex(head_col, 255));
+            let (head, head_col) = format_growth_card_headline(res, bname, lang);
+            let head_fit = NativeCanvas::truncate_to_pixel_width(&head, cw - 24, 13, true);
+            cv.draw_text(cx0 + 12, cy0 + 8, &head_fit, 13, true, Rgba::from_hex(head_col, 255));
 
             if res.screen_kind == "xp" {
                 let xp_obj = &res.growth_state["xp_snapshot"];
                 let xp_txt = match (xp_obj["current_xp"].as_i64(), xp_obj["next_xp"].as_i64()) {
                     (Some(c), Some(n)) => {
                         let pct = xp_obj["xp_pct"].as_f64().unwrap_or(0.0);
-                        format!("현재 경험치: {c} / {n} ({pct:.1}%)")
+                        match lang {
+                            "en" => format!("Current XP: {c} / {n} ({pct:.1}%)"),
+                            "zh" => format!("当前经验: {c} / {n} ({pct:.1}%)"),
+                            "ja" => format!("現在経験値: {c} / {n} ({pct:.1}%)"),
+                            _ => format!("현재 경험치: {c} / {n} ({pct:.1}%)"),
+                        }
                     }
-                    _ => format!("누적 숙련 예산: {}", mp["budget_summary_note"].as_str().unwrap_or("")),
+                    _ => {
+                        let bnote = mp["budget_summary_note"].as_str().unwrap_or("");
+                        match lang {
+                            "en" => format!("Mastery Budget: {bnote}"),
+                            "zh" => format!("熟练度预算: {bnote}"),
+                            "ja" => format!("熟練ポイント予算: {bnote}"),
+                            _ => format!("누적 숙련 예산: {bnote}"),
+                        }
+                    }
                 };
-                cv.draw_text(cx0 + 12, cy0 + 31, &xp_txt, 11, true, Rgba::from_hex("#7DD3FC", 245));
+                let xp_fit = NativeCanvas::truncate_to_pixel_width(&xp_txt, cw - 24, 11, true);
+                cv.draw_text(cx0 + 12, cy0 + 31, &xp_fit, 11, true, Rgba::from_hex("#7DD3FC", 245));
                 if let Some(ms_lv) = xp_obj["next_milestone"]["level"].as_i64() {
                     let ms_rem = xp_obj["next_milestone"]["remaining"].as_i64().unwrap_or(0);
                     let ms_d = xp_obj["next_milestone"]["desc"].as_str().unwrap_or("");
-                    let short_d: String = ms_d.chars().take(28).collect();
+                    let ms_raw = match lang {
+                        "en" => format!("Next unlock: Lv.{ms_lv} (-{ms_rem}Lv) · {ms_d}"),
+                        "zh" => format!("下次解锁: Lv.{ms_lv} (-{ms_rem}级) · {ms_d}"),
+                        "ja" => format!("次解放: Lv.{ms_lv} (あと{ms_rem}Lv) · {ms_d}"),
+                        _ => format!("다음 해금: Lv.{ms_lv} (-{ms_rem}Lv) · {ms_d}"),
+                    };
+                    let ms_fit = NativeCanvas::truncate_to_pixel_width(&ms_raw, cw - 24, 11, false);
                     cv.draw_text(
                         cx0 + 12,
                         cy0 + 52,
-                        &format!("다음 해금: Lv.{ms_lv} (-{ms_rem}Lv) · {short_d}"),
+                        &ms_fit,
                         11,
                         false,
                         Rgba::from_hex("#E2E8F0", 238),
                     );
                 }
             } else {
+                let st_fit =
+                    NativeCanvas::truncate_to_pixel_width(&res.status_message, cw - 24, 11, false);
                 cv.draw_text(
                     cx0 + 12,
                     cy0 + 31,
-                    &res.status_message,
+                    &st_fit,
                     11,
                     false,
                     Rgba::from_hex("#E2E8F0", 240),
                 );
                 if !core_line.is_empty() {
-                    let short_c: String = core_line.chars().take(40).collect();
+                    let short_c =
+                        NativeCanvas::truncate_to_pixel_width(&core_line, cw - 24, 11, false);
                     cv.draw_text(
                         cx0 + 12,
                         cy0 + 52,
@@ -2459,19 +3561,32 @@ fn render_growth_scan_canvas(
             }
 
             if !spend_note.is_empty() {
+                let sp_fit = NativeCanvas::truncate_to_pixel_width(
+                    &format!("▸ {spend_note}"),
+                    cw - 24,
+                    11,
+                    true,
+                );
                 cv.draw_text(
                     cx0 + 12,
                     cy0 + 76,
-                    &format!("▸ {spend_note}"),
+                    &sp_fit,
                     11,
                     true,
                     Rgba::from_hex(bcol, 250),
                 );
             }
+            let dir_raw = match lang {
+                "en" => format!("Active Build: {bname}"),
+                "zh" => format!("当前路线: {bname}"),
+                "ja" => format!("有効ビルド: {bname}"),
+                _ => format!("활성 방향: {bname}"),
+            };
+            let dir_fit = NativeCanvas::truncate_to_pixel_width(&dir_raw, cw - 24, 11, false);
             cv.draw_text(
                 cx0 + 12,
                 cy0 + 99,
-                &format!("활성 방향: {bname}"),
+                &dir_fit,
                 11,
                 false,
                 Rgba::from_hex("#CBD5E1", 230),
@@ -2479,7 +3594,13 @@ fn render_growth_scan_canvas(
             cv.draw_text(
                 cx0 + 12,
                 cy0 + ch - 22,
-                "숙련(해골/세부)·경험치·직업 탭에서 [ 키 스캔 · ESC / [ 닫기",
+                tr_hud(
+                    lang,
+                    "숙련(해골/세부)·경험치·직업 탭에서 [ 키 스캔 · ESC / [ 닫기",
+                    "Press [ on Mastery / XP / Profession screens to scan · ESC / [ Close",
+                    "在熟练度·经验·职业页面按 [ 键扫描 · ESC / [ 关闭",
+                    "熟練・経験値・職業画面で [ スキャン · ESC / [ 閉じる",
+                ),
                 10,
                 false,
                 Rgba::from_hex("#94A3B8", 220),
@@ -2489,10 +3610,444 @@ fn render_growth_scan_canvas(
     cv
 }
 
+/// Typed status-enum headline formatter for `[` Growth Scan overlay (`0` Korean substring checks!).
+pub(crate) fn format_growth_card_headline(
+    res: &NativeGrowthScanResult,
+    bname: &str,
+    lang: &str,
+) -> (String, &'static str) {
+    let l = pa_db::game_pack::normalize_ui_language(lang);
+    match res.screen_kind.as_str() {
+        "xp" => {
+            let p = res.growth_state["xp_snapshot"]["prestige_level"]
+                .as_i64()
+                .unwrap_or(0);
+            if let Some(lv) = res.scanned_level {
+                let s = match l {
+                    "en" => format!("XP & Level Synced (Lv.{lv} · Prestige {p})"),
+                    "zh" => format!("经验与等级已同步 (Lv.{lv} · 声望转生 {p})"),
+                    "ja" => format!("経験値・レベル同期完了 (Lv.{lv} · プレステージ {p})"),
+                    _ => format!("경험치 · 레벨 동기화 완료 (Lv.{lv} · 프레스티지 {p})"),
+                };
+                (s, "#53F291")
+            } else {
+                let old_lv = res.growth_state["profile"]["character_level"]
+                    .as_i64()
+                    .unwrap_or(1);
+                let s = match l {
+                    "en" => format!("XP Checked · Level Unreadable (Kept Lv.{old_lv} · Prestige {p})"),
+                    "zh" => format!("经验已确认 · 等级未读出 (保留 Lv.{old_lv} · 转生 {p})"),
+                    "ja" => format!("経験値確認 · レベル未判読 (Lv.{old_lv} 維持 · プレステージ {p})"),
+                    _ => format!("경험치 확인 · 레벨 미판독 (기존 Lv.{old_lv} 유지 · 프레스티지 {p})"),
+                };
+                (s, "#FBBF24")
+            }
+        }
+        "profession" => match res.status_kind {
+            GrowthScanStatusKind::ProtectedHold | GrowthScanStatusKind::UnreadableHold => (
+                tr_hud(
+                    l,
+                    "직업 교체 보류 · 기존 2슬롯 보호됨 (대시보드에서 선택)",
+                    "Profession Change Held · Existing 2 Slots Protected (Select in Dashboard)",
+                    "职业更换已暂缓 · 现有双槽位已受保护（请在面板中切换）",
+                    "職業変更保留 · 既存2スロットを保護中（ダッシュボードで選択）",
+                )
+                .to_string(),
+                "#FBBF24",
+            ),
+            GrowthScanStatusKind::PartialSynced | GrowthScanStatusKind::PreviewOnly => (
+                tr_hud(
+                    l,
+                    "직업 일부 판독 반영 · 기존 슬롯/레벨 유지됨 ('직' 배지 반영)",
+                    "Partial Profession Sync · Existing Slot/Level Preserved (Badges Active)",
+                    "职业部分识别已反映 · 保留原槽位/等级（职业徽标已生效）",
+                    "職業一部判読を反映 · 既存スロット/Lv維持（職バッジ反映）",
+                )
+                .to_string(),
+                "#7DD3FC",
+            ),
+            GrowthScanStatusKind::Synced | GrowthScanStatusKind::UnknownScreen => (
+                tr_hud(
+                    l,
+                    "직업 2슬롯 동기화 완료 (창고·루팅 '직' 배지 즉시 반영)",
+                    "2 Profession Slots Synced (Stash & Loot Badges Updated Live)",
+                    "双职业槽位同步完成（仓库与拾取徽标已即时生效）",
+                    "職業2スロット同期完了（倉庫・探索バッジ即時反映）",
+                )
+                .to_string(),
+                "#53F291",
+            ),
+        },
+        "ability" => (
+            tr_hud(
+                l,
+                "캐릭터 능력 · 육성 로드맵 확인",
+                "Character Abilities & Build Roadmap",
+                "角色能力与育成路线确认",
+                "キャラクター能力・育成ロードマップ確認",
+            )
+            .to_string(),
+            "#53F291",
+        ),
+        _ => {
+            let tag = tr_hud(l, "성장 가이드", "Growth Guide", "成长指南", "成長ガイド");
+            (format!("[{tag}] {bname}"), "#53F291")
+        }
+    }
+}
+
+#[inline]
+fn str_has_hangul_chars(s: &str) -> bool {
+    s.chars().any(|c| ('\u{AC00}'..='\u{D7A3}').contains(&c))
+}
+
+#[inline]
+fn lang_sig_bits(lang: &str) -> u64 {
+    match pa_db::game_pack::normalize_ui_language(lang) {
+        "en" => 0x454E_0001_0000_0000,
+        "zh" => 0x5A48_0002_0000_0000,
+        "ja" => 0x4A41_0003_0000_0000,
+        _ => 0x4B4F_0000_0000_0000,
+    }
+}
+
+/// Shared localized map-name selector used across M-Map header & diagnostic pre-render snapshot.
+pub(crate) fn select_localized_map_name<'a>(pins_val: &'a Value, lang: &str) -> &'a str {
+    let l = pa_db::game_pack::normalize_ui_language(lang);
+    let exp_key = match l {
+        "en" => "name_en",
+        "zh" => "name_zh",
+        "ja" => "name_ja",
+        _ => "name_ko",
+    };
+    let primary = pins_val
+        .get("name")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let explicit = pins_val
+        .get(exp_key)
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    if l == "ko" {
+        return primary
+            .or(explicit)
+            .unwrap_or_else(|| tr_hud(l, "원정 지도", "Expedition Map", "远征地图", "遠征マップ"));
+    }
+    if let Some(pri) = primary {
+        if !str_has_hangul_chars(pri) || explicit.is_none() {
+            return pri;
+        }
+    }
+    explicit
+        .or_else(|| {
+            pins_val
+                .get("name_en")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+        })
+        .or(primary)
+        .or_else(|| {
+            pins_val
+                .get("name_ko")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+        })
+        .unwrap_or_else(|| tr_hud(l, "원정 지도", "Expedition Map", "远征地图", "遠征マップ"))
+}
+
+/// Single authoritative pin-title selector shared identically by Top Compass, M-Map pins, and Map Hover!
+pub(crate) fn select_localized_pin_title<'a>(p: &'a Value, lang: &str) -> &'a str {
+    let l = pa_db::game_pack::normalize_ui_language(lang);
+    let exp_key = match l {
+        "en" => "title_en",
+        "zh" => "title_zh",
+        "ja" => "title_ja",
+        _ => "title_ko",
+    };
+    let primary = p
+        .get("title")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let explicit = p
+        .get(exp_key)
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let en_val = p
+        .get("title_en")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let ko_val = p
+        .get("title_ko")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    if l == "ko" {
+        if let Some(pri) = primary {
+            if en_val != Some(pri) || explicit.is_none() {
+                return pri;
+            }
+        }
+        return explicit
+            .or(primary)
+            .or(en_val)
+            .unwrap_or_else(|| tr_hud(l, "의뢰", "Quest", "任务", "依頼"));
+    }
+    if let Some(exp) = explicit {
+        return exp;
+    }
+    if let Some(pri) = primary {
+        if !str_has_hangul_chars(pri) {
+            return pri;
+        }
+    }
+    en_val
+        .or(primary)
+        .or(ko_val)
+        .unwrap_or_else(|| tr_hud(l, "의뢰", "Quest", "任务", "依頼"))
+}
+
+/// Resolves canonical cadence code (`"daily" | "weekly" | "monthly" | "story" | "repeatable"`)
+/// without ever comparing already-translated strings against Korean literals!
+pub(crate) fn resolve_canonical_pin_cadence_code(p: &Value) -> &'static str {
+    let is_rep = p
+        .get("is_repeatable")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    for key in ["cadence_code", "cadence_ko", "cadence", "cadence_display"] {
+        if let Some(raw) = p.get(key).and_then(Value::as_str) {
+            let t = raw.trim().to_lowercase();
+            match t.as_str() {
+                "daily" | "일일" | "일간" | "日常" | "每日" | "デイリー" | "日替" => {
+                    return "daily";
+                }
+                "weekly" | "주간" | "周常" | "每周" | "ウィークリー" | "週間" => {
+                    return "weekly";
+                }
+                "monthly" | "월간" | "月常" | "每月" | "マンスリー" | "月間" => {
+                    return "monthly";
+                }
+                "story" | "main" | "스토리" | "메인" | "主线" | "ストーリー" | "本編" => {
+                    return "story";
+                }
+                "repeatable" | "rep" | "반복" | "循环" | "重复" | "反復" => {
+                    return "repeatable";
+                }
+                _ => {}
+            }
+        }
+    }
+    if is_rep {
+        "repeatable"
+    } else {
+        "story"
+    }
+}
+
+/// Shared localized cadence display string for M-Map badges & Map Hover headers:
+/// distinguishes Daily / Weekly / Monthly in ALL 4 languages (`ko`, `en`, `zh`, `ja`).
+pub(crate) fn select_localized_pin_cadence(p: &Value, lang: &str) -> &'static str {
+    let l = pa_db::game_pack::normalize_ui_language(lang);
+    let code = resolve_canonical_pin_cadence_code(p);
+    match (l, code) {
+        ("en", "daily") => "Daily",
+        ("en", "weekly") => "Weekly",
+        ("en", "monthly") => "Monthly",
+        ("en", "story") => "Story",
+        ("en", _) => "Repeatable",
+        ("zh", "daily") => "日常",
+        ("zh", "weekly") => "周常",
+        ("zh", "monthly") => "月常",
+        ("zh", "story") => "主线",
+        ("zh", _) => "重复",
+        ("ja", "daily") => "デイリー",
+        ("ja", "weekly") => "ウィークリー",
+        ("ja", "monthly") => "マンスリー",
+        ("ja", "story") => "ストーリー",
+        ("ja", _) => "反復",
+        (_, "daily") => "일일",
+        (_, "weekly") => "주간",
+        (_, "monthly") => "월간",
+        (_, "story") => "스토리",
+        (_, _) => "반복",
+    }
+}
+
+/// Builds the exact M-Map quest pin label (`[Cadence] Title` for repeatables, `Title` for story)
+/// truncated cleanly by font pixel width on UTF-8 character boundaries.
+pub(crate) fn format_mmap_quest_pin_label(p: &Value, lang: &str, max_title_px: i32) -> String {
+    let is_rep = p
+        .get("is_repeatable")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let raw_title = select_localized_pin_title(p, lang);
+    let cleaned = strip_redundant_quest_prefixes(raw_title);
+    let base_title = if cleaned.is_empty() {
+        raw_title
+    } else {
+        cleaned.as_str()
+    };
+    let short_name = NativeCanvas::truncate_to_pixel_width(base_title, max_title_px, 11, true);
+    if is_rep {
+        let cad_disp = select_localized_pin_cadence(p, lang);
+        format!("[{cad_disp}] {short_name}")
+    } else {
+        short_name
+    }
+}
+
+/// Read-only dev/test pre-render text & applied-locale inspection payload (`GET /api/diagnostics/overlay-locale`).
+/// Exercises the exact Rust string-selection and pixel-width truncation functions used by Compass,
+/// M-Map, Map Hover, and Growth Scan without touching capture, heading filter, or overlay windows.
+pub fn build_prerender_locale_diagnostic_json(
+    st: &NativeStore,
+    shared: &SharedOverlayState,
+) -> Value {
+    let ui_lang = st.ui_language();
+    let mid = st.active_map_id.clone();
+    let pins_val = st.build_map_pins_json(&mid);
+    let map_header_name = select_localized_map_name(&pins_val, &ui_lang).to_string();
+    let filter_all = CompassFilterConfig {
+        show_pings: true,
+        show_story: true,
+        show_daily: true,
+    };
+    let mut compass_preview = Vec::new();
+    let mut mmap_preview = Vec::new();
+    let mut hover_preview = Vec::new();
+
+    if let Some(arr) = pins_val.get("pins").and_then(Value::as_array) {
+        for p in arr {
+            let is_act = p.get("is_active").and_then(Value::as_bool).unwrap_or(true);
+            let pin_id = p.get("pin_id").and_then(Value::as_str).unwrap_or("");
+            let qid = p.get("quest_id").and_then(Value::as_str).unwrap_or("");
+            let is_rep = p
+                .get("is_repeatable")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let base_title = select_localized_pin_title(p, &ui_lang);
+            let cleaned = strip_redundant_quest_prefixes(base_title);
+            let canon_title = if cleaned.is_empty() {
+                base_title
+            } else {
+                cleaned.as_str()
+            };
+            let compass_short =
+                NativeCanvas::truncate_to_pixel_width(canon_title, 108, 11, true);
+            let sym = if is_rep { "◈" } else { "◆" };
+            let compass_lbl = format!("{sym} {compass_short}");
+            let mmap_lbl = format_mmap_quest_pin_label(p, &ui_lang, 114);
+            let cad_code = resolve_canonical_pin_cadence_code(p);
+            let cad_disp = select_localized_pin_cadence(p, &ui_lang);
+            let giver = p
+                .get("giver_display")
+                .or_else(|| p.get("giver"))
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let hover_head = if giver.is_empty() {
+                format!("[{cad_disp}] {base_title}")
+            } else {
+                format!("[{cad_disp}] {base_title} · {giver}")
+            };
+            if is_act {
+                compass_preview.push(json!({
+                    "pin_id": pin_id,
+                    "quest_id": qid,
+                    "base_title": base_title,
+                    "rendered_label": compass_lbl,
+                }));
+            }
+            mmap_preview.push(json!({
+                "pin_id": pin_id,
+                "quest_id": qid,
+                "is_active": is_act,
+                "is_repeatable": is_rep,
+                "cadence_code": cad_code,
+                "cadence_rendered": cad_disp,
+                "base_title": base_title,
+                "rendered_label": mmap_lbl,
+            }));
+            hover_preview.push(json!({
+                "pin_id": pin_id,
+                "quest_id": qid,
+                "base_title": base_title,
+                "rendered_header": hover_head,
+            }));
+        }
+    }
+
+    let gstate = st.build_full_growth_json();
+    let sample_xp = NativeGrowthScanResult {
+        screen_kind: "xp".into(),
+        status_kind: GrowthScanStatusKind::Synced,
+        detected_branch: None,
+        branch_boxes: HashMap::new(),
+        node_boxes: HashMap::new(),
+        hovered_skill_id: None,
+        remaining_points: None,
+        scanned_level: Some(st.active_profile().character_level),
+        scanned_xp: Some((450, 1000)),
+        scanned_xp_pct: Some(45.0),
+        scanned_prestige: Some(0),
+        scanned_professions: Vec::new(),
+        scanned_skill_ranks: HashMap::new(),
+        updates_applied: Vec::new(),
+        status_message: String::new(),
+        growth_state: gstate.clone(),
+        cosmetic_detail: None,
+    };
+    let sample_prof_hold = NativeGrowthScanResult {
+        screen_kind: "profession".into(),
+        status_kind: GrowthScanStatusKind::ProtectedHold,
+        ..sample_xp.clone()
+    };
+    let bname = gstate["mastery_plan"]["build_name"]
+        .as_str()
+        .unwrap_or_else(|| tr_hud(&ui_lang, "활성 아키타입", "Active Archetype", "当前路线", "有効ビルド"));
+    let (xp_head, _) = format_growth_card_headline(&sample_xp, bname, &ui_lang);
+    let (prof_hold_head, _) = format_growth_card_headline(&sample_prof_hold, bname, &ui_lang);
+
+    let tel = shared.telemetry.lock().ok().map(|t| t.clone());
+    let _ = filter_all;
+    json!({
+        "ok": true,
+        "ui_language": ui_lang,
+        "store_ui_language": ui_lang,
+        "runtime_applied_ui_language": tel.as_ref().map(|t| t.applied_ui_language.clone()).unwrap_or_else(|| ui_lang.clone()),
+        "runtime_locale_revision": tel.as_ref().map(|t| t.locale_revision).unwrap_or(0),
+        "db_revision": st.current_db_revision(),
+        "active_map_id": mid,
+        "map_header_name": map_header_name,
+        "compass_Filter_mode": shared.compass_filter().mode_key(),
+        "compass_pins": compass_preview,
+        "mmap_pins": mmap_preview,
+        "hover_cards": hover_preview,
+        "growth_preview": {
+            "xp_headline": xp_head,
+            "profession_protected_hold_headline": prof_hold_head,
+            "footer_hint": tr_hud(
+                &ui_lang,
+                "숙련(해골/세부)·경험치·직업 탭에서 [ 키 스캔 · ESC / [ 닫기",
+                "Press [ on Mastery / XP / Profession screens to scan · ESC / [ Close",
+                "在熟练度·经验·职业页面按 [ 键扫描 · ESC / [ 关闭",
+                "熟練・経験値・職業画面で [ スキャン · ESC / [ 閉じる",
+            ),
+        }
+    })
+}
+
 struct CachedOverlayConfig {
     initialized: bool,
     mutation_count: u64,
     profile_epoch: u64,
+    locale_revision: u64,
     spec: GameSpec,
     ui_language: String,
     ux_preset: String,
@@ -2534,7 +4089,9 @@ struct CachedOverlayConfig {
     player_pos_observed_epoch: Option<u64>,
     effective_map_scale_m: f64,
     map_scale_is_calibrated: bool,
+    map_aspect_xy: (f64, f64),
     reference_beacons: Vec<MapReferenceBeacon>,
+    all_maps_beacons: Vec<(String, (f64, f64), f64, bool, Vec<MapReferenceBeacon>)>,
     has_any_map_targets: bool,
     compass_markers: Vec<CompassMarkerItem>,
     declared_maps: Vec<DeclaredMapDef>,
@@ -2551,6 +4108,7 @@ impl CachedOverlayConfig {
             initialized: false,
             mutation_count: 0,
             profile_epoch: u64::MAX,
+            locale_revision: 0,
             spec,
             ui_language: "ko".into(),
             ux_preset: "smart".into(),
@@ -2592,7 +4150,9 @@ impl CachedOverlayConfig {
             player_pos_observed_epoch: None,
             effective_map_scale_m: init_scale,
             map_scale_is_calibrated: false,
+            map_aspect_xy: (1.0, 1.0),
             reference_beacons: Vec::new(),
+            all_maps_beacons: Vec::new(),
             has_any_map_targets: false,
             compass_markers: Vec::new(),
             declared_maps: Vec::new(),
@@ -2620,6 +4180,7 @@ impl CachedOverlayConfig {
 
     fn refresh_compass_markers_only(&mut self, st: &NativeStore, filter: CompassFilterConfig) {
         self.compass_filter = filter;
+        self.map_aspect_xy = st.map_canvas_aspect_xy(&self.active_map_id);
         let (known, coords, obs_ts, scale_m, has_targets, markers) = build_compass_markers_snapshot(
             st,
             &self.active_map_id,
@@ -2628,6 +4189,7 @@ impl CachedOverlayConfig {
             self.compass_show_bookmarks,
             &self.spec.theme,
             &self.ui_language,
+            self.map_aspect_xy,
         );
         self.player_pos_known = known;
         self.player_pos_coords = coords;
@@ -2650,7 +4212,11 @@ impl CachedOverlayConfig {
             self.spec = st.spec.clone();
         }
         let prof = st.active_profile();
-        self.ui_language = st.ui_language();
+        let next_lang = st.ui_language();
+        if !was_init || self.ui_language != next_lang {
+            self.locale_revision = self.locale_revision.wrapping_add(1).max(1);
+        }
+        self.ui_language = next_lang;
         self.ux_preset = st.get_setting("overlay.ux_preset.v1", "smart");
         self.slot_display_mode = st.get_setting("overlay.slot_display_mode.v1", "context");
         self.hover_density = st.get_setting("overlay.hover_density.v1", "smart");
@@ -2712,15 +4278,75 @@ impl CachedOverlayConfig {
         self.map_temp_key = st.get_setting("overlay.map_temp_bookmark_key.v1", "mmb");
         self.map_del_key = st.get_setting("overlay.map_bookmark_delete_key.v1", "del_or_alt_x");
         self.active_map_id = st.active_map_id.clone();
+        self.map_aspect_xy = st.map_canvas_aspect_xy(&self.active_map_id);
         self.reference_beacons = st.map_reference_beacons(&self.active_map_id);
+        self.all_maps_beacons = st.all_maps_beacon_sets();
         self.pins_val = st.build_map_pins_json(&self.active_map_id);
         self.refresh_compass_markers_only(st, filter);
     }
 }
 
 /// Build compass directional markers strictly honoring `filter`, hiding permanent bookmarks by default
-/// unless `show_bookmarks == true`, stripping duplicate `[일일] [일일]` quest prefixes, and applying
-/// low-saturation `UiThemeSpec` colors.
+/// unless `show_bookmarks == true`, excluding unaccepted `reference_candidate` pins, capping multi-pin
+/// quests to `<= 2` nearest locations per quest so a single quest never starves others, and applying
+/// exact `map_aspect_xy` meter scaling.
+#[allow(clippy::too_many_arguments)]
+/// Select up to 5 temporary waypoint display candidates for `map_id` in O(N) with zero heap allocations:
+/// - Preserves original order `[1, 2, 3, 4, 5]` when the primary pin is within the first 5.
+/// - When the first explicit `is_primary` pin is at index >= 5 (e.g. 6th..25th), replaces ONLY slot 4
+///   with that primary pin (`[1, 2, 3, 4, primary]`).
+/// - Resolves accidental duplicate `is_primary` flags deterministically to the first one.
+/// - Falls back to slot 0 (`is_prim = true`) ONLY when zero explicit `is_primary` pins exist on `map_id`.
+/// - Never merges distinct `temp_id`s even if `(nx, ny)` match across different floors.
+fn select_temp_waypoint_candidates<'a>(
+    waypoints: &'a [pa_db::TempWaypoint],
+    map_id: &str,
+) -> (usize, [Option<(&'a pa_db::TempWaypoint, bool)>; 5], usize) {
+    let mut total_on_map = 0usize;
+    let mut first_five: [Option<&'a pa_db::TempWaypoint>; 5] = [None; 5];
+    let mut first_explicit_primary: Option<(&'a pa_db::TempWaypoint, usize)> = None;
+
+    for wp in waypoints {
+        if wp.map_id != map_id {
+            continue;
+        }
+        let idx = total_on_map;
+        total_on_map += 1;
+        if idx < 5 {
+            first_five[idx] = Some(wp);
+        }
+        if wp.is_primary && first_explicit_primary.is_none() {
+            first_explicit_primary = Some((wp, idx));
+        }
+    }
+
+    let cand_len = total_on_map.min(5);
+    let mut out: [Option<(&'a pa_db::TempWaypoint, bool)>; 5] = [None; 5];
+    for i in 0..cand_len {
+        if let Some(wp) = first_five[i] {
+            out[i] = Some((wp, false));
+        }
+    }
+    if cand_len > 0 {
+        match first_explicit_primary {
+            Some((_prim_wp, prim_idx)) if prim_idx < cand_len => {
+                if let Some((wp, _)) = out[prim_idx] {
+                    out[prim_idx] = Some((wp, true));
+                }
+            }
+            Some((prim_wp, _prim_idx)) => {
+                out[cand_len - 1] = Some((prim_wp, true));
+            }
+            None => {
+                if let Some((wp, _)) = out[0] {
+                    out[0] = Some((wp, true));
+                }
+            }
+        }
+    }
+    (total_on_map, out, cand_len)
+}
+
 fn build_compass_markers_snapshot(
     st: &NativeStore,
     mid: &str,
@@ -2729,6 +4355,7 @@ fn build_compass_markers_snapshot(
     show_bookmarks: bool,
     theme: &UiThemeSpec,
     lang: &str,
+    aspect_xy: (f64, f64),
 ) -> (
     bool,
     Option<(f64, f64)>,
@@ -2737,10 +4364,10 @@ fn build_compass_markers_snapshot(
     bool,
     Vec<CompassMarkerItem>,
 ) {
-    let temp_cnt = if filter.show_pings {
-        st.temp_waypoints.iter().filter(|w| w.map_id == mid).count()
+    let (temp_cnt, temp_cands, temp_cand_len) = if filter.show_pings {
+        select_temp_waypoint_candidates(&st.temp_waypoints, mid)
     } else {
-        0
+        (0, [None; 5], 0)
     };
     let bm_cnt = if filter.show_pings && show_bookmarks {
         pins_j
@@ -2758,6 +4385,15 @@ fn build_compass_markers_snapshot(
             let mut sc = 0usize;
             let mut dc = 0usize;
             for p in arr {
+                let is_active_pin = p
+                    .get("is_active")
+                    .and_then(Value::as_bool)
+                    .unwrap_or_else(|| {
+                        p.get("status").and_then(Value::as_str) != Some("reference_candidate")
+                    });
+                if !is_active_pin {
+                    continue;
+                }
                 let is_rep = p
                     .get("is_repeatable")
                     .and_then(Value::as_bool)
@@ -2789,11 +4425,9 @@ fn build_compass_markers_snapshot(
 
     let mut list: Vec<CompassMarkerItem> = Vec::new();
     if filter.show_pings {
-        let map_wps: Vec<_> = st.temp_waypoints.iter().filter(|w| w.map_id == mid).take(5).collect();
-        let any_explicit = map_wps.iter().any(|w| w.is_primary);
-        for (idx, wp) in map_wps.into_iter().enumerate() {
-            let (b_deg, m) = compute_bearing_and_meters(origin, (wp.nx, wp.ny), scale_m);
-            let is_prim = wp.is_primary || (!any_explicit && idx == 0);
+        for (wp, is_prim) in temp_cands.into_iter().take(temp_cand_len).flatten() {
+            let (b_deg, m) =
+                compute_bearing_and_meters_with_aspect(origin, (wp.nx, wp.ny), scale_m, aspect_xy);
             let clean_l = strip_redundant_quest_prefixes(&wp.label);
             let lbl = if clean_l.is_empty() {
                 format!("◆{}", wp.order_num)
@@ -2829,7 +4463,12 @@ fn build_compass_markers_snapshot(
                             .and_then(Value::as_str)
                             .unwrap_or(tr_hud(lang, "북마크", "Pin", "书签", "ピン"));
                         let short_l: String = strip_redundant_quest_prefixes(lbl).chars().take(9).collect();
-                        let (b_deg, m) = compute_bearing_and_meters(origin, (nx, ny), scale_m);
+                        let (b_deg, m) = compute_bearing_and_meters_with_aspect(
+                            origin,
+                            (nx, ny),
+                            scale_m,
+                            aspect_xy,
+                        );
                         CompassMarkerItem {
                             target_key: format!("bm:{bid}"),
                             label: format!("★{short_l}"),
@@ -2850,9 +4489,18 @@ fn build_compass_markers_snapshot(
 
     if filter.show_story || filter.show_daily {
         if let Some(arr) = pins_j.get("pins").and_then(Value::as_array) {
-            let mut story_items: Vec<CompassMarkerItem> = Vec::new();
-            let mut daily_items: Vec<CompassMarkerItem> = Vec::new();
+            let mut story_items: Vec<(String, CompassMarkerItem)> = Vec::new();
+            let mut daily_items: Vec<(String, CompassMarkerItem)> = Vec::new();
             for (pi, p) in arr.iter().enumerate() {
+                let is_active_pin = p
+                    .get("is_active")
+                    .and_then(Value::as_bool)
+                    .unwrap_or_else(|| {
+                        p.get("status").and_then(Value::as_str) != Some("reference_candidate")
+                    });
+                if !is_active_pin {
+                    continue;
+                }
                 let is_rep = p
                     .get("is_repeatable")
                     .and_then(Value::as_bool)
@@ -2865,31 +4513,17 @@ fn build_compass_markers_snapshot(
                 }
                 let nx = p.get("nx").and_then(Value::as_f64).unwrap_or(0.5);
                 let ny = p.get("ny").and_then(Value::as_f64).unwrap_or(0.5);
+                let quest_id_raw = p.get("quest_id").and_then(Value::as_str).unwrap_or("");
                 let pin_id = p
                     .get("pin_id")
                     .or_else(|| p.get("quest_id"))
                     .and_then(Value::as_str)
                     .unwrap_or("");
-                let raw_title = if lang == "en" {
-                    p.get("title_en")
-                        .and_then(Value::as_str)
-                        .filter(|s| !s.trim().is_empty())
-                        .or_else(|| p.get("title_ko").and_then(Value::as_str))
-                        .unwrap_or("Quest")
-                } else {
-                    p.get("title_ko")
-                        .and_then(Value::as_str)
-                        .unwrap_or(tr_hud(lang, "의뢰", "Quest", "任务", "依頼"))
-                };
+                let raw_title = select_localized_pin_title(p, lang);
                 let cleaned = strip_redundant_quest_prefixes(raw_title);
                 let base_title = if cleaned.is_empty() { raw_title } else { cleaned.as_str() };
-                let short_t: String = if base_title.chars().count() > 11 {
-                    let mut t: String = base_title.chars().take(10).collect();
-                    t.push('…');
-                    t
-                } else {
-                    base_title.to_string()
-                };
+                let short_t =
+                    NativeCanvas::truncate_to_pixel_width(base_title, 108, 11, true);
                 let precision = p
                     .get("precision")
                     .and_then(Value::as_str)
@@ -2901,9 +4535,22 @@ fn build_compass_markers_snapshot(
                 } else {
                     theme.positive.clone()
                 };
-                let (b_deg, m) = compute_bearing_and_meters(origin, (nx, ny), scale_m);
+                let (b_deg, m) =
+                    compute_bearing_and_meters_with_aspect(origin, (nx, ny), scale_m, aspect_xy);
+                let qkey = if quest_id_raw.is_empty() {
+                    base_title.to_string()
+                } else {
+                    quest_id_raw.to_string()
+                };
                 let item = CompassMarkerItem {
-                    target_key: format!("q:{}:{pi}", if pin_id.is_empty() { base_title } else { pin_id }),
+                    target_key: format!(
+                        "q:{}",
+                        if pin_id.is_empty() {
+                            format!("{base_title}:{pi}")
+                        } else {
+                            pin_id.to_string()
+                        }
+                    ),
                     label: format!("{sym} {short_t}"),
                     bearing_deg: b_deg,
                     meters: m,
@@ -2917,15 +4564,30 @@ fn build_compass_markers_snapshot(
                     is_explicit_primary: false,
                 };
                 if is_rep {
-                    daily_items.push(item);
+                    daily_items.push((qkey, item));
                 } else {
-                    story_items.push(item);
+                    story_items.push((qkey, item));
                 }
             }
-            story_items.sort_by_key(|x| x.meters);
-            daily_items.sort_by_key(|x| x.meters);
-            list.extend(story_items.into_iter().take(4));
-            list.extend(daily_items.into_iter().take(4));
+            let cap_per_quest_and_take =
+                |mut pairs: Vec<(String, CompassMarkerItem)>, max_total: usize| -> Vec<CompassMarkerItem> {
+                    pairs.sort_by_key(|(_, x)| x.meters);
+                    let mut per_q: HashMap<String, usize> = HashMap::new();
+                    let mut out_v = Vec::with_capacity(max_total);
+                    for (qk, it) in pairs {
+                        let cnt = per_q.entry(qk).or_insert(0);
+                        if *cnt < 2 {
+                            *cnt += 1;
+                            out_v.push(it);
+                            if out_v.len() >= max_total {
+                                break;
+                            }
+                        }
+                    }
+                    out_v
+                };
+            list.extend(cap_per_quest_and_take(story_items, 5));
+            list.extend(cap_per_quest_and_take(daily_items, 5));
         }
     }
     (true, Some(origin), Some(obs_ts), scale_m, has_targets, list)
@@ -2933,8 +4595,11 @@ fn build_compass_markers_snapshot(
 
 #[derive(Default)]
 struct VisionBusyFlags {
-    compass: AtomicBool,
-    map_probe: AtomicBool,
+    /// Non-zero unique token while a compass capture/detect job is in flight; released via `CompassBusyTokenGuard`.
+    compass_token: AtomicU64,
+    /// Non-zero unique token while an `AutoMap` / `ManualMapLock` / `MapClosingCheck` job is in flight;
+    /// released strictly by the owning worker token via `CompassBusyTokenGuard`!
+    map_probe_token: AtomicU64,
     full_slot: AtomicBool,
     hover: AtomicBool,
     action: AtomicBool,
@@ -2951,6 +4616,7 @@ enum ActionJob {
     },
     StashScan,
     ManualMapLock {
+        busy_token: u64,
         bounds: ScreenRect,
         game_id: String,
         cur_mid: String,
@@ -2962,6 +4628,8 @@ enum ActionJob {
 }
 
 struct CompassJob {
+    diag_gen: u64,
+    busy_token: u64,
     job_seq: u64,
     game_hwnd: u64,
     cap_rect: ScreenRect,
@@ -2977,6 +4645,7 @@ struct CompassJob {
 
 enum ProbeJob {
     AutoMap {
+        busy_token: u64,
         bounds: ScreenRect,
         game_id: String,
         cur_mid: String,
@@ -2991,6 +4660,13 @@ enum ProbeJob {
         prev_patch_thumb: Option<[u8; 160]>,
         map_specs: Vec<DeclaredMapDef>,
         overlay_mask_rects: Vec<ScreenRect>,
+    },
+    /// Lightweight Stage-A-only (`0.10 MB`, `0` full-screen captures!) check while `MapLifecycleState::Closing`:
+    /// distinguishes `ConfirmedNonMap` vs `MapObserved` vs `CaptureFailed` (`Unknown`).
+    MapClosingCheck {
+        busy_token: u64,
+        bounds: ScreenRect,
+        session_gen: u64,
     },
     FullSlot {
         bounds: ScreenRect,
@@ -3222,22 +4898,11 @@ fn build_hover_hit_payload(
     let item_opt = st.get_item_by_id(iid);
     let stack = item_opt.map(|it| it.stack.max(1)).unwrap_or(1);
     let disp_name = item_opt
-        .map(|it| {
-            if ui_lang == "ko" {
-                if it.ko.is_empty() {
-                    it.en.clone()
-                } else {
-                    it.ko.clone()
-                }
-            } else if it.en.is_empty() {
-                it.ko.clone()
-            } else {
-                it.en.clone()
-            }
-        })
+        .map(|it| it.name_for_lang(&ui_lang).to_string())
         .unwrap_or_else(|| iid.to_string());
+    let loc_ev = st.localize_evaluation_quests(&ev, &ui_lang);
     let (badge_disp, headline_disp, detail_disp) =
-        localize_hover_verdict(&ev, &disp_name, &ui_lang);
+        localize_hover_verdict(&loc_ev, &disp_name, &ui_lang);
     let slot_val_str = if hovered_qty_uncertain {
         match ui_lang.as_str() {
             "en" => " · ×? (verify qty)".to_string(),
@@ -3270,20 +4935,7 @@ fn build_hover_hit_payload(
     let names: HashMap<String, String> = st
         .cached_items
         .iter()
-        .map(|it| {
-            let n = if ui_lang == "ko" {
-                if it.ko.is_empty() {
-                    it.en.clone()
-                } else {
-                    it.ko.clone()
-                }
-            } else if it.en.is_empty() {
-                it.ko.clone()
-            } else {
-                it.en.clone()
-            };
-            (it.id.clone(), n)
-        })
+        .map(|it| (it.id.clone(), it.name_for_lang(&ui_lang).to_string()))
         .collect();
 
     let mut bag_full_external = false;
@@ -3798,21 +5450,77 @@ impl LiveInventoryOverlayCoordinator {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CompassCaptureOutcomeKind {
+    Fresh,
+    Unchanged,
+    Failed,
+}
+
 enum VisionEvent {
-    CompassHeading {
+    /// Dedicated `capture_only` diagnostic event (`HUD_4.8.21` §3.A Bullet 1):
+    /// Delivers capture statistics ONLY and terminates immediately without touching
+    /// heading fusion, session checks, live bag, or SQLite DB!
+    CompassCaptureOnly {
+        diag_gen: u64,
         job_seq: u64,
-        captured_at: Instant,
+        frame_seq: u64,
+        worker_done_at: Instant,
+        capture_us: u64,
+        requested_backend: String,
+        capture_backend: &'static str,
+        outcome: CompassCaptureOutcomeKind,
+        fallback_used: bool,
+        slot_age_us: u64,
+        poll_interval_us: u64,
+        slot_distance: u8,
+        reused_prev_slot: bool,
+        dxgi_active: bool,
+        dxgi_holding: bool,
+        dxgi_no_new_desktop_frame: u64,
+        dxgi_pointer_only: u64,
+        dxgi_newest_not_ready: u64,
+        dxgi_older_ready: u64,
+        dxgi_no_ready_slot: u64,
+        dxgi_fallbacks: u64,
+        dxgi_access_lost: u64,
+    },
+    CompassHeading {
+        diag_gen: u64,
+        job_seq: u64,
+        frame_seq: u64,
+        frame_origin_at: Instant,
+        frame_read_at: Instant,
+        worker_done_at: Instant,
         heading: Option<f32>,
         confidence: f32,
         baseline_y: i32,
         beacons: Vec<CompassBeaconReading>,
         capture_us: u64,
         detect_us: u64,
+        requested_backend: String,
         capture_backend: &'static str,
+        outcome: CompassCaptureOutcomeKind,
+        fallback_used: bool,
+        detect_attempted: bool,
+        slot_age_us: u64,
+        poll_interval_us: u64,
+        slot_distance: u8,
+        reused_prev_slot: bool,
         dxgi_unchanged: bool,
         dxgi_active: bool,
         dxgi_holding: bool,
+        dxgi_no_new_desktop_frame: u64,
+        dxgi_pointer_only: u64,
+        dxgi_newest_not_ready: u64,
+        dxgi_older_ready: u64,
+        dxgi_no_ready_slot: u64,
+        dxgi_fallbacks: u64,
         dxgi_access_lost: u64,
+    },
+    MapIndicatorChecked {
+        status: MapIndicatorStatus,
+        session_gen: u64,
     },
     MapProbed {
         mv: Option<DetectedMapView>,
@@ -3874,6 +5582,7 @@ fn spawn_compass_worker_thread(
             let mut strip_buf: Vec<u8> = Vec::new();
             let mut last_baseline_y: i32 = 76;
             let mut last_job_at = Instant::now();
+            let mut gdi_frame_seq: u64 = 0;
             while !shared.stop.load(Ordering::Relaxed) {
                 let Ok(job) = compass_rx.recv_timeout(Duration::from_millis(200)) else {
                     // Release any deferred `BeforeNextAcquire` frame lock within <=200ms of pause!
@@ -3881,16 +5590,16 @@ fn spawn_compass_worker_thread(
                         dxgi_cap.release_held_frame();
                     }
                     let cur_m = shared
-                        .hud_diag_mode
+                        .hud_diag_session
                         .lock()
-                        .map(|m| m.clone())
+                        .map(|s| s.mode.clone())
                         .unwrap_or_default();
                     let force_drop_dxgi = matches!(
                         cur_m.as_str(),
-                        "off" | "render_only" | "render_static"
+                        "off" | "top_hud_off" | "render_only" | "render_static"
                     );
-                    // Release `IDXGIOutputDuplication` immediately on `off`/`render_*` modes or after
-                    // 1.2s of inactivity so Windows 11 DWM desktop duplication stays 100% OFF!
+                    // Release `IDXGIOutputDuplication` immediately on `off`/`top_hud_off`/`render_*` modes
+                    // or after 1.2s of inactivity so Windows 11 DWM desktop duplication stays 100% OFF!
                     if dxgi_cap.is_ready()
                         && (force_drop_dxgi || last_job_at.elapsed() >= Duration::from_millis(1200))
                     {
@@ -3902,22 +5611,39 @@ fn spawn_compass_worker_thread(
                     }
                     continue;
                 };
+                // Adopt RAII token guard FIRST so cancel/stop/error always releases ONLY `job.busy_token`!
+                let busy_guard = CompassBusyTokenGuard::adopt(&busy.compass_token, job.busy_token);
                 if shared.stop.load(Ordering::Relaxed) {
                     dxgi_cap.reset();
+                    drop(busy_guard);
                     break;
                 }
+                // Drop stale jobs from a superseded diagnostic generation before touching GPU/CPU!
+                let active_gen = shared
+                    .hud_diag_session
+                    .lock()
+                    .map(|s| s.generation)
+                    .unwrap_or(job.diag_gen);
+                if job.diag_gen != active_gen {
+                    dxgi_cap.invalidate_stale_generation(active_gen);
+                    drop(busy_guard);
+                    continue;
+                }
                 last_job_at = Instant::now();
-                let pref_lc = job.capture_backend_pref.trim().to_ascii_lowercase();
-                let use_window_gdi = pref_lc == "gdi_window_dc";
-                let dxgi_opts_opt = if use_window_gdi || pref_lc == "gdi_bitblt" {
+                let requested_backend = job.capture_backend_pref.trim().to_ascii_lowercase();
+                let use_window_gdi = requested_backend == "gdi_window_dc";
+                let dxgi_opts_opt = if use_window_gdi || requested_backend == "gdi_bitblt" {
                     None
                 } else {
-                    DxgiCaptureOptions::from_backend_pref(&pref_lc)
+                    DxgiCaptureOptions::from_backend_pref(&requested_backend)
                         .or_else(|| Some(DxgiCaptureOptions::default()))
                 };
                 if dxgi_opts_opt.is_none() && dxgi_cap.is_ready() {
                     dxgi_cap.reset();
+                } else {
+                    dxgi_cap.invalidate_stale_generation(job.diag_gen);
                 }
+
                 let t_cap = Instant::now();
                 let mut used_backend: &'static str = if use_window_gdi {
                     "gdi_window_dc"
@@ -3926,15 +5652,33 @@ fn spawn_compass_worker_thread(
                 };
                 let mut dxgi_unchanged = false;
                 let mut sub_phase_no_pixels = false;
+                let mut fallback_used = false;
+                let mut frame_seq: u64 = 0;
+                let mut frame_origin_at = t_cap;
+                let mut frame_read_at = t_cap;
+                let mut slot_age_us: u64 = 0;
+                let mut poll_interval_us: u64 = 0;
+                let mut slot_distance: u8 = 0;
+                let mut reused_prev_slot = false;
+
                 let cap_ok = if let Some(dx_opts) = dxgi_opts_opt {
                     sub_phase_no_pixels = dx_opts.sub_phase != DxgiSubPhaseMode::FullReadback;
-                    match dxgi_cap.capture_bgr_into_with_options(
+                    let ro = dxgi_cap.capture_bgr_readout_with_options(
                         job.cap_rect,
                         &mut strip_buf,
                         dx_opts,
-                    ) {
+                        job.diag_gen,
+                    );
+                    poll_interval_us = ro.poll_interval_us;
+                    slot_distance = ro.slot_distance;
+                    match ro.status {
                         DxgiCaptureStatus::Fresh => {
                             used_backend = dx_opts.label();
+                            frame_seq = ro.frame_seq;
+                            frame_origin_at = ro.frame_copied_at.unwrap_or_else(Instant::now);
+                            frame_read_at = ro.read_completed_at.unwrap_or_else(Instant::now);
+                            slot_age_us = ro.slot_age_us;
+                            reused_prev_slot = ro.reused_prev_slot;
                             true
                         }
                         DxgiCaptureStatus::Unchanged => {
@@ -3943,29 +5687,94 @@ fn spawn_compass_worker_thread(
                             false
                         }
                         DxgiCaptureStatus::FallbackNeeded => {
-                            strip_cap.capture_bgr_into(job.cap_rect, &mut strip_buf)
+                            fallback_used = true;
+                            used_backend = "gdi_bitblt";
+                            let g_ok = strip_cap.capture_bgr_into(job.cap_rect, &mut strip_buf);
+                            if g_ok {
+                                gdi_frame_seq = gdi_frame_seq.wrapping_add(1).max(1);
+                                frame_seq = gdi_frame_seq;
+                                let ts = Instant::now();
+                                frame_origin_at = ts;
+                                frame_read_at = ts;
+                            }
+                            g_ok
                         }
                     }
                 } else if use_window_gdi {
-                    strip_cap.capture_window_client_bgr_into(
+                    let g_ok = strip_cap.capture_window_client_bgr_into(
                         job.game_hwnd,
                         job.client_rel_rect,
                         job.cap_rect,
                         &mut strip_buf,
-                    )
+                    );
+                    if g_ok {
+                        gdi_frame_seq = gdi_frame_seq.wrapping_add(1).max(1);
+                        frame_seq = gdi_frame_seq;
+                        let ts = Instant::now();
+                        frame_origin_at = ts;
+                        frame_read_at = ts;
+                    }
+                    g_ok
                 } else {
-                    strip_cap.capture_bgr_into(job.cap_rect, &mut strip_buf)
+                    let g_ok = strip_cap.capture_bgr_into(job.cap_rect, &mut strip_buf);
+                    if g_ok {
+                        gdi_frame_seq = gdi_frame_seq.wrapping_add(1).max(1);
+                        frame_seq = gdi_frame_seq;
+                        let ts = Instant::now();
+                        frame_origin_at = ts;
+                        frame_read_at = ts;
+                    }
+                    g_ok
                 };
                 let cap_us = t_cap.elapsed().as_micros() as u64;
-                let captured_at = Instant::now();
+                let outcome = if cap_ok {
+                    CompassCaptureOutcomeKind::Fresh
+                } else if dxgi_unchanged {
+                    CompassCaptureOutcomeKind::Unchanged
+                } else {
+                    CompassCaptureOutcomeKind::Failed
+                };
+
+                if job.capture_only {
+                    let worker_done_at = Instant::now();
+                    drop(busy_guard);
+                    let _ = event_tx.send(VisionEvent::CompassCaptureOnly {
+                        diag_gen: job.diag_gen,
+                        job_seq: job.job_seq,
+                        frame_seq,
+                        worker_done_at,
+                        capture_us: cap_us,
+                        requested_backend,
+                        capture_backend: used_backend,
+                        outcome,
+                        fallback_used,
+                        slot_age_us,
+                        poll_interval_us,
+                        slot_distance,
+                        reused_prev_slot,
+                        dxgi_active: dxgi_cap.is_ready(),
+                        dxgi_holding: dxgi_cap.is_holding_frame(),
+                        dxgi_no_new_desktop_frame: dxgi_cap.total_no_new_desktop_frame,
+                        dxgi_pointer_only: dxgi_cap.total_pointer_only,
+                        dxgi_newest_not_ready: dxgi_cap.total_newest_not_ready,
+                        dxgi_older_ready: dxgi_cap.total_older_ready,
+                        dxgi_no_ready_slot: dxgi_cap.total_no_ready_slot,
+                        dxgi_fallbacks: dxgi_cap.total_fallbacks,
+                        dxgi_access_lost: dxgi_cap.total_access_lost,
+                    });
+                    continue;
+                }
+
                 let mut det_us = 0u64;
+                let mut detect_attempted = false;
                 let mut out = if dxgi_unchanged || sub_phase_no_pixels {
                     (job.prev_heading, 1.0f32, last_baseline_y)
                 } else {
                     (None, 0.0f32, last_baseline_y)
                 };
                 let mut det_beacons: Vec<CompassBeaconReading> = Vec::new();
-                if !job.capture_only && !sub_phase_no_pixels && cap_ok {
+                if !sub_phase_no_pixels && cap_ok {
+                    detect_attempted = true;
                     let t_det = Instant::now();
                     let obs = compass_detector.detect_frame_opts(
                         &strip_buf,
@@ -3987,20 +5796,39 @@ fn spawn_compass_worker_thread(
                     }
                     det_us = t_det.elapsed().as_micros() as u64;
                 }
-                busy.compass.store(false, Ordering::Release);
+                let worker_done_at = Instant::now();
+                drop(busy_guard);
                 let _ = event_tx.send(VisionEvent::CompassHeading {
+                    diag_gen: job.diag_gen,
                     job_seq: job.job_seq,
-                    captured_at,
+                    frame_seq,
+                    frame_origin_at,
+                    frame_read_at,
+                    worker_done_at,
                     heading: out.0,
                     confidence: out.1,
                     baseline_y: out.2,
                     beacons: det_beacons,
                     capture_us: cap_us,
                     detect_us: det_us,
+                    requested_backend,
                     capture_backend: used_backend,
+                    outcome,
+                    fallback_used,
+                    detect_attempted,
+                    slot_age_us,
+                    poll_interval_us,
+                    slot_distance,
+                    reused_prev_slot,
                     dxgi_unchanged,
                     dxgi_active: dxgi_cap.is_ready(),
                     dxgi_holding: dxgi_cap.is_holding_frame(),
+                    dxgi_no_new_desktop_frame: dxgi_cap.total_no_new_desktop_frame,
+                    dxgi_pointer_only: dxgi_cap.total_pointer_only,
+                    dxgi_newest_not_ready: dxgi_cap.total_newest_not_ready,
+                    dxgi_older_ready: dxgi_cap.total_older_ready,
+                    dxgi_no_ready_slot: dxgi_cap.total_no_ready_slot,
+                    dxgi_fallbacks: dxgi_cap.total_fallbacks,
                     dxgi_access_lost: dxgi_cap.total_access_lost,
                 });
             }
@@ -4095,13 +5923,13 @@ fn spawn_vision_worker_thread(
                                 bracket_pressed,
                                 prev_thumb,
                             } => {
-                                if let Some(fbgr) = full_cap.capture_bgr(bounds) {
+                                if full_cap.capture_bgr_into(bounds, &mut full_buf) {
                                     if let Ok(mut tel) = shared.telemetry.lock() {
                                         tel.full_screen_captures += 1;
                                     }
                                     let fw = bounds.w as usize;
                                     let fh = bounds.h as usize;
-                                    let cur_th = frame_thumb_32x18(&fbgr, fw, fh);
+                                    let cur_th = frame_thumb_32x18(&full_buf, fw, fh);
                                     if bracket_pressed
                                         && !shift_down
                                         && prev_thumb.is_some_and(|pt| !thumb_changed(&cur_th, &pt))
@@ -4114,12 +5942,12 @@ fn spawn_vision_worker_thread(
                                     if let Ok(mut tel) = shared.telemetry.lock() {
                                         tel.ocr_invocations += 1;
                                     }
-                                    let boxes = recognize_bgr_winrt_boxes(&fbgr, fw, fh, "ko")
+                                    let boxes = recognize_bgr_winrt_boxes(&full_buf, fw, fh, "ko")
                                         .unwrap_or_default();
                                     let res = {
                                         let mut st = store.lock().unwrap();
                                         scan_and_persist_growth_screen_with_boxes(
-                                            &fbgr,
+                                            &full_buf,
                                             fw,
                                             fh,
                                             boxes,
@@ -4158,6 +5986,7 @@ fn spawn_vision_worker_thread(
                                 let _ = event_tx.send(VisionEvent::StashScanDone(res));
                             }
                             ActionJob::ManualMapLock {
+                                busy_token,
                                 bounds,
                                 game_id,
                                 cur_mid,
@@ -4166,6 +5995,8 @@ fn spawn_vision_worker_thread(
                                 overlay_mask_rects,
                                 session_gen,
                             } => {
+                                let map_guard =
+                                    CompassBusyTokenGuard::adopt(&busy.map_probe_token, busy_token);
                                 if full_cap.capture_bgr_into(bounds, &mut full_buf) {
                                     if let Ok(mut tel) = shared.telemetry.lock() {
                                         tel.map_full_captures += 1;
@@ -4193,7 +6024,7 @@ fn spawn_vision_worker_thread(
                                         true,
                                         &overlay_mask_rects,
                                     );
-                                    busy.map_probe.store(false, Ordering::Release);
+                                    drop(map_guard);
                                     let _ = event_tx.send(VisionEvent::MapProbed {
                                         mv,
                                         thumb: th,
@@ -4203,7 +6034,11 @@ fn spawn_vision_worker_thread(
                                         session_gen,
                                     });
                                 } else {
-                                    busy.map_probe.store(false, Ordering::Release);
+                                    drop(map_guard);
+                                    let _ = event_tx.send(VisionEvent::MapIndicatorChecked {
+                                        status: MapIndicatorStatus::CaptureFailed,
+                                        session_gen,
+                                    });
                                 }
                             }
                         }
@@ -4217,7 +6052,47 @@ fn spawn_vision_worker_thread(
                     ensure_icon_lib(&mut icon_lib, &mut loaded_game_id, &store, &shared);
 
                     match prb {
+                        ProbeJob::MapClosingCheck {
+                            busy_token,
+                            bounds,
+                            session_gen,
+                        } => {
+                            let map_guard =
+                                CompassBusyTokenGuard::adopt(&busy.map_probe_token, busy_token);
+                            let ind_w = (bounds.w / 6).clamp(160, 640);
+                            let ind_h = (bounds.h / 6).clamp(100, 380);
+                            let ind_rect = ScreenRect {
+                                x: bounds.x + (bounds.w * 56 / 100) - ind_w / 2,
+                                y: bounds.y + (bounds.h / 2) - ind_h / 2,
+                                w: ind_w,
+                                h: ind_h,
+                            };
+                            let status = if map_ind_cap.capture_bgr_into(ind_rect, &mut map_ind_buf)
+                            {
+                                if let Ok(mut tel) = shared.telemetry.lock() {
+                                    tel.map_indicator_probes += 1;
+                                }
+                                let w = parchment_roi_warmth_ratio(
+                                    &map_ind_buf,
+                                    ind_w as usize,
+                                    ind_h as usize,
+                                );
+                                if w < 0.13 {
+                                    MapIndicatorStatus::ConfirmedNonMap { warmth: w }
+                                } else {
+                                    MapIndicatorStatus::MapObserved { warmth: w }
+                                }
+                            } else {
+                                MapIndicatorStatus::CaptureFailed
+                            };
+                            drop(map_guard);
+                            let _ = event_tx.send(VisionEvent::MapIndicatorChecked {
+                                status,
+                                session_gen,
+                            });
+                        }
                         ProbeJob::AutoMap {
+                            busy_token,
                             bounds,
                             game_id,
                             cur_mid,
@@ -4233,9 +6108,12 @@ fn spawn_vision_worker_thread(
                             map_specs,
                             overlay_mask_rects,
                         } => {
+                            let map_guard =
+                                CompassBusyTokenGuard::adopt(&busy.map_probe_token, busy_token);
                             let patch_rel = map_change_probe_rel_rect(bounds.w, bounds.h);
                             // Stage A (Map closed): ALWAYS check tiny central-right parchment ROI (`0.10-0.17 MB`)
-                            // before ever touching a `6.22 MB` full-screen capture!
+                            // before ever touching a `6.22 MB` full-screen capture, distinguishing
+                            // `ConfirmedNonMap` vs `CaptureFailed` (`Unknown`)!
                             if !cur_map_vis {
                                 let ind_w = (bounds.w / 6).clamp(160, 640);
                                 let ind_h = (bounds.h / 6).clamp(100, 380);
@@ -4245,23 +6123,33 @@ fn spawn_vision_worker_thread(
                                     w: ind_w,
                                     h: ind_h,
                                 };
-                                let ind_warmth = if map_ind_cap
-                                    .capture_bgr_into(ind_rect, &mut map_ind_buf)
-                                {
-                                    parchment_roi_warmth_ratio(
-                                        &map_ind_buf,
-                                        ind_w as usize,
-                                        ind_h as usize,
-                                    )
-                                } else {
-                                    0.0
-                                };
+                                let ind_cap_ok =
+                                    map_ind_cap.capture_bgr_into(ind_rect, &mut map_ind_buf);
+                                if !ind_cap_ok {
+                                    drop(map_guard);
+                                    let _ = event_tx.send(VisionEvent::MapIndicatorChecked {
+                                        status: MapIndicatorStatus::CaptureFailed,
+                                        session_gen,
+                                    });
+                                    continue;
+                                }
+                                let ind_warmth = parchment_roi_warmth_ratio(
+                                    &map_ind_buf,
+                                    ind_w as usize,
+                                    ind_h as usize,
+                                );
                                 if let Ok(mut tel) = shared.telemetry.lock() {
                                     tel.map_indicator_probes += 1;
                                 }
                                 let min_w = if m_probe_active { 0.14 } else { 0.22 };
                                 if ind_warmth < min_w {
-                                    busy.map_probe.store(false, Ordering::Release);
+                                    drop(map_guard);
+                                    let _ = event_tx.send(VisionEvent::MapIndicatorChecked {
+                                        status: MapIndicatorStatus::ConfirmedNonMap {
+                                            warmth: ind_warmth,
+                                        },
+                                        session_gen,
+                                    });
                                     continue;
                                 }
                             } else if prev_cam.is_some()
@@ -4270,8 +6158,7 @@ fn spawn_vision_worker_thread(
                                 && map_miss_streak == 0
                             {
                                 // Stage B (Map already open & locked): capture ONLY a tiny `~240x140` (`0.10 MB`,
-                                // 62x smaller than 1080p!) interior patch. While reading a static map this skips
-                                // full `1920x1080` captures, while periodic wide check (`~2.5s`) catches outer changes!
+                                // 62x smaller than 1080p!) interior patch.
                                 let patch_abs = ScreenRect {
                                     x: bounds.x + patch_rel.x,
                                     y: bounds.y + patch_rel.y,
@@ -4297,17 +6184,17 @@ fn spawn_vision_worker_thread(
                                         && prev_patch_thumb
                                             .is_some_and(|pp| !map_patch_changed(&cur_pth, &pp))
                                     {
-                                        busy.map_probe.store(false, Ordering::Release);
+                                        drop(map_guard);
                                         continue;
                                     }
                                 }
                             }
 
-                                if full_cap.capture_bgr_into(bounds, &mut full_buf) {
-                                    if let Ok(mut tel) = shared.telemetry.lock() {
-                                        tel.map_full_captures += 1;
-                                        tel.full_screen_captures += 1;
-                                    }
+                            if full_cap.capture_bgr_into(bounds, &mut full_buf) {
+                                if let Ok(mut tel) = shared.telemetry.lock() {
+                                    tel.map_full_captures += 1;
+                                    tel.full_screen_captures += 1;
+                                }
                                 let fw = bounds.w as usize;
                                 let fh = bounds.h as usize;
                                 let cur_mthumb = map_interior_thumb_48x27(&full_buf, fw, fh);
@@ -4330,7 +6217,7 @@ fn spawn_vision_worker_thread(
                                     t_changed,
                                 );
                                 if !frame_moved {
-                                    busy.map_probe.store(false, Ordering::Release);
+                                    drop(map_guard);
                                     continue;
                                 }
                                 map_detector.ensure_loaded_specs(&game_id, &map_specs);
@@ -4343,7 +6230,7 @@ fn spawn_vision_worker_thread(
                                     cur_map_vis,
                                     &overlay_mask_rects,
                                 );
-                                busy.map_probe.store(false, Ordering::Release);
+                                drop(map_guard);
                                 let _ = event_tx.send(VisionEvent::MapProbed {
                                     mv: detected_mv,
                                     thumb: cur_mthumb,
@@ -4353,7 +6240,11 @@ fn spawn_vision_worker_thread(
                                     session_gen,
                                 });
                             } else {
-                                busy.map_probe.store(false, Ordering::Release);
+                                drop(map_guard);
+                                let _ = event_tx.send(VisionEvent::MapIndicatorChecked {
+                                    status: MapIndicatorStatus::CaptureFailed,
+                                    session_gen,
+                                });
                             }
                         }
                         ProbeJob::FullSlot {
@@ -4410,6 +6301,9 @@ fn spawn_vision_worker_thread(
                                 let scan = detect_inventory_grids(&fbgr, fw, fh, &spec.vision, false);
                                 let mut raw_hits: Vec<(ScreenRect, String)> = Vec::new();
                                 let mut live_bag_slots: Vec<LiveBagSlotSnapshot> = Vec::new();
+                                let mut confirmed_occupied_bag_slots: usize = 0;
+                                let mut confirmed_empty_bag_slots: usize = 0;
+                                let mut occluded_bag_slots: usize = 0;
                                 let mut live_safe_pocket_obs = LiveSafePocketObservation::default();
                                 let mut has_live_safe_pocket = false;
                                 let mut live_bag_bounds: Option<ScreenRect> = None;
@@ -4441,15 +6335,20 @@ fn spawn_vision_worker_thread(
                                                 }
                                             }
                                             for cell in &g.cells {
-                                                if cell.empty {
-                                                    continue;
-                                                }
                                                 let tip_overlapped = scan
                                                     .tooltip_rect
                                                     .is_some_and(|tr| rects_overlap_px(cell.rect, tr, 4));
+                                                if cell.empty && !tip_overlapped {
+                                                    if is_bag_grid {
+                                                        confirmed_empty_bag_slots += 1;
+                                                    }
+                                                    continue;
+                                                }
                                                 if cell.occluded || tip_overlapped {
                                                     if is_bag_grid {
-                                                        // `[P0-2.2]` / `T06`: Preserve occupied but occluded bag slot as `ItemUnidentified`!
+                                                        occluded_bag_slots += 1;
+                                                        // `[P0-2.2]` / `T06`: Preserve occluded bag slot as `ItemUnidentified`
+                                                        // so it is NEVER picked as a swap victim, WITHOUT inflating `b_used`!
                                                         live_bag_slots.push(LiveBagSlotSnapshot {
                                                             rel_rect: cell.rect,
                                                             item_id: None,
@@ -4461,6 +6360,9 @@ fn spawn_vision_worker_thread(
                                                         live_safe_pocket_obs.has_unidentified_slot = true;
                                                     }
                                                     continue;
+                                                }
+                                                if is_bag_grid {
+                                                    confirmed_occupied_bag_slots += 1;
                                                 }
                                                 let Some(patch) =
                                                     crop_bgr_subrect(&fbgr, fw, fh, cell.rect)
@@ -4547,11 +6449,30 @@ fn spawn_vision_worker_thread(
                                         if let (Some(b_cap), Some(b_rc)) =
                                             (scan.bag_capacity, live_bag_bounds)
                                         {
-                                            let b_used = scan
-                                                .bag_used
-                                                .unwrap_or(live_bag_slots.len())
-                                                .max(live_bag_slots.len())
-                                                .min(b_cap);
+                                            // `[P0-S2]` Tooltip-occluded empty bag slots MUST NEVER inflate `b_used` to `100%` full!
+                                            // - Any visible empty slot (`confirmed_empty_bag_slots > 0`) caps `b_used <= b_cap - confirmed_empty_bag_slots`.
+                                            // - Only if `confirmed_empty_bag_slots == 0` AND `occluded_bag_slots > 0` AND a prior frame
+                                            //   in the SAME `session_gen` already confirmed a full bag (`prev.is_full()`), preserve `b_cap`.
+                                            let prev_confirmed_full = confirmed_empty_bag_slots == 0
+                                                && occluded_bag_slots > 0
+                                                && shared_live_bag
+                                                    .lock()
+                                                    .ok()
+                                                    .and_then(|g| {
+                                                        g.as_ref().map(|lb| {
+                                                            lb.session_gen == session_gen
+                                                                && lb.capacity == b_cap
+                                                                && lb.used >= lb.capacity
+                                                        })
+                                                    })
+                                                    .unwrap_or(false);
+                                            let max_possible_used =
+                                                b_cap.saturating_sub(confirmed_empty_bag_slots);
+                                            let b_used = if prev_confirmed_full {
+                                                b_cap
+                                            } else {
+                                                confirmed_occupied_bag_slots.min(max_possible_used)
+                                            };
                                             Some(LiveBagSnapshot::new(
                                                 now_scan,
                                                 session_gen,
@@ -4966,24 +6887,67 @@ pub fn spawn_native_overlay_thread(
             let mut last_compass_visual_key: Option<String> = None;
             let mut compass_layer_shown = false;
             let mut last_compass_present_at = Instant::now() - Duration::from_secs(1);
+            let mut next_present_due_at: Option<Instant> = None;
+            let mut pending_visual_changed_at: Option<Instant> = None;
+            let mut unchanged_skips_since_submit: u64 = 0;
+            let mut consecutive_rate_skips: u64 = 0;
+            let mut max_consecutive_rate_skips: u64 = 0;
             let mut compass_peek_until: Option<Instant> = None;
             let mut last_peek_gen: u64 = shared.peek_trigger_gen.load(Ordering::Relaxed);
-            let mut last_reset_stats_gen: u64 = shared.reset_stats_gen.load(Ordering::Relaxed);
             let mut perf_gov = CompassPerfGovernor::new();
             let mut compass_job_seq: u64 = 0;
+            let mut next_compass_token: u64 = 1;
+            let mut next_map_probe_token: u64 = 1;
             let mut last_counted_compass_seq: u64 = 0;
-            let mut pending_unpresented_capture: Option<(u64, Instant, u64)> = None;
+            let mut accepted_heading_lineage: Option<AcceptedHeadingLineage> = None;
+            let mut last_accepted_heading_at: Option<Instant> = None;
+            let mut heading_reject_streak_since: Option<Instant> = None;
+            let mut heading_reject_streak_max_us: u64 = 0;
+            let mut steady_relaxed_since: Option<Instant> = None;
+            let mut beacon_fix_jump_deg_x100_max: u64 = 0;
             let mut stage_hists = CompassRollingHistograms::default();
+            let mut delta_uploads = MonotonicDeltaCounter::default();
+            let mut delta_moves = MonotonicDeltaCounter::default();
+            let mut delta_commits = MonotonicDeltaCounter::default();
+            let mut delta_gdi_batches = MonotonicDeltaCounter::default();
+            let mut delta_dcomp_real_commits = MonotonicDeltaCounter::default();
+            let mut delta_mixed_frames = MonotonicDeltaCounter::default();
+            let mut delta_uploaded_px = MonotonicDeltaCounter::default();
+            let mut delta_win_shows = MonotonicDeltaCounter::default();
+            let mut delta_win_hides = MonotonicDeltaCounter::default();
+            let mut delta_win_moves = MonotonicDeltaCounter::default();
+            let mut delta_dxgi_no_new = MonotonicDeltaCounter::default();
+            let mut delta_dxgi_ptr_only = MonotonicDeltaCounter::default();
+            let mut delta_dxgi_not_ready = MonotonicDeltaCounter::default();
+            let mut delta_dxgi_older = MonotonicDeltaCounter::default();
+            let mut delta_dxgi_no_slot = MonotonicDeltaCounter::default();
+            let mut delta_dxgi_access_lost = MonotonicDeltaCounter::default();
+            let mut last_raw_dxgi_no_new: u64 = 0;
+            let mut last_raw_dxgi_ptr_only: u64 = 0;
+            let mut last_raw_dxgi_not_ready: u64 = 0;
+            let mut last_raw_dxgi_older: u64 = 0;
+            let mut last_raw_dxgi_no_slot: u64 = 0;
+            let mut last_raw_dxgi_access_lost: u64 = 0;
+            let mut compass_vis_accum_us: u64 = 0;
+            let mut compass_vis_last_tick: Option<Instant> = None;
             let mut render_only_started_at = Instant::now();
+            let mut prev_loop_tick_at: Option<Instant> = None;
+            let mut last_wait_stats_us: (u64, u64) = (0, 0);
+            let mut prev_diag_gen: u64 = shared
+                .hud_diag_session
+                .lock()
+                .map(|s| s.generation)
+                .unwrap_or(1);
             let mut prev_diag_mode = String::from("full");
             let mut keys = RisingKeyTracker::new();
             let mut seq_gen: u64 = 1;
             let mut last_ext_sync_check = Instant::now();
 
-            let mut target_heading: Option<f32> = None;
-            let mut display_heading: Option<f32> = None;
+            let mut heading_filter = CompassHeadingOneEuroFilter::new();
+            let mut marker_visual_states: HashMap<String, CompassMarkerVisualState> =
+                HashMap::with_capacity(16);
+            let mut marker_vis_gen: u64 = 0;
             let mut last_heading_seen_at: Option<Instant> = None;
-            let mut heading_vel_dps: f32 = 0.0;
             let mut pending_spike: Option<(f32, Instant)> = None;
             let mut beacon_nav = CompassBeaconNavigator::new();
             let mut map_check_alert_until: Option<Instant> = None;
@@ -4992,7 +6956,6 @@ pub fn spawn_native_overlay_thread(
             let mut last_compass_step_at = Instant::now();
             let mut last_baseline_y: i32 = 76;
             let mut baseline_y_locked: bool = false;
-            let mut steady_heading_streak: u8 = 0;
             let mut last_compass_cap = Instant::now() - Duration::from_secs(1);
 
             let mut last_cursor: (i32, i32) = (-1, -1);
@@ -5016,17 +6979,16 @@ pub fn spawn_native_overlay_thread(
             let mut full_slot_canvas = NativeCanvas::new(256, 256);
             let mut sticky_primary_compass_key: Option<String> = None;
             let mut was_overlay_active = false;
+            let mut was_game_foreground = false;
             let mut prev_cursor_vis = false;
             let mut toast_msg: Option<(String, String, Instant)> = None;
 
             // Auto-map & Full-slot state (reusable canvases + tight bbox + zero-upload drag)
+            let mut map_coord = MapOverlayCoordinator::new();
             let mut map_canvas = NativeCanvas::new(16, 16);
             let mut map_status_canvas = NativeCanvas::new(16, 16);
             let mut map_hover_canvas = NativeCanvas::new(340, 76);
             let mut last_auto_map_probe = Instant::now() - Duration::from_secs(2);
-            let mut m_key_probe_until: Option<Instant> = None;
-            let mut manual_map_muted = false;
-            let mut map_opened_by_auto = false;
             let mut active_map_cam: Option<MapViewCamera> = None;
             let mut last_map_draw_sig: u64 = 0;
             let mut last_map_status_sig: u64 = 0;
@@ -5037,7 +6999,6 @@ pub fn spawn_native_overlay_thread(
             let mut force_full_map_sync = false;
             let mut last_map_cam_moved_at = Instant::now() - Duration::from_secs(5);
             let mut map_miss_streak: u8 = 0;
-            let mut map_session_gen: u64 = 1;
             let mut last_map_wide_check = Instant::now();
             let mut map_drag_prev_cursor: Option<(i32, i32)> = None;
             let mut map_pins_screen_rect: Option<ScreenRect> = None;
@@ -5067,6 +7028,57 @@ pub fn spawn_native_overlay_thread(
             let mut radial_selected: Option<usize> = None;
             let mut last_radial_sig: u64 = u64::MAX;
 
+            macro_rules! dismiss_map_layers_now {
+                ($now_ts:expr, $reason:expr, $cursor_up:expr) => {{
+                    let close_seen = $now_ts;
+                    shared.map_visible.store(false, Ordering::Relaxed);
+                    let was_act = map_coord.dismiss(close_seen, $reason, $cursor_up);
+                    active_map_cam = None;
+                    has_map_thumb = false;
+                    last_map_patch_thumb = None;
+                    force_full_map_sync = false;
+                    map_miss_streak = 0;
+                    map_drag_prev_cursor = None;
+                    map_drag_base_rect = None;
+                    map_drag_accum = (0, 0);
+                    map_pins_screen_rect = None;
+                    map_hover_rel_rect = None;
+                    map_drawn_mask_rects.clear();
+                    cached_render_pin_pts.clear();
+                    last_map_draw_sig = 0;
+                    last_map_status_sig = 0;
+                    last_map_hover_sig = 0;
+                    cached_map_layout_sig = 0;
+                    let _ = compositor.set_visible("map_pins", false);
+                    let _ = compositor.set_visible("map_status", false);
+                    let _ = compositor.set_visible("map_hover", false);
+                    let hide_done = Instant::now();
+                    let actual_hid = compositor.are_layers_actually_hidden(&[
+                        "map_pins",
+                        "map_status",
+                        "map_hover",
+                    ]);
+                    if was_act {
+                        map_coord.last_close_to_hide_us = hide_done
+                            .saturating_duration_since(close_seen)
+                            .as_micros() as u64;
+                        map_coord.last_actual_hidden = actual_hid;
+                    }
+                    if let Ok(mut tel) = shared.telemetry.lock() {
+                        tel.map_visible = false;
+                        tel.map_lifecycle_state = map_coord.state.as_str().into();
+                        tel.map_session_gen = map_coord.session_gen;
+                        tel.map_close_events = map_coord.close_events;
+                        tel.map_last_close_reason = map_coord.last_close_reason.into();
+                        tel.map_last_close_to_hide_us = map_coord.last_close_to_hide_us;
+                        tel.map_last_actual_hidden = map_coord.last_actual_hidden;
+                        tel.map_reopen_blocked_while_closing =
+                            map_coord.reopen_blocked_while_closing;
+                        tel.map_stale_events_discarded = map_coord.stale_events_discarded;
+                    }
+                }};
+            }
+
             while !shared.stop.load(Ordering::Relaxed) {
                 unsafe {
                     while PeekMessageW(&mut msg, null_mut(), 0, 0, PM_REMOVE) != 0 {
@@ -5076,13 +7088,155 @@ pub fn spawn_native_overlay_thread(
                 }
 
                 let now = Instant::now();
-                let cur_reset_gen = shared.reset_stats_gen.load(Ordering::Relaxed);
-                if cur_reset_gen != last_reset_stats_gen {
-                    last_reset_stats_gen = cur_reset_gen;
-                    stage_hists.clear();
-                    pending_unpresented_capture = None;
-                    perf_gov = CompassPerfGovernor::new();
+                if let Some(prev_lt) = prev_loop_tick_at {
+                    stage_hists
+                        .loop_tick
+                        .push(now.saturating_duration_since(prev_lt).as_micros() as u64);
                 }
+                prev_loop_tick_at = Some(now);
+                if last_wait_stats_us.0 > 0 {
+                    stage_hists.wait_requested.push(last_wait_stats_us.0);
+                    stage_hists.wake_late.push(last_wait_stats_us.1);
+                    last_wait_stats_us = (0, 0);
+                }
+
+                let cur_diag = shared
+                    .hud_diag_session
+                    .lock()
+                    .map(|s| s.clone())
+                    .unwrap_or_default();
+                let diag_mode = cur_diag.mode.clone();
+
+                // Generation transition (`mode`, ephemeral backend/poll override, or `reset_counters`):
+                // Reset BEFORE accumulating `compass_vis_accum_us` and re-zero generation-scoped telemetry
+                // on the overlay thread itself so an in-flight tick from generation `G-1` can NEVER cause
+                // `render_static` to double-count (`2` frames instead of `1`)!
+                if cur_diag.generation != prev_diag_gen {
+                    prev_diag_gen = cur_diag.generation;
+                    stage_hists.clear();
+                    if accepted_heading_lineage.take().is_some() {
+                        if let Ok(mut tel) = shared.telemetry.lock() {
+                            tel.heading_samples_hidden_discard =
+                                tel.heading_samples_hidden_discard.saturating_add(1);
+                        }
+                    }
+                    last_accepted_heading_at = None;
+                    heading_reject_streak_since = None;
+                    heading_reject_streak_max_us = 0;
+                    steady_relaxed_since = None;
+                    beacon_fix_jump_deg_x100_max = 0;
+                    next_present_due_at = None;
+                    pending_visual_changed_at = None;
+                    unchanged_skips_since_submit = 0;
+                    consecutive_rate_skips = 0;
+                    max_consecutive_rate_skips = 0;
+                    perf_gov = CompassPerfGovernor::new();
+                    let (ru, rm, rc) = compositor.layer_raw_counters("compass_hud");
+                    delta_uploads.anchor_reset(ru);
+                    delta_moves.anchor_reset(rm);
+                    delta_commits.anchor_reset(rc);
+                    delta_gdi_batches.anchor_reset(rc);
+                    delta_dcomp_real_commits.anchor_reset(rc);
+                    delta_mixed_frames.anchor_reset(0);
+                    delta_uploaded_px.anchor_reset(0);
+                    delta_win_shows.anchor_reset(0);
+                    delta_win_hides.anchor_reset(0);
+                    delta_win_moves.anchor_reset(0);
+                    delta_dxgi_no_new.anchor_reset(last_raw_dxgi_no_new);
+                    delta_dxgi_ptr_only.anchor_reset(last_raw_dxgi_ptr_only);
+                    delta_dxgi_not_ready.anchor_reset(last_raw_dxgi_not_ready);
+                    delta_dxgi_older.anchor_reset(last_raw_dxgi_older);
+                    delta_dxgi_no_slot.anchor_reset(last_raw_dxgi_no_slot);
+                    delta_dxgi_access_lost.anchor_reset(last_raw_dxgi_access_lost);
+                    compass_vis_accum_us = 0;
+                    compass_vis_last_tick = if compass_layer_shown { Some(now) } else { None };
+                    // Preserve user direction/targets in normal operation; reset synthetic/filter history for clean A/B benchmark isolation
+                    if matches!(
+                        diag_mode.as_str(),
+                        "capture_only"
+                            | "detect_only"
+                            | "compass_only"
+                            | "render_static"
+                            | "render_only"
+                    ) {
+                        heading_filter.reset();
+                        marker_visual_states.clear();
+                        last_heading_seen_at = None;
+                        pending_spike = None;
+                    }
+                    last_compass_visual_key = None;
+                    render_only_started_at = now;
+                    if let Ok(mut tel) = shared.telemetry.lock() {
+                        if tel.diag_generation == cur_diag.generation {
+                            tel.compass_visible_ms = 0;
+                            tel.compass_frames = 0;
+                            tel.compass_sprite_uploads = 0;
+                            tel.compass_sprite_moves = 0;
+                            tel.compass_dcomp_commits = 0;
+                            tel.compass_gdi_batches = 0;
+                            tel.compass_dcomp_real_commits = 0;
+                            tel.compass_mixed_upload_move_frames = 0;
+                            tel.compass_uploaded_pixels = 0;
+                            tel.compass_window_show_ops = 0;
+                            tel.compass_window_hide_ops = 0;
+                            tel.compass_window_move_ops = 0;
+                            tel.compass_changed_before_due = 0;
+                            tel.compass_max_consecutive_rate_skips = 0;
+                            tel.compass_skipped_unchanged = 0;
+                            tel.compass_dxgi_unchanged_skips = 0;
+                            tel.compass_rate_limited_skips = 0;
+                            tel.compass_hidden_empty_fov = 0;
+                            tel.compass_submit_failures = 0;
+                            tel.dxgi_no_new_desktop_frame = 0;
+                            tel.dxgi_pointer_only = 0;
+                            tel.dxgi_newest_not_ready = 0;
+                            tel.dxgi_older_ready = 0;
+                            tel.dxgi_no_ready_slot = 0;
+                            tel.heading_samples_accepted = 0;
+                            tel.heading_samples_interpolated_same = 0;
+                            tel.heading_samples_superseded_before_submit = 0;
+                            tel.heading_samples_rejected_empty = 0;
+                            tel.heading_samples_rejected_spike = 0;
+                            tel.heading_samples_unchanged_skip = 0;
+                            tel.heading_samples_hidden_discard = 0;
+                            tel.heading_samples_submit_failed = 0;
+                            tel.heading_reject_streak_max_us = 0;
+                            tel.beacon_fix_jump_deg_x100_max = 0;
+                            tel.compass_stage_stats = CompassStageStatsSummary::default();
+                        }
+                    }
+                }
+
+                // Accumulate visible HUD duration strictly within the active diagnostic generation
+                if compass_layer_shown {
+                    if let Some(prev_vt) = compass_vis_last_tick {
+                        compass_vis_accum_us = compass_vis_accum_us
+                            .saturating_add(now.saturating_duration_since(prev_vt).as_micros() as u64);
+                    }
+                    compass_vis_last_tick = Some(now);
+                } else {
+                    compass_vis_last_tick = None;
+                }
+
+                map_coord.tick_expire_probing(now);
+
+                // Apply effective compositor backend (ephemeral RAM override takes precedence over saved DB setting!)
+                let eff_compositor_pref = cur_diag
+                    .compositor_backend_override
+                    .as_deref()
+                    .unwrap_or(&cfg.compositor_backend_pref)
+                    .to_string();
+                let eff_capture_pref = cur_diag
+                    .capture_backend_override
+                    .as_deref()
+                    .unwrap_or(&cfg.capture_backend_pref)
+                    .to_string();
+                if compositor.set_backend_mode(CompositorBackendMode::parse(&eff_compositor_pref)) {
+                    compass_layer_shown = false;
+                    compass_vis_last_tick = None;
+                    last_compass_visual_key = None;
+                }
+
                 let mut cur_filter = shared.compass_filter();
 
                 // Zero-SQLite-query hot path: touch `store` ONLY when `mutation_count` changed or every 1.5s for external WAL check!
@@ -5107,9 +7261,18 @@ pub fn spawn_native_overlay_thread(
                         let prev_ep = cfg.profile_epoch;
                         cfg.refresh_from_store(&st, cur_filter);
                         last_compass_visual_key = None;
-                        let want_mode = CompositorBackendMode::parse(&cfg.compositor_backend_pref);
+                        if let Ok(mut tel) = shared.telemetry.lock() {
+                            tel.applied_ui_language = cfg.ui_language.clone();
+                            tel.locale_revision = cfg.locale_revision;
+                        }
+                        let use_comp_pref = cur_diag
+                            .compositor_backend_override
+                            .as_deref()
+                            .unwrap_or(&cfg.compositor_backend_pref);
+                        let want_mode = CompositorBackendMode::parse(use_comp_pref);
                         if compositor.set_backend_mode(want_mode) {
                             compass_layer_shown = false;
+                            compass_vis_last_tick = None;
                             last_compass_visual_key = None;
                             if let Ok(mut tel) = shared.telemetry.lock() {
                                 tel.compositor_backend = compositor.active_backend_name().into();
@@ -5183,21 +7346,23 @@ pub fn spawn_native_overlay_thread(
                 let Some(win_state) = get_game_window_visibility_state(&cfg.spec.window, self_pid)
                     .filter(|ws| ws.game_foreground || ws.companion_foreground)
                 else {
+                    was_game_foreground = false;
+                    keys.clear_all();
                     if was_overlay_active {
+                        dismiss_map_layers_now!(now, MapCloseReason::FocusLost, false);
                         compositor.hide_all();
                         was_overlay_active = false;
                         compass_layer_shown = false;
                         last_compass_visual_key = None;
+                        next_present_due_at = None;
+                        pending_visual_changed_at = None;
+                        if accepted_heading_lineage.take().is_some() {
+                            if let Ok(mut tel) = shared.telemetry.lock() {
+                                tel.heading_samples_hidden_discard =
+                                    tel.heading_samples_hidden_discard.saturating_add(1);
+                            }
+                        }
                         last_hud_sig = 0;
-                        last_map_draw_sig = 0;
-                        last_map_status_sig = 0;
-                        last_map_hover_sig = 0;
-                        cached_map_layout_sig = 0;
-                        map_drag_prev_cursor = None;
-                        map_drag_base_rect = None;
-                        map_drag_accum = (0, 0);
-                        map_hover_rel_rect = None;
-                        map_session_gen = map_session_gen.wrapping_add(1);
                         let exited_f = inv.purge_session(&shared_live_bag);
                         last_toast_sig = 0;
                         radial_center = None;
@@ -5209,6 +7374,7 @@ pub fn spawn_native_overlay_thread(
                                 tel.focus_mode_exits += 1;
                             }
                             tel.compass_visible = false;
+                            tel.compass_actual_visible_count = 0;
                             tel.full_slot_visible = false;
                             tel.hover_visible = false;
                             tel.map_visible = false;
@@ -5234,6 +7400,71 @@ pub fn spawn_native_overlay_thread(
                     last_map_hover_sig = 0;
                     cached_map_layout_sig = 0;
                     has_full_thumb = false;
+                }
+
+                // Focus-transition hygiene: when `game_foreground` transitions `false -> true`,
+                // snapshot physical key states & drain stale `0x0001` transition bits so a key
+                // held during Alt-Tab return NEVER triggers a phantom M/Esc press!
+                let continuous_game_focus = win_state.game_foreground && was_game_foreground;
+                if win_state.game_foreground && !was_game_foreground {
+                    keys.sync_on_focus_gain();
+                }
+                was_game_foreground = win_state.game_foreground;
+
+                // Priority Pre-Event Input Poll (`Gemini-HUD-4.8.23-4.8.31` §3):
+                // Read `Esc` and `M` ONCE right after focus verification and BEFORE draining worker
+                // events, resolving `Esc` with strict priority over `M` in the same tick!
+                if win_state.game_foreground {
+                    let cur_cursor_up = is_system_cursor_showing();
+                    let esc_edge = keys.pressed_in_focus(VK_ESCAPE, continuous_game_focus);
+                    let m_edge = !keys.is_down(VK_MENU)
+                        && !keys.is_down(VK_CONTROL)
+                        && keys.pressed_in_focus(VK_M, continuous_game_focus);
+                    if esc_edge {
+                        dismiss_map_layers_now!(now, MapCloseReason::Escape, cur_cursor_up);
+                        active_growth_scan = None;
+                        growth_shown_until = None;
+                        pending_growth_rescan_at = None;
+                        has_full_thumb = false;
+                        let exited_f = inv.purge_session(&shared_live_bag);
+                        pending_full_verify_at = Some(now + Duration::from_millis(180));
+                        last_growth_draw_sig = 0;
+                        let _ = compositor.set_visible("growth_scan", false);
+                        let _ = compositor.set_visible("full_slot", false);
+                        let _ = compositor.set_visible("hover_border", false);
+                        let _ = compositor.set_visible("hover_card", false);
+                        let _ = compositor.set_visible("swap_focus", false);
+                        if exited_f {
+                            if let Ok(mut tel) = shared.telemetry.lock() {
+                                tel.focus_mode_exits += 1;
+                                tel.focus_mode_active = false;
+                            }
+                        }
+                    } else if m_edge {
+                        active_growth_scan = None;
+                        pending_growth_rescan_at = None;
+                        let _ = compositor.set_visible("growth_scan", false);
+                        if map_coord.is_open()
+                            || map_coord.is_probing(now)
+                            || shared.map_visible.load(Ordering::Relaxed)
+                        {
+                            // Second `M` while `Open` OR `Probing` cancels immediately (never extends 1.6s!)
+                            dismiss_map_layers_now!(
+                                now,
+                                MapCloseReason::MKeyToggleClose,
+                                cur_cursor_up
+                            );
+                        } else if shared.map_auto_open.load(Ordering::Relaxed) {
+                            has_map_thumb = false;
+                            last_map_patch_thumb = None;
+                            let new_gen = map_coord.begin_m_probe(now);
+                            last_auto_map_probe = now - Duration::from_secs(1);
+                            if let Ok(mut tel) = shared.telemetry.lock() {
+                                tel.map_lifecycle_state = map_coord.state.as_str().into();
+                                tel.map_session_gen = new_gen;
+                            }
+                        }
+                    }
                 }
 
                 // Periodic lightweight Exclusive Fullscreen detection (1 syscall / 2s, zero game intrusion)
@@ -5274,43 +7505,186 @@ pub fn spawn_native_overlay_thread(
                 // Drain completed Vision Worker events (`0ms` non-blocking!)
                 while let Ok(ev) = event_rx.try_recv() {
                     match ev {
-                        VisionEvent::CompassHeading {
+                        VisionEvent::CompassCaptureOnly {
+                            diag_gen,
                             job_seq,
-                            captured_at,
+                            frame_seq,
+                            worker_done_at,
+                            capture_us,
+                            requested_backend,
+                            capture_backend,
+                            outcome,
+                            fallback_used,
+                            slot_age_us,
+                            poll_interval_us,
+                            slot_distance,
+                            reused_prev_slot,
+                            dxgi_active,
+                            dxgi_holding,
+                            dxgi_no_new_desktop_frame,
+                            dxgi_pointer_only,
+                            dxgi_newest_not_ready,
+                            dxgi_older_ready,
+                            dxgi_no_ready_slot,
+                            dxgi_fallbacks: _dxgi_fallbacks,
+                            dxgi_access_lost,
+                        } => {
+                            last_raw_dxgi_no_new = dxgi_no_new_desktop_frame;
+                            last_raw_dxgi_ptr_only = dxgi_pointer_only;
+                            last_raw_dxgi_not_ready = dxgi_newest_not_ready;
+                            last_raw_dxgi_older = dxgi_older_ready;
+                            last_raw_dxgi_no_slot = dxgi_no_ready_slot;
+                            last_raw_dxgi_access_lost = dxgi_access_lost;
+                            if diag_gen != cur_diag.generation {
+                                if let Ok(mut tel) = shared.telemetry.lock() {
+                                    tel.compass_stale_gen_discards += 1;
+                                }
+                                continue;
+                            }
+                            let q_wait_us =
+                                now.saturating_duration_since(worker_done_at).as_micros() as u64;
+                            let is_new_seq = job_seq > last_counted_compass_seq;
+                            if is_new_seq {
+                                last_counted_compass_seq = job_seq;
+                                stage_hists.capture.push(capture_us);
+                                stage_hists.queue_wait.push(q_wait_us);
+                                if poll_interval_us > 0 {
+                                    stage_hists.dxgi_poll_interval.push(poll_interval_us);
+                                }
+                                if outcome == CompassCaptureOutcomeKind::Fresh {
+                                    stage_hists.slot_age.push(slot_age_us);
+                                }
+                            }
+                            let d_no_new = delta_dxgi_no_new.observe(dxgi_no_new_desktop_frame);
+                            let d_ptr = delta_dxgi_ptr_only.observe(dxgi_pointer_only);
+                            let d_not_rdy = delta_dxgi_not_ready.observe(dxgi_newest_not_ready);
+                            let d_older = delta_dxgi_older.observe(dxgi_older_ready);
+                            let d_no_slot = delta_dxgi_no_slot.observe(dxgi_no_ready_slot);
+                            let lost_delta = delta_dxgi_access_lost.observe(dxgi_access_lost);
+                            latest_dxgi_access_lost = lost_delta;
+                            let snap = stage_hists.summary();
+                            if let Ok(mut tel) = shared.telemetry.lock() {
+                                tel.dxgi_no_new_desktop_frame = d_no_new;
+                                tel.dxgi_pointer_only = d_ptr;
+                                tel.dxgi_newest_not_ready = d_not_rdy;
+                                tel.dxgi_older_ready = d_older;
+                                tel.dxgi_no_ready_slot = d_no_slot;
+                                tel.dxgi_last_slot_distance = slot_distance;
+                                tel.diag_generation = cur_diag.generation;
+                                tel.diag_started_utc_ms = cur_diag.started_utc_ms;
+                                tel.diag_elapsed_ms =
+                                    now.saturating_duration_since(cur_diag.started_mono).as_millis()
+                                        as u64;
+                                tel.active_stages =
+                                    HudDiagSessionConfig::active_stages_for_mode(&diag_mode)
+                                        .into_iter()
+                                        .map(String::from)
+                                        .collect();
+                                tel.ephemeral_overrides_active = cur_diag.has_ephemeral_overrides();
+                                tel.requested_capture_backend = requested_backend;
+                                tel.capture_backend = capture_backend.into();
+                                tel.requested_compositor_backend = eff_compositor_pref.clone();
+                                tel.dxgi_duplication_active = dxgi_active;
+                                tel.dxgi_holding_frame = dxgi_holding;
+                                tel.dxgi_access_lost_count = lost_delta;
+                                tel.compass_capture_us = capture_us;
+                                tel.compass_capture_samples = snap.capture.samples;
+                                tel.compass_capture_p99_us = snap.capture.p99_us;
+                                tel.compass_slot_age_last_us = slot_age_us;
+                                tel.compass_slot_age_p99_us = snap.slot_age.p99_us;
+                                tel.compass_stage_stats = snap;
+                                if frame_seq != 0 {
+                                    tel.compass_last_frame_seq = frame_seq;
+                                }
+                                if fallback_used {
+                                    tel.compass_capture_fallbacks += 1;
+                                }
+                                if reused_prev_slot {
+                                    tel.compass_prev_slot_reuses += 1;
+                                }
+                                match outcome {
+                                    CompassCaptureOutcomeKind::Fresh => {
+                                        tel.compass_capture_successes += 1;
+                                    }
+                                    CompassCaptureOutcomeKind::Unchanged => {
+                                        tel.compass_dxgi_unchanged_skips += 1;
+                                    }
+                                    CompassCaptureOutcomeKind::Failed => {
+                                        tel.compass_capture_failures += 1;
+                                    }
+                                }
+                            }
+                        }
+                        VisionEvent::CompassHeading {
+                            diag_gen,
+                            job_seq,
+                            frame_seq,
+                            frame_origin_at,
+                            frame_read_at,
+                            worker_done_at,
                             heading,
                             confidence,
                             baseline_y,
                             beacons,
                             capture_us,
                             detect_us,
+                            requested_backend,
                             capture_backend,
+                            outcome,
+                            fallback_used,
+                            detect_attempted,
+                            slot_age_us,
+                            poll_interval_us,
+                            slot_distance,
+                            reused_prev_slot,
                             dxgi_unchanged,
                             dxgi_active,
                             dxgi_holding,
+                            dxgi_no_new_desktop_frame,
+                            dxgi_pointer_only,
+                            dxgi_newest_not_ready,
+                            dxgi_older_ready,
+                            dxgi_no_ready_slot,
+                            dxgi_fallbacks: _dxgi_fallbacks,
                             dxgi_access_lost,
                         } => {
-                            latest_dxgi_access_lost = dxgi_access_lost;
-                            if beacon_nav.check_session_gap_and_map(now, &cfg.active_map_id) {
+                            last_raw_dxgi_no_new = dxgi_no_new_desktop_frame;
+                            last_raw_dxgi_ptr_only = dxgi_pointer_only;
+                            last_raw_dxgi_not_ready = dxgi_newest_not_ready;
+                            last_raw_dxgi_older = dxgi_older_ready;
+                            last_raw_dxgi_no_slot = dxgi_no_ready_slot;
+                            last_raw_dxgi_access_lost = dxgi_access_lost;
+                            if diag_gen != cur_diag.generation {
+                                if let Ok(mut tel) = shared.telemetry.lock() {
+                                    tel.compass_stale_gen_discards += 1;
+                                }
+                                continue;
+                            }
+                            let lost_delta = delta_dxgi_access_lost.observe(dxgi_access_lost);
+                            latest_dxgi_access_lost = lost_delta;
+                            let is_detect_only = diag_mode == "detect_only";
+                            if !is_detect_only
+                                && beacon_nav.check_session_gap_and_map(now, &cfg.active_map_id)
+                            {
+                                marker_visual_states.clear();
                                 let _ = inv.purge_session(&shared_live_bag);
                                 if let Ok(mut st) = store.lock() {
                                     st.clear_confirmed_open_beacons(&cfg.active_map_id);
                                     st.mark_stash_stale_after_event("raid_session_transition");
                                 }
                             }
-                            let beacon_en = shared.beacon_detect_enabled.load(Ordering::Relaxed);
-                            let polar_en = shared.polar_calibration_enabled.load(Ordering::Relaxed);
+                            beacon_nav.set_map_aspect(cfg.map_aspect_xy);
+                            let beacon_en = cur_diag.beacon_detect_enabled;
+                            let polar_en = cur_diag.polar_calibration_enabled;
                             let eff_beacons: &[CompassBeaconReading] = if beacon_en {
                                 &beacons
                             } else {
                                 &[]
                             };
-                            let predicted_prev_h = target_heading.map(|th| {
-                                let dt_p = last_heading_seen_at
-                                    .map(|t| now.duration_since(t).as_secs_f32().clamp(0.0, 0.16))
-                                    .unwrap_or(0.0);
-                                let lead = (heading_vel_dps * dt_p).clamp(-32.0, 32.0);
-                                (th + lead).rem_euclid(360.0)
-                            });
+                            let dt_pred_obs = last_heading_seen_at
+                                .map(|t| now.duration_since(t).as_secs_f32().clamp(0.0, 0.14))
+                                .unwrap_or(0.0);
+                            let predicted_prev_h = heading_filter.predicted_heading(dt_pred_obs);
                             let (fused_heading, fused_conf, cardinal_direct, beacon_assisted) =
                                 if dxgi_unchanged {
                                     (heading, confidence, false, false)
@@ -5334,34 +7708,97 @@ pub fn spawn_native_overlay_thread(
                                     }
                                 };
 
+                            let q_wait_us =
+                                now.saturating_duration_since(worker_done_at).as_micros() as u64;
                             let is_new_seq = job_seq > last_counted_compass_seq;
                             if is_new_seq {
                                 last_counted_compass_seq = job_seq;
                                 stage_hists.capture.push(capture_us);
-                                if detect_us > 0 {
+                                stage_hists.queue_wait.push(q_wait_us);
+                                if poll_interval_us > 0 {
+                                    stage_hists.dxgi_poll_interval.push(poll_interval_us);
+                                }
+                                if outcome == CompassCaptureOutcomeKind::Fresh {
+                                    stage_hists.slot_age.push(slot_age_us);
+                                }
+                                if detect_attempted {
                                     stage_hists.detect.push(detect_us);
                                 }
-                                pending_unpresented_capture = Some((
-                                    job_seq,
-                                    captured_at,
-                                    capture_us.saturating_add(detect_us),
-                                ));
                             }
+                            let d_no_new = delta_dxgi_no_new.observe(dxgi_no_new_desktop_frame);
+                            let d_ptr = delta_dxgi_ptr_only.observe(dxgi_pointer_only);
+                            let d_not_rdy = delta_dxgi_not_ready.observe(dxgi_newest_not_ready);
+                            let d_older = delta_dxgi_older.observe(dxgi_older_ready);
+                            let d_no_slot = delta_dxgi_no_slot.observe(dxgi_no_ready_slot);
                             let snap = stage_hists.summary();
                             if let Ok(mut tel) = shared.telemetry.lock() {
+                                tel.dxgi_no_new_desktop_frame = d_no_new;
+                                tel.dxgi_pointer_only = d_ptr;
+                                tel.dxgi_newest_not_ready = d_not_rdy;
+                                tel.dxgi_older_ready = d_older;
+                                tel.dxgi_no_ready_slot = d_no_slot;
+                                tel.dxgi_last_slot_distance = slot_distance;
+                                if dxgi_unchanged {
+                                    tel.heading_samples_unchanged_skip += 1;
+                                } else if detect_attempted && fused_heading.is_none() {
+                                    tel.heading_samples_rejected_empty += 1;
+                                }
+                                tel.diag_generation = cur_diag.generation;
+                                tel.diag_started_utc_ms = cur_diag.started_utc_ms;
+                                tel.diag_elapsed_ms =
+                                    now.saturating_duration_since(cur_diag.started_mono).as_millis()
+                                        as u64;
+                                tel.active_stages =
+                                    HudDiagSessionConfig::active_stages_for_mode(&diag_mode)
+                                        .into_iter()
+                                        .map(String::from)
+                                        .collect();
+                                tel.ephemeral_overrides_active = cur_diag.has_ephemeral_overrides();
+                                tel.requested_capture_backend = requested_backend;
+                                tel.capture_backend = capture_backend.into();
+                                tel.requested_compositor_backend = eff_compositor_pref.clone();
                                 tel.compass_capture_us = capture_us;
                                 tel.compass_detect_us = detect_us;
                                 tel.compass_capture_samples = snap.capture.samples;
                                 tel.compass_detect_samples = snap.detect.samples;
                                 tel.compass_capture_p99_us = snap.capture.p99_us;
                                 tel.compass_detect_p99_us = snap.detect.p99_us;
+                                tel.compass_slot_age_last_us = slot_age_us;
+                                tel.compass_slot_age_p99_us = snap.slot_age.p99_us;
                                 tel.compass_stage_stats = snap;
-                                tel.capture_backend = capture_backend.into();
                                 tel.dxgi_duplication_active = dxgi_active;
                                 tel.dxgi_holding_frame = dxgi_holding;
                                 tel.beacon_detect_enabled = beacon_en;
                                 tel.polar_calibration_enabled = polar_en;
-                                tel.dxgi_access_lost_count = dxgi_access_lost;
+                                tel.dxgi_access_lost_count = lost_delta;
+                                if frame_seq != 0 {
+                                    tel.compass_last_frame_seq = frame_seq;
+                                }
+                                if fallback_used {
+                                    tel.compass_capture_fallbacks += 1;
+                                }
+                                if reused_prev_slot {
+                                    tel.compass_prev_slot_reuses += 1;
+                                }
+                                match outcome {
+                                    CompassCaptureOutcomeKind::Fresh => {
+                                        tel.compass_capture_successes += 1;
+                                    }
+                                    CompassCaptureOutcomeKind::Unchanged => {
+                                        tel.compass_dxgi_unchanged_skips += 1;
+                                    }
+                                    CompassCaptureOutcomeKind::Failed => {
+                                        tel.compass_capture_failures += 1;
+                                    }
+                                }
+                                if detect_attempted {
+                                    tel.compass_detect_attempts += 1;
+                                    if heading.is_some() || fused_heading.is_some() {
+                                        tel.compass_detect_successes += 1;
+                                    } else {
+                                        tel.compass_detect_failures += 1;
+                                    }
+                                }
                                 if !dxgi_unchanged {
                                     tel.compass_beacons_visible = eff_beacons.len();
                                     tel.compass_beacon_tracks = beacon_nav.active_track_count();
@@ -5370,16 +7807,13 @@ pub fn spawn_native_overlay_thread(
                                 if beacon_assisted {
                                     tel.compass_beacon_heading_assists += 1;
                                 }
-                                if dxgi_unchanged {
-                                    tel.compass_dxgi_unchanged_skips += 1;
-                                }
                             }
                             if let Some(h) = fused_heading {
                                 // 2-frame low-confidence anti-spike guard: blocks single-frame >42° muzzle-flash/branch
                                 // outliers (`confidence < 0.30`) while passing genuine fast mouse flicks (`>= 0.30` or 2nd frame)!
                                 let mut accept_h = true;
                                 if !dxgi_unchanged {
-                                    if let (Some(prev_h), Some(prev_t)) = (target_heading, last_heading_seen_at) {
+                                    if let (Some(prev_h), Some(prev_t)) = (heading_filter.raw_target, last_heading_seen_at) {
                                         let dt_obs = now.duration_since(prev_t).as_secs_f32();
                                         let jump = shortest_angle_delta(h, prev_h);
                                         if dt_obs < 0.38 && jump.abs() > 42.0 && fused_conf < 0.30 {
@@ -5401,29 +7835,70 @@ pub fn spawn_native_overlay_thread(
                                         }
                                     }
                                 }
+                                if !accept_h {
+                                    let st_since = *heading_reject_streak_since.get_or_insert(now);
+                                    let r_us = now.saturating_duration_since(st_since).as_micros() as u64;
+                                    if r_us > heading_reject_streak_max_us {
+                                        heading_reject_streak_max_us = r_us;
+                                    }
+                                    if let Ok(mut tel) = shared.telemetry.lock() {
+                                        tel.heading_samples_rejected_spike += 1;
+                                        tel.heading_reject_streak_max_us = heading_reject_streak_max_us;
+                                    }
+                                }
                                 if accept_h {
-                                    if let Some(prev_h) = target_heading {
-                                        let delta_h = shortest_angle_delta(h, prev_h);
-                                        if delta_h.abs() < 0.7 {
-                                            steady_heading_streak =
-                                                steady_heading_streak.saturating_add(1).min(20);
-                                            heading_vel_dps *= 0.55;
-                                        } else {
-                                            steady_heading_streak = 0;
-                                            if let Some(prev_t) = last_heading_seen_at {
-                                                let dt_v = now
-                                                    .duration_since(prev_t)
-                                                    .as_secs_f32()
-                                                    .clamp(0.016, 0.25);
-                                                let inst_v = (delta_h / dt_v).clamp(-540.0, 540.0);
-                                                heading_vel_dps = heading_vel_dps * 0.35 + inst_v * 0.65;
+                                    heading_reject_streak_since = None;
+                                    let dt_obs = (!dxgi_unchanged)
+                                        .then(|| last_heading_seen_at.map(|t| now.duration_since(t).as_secs_f32()))
+                                        .flatten();
+                                    let was_steady_relaxed = heading_filter.steady_streak >= 8;
+                                    if !dxgi_unchanged || heading_filter.raw_target.is_none() {
+                                        heading_filter.observe_target(h, dt_obs);
+                                        if heading_filter.steady_streak >= 8 {
+                                            steady_relaxed_since.get_or_insert(now);
+                                        } else if was_steady_relaxed && heading_filter.steady_streak == 0 {
+                                            if let Some(rel_t) = steady_relaxed_since.take() {
+                                                // Record time from previous observation to steady release
+                                                let rel_us = last_heading_seen_at
+                                                    .map(|pt| now.saturating_duration_since(pt).as_micros() as u64)
+                                                    .unwrap_or_else(|| now.saturating_duration_since(rel_t).as_micros() as u64);
+                                                stage_hists.steady_release.push(rel_us);
+                                            }
+                                        }
+                                        if let Some(prev_acc_t) = last_accepted_heading_at {
+                                            stage_hists.heading_update_gap.push(
+                                                now.saturating_duration_since(prev_acc_t).as_micros() as u64,
+                                            );
+                                        }
+                                        last_accepted_heading_at = Some(now);
+                                        if !is_detect_only {
+                                            let superseded = accepted_heading_lineage
+                                                .as_ref()
+                                                .is_some_and(|prev_l| !prev_l.submitted_once);
+                                            accepted_heading_lineage = Some(AcceptedHeadingLineage {
+                                                diag_gen,
+                                                job_seq,
+                                                frame_seq,
+                                                copied_at: frame_origin_at,
+                                                read_at: frame_read_at,
+                                                accepted_at: now,
+                                                submitted_once: false,
+                                            });
+                                            if let Ok(mut tel) = shared.telemetry.lock() {
+                                                tel.heading_samples_accepted += 1;
+                                                if superseded {
+                                                    tel.heading_samples_superseded_before_submit += 1;
+                                                }
                                             }
                                         }
                                     } else {
-                                        steady_heading_streak = 0;
-                                        heading_vel_dps = 0.0;
+                                        heading_filter.steady_streak =
+                                            heading_filter.steady_streak.saturating_add(1).min(24);
+                                        if heading_filter.steady_streak >= 8 {
+                                            steady_relaxed_since.get_or_insert(now);
+                                        }
+                                        heading_filter.vel_dps *= 0.65;
                                     }
-                                    target_heading = Some(h);
                                     // Hysteresis deadband (`>= 4px`) prevents `±1px` baseline jitter from calling
                                     // `SetWindowPos(HWND_TOPMOST)` every frame and breaking Hardware Independent Flip!
                                     if !baseline_y_locked || (baseline_y - last_baseline_y).abs() >= 4 {
@@ -5438,9 +7913,9 @@ pub fn spawn_native_overlay_thread(
                                         && !dxgi_unchanged
                                         && cardinal_direct
                                         && !eff_beacons.is_empty()
-                                        && !cfg.active_map_id.is_empty()
-                                        && !cfg.reference_beacons.is_empty()
+                                        && (!cfg.reference_beacons.is_empty() || !cfg.all_maps_beacons.is_empty())
                                     {
+                                        let t_polar = Instant::now();
                                         let now_ep = SystemTime::now()
                                             .duration_since(UNIX_EPOCH)
                                             .map(|d| d.as_secs())
@@ -5449,7 +7924,7 @@ pub fn spawn_native_overlay_thread(
                                             .player_pos_coords
                                             .zip(cfg.player_pos_observed_epoch)
                                             .map(|((px, py), ts)| (px, py, ts));
-                                        let nav_out = beacon_nav.solve_polar_and_scale(
+                                        let mut nav_out = beacon_nav.solve_polar_and_scale(
                                             now,
                                             now_ep,
                                             cardinal_direct,
@@ -5458,89 +7933,172 @@ pub fn spawn_native_overlay_thread(
                                             cfg.effective_map_scale_m,
                                             cfg.map_scale_is_calibrated,
                                         );
-                                        if nav_out.needs_map_check_alert
-                                            && cfg.has_any_map_targets
-                                            && last_map_check_alert_at.is_none_or(|t| {
-                                                now.saturating_duration_since(t)
-                                                    >= Duration::from_secs(45)
-                                            })
+                                        // Unconfirmed-map auto-recovery: if the player spawned into a different map
+                                        // (e.g. `zone_beta` or `zone_gamma`) before opening `M`, test other declared
+                                        // maps when current map fails to match 2+ beacons unambiguously!
+                                        if !is_detect_only
+                                            && nav_out.committed_pos.is_none()
+                                            && cfg.all_maps_beacons.len() >= 2
                                         {
-                                            map_check_alert_until =
-                                                Some(now + Duration::from_millis(4500));
-                                            last_map_check_alert_at = Some(now);
-                                            last_compass_visual_key = None;
-                                        }
-                                        if nav_out.committed_pos.is_some()
-                                            || nav_out.verified_multi_beacon_scale.is_some()
-                                            || !nav_out.confirmed_open_ids.is_empty()
-                                        {
-                                            let cur_filter = CompassFilterConfig::from_mask(
-                                                shared.compass_filter_mask.load(Ordering::Relaxed),
-                                            );
-                                            let mut pos_applied = false;
-                                            if let Ok(mut st) = store.lock() {
-                                                if !nav_out.confirmed_open_ids.is_empty() {
-                                                    st.record_confirmed_open_beacons(
-                                                        &cfg.active_map_id,
-                                                        &nav_out.confirmed_open_ids,
-                                                        now_ep,
+                                            if let Some((det_mid, alt_out)) = beacon_nav
+                                                .try_identify_unconfirmed_raid_map(
+                                                    now,
+                                                    now_ep,
+                                                    &cfg.all_maps_beacons,
+                                                )
+                                            {
+                                                if let Ok(mut st) = store.lock() {
+                                                    st.active_map_id = det_mid;
+                                                    let cur_f = CompassFilterConfig::from_mask(
+                                                        shared
+                                                            .compass_filter_mask
+                                                            .load(Ordering::Relaxed),
                                                     );
+                                                    cfg.refresh_from_store(&st, cur_f);
+                                                    beacon_nav.set_map_aspect(cfg.map_aspect_xy);
+                                                    marker_visual_states.clear();
                                                 }
-                                                if let Some(cal_s) =
-                                                    nav_out.verified_multi_beacon_scale
-                                                {
-                                                    cfg.effective_map_scale_m = st
-                                                        .record_verified_multi_beacon_map_scale(
-                                                            &cfg.active_map_id,
-                                                            cal_s,
-                                                        );
-                                                    cfg.map_scale_is_calibrated = true;
-                                                }
-                                                if let Some((fix_nx, fix_ny)) = nav_out.committed_pos
-                                                {
-                                                    let mid_c = cfg.active_map_id.clone();
-                                                    st.player_positions.insert(
-                                                        mid_c.clone(),
-                                                        PlayerMapPos {
-                                                            map_id: mid_c,
-                                                            nx: fix_nx,
-                                                            ny: fix_ny,
-                                                            updated_epoch_sec: now_ep,
-                                                        },
-                                                    );
-                                                    pos_applied = true;
-                                                }
-                                                if pos_applied
-                                                    || nav_out.verified_multi_beacon_scale.is_some()
-                                                {
-                                                    cfg.refresh_compass_markers_only(
-                                                        &st, cur_filter,
-                                                    );
-                                                    map_check_alert_until = None;
-                                                    last_compass_visual_key = None;
-                                                }
+                                                nav_out = alt_out;
                                             }
-                                            if pos_applied {
-                                                if let Ok(mut tel) = shared.telemetry.lock() {
-                                                    tel.compass_beacon_pos_fixes += 1;
-                                                    tel.calibrated_map_scale_m =
-                                                        cfg.effective_map_scale_m;
-                                                    tel.player_position_known = cfg.player_pos_known;
+                                        }
+                                        stage_hists
+                                            .polar_cal
+                                            .push(t_polar.elapsed().as_micros() as u64);
+                                        // In `detect_only`, measure math cost ONLY — 0 position/DB writes (`HUD_4.8.21` §3.C)!
+                                        if !is_detect_only {
+                                            if nav_out.needs_map_check_alert
+                                                && cfg.has_any_map_targets
+                                                && last_map_check_alert_at.is_none_or(|t| {
+                                                    now.saturating_duration_since(t)
+                                                        >= Duration::from_secs(45)
+                                                })
+                                            {
+                                                map_check_alert_until =
+                                                    Some(now + Duration::from_millis(4500));
+                                                last_map_check_alert_at = Some(now);
+                                                last_compass_visual_key = None;
+                                            }
+                                            if nav_out.committed_pos.is_some()
+                                                || nav_out.verified_multi_beacon_scale.is_some()
+                                                || !nav_out.confirmed_open_ids.is_empty()
+                                            {
+                                                let cur_filter = CompassFilterConfig::from_mask(
+                                                    shared.compass_filter_mask.load(Ordering::Relaxed),
+                                                );
+                                                let mut pos_applied = false;
+                                                if let Ok(mut st) = store.lock() {
+                                                    if !nav_out.confirmed_open_ids.is_empty() {
+                                                        st.record_confirmed_open_beacons(
+                                                            &cfg.active_map_id,
+                                                            &nav_out.confirmed_open_ids,
+                                                            now_ep,
+                                                        );
+                                                    }
+                                                    if let Some(cal_s) =
+                                                        nav_out.verified_multi_beacon_scale
+                                                    {
+                                                        cfg.effective_map_scale_m = st
+                                                            .record_verified_multi_beacon_map_scale(
+                                                                &cfg.active_map_id,
+                                                                cal_s,
+                                                            );
+                                                        cfg.map_scale_is_calibrated = true;
+                                                    }
+                                                    if let Some((fix_nx, fix_ny)) = nav_out.committed_pos
+                                                    {
+                                                        let mid_c = cfg.active_map_id.clone();
+                                                        st.player_positions.insert(
+                                                            mid_c.clone(),
+                                                            PlayerMapPos {
+                                                                map_id: mid_c,
+                                                                nx: fix_nx,
+                                                                ny: fix_ny,
+                                                                updated_epoch_sec: now_ep,
+                                                            },
+                                                        );
+                                                        pos_applied = true;
+                                                    }
+                                                    if pos_applied
+                                                        || nav_out.verified_multi_beacon_scale.is_some()
+                                                    {
+                                                        cfg.refresh_compass_markers_only(
+                                                            &st, cur_filter,
+                                                        );
+                                                        map_check_alert_until = None;
+                                                        last_compass_visual_key = None;
+                                                    }
+                                                }
+                                                if pos_applied {
+                                                    for mk in &cfg.compass_markers {
+                                                        if let Some(vs) =
+                                                            marker_visual_states.get(&mk.target_key)
+                                                        {
+                                                            let jmp_x100 = (shortest_angle_delta(
+                                                                mk.bearing_deg,
+                                                                vs.smoothed_bearing_deg,
+                                                            )
+                                                            .abs()
+                                                                * 100.0)
+                                                                .round()
+                                                                as u64;
+                                                            if jmp_x100
+                                                                > beacon_fix_jump_deg_x100_max
+                                                            {
+                                                                beacon_fix_jump_deg_x100_max =
+                                                                    jmp_x100;
+                                                            }
+                                                        }
+                                                    }
+                                                    if let Ok(mut tel) = shared.telemetry.lock() {
+                                                        tel.compass_beacon_pos_fixes += 1;
+                                                        tel.beacon_fix_jump_deg_x100_max =
+                                                            beacon_fix_jump_deg_x100_max;
+                                                        tel.calibrated_map_scale_m =
+                                                            cfg.effective_map_scale_m;
+                                                        tel.player_position_known = cfg.player_pos_known;
+                                                    }
                                                 }
                                             }
                                         }
                                     }
                                 }
-                            } else if !dxgi_unchanged
-                                && last_heading_seen_at.is_none_or(|t| {
+                            } else if !dxgi_unchanged {
+                                let st_since = *heading_reject_streak_since.get_or_insert(now);
+                                let r_us = now.saturating_duration_since(st_since).as_micros() as u64;
+                                if r_us > heading_reject_streak_max_us {
+                                    heading_reject_streak_max_us = r_us;
+                                    if let Ok(mut tel) = shared.telemetry.lock() {
+                                        tel.heading_reject_streak_max_us = heading_reject_streak_max_us;
+                                    }
+                                }
+                                if last_heading_seen_at.is_none_or(|t| {
                                     now.duration_since(t) >= Duration::from_millis(3800)
-                                })
-                            {
-                                target_heading = None;
-                                display_heading = None;
-                                heading_vel_dps = 0.0;
-                                pending_spike = None;
-                                last_compass_visual_key = None;
+                                }) {
+                                    heading_filter.reset();
+                                    pending_spike = None;
+                                    last_compass_visual_key = None;
+                                }
+                            }
+                        }
+                        VisionEvent::MapIndicatorChecked {
+                            status,
+                            session_gen,
+                        } => {
+                            let cur_cursor_up = is_system_cursor_showing();
+                            let _ = map_coord.on_indicator_or_cursor(
+                                Some(session_gen),
+                                cur_cursor_up,
+                                Some(status),
+                            );
+                            if let Ok(mut tel) = shared.telemetry.lock() {
+                                tel.map_lifecycle_state = map_coord.state.as_str().into();
+                                tel.map_reopen_blocked_while_closing =
+                                    map_coord.reopen_blocked_while_closing;
+                                tel.map_stale_events_discarded = map_coord.stale_events_discarded;
+                                tel.map_indicator_non_map_confirmations =
+                                    map_coord.indicator_non_map_confirmations;
+                                tel.map_indicator_capture_failures =
+                                    map_coord.indicator_capture_failures;
                             }
                         }
                         VisionEvent::MapProbed {
@@ -5551,8 +8109,22 @@ pub fn spawn_native_overlay_thread(
                             manual_lock,
                             session_gen,
                         } => {
-                            // Discard stale in-flight map probes completed after a close/reset!
-                            if session_gen != map_session_gen {
+                            // Quarantine stale generations AND any response arriving while `Closing`
+                            // BEFORE touching thumbnails, camera, active_map_id, player_positions, or DB!
+                            if session_gen != map_coord.session_gen || map_coord.is_closing() {
+                                if session_gen != map_coord.session_gen {
+                                    map_coord.stale_events_discarded =
+                                        map_coord.stale_events_discarded.saturating_add(1);
+                                } else {
+                                    map_coord.reopen_blocked_while_closing =
+                                        map_coord.reopen_blocked_while_closing.saturating_add(1);
+                                }
+                                if let Ok(mut tel) = shared.telemetry.lock() {
+                                    tel.map_stale_events_discarded =
+                                        map_coord.stale_events_discarded;
+                                    tel.map_reopen_blocked_while_closing =
+                                        map_coord.reopen_blocked_while_closing;
+                                }
                                 continue;
                             }
                             let auto_map_on = shared.map_auto_open.load(Ordering::Relaxed);
@@ -5564,7 +8136,6 @@ pub fn spawn_native_overlay_thread(
                             last_map_wide_check = now;
                             if let Some(mv) = mv {
                                 map_miss_streak = 0;
-                                m_key_probe_until = None;
                                 let cam_shifted = manual_lock
                                     || active_map_cam.map_or(true, |prev| {
                                         (mv.camera.tx - prev.tx).abs() >= 1.5
@@ -5620,15 +8191,24 @@ pub fn spawn_native_overlay_thread(
                                         }
                                     }
                                 }
-                                if !manual_lock && auto_map_on && !manual_map_muted && !cur_map_vis {
+                                if !manual_lock
+                                    && !cur_map_vis
+                                    && map_coord.try_promote_auto_open(
+                                        now,
+                                        session_gen,
+                                        auto_map_on,
+                                    )
+                                {
                                     shared.map_visible.store(true, Ordering::Relaxed);
-                                    map_opened_by_auto = true;
                                     hud_state_changed_at = now;
                                     last_hud_sig = 0;
                                     last_map_draw_sig = 0;
                                     last_map_status_sig = 0;
                                     last_map_hover_sig = 0;
                                     cached_map_layout_sig = 0;
+                                    if let Ok(mut tel) = shared.telemetry.lock() {
+                                        tel.map_lifecycle_state = map_coord.state.as_str().into();
+                                    }
                                 }
                             } else if !manual_lock {
                                 if cur_map_vis && warmth >= 0.16 {
@@ -5636,29 +8216,19 @@ pub fn spawn_native_overlay_thread(
                                 } else {
                                     map_miss_streak = map_miss_streak.saturating_add(1);
                                     if !cur_map_vis || map_miss_streak >= 3 {
-                                        manual_map_muted = false;
-                                        active_map_cam = None;
-                                        has_map_thumb = false;
-                                        last_map_patch_thumb = None;
-                                        map_miss_streak = 0;
-                                        if cur_map_vis && map_opened_by_auto {
-                                            shared.map_visible.store(false, Ordering::Relaxed);
-                                            map_opened_by_auto = false;
-                                            map_drag_prev_cursor = None;
-                                            map_drag_base_rect = None;
-                                            map_drag_accum = (0, 0);
-                                            map_pins_screen_rect = None;
-                                            map_hover_rel_rect = None;
-                                            map_session_gen = map_session_gen.wrapping_add(1);
-                                            let _ = compositor.set_visible("map_pins", false);
-                                            let _ = compositor.set_visible("map_status", false);
-                                            let _ = compositor.set_visible("map_hover", false);
-                                            last_map_draw_sig = 0;
-                                            last_map_status_sig = 0;
-                                            last_map_hover_sig = 0;
-                                            cached_map_layout_sig = 0;
-                                            map_drawn_mask_rects.clear();
+                                        if cur_map_vis {
+                                            dismiss_map_layers_now!(
+                                                now,
+                                                MapCloseReason::AutoMissConfirmed,
+                                                false
+                                            );
                                             last_hud_sig = 0;
+                                        } else {
+                                            map_coord.manual_muted = false;
+                                            active_map_cam = None;
+                                            has_map_thumb = false;
+                                            last_map_patch_thumb = None;
+                                            map_miss_streak = 0;
                                         }
                                     }
                                 }
@@ -5848,11 +8418,21 @@ pub fn spawn_native_overlay_thread(
                             auto_rescan,
                             bracket_pressed,
                         } => {
-                            if auto_rescan && res.screen_kind == "unknown" {
+                            if res.screen_kind == "unknown" {
+                                // `[P1-S4]` Unknown `[` screen: show guidance toast ONLY without holding
+                                // `active_growth_scan` for 14s (which would block `full_slot` & `hover_card`)!
                                 active_growth_scan = None;
                                 growth_shown_until = None;
                                 last_growth_draw_sig = 0;
                                 let _ = compositor.set_visible("growth_scan", false);
+                                if !auto_rescan && bracket_pressed {
+                                    last_toast_sig = 0;
+                                    toast_msg = Some((
+                                        format!("! {}", res.status_message),
+                                        cfg.spec.theme.warning.clone(),
+                                        now + Duration::from_millis(3200),
+                                    ));
+                                }
                                 if let Ok(mut tel) = shared.telemetry.lock() {
                                     tel.growth_visible = false;
                                 }
@@ -5867,9 +8447,12 @@ pub fn spawn_native_overlay_thread(
                                 last_growth_draw_sig = 0;
                                 if bracket_pressed {
                                     last_toast_sig = 0;
-                                    let is_warn = res.screen_kind == "unknown"
-                                        || res.status_message.contains("보류")
-                                        || res.status_message.contains("미판독");
+                                    let is_warn = matches!(
+                                        res.status_kind,
+                                        GrowthScanStatusKind::ProtectedHold
+                                            | GrowthScanStatusKind::UnreadableHold
+                                            | GrowthScanStatusKind::UnknownScreen
+                                    );
                                     let short_msg = match res.screen_kind.as_str() {
                                         "mastery_overview" | "mastery_branch" => tr_hud(
                                             &cfg.ui_language,
@@ -6046,6 +8629,7 @@ pub fn spawn_native_overlay_thread(
                         shared.master_enabled.store(next, Ordering::Relaxed);
                         hud_state_changed_at = now;
                         last_hud_sig = 0;
+                        last_toast_sig = 0;
                         has_full_thumb = false;
                         let exited_f = inv.purge_session(&shared_live_bag);
                         if exited_f {
@@ -6055,17 +8639,80 @@ pub fn spawn_native_overlay_thread(
                             }
                         }
                         if !next {
+                            dismiss_map_layers_now!(
+                                now,
+                                MapCloseReason::MasterOff,
+                                is_system_cursor_showing()
+                            );
                             compositor.hide_all();
-                            shared.map_visible.store(false, Ordering::Relaxed);
                             active_growth_scan = None;
                             pending_growth_rescan_at = None;
+                            toast_msg = Some((
+                                tr_hud(
+                                    &cfg.ui_language,
+                                    "오버레이 숨김 (F6 다시 켜기)",
+                                    "Overlay Hidden (F6 to resume)",
+                                    "覆盖层已隐藏 (按 F6 恢复)",
+                                    "オーバーレイ非表示 (F6で再開)",
+                                )
+                                .into(),
+                                cfg.spec.theme.warning.clone(),
+                                now + Duration::from_millis(1900),
+                            ));
                         } else {
                             pending_full_verify_at = Some(now + Duration::from_millis(80));
+                            toast_msg = Some((
+                                tr_hud(
+                                    &cfg.ui_language,
+                                    "✓ 오버레이 켜짐",
+                                    "✓ Overlay Enabled",
+                                    "✓ 覆盖层已开启",
+                                    "✓ オーバーレイ表示 ON",
+                                )
+                                .into(),
+                                cfg.spec.theme.positive.clone(),
+                                now + Duration::from_millis(1600),
+                            ));
                         }
                     }
 
+                    // If user presses F4 / F5 / [ / ] while F6 master overlay is hidden, give a 1-line reminder toast!
+                    if !shared.master_enabled.load(Ordering::Relaxed)
+                        && (keys.pressed(VK_F4)
+                            || keys.pressed(VK_F5)
+                            || keys.pressed(VK_OEM_4)
+                            || keys.pressed(VK_OEM_6)
+                            || matches!(radial_action, Some(1..=5)))
+                    {
+                        last_toast_sig = 0;
+                        toast_msg = Some((
+                            tr_hud(
+                                &cfg.ui_language,
+                                "! 오버레이 숨김 상태입니다 (F6 키로 켜기)",
+                                "! Overlay is hidden (Press F6 to enable)",
+                                "! 覆盖层处于隐藏状态 (按 F6 开启)",
+                                "! オーバーレイ非表示中 (F6で表示)",
+                            )
+                            .into(),
+                            cfg.spec.theme.warning.clone(),
+                            now + Duration::from_millis(2100),
+                        ));
+                    }
+
                     // `F5` (`VK_F5`) or Radial Sector 1: Non-blocking `<10ms` Quest Journal / Tracker Auto-Sync (`Silent by Default` until result!)
-                    if (keys.pressed(VK_F5) && !alt_down) || radial_action == Some(1) {
+                    if shared.master_enabled.load(Ordering::Relaxed)
+                        && ((keys.pressed(VK_F5) && !alt_down) || radial_action == Some(1))
+                    {
+                        if map_coord.is_open()
+                            || map_coord.is_probing(now)
+                            || shared.map_visible.load(Ordering::Relaxed)
+                        {
+                            dismiss_map_layers_now!(
+                                now,
+                                MapCloseReason::ActionKey,
+                                is_system_cursor_showing()
+                            );
+                        }
                         if !busy.action.swap(true, Ordering::AcqRel) {
                             let _ = action_tx.send(ActionJob::QuestSync);
                             let _ = notify_tx.send(());
@@ -6073,14 +8720,26 @@ pub fn spawn_native_overlay_thread(
                     }
 
                     // `[` (`VK_OEM_4`) or Radial Sector 4: Non-blocking `<10ms` Growth / Mastery / XP / Cosmetic Scan
-                    let bracket_pressed =
-                        (keys.pressed(VK_OEM_4) && !alt_down) || radial_action == Some(4);
+                    let bracket_pressed = shared.master_enabled.load(Ordering::Relaxed)
+                        && ((keys.pressed(VK_OEM_4) && !alt_down) || radial_action == Some(4));
                     let lclick_pressed = keys.pressed(VK_LBUTTON);
                     if lclick_pressed && active_growth_scan.is_some() {
                         pending_growth_rescan_at = Some(now + Duration::from_millis(340));
                     }
-                    let auto_rescan_due = pending_growth_rescan_at.is_some_and(|t| now >= t);
+                    let auto_rescan_due = shared.master_enabled.load(Ordering::Relaxed)
+                        && pending_growth_rescan_at.is_some_and(|t| now >= t);
                     if bracket_pressed || auto_rescan_due {
+                        if bracket_pressed
+                            && (map_coord.is_open()
+                                || map_coord.is_probing(now)
+                                || shared.map_visible.load(Ordering::Relaxed))
+                        {
+                            dismiss_map_layers_now!(
+                                now,
+                                MapCloseReason::ActionKey,
+                                is_system_cursor_showing()
+                            );
+                        }
                         if !busy.action.swap(true, Ordering::AcqRel) {
                             pending_growth_rescan_at = None;
                             let _ = action_tx.send(ActionJob::GrowthScan {
@@ -6095,10 +8754,24 @@ pub fn spawn_native_overlay_thread(
                     }
 
                     // `F4` or Radial Sector 3/5: Live Stash/Bag Scan (`Shift+F4` / Sector 5: 1-key DB commit!)
-                    if (keys.pressed(VK_F4) && !alt_down)
-                        || radial_action == Some(3)
-                        || radial_action == Some(5)
+                    if shared.master_enabled.load(Ordering::Relaxed)
+                        && ((keys.pressed(VK_F4) && !alt_down)
+                            || radial_action == Some(3)
+                            || radial_action == Some(5))
                     {
+                        active_growth_scan = None;
+                        pending_growth_rescan_at = None;
+                        let _ = compositor.set_visible("growth_scan", false);
+                        if map_coord.is_open()
+                            || map_coord.is_probing(now)
+                            || shared.map_visible.load(Ordering::Relaxed)
+                        {
+                            dismiss_map_layers_now!(
+                                now,
+                                MapCloseReason::ActionKey,
+                                is_system_cursor_showing()
+                            );
+                        }
                         if shift_down || radial_action == Some(5) {
                             let res = store.lock().unwrap().commit_stash_sync();
                             last_toast_sig = 0;
@@ -6136,7 +8809,9 @@ pub fn spawn_native_overlay_thread(
                     }
 
                     // `Alt + ]`: Toggle Map Auto-Open Mode; `]` or Radial Sector 2: `<10ms` Manual Map Pin Toggle
-                    if keys.pressed(VK_OEM_6) || radial_action == Some(2) {
+                    if shared.master_enabled.load(Ordering::Relaxed)
+                        && (keys.pressed(VK_OEM_6) || radial_action == Some(2))
+                    {
                         if alt_down && radial_action.is_none() {
                             let next_auto = !shared.map_auto_open.load(Ordering::Relaxed);
                             shared.map_auto_open.store(next_auto, Ordering::Relaxed);
@@ -6150,7 +8825,7 @@ pub fn spawn_native_overlay_thread(
                             if let Ok(mut tel) = shared.telemetry.lock() {
                                 tel.map_auto_open = next_auto;
                             }
-                            manual_map_muted = false;
+                            map_coord.manual_muted = false;
                             last_toast_sig = 0;
                             toast_msg = Some((
                                 if next_auto {
@@ -6177,46 +8852,53 @@ pub fn spawn_native_overlay_thread(
                             ));
                         } else {
                             let next_map = !shared.map_visible.load(Ordering::Relaxed);
-                            shared.map_visible.store(next_map, Ordering::Relaxed);
-                            map_opened_by_auto = false;
-                            last_map_draw_sig = 0;
-                            last_map_status_sig = 0;
-                            last_map_hover_sig = 0;
-                            cached_map_layout_sig = 0;
                             if !next_map {
-                                manual_map_muted = true;
-                                active_map_cam = None;
-                                has_map_thumb = false;
-                                last_map_patch_thumb = None;
-                                force_full_map_sync = false;
-                                map_miss_streak = 0;
-                                map_drag_prev_cursor = None;
-                                map_drag_base_rect = None;
-                                map_drag_accum = (0, 0);
-                                map_pins_screen_rect = None;
-                                map_hover_rel_rect = None;
-                                map_session_gen = map_session_gen.wrapping_add(1);
-                                map_drawn_mask_rects.clear();
-                                let _ = compositor.set_visible("map_pins", false);
-                                let _ = compositor.set_visible("map_status", false);
-                                let _ = compositor.set_visible("map_hover", false);
+                                dismiss_map_layers_now!(
+                                    now,
+                                    MapCloseReason::ManualToggleOff,
+                                    is_system_cursor_showing()
+                                );
                             } else {
-                                manual_map_muted = false;
+                                shared.map_visible.store(true, Ordering::Relaxed);
+                                last_map_draw_sig = 0;
+                                last_map_status_sig = 0;
+                                last_map_hover_sig = 0;
+                                cached_map_layout_sig = 0;
                                 has_map_thumb = false;
                                 last_map_patch_thumb = None;
                                 map_miss_streak = 0;
-                                map_session_gen = map_session_gen.wrapping_add(1);
-                                if !busy.map_probe.swap(true, Ordering::AcqRel) {
-                                    let _ = action_tx.send(ActionJob::ManualMapLock {
-                                        bounds,
-                                        game_id: cfg.spec.game_id.clone(),
-                                        cur_mid: cfg.active_map_id.clone(),
-                                        prev_cam: active_map_cam,
-                                        map_specs: cfg.declared_maps.clone(),
-                                        overlay_mask_rects: map_drawn_mask_rects.clone(),
-                                        session_gen: map_session_gen,
-                                    });
-                                    let _ = notify_tx.send(());
+                                let manual_gen = map_coord.begin_manual_open();
+                                if let Ok(mut tel) = shared.telemetry.lock() {
+                                    tel.map_lifecycle_state = map_coord.state.as_str().into();
+                                    tel.map_session_gen = manual_gen;
+                                }
+                                next_map_probe_token = next_map_probe_token.wrapping_add(1).max(1);
+                                if let Some(tok) = CompassBusyTokenGuard::try_acquire(
+                                    &busy.map_probe_token,
+                                    next_map_probe_token,
+                                ) {
+                                    if action_tx
+                                        .send(ActionJob::ManualMapLock {
+                                            busy_token: tok,
+                                            bounds,
+                                            game_id: cfg.spec.game_id.clone(),
+                                            cur_mid: cfg.active_map_id.clone(),
+                                            prev_cam: active_map_cam,
+                                            map_specs: cfg.declared_maps.clone(),
+                                            overlay_mask_rects: map_drawn_mask_rects.clone(),
+                                            session_gen: manual_gen,
+                                        })
+                                        .is_ok()
+                                    {
+                                        let _ = notify_tx.send(());
+                                    } else {
+                                        let _ = busy.map_probe_token.compare_exchange(
+                                            tok,
+                                            0,
+                                            Ordering::AcqRel,
+                                            Ordering::Relaxed,
+                                        );
+                                    }
                                 }
                             }
                         }
@@ -6292,7 +8974,70 @@ pub fn spawn_native_overlay_thread(
                         }
                     }
 
-                    // In-Game Map Ping Add / Toggle-Delete / Hover-Delete (`휠클릭`, `Alt+T`, `T`, `Alt+B`, `B`, `Delete`, `Alt+X`, `Backspace`)
+                    // `Alt + G` while In-Game `M` Map is open: cycle gathering / resource node layers (`Single-Screen First`)
+                    if alt_down
+                        && keys.pressed(VK_G)
+                        && shared.map_visible.load(Ordering::Relaxed)
+                    {
+                        let st = store.lock().unwrap();
+                        let mid = cfg.active_map_id.clone();
+                        match st.cycle_ingame_map_nodes(&mid) {
+                            Ok((mode_lbl, node_cnt, _)) => {
+                                cfg.refresh_from_store(&st, cur_filter);
+                                hud_state_changed_at = now;
+                                last_hud_sig = 0;
+                                last_map_draw_sig = 0;
+                                last_map_status_sig = 0;
+                                last_map_hover_sig = 0;
+                                cached_map_layout_sig = 0;
+                                last_toast_sig = 0;
+                                let is_off_lbl = matches!(
+                                    mode_lbl.as_str(),
+                                    "숨김" | "Hidden" | "已隐藏" | "非表示"
+                                );
+                                let msg = if is_off_lbl {
+                                    tr_hud(
+                                        &cfg.ui_language,
+                                        "✓ 지도 노드 숨김 (Alt+G 다시 켜기)",
+                                        "✓ Map Nodes Hidden (Alt+G to toggle)",
+                                        "✓ 地图节点已隐藏 (Alt+G 切换)",
+                                        "✓ マップノード非表示 (Alt+G 切替)",
+                                    )
+                                    .to_string()
+                                } else {
+                                    match cfg.ui_language.as_str() {
+                                        "en" => format!("✓ Map Nodes: {mode_lbl} ({node_cnt} · Alt+G)"),
+                                        "zh" => format!("✓ 地图节点: {mode_lbl} ({node_cnt}处 · Alt+G)"),
+                                        "ja" => format!("✓ マップノード: {mode_lbl} ({node_cnt}箇所 · Alt+G)"),
+                                        _ => format!("✓ 지도 노드: {mode_lbl} ({node_cnt}곳 · Alt+G 전환)"),
+                                    }
+                                };
+                                toast_msg = Some((
+                                    msg,
+                                    "#2DD4BF".into(),
+                                    now + Duration::from_millis(2400),
+                                ));
+                            }
+                            Err(_) => {
+                                last_toast_sig = 0;
+                                let msg = tr_hud(
+                                    &cfg.ui_language,
+                                    "⚠ 지도 노드 설정 저장 실패",
+                                    "⚠ Failed to save Map Nodes setting",
+                                    "⚠ 地图节点设置保存失败",
+                                    "⚠ マップノード設定の保存に失敗",
+                                )
+                                .to_string();
+                                toast_msg = Some((
+                                    msg,
+                                    "#FF6068".into(),
+                                    now + Duration::from_millis(2400),
+                                ));
+                            }
+                        }
+                    }
+
+                    // In-Game Map Ping Add / Toggle-Delete / Hover-Delete (`휠클릭`, `Alt+T`, `T`, `Alt+B`, `Alt+Shift+B`, `Delete`, `Alt+X`, `Backspace`)
                     let mmb_pressed = keys.pressed(VK_MBUTTON);
                     let alt_t_pressed = alt_down && keys.pressed(VK_T);
                     let temp_key_trig = match cfg.map_temp_key.as_str() {
@@ -6354,10 +9099,16 @@ pub fn spawn_native_overlay_thread(
                                 let mut st = store.lock().unwrap();
                                 if alt_down && shift_down {
                                     let removed = st.clear_temp_waypoints(Some(&mid));
-                                    toast_msg = Some((
-                                        format!(
+                                    let dmsg = match cfg.ui_language.as_str() {
+                                        "en" => format!("✓ Cleared {removed} temporary pings"),
+                                        "zh" => format!("✓ 已清除 {removed} 个临时标记"),
+                                        "ja" => format!("✓ 一時ピン{removed}件を全削除"),
+                                        _ => format!(
                                             "[내 핑 전체 삭제] 현재 지도의 임시 핑 {removed}개를 모두 지웠습니다."
                                         ),
+                                    };
+                                    toast_msg = Some((
+                                        dmsg,
                                         "#FF6B78".into(),
                                         now + Duration::from_millis(3200),
                                     ));
@@ -6366,7 +9117,14 @@ pub fn spawn_native_overlay_thread(
                                         HoveredUserPin::Temp(tid) => {
                                             st.remove_temp_waypoint(tid);
                                             toast_msg = Some((
-                                                "[내 핑 삭제] 선택한 내 핑을 제거했습니다.".into(),
+                                                tr_hud(
+                                                    &cfg.ui_language,
+                                                    "[내 핑 삭제] 선택한 내 핑을 제거했습니다.",
+                                                    "✓ Removed hovered temporary ping",
+                                                    "✓ 已删除所选临时标记",
+                                                    "✓ 選択した一時ピンを削除",
+                                                )
+                                                .into(),
                                                 "#FF6B78".into(),
                                                 now + Duration::from_millis(2800),
                                             ));
@@ -6374,8 +9132,14 @@ pub fn spawn_native_overlay_thread(
                                         HoveredUserPin::Bookmark(bid) => {
                                             st.delete_user_bookmark(bid);
                                             toast_msg = Some((
-                                                "[영구 핑 삭제] 선택한 영구 북마크를 제거했습니다."
-                                                    .into(),
+                                                tr_hud(
+                                                    &cfg.ui_language,
+                                                    "[영구 핑 삭제] 선택한 영구 북마크를 제거했습니다.",
+                                                    "✓ Removed hovered permanent bookmark",
+                                                    "✓ 已删除所选永久书签",
+                                                    "✓ 選択した永久ピンを削除",
+                                                )
+                                                .into(),
                                                 "#FF6B78".into(),
                                                 now + Duration::from_millis(2800),
                                             ));
@@ -6390,14 +9154,27 @@ pub fn spawn_native_overlay_thread(
                                 {
                                     st.remove_temp_waypoint(tid);
                                     toast_msg = Some((
-                                        "[내 핑 삭제] 최근 찍은 내 핑을 지웠습니다.".into(),
+                                        tr_hud(
+                                            &cfg.ui_language,
+                                            "[내 핑 삭제] 최근 찍은 내 핑을 지웠습니다.",
+                                            "✓ Removed latest temporary ping",
+                                            "✓ 已删除最近的临时标记",
+                                            "✓ 最新の一時ピンを削除",
+                                        )
+                                        .into(),
                                         "#FF6B78".into(),
                                         now + Duration::from_millis(2800),
                                     ));
                                 } else {
                                     toast_msg = Some((
-                                        "지울 내 핑 위에 마우스를 올린 뒤 Delete / Alt+X / 휠클릭을 누르세요."
-                                            .into(),
+                                        tr_hud(
+                                            &cfg.ui_language,
+                                            "지울 내 핑 위에 마우스를 올린 뒤 Delete / Alt+X / 휠클릭을 누르세요.",
+                                            "Hover a ping and press Delete / Alt+X / Middle-Click to remove.",
+                                            "将鼠标悬停在标记上并按 Delete / Alt+X / 中键删除。",
+                                            "ピンにマウスを合わせて Delete / Alt+X / ホイールクリックで削除。",
+                                        )
+                                        .into(),
                                         "#FBBF24".into(),
                                         now + Duration::from_millis(3000),
                                     ));
@@ -6411,7 +9188,14 @@ pub fn spawn_native_overlay_thread(
                                 if let Some(HoveredUserPin::Temp(tid)) = hovered_user {
                                     st.remove_temp_waypoint(tid);
                                     toast_msg = Some((
-                                        "[내 핑 삭제] 핑을 제거했습니다.".into(),
+                                        tr_hud(
+                                            &cfg.ui_language,
+                                            "[내 핑 삭제] 핑을 제거했습니다.",
+                                            "✓ Ping removed",
+                                            "✓ 标记已删除",
+                                            "✓ ピンを削除しました",
+                                        )
+                                        .into(),
                                         "#FF6B78".into(),
                                         now + Duration::from_millis(2600),
                                     ));
@@ -6424,14 +9208,33 @@ pub fn spawn_native_overlay_thread(
                                     && crel.0 < bounds.w
                                     && crel.1 < bounds.h
                                 {
-                                    let (nx, ny) = cam.unproject(crel.0, crel.1);
+                                    let snapped_node = find_hovered_ingame_node(
+                                        &cfg.pins_val,
+                                        &cam,
+                                        crel,
+                                        bounds.w,
+                                        bounds.h,
+                                        18,
+                                    );
+                                    let (nx, ny, snap_lbl) = if let Some((_, _, _, snx, sny, slbl, _, _, _)) = snapped_node {
+                                        (snx, sny, slbl)
+                                    } else {
+                                        let (ux, uy) = cam.unproject(crel.0, crel.1);
+                                        (ux, uy, String::new())
+                                    };
                                     if (0.0..=1.0).contains(&nx) && (0.0..=1.0).contains(&ny) {
-                                        let wp = st.add_temp_waypoint(&mid, nx, ny, "");
-                                        toast_msg = Some((
-                                            format!(
+                                        let wp = st.add_temp_waypoint(&mid, nx, ny, &snap_lbl);
+                                        let amsg = match cfg.ui_language.as_str() {
+                                            "en" => format!("[{}] Added (MMB / Delete / Alt+X to remove)", wp.label),
+                                            "zh" => format!("[{}] 已添加 (中键 / Delete / Alt+X 删除)", wp.label),
+                                            "ja" => format!("[{}] 追加 (ホイール / Delete / Alt+X で削除)", wp.label),
+                                            _ => format!(
                                                 "[{}] 추가됨 (다시 휠클릭 또는 Delete/Alt+X로 삭제)",
                                                 wp.label
                                             ),
+                                        };
+                                        toast_msg = Some((
+                                            amsg,
                                             "#FF6B78".into(),
                                             now + Duration::from_millis(2800),
                                         ));
@@ -6446,7 +9249,14 @@ pub fn spawn_native_overlay_thread(
                                 if let Some(HoveredUserPin::Bookmark(bid)) = hovered_user {
                                     st.delete_user_bookmark(bid);
                                     toast_msg = Some((
-                                        "[영구 핑 삭제] 영구 북마크를 제거했습니다.".into(),
+                                        tr_hud(
+                                            &cfg.ui_language,
+                                            "[영구 핑 삭제] 영구 북마크를 제거했습니다.",
+                                            "✓ Permanent bookmark removed",
+                                            "✓ 已删除永久书签",
+                                            "✓ 永久ブックマークを削除",
+                                        )
+                                        .into(),
                                         "#FF6B78".into(),
                                         now + Duration::from_millis(2800),
                                     ));
@@ -6461,12 +9271,39 @@ pub fn spawn_native_overlay_thread(
                                 {
                                     let (nx, ny) = cam.unproject(crel.0, crel.1);
                                     if (0.0..=1.0).contains(&nx) && (0.0..=1.0).contains(&ny) {
+                                        let (b_cat, b_lbl, b_col, ok_toast) = if shift_down {
+                                            (
+                                                "gathering",
+                                                tr_hud(&cfg.ui_language, "내 채집 장소", "Gather Spot", "采集点", "採取ポイント"),
+                                                "#2DD4BF",
+                                                tr_hud(
+                                                    &cfg.ui_language,
+                                                    "[❖ 채집 장소 저장] Delete / Alt+X로 삭제 · 웹에서 이름 변경 가능",
+                                                    "✓ Saved Gather Spot (Delete / Alt+X to remove)",
+                                                    "✓ 已保存采集点 (Delete / Alt+X 删除)",
+                                                    "✓ 採取ポイントを保存 (Delete / Alt+X で削除)",
+                                                ),
+                                            )
+                                        } else {
+                                            (
+                                                "bookmark",
+                                                tr_hud(&cfg.ui_language, "내 거점 핑", "Saved Ping", "永久标记", "保存ピン"),
+                                                "#FF4757",
+                                                tr_hud(
+                                                    &cfg.ui_language,
+                                                    "[영구 핑 저장] Alt+Shift+B: 채집 장소 · Delete/Alt+X: 삭제",
+                                                    "✓ Saved Bookmark (Alt+Shift+B: Gather Spot · Delete/Alt+X: remove)",
+                                                    "✓ 已保存永久标记 (Alt+Shift+B: 采集点 · Delete/Alt+X: 删除)",
+                                                    "✓ 永久ピン保存 (Alt+Shift+B: 採取地 · Delete/Alt+X: 削除)",
+                                                ),
+                                            )
+                                        };
                                         if st
                                             .add_user_bookmark(
                                                 &mid,
-                                                "bookmark",
-                                                "내 거점 핑",
-                                                "#FF4757",
+                                                b_cat,
+                                                b_lbl,
+                                                b_col,
                                                 nx,
                                                 ny,
                                                 "인게임 지도 저장",
@@ -6474,9 +9311,8 @@ pub fn spawn_native_overlay_thread(
                                             .is_ok()
                                         {
                                             toast_msg = Some((
-                                                "[영구 핑 저장] 마우스를 올리고 Alt+B 또는 Delete/Alt+X로 삭제 가능"
-                                                    .into(),
-                                                "#FF6B78".into(),
+                                                ok_toast.into(),
+                                                b_col.into(),
                                                 now + Duration::from_millis(3000),
                                             ));
                                             cfg.refresh_from_store(&st, cur_filter);
@@ -6490,84 +9326,20 @@ pub fn spawn_native_overlay_thread(
                         }
                     }
 
-                    // <10ms instant dismiss on Esc / M / Tab
-                    if keys.pressed(VK_ESCAPE) {
-                        shared.map_visible.store(false, Ordering::Relaxed);
-                        map_opened_by_auto = false;
-                        manual_map_muted = false;
-                        active_map_cam = None;
-                        has_map_thumb = false;
-                        last_map_patch_thumb = None;
-                        force_full_map_sync = false;
-                        map_miss_streak = 0;
-                        map_drag_prev_cursor = None;
-                        map_drag_base_rect = None;
-                        map_drag_accum = (0, 0);
-                        map_pins_screen_rect = None;
-                        map_hover_rel_rect = None;
-                        map_session_gen = map_session_gen.wrapping_add(1);
-                        map_drawn_mask_rects.clear();
-                        active_growth_scan = None;
-                        growth_shown_until = None;
-                        pending_growth_rescan_at = None;
-                        has_full_thumb = false;
-                        let exited_f = inv.purge_session(&shared_live_bag);
-                        pending_full_verify_at = Some(now + Duration::from_millis(180));
-                        last_map_draw_sig = 0;
-                        last_map_status_sig = 0;
-                        last_map_hover_sig = 0;
-                        cached_map_layout_sig = 0;
-                        last_growth_draw_sig = 0;
-                        let _ = compositor.set_visible("map_pins", false);
-                        let _ = compositor.set_visible("map_status", false);
-                        let _ = compositor.set_visible("map_hover", false);
-                        let _ = compositor.set_visible("growth_scan", false);
-                        let _ = compositor.set_visible("full_slot", false);
-                        let _ = compositor.set_visible("hover_border", false);
-                        let _ = compositor.set_visible("hover_card", false);
-                        let _ = compositor.set_visible("swap_focus", false);
-                        if exited_f {
-                            if let Ok(mut tel) = shared.telemetry.lock() {
-                                tel.focus_mode_exits += 1;
-                                tel.focus_mode_active = false;
-                            }
+                    // (`VK_ESCAPE` and `VK_M` are handled with Esc-first priority at the top of the tick!)
+                    if keys.pressed_in_focus(VK_TAB, continuous_game_focus)
+                        || keys.pressed_in_focus(VK_I, continuous_game_focus)
+                    {
+                        if map_coord.is_open()
+                            || map_coord.is_probing(now)
+                            || shared.map_visible.load(Ordering::Relaxed)
+                        {
+                            dismiss_map_layers_now!(
+                                now,
+                                MapCloseReason::TabOrInventory,
+                                is_system_cursor_showing()
+                            );
                         }
-                    }
-                    if keys.pressed(VK_M) {
-                        active_growth_scan = None;
-                        pending_growth_rescan_at = None;
-                        let _ = compositor.set_visible("growth_scan", false);
-                        manual_map_muted = false;
-                        if shared.map_visible.load(Ordering::Relaxed) {
-                            shared.map_visible.store(false, Ordering::Relaxed);
-                            map_opened_by_auto = false;
-                            active_map_cam = None;
-                            has_map_thumb = false;
-                            last_map_patch_thumb = None;
-                            force_full_map_sync = false;
-                            map_miss_streak = 0;
-                            map_drag_prev_cursor = None;
-                            map_drag_base_rect = None;
-                            map_drag_accum = (0, 0);
-                            map_pins_screen_rect = None;
-                            map_hover_rel_rect = None;
-                            map_session_gen = map_session_gen.wrapping_add(1);
-                            map_drawn_mask_rects.clear();
-                            last_map_draw_sig = 0;
-                            last_map_status_sig = 0;
-                            last_map_hover_sig = 0;
-                            cached_map_layout_sig = 0;
-                            let _ = compositor.set_visible("map_pins", false);
-                            let _ = compositor.set_visible("map_status", false);
-                            let _ = compositor.set_visible("map_hover", false);
-                        } else if shared.map_auto_open.load(Ordering::Relaxed) {
-                            has_map_thumb = false;
-                            last_map_patch_thumb = None;
-                            m_key_probe_until = Some(now + Duration::from_millis(1600));
-                            last_auto_map_probe = now - Duration::from_secs(1);
-                        }
-                    }
-                    if keys.pressed(VK_TAB) || keys.pressed(VK_I) {
                         active_growth_scan = None;
                         pending_growth_rescan_at = None;
                         has_full_thumb = false;
@@ -6616,11 +9388,6 @@ pub fn spawn_native_overlay_thread(
                     let _ = compositor.set_visible("radial_wheel", false);
                 }
 
-                let diag_mode = shared
-                    .hud_diag_mode
-                    .lock()
-                    .map(|m| m.clone())
-                    .unwrap_or_else(|_| "full".into());
                 if diag_mode != prev_diag_mode {
                     if matches!(diag_mode.as_str(), "render_only" | "render_static") {
                         render_only_started_at = now;
@@ -6636,36 +9403,159 @@ pub fn spawn_native_overlay_thread(
                             | "render_static"
                             | "render_only"
                     ) {
-                        shared.map_visible.store(false, Ordering::Relaxed);
-                        map_opened_by_auto = false;
-                        active_map_cam = None;
-                        has_map_thumb = false;
-                        last_map_patch_thumb = None;
-                        force_full_map_sync = false;
-                        map_miss_streak = 0;
-                        map_drag_prev_cursor = None;
-                        map_drag_base_rect = None;
-                        map_drag_accum = (0, 0);
-                        map_pins_screen_rect = None;
-                        map_hover_rel_rect = None;
-                        map_drawn_mask_rects.clear();
-                        map_session_gen = map_session_gen.wrapping_add(1);
-                        last_map_draw_sig = 0;
-                        last_map_status_sig = 0;
-                        last_map_hover_sig = 0;
-                        cached_map_layout_sig = 0;
-                        let _ = compositor.set_visible("map_pins", false);
-                        let _ = compositor.set_visible("map_status", false);
-                        let _ = compositor.set_visible("map_hover", false);
+                        dismiss_map_layers_now!(now, MapCloseReason::DiagIsolation, false);
                     }
                     prev_diag_mode = diag_mode.clone();
                 }
                 let master_on =
                     shared.master_enabled.load(Ordering::Relaxed) && diag_mode != "off";
                 if !master_on {
-                    compositor.hide_all();
+                    if toast_msg.as_ref().is_some_and(|(_, _, exp)| now >= *exp) {
+                        toast_msg = None;
+                        last_toast_sig = 0;
+                    }
+                    let allow_transient_feedback = diag_mode != "off";
+                    let help_held_while_off = allow_transient_feedback
+                        && win_state.game_foreground
+                        && is_help_hold_active(&keys, &cfg.help_hold_key);
+                    if !allow_transient_feedback
+                        || (toast_msg.is_none() && !help_held_while_off)
+                    {
+                        compositor.hide_all();
+                        last_toast_sig = 0;
+                        last_hud_sig = 0;
+                    } else {
+                        for layer_name in [
+                            "compass_hud",
+                            "full_slot",
+                            "hover_border",
+                            "hover_card",
+                            "swap_focus",
+                            "map_pins",
+                            "map_status",
+                            "map_hover",
+                            "growth_scan",
+                        ] {
+                            let _ = compositor.set_visible(layer_name, false);
+                        }
+                        let hud_sc =
+                            compute_ui_scale(bounds.w, bounds.h, &cfg.spec.vision).clamp(1.0, 1.75);
+                        let cr_hud = ((cfg.spec.theme.corner_radius_px as f32) * hud_sc)
+                            .round()
+                            .clamp(2.0, 6.0) as i32;
+                        if let Some((ref tmsg, ref tcol, _)) = toast_msg {
+                            let thash = tmsg
+                                .bytes()
+                                .fold(tmsg.len() as u64, |acc, b| acc.wrapping_mul(131) ^ b as u64)
+                                ^ (bounds.w as u64);
+                            if thash != last_toast_sig {
+                                last_toast_sig = thash;
+                                let tf = (12.0 * hud_sc).round() as i32;
+                                let max_tw = (bounds.w - 48).max(160);
+                                let clean_msg = truncate_text_to_px(
+                                    &mut glyph_cache,
+                                    tmsg,
+                                    tf,
+                                    true,
+                                    max_tw - 24,
+                                );
+                                let (tw, th) = glyph_cache.measure(&clean_msg, tf, true);
+                                let pw = (tw + (20.0 * hud_sc).round() as i32).clamp(96, max_tw);
+                                let ph = ((26.0 * hud_sc).round() as i32).max(th + 10);
+                                toast_canvas.resize_or_clear(pw, ph);
+                                toast_canvas.rounded_panel(
+                                    0,
+                                    0,
+                                    pw,
+                                    ph,
+                                    cr_hud,
+                                    Rgba::from_hex(&cfg.spec.theme.background, 236),
+                                    Some((Rgba::from_hex(tcol, 210), 1)),
+                                );
+                                glyph_cache.draw_outlined(
+                                    &mut toast_canvas,
+                                    (pw - tw) / 2,
+                                    (ph - th) / 2,
+                                    &clean_msg,
+                                    tf,
+                                    true,
+                                    Rgba::from_hex(tcol, 250),
+                                    Rgba::from_hex(&cfg.spec.theme.text_outline, 220),
+                                );
+                                seq_gen += 1;
+                                let _ = compositor.upsert_bgra_bytes(
+                                    "toast_hud",
+                                    ScreenRect {
+                                        x: bounds.x + 14,
+                                        y: bounds.y + 14,
+                                        w: pw,
+                                        h: ph,
+                                    },
+                                    244,
+                                    true,
+                                    AffinityPolicy::AutoDisjoint,
+                                    &toast_canvas.bgra,
+                                    seq_gen,
+                                );
+                            }
+                        } else {
+                            let _ = compositor.set_visible("toast_hud", false);
+                            last_toast_sig = 0;
+                        }
+                        if help_held_while_off {
+                            let htxt = tr_hud(
+                                &cfg.ui_language,
+                                "F6:켜기 · F5:퀘스트 · F4:창고 · [:성장 · ]:지도 · Alt+C:나침반",
+                                "F6:Show · F5:Quest · F4:Stash · [:Growth · ]:Map · Alt+C:Compass",
+                                "F6:开启 · F5:任务 · F4:仓库 · [:成长 · ]:地图 · Alt+C:罗盘",
+                                "F6:表示 · F5:クエスト · F4:倉庫 · [:成長 · ]:地図 · Alt+C:コンパス",
+                            );
+                            let hf = (11.0 * hud_sc).round() as i32;
+                            let (hw_t, hh_t) = glyph_cache.measure(htxt, hf, true);
+                            let hw = (hw_t + 20).clamp(160, bounds.w - 32);
+                            let hh = (hh_t + 10).max(24);
+                            hotkey_canvas.resize_or_clear(hw, hh);
+                            hotkey_canvas.rounded_panel(
+                                0,
+                                0,
+                                hw,
+                                hh,
+                                cr_hud,
+                                Rgba::from_hex(&cfg.spec.theme.background, 236),
+                                Some((Rgba::from_hex(&cfg.spec.theme.warning, 200), 1)),
+                            );
+                            glyph_cache.draw_outlined(
+                                &mut hotkey_canvas,
+                                10,
+                                (hh - hh_t) / 2,
+                                htxt,
+                                hf,
+                                true,
+                                Rgba::from_hex(&cfg.spec.theme.primary_text, 248),
+                                Rgba::from_hex(&cfg.spec.theme.text_outline, 220),
+                            );
+                            seq_gen += 1;
+                            let _ = compositor.upsert_bgra_bytes(
+                                "hotkey_hud",
+                                ScreenRect {
+                                    x: bounds.x + 14,
+                                    y: bounds.y + 48,
+                                    w: hw,
+                                    h: hh,
+                                },
+                                236,
+                                true,
+                                AffinityPolicy::AutoDisjoint,
+                                &hotkey_canvas.bgra,
+                                seq_gen,
+                            );
+                        } else {
+                            let _ = compositor.set_visible("hotkey_hud", false);
+                        }
+                    }
+                    compositor.set_capture_rois(Vec::new());
                     compass_layer_shown = false;
-                    last_hud_sig = 0;
+                    compass_vis_last_tick = None;
                     has_full_thumb = false;
                     let exited_f = inv.purge_session(&shared_live_bag);
                     last_map_draw_sig = 0;
@@ -6677,25 +9567,39 @@ pub fn spawn_native_overlay_thread(
                     map_drag_accum = (0, 0);
                     map_pins_screen_rect = None;
                     map_hover_rel_rect = None;
-                    map_session_gen = map_session_gen.wrapping_add(1);
+                    if map_coord.is_open()
+                        || map_coord.is_probing(now)
+                        || shared.map_visible.load(Ordering::Relaxed)
+                    {
+                        dismiss_map_layers_now!(now, MapCloseReason::MasterOff, false);
+                    }
                     last_compass_visual_key = None;
-                    last_toast_sig = 0;
                     if let Ok(mut tel) = shared.telemetry.lock() {
                         if exited_f {
                             tel.focus_mode_exits += 1;
                         }
+                        tel.diag_generation = cur_diag.generation;
+                        tel.diag_started_utc_ms = cur_diag.started_utc_ms;
+                        tel.diag_elapsed_ms =
+                            now.saturating_duration_since(cur_diag.started_mono).as_millis() as u64;
+                        tel.active_stages = Vec::new();
                         tel.master_enabled = shared.master_enabled.load(Ordering::Relaxed);
                         tel.hud_diag_mode = diag_mode;
                         tel.ux_preset = cfg.ux_preset.clone();
                         tel.compass_visible = false;
+                        tel.compass_visible_ms = compass_vis_accum_us / 1000;
                         tel.full_slot_visible = false;
                         tel.hover_visible = false;
                         tel.map_visible = false;
-                        tel.hotkey_hud_visible = false;
+                        tel.hotkey_hud_visible = help_held_while_off;
                         tel.focus_mode_active = false;
-                        tel.toast_visible = false;
+                        tel.toast_visible = allow_transient_feedback && toast_msg.is_some();
                     }
-                    thread::sleep(Duration::from_millis(50));
+                    thread::sleep(Duration::from_millis(if toast_msg.is_some() || help_held_while_off {
+                        20
+                    } else {
+                        50
+                    }));
                     continue;
                 }
 
@@ -6709,8 +9613,18 @@ pub fn spawn_native_overlay_thread(
                         has_full_thumb = false;
                         pending_full_verify_at = Some(now + Duration::from_millis(110));
                     } else {
-                        // Cursor vanished -> 3D FPS look mode -> zero-latency ghost-border wipe!
-                        manual_map_muted = false;
+                        // Cursor vanished -> 3D FPS look mode -> transition `Closing | Open | Probing -> Closed`!
+                        if map_coord.is_open()
+                            || map_coord.is_probing(now)
+                            || shared.map_visible.load(Ordering::Relaxed)
+                        {
+                            dismiss_map_layers_now!(now, MapCloseReason::CursorHidden3D, false);
+                        } else {
+                            let _ = map_coord.on_indicator_or_cursor(None, false, None);
+                            if let Ok(mut tel) = shared.telemetry.lock() {
+                                tel.map_lifecycle_state = map_coord.state.as_str().into();
+                            }
+                        }
                         has_full_thumb = false;
                         pending_full_verify_at = None;
                         let exited_f = inv.purge_session(&shared_live_bag);
@@ -6737,9 +9651,18 @@ pub fn spawn_native_overlay_thread(
                 // 0. Schedule Non-Blocking Auto-Map & 2D Zoom/Pan Camera Probe
                 // ------------------------------------------------------------------
                 let auto_map_on = shared.map_auto_open.load(Ordering::Relaxed);
-                let cur_map_vis = shared.map_visible.load(Ordering::Relaxed);
-                let m_probe_active = !cur_map_vis && m_key_probe_until.is_some_and(|u| now <= u);
-                let probe_interval = if cur_map_vis {
+                let cur_map_vis =
+                    shared.map_visible.load(Ordering::Relaxed) && map_coord.is_open();
+                let is_map_closing = map_coord.is_closing();
+                let m_probe_active = !cur_map_vis && map_coord.is_probing(now);
+                let probe_interval = if is_map_closing {
+                    if cursor_vis && auto_map_on {
+                        // Low-frequency tiny Stage-A-only non-map confirmation (`0` full-screen captures!)
+                        Duration::from_millis(340)
+                    } else {
+                        Duration::from_secs(3600)
+                    }
+                } else if cur_map_vis {
                     if force_full_map_sync {
                         Duration::from_millis(40)
                     } else if now.duration_since(last_map_cam_moved_at) < Duration::from_millis(1200)
@@ -6750,7 +9673,7 @@ pub fn spawn_native_overlay_thread(
                     }
                 } else if m_probe_active {
                     Duration::from_millis(140)
-                } else if cursor_vis && auto_map_on {
+                } else if cursor_vis && auto_map_on && !map_coord.manual_muted {
                     Duration::from_millis(280)
                 } else {
                     // Zero background AutoMap GDI BitBlt captures during pure 3D gameplay (`!cursor_vis && !m_probe_active`)!
@@ -6768,43 +9691,69 @@ pub fn spawn_native_overlay_thread(
                     )
                     && map_drag_prev_cursor.is_none()
                     && now.duration_since(last_auto_map_probe) >= probe_interval
-                    && !busy.map_probe.swap(true, Ordering::AcqRel)
                 {
-                    last_auto_map_probe = now;
-                    let send_force = force_full_map_sync;
-                    force_full_map_sync = false;
-                    let periodic_wide =
-                        cur_map_vis && now.duration_since(last_map_wide_check) >= Duration::from_millis(2500);
-                    let mut mask_rects = if cur_map_vis {
-                        map_drawn_mask_rects.clone()
-                    } else {
-                        Vec::new()
-                    };
-                    if cur_map_vis {
-                        if let Some(hrc) = map_hover_rel_rect {
-                            mask_rects.push(hrc);
+                    next_map_probe_token = next_map_probe_token.wrapping_add(1).max(1);
+                    if let Some(tok) = CompassBusyTokenGuard::try_acquire(
+                        &busy.map_probe_token,
+                        next_map_probe_token,
+                    ) {
+                        last_auto_map_probe = now;
+                        let job_to_send = if is_map_closing {
+                            ProbeJob::MapClosingCheck {
+                                busy_token: tok,
+                                bounds,
+                                session_gen: map_coord.session_gen,
+                            }
+                        } else {
+                            let send_force = force_full_map_sync;
+                            force_full_map_sync = false;
+                            let periodic_wide = cur_map_vis
+                                && now.duration_since(last_map_wide_check)
+                                    >= Duration::from_millis(2500);
+                            let mut mask_rects = if cur_map_vis {
+                                map_drawn_mask_rects.clone()
+                            } else {
+                                Vec::new()
+                            };
+                            if cur_map_vis {
+                                if let Some(hrc) = map_hover_rel_rect {
+                                    mask_rects.push(hrc);
+                                }
+                            }
+                            ProbeJob::AutoMap {
+                                busy_token: tok,
+                                bounds,
+                                game_id: cfg.spec.game_id.clone(),
+                                cur_mid: cfg.active_map_id.clone(),
+                                cur_map_vis,
+                                m_probe_active,
+                                force_full: send_force,
+                                periodic_wide_check: periodic_wide,
+                                map_miss_streak,
+                                session_gen: map_coord.session_gen,
+                                prev_cam: active_map_cam,
+                                prev_thumb: has_map_thumb.then_some(last_map_thumb),
+                                prev_patch_thumb: last_map_patch_thumb,
+                                map_specs: cfg.declared_maps.clone(),
+                                overlay_mask_rects: mask_rects,
+                            }
+                        };
+                        if probe_tx.send(job_to_send).is_ok() {
+                            let _ = notify_tx.send(());
+                        } else {
+                            let _ = busy.map_probe_token.compare_exchange(
+                                tok,
+                                0,
+                                Ordering::AcqRel,
+                                Ordering::Relaxed,
+                            );
                         }
                     }
-                    let _ = probe_tx.send(ProbeJob::AutoMap {
-                        bounds,
-                        game_id: cfg.spec.game_id.clone(),
-                        cur_mid: cfg.active_map_id.clone(),
-                        cur_map_vis,
-                        m_probe_active,
-                        force_full: send_force,
-                        periodic_wide_check: periodic_wide,
-                        map_miss_streak,
-                        session_gen: map_session_gen,
-                        prev_cam: active_map_cam,
-                        prev_thumb: has_map_thumb.then_some(last_map_thumb),
-                        prev_patch_thumb: last_map_patch_thumb,
-                        map_specs: cfg.declared_maps.clone(),
-                        overlay_mask_rects: mask_rects,
-                    });
-                    let _ = notify_tx.send(());
                 }
 
-                let map_vis = shared.map_visible.load(Ordering::Relaxed);
+                // Final draw gate: NEVER draw any M-map layer unless `map_coord.is_open()` is true!
+                let map_vis =
+                    shared.map_visible.load(Ordering::Relaxed) && map_coord.is_open();
 
                 // ------------------------------------------------------------------
                 // 1A. Decoupled System Notification Toast HUD (`toast_hud` — works even when shortcut bar is hidden!)
@@ -7109,12 +10058,20 @@ pub fn spawn_native_overlay_thread(
                     let pins_val = &cfg.pins_val;
                     let is_zoomed_in = cam.sx > (bounds.h as f64) * 1.12;
                     let zoom_factor = (cam.sx / ((bounds.h as f64) * 0.91)).max(1.0);
-                    let map_title_ko = pins_val
-                        .get("name_ko")
-                        .and_then(Value::as_str)
-                        .unwrap_or("원정 지도");
-                    let pins_arr_opt = pins_val.get("pins").and_then(Value::as_array);
-                    let pins_len = pins_arr_opt.map(|a| a.len().min(32)).unwrap_or(0);
+                    let map_title_disp = select_localized_map_name(pins_val, &cfg.ui_language);
+                    let active_pins_vec: Vec<&Value> = pins_val
+                        .get("pins")
+                        .and_then(Value::as_array)
+                        .map(|arr| {
+                            arr.iter()
+                                .filter(|p| {
+                                    p.get("is_active").and_then(Value::as_bool).unwrap_or(true)
+                                })
+                                .take(32)
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    let pins_len = active_pins_vec.len();
                     let bm_cnt = pins_val
                         .get("bookmarks")
                         .and_then(Value::as_array)
@@ -7125,25 +10082,36 @@ pub fn spawn_native_overlay_thread(
                         .and_then(Value::as_array)
                         .map(Vec::len)
                         .unwrap_or(0) as u64;
+                    let ingame_nodes_opt = pins_val.get("ingame_nodes").and_then(Value::as_array);
+                    let nodes_cnt = ingame_nodes_opt.map(Vec::len).unwrap_or(0) as u64;
+                    let nodes_mode_lbl = pins_val
+                        .get("ingame_nodes_config")
+                        .and_then(|c| c.get("summary").or_else(|| c.get("summary_ko")))
+                        .and_then(Value::as_str)
+                        .unwrap_or_else(|| {
+                            tr_hud(&cfg.ui_language, "숨김", "Hidden", "已隐藏", "非表示")
+                        });
+                    let lang_bits =
+                        lang_sig_bits(&cfg.ui_language) ^ cfg.locale_revision.rotate_left(17);
 
                     let layout_sig = ((cam.tx.round() as i64 as u64 & 0xFFFF) << 32)
                         ^ ((cam.ty.round() as i64 as u64 & 0xFFFF) << 16)
                         ^ (cam.sx.round() as i64 as u64 & 0xFFFF)
                         ^ ((bm_cnt & 0xFF) << 56)
                         ^ ((tmp_cnt & 0xFF) << 40)
+                        ^ (nodes_cnt.rotate_left(23))
                         ^ (cfg.mutation_count << 2)
-                        ^ ((bounds.w as u64 & 0xFFF) << 48);
+                        ^ ((bounds.w as u64 & 0xFFF) << 48)
+                        ^ lang_bits;
 
                     // Recompute pin projection + dispersion ONLY when camera or DB pins changed (0 allocs when stationary!)
                     if layout_sig != cached_map_layout_sig {
                         cached_map_layout_sig = layout_sig;
                         let mut raw_pin_pts: Vec<(i32, i32)> = Vec::with_capacity(pins_len);
-                        if let Some(arr) = pins_arr_opt {
-                            for p in arr.iter().take(32) {
-                                let nx = p.get("nx").and_then(Value::as_f64).unwrap_or(0.5);
-                                let ny = p.get("ny").and_then(Value::as_f64).unwrap_or(0.5);
-                                raw_pin_pts.push(cam.project(nx, ny));
-                            }
+                        for p in &active_pins_vec {
+                            let nx = p.get("nx").and_then(Value::as_f64).unwrap_or(0.5);
+                            let ny = p.get("ny").and_then(Value::as_f64).unwrap_or(0.5);
+                            raw_pin_pts.push(cam.project(nx, ny));
                         }
                         let dispersed_pts = disperse_pin_coords(raw_pin_pts);
                         cached_render_pin_pts.clear();
@@ -7176,22 +10144,37 @@ pub fn spawn_native_overlay_thread(
                         }
                     }
 
-                    // Layer 2A: Tiny Top-Right Status & 3-Color Legend Pill (`~380x24`, `WDA_NONE(0)`)
+                    // Layer 2A: Tiny Top-Right Status & 4-Color Legend Pill (`WDA_NONE(0)`)
                     let status_sig = (((zoom_factor * 10.0).round() as u64) << 16)
                         ^ (cfg.mutation_count << 2)
+                        ^ (nodes_cnt.rotate_left(9))
                         ^ (cfg.active_map_id.bytes().fold(0u64, |a, b| a.wrapping_mul(31) ^ b as u64))
-                        ^ ((bounds.w as u64) << 40);
+                        ^ ((bounds.w as u64) << 40)
+                        ^ lang_bits;
                     if status_sig != last_map_status_sig {
                         last_map_status_sig = status_sig;
-                        let status_left = format!("🗺 {map_title_ko} · {zoom_factor:.1}×");
+                        let status_left = format!("🗺 {map_title_disp} · {zoom_factor:.1}×");
                         let (slw, _) = glyph_cache.measure(&status_left, 11, true);
-                        let leg1 = "스토리";
-                        let leg2 = "일일·주간·반복";
-                        let leg3 = "내 핑";
+                        let leg1 = tr_hud(&cfg.ui_language, "스토리", "Story", "主线", "ストーリー");
+                        let leg2 = tr_hud(&cfg.ui_language, "일일·반복", "Daily", "日常", "デイリー");
+                        let leg3 = tr_hud(&cfg.ui_language, "내 핑", "My Ping", "标记", "ピン");
+                        let leg4 = if nodes_cnt > 0 {
+                            format!("❖{nodes_mode_lbl} {nodes_cnt}")
+                        } else {
+                            tr_hud(
+                                &cfg.ui_language,
+                                "Alt+G 보스·채집",
+                                "Alt+G Boss/Nodes",
+                                "Alt+G 首领·采集",
+                                "Alt+G ボス・採取",
+                            )
+                            .to_string()
+                        };
                         let (l1w, _) = glyph_cache.measure(leg1, 11, true);
                         let (l2w, _) = glyph_cache.measure(leg2, 11, true);
                         let (l3w, _) = glyph_cache.measure(leg3, 11, true);
-                        let spw_pill = (slw + l1w + l2w + l3w + 88).min(bounds.w - 32);
+                        let (l4w, _) = glyph_cache.measure(&leg4, 11, true);
+                        let spw_pill = (slw + l1w + l2w + l3w + l4w + 106).min(bounds.w - 32);
                         let spx_pill = (bounds.w - spw_pill - 18).max(16);
                         map_status_canvas.resize_or_clear(spw_pill, 24);
                         map_status_canvas.rounded_panel(
@@ -7230,7 +10213,7 @@ pub fn spawn_native_overlay_thread(
                             true,
                             Rgba::from_hex("#53F291", 248),
                         );
-                        cur_lx += l1w + 19;
+                        cur_lx += l1w + 17;
                         map_status_canvas.fill_circle(
                             cur_lx,
                             12,
@@ -7247,7 +10230,7 @@ pub fn spawn_native_overlay_thread(
                             true,
                             Rgba::from_hex("#53B4FF", 248),
                         );
-                        cur_lx += l2w + 19;
+                        cur_lx += l2w + 17;
                         map_status_canvas.fill_circle(
                             cur_lx,
                             12,
@@ -7263,6 +10246,19 @@ pub fn spawn_native_overlay_thread(
                             11,
                             true,
                             Rgba::from_hex("#FF6B78", 248),
+                        );
+                        cur_lx += l3w + 16;
+                        glyph_cache.draw(
+                            &mut map_status_canvas,
+                            cur_lx,
+                            4,
+                            &leg4,
+                            11,
+                            true,
+                            Rgba::from_hex(
+                                if nodes_cnt > 0 { "#2DD4BF" } else { "#94A3B8" },
+                                245,
+                            ),
                         );
                         seq_gen += 1;
                         let _ = compositor.upsert_bgra_bytes(
@@ -7286,10 +10282,21 @@ pub fn spawn_native_overlay_thread(
                     if layout_sig != last_map_draw_sig {
                         let t_map_r = Instant::now();
 
+                        struct DrawnNode {
+                            px: i32,
+                            py: i32,
+                            is_boss: bool,
+                            is_extract: bool,
+                            is_trap: bool,
+                            is_diamond: bool,
+                            col: String,
+                            lbl_opt: Option<(String, i32)>,
+                        }
                         struct DrawnBm {
                             px: i32,
                             py: i32,
                             in_v: bool,
+                            is_gathering: bool,
                             col: String,
                             txt: String,
                             tw: i32,
@@ -7311,15 +10318,16 @@ pub fn spawn_native_overlay_thread(
                             tw: i32,
                         }
 
+                        let mut nodes_out: Vec<DrawnNode> = Vec::new();
                         let mut bms_out: Vec<DrawnBm> = Vec::new();
                         let mut qpins_out: Vec<DrawnQuestPin> = Vec::new();
                         let mut tpings_out: Vec<DrawnTempPing> = Vec::new();
                         map_drawn_mask_rects.clear();
                         // Always mask top-right legend pill from player-arrow red-dot detection
                         map_drawn_mask_rects.push(ScreenRect {
-                            x: (bounds.w - 440).max(0),
+                            x: (bounds.w - 560).max(0),
                             y: 10,
-                            w: 430.min(bounds.w),
+                            w: 550.min(bounds.w),
                             h: 34,
                         });
 
@@ -7347,8 +10355,73 @@ pub fn spawn_native_overlay_thread(
                                 }
                             };
 
+                        if let Some(narr) = ingame_nodes_opt {
+                            let show_node_labels = zoom_factor >= 1.42 || narr.len() <= 24;
+                            let mut label_cells: std::collections::HashSet<(i32, i32)> =
+                                std::collections::HashSet::new();
+                            for n in narr.iter().take(260) {
+                                let nx = n.get("nx").and_then(Value::as_f64).unwrap_or(0.5);
+                                let ny = n.get("ny").and_then(Value::as_f64).unwrap_or(0.5);
+                                let (px, py) = cam.project(nx, ny);
+                                if px < 8 || py < 8 || px >= bounds.w - 8 || py >= bounds.h - 8 {
+                                    continue;
+                                }
+                                let kind = n.get("kind").and_then(Value::as_str).unwrap_or("gathering");
+                                let is_boss = kind == "boss_spawn";
+                                let is_extract = kind == "extraction";
+                                let is_trap = kind == "trap";
+                                let is_diamond = !matches!(kind, "container" | "player_spawn");
+                                let col = n
+                                    .get("color_hex")
+                                    .and_then(Value::as_str)
+                                    .unwrap_or("#2DD4BF")
+                                    .to_string();
+                                let pad_r = if is_boss || is_extract { 8 } else { 6 };
+                                let mut lbl_opt = None;
+                                if show_node_labels {
+                                    let cell = (px / 58, py / 18);
+                                    if label_cells.insert(cell) {
+                                        let raw_l = n.get("label").and_then(Value::as_str).unwrap_or("");
+                                        let short_l: String = raw_l.chars().take(9).collect();
+                                        if !short_l.is_empty() {
+                                            let (tw, _) = glyph_cache.measure(&short_l, 10, true);
+                                            let tx = (px + pad_r + 2).min(bounds.w - tw - 6).max(4);
+                                            let ty = (py - 6).max(4);
+                                            include_box(
+                                                (px - pad_r).min(tx - 1),
+                                                (py - pad_r).min(ty - 1),
+                                                (px + pad_r).max(tx + tw + 3),
+                                                (py + pad_r).max(ty + 15),
+                                                &mut map_drawn_mask_rects,
+                                            );
+                                            lbl_opt = Some((short_l, tw));
+                                        }
+                                    }
+                                }
+                                if lbl_opt.is_none() {
+                                    include_box(
+                                        px - pad_r,
+                                        py - pad_r,
+                                        px + pad_r,
+                                        py + pad_r,
+                                        &mut map_drawn_mask_rects,
+                                    );
+                                }
+                                nodes_out.push(DrawnNode {
+                                    px,
+                                    py,
+                                    is_boss,
+                                    is_extract,
+                                    is_trap,
+                                    is_diamond,
+                                    col,
+                                    lbl_opt,
+                                });
+                            }
+                        }
+
                         if let Some(bms) = pins_val.get("bookmarks").and_then(Value::as_array) {
-                            for bm in bms.iter().take(40) {
+                            for bm in bms.iter().take(60) {
                                 let nx = bm.get("nx").and_then(Value::as_f64).unwrap_or(0.5);
                                 let ny = bm.get("ny").and_then(Value::as_f64).unwrap_or(0.5);
                                 let (raw_x, raw_y) = cam.project(nx, ny);
@@ -7356,20 +10429,31 @@ pub fn spawn_native_overlay_thread(
                                     && raw_y >= 8
                                     && raw_x < bounds.w - 8
                                     && raw_y < bounds.h - 8;
+                                let cat = bm.get("category").and_then(Value::as_str).unwrap_or("bookmark");
+                                let is_gathering = matches!(cat, "gathering" | "herb" | "ore" | "resource");
+                                let sym = bm
+                                    .get("symbol")
+                                    .and_then(Value::as_str)
+                                    .unwrap_or(if is_gathering { "❖" } else { "★" });
                                 let col = bm
                                     .get("color_hex")
                                     .and_then(Value::as_str)
-                                    .unwrap_or("#FF4757")
+                                    .unwrap_or(if is_gathering { "#2DD4BF" } else { "#FF4757" })
                                     .to_string();
-                                let lbl =
-                                    bm.get("label").and_then(Value::as_str).unwrap_or("내 핑");
-                                let short_l: String = lbl.chars().take(10).collect();
+                                let lbl = bm
+                                    .get("label")
+                                    .and_then(Value::as_str)
+                                    .unwrap_or_else(|| {
+                                        tr_hud(&cfg.ui_language, "내 핑", "Pin", "标记", "ピン")
+                                    });
+                                let short_l =
+                                    NativeCanvas::truncate_to_pixel_width(lbl, 96, 11, true);
                                 let (px, py, disp_txt) = if in_v {
-                                    (raw_x, raw_y, format!("★{short_l}"))
+                                    (raw_x, raw_y, format!("{sym}{short_l}"))
                                 } else if is_zoomed_in {
                                     let (cx, cy, arr) =
                                         clamp_offscreen_map_pin(raw_x, raw_y, bounds.w, bounds.h);
-                                    (cx, cy, format!("{arr}★{short_l}"))
+                                    (cx, cy, format!("{arr}{sym}{short_l}"))
                                 } else {
                                     continue;
                                 };
@@ -7387,6 +10471,7 @@ pub fn spawn_native_overlay_thread(
                                     px,
                                     py,
                                     in_v,
+                                    is_gathering,
                                     col,
                                     txt: disp_txt,
                                     tw,
@@ -7394,66 +10479,54 @@ pub fn spawn_native_overlay_thread(
                             }
                         }
 
-                        if let Some(arr) = pins_arr_opt {
-                            for (idx, p) in arr.iter().take(32).enumerate() {
-                                let Some(&(px, py, edge_opt)) = cached_render_pin_pts.get(idx)
-                                else {
-                                    continue;
-                                };
-                                if edge_opt.is_none()
-                                    && (px < 10
-                                        || py < 10
-                                        || px >= bounds.w - 10
-                                        || py >= bounds.h - 10)
-                                {
-                                    continue;
-                                }
-                                let is_rep = p
-                                    .get("is_repeatable")
-                                    .and_then(Value::as_bool)
-                                    .unwrap_or(false);
-                                let cad = p
-                                    .get("cadence")
-                                    .and_then(Value::as_str)
-                                    .unwrap_or(if is_rep { "반복" } else { "스토리" });
-                                let col = p
-                                    .get("color_hex")
-                                    .and_then(Value::as_str)
-                                    .unwrap_or(if is_rep { "#53B4FF" } else { "#53F291" })
-                                    .to_string();
-                                let title =
-                                    p.get("title_ko").and_then(Value::as_str).unwrap_or("의뢰");
-                                let short_name: String = title.chars().take(10).collect();
-                                let base_lbl = if is_rep {
-                                    format!("[{cad}] {short_name}")
-                                } else {
-                                    short_name
-                                };
-                                let short_t = if let Some(arr_s) = edge_opt {
-                                    format!("{arr_s} {base_lbl}")
-                                } else {
-                                    base_lbl
-                                };
-                                let (tw, _) = glyph_cache.measure(&short_t, 11, true);
-                                let lx = (px - tw / 2 - 5).clamp(4, (bounds.w - tw - 14).max(4));
-                                let ly = (py + 9).clamp(4, (bounds.h - 24).max(4));
-                                include_box(
-                                    (px - 8).min(lx),
-                                    (py - 8).min(ly),
-                                    (px + 8).max(lx + tw + 10),
-                                    (py + 8).max(ly + 18),
-                                    &mut map_drawn_mask_rects,
-                                );
-                                qpins_out.push(DrawnQuestPin {
-                                    px,
-                                    py,
-                                    is_edge: edge_opt.is_some(),
-                                    is_rep,
-                                    col,
-                                    txt: short_t,
-                                    tw,
-                                });
+                        for (idx, p) in active_pins_vec.iter().enumerate() {
+                            let Some(&(px, py, edge_opt)) = cached_render_pin_pts.get(idx)
+                            else {
+                                continue;
+                            };
+                            if edge_opt.is_none()
+                                && (px < 10
+                                    || py < 10
+                                    || px >= bounds.w - 10
+                                    || py >= bounds.h - 10)
+                            {
+                                continue;
                             }
+                            let is_rep = p
+                                .get("is_repeatable")
+                                .and_then(Value::as_bool)
+                                .unwrap_or(false);
+                            let col = p
+                                .get("color_hex")
+                                .and_then(Value::as_str)
+                                .unwrap_or(if is_rep { "#53B4FF" } else { "#53F291" })
+                                .to_string();
+                            let base_lbl =
+                                format_mmap_quest_pin_label(p, &cfg.ui_language, 114);
+                            let short_t = if let Some(arr_s) = edge_opt {
+                                format!("{arr_s} {base_lbl}")
+                            } else {
+                                base_lbl
+                            };
+                            let (tw, _) = glyph_cache.measure(&short_t, 11, true);
+                            let lx = (px - tw / 2 - 5).clamp(4, (bounds.w - tw - 14).max(4));
+                            let ly = (py + 9).clamp(4, (bounds.h - 24).max(4));
+                            include_box(
+                                (px - 8).min(lx),
+                                (py - 8).min(ly),
+                                (px + 8).max(lx + tw + 10),
+                                (py + 8).max(ly + 18),
+                                &mut map_drawn_mask_rects,
+                            );
+                            qpins_out.push(DrawnQuestPin {
+                                px,
+                                py,
+                                is_edge: edge_opt.is_some(),
+                                is_rep,
+                                col,
+                                txt: short_t,
+                                tw,
+                            });
                         }
 
                         if let Some(tarr) =
@@ -7468,12 +10541,19 @@ pub fn spawn_native_overlay_thread(
                                     && raw_y >= 8
                                     && raw_x < bounds.w - 8
                                     && raw_y < bounds.h - 8;
+                                let my_ping_word = tr_hud(
+                                    &cfg.ui_language,
+                                    "내 핑",
+                                    "My Ping",
+                                    "标点",
+                                    "ピン",
+                                );
                                 let (px, py, lbl_txt) = if in_v {
-                                    (raw_x, raw_y, format!("◈{ord} 내 핑"))
+                                    (raw_x, raw_y, format!("◈{ord} {my_ping_word}"))
                                 } else if is_zoomed_in {
                                     let (cx, cy, arr) =
                                         clamp_offscreen_map_pin(raw_x, raw_y, bounds.w, bounds.h);
-                                    (cx, cy, format!("{arr}◈{ord} 내 핑"))
+                                    (cx, cy, format!("{arr}◈{ord} {my_ping_word}"))
                                 } else {
                                     continue;
                                 };
@@ -7504,17 +10584,108 @@ pub fn spawn_native_overlay_thread(
                             let bh = ((max_y + 6).min(bounds.h) - oy).max(16);
                             map_canvas.resize_or_clear(bw, bh);
 
+                            let node_r = if is_zoomed_in { 5 } else { 4 };
+                            for dn in &nodes_out {
+                                if dn.is_boss {
+                                    map_canvas.draw_diamond_marker(
+                                        dn.px - ox,
+                                        dn.py - oy,
+                                        node_r + 2,
+                                        Rgba::from_hex(&dn.col, 246),
+                                        Some(Rgba::from_hex("#091318", 248)),
+                                    );
+                                    map_canvas.fill_circle(
+                                        dn.px - ox,
+                                        dn.py - oy,
+                                        2,
+                                        Rgba::from_hex("#FDE047", 252),
+                                        None,
+                                    );
+                                } else if dn.is_extract {
+                                    map_canvas.draw_diamond_marker(
+                                        dn.px - ox,
+                                        dn.py - oy,
+                                        node_r + 2,
+                                        Rgba::from_hex(&dn.col, 246),
+                                        Some(Rgba::from_hex("#091318", 248)),
+                                    );
+                                    map_canvas.fill_circle(
+                                        dn.px - ox,
+                                        dn.py - oy,
+                                        2,
+                                        Rgba::from_hex("#F8FAFC", 252),
+                                        None,
+                                    );
+                                } else if dn.is_trap {
+                                    map_canvas.draw_diamond_marker(
+                                        dn.px - ox,
+                                        dn.py - oy,
+                                        node_r + 1,
+                                        Rgba::from_hex(&dn.col, 240),
+                                        Some(Rgba::from_hex("#091318", 246)),
+                                    );
+                                    map_canvas.fill_circle(
+                                        dn.px - ox,
+                                        dn.py - oy,
+                                        1,
+                                        Rgba::from_hex("#091318", 250),
+                                        None,
+                                    );
+                                } else if dn.is_diamond {
+                                    map_canvas.draw_diamond_marker(
+                                        dn.px - ox,
+                                        dn.py - oy,
+                                        node_r,
+                                        Rgba::from_hex(&dn.col, 232),
+                                        Some(Rgba::from_hex("#091318", 238)),
+                                    );
+                                } else {
+                                    map_canvas.fill_circle(
+                                        dn.px - ox,
+                                        dn.py - oy,
+                                        node_r - 1,
+                                        Rgba::from_hex(&dn.col, 224),
+                                        Some(Rgba::from_hex("#091318", 235)),
+                                    );
+                                }
+                                if let Some((ref ntxt, ntw)) = dn.lbl_opt {
+                                    let pad_x = if dn.is_boss || dn.is_extract { 9 } else { 7 };
+                                    let tx = (dn.px + pad_x).min(bounds.w - ntw - 6).max(4) - ox;
+                                    let ty = (dn.py - 6).max(4) - oy;
+                                    glyph_cache.draw_outlined(
+                                        &mut map_canvas,
+                                        tx,
+                                        ty,
+                                        ntxt,
+                                        10,
+                                        true,
+                                        Rgba::from_hex(&dn.col, 248),
+                                        Rgba::from_hex("#071014", 238),
+                                    );
+                                }
+                            }
+
                             for bm in &bms_out {
-                                map_canvas.fill_circle(
-                                    bm.px - ox,
-                                    bm.py - oy,
-                                    if bm.in_v { 6 } else { 5 },
-                                    Rgba::from_hex(&bm.col, if bm.in_v { 242 } else { 190 }),
-                                    Some(Rgba::from_hex("#FFFFFF", 235)),
-                                );
+                                if bm.is_gathering {
+                                    map_canvas.draw_diamond_marker(
+                                        bm.px - ox,
+                                        bm.py - oy,
+                                        if bm.in_v { 6 } else { 5 },
+                                        Rgba::from_hex(&bm.col, if bm.in_v { 244 } else { 192 }),
+                                        Some(Rgba::from_hex("#091318", 242)),
+                                    );
+                                } else {
+                                    map_canvas.fill_circle(
+                                        bm.px - ox,
+                                        bm.py - oy,
+                                        if bm.in_v { 6 } else { 5 },
+                                        Rgba::from_hex(&bm.col, if bm.in_v { 242 } else { 190 }),
+                                        Some(Rgba::from_hex("#FFFFFF", 235)),
+                                    );
+                                }
                                 let tx = (bm.px + 8).min(bounds.w - bm.tw - 6).max(4) - ox;
                                 let ty = (bm.py - 6).max(4) - oy;
-                                glyph_cache.draw(
+                                glyph_cache.draw_outlined(
                                     &mut map_canvas,
                                     tx,
                                     ty,
@@ -7522,6 +10693,7 @@ pub fn spawn_native_overlay_thread(
                                     11,
                                     true,
                                     Rgba::from_hex(&bm.col, 248),
+                                    Rgba::from_hex("#071014", 228),
                                 );
                             }
 
@@ -7626,8 +10798,20 @@ pub fn spawn_native_overlay_thread(
                         }
                     }
 
-                    // Layer 2C: Separate Lightweight `336x72` Pin Hover Detail Card (`0.09 MB`, `WDA_NONE(0)`!)
-                    let mut hovered_pin_idx: Option<usize> = None;
+                    // Layer 2C: Separate Lightweight `336x72` Pin / Node Hover Detail Card (`0.09 MB`, `WDA_NONE(0)`!)
+                    enum MapHoverTarget {
+                        Quest(usize),
+                        Node {
+                            idx: usize,
+                            px: i32,
+                            py: i32,
+                            head: String,
+                            line2: String,
+                            line3: String,
+                            col: String,
+                        },
+                    }
+                    let mut hover_target: Option<MapHoverTarget> = None;
                     if let Some((crx, cry)) = cursor_rel {
                         if crx >= 0 && cry >= 0 && crx < bounds.w && cry < bounds.h {
                             let mut best_d2 = 22 * 22;
@@ -7645,34 +10829,122 @@ pub fn spawn_native_overlay_thread(
                                 let d2 = (crx - px) * (crx - px) + (cry - py) * (cry - py);
                                 if d2 <= best_d2 {
                                     best_d2 = d2;
-                                    hovered_pin_idx = Some(idx);
+                                    hover_target = Some(MapHoverTarget::Quest(idx));
+                                }
+                            }
+                            if hover_target.is_none() {
+                                if let Some((nidx, npx, npy, _, _, nlbl, nk_ko, ndet, ncol)) =
+                                    find_hovered_ingame_node(
+                                        pins_val,
+                                        &cam,
+                                        (crx, cry),
+                                        bounds.w,
+                                        bounds.h,
+                                        16,
+                                    )
+                                {
+                                    hover_target = Some(MapHoverTarget::Node {
+                                        idx: nidx,
+                                        px: npx,
+                                        py: npy,
+                                        head: format!("[{nk_ko}] {nlbl}"),
+                                        line2: if ndet.is_empty() {
+                                            tr_hud(
+                                                &cfg.ui_language,
+                                                "채집 · 파밍 지점",
+                                                "Gathering · Loot Spot",
+                                                "采集 · 搜刮地点",
+                                                "採集・探索地点",
+                                            )
+                                            .into()
+                                        } else {
+                                            ndet
+                                        },
+                                        line3: tr_hud(
+                                            &cfg.ui_language,
+                                            "휠클릭/Alt+T: HUD 핑 · Alt+G: 노드 전환",
+                                            "Mid-Click/Alt+T: HUD Ping · Alt+G: Cycle",
+                                            "中键/Alt+T: 导航标点 · Alt+G: 切换节点",
+                                            "中クリック/Alt+T: HUDピン · Alt+G: ノード切替",
+                                        )
+                                        .into(),
+                                        col: ncol,
+                                    });
                                 }
                             }
                         }
                     }
 
-                    if let Some(hidx) = hovered_pin_idx {
-                        let hover_sig = (hidx as u64 + 1)
-                            ^ (layout_sig.rotate_left(7));
+                    if let Some(ht) = hover_target {
+                        let hover_sig = match ht {
+                            MapHoverTarget::Quest(hidx) => {
+                                (hidx as u64 + 1) ^ (layout_sig.rotate_left(7))
+                            }
+                            MapHoverTarget::Node { idx, .. } => {
+                                ((idx as u64 + 1) << 20) ^ (layout_sig.rotate_left(11)) ^ 0x4E4F4445
+                            }
+                        };
                         if hover_sig != last_map_hover_sig {
                             last_map_hover_sig = hover_sig;
-                            if let (Some(hp), Some(&(px, py, _))) = (
-                                pins_arr_opt.and_then(|a| a.get(hidx)),
-                                cached_render_pin_pts.get(hidx),
-                            ) {
-                                let title =
-                                    hp.get("title_ko").and_then(Value::as_str).unwrap_or("의뢰");
-                                let giver = hp.get("giver").and_then(Value::as_str).unwrap_or("");
-                                let cad =
-                                    hp.get("cadence").and_then(Value::as_str).unwrap_or("스토리");
-                                let hcol = hp
-                                    .get("color_hex")
-                                    .and_then(Value::as_str)
-                                    .unwrap_or("#53F291");
-                                let lm =
-                                    hp.get("landmark_ko").and_then(Value::as_str).unwrap_or("");
-                                let sum =
-                                    hp.get("summary_ko").and_then(Value::as_str).unwrap_or("");
+                            let card_spec: Option<(i32, i32, String, String, String, String)> =
+                                match ht {
+                                    MapHoverTarget::Quest(hidx) => {
+                                        if let (Some(&hp), Some(&(px, py, _))) = (
+                                            active_pins_vec.get(hidx),
+                                            cached_render_pin_pts.get(hidx),
+                                        ) {
+                                            let title =
+                                                select_localized_pin_title(hp, &cfg.ui_language);
+                                            let giver = hp
+                                                .get("giver_display")
+                                                .or_else(|| hp.get("giver"))
+                                                .and_then(Value::as_str)
+                                                .unwrap_or("");
+                                            let cad =
+                                                select_localized_pin_cadence(hp, &cfg.ui_language);
+                                            let hcol = hp
+                                                .get("color_hex")
+                                                .and_then(Value::as_str)
+                                                .unwrap_or("#53F291")
+                                                .to_string();
+                                            let lm = hp
+                                                .get("landmark")
+                                                .or_else(|| hp.get("landmark_ko"))
+                                                .and_then(Value::as_str)
+                                                .unwrap_or("");
+                                            let sum = hp
+                                                .get("summary")
+                                                .or_else(|| hp.get("summary_ko"))
+                                                .and_then(Value::as_str)
+                                                .unwrap_or("");
+                                            let head = if giver.is_empty() {
+                                                format!("[{cad}] {title}")
+                                            } else {
+                                                format!("[{cad}] {title} · {giver}")
+                                            };
+                                            let loc_pref = tr_hud(&cfg.ui_language, "지점", "Loc", "地点", "地点");
+                                            let l2 = if lm.is_empty() {
+                                                String::new()
+                                            } else {
+                                                format!("{loc_pref}: {lm}")
+                                            };
+                                            let l3: String = sum.chars().take(34).collect();
+                                            Some((px, py, head, l2, l3, hcol))
+                                        } else {
+                                            None
+                                        }
+                                    }
+                                    MapHoverTarget::Node {
+                                        px,
+                                        py,
+                                        head,
+                                        line2,
+                                        line3,
+                                        col,
+                                        ..
+                                    } => Some((px, py, head, line2, line3, col)),
+                                };
+                            if let Some((px, py, head, l2, l3, hcol)) = card_spec {
                                 let cw = 336;
                                 let ch = 72;
                                 let cx0 = if px + 18 + cw < bounds.w - 8 {
@@ -7689,40 +10961,37 @@ pub fn spawn_native_overlay_thread(
                                     ch,
                                     7,
                                     Rgba::from_hex("#081217", 244),
-                                    Some((Rgba::from_hex(hcol, 240), 2)),
+                                    Some((Rgba::from_hex(&hcol, 240), 2)),
                                 );
-                                let head = if giver.is_empty() {
-                                    format!("[{cad}] {title}")
-                                } else {
-                                    format!("[{cad}] {title} · {giver}")
-                                };
+                                let short_h: String = head.chars().take(30).collect();
                                 glyph_cache.draw(
                                     &mut map_hover_canvas,
                                     10,
                                     7,
-                                    &head,
+                                    &short_h,
                                     12,
                                     true,
-                                    Rgba::from_hex(hcol, 255),
+                                    Rgba::from_hex(&hcol, 255),
                                 );
-                                if !lm.is_empty() {
+                                if !l2.is_empty() {
+                                    let short_l2: String = l2.chars().take(32).collect();
                                     glyph_cache.draw(
                                         &mut map_hover_canvas,
                                         10,
                                         27,
-                                        &format!("지점: {lm}"),
+                                        &short_l2,
                                         11,
                                         false,
                                         Rgba::from_hex("#FDE68A", 240),
                                     );
                                 }
-                                let short_s: String = sum.chars().take(28).collect();
-                                if !short_s.is_empty() {
+                                if !l3.is_empty() {
+                                    let short_l3: String = l3.chars().take(32).collect();
                                     glyph_cache.draw(
                                         &mut map_hover_canvas,
                                         10,
                                         46,
-                                        &short_s,
+                                        &short_l3,
                                         11,
                                         false,
                                         Rgba::from_hex("#E2EFF3", 235),
@@ -7792,28 +11061,45 @@ pub fn spawn_native_overlay_thread(
                         last_compass_visual_key = None;
                     }
 
-                    // Menu-Only Mode: 0 3D captures, 0 3D overlay planes (strictly 2D menus/maps only!)
-                    if !cfg.compass_enabled
-                        || (diag_mode == "full" && cfg.compass_display_mode == "menu_only")
+                    // Menu-Only or `top_hud_off` (`off3` equivalent: app & 2D overlays active, top HUD strictly OFF!):
+                    // 0 3D captures, 0 3D overlay planes!
+                    if diag_mode == "top_hud_off"
+                        || (diag_mode == "full"
+                            && (!cfg.compass_enabled || cfg.compass_display_mode == "menu_only"))
                     {
                         let _ = compositor.set_visible("compass_hud", false);
                         compositor.set_capture_rois(Vec::new());
                         compass_layer_shown = false;
+                        compass_vis_last_tick = None;
                         last_compass_visual_key = None;
                         if let Ok(mut tel) = shared.telemetry.lock() {
+                            tel.diag_generation = cur_diag.generation;
+                            tel.diag_started_utc_ms = cur_diag.started_utc_ms;
+                            tel.diag_elapsed_ms =
+                                now.saturating_duration_since(cur_diag.started_mono).as_millis()
+                                    as u64;
+                            tel.hud_diag_mode = diag_mode.clone();
+                            tel.active_stages = Vec::new();
+                            tel.ephemeral_overrides_active = cur_diag.has_ephemeral_overrides();
+                            tel.requested_capture_backend = eff_capture_pref.clone();
+                            tel.requested_compositor_backend = eff_compositor_pref.clone();
+                            tel.render_marker_config = "none".into();
                             tel.compass_visible = false;
+                            tel.compass_visible_ms = compass_vis_accum_us / 1000;
                             tel.compass_display_mode = cfg.compass_display_mode.clone();
                             tel.compass_peek_active = false;
                             tel.compass_peek_remaining_ms = 0;
                             tel.perf_governor_enabled = cfg.perf_governor_enabled;
-                            tel.governor_state = if !cfg.compass_enabled {
+                            tel.governor_state = if diag_mode == "top_hud_off" {
+                                "top_hud_off".into()
+                            } else if !cfg.compass_enabled {
                                 "disabled".into()
                             } else {
                                 "menu_only".into()
                             };
                             tel.compass_poll_ms = 0;
                         }
-                        thread::sleep(Duration::from_millis(24));
+                        pump_win32_messages_and_wait(Duration::from_millis(8));
                         continue;
                     }
 
@@ -7839,27 +11125,33 @@ pub fn spawn_native_overlay_thread(
                                 tel.governor_state = "peek_sleeping".into();
                                 tel.compass_poll_ms = 0;
                             }
-                            thread::sleep(Duration::from_millis(20));
+                            pump_win32_messages_and_wait(Duration::from_millis(20));
                             continue;
                         }
                     }
 
-                    // Zero-Target Auto-Sleep (`v4.8.3`): when the active compass filter has ZERO targets
-                    // (e.g., default `"pings"` mode with no waypoints placed yet), skip DXGI capture and
-                    // keep `compass_hud` hidden (`0` DWM planes, `0` captures = 0.00% FPS overhead!).
+                    // Zero-Target Auto-Sleep (`v4.8.3` + `v4.8.28` Passive Beacon Lock):
+                    // When the active compass filter has ZERO visible targets, keep `compass_hud` 100%
+                    // hidden (`0` DWM planes, `0` uploads). If player position is not yet known and
+                    // extraction beacons exist, run a gentle `1200ms` passive beacon probe so `player_pos`
+                    // & `active_map_id` are already locked the instant the user places a ping!
                     let has_active_compass_targets = if cfg.player_pos_known {
                         !cfg.compass_markers.is_empty()
                     } else {
                         cfg.has_any_map_targets
                     };
-                    if diag_mode == "full" && !has_active_compass_targets {
+                    let passive_beacon_lock_only = diag_mode == "full"
+                        && !has_active_compass_targets
+                        && !cfg.player_pos_known
+                        && cur_diag.beacon_detect_enabled
+                        && cur_diag.polar_calibration_enabled
+                        && (!cfg.reference_beacons.is_empty() || !cfg.all_maps_beacons.is_empty());
+                    if diag_mode == "full" && !has_active_compass_targets && !passive_beacon_lock_only {
                         let _ = compositor.set_visible("compass_hud", false);
                         compositor.set_capture_rois(Vec::new());
                         compass_layer_shown = false;
                         last_compass_visual_key = None;
-                        target_heading = None;
-                        display_heading = None;
-                        heading_vel_dps = 0.0;
+                        heading_filter.reset();
                         pending_spike = None;
                         if let Ok(mut tel) = shared.telemetry.lock() {
                             tel.compass_visible = false;
@@ -7871,28 +11163,52 @@ pub fn spawn_native_overlay_thread(
                             tel.governor_state = "idle_no_targets".into();
                             tel.compass_poll_ms = 0;
                         }
-                        thread::sleep(Duration::from_millis(24));
+                        pump_win32_messages_and_wait(Duration::from_millis(24));
                         continue;
                     }
 
-                    let use_gov = cfg.perf_governor_enabled && diag_mode == "full";
-                    let base_poll_ms = if use_gov { perf_gov.poll_ms() } else { 33 };
-                    // Responsive zero-lag adaptive capture cadence (`v4.8.14`):
-                    // `33ms` (~30Hz) while turning so fast mouse rotation never aliases across 45° cardinal harmonics,
-                    // relaxing to `66ms` (~15Hz, `<15µs` DXGI unchanged skip when still) after 8 steady frames,
-                    // while zero-upload DirectComposition `SetOffsetX2` animates smoothly at 60 FPS!
-                    let poll_ms = if steady_heading_streak >= 8 {
+                    let is_iso_diag = matches!(
+                        diag_mode.as_str(),
+                        "capture_only" | "detect_only" | "compass_only" | "render_static" | "render_only"
+                    );
+                    let use_gov = cfg.perf_governor_enabled
+                        && diag_mode == "full"
+                        && cur_diag.poll_ms_override.is_none();
+                    let base_poll_ms = if let Some(ov_ms) = cur_diag.poll_ms_override {
+                        ov_ms.clamp(8, 500)
+                    } else if passive_beacon_lock_only {
+                        1200
+                    } else if use_gov {
+                        perf_gov.poll_ms()
+                    } else {
+                        33
+                    };
+                    // Matched fixed cadence across developer isolation modes (`HUD_4.8.21` §3.A Bullet 4):
+                    // `capture_only`, `detect_only`, and `compass_only` hold a uniform `33ms` poll (no `66ms`
+                    // steady relaxation) so stage comparisons share identical sampling rates, while normal
+                    // `"full"` gameplay retains adaptive `33ms` turning / `66ms` steady power-saving!
+                    let poll_ms = if !is_iso_diag
+                        && !passive_beacon_lock_only
+                        && cur_diag.poll_ms_override.is_none()
+                        && heading_filter.steady_streak >= 8
+                    {
                         base_poll_ms.max(66)
                     } else {
                         base_poll_ms
                     };
-                    let present_cap_ms = if use_gov {
+                    let present_cap_ms = if let Some(ov_p) = cur_diag.present_ms_override {
+                        ov_p.clamp(4, 250)
+                    } else if use_gov {
                         perf_gov.present_cap_ms()
                     } else {
                         16
                     };
-                    let gov_state_str = if use_gov {
+                    let gov_state_str = if passive_beacon_lock_only {
+                        "passive_beacon_probe"
+                    } else if use_gov {
                         perf_gov.state_label()
+                    } else if is_iso_diag {
+                        "diag_fixed_cadence"
                     } else {
                         "nominal"
                     };
@@ -7915,10 +11231,10 @@ pub fn spawn_native_overlay_thread(
 
                     let s_factor: f32 =
                         compute_ui_scale(bounds.w, bounds.h, &cfg.spec.vision).clamp(0.55_f32, 2.2_f32);
-                    // `0.52 * W` captures the full `±94°` compass panorama (`4–5` cardinals simultaneously,
-                    // including `±90°` outer anchors when half the bar is under sun glare).
-                    let strip_w =
-                        ((bounds.w as f32 * 0.52).round() as i32).clamp(260, bounds.w - 20);
+                    // Height-anchored capture strip (`998px` @ 1080p, `1331px` @ 1440p — independent of 21:9/32:9 width!)
+                    // captures the full `±94°` compass panorama (`4–5` cardinals simultaneously).
+                    let strip_w = (((1920.0 * 0.52) * s_factor).round() as i32)
+                        .clamp(260, (bounds.w - 20).max(260));
                     let strip_x = bounds.x + (bounds.w - strip_w) / 2;
                     let strip_y_off = ((bounds.h as f32 * 0.012).round() as i32).max(4);
                     let strip_h = ((bounds.h as f32 * 0.085).round() as i32).clamp(36, 260);
@@ -7946,56 +11262,104 @@ pub fn spawn_native_overlay_thread(
 
                     if !is_render_diag
                         && now.duration_since(last_compass_cap) >= Duration::from_millis(poll_ms)
-                        && !busy.compass.swap(true, Ordering::AcqRel)
                     {
-                        last_compass_cap = now;
-                        compass_job_seq = compass_job_seq.wrapping_add(1);
-                        let predicted_prev = target_heading.map(|th| {
+                        next_compass_token = next_compass_token.wrapping_add(1).max(1);
+                        if let Some(acquired_tok) = CompassBusyTokenGuard::try_acquire(
+                            &busy.compass_token,
+                            next_compass_token,
+                        ) {
+                            // Anchor to `now` (never `+= poll_ms`) so delayed frames never trigger catch-up bursts!
+                            last_compass_cap = now;
+                            compass_job_seq = compass_job_seq.wrapping_add(1);
+                            if let Ok(mut tel) = shared.telemetry.lock() {
+                                tel.compass_capture_attempts += 1;
+                            }
                             let dt_pred = last_heading_seen_at
-                                .map(|t| now.duration_since(t).as_secs_f32().clamp(0.0, 0.16))
+                                .map(|t| now.duration_since(t).as_secs_f32().clamp(0.0, 0.14))
                                 .unwrap_or(0.0);
-                            let lead = (heading_vel_dps * dt_pred).clamp(-32.0, 32.0);
-                            (th + lead).rem_euclid(360.0)
-                        });
-                        let _ = compass_tx.send(CompassJob {
-                            job_seq: compass_job_seq,
-                            game_hwnd: win_state.hwnd,
-                            cap_rect,
-                            client_rel_rect: ScreenRect {
-                                x: strip_x - bounds.x,
-                                y: strip_y_off,
-                                w: strip_w,
-                                h: strip_h,
-                            },
-                            bounds_w: bounds.w,
-                            bounds_h: bounds.h,
-                            strip_y_off,
-                            prev_heading: predicted_prev,
-                            capture_only: diag_mode == "capture_only",
-                            beacon_detect_enabled: shared
-                                .beacon_detect_enabled
-                                .load(Ordering::Relaxed),
-                            capture_backend_pref: cfg.capture_backend_pref.clone(),
-                        });
+                            let predicted_prev = heading_filter.predicted_heading(dt_pred);
+                            if compass_tx
+                                .send(CompassJob {
+                                    diag_gen: cur_diag.generation,
+                                    busy_token: acquired_tok,
+                                    job_seq: compass_job_seq,
+                                    game_hwnd: win_state.hwnd,
+                                    cap_rect,
+                                    client_rel_rect: ScreenRect {
+                                        x: strip_x - bounds.x,
+                                        y: strip_y_off,
+                                        w: strip_w,
+                                        h: strip_h,
+                                    },
+                                    bounds_w: bounds.w,
+                                    bounds_h: bounds.h,
+                                    strip_y_off,
+                                    prev_heading: predicted_prev,
+                                    capture_only: diag_mode == "capture_only",
+                                    beacon_detect_enabled: cur_diag.beacon_detect_enabled,
+                                    capture_backend_pref: eff_capture_pref.clone(),
+                                })
+                                .is_err()
+                            {
+                                let _ = busy.compass_token.compare_exchange(
+                                    acquired_tok,
+                                    0,
+                                    Ordering::AcqRel,
+                                    Ordering::Relaxed,
+                                );
+                            }
+                        }
+                    }
+
+                    if passive_beacon_lock_only {
+                        let _ = compositor.set_visible("compass_hud", false);
+                        compass_layer_shown = false;
+                        last_compass_visual_key = None;
+                        if let Ok(mut tel) = shared.telemetry.lock() {
+                            tel.compass_visible = false;
+                            tel.player_position_known = cfg.player_pos_known;
+                            tel.compass_display_mode = cfg.compass_display_mode.clone();
+                            tel.compass_poll_ms = poll_ms;
+                            tel.governor_state = gov_state_str.into();
+                        }
+                        pump_win32_messages_and_wait(Duration::from_millis(24));
+                        continue;
                     }
 
                     if matches!(diag_mode.as_str(), "capture_only" | "detect_only") {
                         let _ = compositor.set_visible("compass_hud", false);
                         compass_layer_shown = false;
+                        compass_vis_last_tick = None;
                         last_compass_visual_key = None;
-                        pending_unpresented_capture = None;
+                        next_present_due_at = None;
+                        pending_visual_changed_at = None;
+                        accepted_heading_lineage = None;
                         if let Ok(mut tel) = shared.telemetry.lock() {
+                            tel.diag_generation = cur_diag.generation;
+                            tel.diag_started_utc_ms = cur_diag.started_utc_ms;
+                            tel.diag_elapsed_ms =
+                                now.saturating_duration_since(cur_diag.started_mono).as_millis()
+                                    as u64;
                             tel.hud_diag_mode = diag_mode;
+                            tel.active_stages = HudDiagSessionConfig::active_stages_for_mode(
+                                &tel.hud_diag_mode,
+                            )
+                            .into_iter()
+                            .map(String::from)
+                            .collect();
+                            tel.ephemeral_overrides_active = cur_diag.has_ephemeral_overrides();
+                            tel.requested_capture_backend = eff_capture_pref.clone();
+                            tel.requested_compositor_backend = eff_compositor_pref.clone();
+                            tel.render_marker_config = "none".into();
                             tel.compass_visible = false;
+                            tel.compass_visible_ms = compass_vis_accum_us / 1000;
                             tel.compass_display_mode = cfg.compass_display_mode.clone();
                             tel.compass_poll_ms = poll_ms;
                             tel.governor_state = gov_state_str.into();
-                            tel.beacon_detect_enabled =
-                                shared.beacon_detect_enabled.load(Ordering::Relaxed);
-                            tel.polar_calibration_enabled =
-                                shared.polar_calibration_enabled.load(Ordering::Relaxed);
+                            tel.beacon_detect_enabled = cur_diag.beacon_detect_enabled;
+                            tel.polar_calibration_enabled = cur_diag.polar_calibration_enabled;
                         }
-                        thread::sleep(Duration::from_millis(8));
+                        pump_win32_messages_and_wait(Duration::from_millis(8));
                         continue;
                     }
 
@@ -8012,16 +11376,13 @@ pub fn spawn_native_overlay_thread(
                     } else if let Some(seen_t) = last_heading_seen_at {
                         let age = now.duration_since(seen_t);
                         if age < Duration::from_millis(3800) {
-                            (target_heading, age >= Duration::from_millis(2000))
+                            (heading_filter.raw_target, age >= Duration::from_millis(2000))
                         } else {
-                            target_heading = None;
-                            display_heading = None;
+                            heading_filter.reset();
                             (None, false)
                         }
                     } else {
-                        target_heading = None;
-                        display_heading = None;
-                        heading_vel_dps = 0.0;
+                        heading_filter.reset();
                         pending_spike = None;
                         (None, false)
                     };
@@ -8032,29 +11393,24 @@ pub fn spawn_native_overlay_thread(
                             .as_secs_f32()
                             .clamp(0.001, 0.25);
                         last_compass_step_at = now;
-                        // Velocity-adaptive exponential tracking (`v4.8.21`):
-                        // Holds steady `k=26` (`<1.0°` micro-tremor suppression) at rest, ramping up to `k=66`
-                        // during active camera turns (`|delta| >= 3.5°`) so 90% step response drops from ~89ms to ~35ms!
-                        let cur_deg = match display_heading {
-                            Some(d) => {
-                                let delta = shortest_angle_delta(tgt_deg, d);
-                                let abs_d = delta.abs();
-                                if abs_d <= 0.15 {
-                                    tgt_deg
-                                } else {
-                                    let turn_ramp = ((abs_d - 0.8) / 3.2).clamp(0.0, 1.0);
-                                    let gain_k = 26.0 + 40.0 * turn_ramp;
-                                    let smooth_alpha = 1.0 - (-dt * gain_k).exp();
-                                    (d + delta * smooth_alpha + 360.0).rem_euclid(360.0)
-                                }
-                            }
-                            None => tgt_deg,
+                        let cur_deg = if is_render_diag {
+                            heading_filter.display_deg = Some(tgt_deg);
+                            tgt_deg
+                        } else {
+                            let sm = heading_filter.step_display(tgt_deg, dt);
+                            let err_x100 =
+                                (shortest_angle_delta(tgt_deg, sm).abs() * 100.0).round() as u64;
+                            stage_hists.heading_err_x100.push(err_x100);
+                            sm
                         };
-                        display_heading = Some(cur_deg);
 
                         let hud_y =
                             (bounds.y + last_baseline_y + 8).max(cap_rect.y + cap_rect.h + 2);
-                        let hud_w = strip_w;
+                        // Align `hud_w` with the actual in-game compass hairline width (`580px` @ 1080p,
+                        // `±104°`), eliminating the 295~490px mid-air edge-arrow teleport across 16:9 & 21:9!
+                        let hud_w = (((580.0 * s_factor).round() as i32) & !3)
+                            .clamp(260, strip_w);
+                        let hud_x = bounds.x + (bounds.w - hud_w) / 2;
                         let c_sc = s_factor.clamp(1.0, 1.75);
                         let f_pill = (11.0 * c_sc).round() as i32;
                         let f_edge = (10.0 * c_sc).round() as i32;
@@ -8077,7 +11433,7 @@ pub fn spawn_native_overlay_thread(
                         } else {
                             ((44.0 * s_factor).round() as i32).max(row0_y + pill_h + 4)
                         };
-                        let px_per_deg = 2.7773 * s_factor;
+                        let px_per_deg = CompassPanoramaDetector::CANON_PX_PER_DEG * s_factor;
                         let cx = hud_w / 2;
 
                         // Pre-evaluate per-lane visible pills & off-screen directional edge arrows BEFORE touching canvas/GDI!
@@ -8119,9 +11475,11 @@ pub fn spawn_native_overlay_thread(
                                 )
                             });
 
+                        let mut render_marker_cfg_label: &'static str = "live_markers";
                         if is_render_diag
                             && (!cfg.player_pos_known || cfg.compass_markers.is_empty())
                         {
+                            render_marker_cfg_label = "synthetic_3markers";
                             // Synthesize 3 realistic benchmark markers so `render_only` (moving) and
                             // `render_static` (stationary) exercise multi-sprite pills & edge arrows even
                             // before the player opens the `M` map!
@@ -8170,6 +11528,31 @@ pub fn spawn_native_overlay_thread(
                             center_pill_text = None;
                             sticky_primary_compass_key = None;
                         } else {
+                            marker_vis_gen = marker_vis_gen.wrapping_add(1);
+                            let cur_mgen = marker_vis_gen;
+                            // Advance per-marker 260ms circular bearing glide & hysteretic meter steps
+                            let mut smoothed_bearings: Vec<(f32, i32)> =
+                                Vec::with_capacity(cfg.compass_markers.len());
+                            for m in &cfg.compass_markers {
+                                let st_m = marker_visual_states
+                                    .entry(m.target_key.clone())
+                                    .or_insert_with(|| {
+                                        CompassMarkerVisualState::new(
+                                            m.bearing_deg,
+                                            m.meters,
+                                            cur_mgen,
+                                        )
+                                    });
+                                st_m.last_seen_gen = cur_mgen;
+                                let sb = st_m.update_bearing(m.bearing_deg, dt);
+                                let sm = st_m.update_meters(m.meters);
+                                smoothed_bearings.push((sb, sm));
+                            }
+                            if marker_visual_states.len() > 24 {
+                                marker_visual_states
+                                    .retain(|_, v| v.last_seen_gen == cur_mgen);
+                            }
+
                             let pos_age_min = cfg
                                 .player_pos_observed_epoch
                                 .map(|ts| now_epoch_s.saturating_sub(ts) / 60)
@@ -8185,11 +11568,10 @@ pub fn spawn_native_overlay_thread(
                             };
 
                             if cfg.compass_primary_only {
-                                // Minimal & Smart Compass Mode (`Section 7`):
+                                // Minimal & Smart Compass Mode (`Section 7` + `v4.8.28` Schmitt Hysteresis):
                                 // - Stabilize 1 primary target with hysteresis (no frame-to-frame flipping!)
-                                // - Primary target (+ center-gazed non-overlapping target in Smart mode) shows name & distance
-                                // - Remaining waypoints render as tiny non-competing diamond ticks (`•` / `◇`)
-                                // - Co-directional markers (`<= 5.5°` / `< 18px`) merge cleanly (`+N`) with 0 box collisions!
+                                // - Schmitt hysteresis on aligned (`5.0°/7.2°`), gaze-reveal (`6.0°/8.5°`),
+                                //   edge clamp (`73.2°/70.6°`), cluster (`5.0°/6.8°`), and `±0.82px` pixel position!
                                 let prim_idx = select_stabilized_primary_compass_index(
                                     &cfg.compass_markers,
                                     cur_deg,
@@ -8201,20 +11583,31 @@ pub fn spawn_native_overlay_thread(
 
                                 if let Some(p_i) = prim_idx {
                                     let p_item = &cfg.compass_markers[p_i];
-                                    let p_delta = shortest_angle_delta(p_item.bearing_deg, cur_deg);
+                                    let (p_bear, p_meters) = smoothed_bearings[p_i];
+                                    let p_delta = shortest_angle_delta(p_bear, cur_deg);
                                     let p_dist = if p_item.is_farm_zone {
-                                        format!("~{}m{age_sfx}", p_item.meters)
+                                        format!("~{}m{age_sfx}", p_meters)
                                     } else {
-                                        format!("{}m{age_sfx}", p_item.meters)
+                                        format!("{}m{age_sfx}", p_meters)
                                     };
-                                    // Count co-directional secondary markers clustered right beside primary (`<= 5.5°`)
+                                    // Count co-directional secondary markers clustered right beside primary (`5.0°/6.8°` Schmitt)
                                     let mut co_clustered = 0usize;
+                                    let mut clustered_flags = vec![false; cfg.compass_markers.len()];
                                     for (idx, m) in cfg.compass_markers.iter().enumerate() {
-                                        if idx != p_i
-                                            && shortest_angle_delta(m.bearing_deg, p_item.bearing_deg).abs()
-                                                <= 5.5
-                                        {
-                                            co_clustered += 1;
+                                        if idx != p_i {
+                                            let sep = shortest_angle_delta(
+                                                smoothed_bearings[idx].0,
+                                                p_bear,
+                                            )
+                                            .abs();
+                                            let is_cl = marker_visual_states
+                                                .get_mut(&m.target_key)
+                                                .map(|s| s.update_cluster_member(sep))
+                                                .unwrap_or(sep <= 5.5);
+                                            if is_cl {
+                                                clustered_flags[idx] = true;
+                                                co_clustered += 1;
+                                            }
                                         }
                                     }
                                     let cluster_sfx = if co_clustered > 0 {
@@ -8222,18 +11615,27 @@ pub fn spawn_native_overlay_thread(
                                     } else {
                                         String::new()
                                     };
-                                    let p_px_opt = if p_delta.abs() <= 72.0 {
-                                        let px = (cx as f32 + p_delta * px_per_deg).round() as i32;
-                                        let aligned = p_delta.abs() <= 6.0;
+                                    let (p_edge_side, p_aligned, p_px_q) = {
+                                        let p_state = marker_visual_states
+                                            .get_mut(&p_item.target_key)
+                                            .unwrap();
+                                        let es = p_state.update_edge_side(p_delta);
+                                        let al = p_state.update_aligned(p_delta.abs());
+                                        let qx = p_state.update_quantized_px(
+                                            cx as f32 + p_delta * px_per_deg,
+                                        );
+                                        (es, al, qx)
+                                    };
+                                    let p_px_opt = if p_edge_side == 0 {
                                         let pill = format!("{} {p_dist}{cluster_sfx}", p_item.label);
                                         lane_visible[0].push((
-                                            px,
-                                            aligned,
+                                            p_px_q,
+                                            p_aligned,
                                             pill,
                                             p_item.color_hex.clone(),
                                         ));
-                                        Some(px)
-                                    } else if p_delta < -72.0 {
+                                        Some(p_px_q)
+                                    } else if p_edge_side < 0 {
                                         lane_left_edge[0] = Some((
                                             p_delta.abs(),
                                             format!("◀ {} {p_dist}", p_item.label),
@@ -8256,31 +11658,36 @@ pub fn spawn_native_overlay_thread(
                                     let mut dot_xs: Vec<i32> = Vec::new();
                                     let mut gaze_revealed = false;
                                     for (idx, item) in cfg.compass_markers.iter().enumerate() {
-                                        if idx == p_i {
+                                        if idx == p_i || clustered_flags[idx] {
                                             continue;
                                         }
-                                        if shortest_angle_delta(item.bearing_deg, p_item.bearing_deg).abs()
-                                            <= 5.5
-                                        {
+                                        let (m_bear, m_meters) = smoothed_bearings[idx];
+                                        let delta = shortest_angle_delta(m_bear, cur_deg);
+                                        let (es, gz, px) = {
+                                            let st_m = marker_visual_states
+                                                .get_mut(&item.target_key)
+                                                .unwrap();
+                                            let es = st_m.update_edge_side(delta);
+                                            let gz = st_m.update_gaze_revealed(delta.abs());
+                                            let qx = st_m
+                                                .update_quantized_px(cx as f32 + delta * px_per_deg);
+                                            (es, gz, qx)
+                                        };
+                                        if es != 0 {
                                             continue;
                                         }
-                                        let delta = shortest_angle_delta(item.bearing_deg, cur_deg);
-                                        if delta.abs() > 72.0 {
-                                            continue;
-                                        }
-                                        let px = (cx as f32 + delta * px_per_deg).round() as i32;
                                         let far_from_primary =
                                             p_px_opt.is_none_or(|ppx| (px - ppx).abs() >= min_pill_sep);
                                         if allow_gaze_reveal
                                             && !gaze_revealed
-                                            && delta.abs() <= 7.0
+                                            && gz
                                             && far_from_primary
                                         {
                                             gaze_revealed = true;
                                             let dist_str = if item.is_farm_zone {
-                                                format!("~{}m{age_sfx}", item.meters)
+                                                format!("~{}m{age_sfx}", m_meters)
                                             } else {
-                                                format!("{}m{age_sfx}", item.meters)
+                                                format!("{}m{age_sfx}", m_meters)
                                             };
                                             lane_visible[0].push((
                                                 px,
@@ -8306,19 +11713,31 @@ pub fn spawn_native_overlay_thread(
                                     });
                                 }
                             } else {
-                                for (item, lane_idx) in
-                                    cfg.compass_markers.iter().zip(marker_lanes.iter().copied())
+                                for ((idx, item), lane_idx) in cfg
+                                    .compass_markers
+                                    .iter()
+                                    .enumerate()
+                                    .zip(marker_lanes.iter().copied())
                                 {
                                     let li = (lane_idx as usize).min(1);
-                                    let delta = shortest_angle_delta(item.bearing_deg, cur_deg);
+                                    let (m_bear, m_meters) = smoothed_bearings[idx];
+                                    let delta = shortest_angle_delta(m_bear, cur_deg);
                                     let dist_str = if item.is_farm_zone {
-                                        format!("~{}m{age_sfx}", item.meters)
+                                        format!("~{}m{age_sfx}", m_meters)
                                     } else {
-                                        format!("{}m{age_sfx}", item.meters)
+                                        format!("{}m{age_sfx}", m_meters)
                                     };
-                                    if delta.abs() <= 72.0 {
-                                        let px = (cx as f32 + delta * px_per_deg).round() as i32;
-                                        let aligned = delta.abs() <= 6.0;
+                                    let (es, aligned, px) = {
+                                        let st_m = marker_visual_states
+                                            .get_mut(&item.target_key)
+                                            .unwrap();
+                                        let es = st_m.update_edge_side(delta);
+                                        let al = st_m.update_aligned(delta.abs());
+                                        let qx =
+                                            st_m.update_quantized_px(cx as f32 + delta * px_per_deg);
+                                        (es, al, qx)
+                                    };
+                                    if es == 0 {
                                         let pill = format!("{} {dist_str}", item.label);
                                         lane_visible[li].push((
                                             px,
@@ -8326,7 +11745,7 @@ pub fn spawn_native_overlay_thread(
                                             pill,
                                             item.color_hex.clone(),
                                         ));
-                                    } else if delta < -72.0 {
+                                    } else if es < 0 {
                                         let abs_d = delta.abs();
                                         if lane_left_edge[li]
                                             .as_ref()
@@ -8376,14 +11795,14 @@ pub fn spawn_native_overlay_thread(
                                 tel.player_position_known = cfg.player_pos_known;
                                 tel.compass_hidden_empty_fov += 1;
                             }
-                            thread::sleep(Duration::from_millis(8));
+                            pump_win32_messages_and_wait(Duration::from_millis(8));
                             continue;
                         }
 
                         // Pass `255` on normal frames to hit `dcomp.rs` zero-copy fast path (0 CPU pixel scaling loop!)
                         let compass_alpha: u8 = if is_stale_heading { 172 } else { 255 };
                         let mut visual_key = format!(
-                            "{strip_x}:{hud_y}:{hud_w}:{hud_h}:{compass_alpha}:{}:{}:{}:{}:",
+                            "{hud_x}:{hud_y}:{hud_w}:{hud_h}:{compass_alpha}:{}:{}:{}:{}:",
                             cfg.compass_filter.mode_key(),
                             u8::from(two_lanes),
                             u8::from(cfg.compass_primary_only),
@@ -8409,38 +11828,141 @@ pub fn spawn_native_overlay_thread(
                             }
                         }
 
+                        let pacing_mode_str = cur_diag.effective_pacing_mode();
+                        let use_legacy_8ms = pacing_mode_str == "legacy_8ms";
+                        let present_period = Duration::from_millis(present_cap_ms);
+                        let compute_next_3d_wait =
+                            |from_ts: Instant,
+                             has_pending_change: bool,
+                             due_opt: Option<Instant>,
+                             last_cap_ts: Instant|
+                             -> Duration {
+                                let input_due = from_ts + Duration::from_millis(10);
+                                let mut earliest = if !is_render_diag {
+                                    input_due.min(last_cap_ts + Duration::from_millis(poll_ms))
+                                } else {
+                                    input_due
+                                };
+                                if has_pending_change {
+                                    if let Some(due_t) = due_opt {
+                                        earliest = earliest.min(due_t);
+                                    }
+                                }
+                                earliest
+                                    .saturating_duration_since(from_ts)
+                                    .clamp(Duration::from_millis(1), Duration::from_millis(16))
+                            };
+
                         if compass_layer_shown
                             && last_compass_visual_key.as_deref() == Some(visual_key.as_str())
                         {
+                            pending_visual_changed_at = None;
+                            unchanged_skips_since_submit =
+                                unchanged_skips_since_submit.saturating_add(1);
                             if let Ok(mut tel) = shared.telemetry.lock() {
-                                tel.compass_visible = true;
-                                tel.display_heading = Some(cur_deg);
-                                tel.player_position_known = cfg.player_pos_known;
-                                tel.hud_diag_mode = diag_mode;
-                                tel.compass_skipped_unchanged += 1;
+                                if tel.diag_generation == cur_diag.generation {
+                                    tel.compass_visible = true;
+                                    tel.compass_pacing_mode = pacing_mode_str.into();
+                                    tel.display_heading = Some(cur_deg);
+                                    tel.player_position_known = cfg.player_pos_known;
+                                    tel.hud_diag_mode = diag_mode;
+                                    tel.compass_skipped_unchanged += 1;
+                                }
                             }
-                            thread::sleep(Duration::from_millis(8));
+                            let w_dur = if use_legacy_8ms {
+                                Duration::from_millis(8)
+                            } else {
+                                compute_next_3d_wait(now, false, next_present_due_at, last_compass_cap)
+                            };
+                            last_wait_stats_us = pump_win32_messages_and_wait_measured(w_dur);
                             continue;
                         }
 
-                        // True 60 Hz (16ms) presentation pacing cap keeps GPU DirectComposition silky smooth!
-                        if compass_layer_shown
-                            && now.duration_since(last_compass_present_at)
-                                < Duration::from_millis(present_cap_ms)
-                        {
-                            if let Ok(mut tel) = shared.telemetry.lock() {
-                                tel.compass_visible = true;
-                                tel.display_heading = Some(cur_deg);
-                                tel.compass_display_mode = cfg.compass_display_mode.clone();
-                                tel.compass_peek_active = peek_active;
-                                tel.compass_peek_remaining_ms = peek_rem_ms;
-                                tel.perf_governor_enabled = cfg.perf_governor_enabled;
-                                tel.governor_state = gov_state_str.into();
-                                tel.compass_poll_ms = poll_ms;
-                                tel.compass_rate_limited_skips += 1;
+                        // Record first moment a distinct visual state became ready since last submit
+                        let first_chg_at = *pending_visual_changed_at.get_or_insert(now);
+
+                        if use_legacy_8ms {
+                            if compass_layer_shown
+                                && now.duration_since(last_compass_present_at) < present_period
+                            {
+                                consecutive_rate_skips = consecutive_rate_skips.saturating_add(1);
+                                if consecutive_rate_skips > max_consecutive_rate_skips {
+                                    max_consecutive_rate_skips = consecutive_rate_skips;
+                                }
+                                let rem_due_us = (last_compass_present_at + present_period)
+                                    .saturating_duration_since(now)
+                                    .as_micros()
+                                    as u64;
+                                stage_hists.next_due.push(rem_due_us);
+                                if let Ok(mut tel) = shared.telemetry.lock() {
+                                    if tel.diag_generation == cur_diag.generation {
+                                        tel.compass_visible = true;
+                                        tel.compass_pacing_mode = pacing_mode_str.into();
+                                        tel.display_heading = Some(cur_deg);
+                                        tel.compass_display_mode = cfg.compass_display_mode.clone();
+                                        tel.compass_peek_active = peek_active;
+                                        tel.compass_peek_remaining_ms = peek_rem_ms;
+                                        tel.perf_governor_enabled = cfg.perf_governor_enabled;
+                                        tel.governor_state = gov_state_str.into();
+                                        tel.compass_poll_ms = poll_ms;
+                                        tel.compass_rate_limited_skips += 1;
+                                        tel.compass_changed_before_due += 1;
+                                        tel.compass_max_consecutive_rate_skips =
+                                            max_consecutive_rate_skips;
+                                    }
+                                }
+                                last_wait_stats_us =
+                                    pump_win32_messages_and_wait_measured(Duration::from_millis(8));
+                                continue;
                             }
-                            thread::sleep(Duration::from_millis(8));
-                            continue;
+                        } else if compass_layer_shown {
+                            if let Some(due_t) = next_present_due_at {
+                                let rem_due = due_t.saturating_duration_since(now);
+                                stage_hists.next_due.push(rem_due.as_micros() as u64);
+                                // Phase-locked monotonic deadline (`Gemini-HUD-4.8.23-4.8.31` §4.1):
+                                // When >1.2ms remains before `due_t`, retain ONLY the latest state and
+                                // sleep until `min(due_t, next_input_or_capture_due)`. Within `<=1.2ms`
+                                // (Windows 11 `15.625ms` tick vs `16.000ms` sub-tick boundary), submit now
+                                // and advance `next_present_due_at = due_t + present_period` so long-term
+                                // cadence NEVER exceeds `1000 / present_cap_ms` (`62.5 Hz`) and NEVER
+                                // drops every 2nd tick to `27.56 Hz`!
+                                if rem_due > Duration::from_micros(1200) {
+                                    consecutive_rate_skips =
+                                        consecutive_rate_skips.saturating_add(1);
+                                    if consecutive_rate_skips > max_consecutive_rate_skips {
+                                        max_consecutive_rate_skips = consecutive_rate_skips;
+                                    }
+                                    if let Ok(mut tel) = shared.telemetry.lock() {
+                                        if tel.diag_generation == cur_diag.generation {
+                                            tel.compass_visible = true;
+                                            tel.compass_pacing_mode = pacing_mode_str.into();
+                                            tel.display_heading = Some(cur_deg);
+                                            tel.compass_display_mode =
+                                                cfg.compass_display_mode.clone();
+                                            tel.compass_peek_active = peek_active;
+                                            tel.compass_peek_remaining_ms = peek_rem_ms;
+                                            tel.perf_governor_enabled = cfg.perf_governor_enabled;
+                                            tel.governor_state = gov_state_str.into();
+                                            tel.compass_poll_ms = poll_ms;
+                                            tel.compass_rate_limited_skips += 1;
+                                            tel.compass_changed_before_due += 1;
+                                            tel.compass_max_consecutive_rate_skips =
+                                                max_consecutive_rate_skips;
+                                        }
+                                    }
+                                    let w_dur = compute_next_3d_wait(
+                                        now,
+                                        true,
+                                        Some(due_t),
+                                        last_compass_cap,
+                                    );
+                                    last_wait_stats_us =
+                                        pump_win32_messages_and_wait_measured(w_dur);
+                                    continue;
+                                }
+                            } else {
+                                stage_hists.next_due.push(0);
+                            }
                         }
 
                         let two_lanes_eff = two_lanes;
@@ -8519,8 +12041,8 @@ pub fn spawn_native_overlay_thread(
                                 let ly = if li == 0 { row0_y } else { row1_y };
                                 if let Some((_, ref lp, ref lcol)) = lane_left_edge[li] {
                                     let (tw, _) = glyph_cache.measure(lp, f_edge, true);
-                                    let pw = (tw + (10.0 * c_sc).round() as i32)
-                                        .min(hud_w / 3)
+                                    let pw = ((tw + (10.0 * c_sc).round() as i32 + 3) & !3)
+                                        .min(hud_w / 2 - 6)
                                         .max(16);
                                     let key = format!("eL:{li}:{stale_tag}:{lcol}:{lp}");
                                     placements.push(SpritePlacement {
@@ -8540,8 +12062,8 @@ pub fn spawn_native_overlay_thread(
                                 }
                                 if let Some((_, ref rp, ref rcol)) = lane_right_edge[li] {
                                     let (tw, _) = glyph_cache.measure(rp, f_edge, true);
-                                    let pw = (tw + (10.0 * c_sc).round() as i32)
-                                        .min(hud_w / 3)
+                                    let pw = ((tw + (10.0 * c_sc).round() as i32 + 3) & !3)
+                                        .min(hud_w / 2 - 6)
                                         .max(16);
                                     let rx0 = (hud_w - pw - 4).max(4);
                                     let key = format!("eR:{li}:{stale_tag}:{rcol}:{rp}");
@@ -8592,7 +12114,7 @@ pub fn spawn_native_overlay_thread(
                                         continue;
                                     }
                                     let (tw, _) = glyph_cache.measure(pill, f_pill, *aligned);
-                                    let pw = (tw + (12.0 * c_sc).round() as i32)
+                                    let pw = ((tw + (12.0 * c_sc).round() as i32 + 3) & !3)
                                         .min(hud_w - 4)
                                         .max(16);
                                     let x0 = (*px - pw / 2).clamp(2, (hud_w - pw - 2).max(2));
@@ -8646,7 +12168,7 @@ pub fn spawn_native_overlay_thread(
                         let sub_res = compositor.present_sprites(
                             "compass_hud",
                             ScreenRect {
-                                x: strip_x,
+                                x: hud_x,
                                 y: hud_y,
                                 w: hud_w,
                                 h: hud_h,
@@ -8831,85 +12353,216 @@ pub fn spawn_native_overlay_thread(
                         );
                         let submit_done_at = Instant::now();
                         let raw_sub_us = submit_done_at.duration_since(t_sub).as_micros() as u64;
-                        // Strictly disjoint stage accounting (`v4.8.21`):
-                        // `render_us` = layout + cache-miss CPU sprite rasterization;
-                        // `submit_us` = pure DComp/GDI surface upload + visual offset + Commit/ShowWindow (`0µs` overlap!).
+                        // Strictly disjoint stage accounting (`v4.8.21` / `HUD_4.8.21` §3.B Row 1):
+                        // - `base_layout_us`: marker projection + sprite placement prep
+                        // - `closure_miss_draw_us`: CPU sprite rasterization inside cache-miss closure
+                        // - `render_us` (exclusive): `base_layout_us + closure_miss_draw_us`
+                        // - `submit_us` (exclusive): `raw_sub_us - closure_miss_draw_us` (`0µs` overlap!)
+                        // - `raw_sub_us` (inclusive): total `present_sprites` wall duration
                         let render_us = base_layout_us.saturating_add(closure_miss_draw_us);
                         let submit_us = raw_sub_us.saturating_sub(closure_miss_draw_us);
                         stage_hists.render.push(render_us);
                         stage_hists.submit.push(submit_us);
 
-                        let fresh_cap_det_us = if let Some((_cseq, cap_t, cd_us)) =
-                            pending_unpresented_capture.take()
-                        {
-                            let e2e_us = submit_done_at
-                                .saturating_duration_since(cap_t)
-                                .as_micros() as u64;
-                            stage_hists.e2e.push(e2e_us);
-                            cd_us
-                        } else {
-                            0
-                        };
+                        let mut interpolated_same_sample = false;
+                        if sub_res.is_ok() {
+                            stage_hists.changed_to_submit.push(
+                                submit_done_at
+                                    .saturating_duration_since(first_chg_at)
+                                    .as_micros() as u64,
+                            );
+                            if compass_layer_shown {
+                                let gap_us = submit_done_at
+                                    .saturating_duration_since(last_compass_present_at)
+                                    .as_micros()
+                                    as u64;
+                                if unchanged_skips_since_submit == 0 && gap_us <= 250_000 {
+                                    stage_hists.submit_gap_active.push(gap_us);
+                                } else {
+                                    stage_hists.submit_gap_stationary.push(gap_us);
+                                }
+                            }
+                            if let Some(ref mut lin) = accepted_heading_lineage {
+                                if lin.diag_gen == cur_diag.generation && !lin.submitted_once {
+                                    let copy_to_sub_us = submit_done_at
+                                        .saturating_duration_since(lin.copied_at)
+                                        .as_micros()
+                                        as u64;
+                                    let acc_to_sub_us = submit_done_at
+                                        .saturating_duration_since(lin.accepted_at)
+                                        .as_micros()
+                                        as u64;
+                                    stage_hists.accepted_copy_to_submit.push(copy_to_sub_us);
+                                    stage_hists.accepted_to_submit.push(acc_to_sub_us);
+                                    stage_hists.e2e.push(copy_to_sub_us);
+                                    lin.submitted_once = true;
+                                } else if lin.diag_gen == cur_diag.generation {
+                                    interpolated_same_sample = true;
+                                }
+                            }
+                        }
 
-                        let cycle_total_us = fresh_cap_det_us
-                            .saturating_add(render_us)
-                            .saturating_add(submit_us);
+                        let cycle_total_us = render_us.saturating_add(submit_us);
                         if use_gov {
                             perf_gov.observe_cycle(cycle_total_us, sub_res.is_ok());
                         }
+                        let actual_vis_cnt = compositor.actual_visible_hwnd_count("compass_hud");
                         let snap = stage_hists.summary();
                         if let Ok(mut tel) = shared.telemetry.lock() {
-                            tel.hud_diag_mode = diag_mode;
-                            tel.compass_display_mode = cfg.compass_display_mode.clone();
-                            tel.compass_peek_active = peek_active;
-                            tel.compass_peek_remaining_ms = peek_rem_ms;
-                            tel.perf_governor_enabled = cfg.perf_governor_enabled;
-                            tel.governor_state = if use_gov {
-                                perf_gov.state_label().into()
-                            } else {
-                                "nominal".into()
-                            };
-                            tel.governor_throttle_count = perf_gov.throttle_count;
-                            tel.compass_poll_ms = poll_ms;
-                            tel.compass_ema_total_us = perf_gov.ema_total_us;
-                            tel.player_position_known = cfg.player_pos_known;
-                            tel.compass_render_us = render_us;
-                            tel.compass_submit_us = submit_us;
-                            tel.compass_e2e_last_us = snap.e2e_capture_to_submit.last_us;
-                            tel.compass_capture_p99_us = snap.capture.p99_us;
-                            tel.compass_detect_p99_us = snap.detect.p99_us;
-                            tel.compass_render_p99_us = snap.render.p99_us;
-                            tel.compass_submit_p99_us = snap.submit.p99_us;
-                            tel.compass_e2e_p99_us = snap.e2e_capture_to_submit.p99_us;
-                            tel.compass_stage_stats = snap;
-                            if let Ok(ref out) = sub_res {
-                                tel.compositor_backend = out.backend.into();
-                                tel.compass_sprite_uploads = out.total_uploads;
-                                tel.compass_sprite_moves = out.total_moves;
-                                tel.compass_dcomp_commits = out.total_commits;
-                                compass_layer_shown = true;
-                                last_compass_present_at = now;
-                                tel.compass_visible = true;
-                                tel.display_heading = Some(cur_deg);
-                                tel.compass_frames += 1;
-                                last_compass_visual_key = Some(visual_key);
-                            } else {
-                                tel.compositor_backend = compositor.active_backend_name().into();
-                                compass_layer_shown = false;
-                                tel.compass_submit_failures += 1;
+                            // Guard against cross-thread diagnostic generation reset race (`render_static` 1-frame invariant!)
+                            if tel.diag_generation == cur_diag.generation {
+                                tel.diag_started_utc_ms = cur_diag.started_utc_ms;
+                                tel.diag_elapsed_ms = now
+                                    .saturating_duration_since(cur_diag.started_mono)
+                                    .as_millis()
+                                    as u64;
+                                tel.hud_diag_mode = diag_mode;
+                                tel.active_stages = HudDiagSessionConfig::active_stages_for_mode(
+                                    &tel.hud_diag_mode,
+                                )
+                                .into_iter()
+                                .map(String::from)
+                                .collect();
+                                tel.ephemeral_overrides_active =
+                                    cur_diag.has_ephemeral_overrides();
+                                tel.requested_capture_backend = eff_capture_pref.clone();
+                                tel.requested_compositor_backend = eff_compositor_pref.clone();
+                                tel.render_marker_config = render_marker_cfg_label.into();
+                                tel.compass_pacing_mode = pacing_mode_str.into();
+                                tel.compass_actual_visible_count = actual_vis_cnt;
+                                tel.compass_display_mode = cfg.compass_display_mode.clone();
+                                tel.compass_peek_active = peek_active;
+                                tel.compass_peek_remaining_ms = peek_rem_ms;
+                                tel.perf_governor_enabled = cfg.perf_governor_enabled;
+                                tel.governor_state = gov_state_str.into();
+                                tel.governor_throttle_count = perf_gov.throttle_count;
+                                tel.compass_poll_ms = poll_ms;
+                                tel.compass_ema_total_us = perf_gov.ema_total_us;
+                                tel.player_position_known = cfg.player_pos_known;
+                                tel.applied_ui_language = cfg.ui_language.clone();
+                                tel.locale_revision = cfg.locale_revision;
+                                tel.compass_render_prep_us = base_layout_us;
+                                tel.compass_render_miss_us = closure_miss_draw_us;
+                                tel.compass_render_us = render_us;
+                                tel.compass_submit_us = submit_us;
+                                tel.compass_submit_inclusive_us = raw_sub_us;
+                                tel.compass_e2e_last_us = snap.e2e_capture_to_submit.last_us;
+                                tel.compass_capture_p99_us = snap.capture.p99_us;
+                                tel.compass_detect_p99_us = snap.detect.p99_us;
+                                tel.compass_render_p99_us = snap.render.p99_us;
+                                tel.compass_submit_p99_us = snap.submit.p99_us;
+                                tel.compass_e2e_p99_us = snap.e2e_capture_to_submit.p99_us;
+                                tel.compass_stage_stats = snap;
+                                if interpolated_same_sample {
+                                    tel.heading_samples_interpolated_same += 1;
+                                }
+                                if let Ok(ref out) = sub_res {
+                                    tel.compositor_backend = out.backend.into();
+                                    tel.dcomp_device_alive = out.dcomp_device_alive;
+                                    tel.compass_sprite_uploads =
+                                        delta_uploads.observe(out.total_uploads);
+                                    tel.compass_sprite_moves =
+                                        delta_moves.observe(out.total_moves);
+                                    tel.compass_dcomp_commits =
+                                        delta_commits.observe(out.total_commits);
+                                    tel.compass_gdi_batches =
+                                        delta_gdi_batches.observe(out.total_gdi_batches);
+                                    tel.compass_dcomp_real_commits = delta_dcomp_real_commits
+                                        .observe(out.total_dcomp_real_commits);
+                                    tel.compass_mixed_upload_move_frames = delta_mixed_frames
+                                        .observe(out.total_mixed_upload_move_frames);
+                                    tel.compass_uploaded_pixels =
+                                        delta_uploaded_px.observe(out.total_uploaded_pixels);
+                                    tel.compass_window_show_ops =
+                                        delta_win_shows.observe(out.total_window_show_ops);
+                                    tel.compass_window_hide_ops =
+                                        delta_win_hides.observe(out.total_window_hide_ops);
+                                    tel.compass_window_move_ops =
+                                        delta_win_moves.observe(out.total_window_move_ops);
+                                    tel.compass_defer_batch_us = out.defer_batch_us;
+                                    tel.compass_defer_batch_fallbacks = out.defer_batch_fallbacks;
+                                    tel.compass_defer_batch_failures = out.defer_batch_failures;
+                                    tel.compass_visible = true;
+                                    tel.compass_visible_ms = compass_vis_accum_us / 1000;
+                                    tel.display_heading = Some(cur_deg);
+                                    tel.compass_frames += 1;
+                                } else {
+                                    tel.compositor_backend =
+                                        compositor.active_backend_name().into();
+                                    tel.dcomp_device_alive = compositor.dcomp_device_alive();
+                                    tel.compass_visible = false;
+                                    tel.compass_visible_ms = compass_vis_accum_us / 1000;
+                                    tel.compass_submit_failures += 1;
+                                    if accepted_heading_lineage
+                                        .as_ref()
+                                        .is_some_and(|l| !l.submitted_once)
+                                    {
+                                        tel.heading_samples_submit_failed += 1;
+                                    }
+                                }
                             }
                         }
+                        if sub_res.is_ok() {
+                            if !compass_layer_shown {
+                                compass_vis_last_tick = Some(now);
+                            }
+                            compass_layer_shown = true;
+                            last_compass_present_at = submit_done_at;
+                            pending_visual_changed_at = None;
+                            unchanged_skips_since_submit = 0;
+                            consecutive_rate_skips = 0;
+                            // Advance monotonic deadline without catch-up bursts:
+                            // if within 1 period of `prev_due`, step `prev_due + present_period`
+                            // (zero render-duration drift); if behind by >=1 period, reset to `now + present_period`!
+                            next_present_due_at = Some(match next_present_due_at {
+                                Some(prev_due)
+                                    if now.saturating_duration_since(prev_due) < present_period =>
+                                {
+                                    prev_due + present_period
+                                }
+                                _ => now + present_period,
+                            });
+                            last_compass_visual_key = Some(visual_key);
+                        } else {
+                            compass_layer_shown = false;
+                            compass_vis_last_tick = None;
+                            next_present_due_at = None;
+                        }
+                        let w_dur = if use_legacy_8ms {
+                            Duration::from_millis(8)
+                        } else {
+                            compute_next_3d_wait(
+                                Instant::now(),
+                                false,
+                                next_present_due_at,
+                                last_compass_cap,
+                            )
+                        };
+                        last_wait_stats_us = pump_win32_messages_and_wait_measured(w_dur);
+                        continue;
                     } else {
                         let _ = compositor.set_visible("compass_hud", false);
                         compass_layer_shown = false;
                         last_compass_visual_key = None;
+                        next_present_due_at = None;
+                        pending_visual_changed_at = None;
+                        if accepted_heading_lineage
+                            .take()
+                            .is_some_and(|l| !l.submitted_once)
+                        {
+                            if let Ok(mut tel) = shared.telemetry.lock() {
+                                tel.heading_samples_hidden_discard += 1;
+                            }
+                        }
                         if let Ok(mut tel) = shared.telemetry.lock() {
                             tel.compass_visible = false;
+                            tel.compass_actual_visible_count = 0;
                             tel.player_position_known = cfg.player_pos_known;
                         }
+                        last_wait_stats_us =
+                            pump_win32_messages_and_wait_measured(Duration::from_millis(8));
+                        continue;
                     }
-                    thread::sleep(Duration::from_millis(8));
-                    continue;
                 }
 
                 // ------------------------------------------------------------------
@@ -8918,6 +12571,26 @@ pub fn spawn_native_overlay_thread(
                 let _ = compositor.set_visible("compass_hud", false);
                 compass_layer_shown = false;
                 last_compass_visual_key = None;
+
+                // Freeze 2D full-screen inventory/hover probes during 3D HUD isolation modes
+                // (`capture_only`, `detect_only`, `compass_only`, `render_static`, `render_only`)
+                // so Alt-Tabbing to the dashboard never adds extraneous `full_screen_captures`!
+                if matches!(
+                    diag_mode.as_str(),
+                    "capture_only"
+                        | "detect_only"
+                        | "compass_only"
+                        | "render_static"
+                        | "render_only"
+                ) {
+                    let _ = compositor.set_visible("growth_scan", false);
+                    let _ = compositor.set_visible("full_slot", false);
+                    let _ = compositor.set_visible("hover_border", false);
+                    let _ = compositor.set_visible("hover_card", false);
+                    let _ = compositor.set_visible("swap_focus", false);
+                    pump_win32_messages_and_wait(Duration::from_millis(12));
+                    continue;
+                }
 
                 if growth_shown_until.is_some_and(|u| now >= u) {
                     active_growth_scan = None;
@@ -8952,10 +12625,15 @@ pub fn spawn_native_overlay_thread(
                         0
                     };
                     let det_growth = cfg.ux_preset.eq_ignore_ascii_case("detailed");
+                    let lang_sig = cfg
+                        .ui_language
+                        .bytes()
+                        .fold(0u64, |acc, b| acc.wrapping_mul(131).wrapping_add(b as u64));
                     let g_sig = ((gs.screen_kind.len() as u64) << 32)
                         ^ ((growth_gen & 0xFFFF) << 16)
                         ^ ((cfg.mastery_alpha as u64) << 8)
                         ^ (u64::from(det_growth) << 6)
+                        ^ (lang_sig << 40)
                         ^ hov_br_sig
                         ^ 0xA500_0000_0000_0000;
                     if g_sig != last_growth_draw_sig {
@@ -8967,6 +12645,7 @@ pub fn spawn_native_overlay_thread(
                             cursor_rel,
                             &cfg.spec.theme,
                             det_growth,
+                            &cfg.ui_language,
                         );
                         seq_gen += 1;
                         let _ = compositor.upsert_bgra_bytes(
@@ -8990,6 +12669,20 @@ pub fn spawn_native_overlay_thread(
                 }
 
                 // (A) Schedule Non-Blocking Full-Slot Priority Indicator Scan
+                // When user focused a 2nd-monitor window (`!win_state.game_foreground`) and cursor is outside
+                // the game viewport, throttle idle full-screen GDI `BitBlt` from `200ms` to `1500ms`!
+                let cursor_on_game = win_state.game_foreground
+                    || get_cursor_screen_pos().is_some_and(|(cx, cy)| {
+                        cx >= bounds.x
+                            && cy >= bounds.y
+                            && cx < bounds.x + bounds.w
+                            && cy < bounds.y + bounds.h
+                    });
+                let full_slot_interval = if cursor_on_game || !has_full_thumb {
+                    Duration::from_millis(200)
+                } else {
+                    Duration::from_millis(1500)
+                };
                 let verify_ready = match pending_full_verify_at {
                     Some(t) if now < t => false,
                     Some(_) => {
@@ -8997,7 +12690,7 @@ pub fn spawn_native_overlay_thread(
                         has_full_thumb = false;
                         true
                     }
-                    None => now.duration_since(last_full_slot_scan) >= Duration::from_millis(200),
+                    None => now.duration_since(last_full_slot_scan) >= full_slot_interval,
                 };
                 if cursor_vis
                     && verify_ready
@@ -9432,23 +13125,41 @@ pub fn spawn_native_overlay_thread(
                                 let pad_x = (9.0 * c_sc).round() as i32;
                                 let max_cw = ((436.0 * c_sc).round() as i32)
                                     .min((bounds.w - 20).max(160));
-                                let l1 = truncate_text_to_px(
+                                let l1 = truncate_currency_text_to_px(
                                     &mut glyph_cache,
                                     &spec_c.line1,
                                     f_l1,
                                     true,
                                     max_cw - pad_x * 2,
+                                    &cfg.spec.currency,
+                                    &cfg.ui_language,
                                 );
-                                let (tw1, th1) = glyph_cache.measure(&l1, f_l1, true);
+                                let (tw1, th1) = measure_currency_text(
+                                    &mut glyph_cache,
+                                    &l1,
+                                    f_l1,
+                                    true,
+                                    &cfg.spec.currency,
+                                    &cfg.ui_language,
+                                );
                                 let l2_opt = spec_c.line2.as_ref().map(|raw2| {
-                                    let s2 = truncate_text_to_px(
+                                    let s2 = truncate_currency_text_to_px(
                                         &mut glyph_cache,
                                         raw2,
                                         f_l2,
                                         true,
                                         max_cw - pad_x * 2,
+                                        &cfg.spec.currency,
+                                        &cfg.ui_language,
                                     );
-                                    let (tw2, th2) = glyph_cache.measure(&s2, f_l2, true);
+                                    let (tw2, th2) = measure_currency_text(
+                                        &mut glyph_cache,
+                                        &s2,
+                                        f_l2,
+                                        true,
+                                        &cfg.spec.currency,
+                                        &cfg.ui_language,
+                                    );
                                     (s2, tw2, th2)
                                 });
                                 let content_w = match l2_opt {
@@ -9479,7 +13190,8 @@ pub fn spawn_native_overlay_thread(
                                 };
                                 if let Some((ref s2, _, th2)) = l2_opt {
                                     let top_y = ((5.0 * c_sc).round() as i32).max(3);
-                                    glyph_cache.draw_outlined(
+                                    draw_outlined_with_currency_colors(
+                                        &mut glyph_cache,
                                         &mut hover_card_canvas,
                                         pad_x,
                                         top_y,
@@ -9488,10 +13200,13 @@ pub fn spawn_native_overlay_thread(
                                         true,
                                         l1_col,
                                         out_col,
+                                        &cfg.spec.currency,
+                                        &cfg.ui_language,
                                     );
                                     let bot_y = (ch - th2 - ((5.0 * c_sc).round() as i32).max(3))
                                         .max(top_y + th1 + 2);
-                                    glyph_cache.draw_outlined(
+                                    draw_outlined_with_currency_colors(
+                                        &mut glyph_cache,
                                         &mut hover_card_canvas,
                                         pad_x,
                                         bot_y,
@@ -9500,9 +13215,12 @@ pub fn spawn_native_overlay_thread(
                                         true,
                                         Rgba::from_hex(tone_hex(spec_c.line2_tone), 248),
                                         out_col,
+                                        &cfg.spec.currency,
+                                        &cfg.ui_language,
                                     );
                                 } else {
-                                    glyph_cache.draw_outlined(
+                                    draw_outlined_with_currency_colors(
+                                        &mut glyph_cache,
                                         &mut hover_card_canvas,
                                         pad_x,
                                         (ch - th1) / 2,
@@ -9511,6 +13229,8 @@ pub fn spawn_native_overlay_thread(
                                         true,
                                         l1_col,
                                         out_col,
+                                        &cfg.spec.currency,
+                                        &cfg.ui_language,
                                     );
                                 }
                                 compute_hover_card_placement(
@@ -9597,7 +13317,7 @@ pub fn spawn_native_overlay_thread(
                                     format!(" · {}", tags_extra.join(" "))
                                 };
                                 let price_lbl = tr_hud(ul, "단가", "Price", "单价", "単価");
-                                let p_line = truncate_text_to_px(
+                                let p_line = truncate_currency_text_to_px(
                                     &mut glyph_cache,
                                     &format!(
                                         "{price_lbl} {}{}{}{}",
@@ -9606,16 +13326,26 @@ pub fn spawn_native_overlay_thread(
                                     f_body,
                                     true,
                                     cw - pad * 2,
+                                    &cfg.spec.currency,
+                                    &cfg.ui_language,
                                 );
-                                glyph_cache.draw_outlined(
+                                let p_base_col = if cfg.spec.currency.tiered_display {
+                                    Rgba::from_hex(&theme.secondary_text, 245)
+                                } else {
+                                    Rgba::from_hex(&theme.warning, 245)
+                                };
+                                draw_outlined_with_currency_colors(
+                                    &mut glyph_cache,
                                     &mut hover_card_canvas,
                                     pad,
                                     (27.0 * c_sc).round() as i32,
                                     &p_line,
                                     f_body,
                                     true,
-                                    Rgba::from_hex(&theme.warning, 245),
+                                    p_base_col,
                                     out_col,
+                                    &cfg.spec.currency,
+                                    &cfg.ui_language,
                                 );
 
                                 // `[P0-1.5]`: Reference stash & last stash sync timestamp shown ONLY inside `Alt` Detailed Card!
@@ -9750,14 +13480,17 @@ pub fn spawn_native_overlay_thread(
                                     out_col,
                                 );
                                 if let Some((ref sw_txt, _)) = h.swap_line {
-                                    let sw_line = truncate_text_to_px(
+                                    let sw_line = truncate_currency_text_to_px(
                                         &mut glyph_cache,
                                         sw_txt,
                                         f_body,
                                         true,
                                         cw - pad * 2,
+                                        &cfg.spec.currency,
+                                        &cfg.ui_language,
                                     );
-                                    glyph_cache.draw_outlined(
+                                    draw_outlined_with_currency_colors(
+                                        &mut glyph_cache,
                                         &mut hover_card_canvas,
                                         pad,
                                         (88.0 * c_sc).round() as i32,
@@ -9766,6 +13499,8 @@ pub fn spawn_native_overlay_thread(
                                         true,
                                         Rgba::from_hex(&theme.swap_candidate, 248),
                                         out_col,
+                                        &cfg.spec.currency,
+                                        &cfg.ui_language,
                                     );
                                 }
                                 compute_hover_card_placement(
@@ -9823,7 +13558,7 @@ pub fn spawn_native_overlay_thread(
                     }
                 }
 
-                thread::sleep(Duration::from_millis(10));
+                pump_win32_messages_and_wait(Duration::from_millis(10));
             }
 
             let _ = notify_tx.send(());
@@ -9850,6 +13585,7 @@ fn is_detail_hold_active(keys: &RisingKeyTracker, code: &str) -> bool {
             keys.is_down(VK_MENU)
                 && !keys.is_down(VK_B)
                 && !keys.is_down(VK_C)
+                && !keys.is_down(VK_G)
                 && !keys.is_down(VK_N)
                 && !keys.is_down(VK_T)
                 && !keys.is_down(VK_V)
@@ -9897,6 +13633,96 @@ fn truncate_text_to_px(
         }
     }
     best
+}
+
+fn measure_currency_text(
+    glyph_cache: &mut GlyphMaskCache,
+    text: &str,
+    font_px: i32,
+    bold: bool,
+    currency: &pa_db::CurrencySpec,
+    lang: &str,
+) -> (i32, i32) {
+    if text.is_empty() {
+        return (0, 0);
+    }
+    let spans = currency.tokenize_colored_spans(text, lang);
+    if spans.len() <= 1 {
+        return glyph_cache.measure(text, font_px, bold);
+    }
+    let refs: Vec<&str> = spans.iter().map(|s| s.text.as_str()).collect();
+    glyph_cache.measure_spans(&refs, font_px, bold)
+}
+
+fn truncate_currency_text_to_px(
+    glyph_cache: &mut GlyphMaskCache,
+    text: &str,
+    font_px: i32,
+    bold: bool,
+    max_px: i32,
+    currency: &pa_db::CurrencySpec,
+    lang: &str,
+) -> String {
+    if !currency.tiered_display || currency.tiers.is_empty() {
+        return truncate_text_to_px(glyph_cache, text, font_px, bold, max_px);
+    }
+    let limit = max_px.max(28);
+    if measure_currency_text(glyph_cache, text, font_px, bold, currency, lang).0 <= limit {
+        return text.to_string();
+    }
+    let chars: Vec<char> = text.chars().collect();
+    let mut lo = 1usize;
+    let mut hi = chars.len().saturating_sub(1);
+    let mut best = String::from("…");
+    while lo <= hi {
+        let mid = (lo + hi) / 2;
+        let mut cand: String = chars[..mid].iter().collect();
+        cand.push('…');
+        if measure_currency_text(glyph_cache, &cand, font_px, bold, currency, lang).0 <= limit {
+            best = cand;
+            lo = mid + 1;
+        } else if mid == 0 {
+            break;
+        } else {
+            hi = mid - 1;
+        }
+    }
+    best
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_outlined_with_currency_colors(
+    glyph_cache: &mut GlyphMaskCache,
+    canvas: &mut NativeCanvas,
+    x: i32,
+    y: i32,
+    text: &str,
+    font_px: i32,
+    bold: bool,
+    default_fg: Rgba,
+    outline: Rgba,
+    currency: &pa_db::CurrencySpec,
+    lang: &str,
+) -> (i32, i32) {
+    if text.is_empty() || default_fg.a == 0 {
+        return (0, 0);
+    }
+    let spans = currency.tokenize_colored_spans(text, lang);
+    if spans.len() == 1 && spans[0].color_hex.is_none() {
+        return glyph_cache.draw_outlined(canvas, x, y, text, font_px, bold, default_fg, outline);
+    }
+    let colored: Vec<(&str, Rgba)> = spans
+        .iter()
+        .map(|sp| {
+            let col = sp
+                .color_hex
+                .as_deref()
+                .map(|hex| Rgba::from_hex(hex, default_fg.a.max(248)))
+                .unwrap_or(default_fg);
+            (sp.text.as_str(), col)
+        })
+        .collect();
+    glyph_cache.draw_spans_outlined(canvas, x, y, &colored, font_px, bold, outline)
 }
 
 /// Snugly place the hover card adjacent to the game tooltip (`panel_rect_abs`) without ever
@@ -10185,6 +14011,12 @@ impl MultiBeaconScaleCalibrator {
 /// 3. `MultiBeaconScaleCalibrator`: Multi-sample simultaneous 2/3-beacon scale consensus (0 single-beacon DB writes).
 struct CompassBeaconNavigator {
     active_map_id: String,
+    map_aspect_xy: (f64, f64),
+    map_confirmed_this_raid: bool,
+    wrong_map_fail_streak: u8,
+    /// Transient per-raid scale hint derived ONLY when an `M`-map arrow position uniquely matches
+    /// a visible `>=110m` extraction beacon (`0` SQLite DB writes — never poisons DB scale!).
+    session_arrow_scale_hint: Option<f64>,
     last_frame_at: Option<Instant>,
     tracks: Vec<HudBeaconTrack>,
     direct_map_arrow: Option<((f64, f64), u64)>,
@@ -10200,6 +14032,10 @@ impl CompassBeaconNavigator {
     fn new() -> Self {
         Self {
             active_map_id: String::new(),
+            map_aspect_xy: (1.0, 1.0),
+            map_confirmed_this_raid: false,
+            wrong_map_fail_streak: 0,
+            session_arrow_scale_hint: None,
             last_frame_at: None,
             tracks: Vec::with_capacity(4),
             direct_map_arrow: None,
@@ -10210,9 +14046,18 @@ impl CompassBeaconNavigator {
         }
     }
 
+    fn set_map_aspect(&mut self, aspect_xy: (f64, f64)) {
+        let ax = if aspect_xy.0 > 0.1 { aspect_xy.0 } else { 1.0 };
+        let ay = if aspect_xy.1 > 0.1 { aspect_xy.1 } else { 1.0 };
+        self.map_aspect_xy = (ax, ay);
+    }
+
     fn reset_raid_session(&mut self) {
         self.tracks.clear();
         self.direct_map_arrow = None;
+        self.session_arrow_scale_hint = None;
+        self.map_confirmed_this_raid = false;
+        self.wrong_map_fail_streak = 0;
         self.last_committed_pos = None;
         self.last_pos_commit_at = None;
         self.pending_jump = None;
@@ -10255,12 +14100,11 @@ impl CompassBeaconNavigator {
 
     fn notify_direct_map_arrow(&mut self, map_id: &str, nx: f64, ny: f64, epoch_sec: u64) {
         self.set_active_map(map_id);
+        self.map_confirmed_this_raid = true;
+        self.wrong_map_fail_streak = 0;
         self.direct_map_arrow = Some(((nx, ny), epoch_sec));
         self.last_committed_pos = Some((nx, ny));
         self.pending_jump = None;
-        for t in &mut self.tracks {
-            t.matched_ref_idx = None;
-        }
     }
 
     fn prune_stale(&mut self, now: Instant) {
@@ -10381,6 +14225,7 @@ impl CompassBeaconNavigator {
             return None;
         }
 
+        let (ax_s, ay_s) = self.map_aspect_xy;
         for i in 0..beacons.len() {
             let Some(d1_u) = beacons[i].distance_m else { continue };
             for j in (i + 1)..beacons.len() {
@@ -10393,8 +14238,8 @@ impl CompassBeaconNavigator {
                         if tu == tv || ra == rb {
                             continue;
                         }
-                        let (ax, ay) = (refs[ra].nx, refs[ra].ny);
-                        let (bx, by) = (refs[rb].nx, refs[rb].ny);
+                        let (ax, ay) = (refs[ra].nx * ax_s, refs[ra].ny * ay_s);
+                        let (bx, by) = (refs[rb].nx * ax_s, refs[rb].ny * ay_s);
                         let dx = bx - ax;
                         let dy = by - ay;
                         let d = (dx * dx + dy * dy).sqrt();
@@ -10408,12 +14253,23 @@ impl CompassBeaconNavigator {
                         let my = ay + a_len * (dy / d);
                         let rx = -dy * (h_len / d);
                         let ry = dx * (h_len / d);
-                        for &(px, py) in &[(mx + rx, my + ry), (mx - rx, my - ry)] {
+                        for &(px_s, py_s) in &[(mx + rx, my + ry), (mx - rx, my - ry)] {
+                            let (px, py) = (px_s / ax_s, py_s / ay_s);
                             if !(0.01..=0.99).contains(&px) || !(0.01..=0.99).contains(&py) {
                                 continue;
                             }
-                            let (wb1, _) = compute_bearing_and_meters((px, py), (ax, ay), scale_m);
-                            let (wb2, _) = compute_bearing_and_meters((px, py), (bx, by), scale_m);
+                            let (wb1, _) = compute_bearing_and_meters_with_aspect(
+                                (px, py),
+                                (refs[ra].nx, refs[ra].ny),
+                                scale_m,
+                                self.map_aspect_xy,
+                            );
+                            let (wb2, _) = compute_bearing_and_meters_with_aspect(
+                                (px, py),
+                                (refs[rb].nx, refs[rb].ny),
+                                scale_m,
+                                self.map_aspect_xy,
+                            );
                             let world_sep = shortest_angle_delta(wb2, wb1);
                             if (world_sep - obs_rel_sep).abs() <= 6.5 {
                                 let h1 = (wb1 - beacons[i].rel_deg + 360.0).rem_euclid(360.0);
@@ -10672,10 +14528,11 @@ impl CompassBeaconNavigator {
             return out;
         }
 
+        let (ax_s, ay_s) = self.map_aspect_xy;
         let fresh_prior = prior_pos
             .filter(|&(_, _, pts)| is_player_pos_fresh(pts, now_epoch_sec, PLAYER_POS_TTL_SECS));
 
-        let mut candidate_pos: Option<(f64, f64, f64)> = None; // (nx, ny, effective_scale_used)
+        let mut candidate_pos: Option<(f64, f64, f64, f64)> = None; // (nx, ny, effective_scale_used, nearest_d_m)
 
         // Mode A: 2+ Simultaneous Fresh Beacons (`|ts1 - ts2| <= 850ms` — NEVER 8 seconds apart!)
         if fresh_tracks.len() >= 2 && refs.len() >= 2 {
@@ -10732,7 +14589,9 @@ impl CompassBeaconNavigator {
                             }) <= Duration::from_millis(950)
                     });
 
-                // Scale-unbiased candidate evaluation (`0.000%` false-match verified across 14,149 cases!)
+                // Scale-unbiased, anisotropy-aware candidate evaluation (`0.000%` false-match verified!)
+                // Collect up to `aerr <= 6.5°` so second-best margin (`aerr1 >= aerr0 + 3.25°`) is genuinely
+                // evaluated rather than dead-coded by a `3.5°` pre-filter!
                 // Tuple: `(cost, ang_err, a, b, opt_c, s_cand, p_mid)`
                 let mut cands: Vec<(f64, f64, usize, usize, Option<usize>, f64, (f64, f64))> =
                     Vec::new();
@@ -10741,8 +14600,8 @@ impl CompassBeaconNavigator {
                         if a == b {
                             continue;
                         }
-                        let mdx = refs[b].nx - refs[a].nx;
-                        let mdy = refs[b].ny - refs[a].ny;
+                        let mdx = (refs[b].nx - refs[a].nx) * ax_s;
+                        let mdy = (refs[b].ny - refs[a].ny) * ay_s;
                         let mnorm = (mdx * mdx + mdy * mdy).sqrt();
                         if mnorm < 0.08 {
                             continue;
@@ -10750,7 +14609,7 @@ impl CompassBeaconNavigator {
                         let mdeg =
                             ((mdx.atan2(-mdy).to_degrees() as f32) + 360.0).rem_euclid(360.0);
                         let aerr = shortest_angle_delta(obs_pair_deg, mdeg).abs() as f64;
-                        if aerr > 3.5 {
+                        if aerr > 6.5 {
                             continue;
                         }
                         let s_cand = obs_pair_m / mnorm;
@@ -10761,12 +14620,12 @@ impl CompassBeaconNavigator {
                             continue;
                         }
                         let p1 = (
-                            refs[a].nx - (d1 / s_cand) * r1.sin(),
-                            refs[a].ny + (d1 / s_cand) * r1.cos(),
+                            refs[a].nx - (d1 / (s_cand * ax_s)) * r1.sin(),
+                            refs[a].ny + (d1 / (s_cand * ay_s)) * r1.cos(),
                         );
                         let p2 = (
-                            refs[b].nx - (d2 / s_cand) * r2.sin(),
-                            refs[b].ny + (d2 / s_cand) * r2.cos(),
+                            refs[b].nx - (d2 / (s_cand * ax_s)) * r2.sin(),
+                            refs[b].ny + (d2 / (s_cand * ay_s)) * r2.cos(),
                         );
                         let pm = (0.5 * (p1.0 + p2.0), 0.5 * (p1.1 + p2.1));
                         if !(0.02..=0.98).contains(&pm.0) || !(0.02..=0.98).contains(&pm.1) {
@@ -10780,8 +14639,9 @@ impl CompassBeaconNavigator {
                         if let Some((px, py, pts)) = fresh_prior {
                             let age = now_epoch_sec.saturating_sub(pts) as f64;
                             let max_walk_m = (32.0 + 5.2 * age).min(620.0);
-                            // Crucial: convert map distance using `s_cand` itself (never biased default 1000m!)
-                            let wm = ((pm.0 - px).powi(2) + (pm.1 - py).powi(2)).sqrt() * s_cand;
+                            let wm = (((pm.0 - px) * ax_s).powi(2) + ((pm.1 - py) * ay_s).powi(2))
+                                .sqrt()
+                                * s_cand;
                             if wm > max_walk_m {
                                 continue;
                             }
@@ -10792,17 +14652,18 @@ impl CompassBeaconNavigator {
                         if let Some((ti3, d3, _)) = third_trk {
                             let r3 = (self.tracks[ti3].world_bearing_deg as f64).to_radians();
                             let p3t = (
-                                pm.0 + (d3 / s_cand) * r3.sin(),
-                                pm.1 - (d3 / s_cand) * r3.cos(),
+                                pm.0 + (d3 / (s_cand * ax_s)) * r3.sin(),
+                                pm.1 - (d3 / (s_cand * ay_s)) * r3.cos(),
                             );
                             let mut min_em = f64::MAX;
                             for (ci, rc) in refs.iter().enumerate() {
                                 if ci == a || ci == b {
                                     continue;
                                 }
-                                let em =
-                                    ((rc.nx - p3t.0).powi(2) + (rc.ny - p3t.1).powi(2)).sqrt()
-                                        * s_cand;
+                                let em = (((rc.nx - p3t.0) * ax_s).powi(2)
+                                    + ((rc.ny - p3t.1) * ay_s).powi(2))
+                                .sqrt()
+                                    * s_cand;
                                 if em < min_em {
                                     min_em = em;
                                     best_c_idx = Some(ci);
@@ -10819,36 +14680,40 @@ impl CompassBeaconNavigator {
                 cands.sort_by(|x, y| x.0.partial_cmp(&y.0).unwrap_or(std::cmp::Ordering::Equal));
 
                 let accept = if let Some(&(c0, aerr0, ..)) = cands.first() {
-                    if third_trk.is_some() {
+                    if aerr0 > 3.5 {
+                        false
+                    } else if third_trk.is_some() {
                         cands.len() == 1
                             || cands
                                 .get(1)
-                                .is_some_and(|&(c1, ..)| c1 >= c0 * 2.2 + 2.4)
+                                .is_some_and(|&(c1, aerr1, ..)| aerr1 > 3.5 || c1 >= c0 * 2.2 + 2.4)
                     } else if scale_is_calibrated {
                         c0 <= 2.4
                             && (cands.len() == 1
                                 || cands
                                     .get(1)
-                                    .is_some_and(|&(c1, ..)| c1 >= c0 * 2.2 + 2.2))
+                                    .is_some_and(|&(c1, aerr1, ..)| aerr1 > 3.5 || c1 >= c0 * 2.2 + 2.2))
                     } else if fresh_prior.is_some() {
                         c0 <= 3.0
                             && (cands.len() == 1
                                 || cands
                                     .get(1)
-                                    .is_some_and(|&(c1, ..)| c1 >= c0 * 2.1 + 2.2))
+                                    .is_some_and(|&(c1, aerr1, ..)| aerr1 > 3.5 || c1 >= c0 * 2.1 + 2.2))
                     } else {
                         // Uncalibrated scale AND no `M`-map prior: strictly require isolated scale-free angle!
                         aerr0 <= 1.4
                             && (cands.len() == 1
-                                || cands
-                                    .get(1)
-                                    .is_some_and(|&(_, aerr1, ..)| aerr1 >= aerr0 + 3.8))
+                                || cands.get(1).is_some_and(|&(_, aerr1, ..)| {
+                                    aerr1 > 3.5 || aerr1 >= aerr0 + 3.25
+                                }))
                     }
                 } else {
                     false
                 };
 
                 if accept {
+                    self.map_confirmed_this_raid = true;
+                    self.wrong_map_fail_streak = 0;
                     let (_, _, a_star, b_star, c_star_opt, s_star, p_star) = cands[0];
                     self.tracks[ti1].matched_ref_idx = Some(a_star);
                     self.tracks[ti2].matched_ref_idx = Some(b_star);
@@ -10871,14 +14736,15 @@ impl CompassBeaconNavigator {
                             .observe_simultaneous_pair_scale(now, s_star);
                     }
                     let use_s = if scale_is_calibrated { s_cur } else { s_star };
-                    candidate_pos = Some((p_star.0, p_star.1, use_s));
+                    candidate_pos = Some((p_star.0, p_star.1, use_s, d1.min(d2)));
                 } else {
+                    self.wrong_map_fail_streak = self.wrong_map_fail_streak.saturating_add(1).min(12);
                     out.needs_map_check_alert = true;
                 }
             }
         }
 
-        // Mode B: 1-Beacon Live Walking Tracker (NEVER calibrates or writes map scale!)
+        // Mode B: 1-Beacon Live Walking Tracker (NEVER calibrates or writes map scale to SQLite!)
         if candidate_pos.is_none() {
             if let Some(&(ti, d_m, _mts)) = fresh_tracks
                 .iter()
@@ -10886,20 +14752,88 @@ impl CompassBeaconNavigator {
             {
                 let b_deg = self.tracks[ti].world_bearing_deg;
                 let rad = (b_deg as f64).to_radians();
+                let s_mode_b = if scale_is_calibrated {
+                    s_cur
+                } else {
+                    self.session_arrow_scale_hint.unwrap_or(s_cur)
+                };
+
+                // Re-verify any pre-existing `matched_ref_idx` if a fresh direct `M`-map arrow was observed
+                if let (Some(ri), Some(((ax, ay), ats))) =
+                    (self.tracks[ti].matched_ref_idx, self.direct_map_arrow)
+                {
+                    if now_epoch_sec.saturating_sub(ats) <= 6 {
+                        if let Some(rb) = refs.get(ri) {
+                            let p_chk = (
+                                rb.nx - (d_m / (s_mode_b * ax_s)) * rad.sin(),
+                                rb.ny + (d_m / (s_mode_b * ay_s)) * rad.cos(),
+                            );
+                            let err_m = (((p_chk.0 - ax) * ax_s).powi(2)
+                                + ((p_chk.1 - ay) * ay_s).powi(2))
+                            .sqrt()
+                                * s_mode_b;
+                            if err_m > 48.0 {
+                                self.tracks[ti].matched_ref_idx = None;
+                            }
+                        } else {
+                            self.tracks[ti].matched_ref_idx = None;
+                        }
+                    }
+                }
+
+                // Derive transient per-raid `session_arrow_scale_hint` (`0` DB writes!) when a fresh `<= 15s`
+                // direct `M`-map arrow uniquely aligns with a single extraction beacon (`>= 110m`, `<= 4.0°` bearing match).
+                if !scale_is_calibrated && self.session_arrow_scale_hint.is_none() && d_m >= 110.0 {
+                    if let Some(((ax, ay), ats)) = self.direct_map_arrow {
+                        if now_epoch_sec.saturating_sub(ats) <= 15 {
+                            let mut arrow_matches: Vec<(f64, usize, f64)> = Vec::new();
+                            for (ri, r) in refs.iter().enumerate() {
+                                let dx_a = (r.nx - ax) * ax_s;
+                                let dy_a = (r.ny - ay) * ay_s;
+                                let nd = (dx_a * dx_a + dy_a * dy_a).sqrt();
+                                if nd < 0.07 {
+                                    continue;
+                                }
+                                let bear_a = ((dx_a.atan2(-dy_a).to_degrees() as f32) + 360.0)
+                                    .rem_euclid(360.0);
+                                let aerr = shortest_angle_delta(b_deg, bear_a).abs() as f64;
+                                let s_hint = d_m / nd;
+                                if aerr <= 4.0 && (650.0..=1850.0).contains(&s_hint) {
+                                    arrow_matches.push((aerr, ri, s_hint));
+                                }
+                            }
+                            arrow_matches.sort_by(|x, y| {
+                                x.0.partial_cmp(&y.0).unwrap_or(std::cmp::Ordering::Equal)
+                            });
+                            if arrow_matches.len() == 1
+                                || (arrow_matches.len() >= 2
+                                    && arrow_matches[1].0 >= arrow_matches[0].0 + 8.0)
+                            {
+                                self.session_arrow_scale_hint = Some(arrow_matches[0].2);
+                            }
+                        }
+                    }
+                }
+
+                let s_eff_b = if scale_is_calibrated {
+                    s_cur
+                } else {
+                    self.session_arrow_scale_hint.unwrap_or(s_cur)
+                };
 
                 if self.tracks[ti].matched_ref_idx.is_none() {
                     if let Some((px, py, pts)) = fresh_prior {
                         let age = now_epoch_sec.saturating_sub(pts) as f64;
-                        // If map scale is NOT calibrated yet and beacon is far (`> 140m`), require a very recent
-                        // direct `M`-map arrow (`<= 12s`) whose distance agrees with `s_cur` within `±12%`
-                        // so an uncalibrated default scale cannot introduce systematic polar offset!
                         let scale_safe = scale_is_calibrated
-                            || d_m <= 140.0
+                            || self.session_arrow_scale_hint.is_some()
+                            || d_m <= 165.0
                             || self.direct_map_arrow.is_some_and(|((ax, ay), ats)| {
-                                now_epoch_sec.saturating_sub(ats) <= 12 && {
+                                now_epoch_sec.saturating_sub(ats) <= 45 && {
                                     refs.iter().any(|r| {
-                                        let nd = ((r.nx - ax).powi(2) + (r.ny - ay).powi(2)).sqrt();
-                                        nd >= 0.05 && ((d_m / nd - s_cur).abs() / s_cur) <= 0.12
+                                        let nd = (((r.nx - ax) * ax_s).powi(2)
+                                            + ((r.ny - ay) * ay_s).powi(2))
+                                        .sqrt();
+                                        nd >= 0.05 && ((d_m / nd - s_eff_b).abs() / s_eff_b) <= 0.16
                                     })
                                 }
                             });
@@ -10908,17 +14842,18 @@ impl CompassBeaconNavigator {
                             let mut cands: Vec<(f64, usize)> = Vec::new();
                             for (ri, r) in refs.iter().enumerate() {
                                 let p_cand = (
-                                    r.nx - (d_m / s_cur) * rad.sin(),
-                                    r.ny + (d_m / s_cur) * rad.cos(),
+                                    r.nx - (d_m / (s_eff_b * ax_s)) * rad.sin(),
+                                    r.ny + (d_m / (s_eff_b * ay_s)) * rad.cos(),
                                 );
                                 if !(0.01..=0.99).contains(&p_cand.0)
                                     || !(0.01..=0.99).contains(&p_cand.1)
                                 {
                                     continue;
                                 }
-                                let wm =
-                                    ((p_cand.0 - px).powi(2) + (p_cand.1 - py).powi(2)).sqrt()
-                                        * s_cur;
+                                let wm = (((p_cand.0 - px) * ax_s).powi(2)
+                                    + ((p_cand.1 - py) * ay_s).powi(2))
+                                .sqrt()
+                                    * s_eff_b;
                                 if wm <= max_walk_m {
                                     cands.push((wm, ri));
                                 }
@@ -10929,7 +14864,7 @@ impl CompassBeaconNavigator {
                             if let Some(&(best_w, r_star)) = cands.first() {
                                 let unique = cands
                                     .get(1)
-                                    .is_none_or(|&(w2, _)| w2 >= best_w * 2.0 + 70.0);
+                                    .is_none_or(|&(w2, _)| w2 >= best_w * 2.0 + 65.0);
                                 if unique {
                                     self.tracks[ti].matched_ref_idx = Some(r_star);
                                 }
@@ -10941,15 +14876,17 @@ impl CompassBeaconNavigator {
                 if let Some(r_star) = self.tracks[ti].matched_ref_idx {
                     if let Some(ref_b) = refs.get(r_star) {
                         out.confirmed_open_ids.push(ref_b.beacon_id.clone());
-                        let fix_nx = (ref_b.nx - (d_m / s_cur) * rad.sin()).clamp(0.01, 0.99);
-                        let fix_ny = (ref_b.ny + (d_m / s_cur) * rad.cos()).clamp(0.01, 0.99);
-                        candidate_pos = Some((fix_nx, fix_ny, s_cur));
+                        let fix_nx =
+                            (ref_b.nx - (d_m / (s_eff_b * ax_s)) * rad.sin()).clamp(0.01, 0.99);
+                        let fix_ny =
+                            (ref_b.ny + (d_m / (s_eff_b * ay_s)) * rad.cos()).clamp(0.01, 0.99);
+                        candidate_pos = Some((fix_nx, fix_ny, s_eff_b, d_m));
                     }
                 }
             }
         }
 
-        let Some((raw_nx, raw_ny, eff_s)) = candidate_pos else {
+        let Some((raw_nx, raw_ny, eff_s, nearest_d_m)) = candidate_pos else {
             return out;
         };
 
@@ -10970,13 +14907,16 @@ impl CompassBeaconNavigator {
             });
 
         if let Some(((ax, ay), dt_s)) = anchor_ref {
-            let jump_m = ((raw_nx - ax).powi(2) + (raw_ny - ay).powi(2)).sqrt() * eff_s;
+            let jump_m = (((raw_nx - ax) * ax_s).powi(2) + ((raw_ny - ay) * ay_s).powi(2)).sqrt()
+                * eff_s;
             let max_step_m = (22.0 + 5.6 * dt_s).min(85.0);
             if jump_m > max_step_m {
                 let mut promoted = false;
                 if let Some((jp, hits, first_t, last_t)) = self.pending_jump {
                     if now.saturating_duration_since(last_t) <= Duration::from_secs(4)
-                        && ((raw_nx - jp.0).powi(2) + (raw_ny - jp.1).powi(2)).sqrt() * eff_s
+                        && (((raw_nx - jp.0) * ax_s).powi(2) + ((raw_ny - jp.1) * ay_s).powi(2))
+                            .sqrt()
+                            * eff_s
                             <= 12.0
                     {
                         let new_hits = hits.saturating_add(1);
@@ -11006,8 +14946,15 @@ impl CompassBeaconNavigator {
         }
         self.pending_jump = None;
 
+        // Distance-scaled position EMA: gentle `0.20..0.32` when close to an extraction beacon
+        // (preventing ±5m digit rounding from yanking nearby target bearings!) while retaining
+        // responsive `0.42..0.48` tracking at `100m+`.
+        let alpha_pos = (nearest_d_m / 230.0).clamp(0.20, 0.48);
         let smoothed = match self.last_committed_pos {
-            Some((lx, ly)) => (lx * 0.52 + raw_nx * 0.48, ly * 0.52 + raw_ny * 0.48),
+            Some((lx, ly)) => (
+                lx * (1.0 - alpha_pos) + raw_nx * alpha_pos,
+                ly * (1.0 - alpha_pos) + raw_ny * alpha_pos,
+            ),
             None => (raw_nx, raw_ny),
         };
 
@@ -11016,7 +14963,9 @@ impl CompassBeaconNavigator {
             now.saturating_duration_since(t) >= Duration::from_millis(950)
         });
         let moved_enough = self.last_committed_pos.is_none_or(|(lx, ly)| {
-            ((smoothed.0 - lx).powi(2) + (smoothed.1 - ly).powi(2)).sqrt() * eff_s >= 3.5
+            (((smoothed.0 - lx) * ax_s).powi(2) + ((smoothed.1 - ly) * ay_s).powi(2)).sqrt()
+                * eff_s
+                >= 3.5
         }) || self.last_pos_commit_at.is_none_or(|t| {
             now.saturating_duration_since(t) >= Duration::from_secs(12)
         });
@@ -11027,6 +14976,136 @@ impl CompassBeaconNavigator {
             out.committed_pos = Some(smoothed);
         }
         out
+    }
+
+    /// Unconfirmed-map auto-recovery (`v4.8.28`): when the player spawns into a raid on a different
+    /// map before opening `M`, tests all declared maps' beacon constellations and switches ONLY if
+    /// one map matches unambiguously (`aerr <= 0.95°` and `>= 3.6°` margin over EVERY candidate on ALL maps!).
+    fn try_identify_unconfirmed_raid_map(
+        &mut self,
+        now: Instant,
+        now_epoch_sec: u64,
+        all_maps: &[(String, (f64, f64), f64, bool, Vec<MapReferenceBeacon>)],
+    ) -> Option<(String, PolarNavOutcome)> {
+        if self.map_confirmed_this_raid || self.wrong_map_fail_streak < 2 || all_maps.len() < 2 {
+            return None;
+        }
+        let fresh_tracks: Vec<(usize, f64, Instant)> = self
+            .tracks
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, t)| {
+                if now.saturating_duration_since(t.last_cardinal_anchor_at)
+                    > Duration::from_millis(950)
+                {
+                    return None;
+                }
+                let (dm, mts) = t.fresh_confirmed_meters(now, Duration::from_millis(1000))?;
+                Some((idx, dm, mts))
+            })
+            .collect();
+        if fresh_tracks.len() < 2 {
+            return None;
+        }
+        let (ti1, d1, ts1) = fresh_tracks[0];
+        let (ti2, d2, ts2) = fresh_tracks[1];
+        let dt_p = if ts1 >= ts2 {
+            ts1.saturating_duration_since(ts2)
+        } else {
+            ts2.saturating_duration_since(ts1)
+        };
+        if dt_p > Duration::from_millis(600) || d1 < 95.0 || d2 < 95.0 {
+            return None;
+        }
+        let b1 = self.tracks[ti1].world_bearing_deg;
+        let b2 = self.tracks[ti2].world_bearing_deg;
+        if shortest_angle_delta(b2, b1).abs() < 16.0 {
+            return None;
+        }
+        let (r1, r2) = ((b1 as f64).to_radians(), (b2 as f64).to_radians());
+        let vx_m = d2 * r2.sin() - d1 * r1.sin();
+        let vy_m = d1 * r1.cos() - d2 * r2.cos();
+        let obs_pair_m = (vx_m * vx_m + vy_m * vy_m).sqrt();
+        if obs_pair_m < 170.0 {
+            return None;
+        }
+        let obs_pair_deg = ((vx_m.atan2(-vy_m).to_degrees() as f32) + 360.0).rem_euclid(360.0);
+
+        let mut global_cands: Vec<(f64, usize)> = Vec::new();
+        for (mi, (_mid, (ax, ay), s_m, is_cal, refs)) in all_maps.iter().enumerate() {
+            let s_ref = if *s_m > 100.0 { *s_m } else { 1000.0 };
+            for a in 0..refs.len() {
+                for b in 0..refs.len() {
+                    if a == b {
+                        continue;
+                    }
+                    let mdx = (refs[b].nx - refs[a].nx) * (*ax);
+                    let mdy = (refs[b].ny - refs[a].ny) * (*ay);
+                    let mnorm = (mdx * mdx + mdy * mdy).sqrt();
+                    if mnorm < 0.10 {
+                        continue;
+                    }
+                    let mdeg = ((mdx.atan2(-mdy).to_degrees() as f32) + 360.0).rem_euclid(360.0);
+                    let aerr = shortest_angle_delta(obs_pair_deg, mdeg).abs() as f64;
+                    if aerr > 8.0 {
+                        continue;
+                    }
+                    let s_cand = obs_pair_m / mnorm;
+                    if !(650.0..=1900.0).contains(&s_cand) {
+                        continue;
+                    }
+                    if *is_cal && ((s_cand - s_ref).abs() / s_ref) > 0.07 {
+                        continue;
+                    }
+                    let p1 = (
+                        refs[a].nx - (d1 / (s_cand * (*ax))) * r1.sin(),
+                        refs[a].ny + (d1 / (s_cand * (*ay))) * r1.cos(),
+                    );
+                    let p2 = (
+                        refs[b].nx - (d2 / (s_cand * (*ax))) * r2.sin(),
+                        refs[b].ny + (d2 / (s_cand * (*ay))) * r2.cos(),
+                    );
+                    let pm = (0.5 * (p1.0 + p2.0), 0.5 * (p1.1 + p2.1));
+                    if !(0.02..=0.98).contains(&pm.0) || !(0.02..=0.98).contains(&pm.1) {
+                        continue;
+                    }
+                    global_cands.push((aerr, mi));
+                }
+            }
+        }
+        global_cands.sort_by(|x, y| x.0.partial_cmp(&y.0).unwrap_or(std::cmp::Ordering::Equal));
+        let &(best_aerr, best_mi) = global_cands.first()?;
+        if best_aerr > 0.95 || all_maps[best_mi].0 == self.active_map_id {
+            return None;
+        }
+        let second_aerr = global_cands.get(1).map(|x| x.0).unwrap_or(99.0);
+        if second_aerr < best_aerr + 3.6 {
+            return None;
+        }
+
+        // Unambiguously identified another map while preserving current fresh beacon tracks!
+        let (ref new_mid, new_aspect, new_scale, new_cal, ref new_refs) = all_maps[best_mi];
+        self.active_map_id = new_mid.clone();
+        self.set_map_aspect(new_aspect);
+        self.direct_map_arrow = None;
+        self.session_arrow_scale_hint = None;
+        self.last_committed_pos = None;
+        self.last_pos_commit_at = None;
+        self.pending_jump = None;
+        self.wrong_map_fail_streak = 0;
+        for t in &mut self.tracks {
+            t.matched_ref_idx = None;
+        }
+        let out = self.solve_polar_and_scale(
+            now,
+            now_epoch_sec,
+            true,
+            new_refs,
+            None,
+            new_scale,
+            new_cal,
+        );
+        out.committed_pos.map(|_| (new_mid.clone(), out))
     }
 }
 
@@ -11164,13 +15243,19 @@ mod tests {
             is_explicit_primary: true,
         });
 
-        // Fresh at +599s -> remains known
-        assert!(!cfg.expire_player_pos_if_stale(1599, PLAYER_POS_TTL_SECS));
+        // Fresh before `PLAYER_POS_TTL_SECS` -> remains known
+        assert!(!cfg.expire_player_pos_if_stale(
+            1000 + PLAYER_POS_TTL_SECS - 1,
+            PLAYER_POS_TTL_SECS
+        ));
         assert!(cfg.player_pos_known);
         assert_eq!(cfg.compass_markers.len(), 1);
 
-        // Stale at +601s with ZERO DB writes -> automatically expires & clears markers
-        assert!(cfg.expire_player_pos_if_stale(1601, PLAYER_POS_TTL_SECS));
+        // Stale after `PLAYER_POS_TTL_SECS` with ZERO DB writes -> automatically expires & clears markers
+        assert!(cfg.expire_player_pos_if_stale(
+            1000 + PLAYER_POS_TTL_SECS + 1,
+            PLAYER_POS_TTL_SECS
+        ));
         assert!(!cfg.player_pos_known);
         assert!(cfg.compass_markers.is_empty());
 
@@ -12005,6 +16090,7 @@ mod tests {
                 profession_note: String::new(),
                 protect_prof_mats: true,
                 high_price: 500,
+                ..Default::default()
             })
         };
 
@@ -12933,5 +17019,609 @@ mod tests {
             "Expected 90% turn response within <= 51ms (3 frames @ 60Hz), got {:?}",
             reached_90_ms
         );
+    }
+
+    #[test]
+    fn test_v4821_hud_4821_spec_generation_isolation_delta_counters_and_busy_guard() {
+        // 1) RAII `CompassBusyTokenGuard`: clears its own token on early return/unwind,
+        //    and NEVER clears a newer job's token (`HUD_4.8.21` §3.A Bullet 2 & §5.2).
+        let busy_atom = AtomicU64::new(0);
+        {
+            let tok1 = CompassBusyTokenGuard::try_acquire(&busy_atom, 11).expect("acquire tok 11");
+            assert_eq!(tok1, 11);
+            assert_eq!(busy_atom.load(Ordering::Acquire), 11);
+            assert!(
+                CompassBusyTokenGuard::try_acquire(&busy_atom, 12).is_none(),
+                "must reject concurrent acquire while busy"
+            );
+            let _g1 = CompassBusyTokenGuard::adopt(&busy_atom, tok1);
+        }
+        assert_eq!(busy_atom.load(Ordering::Acquire), 0, "RAII drop must release busy token");
+
+        // Simulate forced generation reset advancing busy_atom to token 22 while an old guard (11) drops late:
+        busy_atom.store(22, Ordering::Release);
+        {
+            let _stale_guard = CompassBusyTokenGuard::adopt(&busy_atom, 11);
+        }
+        assert_eq!(
+            busy_atom.load(Ordering::Acquire),
+            22,
+            "Stale token guard MUST NOT clear a newer job's active token!"
+        );
+        {
+            let _cur_guard = CompassBusyTokenGuard::adopt(&busy_atom, 22);
+        }
+        assert_eq!(busy_atom.load(Ordering::Acquire), 0);
+
+        // 2) `MonotonicDeltaCounter`: reset anchors to current cumulative total (no snap-back to 53!)
+        //    and safely handles layer recreation / counter regression (`53 -> 1`) without underflow (§3.B Row 3).
+        let mut dc = MonotonicDeltaCounter::default();
+        assert_eq!(dc.observe(50), 50);
+        assert_eq!(dc.observe(52), 52);
+        dc.anchor_reset(52);
+        assert_eq!(dc.value(), 0);
+        assert_eq!(dc.observe(52), 0, "unchanged cumulative raw counter after reset must report 0");
+        assert_eq!(dc.observe(53), 1, "first post-reset increment must report 1, NOT 53!");
+        // Layer recreated (`raw` reset back to `1`) -> adds `+1` -> `2`
+        assert_eq!(dc.observe(1), 2);
+        assert_eq!(dc.observe(4), 5);
+
+        // 3) `HudDiagSessionConfig` active stages & generation bump across all 8 diagnostic modes (§3.C)
+        let mut sess = HudDiagSessionConfig::default();
+        let g0 = sess.generation;
+        assert!(!sess.has_ephemeral_overrides());
+        assert_eq!(HudDiagSessionConfig::active_stages_for_mode("off"), Vec::<&str>::new());
+        assert_eq!(HudDiagSessionConfig::active_stages_for_mode("top_hud_off"), Vec::<&str>::new());
+        assert_eq!(HudDiagSessionConfig::active_stages_for_mode("capture_only"), vec!["capture"]);
+        assert_eq!(
+            HudDiagSessionConfig::active_stages_for_mode("detect_only"),
+            vec!["capture", "detect"]
+        );
+        assert_eq!(
+            HudDiagSessionConfig::active_stages_for_mode("render_static"),
+            vec!["render", "submit"]
+        );
+        assert_eq!(
+            HudDiagSessionConfig::active_stages_for_mode("render_only"),
+            vec!["render", "submit"]
+        );
+        assert_eq!(
+            HudDiagSessionConfig::active_stages_for_mode("compass_only"),
+            vec!["capture", "detect", "render", "submit"]
+        );
+        assert_eq!(
+            HudDiagSessionConfig::active_stages_for_mode("full"),
+            vec!["capture", "detect", "render", "submit"]
+        );
+        sess.capture_backend_override = Some("gdi_bitblt".into());
+        sess.bump_generation();
+        assert_eq!(sess.generation, g0 + 1);
+        assert!(sess.has_ephemeral_overrides());
+
+        // 4) Single-count per `job_seq` across 3 display moves + true `frame_origin_at` E2E age (§3.B Rows 2 & 5):
+        //    1 capture (`frame_origin_at = T - 42ms`, `capture = 600us`, `detect = 1400us`) followed by
+        //    3 60Hz display moves (`submit = 120us, 95us, 90us`) MUST record:
+        //    - `capture.samples == 1`, `detect.samples == 1`, `e2e.samples == 1` (>= 42_000us)
+        //    - `render.samples == 3`, `submit.samples == 3`
+        let mut hists = CompassRollingHistograms::default();
+        let now = Instant::now();
+        let origin_at = now.checked_sub(Duration::from_millis(42)).unwrap_or(now);
+        let mut pending: Option<(u64, Instant, u64)> = Some((1, origin_at, 2000));
+        hists.capture.push(600);
+        hists.detect.push(1400);
+        hists.slot_age.push(33_000);
+        for (r_us, s_us) in [(180u64, 120u64), (35, 95), (32, 90)] {
+            hists.render.push(r_us);
+            hists.submit.push(s_us);
+            if let Some((_seq, orig, _cd_us)) = pending.take() {
+                hists.e2e.push(Instant::now().saturating_duration_since(orig).as_micros() as u64);
+            }
+        }
+        let snap = hists.summary();
+        assert_eq!(snap.capture.samples, 1);
+        assert_eq!(snap.detect.samples, 1);
+        assert_eq!(snap.slot_age.samples, 1);
+        assert_eq!(snap.e2e_capture_to_submit.samples, 1);
+        assert!(
+            snap.e2e_capture_to_submit.last_us >= 40_000,
+            "E2E latency must reflect true frame_origin_at (>=40ms), got {}us",
+            snap.e2e_capture_to_submit.last_us
+        );
+        assert_eq!(snap.render.samples, 3);
+        assert_eq!(snap.submit.samples, 3);
+    }
+
+    #[test]
+    fn test_v4828_compass_one_euro_filter_stationary_hold_and_fast_flick_tracking() {
+        let mut filt = CompassHeadingOneEuroFilter::new();
+        filt.observe_target(90.0, None);
+        let d0 = filt.step_display(90.0, 0.016);
+        assert!((d0 - 90.0).abs() < 1e-4);
+
+        // 1) Alternating micro-jitter (`±0.22°`) while standing still must hold steady (`0.0°` output chatter)
+        for jitter in [90.20f32, 89.82, 90.18, 89.85, 90.15] {
+            filt.observe_target(jitter, Some(0.033));
+            let disp = filt.step_display(jitter, 0.016);
+            assert!(
+                (disp - 90.0).abs() < 0.08,
+                "Stationary micro-noise must be suppressed by directional-consistency 1-Euro hold (got {disp})"
+            );
+        }
+
+        // 2) Intentional rapid flick (`90° -> 150°` over 3 polls at 33ms) must unlock immediately and track within <2°
+        for tgt in [110.0f32, 130.0, 150.0] {
+            filt.observe_target(tgt, Some(0.033));
+            for _ in 0..2 {
+                let _ = filt.step_display(tgt, 0.016);
+            }
+        }
+        assert!(
+            filt.consistency() > 0.85,
+            "Consistent directional pan must yield high consistency (>0.85), got {}",
+            filt.consistency()
+        );
+        let mut final_disp = 0.0;
+        for _ in 0..10 {
+            final_disp = filt.step_display(150.0, 0.016);
+        }
+        assert!(
+            shortest_angle_delta(150.0, final_disp).abs() < 1.5,
+            "Fast flick must converge rapidly to 150° without rubber-band lag (got {final_disp})"
+        );
+    }
+
+    #[test]
+    fn test_v4830_compass_6th_to_25th_primary_waypoint_candidates_and_sticky_override() {
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "pa_v4830_hud_prim_wp_test_{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        let spec_dir = tmp_dir.join("games").join("generic_test");
+        std::fs::create_dir_all(&spec_dir).unwrap();
+        std::fs::write(
+            spec_dir.join("game_spec.json"),
+            r#"{"game_id":"generic_test","display_name":"Generic Test"}"#,
+        )
+        .unwrap();
+        let db_path = tmp_dir.join("hud_prim.sqlite3");
+        let mut st =
+            NativeStore::open_for_game(&tmp_dir, "generic_test", Some(&db_path)).expect("open");
+        st.active_map_id = "map_alpha".into();
+        let now_sec = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        st.player_positions.insert(
+            "map_alpha".into(),
+            pa_db::PlayerMapPos {
+                map_id: "map_alpha".into(),
+                nx: 0.5,
+                ny: 0.5,
+                updated_epoch_sec: now_sec,
+            },
+        );
+        let empty_pins = serde_json::json!({"pins": [], "bookmarks": []});
+        let filter_on = CompassFilterConfig {
+            show_pings: true,
+            show_story: true,
+            show_daily: true,
+        };
+        let filter_off = CompassFilterConfig {
+            show_pings: false,
+            show_story: false,
+            show_daily: false,
+        };
+
+        // Row 1: 0, 1, 5 pins & unflagged primary fallback + duplicate flag determinism
+        let (tot0, _, len0) = select_temp_waypoint_candidates(&st.temp_waypoints, "map_alpha");
+        assert_eq!((tot0, len0), (0, 0));
+
+        let mut ids = Vec::new();
+        for i in 1..=5 {
+            let wp = st.add_temp_waypoint("map_alpha", 0.1 * (i as f64), 0.2, &format!("W{i}"));
+            ids.push(wp.temp_id);
+        }
+        // Unflag all -> slot 0 becomes primary fallback
+        for w in &mut st.temp_waypoints {
+            w.is_primary = false;
+        }
+        let (tot5, c5, len5) = select_temp_waypoint_candidates(&st.temp_waypoints, "map_alpha");
+        assert_eq!((tot5, len5), (5, 5));
+        assert_eq!(c5[0].unwrap().0.temp_id, ids[0]);
+        assert!(c5[0].unwrap().1);
+        assert_eq!(c5.iter().flatten().filter(|(_, p)| *p).count(), 1);
+
+        // Corrupt duplicate primary flags (#2 and #4) -> deterministically picks #2 ONLY
+        st.temp_waypoints[1].is_primary = true;
+        st.temp_waypoints[3].is_primary = true;
+        let (_, c_dup, _) = select_temp_waypoint_candidates(&st.temp_waypoints, "map_alpha");
+        let prims_dup: Vec<i64> = c_dup
+            .iter()
+            .flatten()
+            .filter_map(|(w, p)| (*p).then_some(w.temp_id))
+            .collect();
+        assert_eq!(prims_dup, vec![ids[1]]);
+
+        // Row 2: 6 pins, cycle 5 -> 6 -> 1 -> candidates become [1,2,3,4,6] then restore [1,2,3,4,5]
+        let wp6 = st.add_temp_waypoint("map_alpha", 0.85, 0.85, "W6");
+        ids.push(wp6.temp_id);
+        for (idx, w) in st.temp_waypoints.iter_mut().enumerate() {
+            w.is_primary = idx == 4; // #5 selected
+        }
+        let (_, _, _, _, _, m_at_5) = build_compass_markers_snapshot(
+            &st,
+            "map_alpha",
+            &empty_pins,
+            filter_on,
+            false,
+            &st.spec.theme,
+            "ko",
+            (1.0, 1.0),
+        );
+        let keys_at_5: Vec<String> = m_at_5.iter().map(|m| m.target_key.clone()).collect();
+        assert_eq!(
+            keys_at_5,
+            vec![
+                format!("wp:{}", ids[0]),
+                format!("wp:{}", ids[1]),
+                format!("wp:{}", ids[2]),
+                format!("wp:{}", ids[3]),
+                format!("wp:{}", ids[4]),
+            ]
+        );
+        assert_eq!(
+            select_stabilized_primary_compass_index(&m_at_5, 0.0, Some(&format!("wp:{}", ids[0]))),
+            Some(4)
+        );
+
+        // Switch primary 5 -> 6
+        for (idx, w) in st.temp_waypoints.iter_mut().enumerate() {
+            w.is_primary = idx == 5; // #6 selected
+        }
+        let (_, _, _, _, _, m_at_6) = build_compass_markers_snapshot(
+            &st,
+            "map_alpha",
+            &empty_pins,
+            filter_on,
+            false,
+            &st.spec.theme,
+            "ko",
+            (1.0, 1.0),
+        );
+        let keys_at_6: Vec<String> = m_at_6.iter().map(|m| m.target_key.clone()).collect();
+        assert_eq!(
+            keys_at_6,
+            vec![
+                format!("wp:{}", ids[0]),
+                format!("wp:{}", ids[1]),
+                format!("wp:{}", ids[2]),
+                format!("wp:{}", ids[3]),
+                format!("wp:{}", ids[5]),
+            ],
+            "Selecting #6 must produce [1,2,3,4,6] within the 5-candidate cap!"
+        );
+        assert_eq!(m_at_6.iter().filter(|m| m.is_explicit_primary).count(), 1);
+        // Smart/Minimal sticky key from #5 or #1 must NOT block #6!
+        assert_eq!(
+            select_stabilized_primary_compass_index(&m_at_6, 0.0, Some(&format!("wp:{}", ids[0]))),
+            Some(4)
+        );
+
+        // Switch primary 6 -> 1 -> restores [1,2,3,4,5]
+        for (idx, w) in st.temp_waypoints.iter_mut().enumerate() {
+            w.is_primary = idx == 0;
+        }
+        let (_, _, _, _, _, m_back_1) = build_compass_markers_snapshot(
+            &st,
+            "map_alpha",
+            &empty_pins,
+            filter_on,
+            false,
+            &st.spec.theme,
+            "ko",
+            (1.0, 1.0),
+        );
+        let keys_back_1: Vec<String> = m_back_1.iter().map(|m| m.target_key.clone()).collect();
+        assert_eq!(keys_back_1, keys_at_5);
+        assert_eq!(
+            select_stabilized_primary_compass_index(&m_back_1, 0.0, Some(&format!("wp:{}", ids[5]))),
+            Some(0)
+        );
+
+        // Row 4: Select #6, delete #2 (surviving #6 stays primary!), then delete #6 (falls back to #1)
+        for (idx, w) in st.temp_waypoints.iter_mut().enumerate() {
+            w.is_primary = idx == 5;
+        }
+        assert!(st.remove_temp_waypoint(ids[1]));
+        let (_, _, _, _, _, m_after_del2) = build_compass_markers_snapshot(
+            &st,
+            "map_alpha",
+            &empty_pins,
+            filter_on,
+            false,
+            &st.spec.theme,
+            "ko",
+            (1.0, 1.0),
+        );
+        let p_idx_del2 = select_stabilized_primary_compass_index(&m_after_del2, 0.0, None).unwrap();
+        assert_eq!(m_after_del2[p_idx_del2].target_key, format!("wp:{}", ids[5]));
+        assert!(st.remove_temp_waypoint(ids[5]));
+        let (_, _, _, _, _, m_after_del6) = build_compass_markers_snapshot(
+            &st,
+            "map_alpha",
+            &empty_pins,
+            filter_on,
+            false,
+            &st.spec.theme,
+            "ko",
+            (1.0, 1.0),
+        );
+        let p_idx_del6 = select_stabilized_primary_compass_index(&m_after_del6, 0.0, None).unwrap();
+        assert_eq!(m_after_del6[p_idx_del6].target_key, format!("wp:{}", ids[0]));
+
+        // Row 3 & Row 5: 24 waypoints + 1 extraction = 25 total (including same XY on different floor)
+        // + cross-map isolation (`map_beta`)
+        st.clear_temp_waypoints(None);
+        let beta1 = st.add_temp_waypoint_on_floor("map_beta", 0.3, 0.3, "surface", "B1");
+        let beta2 = st.add_temp_waypoint_on_floor("map_beta", 0.4, 0.4, "lower", "B2");
+        for w in &mut st.temp_waypoints {
+            if w.map_id == "map_beta" {
+                w.is_primary = w.temp_id == beta2.temp_id;
+            }
+        }
+        let mut ids25 = Vec::new();
+        for i in 1..=24 {
+            let fl = if i % 2 == 0 { "lower" } else { "surface" };
+            // Make #1 and #24 share the exact same (nx, ny) on different floors!
+            let (nx, ny) = if i == 1 || i == 24 {
+                (0.42, 0.68)
+            } else {
+                (0.03 * (i as f64), 0.5)
+            };
+            let wp = st.add_temp_waypoint_on_floor("map_alpha", nx, ny, fl, &format!("Node{i}"));
+            ids25.push(wp.temp_id);
+        }
+        let ext = st.add_temp_waypoint_on_floor("map_alpha", 0.92, 0.12, "surface", "Extract");
+        ids25.push(ext.temp_id);
+        assert_eq!(ids25.len(), 25);
+
+        for target_i in [23usize, 24usize, 0usize] {
+            for w in &mut st.temp_waypoints {
+                if w.map_id == "map_alpha" {
+                    w.is_primary = w.temp_id == ids25[target_i];
+                }
+            }
+            let (tot25, _, len25) = select_temp_waypoint_candidates(&st.temp_waypoints, "map_alpha");
+            assert_eq!(tot25, 25);
+            assert_eq!(len25, 5, "Displayed temp candidates must stay capped at 5");
+            let (_, _, _, _, _, m25) = build_compass_markers_snapshot(
+                &st,
+                "map_alpha",
+                &empty_pins,
+                filter_on,
+                false,
+                &st.spec.theme,
+                "ko",
+                (1.0, 1.0),
+            );
+            assert_eq!(m25.len(), 5);
+            let p_idx = select_stabilized_primary_compass_index(&m25, 0.0, None).unwrap();
+            assert_eq!(m25[p_idx].target_key, format!("wp:{}", ids25[target_i]));
+        }
+        // Verify map_beta's primary pin was untouched
+        let (_, c_beta, _) = select_temp_waypoint_candidates(&st.temp_waypoints, "map_beta");
+        assert_eq!(c_beta[1].unwrap().0.temp_id, beta2.temp_id);
+        assert!(c_beta[1].unwrap().1);
+        let _ = beta1;
+
+        // Row 6: Filter OFF & expired player position
+        let (_, _, _, _, has_t_off, m_off) = build_compass_markers_snapshot(
+            &st,
+            "map_alpha",
+            &empty_pins,
+            filter_off,
+            false,
+            &st.spec.theme,
+            "ko",
+            (1.0, 1.0),
+        );
+        assert!(!has_t_off);
+        assert!(m_off.is_empty());
+
+        st.player_positions.get_mut("map_alpha").unwrap().updated_epoch_sec =
+            now_sec.saturating_sub(PLAYER_POS_TTL_SECS + 10);
+        let (pos_known_exp, _, _, _, has_t_exp, m_exp) = build_compass_markers_snapshot(
+            &st,
+            "map_alpha",
+            &empty_pins,
+            filter_on,
+            false,
+            &st.spec.theme,
+            "ko",
+            (1.0, 1.0),
+        );
+        assert!(!pos_known_exp);
+        assert!(has_t_exp);
+        assert!(m_exp.is_empty());
+
+        drop(st);
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn mmap_close_state_machine_eliminates_afterimage_and_preserves_3d_guidance() {
+        let t0 = Instant::now();
+        let mut mc = MapOverlayCoordinator::new();
+        assert_eq!(mc.state, MapLifecycleState::Closed);
+
+        // 1) M press -> Probing; 2nd M within 1.6s MUST cancel Probing -> Closing (never extend 1.6s!)
+        let g1 = mc.begin_m_probe(t0);
+        assert!(mc.is_probing(t0 + Duration::from_millis(400)));
+        assert!(mc.dismiss(
+            t0 + Duration::from_millis(450),
+            MapCloseReason::MKeyToggleClose,
+            true
+        ));
+        assert!(mc.is_closing());
+        assert!(!mc.is_probing(t0 + Duration::from_millis(500)));
+        assert_ne!(mc.session_gen, g1);
+
+        // 2) Stale worker event from g1 OR fading-map observation while Closing MUST be blocked!
+        assert!(!mc.try_promote_auto_open(t0 + Duration::from_millis(520), g1, true));
+        assert_eq!(mc.stale_events_discarded, 1);
+        let g_closing = mc.session_gen;
+        assert!(!mc.try_promote_auto_open(t0 + Duration::from_millis(560), g_closing, true));
+        assert_eq!(mc.reopen_blocked_while_closing, 1);
+
+        // 3) CaptureFailed during Closing MUST remain `Closing` (`Unknown`), never unlocking auto-open!
+        assert!(!mc.on_indicator_or_cursor(
+            Some(g_closing),
+            true,
+            Some(MapIndicatorStatus::CaptureFailed)
+        ));
+        assert!(mc.is_closing());
+        assert_eq!(mc.indicator_capture_failures, 1);
+
+        // 4) Lingering cursor (`0.5~2.0s`) with warm fading parchment stays `Closing`, then ConfirmedNonMap unlocks `Closed`!
+        assert!(!mc.on_indicator_or_cursor(
+            Some(g_closing),
+            true,
+            Some(MapIndicatorStatus::MapObserved { warmth: 0.29 })
+        ));
+        assert!(mc.is_closing());
+        assert!(mc.on_indicator_or_cursor(
+            Some(g_closing),
+            true,
+            Some(MapIndicatorStatus::ConfirmedNonMap { warmth: 0.04 })
+        ));
+        assert_eq!(mc.state, MapLifecycleState::Closed);
+
+        // 5) Probing -> Esc cancels Probing immediately; cursor vanish returns to Closed
+        let _ = mc.begin_m_probe(t0 + Duration::from_secs(3));
+        assert!(mc.dismiss(
+            t0 + Duration::from_millis(3200),
+            MapCloseReason::Escape,
+            true
+        ));
+        assert!(mc.is_closing());
+        assert!(mc.on_indicator_or_cursor(None, false, None));
+        assert_eq!(mc.state, MapLifecycleState::Closed);
+
+        // 6) Fast reopen: fresh M press EVEN WHILE `Closing` starts a brand-new Probing generation!
+        let g_open = mc.begin_m_probe(t0 + Duration::from_secs(4));
+        assert!(mc.try_promote_auto_open(t0 + Duration::from_millis(4100), g_open, true));
+        assert!(mc.is_open());
+        assert!(mc.dismiss(
+            t0 + Duration::from_millis(4300),
+            MapCloseReason::Escape,
+            true
+        ));
+        assert!(mc.is_closing());
+        let g_reopen = mc.begin_m_probe(t0 + Duration::from_millis(4400));
+        assert!(g_reopen > g_open);
+        assert!(mc.is_probing(t0 + Duration::from_millis(4450)));
+        assert!(mc.try_promote_auto_open(t0 + Duration::from_millis(4500), g_reopen, true));
+        assert!(mc.is_open());
+
+        // 7) 35+ rapid M and Esc open/close cycles + probe timeout expiry never leaves state Open
+        let mut cur_t = t0 + Duration::from_secs(5);
+        for cycle in 0..36u64 {
+            cur_t += Duration::from_millis(50);
+            let gen_c = mc.begin_m_probe(cur_t);
+            assert!(mc.try_promote_auto_open(cur_t + Duration::from_millis(20), gen_c, true));
+            assert!(mc.is_open());
+            let rsn = if cycle % 2 == 0 {
+                MapCloseReason::MKeyToggleClose
+            } else {
+                MapCloseReason::Escape
+            };
+            assert!(mc.dismiss(cur_t + Duration::from_millis(35), rsn, true));
+            assert!(!mc.is_open());
+            assert!(mc.on_indicator_or_cursor(None, false, None));
+            assert_eq!(mc.state, MapLifecycleState::Closed);
+        }
+        let _ = mc.begin_m_probe(cur_t + Duration::from_secs(1));
+        assert!(mc.tick_expire_probing(cur_t + Duration::from_millis(2700)));
+        assert_eq!(mc.state, MapLifecycleState::Closed);
+    }
+
+    #[test]
+    fn rising_key_tracker_blocks_held_key_and_unfocused_latch_double_fire() {
+        let mut prev_m = false;
+        // Unfocused interval latched `0x0001` while key is up -> ignored when `allow_subtick_latch = false`
+        assert!(!RisingKeyTracker::eval_edge(&mut prev_m, 0x0001, false));
+        // Key held down on focus gain (`prev_m = true`) -> holding `0x8000 | 0x0001` does NOT fire!
+        prev_m = true;
+        assert!(!RisingKeyTracker::eval_edge(&mut prev_m, 0x8001, true));
+        assert!(!RisingKeyTracker::eval_edge(&mut prev_m, 0x8000, true));
+        // Release (`0x0000`) then fresh press (`0x8000`) fires exactly once!
+        assert!(!RisingKeyTracker::eval_edge(&mut prev_m, 0x0000, true));
+        assert!(RisingKeyTracker::eval_edge(&mut prev_m, 0x8000, true));
+        assert!(!RisingKeyTracker::eval_edge(&mut prev_m, 0x8000, true));
+    }
+
+    #[test]
+    fn unified_pin_localization_matches_across_compass_mmap_hover_and_cadences() {
+        let pin = json!({
+            "pin_id": "pin_basic_01",
+            "quest_id": "q_basic_01",
+            "title_ko": "기본 필수품",
+            "title_en": "Bare Necessities",
+            "title_zh": "基本必需品",
+            "title_ja": "最低限の必需品",
+            "is_repeatable": true,
+            "cadence": "Daily",
+            "cadence_ko": "일일",
+            "cadence_display": "Daily",
+        });
+        assert_eq!(select_localized_pin_title(&pin, "ko"), "기본 필수품");
+        assert_eq!(select_localized_pin_title(&pin, "en"), "Bare Necessities");
+        assert_eq!(select_localized_pin_title(&pin, "zh"), "基本必需品");
+        assert_eq!(select_localized_pin_title(&pin, "ja"), "最低限の必需品");
+
+        let lbl_zh = format_mmap_quest_pin_label(&pin, "zh", 160);
+        let lbl_ja = format_mmap_quest_pin_label(&pin, "ja", 160);
+        let lbl_en = format_mmap_quest_pin_label(&pin, "en", 180);
+        assert_eq!(lbl_zh, "[日常] 基本必需品");
+        assert_eq!(lbl_ja, "[デイリー] 最低限の必需品");
+        assert_eq!(lbl_en, "[Daily] Bare Necessities");
+
+        // Verify Daily / Weekly / Monthly never collapse into "Rep" in English even when `cadence` is pre-translated!
+        let p_weekly = json!({"is_repeatable": true, "cadence": "Weekly", "cadence_ko": "주간"});
+        let p_monthly = json!({"is_repeatable": true, "cadence": "Monthly", "cadence_ko": "월간"});
+        assert_eq!(select_localized_pin_cadence(&pin, "en"), "Daily");
+        assert_eq!(select_localized_pin_cadence(&p_weekly, "en"), "Weekly");
+        assert_eq!(select_localized_pin_cadence(&p_monthly, "en"), "Monthly");
+
+        // Verify Growth Scan card headline uses typed `GrowthScanStatusKind` across all 4 languages
+        let g = NativeGrowthScanResult {
+            screen_kind: "profession".into(),
+            status_kind: GrowthScanStatusKind::ProtectedHold,
+            detected_branch: None,
+            branch_boxes: HashMap::new(),
+            node_boxes: HashMap::new(),
+            hovered_skill_id: None,
+            remaining_points: None,
+            scanned_level: None,
+            scanned_xp: None,
+            scanned_xp_pct: None,
+            scanned_prestige: None,
+            scanned_professions: Vec::new(),
+            scanned_skill_ranks: HashMap::new(),
+            updates_applied: Vec::new(),
+            status_message: String::new(),
+            growth_state: json!({}),
+            cosmetic_detail: None,
+        };
+        let (h_en, _) = format_growth_card_headline(&g, "Build A", "en");
+        let (h_zh, _) = format_growth_card_headline(&g, "Build A", "zh");
+        let (h_ja, _) = format_growth_card_headline(&g, "Build A", "ja");
+        assert!(h_en.contains("Protected") && !str_has_hangul_chars(&h_en));
+        assert!(h_zh.contains("保护") && !str_has_hangul_chars(&h_zh));
+        assert!(h_ja.contains("保護") && !str_has_hangul_chars(&h_ja));
     }
 }

@@ -1438,16 +1438,302 @@ NOT EXECUTED ON THIS OFFICE PC (Strictly NOT Recorded as PASS):
 - `docs/validation/v4.8.11/harness/run.py` replay on private 71-screenshot folder (uncommitted local gaming-PC asset absent on office PC).
 - Live HUNGER DX12 gameplay & `PresentMon` / `CapFrameX` frame-time A/B measurement (game client not installed on office PC).
 
-v4.8.21-native — `PlayAssistant-4.8.20-HUD` Top HUD Frame-Drop Isolation, Deferred `ReleaseFrame`, Disjoint Stage `P50/P95/P99` Telemetry & Fast Turn Interpolation Verification (2026-12-29 KST)
-PASS: Pure-Rust Release Suites, Frontend ES Module Syntax, Python/C# Suites & Phase C Live Binary Verification:
-- `pa-app` (`12/12` PASS, including NEW `test_v4821_disjoint_stage_histograms_dxgi_options_and_fast_turn_response`), `pa-capture` (`1/1` PASS), `pa-compositor` (`3/3` PASS on unlocked gaming PC desktop), `pa-vision` (`25/25` functional unit tests PASS; single synthetic non-LTO `cargo test` timing assertion measured `3.46 ms` vs `2.80 ms` office-CPU threshold on Ryzen 5 5600X after integral-image & branchless SIMD optimization, down from `4.42 ms`).
+v4.8.21-native — `PlayAssistant-4.8.20-HUD` & `HUD_4.8.21.md` Full Gap-Closure Pass: `capture_only` Zero-Vision/Zero-DB Isolation, Generation Tag & DXGI Ring Quarantine, `MonotonicDeltaCounter` Reset Anchoring, True Staging-Slot Origin E2E Latency, Ephemeral RAM Backend Overrides, `top_hud_off`, Zero-Alloc `AVX2+FMA` Compass & `score_pairs.py` Verification (2026-12-29 KST)
+PASS: `--locked` 7-Crate Pure-Rust Release Suites (`81/81` PASS, `0` failures, `0` compiler test warnings):
+- `cargo test --release --locked --manifest-path native_engine/Cargo.toml -p pa-app -p pa-capture -p pa-compositor -p pa-vision`:
+  * `pa-app`: **14/14 PASS** (`0.24s`), including `test_v4821_disjoint_stage_histograms_dxgi_options_and_fast_turn_response`, NEW `test_v4821_hud_4821_spec_generation_isolation_delta_counters_and_busy_guard` (`CompassBusyTokenGuard` RAII release & newer-token protection, `MonotonicDeltaCounter` post-reset baseline delta & layer-recreation regression, 8-mode `active_stages_for_mode`, single-sample-per-`job_seq` across 3 display moves + true `frame_origin_at` `>=40ms` E2E age), and NEW `http_api::tests::test_hud_diagnostics_api_ephemeral_overrides_generations_and_zero_db_mutation` (proving ephemeral overrides increment `diag_generation` and leave SQLite `HA_AppSetting` untouched).
+  * `pa-capture`: **2/2 PASS** (`0.15s`, live DXGI `ready=true` + NEW `dxgi_ring_slot_origin_timestamp_and_generation_quarantine` verifying `45ms` slot origin preservation and `invalidate_stale_generation`).
+  * `pa-compositor`: **3/3 PASS** (`1` unit + `2` bench on unlocked gaming PC desktop, live `dcomp_d3d11` warm `p50=206us`, 5-marker cached render `p50=178.2us`, `ex_style=0x082800A8` without `WS_EX_LAYERED`).
+  * `pa-vision`: **29/29 PASS** (`26/26` unit + `3/3` bench under full 12-thread parallel execution after zero-allocation `CompassDetectorScratch` + runtime `AVX2+FMA` correlation, including `test_compass_resists_bright_sky_washout_tilted_horizon_trees_and_stays_sub_2ms` `< 2.8ms` median and `compass_detector_288_angle_accuracy_and_speed`).
+- `cargo test --release --locked --manifest-path native_engine/Cargo.toml -p pa-db --lib test_t`: **7/7 PASS** (`T26`~`T32` in `0.12s`); full `pa-db` (`22/22` lib + `11/11` `v430_audit_regression` = **33/33 PASS**), `pa-protocol`, `pa-sidecar`: **ALL PASS**.
+PASS: Frontend ES Module Syntax, Python/C# Suites, `score_pairs.py`/`analyze.py`/`record_hud.py` & Phase C Live Binary Verification:
 - `node --check web_ui/settings_drawer.js` & `python -m compileall -q -l . tools`: **PASS**.
-- `test_native_sidecar_engine` (`4/4` PASS — zero game-domain strings across all `.rs` files) + `test_v480_i18n_port_and_feedback` (`9/9` PASS — `.NET csc.exe` `4.8.21` `--self-test` & 5-case `--uninstall-dry-run`) + `test_phase_c_pure_native_engine` (`5/5` PASS in `20.182 s`): **18/18 PASS**.
-- Standalone Packaging, 4-Pack CLI Smoke & Live Installed Port `39421`:
-  * `dist/PlayAssistant.exe`: **10.37 MB** (`10,874,368 bytes`, SHA-256 `8DB7BA851761071FF61C4BF21967F4B3305ECF916ADCE51237B29C69EE7C7F58`, `version = "4.8.21-native"`).
-  * `dist/PlayAssistant_Native_Setup.exe`: **6.24 MB** (`6,546,432 bytes`, SHA-256 `53EEE5770696323135E6453A6328F992144C25CA6A365F0F7A7FFF330E37130B`).
-  * `dist/PlayAssistant_v4.8.21_Release.zip`: **12.38 MB** (`12,980,242 bytes`, SHA-256 `D5ED45CC5A33A7FA29F7E33BCC72D8BFEAAA6BE7901621052AF7C1D9B57D43C9`).
+- `test_native_sidecar_engine` (`4/4` PASS — zero game-domain strings across all `.rs` files) + `test_v480_i18n_port_and_feedback` (`14/14` PASS — `.NET csc.exe` `4.8.21` `--self-test`, locked-binary uninstaller retry, and NEW `test_v4821_hud_score_pairs_and_analyze_tools` verifying exit `0` pass, exit `1` fail, exit `2` duplicate rejection, and `analyze.py` 4-CSV output) + `test_phase_c_pure_native_engine` (`5/5` PASS in `27.670 s`): **23/23 PASS**.
+- Standalone Local Diagnostic Build, 4-Pack CLI Smoke & Live Installed Port `39421`:
+  * `dist/PlayAssistant.exe`: **10.41 MB** (`10,911,744 bytes`, SHA-256 `DA845319AB8D063F2B58B66F0799F8632F36E3CCE94DC44B544BA8E5B64F93AF`, `version = "4.8.21-native"`).
+  * `dist/PlayAssistant_Native_Setup.exe`: **6.25 MB** (`6,558,208 bytes`, SHA-256 `C0296016E80CC93428B67A9698DDB09902CFBCAF966AC7AAABFBF1D18AC4C3E0`).
+  * `dist/PlayAssistant_v4.8.21_Release.zip`: **12.40 MB** (`13,004,686 bytes`, SHA-256 `F31162204F6A8CE3D32A334080EAE5759DFB6683512A06636F771A55AEAD3B6C`).
   * 4-Pack CLI Smoke Tests: `hunger(0)`, `tarkov(0)`, `tactical_fps(0)`, `absent_game_pack(1)`.
-  * Live Silent Upgrade: `ExitCode=0` in `3,057 ms`; `GET /api/health` -> `4.8.21-native`; `GET /api/diagnostics/hud` -> `supported_modes=["full","off","capture_only","detect_only","render_static","render_only","compass_only"]`, `beacon_detect_enabled=true`, `polar_calibration_enabled=true`.
-NOT YET MEASURED IN LIVE GAMEPLAY (Ready for User 4-Way CapFrameX A/B Run):
-- Live HUNGER DX12 `CapFrameX` / `PresentMon` A/B comparison across `off`, `capture_only` (`dxgi_duplication` vs `dxgi_duplication_hold` vs `gdi_bitblt`), `render_static`, `render_only` (`dcomp_d3d11` vs `dcomp_layered` vs `gdi_layered`), and `detect_only`.
+  * Live Silent Upgrade (`%LOCALAPPDATA%\Programs\PlayAssistant\PlayAssistant.exe`): `ExitCode=0`; live `GET /api/diagnostics/hud` -> `hud_diag_mode="full"`, `diag_generation=1`, `diag_build_version="4.8.21-native"`, `capture_backend="dxgi_duplication"`, `compositor_backend="dcomp_d3d11"`; live `tools/record_hud.py --seconds 2 --port 39421` sampled and saved CSV cleanly.
+LIVE GAMEPLAY PERFORMANCE STATUS — **미검증 (UNVERIFIED IN LIVE GAMEPLAY)**:
+- Theoretical CPU reductions (`AVX2+FMA` + zero-alloc `CompassDetectorScratch`) and diagnostic isolation modes do NOT constitute proof of resolving the `90.19 -> 30.43 FPS` (`P99 13.77 -> 156.27 ms`) drop in HUNGER DX12.
+- Live gameplay verification requires running the step-by-step CapFrameX A/B matrix (`top_hud_off`, `capture_only` [DXGI vs DXGI-Hold vs GDI], `render_only` / `render_static`, `detect_only`) and passing `python tools/score_pairs.py off1.json on1.json off2.json on2.json off3.json on3.json` (`avg >= 95%`, `1% Low >= 90%`, `P99 extra <= 2 ms`, `>=50 ms extra <= 1`) with visible markers confirmed.
+
+v4.8.22-native — In-Game `M` Map Gathering & Resource Node Overlay (`Alt+G` Cycle, Zoom-Progressive Anti-Overlap Labels, Node Hover & MMB/Alt+T Compass Snap, `Alt+Shift+B` & Continuous `❖` Gathering Spot Placement, 2-Way Web Search Sync) (2026-12-29 KST)
+PASS: `--locked` Pure-Rust Release Suites (`82/82` PASS, `0` failures), Frontend ES Module Syntax & Python/C#/Phase C Suites (`23/23` PASS):
+- `cargo test --release --locked --manifest-path native_engine/Cargo.toml -p pa-app -p pa-capture -p pa-compositor -p pa-vision` + `pa-db`:
+  * `pa-app`: **15/15 PASS** (`0.33s`, including NEW `http_api::tests::test_ingame_map_nodes_presets_item_sync_cycle_and_gathering_bookmarks` verifying 0-clutter default, `herbs` preset filtering & bilingual suffix stripping, custom `item_ids` sync, full 6-step `Alt+G` `cycle_ingame_map_nodes` rotation, and permanent `gathering` `❖` `#2DD4BF` bookmark persistence).
+  * `pa-capture` (`2/2` PASS), `pa-compositor` (`3/3` PASS), `pa-vision` (`29/29` PASS), `pa-db` (`22/22` lib + `11/11` integration = `33/33` PASS).
+- `node --check` on `web_ui/{api.js,app.js,item_locations_ui.js,views/quests_map_view.js,settings_drawer.js}` & `python -m compileall -q -l . core build_tools tools`: **PASS**.
+- `test_native_sidecar_engine` (`4/4` PASS — zero game-domain strings across all `.rs` files) + `test_v480_i18n_port_and_feedback` (`14/14` PASS — `.NET csc.exe` `4.8.22` `--self-test`, locked-binary uninstaller retry, `score_pairs.py`/`analyze.py`) + `test_phase_c_pure_native_engine` (`5/5` PASS in `16.533 s`): **23/23 PASS**.
+- Standalone Packaging, 4-Pack CLI Smoke & Live Installed Port `39421`:
+  * `dist/PlayAssistant.exe`: **10.50 MB** (`11,005,440 bytes`, SHA-256 `7EC2568349330205F695C5E5205E59571B272534F47D0824F887F96812B96607`, `version = "4.8.22-native"`).
+  * `dist/PlayAssistant_Native_Setup.exe`: **6.30 MB** (`6,602,240 bytes`, SHA-256 `3C19310B1009E8A324D049696533A030119F2A04B0E55055F88542B8F4738142`).
+  * `dist/PlayAssistant_v4.8.22_Release.zip`: **12.49 MB** (`13,092,704 bytes`, SHA-256 `E7C6926DBFA65D1AA4022B63548540A13710BD95D721294B5D445E3A6C8BD0BB`).
+  * 4-Pack CLI Smoke Tests: `hunger(0)`, `tarkov(0)`, `tactical_fps(0)`, `absent_game_pack(1)`.
+  * Live Silent Upgrade on `127.0.0.1:39421`: `ExitCode=0`; `GET /api/health` -> `4.8.22-native`; `GET /api/maps/ingame-nodes?map_id=sarlat_farm` -> `ok=true`, `summary_ko="숨김"`.
+LIVE GAMEPLAY STATUS:
+- In-game `M` map node rendering & 3D Top Compass HUD live FPS remain subject to in-game HUNGER verification (**실게임 FPS 미검증**; Note: `map_pins` renders strictly when `M` map is open and stays `SW_HIDE` with `0` CPU/GPU cost during 3D combat).
+
+v4.8.23-native — Top HUD `render_only` Frame-Drop Root-Cause Fix: Zero-D3D11/Zero-DComp `GdiSpritePoolLayer` (`BeginDeferWindowPos` 0-Upload Motion) Default, `DXGI BeforeNextAcquire` (`dxgi_duplication_hold`) Default Promotion, Zero-Background `PA_OverlayWindowCls` (`dcomp_layered` `LWA_ALPHA`), & `MsgWaitForMultipleObjectsEx` UI Thread (2026-12-29 KST)
+EMPIRICAL ISOLATION FROM LIVE `v4.8.22-native` HUNGER DX12 TESTS (`PlayAssistant-4.8.22-HUD.html` + 3-Way `/api/diagnostics/hud` Snapshots):
+- 60s baseline (`close-program.json` `93.03 FPS`, `off-hud.json` `93.20 FPS` / `P99 13.40ms` / `>=50ms: 0`) vs `on-hud.json` (`23.10 FPS`, stationary `0..20s` `14.34 FPS` / `P99 335.94ms`, while RX 9060 XT remained at `97.62%` load / `168.83 W` under `HAGS: Disabled`, `Adrenalin 26.12.1`, `PresentMode=4 Composed: Flip`).
+- Live Test 1 (`capture_only` + `dxgi_duplication_hold`): NO perceived frame drop (`859` attempts, `427` fresh, `capture p50=162us, p99=741us`, `compass_visible=false`).
+- Live Test 2 (`capture_only` + `dxgi_duplication` immediate release): brief startup hitch only, NO ongoing frame drop (`1684` attempts, `1215` fresh, `capture p50=238us, p99=1401us`, `compass_visible=false`).
+- Live Test 3 (`render_only` + `dcomp_sprite`): SEVERE perceived frame drop despite `0` screen captures, `0` vision detections, `render p50=6us`, and `submit p50=52us`, isolating the bottleneck to the second hardware `ID3D11Device` + `IDCompositionDevice` visual tree (`WS_EX_NOREDIRECTIONBITMAP` + `"STATIC"` class) competing with 98%-GPU-saturated DX12 under non-HAGS WDDM.
+PASS: `--locked` Pure-Rust Release Suites (`83/83` PASS, `0` failures, `0` compiler warnings), Frontend ES Module Syntax, Archive Verification & Python/C#/Phase C Suites (`23/23` PASS):
+- `cargo test --release --locked --manifest-path native_engine/Cargo.toml`:
+  * `pa-app`: **15/15 PASS** (`0.27s`), `pa-capture`: **3/3 PASS** (`0.16s`, including NEW `dxgi_auto_default_uses_before_next_acquire_and_preserves_immediate_option`), `pa-compositor`: **3/3 PASS** (`0.26s` unit + `0.17s` bench, including NEW `test_auto_gdi_sprite_pool_zero_upload_motion_and_dcomp_modes` verifying `dcomp.is_none()` in `Auto`, `3` uploads + `59` zero-upload `DeferWindowPos` moves across `60` frames, `WDA_NONE(0)`, `WS_EX_LAYERED | WS_EX_TRANSPARENT` `WindowFromPoint` bypass, warm re-show `0` re-uploads, `gdi_single` 0-upload translation, `dcomp_layered` `SetLayeredWindowAttributes`, and desktop `GetPixel` moved-emerald readback), `pa-vision`: **29/29 PASS**, `pa-db`: **33/33 PASS** (`22` lib + `11` integration).
+- `node --check web_ui/settings_drawer.js` & `python -m compileall -q -l . core build_tools tools`: **PASS**.
+- `verify.py` (`907/907` mapped, `0` held) & `verify_planner.py` (`65` quests / `136` requirements): **PASS**.
+- `test_native_sidecar_engine` (`4/4` PASS — zero game-domain strings across all `.rs` files) + `test_v480_i18n_port_and_feedback` (`14/14` PASS — `.NET csc.exe` `4.8.23` `--self-test`, uninstaller retry, `score_pairs.py`/`analyze.py`) + `test_phase_c_pure_native_engine` (`5/5` PASS in `15.532 s`): **23/23 PASS**.
+- Standalone Packaging, 4-Pack CLI Smoke & Live Installed Port `39421`:
+  * `dist/PlayAssistant.exe`: **10.52 MB** (`11,029,504 bytes`, SHA-256 `61BA4C49FDEDF8F9A61C52F39C15C80AD218BAD61555CFBE6834D5494727974F`, `version = "4.8.23-native"`).
+  * `dist/PlayAssistant_Native_Setup.exe`: **6.31 MB** (`6,612,992 bytes`, SHA-256 `7B9F07EFEB1BACEE79F81453ED6C12AA773B0724A4C2418B13865362EDA3F226`).
+  * `dist/PlayAssistant_v4.8.23_Release.zip`: **12.51 MB** (`13,113,736 bytes`, SHA-256 `6ABAA903BCBF31AEB785E617B572ACF359DFB9FEB6B62EA04C3F9AD6B5DCB76F`).
+  * 4-Pack CLI Smoke Tests: `hunger(0)`, `tarkov(0)`, `tactical_fps(0)`, `absent_game_pack(1)`.
+  * Live Silent Upgrade on `127.0.0.1:39421`: `ExitCode=0` (`PID=23672`); `GET /api/health` -> `4.8.23-native`; `GET /api/settings/overlay` -> `compositor_backend="auto"`, `capture_backend="auto"`.
+LIVE GAMEPLAY PERFORMANCE STATUS — **미검증 (UNVERIFIED IN LIVE GAMEPLAY UNTIL CAPFRAMEX RE-MEASUREMENT)**:
+- Live HUNGER DX12 verification of `v4.8.23-native` (`render_only` and `full` 3-pair `score_pairs.py`: `avg >= 95%`, `1% Low >= 90%`, `P99 extra <= 2ms`, `>=50ms extra <= 1`) must be confirmed in live gameplay before declaring the HUD frame drop resolved.
+
+v4.8.24-native — Declarative 3-Tier Currency Math (`100동 = 1실`, `100실 = 1금`) & Per-Denomination Coin Color Rendering Across In-Game Overlay and Web Companion UI (`ko`/`en`/`zh`/`ja`) (2026-12-30 KST)
+PASS: `--locked` Pure-Rust Release Suites (`84/84` PASS, `0` failures), Archive Verification (`907/907` & `65/136`), & Python/C#/Phase C Suites (`28/28` PASS):
+- `cargo test --release --locked --manifest-path native_engine/Cargo.toml`:
+  * `pa-db`: **33/33 PASS** (`22` lib + `11` integration, including expanded `test_four_language_badges_hover_verdicts_and_currency_option_a` verifying `0 -> 0동`, `85 -> 85동`, `100 -> 1실`, `120 -> 1실 20동`, `1250 -> 12실 50동`, `10000 -> 1금`, `10005 -> 1금 5동`, `10500 -> 1금 5실`, `12345 -> 1금 23실 45동`, `-250 -> -2실 50동`, 4-language `1g 23s 45c` / `1金 23银 45铜` / `1金 23銀 45銅`, non-currency boundary guards [`0 slots`, `100ms`, `MP5s`, `제1실습실`, `1금고`, `1金庫`], natural-language AI prompt parsing [`18실 -> 1800`, `1금 50실 25동 -> 15025`], and non-tiered Tarkov `1,250₽` preservation).
+  * `pa-compositor`: **4/4 PASS** (`1` unit + `3` bench, including NEW `multi_span_outlined_text_preserves_distinct_segment_colors` verifying 2-pass unified dark outline + pixel-distinct `#FFD24D` Gold / `#DCE6F2` Silver / `#E08B58` Copper rendering), `pa-app`: **15/15 PASS**, `pa-capture`: **3/3 PASS**, `pa-vision`: **29/29 PASS**.
+- `python -m compileall -q -l .`, `verify.py` (`907/907` mapped, `0` held), `verify_planner.py` (`65` quests / `136` requirements): **PASS**.
+- `test_core_game_spec` (`5/5` PASS), `test_v200_multigame_hub_json_data_and_safety` (`4/4` PASS — Tarkov `650,000₽` & Tactical FPS `10,000 Cr` untouched), `test_v480_i18n_port_and_feedback` (`10/10` PASS — `.NET csc.exe` `4.8.24` `--self-test`), `test_native_sidecar_engine` (`4/4` PASS — zero game-domain strings across all `.rs` files), `test_phase_c_pure_native_engine` (`5/5` PASS in `9.950 s`): **28/28 PASS**.
+- Standalone Packaging, 4-Pack CLI Smoke & Live Installed Port `39421`:
+  * `dist/PlayAssistant.exe`: **10.57 MB** (`11,081,728 bytes`, SHA-256 `53E37FDE37E135D7A9E8E1C61F48E14DE0EB69FAA5D9154683CAC27510A1B534`, `version = "4.8.24-native"`).
+  * `dist/PlayAssistant_Native_Setup.exe`: **6.33 MB** (`6,632,448 bytes`, SHA-256 `0BBC882956B3C8A13288C25E69E4F60ABC15A1B4EAEB40849818C689269B0A7D`).
+  * `dist/PlayAssistant_v4.8.24_Release.zip`: **12.54 MB** (`13,153,664 bytes`, SHA-256 `8AD173CBC0AA6885BEC8BAD8A0FEF42D708B03A2397B606C4A49F259A6CE0DBB`).
+  * 4-Pack CLI Smoke Tests: `hunger(0)`, `tarkov(0)`, `tactical_fps(0)`, `absent_game_pack(1)`.
+  * Live Silent Upgrade on `127.0.0.1:39421` (`PID=9480`): `GET /api/health` -> `4.8.24-native`, `currency.tiered_display=true`, `tiers=3`; `GET /api/items` verified live tiered output (`36 -> 36동 / 칸당 7실 20동`, `1966 -> 19실 66동`).
+
+v4.8.25-native — HUNGER Companion (`EA 1.0 52423`) 61 Boss Run Locations (Surface + `z=4` Multi-Floor Dungeons) & 5 Boss Loot Trophies Across In-Game `M` Map (`Alt+G`) and Web Companion UI (`[💀 보스런]`) (2026-12-30 KST)
+PASS: `--locked` Pure-Rust Release Suites (`84/84` PASS, `0` failures), Seed Integrity, Archive Verification (`907/907` & `65/136`), & Python/C#/Phase C Suites (`28/28` PASS):
+- Seed & Coordinate Verification (`tools/sync_dungeon_maps.py`, `games/hunger/data/dungeon_maps.json`, `games/hunger/data/item_locations.json`):
+  * Cross-verified HUNGER Companion `/ko/bestiary` (`"3개 맵에 출현 지점 61곳"`) and `/api/maps/{1,2,3}/points?lang=ko`: exact **61** deduplicated `boss_spawn` spots (`sarlat_farm`: `23` [`14` surface + `1` `undercroft-upper` + `8` `undercroft-middle`], `jacques_bridge`: `19` [`14` surface + `5` `jacques-folly-main`], `sombre_forest`: `19` [`13` surface + `4` `the-pit-upper` + `2` `the-pit-lower`]), all `0.0 <= nx, ny <= 1.0`, all 6 underground floors preserved at `zoom: 4` (`104` tiles).
+  * Enriched `item_locations.json` with `+15` `boss_spawn:miniboss` drop sources (`ID_Trophy_Brute`, `ID_Trophy_Biter`, `ID_Trophy_Brute_Elite`, `ID_Trophy_Biter_Elite`, `ID_Rec_C_Club_Rare01` across 3 maps) and `+61` spawn points.
+- `cargo test --release --locked --manifest-path native_engine/Cargo.toml`:
+  * `pa-app`: **15/15 PASS** (including updated 7-step `Alt+G` `cycle_ingame_map_nodes` rotation verifying `부족 재료 -> 보스 스폰 -> 약초·향신료 -> 광석·채광 -> 섬유·화약·기계 -> 열쇠·금고 -> 숨김`).
+  * `pa-db`: **33/33 PASS** (`22` lib + `11` `v430_audit_regression` integration, including `v451_dungeon_tile_proxy_allowlist_and_z4_highres` `zoom == 4` and `multi_floor_dungeon_maps_key_spawns_and_container_joined_spawns` `total_boss_spawns == 61`).
+  * `pa-capture`: **3/3 PASS**, `pa-compositor`: **4/4 PASS**, `pa-vision`: **29/29 PASS**.
+- `python -m compileall -q -l .`, `verify.py` (`907/907` mapped, `0` held), `verify_planner.py` (`65` quests / `136` requirements): **PASS**.
+- `test_core_game_spec` (`5/5` PASS), `test_v200_multigame_hub_json_data_and_safety` (`4/4` PASS), `test_v480_i18n_port_and_feedback` (`10/10` PASS — `.NET csc.exe` `4.8.25` `--self-test`), `test_native_sidecar_engine` (`4/4` PASS — zero game-domain strings across all `.rs` files), `test_phase_c_pure_native_engine` (`5/5` PASS in `9.261 s`): **28/28 PASS**.
+- Standalone Packaging, 4-Pack CLI Smoke & Live Installed Port `39421`:
+  * `dist/PlayAssistant.exe`: **10.60 MB** (`11,115,520 bytes`, SHA-256 `23A0C56D03B5252939575BC7EBA9A267D3C5FE08A01A1A749E7C635A30F1A8A4`, `version = "4.8.25-native"`).
+  * `dist/PlayAssistant_Native_Setup.exe`: **6.35 MB** (`6,662,656 bytes`, SHA-256 `DD184B6884C6AF893FCA553216D968DE62B26B8167A8508F2A842D9E946983DB`).
+  * `dist/PlayAssistant_v4.8.25_Release.zip`: **12.60 MB** (`13,213,613 bytes`, SHA-256 `8652002C215431F1285272A8DAB9576A22BB1ED8066A81F067A3D54D2499EA92`).
+  * 4-Pack CLI Smoke Tests: `hunger(0)`, `tarkov(0)`, `tactical_fps(0)`, `absent_game_pack(1)`.
+  * Live Silent Upgrade on `127.0.0.1:39421` (`PID=14184`, existing personal profile `active_profile_id=2` preserved): `GET /api/health` -> `4.8.25-native`; `GET /api/maps/{sarlat_farm,jacques_bridge,sombre_forest}/pins` -> `23 + 19 + 19 = 61` `boss_spawn` pins; `POST /api/maps/ingame-nodes` (`presets: ["bosses"]`) -> `summary_ko="보스 스폰"`, `node_count=23` (`14` `#FF5A6E` surface + `9` `#E879F9` underground), cleanly restored to `숨김`; all 5 boss loot items (`야수의 발`, `침흘리개의 턱`, `역청피부의 발`, `창백한 귀부인의 눈`, `야수의 대퇴골 - 곤봉`) verified live across all `61` spots via non-destructive SQLite auto-upgrade.
+LIVE GAMEPLAY STATUS:
+- Static map pin projection & 60 FPS Top Compass HUD live FPS remain subject to in-game HUNGER verification (**실게임 FPS 미검증**; `map_pins` renders strictly while `M` map is open with `0` CPU/GPU cost during 3D combat).
+
+v4.8.26-native — HUNGER Companion ∪ MetaForge Unified Tactical Map Pins (`1,187` Zero-Duplicate Pins Across Surface + `z=4` Dungeons: `38` Extractions, `50` Player Spawns, `78` Locked Doors, `161` Key-Locked Vaults/Chests, `341` Loose Loot/Recipes [76 Named World Items Linked to Item Search], `180` Hazard Traps, `136` Breakable Shortcuts, & MetaForge-Exclusive Campfires/Ladders/Extractor's Caches) (2026-12-30 KST)
+PASS: `--locked` Pure-Rust Release Suites (`84/84` PASS, `0` failures), Unified Seed Audit (`0` duplicates, `zoom == 4`), & Python/C#/Phase C Suites (`28/28` PASS):
+- Unified Multi-Source Seed Verification (`tools/sync_dungeon_maps.py --offline-only`, `games/hunger/data/dungeon_maps.json` [`687,564 bytes`], `games/hunger/data/item_locations.json`):
+  * Verified **1,187** deduplicated tactical pins across 3 maps & 7 floors (`0.0 <= nx, ny <= 1.0`, `0` `ai-spawn`, `0` `sound-trap`):
+    - `extraction`: **38** (`11 + 14 + 13` dirigible extractions with Korean names)
+    - `player_spawn`: **50** (`18 + 16 + 16` raid start spawns)
+    - `locked_door`: **72** + `entrance` **12** (`6` unique × 2 floors) = **78** key-gated doors (strictly excluding unlocked `Powder Locker` false matches)
+    - `locked_chest`: **158** + `vault` **3** = **161** strictly verified key-locked containers (`Gold Key` / `Silver Key` / `Bronze Key` / dungeon keys; unlocked `Large Strongbox Unlocked` / `Reinforced Armour Chest` kept in `dungeon_loot`: **89**)
+    - `key_spawn`: **20**, `boss_spawn`: **61**
+    - `loose_loot`: **341** (`322` Companion + **19 MetaForge-exclusive** world loose spawns), plus `+84` `source_kind="loose"` drop sources (`76` unique named recipes/weapons/reliquaries/keys across `99` world points) in `item_locations.json`
+    - `trap`: **180** (`21 + 65 + 94` explosive/bleed/poison hazard traps, including `2` MetaForge-exclusive)
+    - `breakable`: **136** (`63 + 52 + 21` surface + dungeon bridges/walls/well-covers/windows), `station`: **6** (MetaForge-exclusive `Smoldering campfire`), `traversal`: **7** (lifts + MetaForge-exclusive surface ladder), `dungeon_quest`: **14** (including MetaForge-exclusive `"Extractor's Cache"` across all 3 maps)
+- `cargo test --release --locked --manifest-path native_engine/Cargo.toml`:
+  * `pa-app`: **15/15 PASS** (including expanded 10-step `Alt+G` `cycle_ingame_map_nodes` rotation test).
+  * `pa-db`: **33/33 PASS** (`22` lib + `11` `v430_audit_regression` integration, asserting `total_extractions == 38`, `total_player_spawns == 50`, `total_locked_doors >= 72`, `total_locked_chests >= 158`, `total_loose_loot >= 340`, `total_traps >= 180`, `total_breakables >= 130`, `total_stations >= 6`, and world `loose` item spawn resolution).
+  * `pa-capture`: **3/3 PASS**, `pa-compositor`: **4/4 PASS**, `pa-vision`: **29/29 PASS**.
+- `python -m compileall -q -l . core build_tools tools` + `test_core_game_spec` (`5/5`) + `test_v200_multigame_hub_json_data_and_safety` (`4/4`) + `test_v480_i18n_port_and_feedback` (`10/10` — `.NET csc.exe` `4.8.26` `--self-test`) + `test_native_sidecar_engine` (`4/4` — zero game-domain strings across all `.rs` files) + `test_phase_c_pure_native_engine` (`5/5` in `9.365 s`): **28/28 PASS**.
+- Standalone Packaging, 4-Pack CLI Smoke & Live Installed Port `39421`:
+  * `dist/PlayAssistant.exe`: **10.65 MB** (`11,167,232 bytes`, SHA-256 `977C0C776357041D00EF386A072014CF4E7C953314A2F2A056650D2D39EDE935`, `version = "4.8.26-native"`).
+  * `dist/PlayAssistant_Native_Setup.exe`: **6.39 MB** (`6,702,592 bytes`, SHA-256 `91537C23252FC1381677A4FAD14BE959001240FE7D2EC10DDB93C238A3D26B07`).
+  * `dist/PlayAssistant_v4.8.26_Release.zip`: **12.68 MB** (`13,294,009 bytes`, SHA-256 `82385DC78886FD2DD0CA86C069ED65CB88675881C4AA10FD94315AB593E0A53A`).
+  * 4-Pack CLI Smoke Tests: `hunger(0)`, `tarkov(0)`, `tactical_fps(0)`, `absent_game_pack(1)`.
+  * Live Silent Upgrade on `127.0.0.1:39421` (`PID=7860`, existing personal profile `active_profile_id=2` preserved): `GET /api/health` -> `4.8.26-native`; live `/api/maps/*/pins` verified `1,187` tactical pins; live `POST /api/maps/ingame-nodes` verified all 5 new presets (`extracts_spawns`, `keys_vaults`, `loose_recipes`, `traps`, `breakables`) and restored cleanly to `숨김 (0)`; live auto-upgraded SQLite DB resolved named world loose spawns (`ID_Weap_Rifle_Legendary01`, `ID_Rec_Apple_Common01`, `ID_Weap_2HMelee_Legendary02`, `ID_Legendary_JewelleryBox_Gold`, `ID_Weap_Pistol_Legendary01`).
+LIVE GAMEPLAY STATUS:
+- Static `M` map pin projection & 60 FPS Top Compass HUD live FPS remain subject to in-game HUNGER verification (**실게임 FPS 미검증**; `map_pins` renders strictly while `M` map is open with `0` CPU/GPU cost during 3D combat).
+
+v4.8.27-native — Exhaustive Pixel-Level Map Pin & Tile Alignment Audit Across All 3 Expedition Maps & 6 Underground Floors (`0.00px` 2D NCC Crop Registration · Northern `jacques-folly-main` Negative-`ty` `z=4` Tiles & 46 Northern Pins/Gathering Restored · `The Pit` Open-Air Crater vs Underground Tunnel Floor Separation · `38` Dirigible Extractions `0.001m` Max Error · `202` Quest Pins `0` `>2m` Objective Drift · Web `object-fit: cover` Edge Clipping Fix · Non-Destructive Live DB `HA_ItemSpawnPoint` Refresh) (2026-12-30 KST)
+PASS: `--locked` Pure-Rust Release Suites (`85/85` PASS, `0` failures), 9-Plate Visual `z=4` Composite Inspection, Archive Verification (`907/907` & `65/136`), & Python/C#/Phase C Suites (`28/28` PASS):
+- Sub-Pixel Image Registration & Multi-Dataset Pin Audit (`tools/{sync_dungeon_maps.py,sync_companion_item_locations.py,audit_and_fix_map_guides.py}`, `games/hunger/data/{dungeon_maps.json,item_locations.json,map_guides.json}`):
+  * 89-patch 2D NCC registration between bundled cropped reference maps (`1021×995`, `1020×1006`, `1023×999`) and HUNGER Companion / MetaForge `4096×4096` square canvases established exact integer crop windows (`sarlat_farm: [12, 16, 4084, 3980]`, `jacques_bridge: [8, 0, 4080, 4024]`, `sombre_forest: [4, 8, 4092, 3996]`, max residual **`0.00px`**), eliminating the `15~22m` (`15~20px`) upward drift near southern map regions and `±15m` horizontal edge clipping from `.map-canvas-img { object-fit: cover }`.
+  * Restored **8** northern negative-`ty` `z=4` dungeon tiles (`4/4_-2.webp .. 4/7_-1.webp`, bringing `jacques-folly-main` to `20` `z=4` tiles with `box_norm: [0.3091, -0.077, 0.485, 0.1685]`), **32** true negative-`ny` (`-0.068..0.0`) northern tactical pins (`Bloodbox`, `Bloodrooms Key`, `Imperial Arsenal`, `Imperial Armoury`, `Iron Redeemer`, and 4 northern dungeon bosses), and **14** northern underground `gathering` nodes.
+  * Separated `sombre_forest` `The Pit` open-air crater camp (`dungeon_level="camp"`, `Z > +1750`, MetaForge `fidx = 0`) from underground `the-pit-upper` / `the-pit-lower` tunnels (`1,193` total tactical pins across 3 maps & 7 floors, visually verified across 9 rendered `z=4` composite plates).
+  * Calibrated all **38** `extraction_points` (`0.001m` max error vs UE5 `BP_RaidExtractionPoint_Dirigible_C`), verified/snapped all **202** `quest_map_pins` (`0` objective-backed pins with `> 2.0m` error, `0` farm/kill pins `> 20m` from real UE5 actors, `0` averaged empty-forest midpoints; added all missing multi-step/multi-room pins including `A Lucid Dream` on Sarlat & all 6 Jacques Folly samples, `Signs Of Life`, `Eat The Messenger` steps 1 & 2, `Seeing Clearly` cave entrance, `Sleeping Eye Mill` 2nd clue, `A Gift For The Giver` red ribbon, `The Preserves of Old` south trigger, `The Hidden Cache` rifle & munition caches, `The Shako` Etienne interior, `The Hide` & `Clearing the Ravine` ravine spots, `Ink In The Ashes` 2nd buildings, `Mushroom Hunting`, and `The Names on the Wall`), and calibrated **7,730** `item_locations.json` spawn points (`711` underground floor-tagged, `0` out of `[0.0, 1.0]`).
+- `cargo test --release --locked --manifest-path native_engine/Cargo.toml`:
+  * `pa-app`: **15/15 PASS** (including `test_v4816_zero_false_matches_across_all_bundled_map_beacons_at_uncalibrated_1250m_scale` on all 38 calibrated extraction beacons).
+  * `pa-db`: **34/34 PASS** (`22` lib + `12` `v430_audit_regression` integration, including `v451_dungeon_tile_proxy_allowlist_and_z4_highres` on negative `ty = -2` and new `v4827_crop_calibration_negative_y_dungeon_and_nondestructive_spawn_refresh`).
+  * `pa-capture`: **3/3 PASS**, `pa-compositor`: **4/4 PASS**, `pa-vision`: **29/29 PASS**.
+- `python -m compileall -q -l . core build_tools tools`, `verify.py` (`907/907` mapped, `0` held), `verify_planner.py` (`65` quests / `136` requirements), `test_core_game_spec` (`5/5`), `test_v200_multigame_hub_json_data_and_safety` (`4/4`), `test_v480_i18n_port_and_feedback` (`10/10` — `.NET csc.exe` `4.8.27` `--self-test`), `test_native_sidecar_engine` (`4/4` — zero game-domain strings across all `.rs` files), `test_phase_c_pure_native_engine` (`5/5` in `9.285 s`): **28/28 PASS**.
+- Standalone Packaging, 4-Pack CLI Smoke & Live Installed Port `39421`:
+  * `dist/PlayAssistant.exe`: **10.67 MB** (`11,189,760 bytes`, SHA-256 `79271CD2112EA3DD52092F7B26203C1D3DC6BBA4BA0616D2D39D500FF788C830`, `version = "4.8.27-native"`).
+  * `dist/PlayAssistant_Native_Setup.exe`: **6.41 MB** (`6,722,048 bytes`, SHA-256 `08CCED1E37AB50DE755D45DAD77FB08D49801653A0BF37870C5B0170E2DA7F9A`).
+  * `dist/PlayAssistant_v4.8.27_Release.zip`: **12.71 MB** (`13,331,673 bytes`, SHA-256 `DA56F691334EC35AEA941F6EC1A9771D202321EA8E6320086ACBD8454F67040D`).
+  * 4-Pack CLI Smoke Tests: `hunger(0)`, `tarkov(0)`, `tactical_fps(0)`, `absent_game_pack(1)`.
+  * Live Detached Upgrade on `127.0.0.1:39421` (`PID=13068`, existing personal `profiles=2` [`active_profile_id=2`], `HA_StashInventory=163`, `HA_UserQuestProgress=64` 100% preserved): `GET /api/health` -> `4.8.27-native`; `GET /api/maps/*/pins` -> `1,193` calibrated tactical pins (`32` negative-`ny` pins & `20` `z=4` tiles on `jacques-folly-main`); `GET /api/maps/jacques_bridge/floors/jacques-folly-main/tile/4/5_-1.webp` -> `200 OK` (`14,404 bytes`); live `hunger.sqlite3` `HA_ItemSpawnPoint` auto-migrated (`7,710` points, `691` underground-tagged, `14` northern Jacques Folly gathering nodes restored).
+LIVE GAMEPLAY STATUS:
+- Static `M` map pin projection & 60 FPS Top Compass HUD live FPS remain subject to in-game HUNGER verification (**실게임 FPS 미검증**; `map_pins` renders strictly while `M` map is open with `0` CPU/GPU cost during 3D combat).
+
+v4.8.28-native — Pre-Release Full-Engine Deep Audit, Hot-Path Bottleneck Elimination, Top Compass HUD Extraction-Beacon Math & 1-Euro Sensitivity Overhaul, Cross-Feature State-Machine Anti-Deadlock Fixes, Quest Chain DAG/Pin/Reset Fixes, Declarative Chateau 5-Trader Reputation (`Rank I..V` `×1.00..×1.20` + `80%~120%` Cycle Roll) Pricing Engine, & 100% 4-Language (`KO/EN/ZH-CN/JA`) Parity (2026-12-30 KST)
+PASS: Pure-Rust Release Suites (`87/87` PASS, `0` failures, `0` compiler warnings), Archive Verification (`907/907` & `65/136`), & Python/C#/JS-Balance/Phase-C Suites (`29/29` PASS):
+- `cargo test --release --manifest-path native_engine/Cargo.toml`:
+  * `pa-app`: **16/16 PASS** (`0.17s` — including `test_v4828_compass_one_euro_filter_stationary_hold_and_fast_flick_tracking`, `test_v4816_lateral_walk_never_fabricates_camera_rotation_and_tracks_20m_east_move`, `test_v4816_no_1beacon_scale_poison_multi_sample_3beacon_cal_jump_quarantine_and_raid_reset`, `test_v4816_zero_false_matches_across_all_bundled_map_beacons_at_uncalibrated_1250m_scale`, `test_player_pos_time_expiry_and_four_cardinal_bearings` [`2700s` TTL]).
+  * `pa-db`: **35/35 PASS** (`23` lib + `12` `v430_audit_regression` integration — including `test_v4828_quest_dag_reset_dedup_and_trader_reputation_pricing` and `paged_items_offset_correctness_and_5001_item_latency_benchmark` `< 15ms` via `Arc<EvalSharedContext>` + pre-parsed `CatalogItem.parsed_quests`).
+  * `pa-capture`: **3/3 PASS** (`dxgi_auto_default_uses_before_next_acquire_and_preserves_immediate_option`, latest-slot `[last_written, prev_1, prev_2]` probe order).
+  * `pa-compositor`: **4/4 PASS** (`0`-alloc `GlyphMaskCache` 50% LRU eviction + `GdiSpritePoolLayer` zero-upload motion).
+  * `pa-vision`: **29/29 PASS** (`26` lib + `3` `v430_hud_vision_bench` — including `CANON_PX_PER_DEG = 2.7718` 288-angle sweep, `356M` extraction beacon de-occlusion, and `quest_scan_catalog_deduplicates_english_item_tags_to_canonical_korean_quest_id`).
+- Python / C# / JS Balance / Archive / Phase C Standalone Verification:
+  * `python -m compileall -q -l . core build_tools tools`: **PASS**.
+  * `verify.py`: **PASS** (`907` items / `11,398` strings per version / `907` mapped / `290` changed / `0` held).
+  * `verify_planner.py`: **PASS** (`65` quest labels / `136` requirements).
+  * `test_core_game_spec` (`5/5`), `test_v200_multigame_hub_json_data_and_safety` (`4/4`), `test_v480_i18n_port_and_feedback` (`10/10` — `.NET csc.exe` `4.8.28` `--self-test`), `test_native_sidecar_engine` (`4/4` — **0** game-domain strings across all `.rs` files), `test_web_ui_js_modules_balanced_and_endpoints_wired` (`1/1` — 100% bracket/template balance across all `web_ui/**/*.js` modules), `test_phase_c_pure_native_engine` (`5/5` in **`7.785 s`**, verifying clean 4-worker HTTP shutdown & multi-game hot-switch): **29/29 PASS**.
+- Standalone Packaging, 4-Pack CLI Smoke & Live Detached Upgrade on Port `39421`:
+  * `dist/PlayAssistant.exe`: **10.92 MB** (`version = "4.8.28-native"`, SHA-256 `94195E38073C4D8F5B9EE52C0A067F56FF7831E91192A7B002E8AAF125A6A625`).
+  * `dist/PlayAssistant_Native_Setup.exe`: **6.52 MB** (SHA-256 `EE29EECEAA2AEBC6BCF87C1F536ACF0314384CDD8C03790928C3D788DABAFC25`).
+  * `dist/PlayAssistant_v4.8.28_Release.zip`: **12.93 MB** (SHA-256 `57D0C49292D93A96BDF59D859850082F94E0D1BB28893A1DA6151E411D8DBFF2`).
+  * 4-Pack CLI Smoke Tests: `hunger(0)`, `tarkov(0)`, `tactical_fps(0)`, `absent_game_pack(1)`.
+  * Live Detached Upgrade on `127.0.0.1:39421` (`PID=17268`, existing personal DB `C:\Users\gasig\AppData\Local\HungerLocalAssistant\hunger.sqlite3` 100% preserved: `HA_UserProfile=2` [`active_profile_id=2`], `HA_StashInventory=163`, `HA_UserQuestProgress=65`, `HA_QuestChain=48`, `HA_QuestPrerequisite=47`, `learned_icons=453+23`):
+    - `GET /api/health` & `/api/preflight` -> `4.8.28-native`, `ok=true`.
+    - `GET /api/quests` -> `105` canonical quests, `68` with populated `requirements`, `2` strict story ancestors `inferred_completed=true`.
+    - `GET/POST /api/traders/reputation` -> `supported=true`, `5` Chateau traders (`엘루아즈`·`루이`·`피로`·`레이노`·`스위트 씨`), `5` ranks (`I..V`), `0.8..1.2` cycle roll; live round-trip `piro -> Rank IV (+15%)` updated `ID_Med_Ampoule_Rare` (`623동`) to `7실 16동 (피로 IV (+15%))` and restored cleanly to `Rank I (0%)`.
+LIVE GAMEPLAY STATUS (Automated Benchmarks vs Live Unmeasured Separation):
+- Automated unit/synthetic benchmarks, synthetic 288-angle & 1-Euro flick/stationary tests, and live loopback HTTP/SQLite upgrades are **VERIFIED**.
+- Live in-game CapFrameX / PresentMon FPS and live subjective 60 FPS Top Compass HUD tracking feel in HUNGER remain **실게임 미측정 (Pending live gameplay check)**.
+
+v4.8.29-native — Multi-Floor Route Math & Negative-Coord/Start-Floor Fix (`check_routes.py` `3/16 -> 16/16`), Squad Share (`PA-ROUTE:v1:`) & Temp Waypoint Floor/24-Cap Preservation, Transactional Boss Run Sync (Zero False Success), `1366x768` Map Visibility (`0px -> 442.22px`), Price Source Distinction, Offline Guide, & 4-Language (`KO / EN / ZH-CN / JA`) Zero-`ID_*` Localization (2026-12-31 KST)
+BASELINE PRESERVATION (Isolated Archive Before Candidate Rebuild; Live User App & Personal DB Untouched):
+- Git baseline commit: `8237332` (preserving all local `4.8.28` + `4.8.29` working tree changes).
+- Archived `4.8.28-native` `PlayAssistant.exe` SHA-256: `94195E38073C4D8F5B9EE52C0A067F56FF7831E91192A7B002E8AAF125A6A625`.
+- Archived `4.8.28-native` `PlayAssistant_v4.8.28_Release.zip` SHA-256: `57D0C49292D93A96BDF59D859850082F94E0D1BB28893A1DA6151E411D8DBFF2`.
+- Baseline defect reproduction via `check_routes.py` (both `--replay baseline_4828.json` and live isolated `--exe`): **3 / 16 PASS** (`R08`, `R13`, `R15` passed; `13` cases failed).
+
+PASS: Pure-Rust Release Suites (`88/88` PASS, `0` failures, `0` compiler warnings) & Python/C#/JS-Balance/Phase-C Suites (`38/38` PASS):
+- `cargo test --release --manifest-path native_engine/Cargo.toml`:
+  * `pa-app`: **17/17 PASS** (including `test_v4829_multifloor_route_contracts_and_transactional_ingame_nodes`: legacy `floor_index` compatibility, conflicting `floor_idx`/`floor_index` rejection, missing underground index rejection, underground `1<->3` `170m`/`1` transition, negative `ny=-0.06198` `0m`/`0` transitions, no-entrance fallback, single-floor map, `apply_to_hud=true` extract OFF=`2` vs ON=`3` + atomic rollback on invalid `25`-node request, `403` on map-unsupported pack, idempotent `set_preset`, and `PRAGMA query_only=ON` SQLite write-failure `500` with unchanged `db_revision` & `cycle_ingame_map_nodes` `Err`).
+  * `pa-capture`: **3/3 PASS** (`DXGI Hold` / `BeforeNextAcquire` default + latest-slot-first order preserved).
+  * `pa-compositor`: **4/4 PASS** (`GdiSpritePoolLayer` 3-marker fixed-label motion = `0` re-uploads, warm hide/re-show = `0` re-uploads, `0` submit failures).
+  * `pa-db`: **35/35 PASS** (`23` lib + `12` `v430_audit_regression`).
+  * `pa-vision`: **29/29 PASS** (`26` lib + `3` `v430_hud_vision_bench`).
+- Candidate Route Contract (`check_routes.py --exe dist/PlayAssistant_Public_v4.8.29/PlayAssistant.exe --expect 4.8.29-native`):
+  * **16 / 16 PASS** (`R01..R16` all PASS; `R07` same-coord entrance preserves both floors = `2` nodes, `1` transition, `85m`; `R09` underground negative-`ny` start=dest = `0m`, `0` transitions; `R10` underground->surface = `1` transition, `85m`; `R11, R12, R14, R16` rejected with HTTP `400` + `ok: false` + `error` + `applied_to_hud: false`).
+- Isolated Headless Edge Chromium Browser & HTTP Verification (`verify_v4829_candidate.py` — **ALL PASS**):
+  * Squad Share (`PA-ROUTE:v1:`) & Batch Caps: `0` rejected; `1, 19, 20, 21, 24` points roundtrip 100% count/order/Korean/emoji/negative-`ny`/underground `floor_id` (second import = `0` duplicates); `25` points rejected on both encode & decode with basket preserved; same-coord surface+underground = `2` points preserved; corrupt last item atomically rejected (`0` partial items); permanent bookmark batch `30` PASS, `31` & underground rejected (`400`, `0` rows written).
+  * Boss Run Fault Injection: normal ON->OFF `[true, false]`; injected HTTP `500`, HTTP `200 + ok:false`, HTTP `200` malformed JSON (triggered exactly `1` `GET /api/maps/ingame-nodes` recheck), and POST+GET timeout (`"저장 여부를 확인할 수 없습니다"`) all kept UI OFF, server `presets=[]`, and **`0` false success toasts**.
+  * Quest Material Names (`[data-qfilt="ALL"]`, all `<details>` expanded across `ko`, `en`, `zh`, `ja`): **`0` raw `ID_*` leaks** across all `92` rendered quest rows per language (`"묽은 벌꿀술 ×3"` in KO, `"Thin Mead ×3"` in EN, whitespace-only fallback -> `"Clean Water"`).
+  * Viewport Map Visibility (Jacques Bridge surface, scroll `0`, 100% zoom, `0` horizontal overflow across all 7 tested viewports):
+    - `1366x768`: `4.8.28` `0px` (`top=926.25px`) -> `4.8.29` **`442.22 CSS px`** (`top=325.78px`, `#map-controls-fold` auto-collapsed, manual expand persists across tab switches).
+    - `1920x1080`: `4.8.28` `420px` -> `4.8.29` **`420px`** (`#map-controls-fold` open by default; `~457px` with overlay scrollbar — 100% preserved).
+    - `1280x720` (`394.22px`), `1600x900` (`152px`), `2560x1440` (`849px`), `1920x1080 @ Win 125%` (`522px`), `1920x1080 @ Win 150%` (`394.22px`).
+  * Price Source, Underground Tile Banner & Guide: `ID_Med_Ampoule_Rare` Piro `I->IV->V->I` = `[623, 716, 748, 623]`; lower quote `650동` kept `716동` (`reputation_estimate`) + exposed `recorded_quote_price=650`; higher quote `790동` switched to `790동` (`recorded_quote`) + exposed `reputation_expected_price=716`; simulated offline dungeon tile error displayed `#map-tile-status-banner` + `#btn-retry-floor-tiles`; `사용설명서.txt` inside `PlayAssistant_v4.8.29_Release.zip` verified for optional `F4/Shift+F4` (`Live Bag First`).
+  * 32-Round Interleaved API Latency (`4.8.28` vs `4.8.29` on fresh 908-item DBs after 3 warmups):
+    - `GET /api/items?limit=180`: `4.95ms / P95 5.33ms (227.8 KB)` -> `6.45ms / P95 6.98ms (300.9 KB, +32.1% 4-lang+price_source fields; per-KB latency 21.7 -> 21.4 us/KB after hoisting 180x ui_language SQLite lookups)`.
+    - `GET /api/items/ID_Med_Ampoule_Rare`: `1.03ms / P95 1.23ms (6.5 KB)` -> `1.23ms / P95 1.42ms (6.9 KB)`.
+    - `GET /api/briefing`: `2.06ms / P95 2.23ms (1.44 KB)` -> `2.19ms / P95 2.47ms (1.53 KB)`.
+    - `GET /api/quests`: `3.51ms / P95 3.75ms (86.6 KB)` -> `6.05ms / P95 6.61ms (307.0 KB, 3.54x 4-lang payload; per-KB 40.5 -> 19.7 us/KB)`.
+    - `GET /api/maps/jacques_bridge/pins`: `6.53ms / P95 6.96ms (184.1 KB)` -> `11.70ms / P95 12.01ms (526.0 KB, 2.86x 4-lang tactical pins payload; per-KB 35.5 -> 22.2 us/KB)`.
+  * Multi-Game Switch & Legacy Migration: `HUNGER (908) -> Tarkov (3, maps=403) -> Tactical FPS (2, overlay_permitted=false, maps=403) -> HUNGER (908)` with `PRAGMA quick_check = ok` on all 3 DBs; 1-of-2 daily reset + undo PASS; `'가브로슈 가족'` 2-predecessor inference PASS; satisfied quest pin retained PASS; legacy DB `ux_preset="detailed"` & `compass_filter_mode="story"` preserved even in `--headless`.
+- Local Candidate Build Artifacts & SHA-256 Hashes (Live `%LOCALAPPDATA%` App & Personal DB Untouched; No External Upload):
+  * `dist/PlayAssistant.exe` & `dist/PlayAssistant_Public_v4.8.29/PlayAssistant.exe`: **11.52 MB**, SHA-256 `00BAA3DF3558D15009CB1049F5B89CD8D5BDA58D1AA6B999CC12719003949422`.
+  * `dist/PlayAssistant_Native_Setup.exe`: **6.98 MB**, SHA-256 `F82B85FD87A0386A5157DCFE191A75C9FEE51FD342BEFF6B7068CA6D15B910FB`.
+  * `dist/Uninstall_PlayAssistant.exe`: **0.05 MB**, SHA-256 `CFE8E52673C64D540FFFDA1DECAF9CE482229F952A6B00CE62405FF5AC196295`.
+  * `dist/PlayAssistant_v4.8.29_Release.zip`: **13.85 MB**, SHA-256 `BDCABEDF3F049226010FF802B3812A0495F355BC4B4F8320A3A8BD766B44C0A1`.
+  * 4-Pack CLI Smoke Tests: `hunger(0)`, `tarkov(0)`, `tactical_fps(0)`, `absent_game_pack(1)`.
+LIVE GAMEPLAY STATUS:
+- `check_frames.py` validator state transitions (`NUMBERS_ONLY_PASS`, `REVIEW_SPIKES`, `FAIL`, `INCOMPARABLE`, duplicate capture rejection) verified via `test_helpers.py`.
+- 60-second 3-pair CapFrameX live HUNGER captures (`captures/4.8.28` & `captures/4.8.29`) are not present on this PC -> Top Compass HUD live FPS comparison is explicitly recorded as **실게임 미검증**.
+
+
+v4.8.30-native — Build/Installer Identity (`release_build_id`) & Atomic Rollback, Transactional Trader Quote Verification (`check_quotes.py` `4/6 -> 6/6`), 5-Candidate Primary Waypoint Selection (`6th..25th`) & Surviving Primary Delete Preservation, Read-Only Cross-Map Floor Validation & Grapheme-Safe Share (`23/25 -> 25/25`), WIC WebP Dungeon Tile Decode Recovery, 6-Viewport Medium-Screen Map Visibility (`4/6 -> 6/6`), Dashboard Slim Queries, & Exhaustive 4-Language Zero-Leak Audit (2026-12-31 KST)
+BASELINE & HOST ISOLATION:
+- Frozen `4.8.29-native` Release ZIP (`dist/PlayAssistant_v4.8.29_Release.zip` preserved untouched): SHA-256 `BDCABEDF3F049226010FF802B3812A0495F355BC4B4F8320A3A8BD766B44C0A1`; `PlayAssistant.exe` (`12,079,104 B`): SHA-256 `00BAA3DF3558D15009CB1049F5B89CD8D5BDA58D1AA6B999CC12719003949422` (`check_routes.py 16/16`, `check_quotes.py 4/6`, `check_share 23/25`, `check_screen 4/6`).
+- Host installed `%LOCALAPPDATA%/Programs/PlayAssistant/PlayAssistant.exe` (`12,017,664 B`, SHA-256 `4FEF7969D6C52938DC2FB82E7B6FBAD06F05D73F62DDAF82E53976CFB43FD360`, `INSTALL_MANIFEST.json` = `4.8.28-native`, isolated temp copy `check_routes.py 3/16`) and personal `%LOCALAPPDATA%/HungerLocalAssistant/hunger.sqlite3` verified 100% untouched before and after all builds/tests. Live installer/uninstaller runs deferred strictly to dedicated VM.
+
+FINAL CANDIDATE ARTIFACTS (`release_build_id: 4.8.30-20261231T093720Z-8237332-1b1044e0`):
+- `dist/PlayAssistant_v4.8.30_Release.zip`: `14,713,926 B` (`14.03 MB`), SHA-256 `2E7E1C05F727F009562DE53D3370ECC157D47FF5AA28949BEDA0DBE24910019A`.
+- `dist/PlayAssistant.exe` & `dist/PlayAssistant_Public_v4.8.30/PlayAssistant.exe` & ZIP/Setup payload `PlayAssistant.exe`: `12,251,648 B` (`11.68 MB`), SHA-256 `28C07FCE4C01213B354A31303E9A3D678F4C762EBDCD6A5A0F093CD55EE6E08B`.
+- `dist/PlayAssistant_Native_Setup.exe` & ZIP `PlayAssistant_Native_Setup.exe`: `7,422,976 B` (`7.08 MB`), SHA-256 `C18BFDE610854727E18EECF793FE51C107AA52759880569A2A5A2C8D6D8A4352`.
+- Setup-embedded `Uninstall_PlayAssistant.exe`: `67,072 B` (`0.06 MB`), SHA-256 `662C2338A001035B5CDF905CAD7A78E5C477D96D89D2193348E9B42523ADE905`.
+- `release.py`: `checked_fields_match = true`, `setup_matches = true`, `manifest_verified = true`, `--no-setup` staging isolation verified (`NO_SETUP_ZIP_UNCHANGED = True`).
+
+PASS: Pure-Rust Release Suites (`91/91` PASS) & Python/C#/Phase-C Suites (`29/29` PASS) + 4-Pack CLI Smoke (`hunger=0, tarkov=0, tactical_fps=0, absent_game_pack=1`).
+PASS: `Gemini-4.8.30-kit` & Extended Verification (`run-approved-20261231-183933`):
+- `check_routes.py`: **16 / 16 PASS** (`R01..R16`, `R07=2 floors/85m`, `R09=0m`, `R13=24 stops`, `R14=>24 rejected`).
+- `check_quotes.py`: **6 / 6 PASS** (`write_650 -> 716 rep est`, `write_790 -> 790 recorded`, `invalid_zero -> 400`, `db_ABORT -> 500 + unchanged revision`, `db_IGNORE -> 500 + unchanged revision`, `recovery -> 999`) + extended UI fault injection (`200/ok:false`, lost response unsaved vs saved per-trader recheck, 3x rapid click dedup `postCount=1`, two traders `piro=812` & `eloise=910` persisted across restart, clean DB Piro `I->IV->V->I` = `[623, 716, 748, 623]`).
+- Boss Run Fault Injection: `HTTP 500`, `200/ok:false`, broken JSON, lost response, and SQLite `ABORT` trigger (`500` -> `200` recovery) all `0` false success toasts.
+- Primary Waypoints (`6..25`) & Cross-Map Share (`PA-ROUTE:v1:`): `24` stops + `1` extract = `25` stored, fixed `5` HUD candidates (`[1,2,3,4,primary]`), surviving primary `temp_id` preserved on non-primary delete, same-XY different-floor preserved, `check_share` **25 / 25 PASS** + boundary (`15/16/19/20`, ZWJ/skin-tone, `3x` idempotent re-share) **5 / 5 PASS**, live UI cross-map `wrong_map_floor` / `last_invalid` rejected & `valid_other` (`undercroft-lower`) accepted via read-only `/api/maps/sarlat_farm/floors` (`0` `/pins` calls, `active_map_id` unchanged).
+- Dungeon Corrupt Tile Recovery: server cache (`0-byte`, `qa-not-a-webp`, truncated WebP header -> `502` `Cache-Control: no-store` on HTML 200 upstream; `verified_tiles=1, existing_tile_files=4, corrupt_tiles=3`; prior valid file preserved on failed `?retry=1`; healed via `?retry=1` and persisted offline across restart) + 20-tile UI single-tile retry (`3/20` failed -> double-click retry issued exactly `3` `?retry=` requests -> `0` failed).
+- 6-Viewport Map Visibility & Multi-Scale: `1280x720` (`400.22px`), `1366x768` (`448.22px`), `1536x864` (`545px`), `1600x900` (`581px`), `1920x1080` (`478px >= 457px`), `2560x1440` (`872px >= 852px`), `scroll=0`, `fold_manual_preserved=true`, DPR `1.0/1.25/1.5` click accuracy & 4-lang `0` overflow PASS.
+- Legacy DB & Multi-Game Isolation: `Detailed` preset + active quests preserved, 4-lang `99` quests (`65` with requirements / `139` requirement rows, `0` `ID_*`, `0` qty mismatch), `9` predecessor inferences, single daily reset + undo, pre-turn-in pin kept, Live Bag First + Safe Pocket unscanned stash protection, and `HUNGER -> Tarkov -> Tactical FPS -> HUNGER` = `[908, 3, 2, 908]` (`403` on `/maps` when `maps: false`).
+- Exhaustive 4-Language Live API & DOM Audit (`audit_4lang_4830.json`): `en`, `zh`, `ja` API Hangul leaks = **`0`**, DOM Hangul leaks across all 5 views + Item/Settings drawers = **`0`**, `zh`/`ja` English fallbacks = **`0`**, raw `ID_*` leaks = **`0`**.
+
+PERFORMANCE EVIDENCE (`bench_api.py` & 3-Pair Alternating Isolated Desktop Mock HUD):
+- `bench_api.py` (`4.8.29` -> `4.8.30`, 64 interleaved samples/endpoint):
+  * `items?limit=180`: `4.526 / 15.264 ms (300,875 B)` -> `4.403 / 17.540 ms (300,875 B)`
+  * `quests`: `4.996 / 22.941 ms (307,039 B)` -> `3.473 / 24.481 ms (307,039 B)` (`?view=dashboard`: `1.893 / 18.693 ms`, `106,603 B`)
+  * `briefing`: `2.089 / 17.936 ms (1,531 B)` -> `0.672 / 11.329 ms (1,531 B)`
+  * `maps/jacques_bridge/pins`: `9.028 / 27.022 ms (525,973 B)` -> `7.816 / 29.484 ms (526,155 B)` (`?view=dashboard`: `6.836 / 19.685 ms`, `191,648 B`)
+  * `items/ID_Med_Ampoule_Rare`: mixed `0.939 / 19.095 ms` -> `0.989 / 22.665 ms`; standalone 100-run `0.640 / 12.059 ms` -> `0.684 / 12.428 ms (6,866 B)`
+  * `health`: `0.760 / 14.181 ms (4,566 B)` -> `0.760 / 12.973 ms (4,719 B)`
+- Isolated Desktop 3-Pair Alternating Mock HUD (`1920x1080`, `render_static` 2s + `render_only` 16s, `synthetic_3markers`, `gdi_sprite_pool`, `33ms`):
+  * Initial back-to-back run right after API tear-down (`run-approved-20261231-183933`, preserved): `REVIEW_MOCK` (`4.8.29` median `render_p99=273us, submit_p99=847us, frames=440, moves=431` vs `4.8.30` median `render_p99=301us [+10.25%], submit_p99=930us [+9.80%], frames=438, moves=429`, `uploads=9`, `failures=0`).
+  * Settled dedicated 3-pair alternating re-test (`run-mock-20261231-184450`, preserved): **`MOCK_ONLY_PASS`** (`4.8.29` runs `render_p99=281/286/292 [med 286us]`, `submit_p99=927/978/1126 [med 978us]`, `frames=444/446/444 [med 444]`, `moves=435/437/435 [med 435]` vs `4.8.30` runs `render_p99=294/280/273 [med 280us, -2.10%]`, `submit_p99=767/990/823 [med 823us, -15.85%]`, `frames=439/444/442 [med 442, -0.45%]`, `moves=430/435/433 [med 433, -0.46%]`, `uploads=9/9/9`, `failures=0/0/0`, `visible_ms=15958/15978/15991`).
+LIVE GAMEPLAY & VM INSTALL STATUS:
+- Dedicated VM live Setup install/upgrade/uninstall & registry verification: **전용 VM 미실행** (host PC install untouched; C# `--self-test` atomic rollback + `release.py` payload/manifest parity verified).
+- Live HUNGER 60s OFF/ON 3-pair CapFrameX comparison (`4.8.29` vs `4.8.30`, including 40~60s fast rotation & live 6th..25th pin visual check): **실게임 HUD 미검증 · 정식 배포 보류** (no mock numbers extrapolated to game FPS; no external upload performed).
+
+
+v4.8.31-native — Zero-Config Automatic Exclusion of 5 Essential Item Groups (Ammo, Healing, Armor/Repair Tools, All Quests incl. Dailies/Repeatables, All Crafting/Refining/Cosmetic Materials & Recipes + 0-Price Fail-Safe) from Low-Value Disposal & Bag-Swap Recommendations (2026-12-31 KST)
+FINAL CANDIDATE ARTIFACTS (`release_build_id: 4.8.31-20261231T101606Z-8237332-75425aeb`):
+- `dist/PlayAssistant_v4.8.31_Release.zip`: `14,734,683 B` (`14.05 MB`), SHA-256 `57B1EEA12DB089B320BA1E3860DBCD9C67FCC8B1AE17954DB0A94A8D9EA7E247`.
+- `dist/PlayAssistant.exe`: `12,284,416 B` (`11.72 MB`), SHA-256 `47C1F632EAABFC822B1F695255AAA13A64CF918058FFE2E0E4B139BF8DE0147E`.
+- `dist/PlayAssistant_Native_Setup.exe`: `7,433,216 B` (`7.09 MB`), SHA-256 `636D174D73B8220B1429EF281DE1E08C87E0E283908263D69AD389FCC64975AA`.
+- Host `%LOCALAPPDATA%/Programs/PlayAssistant/` and personal `%LOCALAPPDATA%/HungerLocalAssistant/hunger.sqlite3` untouched; no external upload performed.
+
+VERIFICATION SUMMARY:
+- PASS: 7-Crate Pure-Rust Release Suite (`92/92` PASS, including new `v4831_five_essential_groups_excluded_from_low_value_disposal_and_swap` validating 100% of 908 HUNGER items across `Ammunition`, `Medicine`, `ArmorPatches`, `Tools`, `Quest`, `Recipes`, `Herbal`, `Spice`, `Mechanisms`, unaccepted `[일간]`/`[주간]` repeatable quest items, unequipped-profession crafting/refining/cosmetic ingredients, and `0동` unverified-price items).
+- PASS: Python & C# Regression Suites (`37/37` PASS across `test_native_sidecar_engine` [`0` game-domain string leaks in `.rs`], `test_v480_i18n_port_and_feedback`, `test_stash_planner`, `test_v100_weapon_locker_growth_and_economy`, `test_v210_build_profiles_hub_footprint_and_raids`, `test_v250_dismiss_professions_and_cosmetics`) + `test_phase_c_pure_native_engine` (`5/5` PASS) + 4-Pack CLI Smoke (`hunger=0, tarkov=0, tactical_fps=0, absent_game_pack=1`).
+- PASS: Live packaged `dist/PlayAssistant.exe --headless` E2E verification across `ko`, `en`, `zh`, `ja` confirming `0` leaks of the 5 protected groups into `/api/stash/cleanup` (`recommended` / `all_candidates`) or bag `swap_verdict` (`0` Hangul leaks in `en`/`zh`/`ja`), while non-quest/non-craft low-value vendor junk (`ID_Common_CarrionShank`, `ID_Common_IronPot`) continues to be recommended normally and full-bag partial stack merging (`0`-slot merge) + quantitative `deposit_keep_only` triage remain intact.
+- LIVE GAMEPLAY STATUS: Top Compass HUD engine path (`GdiSpritePoolLayer` + `DXGI Hold`) unchanged; live CapFrameX 60s OFF/ON 3-pair measurement remains **실게임 HUD 미검증**.
+
+
+
+v4.8.32-native — Unified M-Map Close State Machine (Zero Afterimage & Preserved 3D Compass Guidance), Monotonic Deadline Compass Pacing (`26.31 -> 50.68 Hz` without `14ms` Override) & Accepted-Sample Lineage / `40~60s` Fast-Rotation Scoring, Post-Raid Triage 5-Group Protection (`520 -> 0` Exposed), 48 Korean Story Chain Summaries (`48 -> 0` English), Transactional `ui.language.v1` Rollback, 95-Entry 4-Language UI Catalog + `build.rs` Validator, & Unified `121/121` Overlay Localization (2027-01-01 KST)
+HOST & PERSONAL DB ISOLATION:
+- User's active running session (`PID 22512`), `%LOCALAPPDATA%/Programs/PlayAssistant/`, and personal `%LOCALAPPDATA%/HungerLocalAssistant/hunger.sqlite3` preserved 100% untouched; no external upload or public release performed.
+
+FINAL CANDIDATE ARTIFACTS (`release_build_id: 4.8.32-20261231T190103Z-8237332-ddcfed64`):
+- `dist/PlayAssistant_v4.8.32_Release.zip` (5 files: `PlayAssistant_Native_Setup.exe`, `PlayAssistant.exe`, `BUILD_TRUST_MANIFEST.json`, `사용설명서.txt`, `USER_GUIDE_EN.txt`): `14.20 MB`, SHA-256 `EAB0E9EDD3572BEBFE2C3697ADD785C12A3E7FA44AB84EA2D34C52CB9027D196`.
+- `dist/PlayAssistant.exe` & `dist/PlayAssistant_Public_v4.8.32/PlayAssistant.exe` & ZIP/Setup payload `PlayAssistant.exe`: `12,432,896 B` (`11.86 MB`), SHA-256 `BE21BA42A528AA8B1A60351562747426D470881FA6FEB72ACEE95D0A5F0AA473`.
+- `dist/PlayAssistant_Native_Setup.exe` & ZIP `PlayAssistant_Native_Setup.exe`: `7,510,016 B` (`7.16 MB`), SHA-256 `16997A93E8E33C1B051A2F3E18800C517A346EC503A36A8AF6E03D19A9F3D65D`.
+- Setup-embedded `Uninstall_PlayAssistant.exe`: `67,072 B` (`0.06 MB`), SHA-256 `8F20A3204BD8201F3C2E7890F6A3122C520B79225EBD4FBA35654BDD872FC458`.
+- `release.py`: `checked_fields_match = true`, `setup_matches = true`, `manifest_verified = true`.
+
+RELEASE EXE / SANDBOX VERIFICATION:
+- PASS: 7-Crate Pure-Rust `--release` Suite (`96/96` PASS, including `mmap_close_state_machine_eliminates_afterimage_and_preserves_3d_guidance`, `rising_key_tracker_blocks_held_key_and_unfocused_latch_double_fire`, `unified_pin_localization_matches_across_compass_mmap_hover_and_cadences`, `v4832_triage_five_group_protection_655_zero_exposure_and_6plus1_sample`, and HTTP `400`/`500` `ui.language.v1` trigger rollback).
+- PASS: Python/C#/Phase-C E2E Suite (`20/20` PASS across `test_native_sidecar_engine`, `test_phase_c_pure_native_engine`, `test_v480_i18n_port_and_feedback`) + `tools/validate_i18n.py` (`95` 4-language templates + `48` Korean quest summaries, `0` errors) + 4-Pack CLI Smoke (`hunger=0, tarkov=0, tactical_fps=0, absent_game_pack=1`).
+- PASS: `items31.py` on `PlayAssistant_v4.8.32_Release.zip`:
+  * `sample 32` (`stash=10, bag=2` on 6 protected + `ID_Common_IronPot` 8c): `safe_sell` = `['ID_Common_IronPot']` only (`16` copper vs `1,910` copper in `4.8.31`), `settle(deposit_keep_only=True)` saved `12` protected units to stash (`0` sold) and left `2` IronPot in bag.
+  * `alltest 32` (`908` items at `stash=10, bag=2`): `ammo=0/6`, `med=0/27`, `repair=0/10`, `quest=0/131`, `craft=0/554`, `union=0/651`, `flagged=0/688`, `zero_price=0/45` across `default`, `strict`, `suggested`, AND `triage` `safe_sell` (`520 -> 0` exposed).
+- PASS: `overlaylang.py` & `verify_121_pins_and_cadences.py` on `PlayAssistant_v4.8.32_Release.zip`:
+  * `48` story/exploration chains: English `summary` in `ko` / `ko_again` = `48 -> 0`; `zh` = `0`; `ja` = `0`; `en` = `48`.
+  * SQLite `BEFORE INSERT/UPDATE` `RAISE(ABORT)` trigger on `ui.language.v1`: HTTP `500`, `ok: False`, stored `('ko',)`, readback `'ko'`.
+  * `GET /api/diagnostics/overlay-locale`: `121/121` active pins across 3 maps match across Compass, M-Map, and Hover in `ko`, `en`, `zh`, `ja` with `0` non-Korean Hangul leaks and distinct English repeatable cadences (`Daily: 62, Weekly: 16, Monthly: 7, Repeatable: 21`).
+- PASS: `check_routes.py` (`16/16` PASS), `check_quotes.py` (`6/6` PASS), `tile31.py` (`7/7` PASS).
+- PASS: Real Headless Chrome CDP UI/DOM Suite (`verify_cdp_ui_v4832.py`) on `PlayAssistant_v4.8.32_Release.zip`:
+  * Live Triage UI click (`#btn-triage-deposit-keep` + `#btn-triage-undo-raid`) with 6 protected items in bag: `0` sold, `6` deposited, atomic undo restored `6`.
+  * `ko -> en -> zh -> ja -> ko_again` across `briefing`, `growth`, `planner`, `stash`, `quests`, Item Drawer, Settings Drawer, and Squad Share `window.prompt`: `0` non-Korean Hangul leaks (`0` English story summaries in `ko`).
+  * HTTP `500` `POST /api/settings/overlay` failure injection during `ko -> en`: selector, `/api/settings/overlay`, and `/api/health` all stayed `['ko', 'ko', 'ko']` with Korean failure toast (`'표시 언어 저장에 실패하여 기존 언어 설정을 유지합니다.'`) and `0` false success toasts.
+  * 6 screen viewports (`1280x720=400.2px`, `1366x768=448.2px`, `1536x864=545.0px`, `1600x900=581.0px`, `1920x1080=478.0px`, `2560x1440=872.0px`): `6/6` PASS (`scroll=0`).
+
+ISOLATED PRIVATE-DESKTOP MOCK HUD BENCHMARK (`pacing_ab_v4832.json` — NOT LIVE GAME FPS):
+- 3 alternating AB/BA/AB rounds (`1920x1080`, `synthetic_3markers`, `gdi_sprite_pool`, `33ms` poll):
+  * `render_static` (2s × 3 rounds): `frames = 1/1/1`, `moves = 0/0/0`, `failures = 0/0/0` (generation reset race eliminated).
+  * `legacy_8ms @ 16ms` median: `26.31 Hz` (`421` frames, `417` `rate_limited_skips`, `submit_gap_active_p50 = 30,983 us`, `uploads = 9`, `submit_p99 = 978 us`).
+  * `legacy_8ms @ 14ms` (diagnostic control) median: `50.00 Hz` (`800` frames, `39` skips, `uploads = 10`, `submit_p99 = 850 us`).
+  * `deadline @ 16ms` (new default, no `14ms` override) median: **`50.68 Hz`** (`811` frames, **`29` skips [`-93.0%`]**, `submit_gap_active_p50 = 15,508 us`, `uploads = 9`, `moves = 801`, `render_p99 = 7 us`, `submit_p99 = 789 us`, `failures = 0`).
+
+LIVE GAMEPLAY STATUS (UNVERIFIED ON THIS SESSION):
+- Live in-game `M`/`Esc` fast double-tap / cursor-linger / Always-Peek-Off visual verification and 60-second (`0~20s` stationary / `20~40s` slow turn / `40~60s` fast turn) 3-pair CapFrameX OFF/ON measurement + long-session separation (`Read-HudSample.ps1` + `tools/score_pairs.py --require-60s`): **실게임 화면 및 FPS 미검증** (mock submit rate is never extrapolated to live game FPS).

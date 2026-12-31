@@ -25,4 +25,5 @@ windows-sys.workspace = true
 
 [build-dependencies]
 flate2.workspace = true
+serde_json.workspace = true
 winresource = "0.1"

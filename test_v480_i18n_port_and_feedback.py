@@ -28,8 +28,8 @@ REPO_ROOT = Path(__file__).resolve().parent
 
 class V480I18nPortAndFeedbackTests(unittest.TestCase):
     def test_version_and_default_port_39421(self) -> None:
-        self.assertEqual((REPO_ROOT / "VERSION").read_text(encoding="utf-8").strip(), "4.8.21")
-        self.assertEqual(APP_VERSION, "4.8.21")
+        self.assertEqual((REPO_ROOT / "VERSION").read_text(encoding="utf-8").strip(), "4.8.32")
+        self.assertEqual(APP_VERSION, "4.8.32")
         self.assertEqual(game_pack.DEFAULT_PORT, 39421)
         self.assertEqual(game_pack.LEGACY_DEFAULT_PORT, 4173)
         self.assertEqual(FEEDBACK_EMAIL, "gasigogi14@gmail.com")
@@ -83,7 +83,7 @@ class V480I18nPortAndFeedbackTests(unittest.TestCase):
                 try:
                     svc = AssistantAPIService(store, launcher_config_path=cfg_path)
                     h = svc.health()
-                    self.assertEqual(h["version"], "4.8.21")
+                    self.assertEqual(h["version"], "4.8.32")
                     self.assertEqual(h["product"], "play_assistant")
                     self.assertEqual(h["port"], 39421)
                     self.assertEqual(h["ui_language"], "ko")
@@ -158,7 +158,12 @@ class V480I18nPortAndFeedbackTests(unittest.TestCase):
         self.assertIn("pub fn localize_tier_badge", rec_rs)
         self.assertIn("pub fn localize_hover_verdict", rec_rs)
         self.assertIn("pub fn evaluate_full_bag_swap_lang", rec_rs)
-        self.assertIn('pub const ENGINE_VERSION: &str = "4.8.21-native";', st_rs)
+        self.assertIn('pub const ENGINE_VERSION: &str = env!("PA_ENGINE_VERSION");', st_rs)
+        self.assertIn('pub const ROOT_VERSION: &str = env!("PA_ROOT_VERSION");', st_rs)
+        self.assertIn('pub fn release_build_id()', st_rs)
+        db_build_rs = (REPO_ROOT / "native_engine" / "crates" / "pa-db" / "build.rs").read_text(encoding="utf-8")
+        self.assertIn("PA_ENGINE_VERSION", db_build_rs)
+        self.assertIn("PA_RELEASE_BUILD_ID", db_build_rs)
         self.assertIn('pub const FEEDBACK_EMAIL: &str = "gasigogi14@gmail.com";', st_rs)
         self.assertIn('pub const FEEDBACK_DISCORD: &str = "thirty30.";', st_rs)
         self.assertIn('"--lang"', main_rs)
@@ -204,7 +209,8 @@ class V480I18nPortAndFeedbackTests(unittest.TestCase):
             self.assertEqual(st_res.returncode, 0, f"stdout={st_res.stdout} stderr={st_res.stderr}")
             payload = json.loads(st_res.stdout.strip())
             self.assertTrue(payload["ok"])
-            self.assertEqual(payload["version"], "4.8.21")
+            self.assertEqual(payload["version"], "4.8.32")
+            self.assertTrue(payload["atomic_rollback_self_test"])
             self.assertEqual(payload["port"], 39421)
             self.assertEqual(payload["languages"], ["ko", "en", "zh", "ja"])
             self.assertTrue(payload["has_main_exe"])
@@ -576,6 +582,238 @@ class V480I18nPortAndFeedbackTests(unittest.TestCase):
                     self.assertEqual(ov1["loc_selected_name"], "Sample_Patch.zip")
                 finally:
                     st.db.close()
+
+    def test_v4821_hud_score_pairs_and_analyze_tools(self) -> None:
+        score_script = REPO_ROOT / "tools" / "score_pairs.py"
+        analyze_script = REPO_ROOT / "tools" / "analyze.py"
+        record_script = REPO_ROOT / "tools" / "record_hud.py"
+        self.assertTrue(score_script.is_file())
+        self.assertTrue(analyze_script.is_file())
+        self.assertTrue(record_script.is_file())
+
+        def make_capframex_json(path: Path, dt_ms: float, spike_ms: list[float] | None = None) -> None:
+            times: list[float] = []
+            intervals: list[float] = []
+            t = 0.0
+            spikes = list(spike_ms or [])
+            while t < 45.0:
+                cur_ms = dt_ms
+                if t >= 15.0 and spikes:
+                    cur_ms = spikes.pop(0)
+                t += cur_ms / 1000.0
+                times.append(round(t, 6))
+                intervals.append(cur_ms)
+            api = [1.2 for _ in intervals]
+            cpu = [round(v - 1.2, 6) for v in intervals]
+            payload = {
+                "Info": {
+                    "ProcessName": "HUNGER-Win64-Shipping.exe",
+                    "PresentationMode": "Composed: Flip",
+                    "Comment": path.stem,
+                },
+                "Runs": [
+                    {
+                        "CaptureData": {
+                            "TimeInSeconds": times,
+                            "MsBetweenPresents": intervals,
+                            "CpuActive": cpu,
+                            "GpuActive": [round(v * 0.85, 3) for v in intervals],
+                            "MsInPresentAPI": api,
+                            "MsBetweenDisplayChange": list(intervals),
+                            "MsUntilDisplayed": [round(v * 0.9, 3) for v in intervals],
+                            "PresentMode": [4 for _ in intervals],
+                            "Dropped": [0 for _ in intervals],
+                        }
+                    }
+                ],
+            }
+            path.write_text(json.dumps(payload), encoding="utf-8")
+
+        with tempfile.TemporaryDirectory() as td:
+            td_p = Path(td)
+            offs = [td_p / f"off{i}.json" for i in (1, 2, 3)]
+            ons_ok = [td_p / f"on{i}.json" for i in (1, 2, 3)]
+            for i in range(3):
+                make_capframex_json(offs[i], 11.1 + i * 0.02)
+                make_capframex_json(ons_ok[i], 11.3 + i * 0.02)
+
+            # 1) Passing 3-pair run -> exit code 0
+            csv_out = td_p / "scores.csv"
+            r_pass = subprocess.run(
+                [
+                    sys.executable,
+                    str(score_script),
+                    str(offs[0]),
+                    str(ons_ok[0]),
+                    str(offs[1]),
+                    str(ons_ok[1]),
+                    str(offs[2]),
+                    str(ons_ok[2]),
+                    "--csv",
+                    str(csv_out),
+                ],
+                capture_output=True,
+                text=True,
+                timeout=20,
+            )
+            self.assertEqual(r_pass.returncode, 0, f"stdout={r_pass.stdout} stderr={r_pass.stderr}")
+            self.assertIn("'avg': True", r_pass.stdout)
+            self.assertIn("'ge50': True", r_pass.stdout)
+            self.assertTrue(csv_out.is_file())
+
+            # 2) Duplicate file input -> exit code 2
+            r_dup = subprocess.run(
+                [
+                    sys.executable,
+                    str(score_script),
+                    str(offs[0]),
+                    str(ons_ok[0]),
+                    str(offs[0]),
+                    str(ons_ok[1]),
+                    str(offs[2]),
+                    str(ons_ok[2]),
+                ],
+                capture_output=True,
+                text=True,
+                timeout=20,
+            )
+            self.assertEqual(r_dup.returncode, 2)
+
+            # 3) Degraded ON runs (32.5ms frames + >50ms spikes) -> exit code 1
+            ons_bad = [td_p / f"on_bad{i}.json" for i in (1, 2, 3)]
+            for i in range(3):
+                make_capframex_json(ons_bad[i], 32.5 + i * 0.05, spike_ms=[85.0, 92.0, 74.0])
+            r_fail = subprocess.run(
+                [
+                    sys.executable,
+                    str(score_script),
+                    str(offs[0]),
+                    str(ons_bad[0]),
+                    str(offs[1]),
+                    str(ons_bad[1]),
+                    str(offs[2]),
+                    str(ons_bad[2]),
+                ],
+                capture_output=True,
+                text=True,
+                timeout=20,
+            )
+            self.assertEqual(r_fail.returncode, 1, f"stdout={r_fail.stdout} stderr={r_fail.stderr}")
+            self.assertIn("False", r_fail.stdout)
+
+            # 4) `tools/analyze.py` generates runs.csv, metrics.csv, per-second.csv, delays-50ms.csv
+            ana_dir = td_p / "ana_out"
+            r_ana = subprocess.run(
+                [sys.executable, str(analyze_script), str(ana_dir), str(offs[0]), str(ons_bad[0])],
+                capture_output=True,
+                text=True,
+                timeout=20,
+            )
+            self.assertEqual(r_ana.returncode, 0, f"stdout={r_ana.stdout} stderr={r_ana.stderr}")
+            for fname in ("runs.csv", "metrics.csv", "per-second.csv", "delays-50ms.csv"):
+                self.assertTrue((ana_dir / fname).is_file(), f"Missing analyze.py output {fname}")
+
+    def test_v4829_four_lang_canonical_dictionary_quest_requirements_and_word_boundaries(self) -> None:
+        import re
+
+        hangul_re = re.compile(r"[\uAC00-\uD7A3]")
+        data_dir = REPO_ROOT / "games" / "hunger" / "data"
+
+        # 1) Canonical 4-language dictionary integrity (`i18n_dictionary.json`)
+        i18n_dict = json.loads((data_dir / "i18n_dictionary.json").read_text(encoding="utf-8"))
+        entries = i18n_dict["entries"]
+        self.assertGreaterEqual(len(entries), 1650)
+        for ent in entries:
+            for col in ("en", "zh", "ja"):
+                val = str(ent.get(col) or "").strip()
+                self.assertTrue(val, f"Empty {col} in {ent.get('entity_type')}:{ent.get('canonical_id')}")
+                self.assertIsNone(
+                    hangul_re.search(val),
+                    f"Hangul leak in {col} of {ent.get('canonical_id')}: {val!r}",
+                )
+
+        # 2) Starter items (908 items), quest tips (65 tips), dungeon floors & tactical pins
+        starter = json.loads((data_dir / "starter_items.json").read_text(encoding="utf-8"))
+        items_list = starter["items"] if isinstance(starter, dict) else starter
+        self.assertGreaterEqual(len(items_list), 900)
+        by_id = {it["id"]: it for it in items_list}
+        for must_id in (
+            "ID_Uncommon_LouisFathersRing",
+            "ID_Lore_Epic_Note08_U",
+            "ID_Uncommon_FantinesHandkerchief",
+            "ID_Uncommon_BloodSample01",
+        ):
+            self.assertIn(must_id, by_id)
+            for col in ("ko", "en", "zh", "ja"):
+                self.assertTrue(str(by_id[must_id].get(col) or "").strip(), f"Missing {col} on {must_id}")
+
+        tips_doc = json.loads((data_dir / "quest_tips.json").read_text(encoding="utf-8"))
+        for qk, tip_obj in tips_doc.get("quest_tips", {}).items():
+            if isinstance(tip_obj, dict):
+                for col in ("en", "zh", "ja"):
+                    tval = str(tip_obj.get(col) or "").strip()
+                    self.assertTrue(tval, f"Empty {col} tip on {qk}")
+                    self.assertIsNone(hangul_re.search(tval), f"Hangul leak in {col} tip on {qk}: {tval!r}")
+
+        # 3) Python API parity: `list_quests()` never emits raw `ID_*` as display name
+        with tempfile.TemporaryDirectory() as td:
+            db_path = Path(td) / "v4829_q.sqlite3"
+            cfg_path = Path(td) / "launcher_config.json"
+            with mock.patch.object(game_pack, "default_launcher_config_path", return_value=cfg_path):
+                st = Store(str(db_path))
+                try:
+                    st.import_items(str(data_dir / "starter_items.json"))
+                    svc = AssistantAPIService(st, launcher_config_path=cfg_path)
+                    q_payload = svc.list_quests()
+                    self.assertGreater(q_payload["total"], 50)
+                    checked_reqs = 0
+                    for q in q_payload["quests"]:
+                        for r in q.get("requirements", []):
+                            checked_reqs += 1
+                            disp = r.get("name") or r.get("ko") or ""
+                            self.assertFalse(
+                                disp.startswith("ID_"),
+                                f"Quest {q['key']} emitted raw item_id {disp!r} in requirements",
+                            )
+                    self.assertGreater(checked_reqs, 30)
+                finally:
+                    st.db.close()
+
+        # 4) Web UI `i18n.js` Hangul word-boundary guard (`Save고` / `Locked문` regression prevention)
+        i18n_src = (REPO_ROOT / "web_ui" / "i18n.js").read_text(encoding="utf-8")
+        self.assertIn("(?<![\\\\uAC00-\\\\uD7A3])", i18n_src)
+        self.assertIn("(?![\\\\uAC00-\\\\uD7A3])", i18n_src)
+        self.assertIn("COMPILED_PHRASES", i18n_src)
+        self.assertIn("PATTERN_RULES", i18n_src)
+        self.assertIn("pickLangField", i18n_src)
+
+        # Parse PHRASE_MAP rows directly from `web_ui/i18n.js` and simulate Hangul-boundary replacement
+        phrase_rows = re.findall(
+            r'^\s*\["([^"]+)",\s*"([^"]*)",\s*"([^"]*)",\s*"([^"]*)"\],',
+            i18n_src,
+            flags=re.MULTILINE,
+        )
+        self.assertGreater(len(phrase_rows), 200)
+        sorted_rows = sorted(phrase_rows, key=lambda r: len(r[0]), reverse=True)
+        compiled = []
+        for row in sorted_rows:
+            src_k = row[0]
+            pre = r"(?<![\uAC00-\uD7A3])" if ("\uac00" <= src_k[0] <= "\ud7a3") else ""
+            post = r"(?![\uAC00-\uD7A3])" if ("\uac00" <= src_k[-1] <= "\ud7a3") else ""
+            compiled.append((src_k, re.compile(f"{pre}{re.escape(src_k)}{post}"), row))
+
+        def sim_translate(text: str, col: int) -> str:
+            out = text
+            for src_k, rgx, row in compiled:
+                if src_k in out:
+                    out = rgx.sub(row[col], out)
+            return out
+
+        self.assertNotIn("Save고", sim_translate("숨겨진 저장고", 1))
+        self.assertEqual(sim_translate("🔒 잠금문 (19)", 1), "🔒 Locked Door (19)")
+        self.assertEqual(sim_translate("🚪 입구 (1)", 1), "🚪 Entrance (1)")
+        self.assertEqual(sim_translate("🚪 입구 (1)", 2), "🚪 入口 (1)")
+        self.assertEqual(sim_translate("🚪 입구 (1)", 3), "🚪 入口 (1)")
 
 
 if __name__ == "__main__":

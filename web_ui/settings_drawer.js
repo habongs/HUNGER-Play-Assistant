@@ -2,7 +2,14 @@
 // Extracted from `web_ui/app.js` for clean domain modularization.
 
 import { api } from "./api.js";
-import { SUPPORTED_LANGS, getLang, t, translateDomTree } from "./i18n.js";
+import {
+  SUPPORTED_LANGS,
+  colorizeCurrencyHtml,
+  formatCurrencyAmountHtml,
+  getLang,
+  t,
+  translateDomTree,
+} from "./i18n.js";
 import { isDeveloperMode, resetAllSavedLayouts, setDeveloperMode } from "./layout_resizer.js";
 
 export async function renderSettingsDrawer({
@@ -125,6 +132,9 @@ export async function renderSettingsDrawer({
 
     const curLang = getLang();
     const curPreset = ov.ux_preset || "smart";
+    const sampleUnitHtml = formatCurrencyAmountHtml(120, curLang);
+    const sampleStackHtml = formatCurrencyAmountHtml(600, curLang);
+    const sampleDeltaHtml = formatCurrencyAmountHtml(85, curLang);
     const renderPresetPreviewHtml = (presetKey) => {
       if (presetKey === "minimal") {
         return `
@@ -134,7 +144,7 @@ export async function renderSettingsDrawer({
               밀가루
             </div>
             <div style="padding:4px 9px; border-radius:3px; background:#181713; border:1px solid #91C99B; color:#91C99B; font-weight:700">
-              ● 획득 +2 필요 · 보유 4/6 · 120동
+              ● 획득 +2 필요 · 보유 4/6 · ${sampleUnitHtml}
             </div>
           </div>`;
       }
@@ -147,7 +157,7 @@ export async function renderSettingsDrawer({
             </div>
             <div style="padding:6px 9px; border-radius:3px; background:#181713; border:1px solid #91C99B; line-height:1.35">
               <div style="color:#91C99B; font-weight:700">[Q!] 밀가루 · 필수 획득 (+2개 부족)</div>
-              <div style="color:#D7B16C">단가 120동 · 칸당 600동(×5) · [추후 +3]</div>
+              <div style="color:#B8B0A0">단가 ${sampleUnitHtml} · 칸당 ${sampleStackHtml}(×5) · [추후 +3]</div>
               <div style="color:#B8B0A0">창고 3개 · 가방 1개 · 진행 퀘스트 요구품</div>
             </div>
           </div>`;
@@ -163,8 +173,8 @@ export async function renderSettingsDrawer({
             낡은천
           </div>
           <div style="padding:4px 9px; border-radius:3px; background:#181713; border:1px solid #D99559; line-height:1.35">
-            <div style="color:#91C99B; font-weight:700">● 획득 +2 필요 · 120동</div>
-            <div style="color:#D99559; font-weight:700">⇄ 교체 → 낡은 천 · +85동</div>
+            <div style="color:#91C99B; font-weight:700">● 획득 +2 필요 · ${sampleUnitHtml}</div>
+            <div style="color:#D99559; font-weight:700">⇄ 교체 → 낡은 천 · +${sampleDeltaHtml}</div>
           </div>
         </div>`;
     };
@@ -286,7 +296,10 @@ export async function renderSettingsDrawer({
         </div>
 
         <label class="field-label" style="display:block; margin:10px 0">
-          고가 판단 기준 (${esc(state.health?.game?.currency_symbol || "단위")}/개 · 호버 시 표시)
+          <span class="row-between">
+            <span>고가 판단 기준 (${esc(state.health?.game?.currency_symbol || "단위")}/개 · 호버 시 표시)</span>
+            <span id="set-high-price-preview" class="mono">${formatCurrencyAmountHtml(ov.high_price, curLang)}</span>
+          </span>
           <input id="set-high-price" class="text-input mono" type="number" min="1" value="${ov.high_price}" style="margin-top:4px; width:100%" />
         </label>
 
@@ -450,7 +463,7 @@ export async function renderSettingsDrawer({
         </div>
         ${
           hudDiag?.telemetry?.exclusive_fullscreen_warning
-            ? `<div style="font-size:11.5px; padding:7px 9px; margin:0 0 10px 18px; border-radius:6px; background:rgba(251,191,36,0.12); border:1px solid rgba(251,191,36,0.45); color:#FDE68A">⚠ 게임이 <strong>독점 전체화면</strong>으로 실행 중입니다. 게임 설정에서 <strong>[전체 창 화면]</strong>으로 변경하면 프레임 저하 없이 부드럽게 작동합니다.</div>`
+            ? `<div style="font-size:11.5px; padding:7px 9px; margin:0 0 10px 18px; border-radius:6px; background:rgba(251,191,36,0.12); border:1px solid rgba(251,191,36,0.45); color:#FDE68A" data-no-i18n="1">${t("settings.fullscreen_warn")}</div>`
             : ""
         }
 
@@ -635,7 +648,19 @@ export async function renderSettingsDrawer({
       <div class="settings-section">
         <div class="row-between" style="margin-bottom:8px; gap:6px; flex-wrap:wrap">
           <h3 style="margin:0">앱 관리 · 화면 레이아웃 · 업데이트</h3>
+          <span class="muted mono" style="font-size:11px" data-no-i18n="1">v${esc(state.health?.version || "4.8.31-native")}</span>
         </div>
+        <div class="row-between" style="margin-bottom:8px; padding:6px 8px; border-radius:7px; background:var(--bg-1); border:1px solid var(--border); gap:8px; flex-wrap:wrap; font-size:11.5px">
+          <div style="min-width:0; overflow:hidden; text-overflow:ellipsis">
+            <span class="muted">빌드 ID:</span>
+            <code class="mono" id="lbl-release-build-id" data-no-i18n="1">${esc(state.health?.release_build_id || state.health?.runtime?.release_build_id || "local-dev")}</code>
+          </div>
+          <div class="chip-row" style="gap:5px; flex-shrink:0">
+            <button type="button" class="btn btn-ghost btn-sm" id="btn-copy-build-id" style="padding:2px 7px; font-size:11px">📋 빌드 ID 복사</button>
+            <button type="button" class="btn btn-ghost btn-sm" id="btn-verify-exe-sha" style="padding:2px 7px; font-size:11px">🔍 EXE 해시 진단</button>
+          </div>
+        </div>
+        <div id="exe-identity-result" class="muted mono" style="font-size:11px; margin-bottom:8px; display:none; word-break:break-all"></div>
         <div class="chip-row" style="gap:6px; flex-wrap:wrap; margin-bottom:10px">
           <button type="button" class="btn btn-ghost btn-sm" id="btn-create-desktop-shortcut">🖥 바탕화면 아이콘</button>
           <button type="button" class="btn btn-ghost btn-sm" id="btn-reset-layout-sizes" title="엑셀처럼 드래그해 조절한 모든 창·창고 크기를 기본값으로 복원">↺ 화면 크기 초기화</button>
@@ -779,10 +804,11 @@ export async function renderSettingsDrawer({
             상단 방향 HUD 합성 엔진
             <select id="set-compositor-backend" class="select-input" style="margin-top:4px; width:100%">
               ${(ov.compositor_backend_options || [
-                { key: "auto", label: "GPU DirectComposition + D3D11 (권장)" },
-                { key: "dcomp_d3d11", label: "GPU DirectComposition 강제 (WS_EX_LAYERED 제외)" },
-                { key: "dcomp_layered", label: "GPU DirectComposition + WS_EX_LAYERED (커널 클릭통과 A/B용)" },
-                { key: "gdi_layered", label: "GDI Layered 호환 모드 (UpdateLayeredWindow A/B용)" },
+                { key: "auto", label: "Win32 GDI Sprite Pool (권장 · Zero-D3D11/DComp · 0-Upload 이동)" },
+                { key: "gdi_layered", label: "Win32 GDI Sprite Pool 강제 (UpdateLayeredWindow + DeferWindowPos)" },
+                { key: "gdi_single", label: "Win32 GDI 단일 Tight 창 (1-HWND A/B 비교용)" },
+                { key: "dcomp_layered", label: "GPU DirectComposition + WS_EX_LAYERED (A/B 비교용)" },
+                { key: "dcomp_d3d11", label: "GPU DirectComposition MPO (WS_EX_LAYERED 제외 · A/B 비교용)" },
               ])
                 .map(
                   (opt) =>
@@ -795,9 +821,9 @@ export async function renderSettingsDrawer({
             상단 나침반 캡처 백엔드
             <select id="set-capture-backend" class="select-input" style="margin-top:4px; width:100%">
               ${(ov.capture_backend_options || [
-                { key: "auto", label: "GPU DXGI Desktop Duplication (기본 · 즉시 반환)" },
-                { key: "dxgi_duplication", label: "DXGI Duplication (즉시 ReleaseFrame)" },
+                { key: "auto", label: "GPU DXGI Desktop Duplication (기본 권장 · 다음 획득 직전 반환 Hold)" },
                 { key: "dxgi_duplication_hold", label: "DXGI Duplication (MS 권장: 다음 획득 직전 ReleaseFrame)" },
+                { key: "dxgi_duplication", label: "DXGI Duplication (즉시 ReleaseFrame · A/B 비교용)" },
                 { key: "dxgi_acquire_only", label: "DXGI 진단: 획득·반환만 (GPU 복사·Map 생략)" },
                 { key: "dxgi_copy_no_map", label: "DXGI 진단: GPU 영역 복사까지만 (CPU Map 생략)" },
                 { key: "gdi_bitblt", label: "GDI BitBlt 바탕화면 DC (A/B 비교용)" },
@@ -822,17 +848,37 @@ export async function renderSettingsDrawer({
             hudDiag?.telemetry
               ? `<div id="hud-self-profiler-box" style="padding:8px 10px; margin-bottom:10px; border-radius:8px; background:var(--bg-1); border:1px solid var(--border)">
                   <div class="row-between" style="margin-bottom:5px; gap:6px; flex-wrap:wrap">
-                    <strong style="font-size:11.5px; color:var(--text-0)">📊 HUD 자가 성능 프로파일러 (v4.8.21 비겹침 P99)</strong>
+                    <strong style="font-size:11.5px; color:var(--text-0)">📊 HUD 자가 성능 프로파일러 (세대 #${hudDiag.telemetry.diag_generation ?? 1}${hudDiag.telemetry.ephemeral_overrides_active ? " · 임시덮어쓰기" : ""})</strong>
                     <span class="mono" style="font-size:10.5px; color:var(--green)">${esc(hudDiag.telemetry.governor_state || "nominal")} (${hudDiag.telemetry.compass_poll_ms ?? 33}ms)</span>
                   </div>
                   <div class="muted mono" id="hud-prof-stats" style="font-size:11px; line-height:1.55; margin-bottom:7px">
-                    합성: <strong style="color:var(--green)">${esc(hudDiag.telemetry.compositor_backend || "dcomp_d3d11")}</strong> ·
-                    캡처: <strong style="color:var(--accent)">${esc(hudDiag.telemetry.capture_backend || "dxgi_duplication")}</strong> ·
+                    합성: <strong style="color:var(--green)">${esc(hudDiag.telemetry.compositor_backend || "gdi_sprite_pool")}</strong>(요청 ${esc(hudDiag.telemetry.requested_compositor_backend || "auto")}) ·
+                    캡처: <strong style="color:var(--accent)">${esc(hudDiag.telemetry.capture_backend || "dxgi_duplication_hold")}</strong>(요청 ${esc(hudDiag.telemetry.requested_capture_backend || "auto")})<br/>
                     DXGI세션: <strong>${hudDiag.telemetry.dxgi_duplication_active ? (hudDiag.telemetry.dxgi_holding_frame ? "ON(Hold)" : "ON") : "OFF"}</strong> ·
-                    모드: <strong>${esc(hudDiag.hud_diag_mode || "full")}</strong><br/>
-                    최근(µs): 캡처 ${hudDiag.telemetry.compass_capture_us ?? 0} · 검출 ${hudDiag.telemetry.compass_detect_us ?? 0} · 렌더 ${hudDiag.telemetry.compass_render_us ?? 0} · 제출 ${hudDiag.telemetry.compass_submit_us ?? 0} · E2E ${hudDiag.telemetry.compass_e2e_last_us ?? 0}<br/>
-                    P99(µs): 캡처 ${hudDiag.telemetry.compass_capture_p99_us ?? 0}(${hudDiag.telemetry.compass_capture_samples ?? 0}건) · 검출 ${hudDiag.telemetry.compass_detect_p99_us ?? 0} · 렌더 ${hudDiag.telemetry.compass_render_p99_us ?? 0} · 제출 ${hudDiag.telemetry.compass_submit_p99_us ?? 0} · E2E ${hudDiag.telemetry.compass_e2e_p99_us ?? 0}<br/>
-                    업로드 ${hudDiag.telemetry.compass_sprite_uploads ?? 0} · 이동 ${hudDiag.telemetry.compass_sprite_moves ?? 0} · Commit ${hudDiag.telemetry.compass_dcomp_commits ?? 0} · DXGI생략 ${hudDiag.telemetry.compass_dxgi_unchanged_skips ?? 0} · 절전 ${hudDiag.telemetry.governor_throttle_count ?? 0}
+                    모드: <strong>${esc(hudDiag.hud_diag_mode || "full")}</strong> · 표시: ${hudDiag.telemetry.compass_visible ? "ON" : "OFF"}(${hudDiag.telemetry.compass_visible_ms ?? 0}ms · ${esc(hudDiag.telemetry.render_marker_config || "none")})<br/>
+                    시도/성공: 캡처 ${hudDiag.telemetry.compass_capture_attempts ?? 0}/${hudDiag.telemetry.compass_capture_successes ?? 0}(폴백 ${hudDiag.telemetry.compass_capture_fallbacks ?? 0} · 실패 ${hudDiag.telemetry.compass_capture_failures ?? 0}) · 검출 ${hudDiag.telemetry.compass_detect_attempts ?? 0}/${hudDiag.telemetry.compass_detect_successes ?? 0} · 구세대폐기 ${hudDiag.telemetry.compass_stale_gen_discards ?? 0}<br/>
+                    최근(µs): 캡처 ${hudDiag.telemetry.compass_capture_us ?? 0} · 검출 ${hudDiag.telemetry.compass_detect_us ?? 0} · 렌더 ${hudDiag.telemetry.compass_render_us ?? 0} · 제출(순수) ${hudDiag.telemetry.compass_submit_us ?? 0} · 슬롯나이 ${hudDiag.telemetry.compass_slot_age_last_us ?? 0} · 원본→제출 ${hudDiag.telemetry.compass_e2e_last_us ?? 0}<br/>
+                    P99(µs): 캡처 ${hudDiag.telemetry.compass_capture_p99_us ?? 0} · 검출 ${hudDiag.telemetry.compass_detect_p99_us ?? 0} · 렌더 ${hudDiag.telemetry.compass_render_p99_us ?? 0} · 제출 ${hudDiag.telemetry.compass_submit_p99_us ?? 0} · 슬롯나이 ${hudDiag.telemetry.compass_slot_age_p99_us ?? 0}(이전슬롯 ${hudDiag.telemetry.compass_prev_slot_reuses ?? 0}회) · 원본→제출 ${hudDiag.telemetry.compass_e2e_p99_us ?? 0}<br/>
+                    증가분: 업로드 ${hudDiag.telemetry.compass_sprite_uploads ?? 0} · 이동 ${hudDiag.telemetry.compass_sprite_moves ?? 0} · Commit ${hudDiag.telemetry.compass_dcomp_commits ?? 0} · DXGI생략 ${hudDiag.telemetry.compass_dxgi_unchanged_skips ?? 0} · 절전 ${hudDiag.telemetry.governor_throttle_count ?? 0}
+                  </div>
+                  <div style="display:grid; grid-template-columns:1fr 1fr auto; gap:5px; margin-bottom:7px; align-items:center">
+                    <select id="sel-ephem-capture" class="select-input" style="font-size:11px; padding:3px 6px" title="사용자 DB를 바꾸지 않는 메모리 임시 캡처 백엔드">
+                      <option value="saved" ${!hudDiag.ephemeral_overrides?.capture_backend ? "selected" : ""}>캡처: 저장된 기본 설정</option>
+                      <option value="dxgi_duplication" ${hudDiag.ephemeral_overrides?.capture_backend === "dxgi_duplication" ? "selected" : ""}>임시: DXGI (즉시 반환)</option>
+                      <option value="dxgi_duplication_hold" ${hudDiag.ephemeral_overrides?.capture_backend === "dxgi_duplication_hold" ? "selected" : ""}>임시: DXGI (다음 획득 직전 반환)</option>
+                      <option value="dxgi_acquire_only" ${hudDiag.ephemeral_overrides?.capture_backend === "dxgi_acquire_only" ? "selected" : ""}>임시: DXGI 획득·반환만</option>
+                      <option value="dxgi_copy_no_map" ${hudDiag.ephemeral_overrides?.capture_backend === "dxgi_copy_no_map" ? "selected" : ""}>임시: DXGI GPU복사만</option>
+                      <option value="gdi_bitblt" ${hudDiag.ephemeral_overrides?.capture_backend === "gdi_bitblt" ? "selected" : ""}>임시: GDI BitBlt (바탕화면)</option>
+                      <option value="gdi_window_dc" ${hudDiag.ephemeral_overrides?.capture_backend === "gdi_window_dc" ? "selected" : ""}>임시: GDI 창 DC (hwnd)</option>
+                    </select>
+                    <select id="sel-ephem-compositor" class="select-input" style="font-size:11px; padding:3px 6px" title="사용자 DB를 바꾸지 않는 메모리 임시 합성 백엔드">
+                      <option value="saved" ${!hudDiag.ephemeral_overrides?.compositor_backend ? "selected" : ""}>합성: 저장된 기본 설정</option>
+                      <option value="gdi_layered" ${hudDiag.ephemeral_overrides?.compositor_backend === "gdi_layered" ? "selected" : ""}>임시: GDI Sprite Pool (권장)</option>
+                      <option value="gdi_single" ${hudDiag.ephemeral_overrides?.compositor_backend === "gdi_single" ? "selected" : ""}>임시: GDI 단일 Tight 창</option>
+                      <option value="dcomp_layered" ${hudDiag.ephemeral_overrides?.compositor_backend === "dcomp_layered" ? "selected" : ""}>임시: DComp + WS_EX_LAYERED</option>
+                      <option value="dcomp_d3d11" ${hudDiag.ephemeral_overrides?.compositor_backend === "dcomp_d3d11" ? "selected" : ""}>임시: DComp (MPO)</option>
+                    </select>
+                    <button type="button" class="btn btn-ghost btn-sm" id="btn-hud-ephem-restore" style="font-size:10.5px; padding:3px 7px; color:#FBBF24" title="모든 임시 진단 설정을 해제하고 full 모드로 복원">↩ 복원</button>
                   </div>
                   <div style="display:flex; gap:12px; flex-wrap:wrap; margin-bottom:7px; font-size:11px">
                     <label style="display:flex; align-items:center; gap:5px; cursor:pointer">
@@ -845,7 +891,7 @@ export async function renderSettingsDrawer({
                     </label>
                   </div>
                   <div class="chip-row" style="gap:4px; flex-wrap:wrap">
-                    ${["full", "off", "capture_only", "detect_only", "render_static", "render_only", "compass_only"]
+                    ${["full", "top_hud_off", "off", "capture_only", "detect_only", "render_static", "render_only", "compass_only"]
                       .map(
                         (m) =>
                           `<button type="button" class="btn ${(hudDiag.hud_diag_mode || "full") === m ? "btn-primary" : "btn-ghost"} btn-sm" data-hud-diag-mode="${m}" style="font-size:10.5px; padding:2px 7px">${m}</button>`
@@ -914,6 +960,9 @@ export async function renderSettingsDrawer({
         secretClicks = 0;
         const next = !isDeveloperMode();
         setDeveloperMode(next);
+        if (!next) {
+          await api.setHudDiagnostics({ mode: "full", clear_overrides: true }).catch(() => {});
+        }
         toast(next ? "🛠 개발자 모드가 잠금 해제되었습니다." : "일반 사용자 모드로 복귀했습니다.");
         await reopenSelf();
       }
@@ -921,6 +970,7 @@ export async function renderSettingsDrawer({
 
     document.getElementById("btn-dev-mode-off")?.addEventListener("click", async () => {
       setDeveloperMode(false);
+      await api.setHudDiagnostics({ mode: "full", clear_overrides: true }).catch(() => {});
       toast("개발자 모드를 껐습니다 (일반 사용자 화면 복귀).");
       await reopenSelf();
     });
@@ -931,6 +981,38 @@ export async function renderSettingsDrawer({
       renderView();
     });
 
+    document.getElementById("btn-copy-build-id")?.addEventListener("click", async () => {
+      const bid = state.health?.release_build_id || state.health?.runtime?.release_build_id || "";
+      if (!bid) return;
+      try {
+        await navigator.clipboard.writeText(bid);
+        toast(`빌드 ID(${bid})를 클립보드에 복사했습니다.`);
+      } catch (err) {
+        toast(err.message, "err");
+      }
+    });
+
+    document.getElementById("btn-verify-exe-sha")?.addEventListener("click", async (ev) => {
+      const btn = ev.currentTarget;
+      const box = document.getElementById("exe-identity-result");
+      btn.disabled = true;
+      try {
+        const res = await api.buildIdentity();
+        if (box) {
+          box.style.display = "block";
+          const mfVer = res.install_manifest?.version || "포터블/미설치";
+          const mfBid = res.install_manifest?.release_build_id || "-";
+          box.innerHTML =
+            `<div>SHA-256: <strong style="color:var(--text-0)" data-no-i18n="1">${esc(res.exe_sha256 || "-")}</strong> (${Number(res.exe_size || 0).toLocaleString("en-US")} B)</div>` +
+            `<div>설치 기록: <span data-no-i18n="1">${esc(mfVer)} · ${esc(mfBid)}</span></div>`;
+        }
+      } catch (err) {
+        toast(err.message, "err");
+      } finally {
+        btn.disabled = false;
+      }
+    });
+
     document.getElementById("btn-check-online-update")?.addEventListener("click", async (ev) => {
       const btn = ev.currentTarget;
       const box = document.getElementById("update-check-result");
@@ -939,9 +1021,14 @@ export async function renderSettingsDrawer({
         const res = await api.checkUpdate("habongs/HUNGER-Play-Assistant");
         if (box) {
           box.style.display = "block";
-          box.innerHTML = res.update_available && res.release_url
-            ? `<strong style="color:var(--green)">${esc(res.message)}</strong> · <a href="${esc(res.release_url)}" target="_blank" rel="noopener noreferrer" style="color:var(--accent)">다운로드 페이지 열기 →</a>`
-            : esc(res.message || "업데이트 확인 완료");
+          if (res.update_available && res.release_url) {
+            box.innerHTML = `<strong style="color:var(--green)">${esc(res.message)}</strong> · <a href="${esc(res.release_url)}" target="_blank" rel="noopener noreferrer" style="color:var(--accent)">다운로드 페이지 열기 →</a>`;
+          } else if (res.repair_available && res.release_url) {
+            box.innerHTML = `<strong style="color:#FBBF24">${esc(res.message)}</strong> · <a href="${esc(res.release_url)}" target="_blank" rel="noopener noreferrer" style="color:var(--accent)">공식 배포본 확인 (수동 복구 설치) →</a>`;
+          } else {
+            const col = res.status === "up_to_date_verified" || res.status === "ahead_of_remote" ? "var(--green)" : "var(--text-1)";
+            box.innerHTML = `<span style="color:${col}">${esc(res.message || "업데이트 확인 완료")}</span>`;
+          }
         }
         toast(res.message || "업데이트 확인 완료", res.ok ? "ok" : "err");
       } catch (err) {
@@ -962,6 +1049,33 @@ export async function renderSettingsDrawer({
           toast(err.message, "err");
         }
       });
+    });
+    document.getElementById("sel-ephem-capture")?.addEventListener("change", async (ev) => {
+      try {
+        await api.setHudDiagnostics({ capture_backend_override: ev.target.value, reset_counters: true });
+        toast(`임시 캡처 백엔드 적용 (DB 미변경): ${ev.target.value}`);
+        await reopenSelf();
+      } catch (err) {
+        toast(err.message, "err");
+      }
+    });
+    document.getElementById("sel-ephem-compositor")?.addEventListener("change", async (ev) => {
+      try {
+        await api.setHudDiagnostics({ compositor_backend_override: ev.target.value, reset_counters: true });
+        toast(`임시 합성 백엔드 적용 (DB 미변경): ${ev.target.value}`);
+        await reopenSelf();
+      } catch (err) {
+        toast(err.message, "err");
+      }
+    });
+    document.getElementById("btn-hud-ephem-restore")?.addEventListener("click", async () => {
+      try {
+        await api.setHudDiagnostics({ mode: "full", clear_overrides: true, reset_counters: true });
+        toast("임시 진단 덮어쓰기를 모두 해제하고 원래 설정(full)으로 복원했습니다.");
+        await reopenSelf();
+      } catch (err) {
+        toast(err.message, "err");
+      }
     });
     document.getElementById("chk-hud-diag-beacon")?.addEventListener("change", async (ev) => {
       try {
@@ -1052,6 +1166,12 @@ export async function renderSettingsDrawer({
     });
     [cChkPings, cChkStory, cChkDaily].forEach((el) => el?.addEventListener("change", syncCompassModeFromChecks));
 
+    document.getElementById("set-high-price")?.addEventListener("input", (ev) => {
+      const prevEl = document.getElementById("set-high-price-preview");
+      if (prevEl) {
+        prevEl.innerHTML = formatCurrencyAmountHtml(Number(ev.target.value || 0), getLang());
+      }
+    });
     document.querySelectorAll("[data-apply-ux-preset]").forEach((btn) => {
       btn.addEventListener("click", async () => {
         try {
@@ -1265,7 +1385,7 @@ export async function renderSettingsDrawer({
       const file = backupFileInp.files?.[0];
       if (!file) return;
       const mode = document.getElementById("sel-backup-import-mode")?.value || "merge";
-      if (mode === "replace" && !window.confirm("현재 PC의 개인 프로필·재고·북마크를 선택한 백업 JSON으로 완전히 교체할까요? (복원 전 자동 .bak 백업이 생성됩니다)")) {
+      if (mode === "replace" && !window.confirm(t("settings.backup_replace_confirm"))) {
         backupFileInp.value = "";
         return;
       }
@@ -1275,13 +1395,19 @@ export async function renderSettingsDrawer({
         const res = await api.importPersonalBackup({ mode, backup: parsed });
         const profCnt = res.restored_counts?.HA_UserProfile ?? 0;
         const stashCnt = res.restored_counts?.HA_StashInventory ?? 0;
-        toast(`개인 데이터 복원 완료 (${mode === "merge" ? "안전 병합" : "덮어쓰기"} · 프로필 ${profCnt}개 · 재고 ${stashCnt}건)`);
+        toast(
+          t("settings.backup_restored", {
+            mode: t(mode === "merge" ? "settings.backup_mode_merge" : "settings.backup_mode_replace"),
+            profiles: profCnt,
+            stash: stashCnt,
+          })
+        );
         await loadCoreState();
         await loadCurrentViewData();
         renderView();
         await reopenSelf();
       } catch (err) {
-        toast(`백업 복원 실패: ${err.message}`, "err");
+        toast(t("settings.backup_failed", { err: err.message }), "err");
       } finally {
         backupFileInp.value = "";
       }
@@ -1293,10 +1419,10 @@ export async function renderSettingsDrawer({
       const btn = ev.currentTarget;
       const origTxt = btn.textContent;
       btn.disabled = true;
-      btn.textContent = "스캔·적용 중...";
+      btn.textContent = t("settings.scanning_applying");
       try {
         const res = await api.onboardingAutoImport({ fallback_starter: true, mode: getPatchMode() });
-        toast(res.message || "자동 데이터 세팅을 완료했습니다.");
+        toast(res.message || t("settings.auto_onboard_done"));
         await loadCoreState();
         await loadCurrentViewData();
         renderView();

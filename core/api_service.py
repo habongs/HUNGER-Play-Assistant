@@ -136,9 +136,9 @@ from recommendation import DEFAULT_PRICE, evaluate_disposal_plan, evaluate_item
 from stash_planner import get_stash_config, plan_stash_cleanup, save_stash_config
 
 try:
-    APP_VERSION = (Path(__file__).resolve().parent.parent / "VERSION").read_text(encoding="utf-8").strip() or "4.8.21"
+    APP_VERSION = (Path(__file__).resolve().parent.parent / "VERSION").read_text(encoding="utf-8").strip() or "4.8.32"
 except OSError:
-    APP_VERSION = "4.8.21"
+    APP_VERSION = "4.8.32"
 
 FEEDBACK_EMAIL = "gasigogi14@gmail.com"
 FEEDBACK_DISCORD = "thirty30."
@@ -409,6 +409,7 @@ class AssistantAPIService(PlatformAndSafetyAPIMixin):
                     "display_name": self.spec.display_name,
                     "app_title_prefix": self.spec.app_title_prefix,
                     "currency_symbol": self.spec.currency.base_unit_symbol,
+                    "currency": self.spec.currency.to_dict(),
                     "default_high_price": self.spec.recommendation.default_high_price,
                     "colors": dict(self.spec.recommendation.colors),
                     "legend": dict(self.spec.recommendation.legend),
@@ -783,10 +784,22 @@ class AssistantAPIService(PlatformAndSafetyAPIMixin):
                     continue
                 reqs = []
                 for req_item_id, req_info in q.get("requirements", {}).items():
+                    cat_row = self.store.db.execute(
+                        "SELECT COALESCE(ko, ''), COALESCE(en, '') FROM items WHERE id=?",
+                        (req_item_id,),
+                    ).fetchone()
+                    r_ko = (cat_row[0] if cat_row else "") or req_item_id
+                    r_en = (cat_row[1] if cat_row else "") or r_ko
                     if isinstance(req_info, dict):
-                        reqs.append({"item_id": req_item_id, **req_info})
+                        entry = {"item_id": req_item_id, **req_info}
                     else:
-                        reqs.append({"item_id": req_item_id, "required_qty": req_info})
+                        entry = {"item_id": req_item_id, "required_qty": req_info}
+                    entry.setdefault("ko", r_ko)
+                    entry.setdefault("en", r_en)
+                    entry.setdefault("name_ko", entry.get("ko") or r_ko)
+                    entry.setdefault("name_en", entry.get("en") or r_en)
+                    entry.setdefault("name", entry.get("ko") or r_ko)
+                    reqs.append(entry)
                 cinfo = chain_meta.get(q["key"])
                 t_patch = cinfo["title_ko_patch"] if cinfo else ""
                 t_comp = cinfo["title_ko_companion"] if cinfo else ""

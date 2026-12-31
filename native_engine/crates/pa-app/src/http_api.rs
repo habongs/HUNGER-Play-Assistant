@@ -4,15 +4,18 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fs;
-use std::path::Path;
+use std::io::Read;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{mpsc, Arc, Mutex, OnceLock, RwLock};
 use std::thread;
 
 use pa_db::{
-    build_item_decision_json, discover_game_packs, evaluate_full_bag_swap, get_embedded_asset,
-    load_launcher_config, parse_expected_profile_id, parse_nullable_qty_field,
-    save_launcher_config, winhttp_get_bytes, NativeStore, ENGINE_VERSION,
+    build_item_decision_json_lang, check_cached_tile_validation, discover_game_packs,
+    evaluate_full_bag_swap_lang, get_embedded_asset, invalidate_cached_tile_validation,
+    load_launcher_config, normalize_lookup_key, parse_expected_profile_id,
+    parse_nullable_qty_field, record_cached_tile_validation, release_build_id,
+    save_launcher_config, winhttp_get_bytes, NativeStore, ENGINE_VERSION, ROOT_VERSION,
 };
 use rusqlite::params;
 use serde_json::{json, Value};
@@ -20,7 +23,7 @@ use tiny_http::{Header, Method, Request, Response, Server, StatusCode};
 
 use crate::overlay_runtime::{
     execute_live_quest_auto_sync, execute_live_stash_scan, teach_unknown_mirror_patch,
-    CompassFilterConfig, SharedOverlayState,
+    CompassFilterConfig, HudDiagSessionConfig, SharedOverlayState,
 };
 
 fn parse_query(raw_query: Option<&str>) -> HashMap<String, String> {
@@ -114,74 +117,577 @@ fn parse_opt_bool(s: Option<&String>) -> Option<bool> {
     }
 }
 
+/// Pure-Rust FIPS 180-4 streaming SHA-256 for on-demand diagnostic executable identity verification.
+/// Never invoked inside the HUD loop or `/api/health`.
+fn sha256_file_upper_hex(path: &Path) -> Result<(u64, String), String> {
+    const K: [u32; 64] = [
+        0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4,
+        0xab1c5ed5, 0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe,
+        0x9bdc06a7, 0xc19bf174, 0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f,
+        0x4a7484aa, 0x5cb0a9dc, 0x76f988da, 0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7,
+        0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967, 0x27b70a85, 0x2e1b2138, 0x4d2c6dfc,
+        0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85, 0xa2bfe8a1, 0xa81a664b,
+        0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070, 0x19a4c116,
+        0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+        0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7,
+        0xc67178f2,
+    ];
+    let mut state: [u32; 8] = [
+        0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab,
+        0x5be0cd19,
+    ];
+    let compress = |st: &mut [u32; 8], block: &[u8; 64]| {
+        let mut w = [0u32; 64];
+        for i in 0..16 {
+            let b = i * 4;
+            w[i] = u32::from_be_bytes([block[b], block[b + 1], block[b + 2], block[b + 3]]);
+        }
+        for i in 16..64 {
+            let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
+            let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
+            w[i] = w[i - 16]
+                .wrapping_add(s0)
+                .wrapping_add(w[i - 7])
+                .wrapping_add(s1);
+        }
+        let (mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut h) =
+            (st[0], st[1], st[2], st[3], st[4], st[5], st[6], st[7]);
+        for i in 0..64 {
+            let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
+            let ch = (e & f) ^ ((!e) & g);
+            let t1 = h
+                .wrapping_add(s1)
+                .wrapping_add(ch)
+                .wrapping_add(K[i])
+                .wrapping_add(w[i]);
+            let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
+            let maj = (a & b) ^ (a & c) ^ (b & c);
+            let t2 = s0.wrapping_add(maj);
+            h = g;
+            g = f;
+            f = e;
+            e = d.wrapping_add(t1);
+            d = c;
+            c = b;
+            b = a;
+            a = t1.wrapping_add(t2);
+        }
+        st[0] = st[0].wrapping_add(a);
+        st[1] = st[1].wrapping_add(b);
+        st[2] = st[2].wrapping_add(c);
+        st[3] = st[3].wrapping_add(d);
+        st[4] = st[4].wrapping_add(e);
+        st[5] = st[5].wrapping_add(f);
+        st[6] = st[6].wrapping_add(g);
+        st[7] = st[7].wrapping_add(h);
+    };
+
+    let mut file = fs::File::open(path).map_err(|e| format!("open failed: {e}"))?;
+    let mut total_bytes: u64 = 0;
+    let mut rem = Vec::with_capacity(128);
+    let mut chunk = vec![0u8; 65536];
+    loop {
+        let n = file.read(&mut chunk).map_err(|e| format!("read failed: {e}"))?;
+        if n == 0 {
+            break;
+        }
+        total_bytes += n as u64;
+        rem.extend_from_slice(&chunk[..n]);
+        let full_blocks = rem.len() / 64;
+        for bi in 0..full_blocks {
+            let mut blk = [0u8; 64];
+            blk.copy_from_slice(&rem[bi * 64..(bi + 1) * 64]);
+            compress(&mut state, &blk);
+        }
+        if full_blocks > 0 {
+            rem.drain(0..full_blocks * 64);
+        }
+    }
+    rem.push(0x80);
+    while (rem.len() % 64) != 56 {
+        rem.push(0x00);
+    }
+    rem.extend_from_slice(&(total_bytes * 8).to_be_bytes());
+    for bi in 0..(rem.len() / 64) {
+        let mut blk = [0u8; 64];
+        blk.copy_from_slice(&rem[bi * 64..(bi + 1) * 64]);
+        compress(&mut state, &blk);
+    }
+    let mut hex = String::with_capacity(64);
+    for word in state {
+        use std::fmt::Write as _;
+        let _ = write!(&mut hex, "{word:08X}");
+    }
+    Ok((total_bytes, hex))
+}
+
+fn parse_semver_tuple_and_channel(raw: &str) -> Option<((u64, u64, u64), String)> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let no_v = trimmed
+        .strip_prefix('v')
+        .or_else(|| trimmed.strip_prefix('V'))
+        .unwrap_or(trimmed);
+    let (num_part, channel) = match no_v.split_once('-') {
+        Some((n, ch)) => (n.trim(), ch.trim().to_ascii_lowercase()),
+        None => (no_v.trim(), String::new()),
+    };
+    let segs: Vec<&str> = num_part.split('.').collect();
+    if segs.len() != 3 {
+        return None;
+    }
+    let maj = segs[0].parse::<u64>().ok()?;
+    let min = segs[1].parse::<u64>().ok()?;
+    let pat = segs[2].parse::<u64>().ok()?;
+    Some(((maj, min, pat), channel))
+}
+
+fn extract_remote_build_meta(release_body: &str) -> (Option<String>, Option<String>) {
+    let mut remote_bid: Option<String> = None;
+    let mut remote_sha: Option<String> = None;
+    for line in release_body.lines() {
+        let low = line.to_ascii_lowercase();
+        if remote_bid.is_none() {
+            if let Some(pos) = low.find("release_build_id") {
+                let after = line[pos + "release_build_id".len()..]
+                    .trim_start_matches(|c: char| matches!(c, ':' | '=' | ' ' | '"' | '`'));
+                let tok: String = after
+                    .chars()
+                    .take_while(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+                    .collect();
+                if tok.len() >= 6 {
+                    remote_bid = Some(tok);
+                }
+            }
+        }
+        if remote_sha.is_none() && (low.contains("playassistant.exe") || low.contains("exe_sha256")) {
+            for word in line.split(|c: char| !c.is_ascii_hexdigit()) {
+                if word.len() == 64 {
+                    remote_sha = Some(word.to_ascii_uppercase());
+                    break;
+                }
+            }
+        }
+    }
+    (remote_bid, remote_sha)
+}
+
+fn evaluate_remote_update_status(
+    cur_ver: &str,
+    cur_build_id: &str,
+    cur_exe_sha: Option<&str>,
+    remote_tag: &str,
+    remote_url: &str,
+    remote_build_id: Option<&str>,
+    remote_exe_sha: Option<&str>,
+    ui_lang: &str,
+) -> Value {
+    let Some((cur_sem, cur_chan)) = parse_semver_tuple_and_channel(cur_ver) else {
+        return json!({
+            "ok": false,
+            "status": "invalid_local_version",
+            "current_version": cur_ver,
+            "release_build_id": cur_build_id,
+            "update_available": false,
+            "repair_available": false,
+        });
+    };
+    let Some((rem_sem, rem_chan)) = parse_semver_tuple_and_channel(remote_tag) else {
+        let msg = match ui_lang {
+            "en" => format!("Unrecognized remote release tag ({remote_tag})."),
+            "zh" => format!("无法解析远程版本号（{remote_tag}）。"),
+            "ja" => format!("リモートのバージョンタグを認識できません（{remote_tag}）。"),
+            _ => format!("원격 릴리즈 태그 형식을 확인할 수 없습니다 ({remote_tag})."),
+        };
+        return json!({
+            "ok": false,
+            "status": "invalid_remote_tag",
+            "current_version": cur_ver,
+            "current_channel": cur_chan,
+            "release_build_id": cur_build_id,
+            "latest_tag": remote_tag,
+            "update_available": false,
+            "repair_available": false,
+            "release_url": remote_url,
+            "message": msg,
+        });
+    };
+
+    if rem_sem > cur_sem {
+        let msg = match ui_lang {
+            "en" => format!("New release ({remote_tag}) available! (Current v{cur_ver})"),
+            "zh" => format!("发现新版本（{remote_tag}）！（当前 v{cur_ver}）"),
+            "ja" => format!("新しい配布版（{remote_tag}）があります！（現在 v{cur_ver}）"),
+            _ => format!("새 배포 버전({remote_tag})이 있습니다! (현재 v{cur_ver})"),
+        };
+        return json!({
+            "ok": true,
+            "status": "update_available",
+            "current_version": cur_ver,
+            "current_channel": cur_chan,
+            "remote_channel": rem_chan,
+            "release_build_id": cur_build_id,
+            "latest_tag": remote_tag,
+            "update_available": true,
+            "repair_available": false,
+            "release_url": remote_url,
+            "message": msg,
+        });
+    }
+
+    if rem_sem < cur_sem {
+        let msg = match ui_lang {
+            "en" => format!("Current local build (v{cur_ver}) is newer than remote ({remote_tag})."),
+            "zh" => format!("当前本地版本（v{cur_ver}）高于远程版本（{remote_tag}）。"),
+            "ja" => format!("現在のローカル版（v{cur_ver}）はリモート公開版（{remote_tag}）より新しいです。"),
+            _ => format!("현재 실행 중인 버전(v{cur_ver})이 원격 공개 버전({remote_tag})보다 높습니다."),
+        };
+        return json!({
+            "ok": true,
+            "status": "ahead_of_remote",
+            "current_version": cur_ver,
+            "current_channel": cur_chan,
+            "remote_channel": rem_chan,
+            "release_build_id": cur_build_id,
+            "latest_tag": remote_tag,
+            "update_available": false,
+            "repair_available": false,
+            "release_url": remote_url,
+            "message": msg,
+        });
+    }
+
+    // Exact same numeric semver (`rem_sem == cur_sem`): verify build identity / SHA-256!
+    let sha_cmp = match (
+        cur_exe_sha.map(str::trim).filter(|s| !s.is_empty()),
+        remote_exe_sha.map(str::trim).filter(|s| !s.is_empty()),
+    ) {
+        (Some(cs), Some(rs)) => Some(cs.eq_ignore_ascii_case(rs)),
+        _ => None,
+    };
+    let bid_cmp = match (
+        cur_build_id.trim(),
+        remote_build_id.map(str::trim).filter(|s| !s.is_empty()),
+    ) {
+        (cb, Some(rb)) if !cb.is_empty() => Some(cb == rb),
+        _ => None,
+    };
+
+    match sha_cmp.or(bid_cmp) {
+        Some(true) => {
+            let msg = match ui_lang {
+                "en" => format!("Up to date and build identity verified (v{cur_ver})."),
+                "zh" => format!("当前已是最新版本且构建标识一致（v{cur_ver}）。"),
+                "ja" => format!("最新バージョン・同一ビルド確認済みです（v{cur_ver}）。"),
+                _ => format!("현재 최신 버전(v{cur_ver})이며 동일 빌드가 확인되었습니다."),
+            };
+            json!({
+                "ok": true,
+                "status": "up_to_date_verified",
+                "current_version": cur_ver,
+                "current_channel": cur_chan,
+                "remote_channel": rem_chan,
+                "release_build_id": cur_build_id,
+                "remote_build_id": remote_build_id,
+                "remote_exe_sha256": remote_exe_sha,
+                "latest_tag": remote_tag,
+                "update_available": false,
+                "repair_available": false,
+                "release_url": remote_url,
+                "message": msg,
+            })
+        }
+        Some(false) => {
+            let msg = match ui_lang {
+                "en" => format!("Different build detected for v{cur_ver} · Repair install available."),
+                "zh" => format!("检测到同版本号不同构建（v{cur_ver}）· 可进行修复安装。"),
+                "ja" => format!("同一バージョンで別ビルドを確認（v{cur_ver}）・修復インストール可能"),
+                _ => format!("다른 빌드 확인 · 복구 설치 가능 (v{cur_ver})"),
+            };
+            json!({
+                "ok": true,
+                "status": "same_version_different_build",
+                "current_version": cur_ver,
+                "current_channel": cur_chan,
+                "remote_channel": rem_chan,
+                "release_build_id": cur_build_id,
+                "remote_build_id": remote_build_id,
+                "remote_exe_sha256": remote_exe_sha,
+                "latest_tag": remote_tag,
+                "update_available": false,
+                "repair_available": true,
+                "release_url": remote_url,
+                "message": msg,
+            })
+        }
+        None => {
+            let msg = match ui_lang {
+                "en" => format!("Same version (v{cur_ver}) · Remote build identity unverified."),
+                "zh" => format!("版本号相同（v{cur_ver}）· 无法核对构建标识"),
+                "ja" => format!("バージョン同一（v{cur_ver}）・ビルド確認不可"),
+                _ => format!("버전 동일 · 빌드 확인 불가 (v{cur_ver})"),
+            };
+            json!({
+                "ok": true,
+                "status": "same_version_build_unverified",
+                "current_version": cur_ver,
+                "current_channel": cur_chan,
+                "remote_channel": rem_chan,
+                "release_build_id": cur_build_id,
+                "latest_tag": remote_tag,
+                "update_available": false,
+                "repair_available": false,
+                "release_url": remote_url,
+                "message": msg,
+            })
+        }
+    }
+}
+
+type TileWaiterMap = HashMap<PathBuf, Vec<mpsc::Sender<Result<Vec<u8>, ()>>>>;
+
+static INFLIGHT_TILE_WAITERS: OnceLock<Mutex<TileWaiterMap>> = OnceLock::new();
+
+fn inflight_tile_waiters() -> &'static Mutex<TileWaiterMap> {
+    INFLIGHT_TILE_WAITERS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// Worker-thread dungeon WebP tile validator, coalescer, and atomic disk cache updater (`P1-5`):
+/// - Never called under `store.lock()` or on the HUD loop.
+/// - Validates both local cached tiles and upstream bytes via full WebP pixel decode (`<= 4 MB`, `16..=2048 px`).
+/// - On `?retry=...` (`force_retry == true`), bypasses local disk cache for that single tile,
+///   but preserves any prior valid cached file on disk if upstream fetch/decode fails!
+fn resolve_dungeon_tile_bytes_with_fetcher<F>(
+    cache_path: &Path,
+    upstream_url: &str,
+    force_retry: bool,
+    fetcher: F,
+) -> Result<Vec<u8>, ()>
+where
+    F: FnOnce(&str) -> Result<(u16, Vec<u8>), String>,
+{
+    const MAX_TILE_BYTES: u64 = 4 * 1024 * 1024;
+    let mut prior_local_valid = false;
+    if !force_retry {
+        if check_cached_tile_validation(cache_path) == Some(true) {
+            if let Ok(meta) = fs::metadata(cache_path) {
+                if meta.is_file() && (30..=MAX_TILE_BYTES).contains(&meta.len()) {
+                    if let Ok(bytes) = fs::read(cache_path) {
+                        return Ok(bytes);
+                    }
+                }
+            }
+            invalidate_cached_tile_validation(cache_path);
+        }
+        if let Ok(meta) = fs::metadata(cache_path) {
+            if meta.is_file() {
+                if (30..=MAX_TILE_BYTES).contains(&meta.len()) {
+                    if let Ok(bytes) = fs::read(cache_path) {
+                        if pa_vision::decode_validate_webp_tile(&bytes).is_ok() {
+                            record_cached_tile_validation(cache_path, true);
+                            return Ok(bytes);
+                        }
+                    }
+                }
+                record_cached_tile_validation(cache_path, false);
+            }
+        }
+    } else if let Ok(meta) = fs::metadata(cache_path) {
+        if meta.is_file() {
+            if check_cached_tile_validation(cache_path) == Some(true) {
+                prior_local_valid = true;
+            } else if (30..=MAX_TILE_BYTES).contains(&meta.len()) {
+                if let Ok(bytes) = fs::read(cache_path) {
+                    if pa_vision::decode_validate_webp_tile(&bytes).is_ok() {
+                        record_cached_tile_validation(cache_path, true);
+                        prior_local_valid = true;
+                    } else {
+                        record_cached_tile_validation(cache_path, false);
+                    }
+                }
+            } else {
+                record_cached_tile_validation(cache_path, false);
+            }
+        }
+    }
+
+    // Per-tile-key in-flight request coalescing: if another worker is already fetching this exact tile,
+    // wait on its result instead of issuing duplicate upstream requests or racing temp-file swaps!
+    let waiter_rx = {
+        let mut map = inflight_tile_waiters().lock().unwrap();
+        if let Some(waiters) = map.get_mut(cache_path) {
+            let (tx, rx) = mpsc::channel();
+            waiters.push(tx);
+            Some(rx)
+        } else {
+            map.insert(cache_path.to_path_buf(), Vec::new());
+            None
+        }
+    };
+    if let Some(rx) = waiter_rx {
+        return rx
+            .recv_timeout(std::time::Duration::from_secs(12))
+            .unwrap_or(Err(()));
+    }
+
+    let result: Result<Vec<u8>, ()> = match fetcher(upstream_url) {
+        Ok((200, bytes))
+            if (bytes.len() as u64) <= MAX_TILE_BYTES
+                && pa_vision::decode_validate_webp_tile(&bytes).is_ok() =>
+        {
+            if let Some(parent) = cache_path.parent() {
+                let _ = fs::create_dir_all(parent);
+            }
+            static TILE_TMP_SEQ: AtomicU64 = AtomicU64::new(1);
+            let seq_id = TILE_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+            let tmp = cache_path.with_extension(format!("tmp.{}.{}", std::process::id(), seq_id));
+            if fs::write(&tmp, &bytes).is_ok() {
+                if fs::rename(&tmp, cache_path).is_ok() {
+                    record_cached_tile_validation(cache_path, true);
+                } else {
+                    let _ = fs::remove_file(&tmp);
+                }
+            }
+            Ok(bytes)
+        }
+        _ => {
+            if !prior_local_valid && cache_path.is_file() {
+                record_cached_tile_validation(cache_path, false);
+            }
+            Err(())
+        }
+    };
+
+    if let Ok(mut map) = inflight_tile_waiters().lock() {
+        if let Some(waiters) = map.remove(cache_path) {
+            for tx in waiters {
+                let _ = tx.send(result.clone());
+            }
+        }
+    }
+    result
+}
+
 pub fn spawn_http_server(
     port: u16,
     store: Arc<Mutex<NativeStore>>,
     overlay: Arc<SharedOverlayState>,
     on_quit: Arc<dyn Fn() + Send + Sync>,
 ) -> Result<(u16, thread::JoinHandle<()>), String> {
-    let server = Server::http(("127.0.0.1", port))
-        .or_else(|_| Server::http(("127.0.0.1", 0)))
-        .map_err(|e| format!("Failed to bind 127.0.0.1 HTTP server: {e}"))?;
+    let server = Arc::new(
+        Server::http(("127.0.0.1", port))
+            .or_else(|_| Server::http(("127.0.0.1", 0)))
+            .map_err(|e| format!("Failed to bind 127.0.0.1 HTTP server: {e}"))?,
+    );
     let bound_port = server
         .server_addr()
         .to_ip()
         .map(|a| a.port())
         .unwrap_or(port);
 
-    let tile_fetch_inflight = Arc::new(AtomicUsize::new(0));
-    let handle = thread::Builder::new()
-        .name("pa-native-http".into())
-        .spawn(move || {
-            for mut req in server.incoming_requests() {
-                if overlay.stop.load(Ordering::Relaxed) {
-                    break;
-                }
-                let full_url = req.url().to_string();
-                let mut parts = full_url.splitn(2, '?');
-                let path = parts.next().unwrap_or("/");
-                let qmap = parse_query(parts.next());
-                let method = req.method().clone();
+    // Pre-cache static `web_ui/` directory & initial `/api/health` JSON snapshot so static asset requests
+    // NEVER touch `store.lock()` and `/api/health` 3s polls NEVER stall behind slow import/sync operations!
+    let (web_dir, initial_health) = {
+        let mut st = store.lock().unwrap();
+        st.sync_if_external_changed();
+        (st.workspace_root.join("web_ui"), st.build_health_json())
+    };
+    let canon_web_base: Option<PathBuf> = web_dir.canonicalize().ok();
+    let health_snapshot: Arc<RwLock<Value>> = Arc::new(RwLock::new(initial_health));
 
-                // Static `web_ui/` files (Disk dev override -> Embedded single-file EXE RAM fallback!)
-                if !path.starts_with("/api/") {
-                    let web_dir = {
-                        let st = store.lock().unwrap();
-                        st.workspace_root.join("web_ui")
+    let tile_fetch_inflight = Arc::new(AtomicUsize::new(0));
+    let mut peer_handles: Vec<thread::JoinHandle<()>> = Vec::with_capacity(3);
+    let mut primary_handle: Option<thread::JoinHandle<()>> = None;
+    for worker_idx in (0..4usize).rev() {
+        let srv = Arc::clone(&server);
+        let store = Arc::clone(&store);
+        let overlay = Arc::clone(&overlay);
+        let on_quit = Arc::clone(&on_quit);
+        let web_dir = web_dir.clone();
+        let canon_web_base = canon_web_base.clone();
+        let health_snapshot = Arc::clone(&health_snapshot);
+        let tile_fetch_inflight = Arc::clone(&tile_fetch_inflight);
+        let join_peers = if worker_idx == 0 {
+            std::mem::take(&mut peer_handles)
+        } else {
+            Vec::new()
+        };
+        let h = thread::Builder::new()
+            .name(format!("pa-native-http-{worker_idx}"))
+            .spawn(move || {
+                while !overlay.stop.load(Ordering::Acquire) {
+                    let mut req = match srv.recv_timeout(std::time::Duration::from_millis(120)) {
+                        Ok(Some(r)) => r,
+                        Ok(None) | Err(_) => continue,
                     };
-                    let rel = path.trim_start_matches('/');
-                    let rel_clean = if rel.is_empty() { "index.html" } else { rel };
-                    let target = web_dir.join(rel_clean);
-                    if let (Ok(canon_base), Ok(canon_file)) =
-                        (web_dir.canonicalize(), target.canonicalize())
-                    {
-                        if canon_file.starts_with(&canon_base) && canon_file.is_file() {
-                            if let Ok(bytes) = fs::read(&canon_file) {
-                                let ct = Header::from_bytes(
-                                    &b"Content-Type"[..],
-                                    mime_for_path(&canon_file),
-                                )
-                                .unwrap();
-                                let _ = req.respond(Response::from_data(bytes).with_header(ct));
-                                continue;
+                    if overlay.stop.load(Ordering::Acquire) {
+                        break;
+                    }
+                    let full_url = req.url().to_string();
+                    let mut parts = full_url.splitn(2, '?');
+                    let path = parts.next().unwrap_or("/");
+                    let qmap = parse_query(parts.next());
+                    let method = req.method().clone();
+
+                    // Static `web_ui/` files (100% Lock-Free: Disk dev override -> Embedded single-file EXE RAM fallback!)
+                    if !path.starts_with("/api/") {
+                        let rel = path.trim_start_matches('/');
+                        let rel_clean = if rel.is_empty() { "index.html" } else { rel };
+                        if let Some(ref cbase) = canon_web_base {
+                            let target = web_dir.join(rel_clean);
+                            if let Ok(canon_file) = target.canonicalize() {
+                                if canon_file.starts_with(cbase) && canon_file.is_file() {
+                                    if let Ok(bytes) = fs::read(&canon_file) {
+                                        let ct = Header::from_bytes(
+                                            &b"Content-Type"[..],
+                                            mime_for_path(&canon_file),
+                                        )
+                                        .unwrap();
+                                        let _ =
+                                            req.respond(Response::from_data(bytes).with_header(ct));
+                                        continue;
+                                    }
+                                }
                             }
                         }
-                    }
-                    let emb_key = format!("web_ui/{rel_clean}");
-                    if let Some(bytes) = get_embedded_asset(&emb_key) {
-                        let ct = Header::from_bytes(
-                            &b"Content-Type"[..],
-                            mime_for_path(Path::new(rel_clean)),
-                        )
-                        .unwrap();
-                        let _ = req.respond(Response::from_data(bytes.to_vec()).with_header(ct));
+                        let emb_key = format!("web_ui/{rel_clean}");
+                        if let Some(bytes) = get_embedded_asset(&emb_key) {
+                            let ct = Header::from_bytes(
+                                &b"Content-Type"[..],
+                                mime_for_path(Path::new(rel_clean)),
+                            )
+                            .unwrap();
+                            let _ =
+                                req.respond(Response::from_data(bytes.to_vec()).with_header(ct));
+                            continue;
+                        }
+                        let _ = req.respond(
+                            Response::from_string("Not Found").with_status_code(StatusCode(404)),
+                        );
                         continue;
                     }
-                    let _ = req.respond(
-                        Response::from_string("Not Found").with_status_code(StatusCode(404)),
-                    );
-                    continue;
-                }
+
+                    // Non-blocking `/api/health` fast path: updates snapshot whenever `store` mutex is uncontended,
+                    // and serves cached snapshot in `< 0.02ms` when another worker holds `store.lock()`!
+                    if method == Method::Get && path == "/api/health" {
+                        let payload = if let Ok(mut st) = store.try_lock() {
+                            st.sync_if_external_changed();
+                            let fresh = st.build_health_json();
+                            if let Ok(mut w) = health_snapshot.write() {
+                                *w = fresh.clone();
+                            }
+                            fresh
+                        } else {
+                            health_snapshot
+                                .read()
+                                .map(|r| r.clone())
+                                .unwrap_or_else(|_| json!({"status": "ok"}))
+                        };
+                        let _ = req.respond(json_response(200, &payload));
+                        continue;
+                    }
 
                 // Same-Origin CSP-Safe Offline-Caching Floor Tile Proxy
                 // (`/api/maps/<id>/floors/<floor_id>/tile/<z>/<x>_<y>.webp`)
@@ -205,11 +711,24 @@ pub fn spawn_http_server(
                                 let st = store.lock().unwrap();
                                 st.resolve_dungeon_tile_spec(&mid, &fid, z, x, y)
                             };
-                            if let Some((cache_path, upstream_url)) = spec_opt {
-                                // Fast path: 100% offline disk cache hit (<0.2ms)
-                                if cache_path.is_file() {
+                            if let Some((cache_path, raw_upstream_url)) = spec_opt {
+                                let upstream_url = std::env::var("PA_TEST_TILE_UPSTREAM_ORIGIN")
+                                    .ok()
+                                    .map(|s| s.trim().trim_end_matches('/').to_string())
+                                    .filter(|s| s.starts_with("http://127.0.0.1:"))
+                                    .and_then(|origin| {
+                                        let idx = raw_upstream_url.find("://")?;
+                                        let rest = &raw_upstream_url[idx + 3..];
+                                        let slash = rest.find('/')?;
+                                        Some(format!("{origin}{}", &rest[slash..]))
+                                    })
+                                    .unwrap_or(raw_upstream_url);
+                                let force_retry = qmap.contains_key("retry");
+                                // Lock-free fast path ONLY when the tile has ALREADY passed full WebP decode
+                                // on the current `(len, mtime)` and `!force_retry`!
+                                if !force_retry && check_cached_tile_validation(&cache_path) == Some(true) {
                                     if let Ok(bytes) = fs::read(&cache_path) {
-                                        if !bytes.is_empty() {
+                                        if bytes.len() >= 30 && bytes.len() <= 4 * 1024 * 1024 {
                                             let ct = Header::from_bytes(
                                                 &b"Content-Type"[..],
                                                 &b"image/webp"[..],
@@ -228,8 +747,9 @@ pub fn spawn_http_server(
                                             continue;
                                         }
                                     }
+                                    invalidate_cached_tile_validation(&cache_path);
                                 }
-                                // Cache miss: non-blocking parallel worker fetch + atomic cache save!
+                                // Offload local WebP decode verification / upstream recovery + coalescing to tile worker (`<= 24`)
                                 let prev = tile_fetch_inflight.fetch_add(1, Ordering::AcqRel);
                                 if prev < 24 {
                                     let inflight = Arc::clone(&tile_fetch_inflight);
@@ -244,33 +764,26 @@ pub fn spawn_http_server(
                                                 }
                                             }
                                             let _g = Guard(inflight);
-                                            match winhttp_get_bytes(&upstream_url, &ua, 10_000) {
-                                                Ok((200, bytes)) if !bytes.is_empty() => {
-                                                    if let Some(parent) = cache_path.parent() {
-                                                        let _ = fs::create_dir_all(parent);
-                                                    }
-                                                    static TILE_TMP_SEQ: AtomicU64 =
-                                                        AtomicU64::new(1);
-                                                    let seq_id = TILE_TMP_SEQ
-                                                        .fetch_add(1, Ordering::Relaxed);
-                                                    let tmp = cache_path.with_extension(format!(
-                                                        "tmp.{}.{}",
-                                                        std::process::id(),
-                                                        seq_id
-                                                    ));
-                                                    if fs::write(&tmp, &bytes).is_ok() {
-                                                        if fs::rename(&tmp, &cache_path).is_err() {
-                                                            let _ = fs::remove_file(&tmp);
-                                                        }
-                                                    }
+                                            match resolve_dungeon_tile_bytes_with_fetcher(
+                                                &cache_path,
+                                                &upstream_url,
+                                                force_retry,
+                                                |url| winhttp_get_bytes(url, &ua, 10_000),
+                                            ) {
+                                                Ok(bytes) => {
                                                     let ct = Header::from_bytes(
                                                         &b"Content-Type"[..],
                                                         &b"image/webp"[..],
                                                     )
                                                     .unwrap();
+                                                    let cc_val: &[u8] = if force_retry {
+                                                        &b"no-cache, max-age=604800"[..]
+                                                    } else {
+                                                        &b"public, max-age=604800"[..]
+                                                    };
                                                     let cc = Header::from_bytes(
                                                         &b"Cache-Control"[..],
-                                                        &b"public, max-age=604800"[..],
+                                                        cc_val,
                                                     )
                                                     .unwrap();
                                                     let _ = req.respond(
@@ -279,10 +792,16 @@ pub fn spawn_http_server(
                                                             .with_header(cc),
                                                     );
                                                 }
-                                                _ => {
+                                                Err(()) => {
+                                                    let cc = Header::from_bytes(
+                                                        &b"Cache-Control"[..],
+                                                        &b"no-store"[..],
+                                                    )
+                                                    .unwrap();
                                                     let _ = req.respond(
                                                         Response::from_string("Tile unavailable")
-                                                            .with_status_code(StatusCode(502)),
+                                                            .with_status_code(StatusCode(502))
+                                                            .with_header(cc),
                                                     );
                                                 }
                                             }
@@ -290,9 +809,15 @@ pub fn spawn_http_server(
                                     continue;
                                 } else {
                                     tile_fetch_inflight.fetch_sub(1, Ordering::AcqRel);
+                                    let cc = Header::from_bytes(
+                                        &b"Cache-Control"[..],
+                                        &b"no-store"[..],
+                                    )
+                                    .unwrap();
                                     let _ = req.respond(
                                         Response::from_string("Busy")
-                                            .with_status_code(StatusCode(503)),
+                                            .with_status_code(StatusCode(503))
+                                            .with_header(cc),
                                     );
                                     continue;
                                 }
@@ -393,19 +918,39 @@ pub fn spawn_http_server(
 
                 let (status, payload) =
                     dispatch_api(&method, path, &qmap, &body_val, &store, &overlay, &on_quit);
+                if method != Method::Get {
+                    if let Ok(st) = store.try_lock() {
+                        if let Ok(mut w) = health_snapshot.write() {
+                            *w = st.build_health_json();
+                        }
+                    }
+                }
                 let _ = req.respond(json_response(status, &payload));
 
                 if path == "/api/system/shutdown" && method == Method::Post {
+                    overlay.stop.store(true, Ordering::Release);
+                    for _ in 0..8 {
+                        srv.unblock();
+                    }
                     break;
                 }
             }
-        })
-        .map_err(|e| format!("Failed to spawn HTTP thread: {e}"))?;
+                for ph in join_peers {
+                    let _ = ph.join();
+                }
+            })
+            .map_err(|e| format!("Failed to spawn HTTP worker {worker_idx}: {e}"))?;
+        if worker_idx == 0 {
+            primary_handle = Some(h);
+        } else {
+            peer_handles.push(h);
+        }
+    }
 
-    Ok((bound_port, handle))
+    Ok((bound_port, primary_handle.expect("worker 0 spawned")))
 }
 
-fn dispatch_api(
+pub(crate) fn dispatch_api(
     method: &Method,
     path: &str,
     q: &HashMap<String, String>,
@@ -435,7 +980,7 @@ fn dispatch_api(
             let act_q: i64 = st
                 .conn
                 .query_row(
-                    "SELECT COUNT(*) FROM HA_UserQuestProgress WHERE profile_id=?1 AND status IN ('in_progress', 'pinned')",
+                    "SELECT COUNT(*) FROM HA_UserQuestProgress WHERE profile_id=?1 AND status IN ('in_progress', 'pinned', 'satisfied', 'ready_to_turn_in')",
                     params![pid],
                     |r| r.get(0),
                 )
@@ -592,13 +1137,47 @@ fn dispatch_api(
             (200, st.build_briefing_json())
         }
 
+        (&Method::Get, "/api/traders/reputation") => {
+            let st = store.lock().unwrap();
+            (200, st.build_trader_reputations_json())
+        }
+        (&Method::Post, "/api/traders/reputation")
+        | (&Method::Patch, "/api/traders/reputation") => {
+            let st = store.lock().unwrap();
+            let pid = st.active_profile().profile_id;
+            let mut updates: HashMap<String, i64> = HashMap::new();
+            if let Some(ranks_obj) = body.get("ranks").and_then(Value::as_object) {
+                for (tid, rv) in ranks_obj {
+                    if let Some(r) = rv.as_i64() {
+                        updates.insert(tid.clone(), r);
+                    }
+                }
+            }
+            if let (Some(tid), Some(rk)) = (
+                body.get("trader_id").and_then(Value::as_str),
+                body.get("rank").and_then(Value::as_i64),
+            ) {
+                if !tid.trim().is_empty() {
+                    updates.insert(tid.trim().to_string(), rk);
+                }
+            }
+            let pref_opt = body.get("preferred_trader").and_then(Value::as_str);
+            let updated = st.set_trader_reputations(pid, &updates, pref_opt);
+            overlay.reload_templates.store(true, Ordering::Release);
+            (200, updated)
+        }
+
         // ---------------------------------------------------------------------
         // Quests (`GET`, `PATCH/POST status`, `auto-sync`, `reset`, `undo`)
         // ---------------------------------------------------------------------
         (&Method::Get, "/api/quests") => {
             let st = store.lock().unwrap();
             let pid = st.active_profile().profile_id;
+            let alias_to_canon = st.quest_alias_to_canonical_arc();
+            let evals_arc = st.evaluate_all_items_arc();
+            let dashboard_slim = q.get("view").map(String::as_str) == Some("dashboard");
             let mut progress_map: HashMap<String, (String, bool, String)> = HashMap::new();
+            let mut raw_status_only: HashMap<String, String> = HashMap::new();
             if let Ok(mut stmt) = st.conn.prepare(
                 "SELECT quest_id, status, manual_confirmed, updated_at
                  FROM HA_UserQuestProgress WHERE profile_id=?1",
@@ -612,10 +1191,80 @@ fn dispatch_api(
                     ))
                 }) {
                     for (qid, st_s, mc, upd) in rows.flatten() {
+                        let canon = alias_to_canon
+                            .get(&normalize_lookup_key(&qid))
+                            .cloned()
+                            .unwrap_or_else(|| qid.clone());
+                        raw_status_only.insert(canon.clone(), st_s.clone());
+                        progress_map
+                            .entry(canon)
+                            .or_insert_with(|| (st_s.clone(), mc, upd.clone()));
                         progress_map.insert(qid, (st_s, mc, upd));
                     }
                 }
             }
+            let passed_preds = st.compute_passed_predecessors(&raw_status_only);
+
+            let ui_lang = st.ui_language();
+            // Build per-quest item requirements (`[{item_id, name, ko, en, zh, ja, name_ko, name_en, name_zh, name_ja, required_qty, owned_qty, missing_qty}]`)
+            let mut reqs_by_qid: HashMap<String, Vec<Value>> = HashMap::new();
+            for it in &st.cached_items {
+                if it.parsed_quests.is_empty() {
+                    continue;
+                }
+                let mut per_item_q: Vec<(String, i64)> = Vec::new();
+                for (raw_qk, exp_req) in &it.parsed_quests {
+                    let canon_q = alias_to_canon
+                        .get(&normalize_lookup_key(raw_qk))
+                        .cloned()
+                        .unwrap_or_else(|| raw_qk.clone());
+                    let rq = exp_req.unwrap_or(1).max(1);
+                    if let Some(ex) = per_item_q.iter_mut().find(|(eq, _)| *eq == canon_q) {
+                        ex.1 = ex.1.max(rq);
+                    } else {
+                        per_item_q.push((canon_q, rq));
+                    }
+                }
+                let owned = evals_arc
+                    .get(&it.id)
+                    .map(|ev| {
+                        ev.stash_qty.unwrap_or(0).max(0)
+                            + ev.bag_qty.unwrap_or(0).max(0)
+                            + ev.safe_pocket_qty.max(0)
+                    })
+                    .unwrap_or(0);
+                let n_ko = if it.ko.is_empty() { &it.en } else { &it.ko };
+                let n_disp = it.name_for_lang(&ui_lang);
+                for (cq, rq) in per_item_q {
+                    let req_val = if dashboard_slim {
+                        json!({
+                            "item_id": it.id,
+                            "name": n_disp,
+                            "required_qty": rq,
+                            "owned_qty": owned,
+                            "missing_qty": (rq - owned).max(0),
+                        })
+                    } else {
+                        json!({
+                            "item_id": it.id,
+                            "name": n_disp,
+                            "ko": n_ko,
+                            "en": it.en,
+                            "zh": it.zh,
+                            "ja": it.ja,
+                            "name_ko": n_ko,
+                            "name_en": it.en,
+                            "name_zh": it.zh,
+                            "name_ja": it.ja,
+                            "required_qty": rq,
+                            "owned_qty": owned,
+                            "missing_qty": (rq - owned).max(0),
+                        })
+                    };
+                    reqs_by_qid.entry(cq).or_default().push(req_val);
+                }
+            }
+
             let group_labels = st
                 .bundle
                 .quest_chains
@@ -640,48 +1289,114 @@ fn dispatch_api(
                         continue;
                     };
                     seen_qids.insert(qid.to_string());
-                    let (state_s, mc, upd) = progress_map
+                    let (mut state_s, mc, upd) = progress_map
                         .get(qid)
                         .cloned()
                         .unwrap_or_else(|| ("reference_candidate".into(), false, String::new()));
+                    let inferred_completed = !mc
+                        && state_s != "excluded"
+                        && state_s != "completed"
+                        && passed_preds.contains(qid);
+                    if inferred_completed {
+                        state_s = "completed".into();
+                    }
                     let cg = ch.get("chain_group").and_then(Value::as_str).unwrap_or("");
-                    let cg_lbl = group_labels
+                    let cg_lbl_ko = group_labels
                         .and_then(|m| m.get(cg))
                         .and_then(Value::as_str)
                         .unwrap_or(cg);
+                    let cg_lbl_disp = st.chain_group_label_for_lang(cg, cg_lbl_ko, &ui_lang);
                     let giver = ch.get("giver").and_then(Value::as_str).unwrap_or("");
+                    let giver_disp = st.giver_for_lang(giver, &ui_lang);
                     let t_ko = ch
                         .get("title_ko_patch")
                         .and_then(Value::as_str)
                         .unwrap_or(qid);
-                    let tip = tips_obj
+                    let t_en = ch.get("title_en").and_then(Value::as_str).unwrap_or("");
+                    let t_zh = ch.get("title_zh").and_then(Value::as_str).unwrap_or("");
+                    let t_ja = ch.get("title_ja").and_then(Value::as_str).unwrap_or("");
+                    let t_disp = {
+                        let s = NativeStore::pick_json_lang_str(ch, "title", &ui_lang);
+                        if s.is_empty() { t_ko } else { s }
+                    };
+                    let tip_ko = tips_obj
                         .and_then(|m| m.get(qid))
                         .and_then(Value::as_str)
                         .unwrap_or("");
+                    let tip_disp = st.quest_tip_for_lang(qid, t_en, tip_ko, &ui_lang);
+                    let sum_disp = NativeStore::pick_json_lang_str(ch, "summary", &ui_lang);
                     let cadence = if let (Some(s), Some(e)) = (qid.find('['), qid.find(']')) {
                         if e > s + 1 { &qid[s + 1..e] } else { "메인" }
                     } else {
                         "메인"
                     };
-                    rows_out.push(json!({
-                        "key": qid,
-                        "quest_key": qid,
-                        "quest_id": qid,
-                        "title_ko": t_ko,
-                        "title_ko_patch": t_ko,
-                        "title_ko_companion": ch.get("title_ko_companion").and_then(Value::as_str).unwrap_or(t_ko),
-                        "giver": giver,
-                        "cadence": cadence,
-                        "chain_group": cg,
-                        "chain_group_label": cg_lbl,
-                        "chain_order": ch.get("chain_order").and_then(Value::as_i64),
-                        "state": state_s,
-                        "status": state_s,
-                        "manual_confirmed": mc,
-                        "tip_ko": tip,
-                        "requirements": [],
-                        "updated_at": upd,
-                    }));
+                    let cad_disp = st.cadence_for_lang(cadence, &ui_lang);
+                    let cad_code = NativeStore::canonical_cadence_code(cadence, true);
+                    let sum_ko = ch.get("summary_ko").and_then(Value::as_str).unwrap_or("");
+                    let reqs = reqs_by_qid.remove(qid).unwrap_or_default();
+                    if dashboard_slim {
+                        rows_out.push(json!({
+                            "key": qid,
+                            "quest_key": qid,
+                            "quest_id": qid,
+                            "title": t_disp,
+                            "giver": giver,
+                            "giver_display": giver_disp,
+                            "cadence": cadence,
+                            "cadence_code": cad_code,
+                            "cadence_display": cad_disp,
+                            "chain_group": cg,
+                            "chain_group_label": cg_lbl_disp,
+                            "chain_order": ch.get("chain_order").and_then(Value::as_i64),
+                            "state": state_s,
+                            "status": state_s,
+                            "inferred_completed": inferred_completed,
+                            "manual_confirmed": mc,
+                            "summary": sum_disp,
+                            "summary_ko": sum_ko,
+                            "tip": tip_disp,
+                            "requirements": reqs,
+                            "updated_at": upd,
+                        }));
+                    } else {
+                        rows_out.push(json!({
+                            "key": qid,
+                            "quest_key": qid,
+                            "quest_id": qid,
+                            "title": t_disp,
+                            "title_ko": t_ko,
+                            "title_ko_patch": t_ko,
+                            "title_ko_companion": ch.get("title_ko_companion").and_then(Value::as_str).unwrap_or(t_ko),
+                            "title_en": t_en,
+                            "title_zh": t_zh,
+                            "title_ja": t_ja,
+                            "giver": giver,
+                            "giver_display": giver_disp,
+                            "giver_en": ch.get("giver_en").and_then(Value::as_str).unwrap_or(""),
+                            "giver_zh": ch.get("giver_zh").and_then(Value::as_str).unwrap_or(""),
+                            "giver_ja": ch.get("giver_ja").and_then(Value::as_str).unwrap_or(""),
+                            "cadence": cadence,
+                            "cadence_code": cad_code,
+                            "cadence_display": cad_disp,
+                            "chain_group": cg,
+                            "chain_group_label": cg_lbl_disp,
+                            "chain_group_label_ko": cg_lbl_ko,
+                            "chain_order": ch.get("chain_order").and_then(Value::as_i64),
+                            "state": state_s,
+                            "status": state_s,
+                            "inferred_completed": inferred_completed,
+                            "manual_confirmed": mc,
+                            "summary": sum_disp,
+                            "summary_ko": sum_ko,
+                            "summary_en": ch.get("summary_en").and_then(Value::as_str).unwrap_or(""),
+                            "summary_zh": ch.get("summary_zh").and_then(Value::as_str).unwrap_or(""),
+                            "summary_ja": ch.get("summary_ja").and_then(Value::as_str).unwrap_or(""),
+                            "tip": tip_disp,
+                            "tip_ko": tip_ko,
+                            "requirements": reqs,
+                            "updated_at": upd,
+                        }));
+                    }
                 }
             }
             if let Some(pins) = st
@@ -693,43 +1408,109 @@ fn dispatch_api(
                 for p in pins {
                     let Some(qid) = p.get("quest_id").and_then(Value::as_str) else { continue };
                     if seen_qids.insert(qid.to_string()) {
-                        let (state_s, mc, upd) = progress_map
+                        let (mut state_s, mc, upd) = progress_map
                             .get(qid)
                             .cloned()
                             .unwrap_or_else(|| ("reference_candidate".into(), false, String::new()));
+                        let inferred_completed = !mc
+                            && state_s != "excluded"
+                            && state_s != "completed"
+                            && passed_preds.contains(qid);
+                        if inferred_completed {
+                            state_s = "completed".into();
+                        }
                         let raw_cad = p.get("cadence").and_then(Value::as_str).unwrap_or("반복");
                         let cadence = if let (Some(s), Some(e)) = (qid.find('['), qid.find(']')) {
                             if e > s + 1 { &qid[s + 1..e] } else { raw_cad }
                         } else {
                             raw_cad
                         };
+                        let cad_disp = st.cadence_for_lang(cadence, &ui_lang);
+                        let cad_code = NativeStore::canonical_cadence_code(cadence, false);
                         let t_ko = p.get("title_ko").and_then(Value::as_str).unwrap_or(qid);
-                        let tip = p
+                        let t_en = p.get("title_en").and_then(Value::as_str).unwrap_or("");
+                        let t_zh = p.get("title_zh").and_then(Value::as_str).unwrap_or("");
+                        let t_ja = p.get("title_ja").and_then(Value::as_str).unwrap_or("");
+                        let t_disp = {
+                            let s = NativeStore::pick_json_lang_str(p, "title", &ui_lang);
+                            if s.is_empty() { t_ko } else { s }
+                        };
+                        let giver = p.get("giver").and_then(Value::as_str).unwrap_or("");
+                        let giver_disp = st.giver_for_lang(giver, &ui_lang);
+                        let tip_ko = p
                             .get("tip_ko")
                             .and_then(Value::as_str)
                             .filter(|s| !s.is_empty())
                             .or_else(|| tips_obj.and_then(|m| m.get(qid)).and_then(Value::as_str))
                             .unwrap_or("");
-                        rows_out.push(json!({
-                            "key": qid,
-                            "quest_key": qid,
-                            "quest_id": qid,
-                            "title_ko": t_ko,
-                            "title_ko_patch": t_ko,
-                            "giver": p.get("giver").and_then(Value::as_str).unwrap_or(""),
-                            "cadence": cadence,
-                            "state": state_s,
-                            "status": state_s,
-                            "manual_confirmed": mc,
-                            "tip_ko": tip,
-                            "requirements": [],
-                            "updated_at": upd,
-                        }));
+                        let tip_disp = st.quest_tip_for_lang(qid, t_en, tip_ko, &ui_lang);
+                        let sum_disp = NativeStore::pick_json_lang_str(p, "summary", &ui_lang);
+                        let sum_ko = p.get("summary_ko").and_then(Value::as_str).unwrap_or("");
+                        let reqs = reqs_by_qid.remove(qid).unwrap_or_default();
+                        if dashboard_slim {
+                            rows_out.push(json!({
+                                "key": qid,
+                                "quest_key": qid,
+                                "quest_id": qid,
+                                "title": t_disp,
+                                "giver": giver,
+                                "giver_display": giver_disp,
+                                "cadence": cadence,
+                                "cadence_code": cad_code,
+                                "cadence_display": cad_disp,
+                                "state": state_s,
+                                "status": state_s,
+                                "inferred_completed": inferred_completed,
+                                "manual_confirmed": mc,
+                                "summary": sum_disp,
+                                "summary_ko": sum_ko,
+                                "tip": tip_disp,
+                                "requirements": reqs,
+                                "updated_at": upd,
+                            }));
+                        } else {
+                            rows_out.push(json!({
+                                "key": qid,
+                                "quest_key": qid,
+                                "quest_id": qid,
+                                "title": t_disp,
+                                "title_ko": t_ko,
+                                "title_ko_patch": t_ko,
+                                "title_en": t_en,
+                                "title_zh": t_zh,
+                                "title_ja": t_ja,
+                                "giver": giver,
+                                "giver_display": giver_disp,
+                                "giver_en": p.get("giver_en").and_then(Value::as_str).unwrap_or(""),
+                                "giver_zh": p.get("giver_zh").and_then(Value::as_str).unwrap_or(""),
+                                "giver_ja": p.get("giver_ja").and_then(Value::as_str).unwrap_or(""),
+                                "cadence": cadence,
+                                "cadence_code": cad_code,
+                                "cadence_display": cad_disp,
+                                "state": state_s,
+                                "status": state_s,
+                                "inferred_completed": inferred_completed,
+                                "manual_confirmed": mc,
+                                "summary": sum_disp,
+                                "summary_ko": sum_ko,
+                                "summary_en": p.get("summary_en").and_then(Value::as_str).unwrap_or(""),
+                                "summary_zh": p.get("summary_zh").and_then(Value::as_str).unwrap_or(""),
+                                "summary_ja": p.get("summary_ja").and_then(Value::as_str).unwrap_or(""),
+                                "tip": tip_disp,
+                                "tip_ko": tip_ko,
+                                "requirements": reqs,
+                                "updated_at": upd,
+                            }));
+                        }
                     }
                 }
             }
             for (qid, (state_s, mc, upd)) in &progress_map {
-                if seen_qids.contains(qid) {
+                let canon = alias_to_canon
+                    .get(&normalize_lookup_key(qid))
+                    .map(String::as_str)
+                    .unwrap_or(qid.as_str());
+                if seen_qids.contains(qid) || seen_qids.contains(canon) {
                     continue;
                 }
                 let cadence = if let (Some(s), Some(e)) = (qid.find('['), qid.find(']')) {
@@ -737,23 +1518,33 @@ fn dispatch_api(
                 } else {
                     "기타"
                 };
-                let tip = tips_obj
+                let cad_disp = st.cadence_for_lang(cadence, &ui_lang);
+                let cad_code = NativeStore::canonical_cadence_code(cadence, false);
+                let tip_ko = tips_obj
                     .and_then(|m| m.get(qid))
                     .and_then(Value::as_str)
                     .unwrap_or("");
+                let t_disp = st.quest_title_for_id_and_lang(qid, &ui_lang);
+                let tip_disp = st.quest_tip_for_lang(qid, &t_disp, tip_ko, &ui_lang);
+                let reqs = reqs_by_qid.remove(qid).unwrap_or_default();
                 rows_out.push(json!({
                     "key": qid,
                     "quest_key": qid,
                     "quest_id": qid,
+                    "title": t_disp,
                     "title_ko": qid,
                     "title_ko_patch": qid.split(" · ").last().unwrap_or(qid),
                     "giver": "",
+                    "giver_display": "",
                     "cadence": cadence,
+                    "cadence_code": cad_code,
+                    "cadence_display": cad_disp,
                     "state": state_s,
                     "status": state_s,
                     "manual_confirmed": mc,
-                    "tip_ko": tip,
-                    "requirements": [],
+                    "tip": tip_disp,
+                    "tip_ko": tip_ko,
+                    "requirements": reqs,
                     "updated_at": upd,
                 }));
             }
@@ -1014,7 +1805,7 @@ fn dispatch_api(
                     return Some(clean);
                 }
                 for (canon_id, meta) in pmap {
-                    for k in ["name_en", "name_ko", "short_ko"] {
+                    for k in ["name_en", "name_ko", "short_ko", "name_zh", "name_ja"] {
                         if meta
                             .get(k)
                             .and_then(Value::as_str)
@@ -1506,7 +2297,7 @@ fn dispatch_api(
             let st = store.lock().unwrap();
             match st.record_trader_quote(body) {
                 Ok(val) => (200, val),
-                Err(e) => (400, json!({"error": e})),
+                Err(e) => (e.http_status(), json!({"ok": false, "error": e.message()})),
             }
         }
         (&Method::Get, "/api/economy/shop-status") => (200, json!({"active": false, "slots": []})),
@@ -1591,19 +2382,106 @@ fn dispatch_api(
                 }),
             )
         }
+        (&Method::Get, "/api/maps/ingame-nodes") => {
+            let st = store.lock().unwrap();
+            let mid = q
+                .get("map_id")
+                .map(String::as_str)
+                .unwrap_or(&st.active_map_id)
+                .to_lowercase();
+            let cfg = st.get_ingame_map_nodes_config_json();
+            let map_j = st.build_map_pins_json(&mid);
+            let cnt = map_j
+                .get("ingame_nodes")
+                .and_then(Value::as_array)
+                .map(Vec::len)
+                .unwrap_or(0);
+            (
+                200,
+                json!({
+                    "ok": true,
+                    "config": cfg,
+                    "node_count": cnt,
+                    "map": map_j,
+                }),
+            )
+        }
+        (&Method::Post, "/api/maps/ingame-nodes") => {
+            let st = store.lock().unwrap();
+            let mid_opt = body.get("map_id").and_then(Value::as_str);
+            match st.update_ingame_map_nodes_config(body, mid_opt) {
+                Ok(val) => (200, val),
+                Err((status, msg)) => (status, json!({"ok": false, "error": msg})),
+            }
+        }
         (&Method::Post, "/api/maps/bookmarks") => {
             let st = store.lock().unwrap();
+            if !st.spec.supports("maps") {
+                return (
+                    403,
+                    json!({
+                        "ok": false,
+                        "error": "현재 게임 팩은 원정 지도 기능을 지원하지 않습니다.",
+                        "supported": false,
+                        "capability": "maps",
+                    }),
+                );
+            }
             let mid = body
                 .get("map_id")
                 .and_then(Value::as_str)
                 .unwrap_or(&st.active_map_id)
                 .to_lowercase();
+            if let Err(e) = st.resolve_map_floors(&mid) {
+                return (400, json!({"ok": false, "error": e}));
+            }
+            if let Some(fid_val) = body.get("floor_id") {
+                if !fid_val.is_null() {
+                    let Some(fid_s) = fid_val.as_str() else {
+                        return (
+                            400,
+                            json!({"ok": false, "error": "floor_id는 문자열이어야 합니다."}),
+                        );
+                    };
+                    let f_trim = fid_s.trim();
+                    if !f_trim.is_empty() && f_trim != "surface" {
+                        return (
+                            400,
+                            json!({
+                                "ok": false,
+                                "error": "영구 북마크는 현재 지상(surface) 지점만 저장할 수 있습니다. 지하 층 지점은 HUD 임시 핑 또는 스쿼드 공유 코드를 사용해 주세요.",
+                            }),
+                        );
+                    }
+                }
+            }
+            let Some(nx) = body.get("nx").and_then(Value::as_f64).filter(|x| x.is_finite()) else {
+                return (400, json!({"ok": false, "error": "유효한 nx 좌표가 필요합니다."}));
+            };
+            let Some(ny) = body.get("ny").and_then(Value::as_f64).filter(|y| y.is_finite()) else {
+                return (400, json!({"ok": false, "error": "유효한 ny 좌표가 필요합니다."}));
+            };
+            if !(-0.10..=1.02).contains(&nx) || !(-0.10..=1.02).contains(&ny) {
+                return (
+                    400,
+                    json!({"ok": false, "error": "좌표가 지도 허용 범위(-0.10~1.02)를 벗어났습니다."}),
+                );
+            }
             let cat = body.get("category").and_then(Value::as_str).unwrap_or("bookmark");
-            let lbl = body.get("label").and_then(Value::as_str).unwrap_or("내 거점 핑");
+            let default_lbl = if matches!(cat, "gathering" | "herb" | "ore" | "resource") {
+                "내 채집 장소"
+            } else {
+                "내 거점 핑"
+            };
+            let lbl = body
+                .get("label")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(default_lbl);
             let memo = body.get("memo").and_then(Value::as_str).unwrap_or("");
-            let nx = body.get("nx").and_then(Value::as_f64).unwrap_or(0.5);
-            let ny = body.get("ny").and_then(Value::as_f64).unwrap_or(0.5);
             let col = match cat {
+                "gathering" | "herb" | "ore" | "resource" => "#2DD4BF",
                 "extract" => "#53F291",
                 "container" | "loot" => "#FBBF24",
                 "key" => "#C084FC",
@@ -1612,54 +2490,198 @@ fn dispatch_api(
             match st.add_user_bookmark(&mid, cat, lbl, col, nx, ny, memo) {
                 Ok(bmid) => (
                     200,
-                    json!({"ok": true, "bookmark_id": bmid, "map": st.build_map_pins_json(&mid)}),
+                    json!({
+                        "ok": true,
+                        "bookmark_id": bmid,
+                        "bookmark": {"bookmark_id": bmid, "category": cat, "label": lbl, "color_hex": col, "nx": nx, "ny": ny, "floor_id": "surface"},
+                        "message": format!("[{lbl}] 영구 북마크를 저장했습니다."),
+                        "map": st.build_map_pins_json(&mid),
+                    }),
                 ),
-                Err(e) => (400, json!({"error": e})),
+                Err(e) => (400, json!({"ok": false, "error": e})),
             }
         }
         (&Method::Post, "/api/maps/temp-bookmarks") => {
             let mut st = store.lock().unwrap();
-            let fallback_mid = st.active_map_id.clone();
-            let mid = body
-                .get("map_id")
-                .and_then(Value::as_str)
-                .unwrap_or(&fallback_mid)
-                .to_string();
-            let nx = body.get("nx").and_then(Value::as_f64).unwrap_or(0.5);
-            let ny = body.get("ny").and_then(Value::as_f64).unwrap_or(0.5);
-            let lbl = body.get("label").and_then(Value::as_str).unwrap_or("");
-            let wp = st.add_temp_waypoint(&mid, nx, ny, lbl);
-            let map_j = st.build_map_pins_json(&mid);
-            (200, json!({"ok": true, "temp_bookmark": wp, "map": map_j}))
-        }
-        (&Method::Post, "/api/maps/temp-bookmarks/batch") => {
-            let mut st = store.lock().unwrap();
             if !st.spec.supports("maps") {
-                return (403, json!({"error": "현재 게임 팩은 원정 지도 기능을 지원하지 않습니다.", "supported": false, "capability": "maps"}));
+                return (
+                    403,
+                    json!({
+                        "ok": false,
+                        "error": "현재 게임 팩은 원정 지도 기능을 지원하지 않습니다.",
+                        "supported": false,
+                        "capability": "maps",
+                    }),
+                );
             }
             let fallback_mid = st.active_map_id.clone();
             let mid = body
                 .get("map_id")
                 .and_then(Value::as_str)
                 .unwrap_or(&fallback_mid)
+                .trim()
                 .to_lowercase();
-            let mut added = Vec::new();
-            if let Some(arr) = body.get("items").and_then(Value::as_array) {
-                for entry in arr.iter().take(24) {
-                    let nx = entry.get("nx").and_then(Value::as_f64).unwrap_or(0.5);
-                    let ny = entry.get("ny").and_then(Value::as_f64).unwrap_or(0.5);
-                    let lbl = entry.get("label").and_then(Value::as_str).unwrap_or("");
-                    let dup = st.temp_waypoints.iter().any(|w| {
-                        w.map_id == mid
-                            && (w.nx - nx).abs() < 0.004
-                            && (w.ny - ny).abs() < 0.004
-                    });
-                    if dup {
-                        continue;
+            let floor_rank = match st.resolve_map_floors(&mid) {
+                Ok(fr) => fr,
+                Err(e) => return (400, json!({"ok": false, "error": e})),
+            };
+            let Some(nx) = body.get("nx").and_then(Value::as_f64).filter(|x| x.is_finite()) else {
+                return (400, json!({"ok": false, "error": "유효한 nx 좌표가 필요합니다."}));
+            };
+            let Some(ny) = body.get("ny").and_then(Value::as_f64).filter(|y| y.is_finite()) else {
+                return (400, json!({"ok": false, "error": "유효한 ny 좌표가 필요합니다."}));
+            };
+            if !(-0.10..=1.02).contains(&nx) || !(-0.10..=1.02).contains(&ny) {
+                return (
+                    400,
+                    json!({"ok": false, "error": "임시 핑 좌표가 허용 범위(-0.10~1.02)를 벗어났습니다."}),
+                );
+            }
+            let fid = match body.get("floor_id") {
+                None | Some(Value::Null) => "surface".to_string(),
+                Some(Value::String(s)) => {
+                    let t = s.trim();
+                    if t.is_empty() {
+                        "surface".to_string()
+                    } else if floor_rank.contains_key(t) {
+                        t.to_string()
+                    } else {
+                        return (
+                            400,
+                            json!({"ok": false, "error": format!("지도 '{mid}'에 등록되지 않은 층('{t}')입니다.")}),
+                        );
                     }
-                    let wp = st.add_temp_waypoint(&mid, nx, ny, lbl);
-                    added.push(wp);
                 }
+                Some(_) => {
+                    return (
+                        400,
+                        json!({"ok": false, "error": "floor_id는 문자열이어야 합니다."}),
+                    );
+                }
+            };
+            let lbl = body.get("label").and_then(Value::as_str).unwrap_or("");
+            let wp = st.add_temp_waypoint_on_floor(&mid, nx, ny, &fid, lbl);
+            let map_j = st.build_map_pins_json(&mid);
+            (
+                200,
+                json!({
+                    "ok": true,
+                    "temp_bookmark": wp,
+                    "message": format!("[{}] 임시 핑을 추가했습니다.", wp.label),
+                    "map": map_j,
+                }),
+            )
+        }
+        (&Method::Post, "/api/maps/temp-bookmarks/batch") => {
+            let mut st = store.lock().unwrap();
+            if !st.spec.supports("maps") {
+                return (
+                    403,
+                    json!({
+                        "ok": false,
+                        "error": "현재 게임 팩은 원정 지도 기능을 지원하지 않습니다.",
+                        "supported": false,
+                        "capability": "maps",
+                    }),
+                );
+            }
+            let fallback_mid = st.active_map_id.clone();
+            let mid = body
+                .get("map_id")
+                .and_then(Value::as_str)
+                .unwrap_or(&fallback_mid)
+                .trim()
+                .to_lowercase();
+            let floor_rank = match st.resolve_map_floors(&mid) {
+                Ok(fr) => fr,
+                Err(e) => return (400, json!({"ok": false, "error": e})),
+            };
+            let Some(arr) = body.get("items").and_then(Value::as_array) else {
+                return (
+                    400,
+                    json!({"ok": false, "error": "임시 핑 목록(items 배열)이 필요합니다."}),
+                );
+            };
+            if arr.is_empty() {
+                return (
+                    400,
+                    json!({"ok": false, "error": "최소 1개 이상의 임시 핑 항목이 필요합니다."}),
+                );
+            }
+            if arr.len() > 24 {
+                return (
+                    400,
+                    json!({
+                        "ok": false,
+                        "error": format!(
+                            "선택 지점이 {}곳입니다. 임시 핑 일괄 추가는 최대 24곳까지 지원합니다.",
+                            arr.len()
+                        ),
+                    }),
+                );
+            }
+            let mut validated: Vec<(f64, f64, String, String)> = Vec::with_capacity(arr.len());
+            for (i, entry) in arr.iter().enumerate() {
+                let Some(nx) = entry.get("nx").and_then(Value::as_f64).filter(|x| x.is_finite()) else {
+                    return (
+                        400,
+                        json!({"ok": false, "error": format!("items[{i}].nx 좌표가 유효하지 않습니다.")}),
+                    );
+                };
+                let Some(ny) = entry.get("ny").and_then(Value::as_f64).filter(|y| y.is_finite()) else {
+                    return (
+                        400,
+                        json!({"ok": false, "error": format!("items[{i}].ny 좌표가 유효하지 않습니다.")}),
+                    );
+                };
+                if !(-0.10..=1.02).contains(&nx) || !(-0.10..=1.02).contains(&ny) {
+                    return (
+                        400,
+                        json!({"ok": false, "error": format!("items[{i}] 좌표가 허용 범위(-0.10~1.02)를 벗어났습니다.")}),
+                    );
+                }
+                let fid = match entry.get("floor_id") {
+                    None | Some(Value::Null) => "surface".to_string(),
+                    Some(Value::String(s)) => {
+                        let t = s.trim();
+                        if t.is_empty() {
+                            "surface".to_string()
+                        } else if floor_rank.contains_key(t) {
+                            t.to_string()
+                        } else {
+                            return (
+                                400,
+                                json!({"ok": false, "error": format!("items[{i}].floor_id('{t}')는 지도 '{mid}'에 등록되지 않은 층입니다.")}),
+                            );
+                        }
+                    }
+                    Some(_) => {
+                        return (
+                            400,
+                            json!({"ok": false, "error": format!("items[{i}].floor_id는 문자열이어야 합니다.")}),
+                        );
+                    }
+                };
+                let lbl = entry
+                    .get("label")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                validated.push((nx, ny, fid, lbl));
+            }
+            let mut added = Vec::new();
+            for (nx, ny, fid, lbl) in validated {
+                let dup = st.temp_waypoints.iter().any(|w| {
+                    w.map_id == mid
+                        && w.floor_id == fid
+                        && (w.nx - nx).abs() < 0.0005
+                        && (w.ny - ny).abs() < 0.0005
+                });
+                if dup {
+                    continue;
+                }
+                let wp = st.add_temp_waypoint_on_floor(&mid, nx, ny, &fid, &lbl);
+                added.push(wp);
             }
             let map_j = st.build_map_pins_json(&mid);
             (
@@ -1674,40 +2696,126 @@ fn dispatch_api(
             )
         }
         (&Method::Post, "/api/maps/bookmarks/batch") => {
-            let st = store.lock().unwrap();
+            let mut st = store.lock().unwrap();
             if !st.spec.supports("maps") {
-                return (403, json!({"error": "현재 게임 팩은 원정 지도 기능을 지원하지 않습니다.", "supported": false, "capability": "maps"}));
+                return (
+                    403,
+                    json!({
+                        "ok": false,
+                        "error": "현재 게임 팩은 원정 지도 기능을 지원하지 않습니다.",
+                        "supported": false,
+                        "capability": "maps",
+                    }),
+                );
             }
             let mid = body
                 .get("map_id")
                 .and_then(Value::as_str)
                 .unwrap_or(&st.active_map_id)
+                .trim()
                 .to_lowercase();
-            let mut added_ids = Vec::new();
-            if let Some(arr) = body.get("items").and_then(Value::as_array) {
-                for entry in arr.iter().take(30) {
-                    let cat = entry
-                        .get("category")
-                        .and_then(Value::as_str)
-                        .unwrap_or("item");
-                    let lbl = entry
-                        .get("label")
-                        .and_then(Value::as_str)
-                        .unwrap_or("파밍 노드");
-                    let memo = entry.get("memo").and_then(Value::as_str).unwrap_or("");
-                    let nx = entry.get("nx").and_then(Value::as_f64).unwrap_or(0.5);
-                    let ny = entry.get("ny").and_then(Value::as_f64).unwrap_or(0.5);
-                    let col = match cat {
-                        "extract" => "#53F291",
-                        "container" | "loot" => "#FBBF24",
-                        "key" => "#C084FC",
-                        _ => "#FF4757",
-                    };
-                    if let Ok(bmid) = st.add_user_bookmark(&mid, cat, lbl, col, nx, ny, memo) {
-                        added_ids.push(bmid);
+            if let Err(e) = st.resolve_map_floors(&mid) {
+                return (400, json!({"ok": false, "error": e}));
+            }
+            let Some(arr) = body.get("items").and_then(Value::as_array) else {
+                return (
+                    400,
+                    json!({"ok": false, "error": "영구 북마크 목록(items 배열)이 필요합니다."}),
+                );
+            };
+            if arr.is_empty() {
+                return (
+                    400,
+                    json!({"ok": false, "error": "최소 1개 이상의 영구 북마크 항목이 필요합니다."}),
+                );
+            }
+            if arr.len() > 30 {
+                return (
+                    400,
+                    json!({
+                        "ok": false,
+                        "error": format!(
+                            "선택 지점이 {}곳입니다. 영구 북마크 일괄 저장은 최대 30곳까지 지원합니다.",
+                            arr.len()
+                        ),
+                    }),
+                );
+            }
+            let mut validated_bms: Vec<(String, String, String, f64, f64, &'static str)> =
+                Vec::with_capacity(arr.len());
+            for (i, entry) in arr.iter().enumerate() {
+                if let Some(fid_val) = entry.get("floor_id") {
+                    if !fid_val.is_null() {
+                        let Some(fid_s) = fid_val.as_str() else {
+                            return (
+                                400,
+                                json!({"ok": false, "error": format!("items[{i}].floor_id는 문자열이어야 합니다.")}),
+                            );
+                        };
+                        let f_trim = fid_s.trim();
+                        if !f_trim.is_empty() && f_trim != "surface" {
+                            return (
+                                400,
+                                json!({
+                                    "ok": false,
+                                    "error": format!(
+                                        "영구 북마크는 현재 지상(surface) 지점만 저장할 수 있습니다 (items[{i}]: '{f_trim}'). 지하 층 지점은 HUD 임시 핑 또는 스쿼드 공유 코드를 사용해 주세요."
+                                    ),
+                                }),
+                            );
+                        }
                     }
                 }
+                let Some(nx) = entry.get("nx").and_then(Value::as_f64).filter(|x| x.is_finite()) else {
+                    return (
+                        400,
+                        json!({"ok": false, "error": format!("items[{i}].nx 좌표가 유효하지 않습니다.")}),
+                    );
+                };
+                let Some(ny) = entry.get("ny").and_then(Value::as_f64).filter(|y| y.is_finite()) else {
+                    return (
+                        400,
+                        json!({"ok": false, "error": format!("items[{i}].ny 좌표가 유효하지 않습니다.")}),
+                    );
+                };
+                if !(-0.10..=1.02).contains(&nx) || !(-0.10..=1.02).contains(&ny) {
+                    return (
+                        400,
+                        json!({"ok": false, "error": format!("items[{i}] 좌표가 허용 범위(-0.10~1.02)를 벗어났습니다.")}),
+                    );
+                }
+                let cat = entry
+                    .get("category")
+                    .and_then(Value::as_str)
+                    .unwrap_or("item")
+                    .to_string();
+                let lbl = entry
+                    .get("label")
+                    .and_then(Value::as_str)
+                    .unwrap_or("파밍 노드")
+                    .to_string();
+                let memo = entry
+                    .get("memo")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                let col = match cat.as_str() {
+                    "gathering" | "herb" | "ore" | "resource" => "#2DD4BF",
+                    "extract" => "#53F291",
+                    "container" | "loot" => "#FBBF24",
+                    "key" => "#C084FC",
+                    _ => "#FF4757",
+                };
+                validated_bms.push((cat, lbl, memo, nx, ny, col));
             }
+            let mut added_ids = Vec::with_capacity(validated_bms.len());
+            for (cat, lbl, memo, nx, ny, col) in validated_bms {
+                match st.add_user_bookmark(&mid, &cat, &lbl, col, nx, ny, &memo) {
+                    Ok(bmid) => added_ids.push(bmid),
+                    Err(e) => return (500, json!({"ok": false, "error": e})),
+                }
+            }
+            let _ = &mut st;
             (
                 200,
                 json!({
@@ -1892,10 +3000,38 @@ fn dispatch_api(
             }
         }
         (&Method::Post, "/api/system/desktop-shortcut") => {
-            let st = store.lock().unwrap();
-            match st.create_desktop_shortcut() {
-                Ok(val) => (200, val),
-                Err(e) => (400, json!({"error": e})),
+            // Run PowerShell COM shortcut creation without holding `store.lock()`!
+            let exe_res = std::env::current_exe();
+            match exe_res {
+                Ok(exe_path) => {
+                    let work_dir = exe_path
+                        .parent()
+                        .map(|p| p.display().to_string())
+                        .unwrap_or_default();
+                    let exe_str = exe_path.display().to_string().replace('\'', "''");
+                    let wd_str = work_dir.replace('\'', "''");
+                    let ps = format!(
+                        "$ws = New-Object -ComObject WScript.Shell; $dt = [Environment]::GetFolderPath('Desktop'); $lnk = Join-Path $dt 'Play Assistant.lnk'; $s = $ws.CreateShortcut($lnk); $s.TargetPath = '{exe_str}'; $s.WorkingDirectory = '{wd_str}'; $s.IconLocation = '{exe_str},0'; $s.Save(); Write-Output $lnk"
+                    );
+                    match std::process::Command::new("powershell")
+                        .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", &ps])
+                        .output()
+                    {
+                        Ok(out) if out.status.success() => {
+                            let lnk_path = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                            (
+                                200,
+                                json!({
+                                    "ok": true,
+                                    "shortcut_path": lnk_path,
+                                    "message": "바탕화면에 'Play Assistant' 1클릭 실행 아이콘을 생성했습니다.",
+                                }),
+                            )
+                        }
+                        _ => (400, json!({"error": "바탕화면 바로가기 생성에 실패했습니다."})),
+                    }
+                }
+                Err(e) => (400, json!({"error": format!("실행 파일 경로 확인 실패: {e}")})),
             }
         }
 
@@ -1936,12 +3072,23 @@ fn dispatch_api(
             } else {
                 raw_loc_sel_path
             };
+            let ui_lang_cur = st.ui_language();
+            let tr_opt = |ko: &'static str, en: &'static str, zh: &'static str, ja: &'static str| -> &'static str {
+                match ui_lang_cur.as_str() {
+                    "en" => en,
+                    "zh" => zh,
+                    "ja" => ja,
+                    _ => ko,
+                }
+            };
             let payload = json!({
+                "ok": true,
+                "db_revision": st.current_db_revision(),
                 "ux_preset": st.get_setting("overlay.ux_preset.v1", "smart"),
                 "ux_preset_options": [
-                    {"key": "minimal", "label": "미니멀 (Minimal · 필수 정보만 1줄)"},
-                    {"key": "smart", "label": "스마트 (Smart · 상황별 자동 · 권장)"},
-                    {"key": "detailed", "label": "상세 (Detailed · 전체 분류·4~5줄 카드)"},
+                    {"key": "minimal", "label": tr_opt("미니멀 (Minimal · 필수 정보만 1줄)", "Minimal (1-line essentials only)", "极简（仅显示1行核心判断）", "ミニマル（必須情報のみ1行）")},
+                    {"key": "smart", "label": tr_opt("스마트 (Smart · 상황별 자동 · 권장)", "Smart (Context-aware · Recommended)", "智能（按情境自动显示 · 推荐）", "スマート（状況別自動・推奨）")},
+                    {"key": "detailed", "label": tr_opt("상세 (Detailed · 전체 분류·4~5줄 카드)", "Detailed (All tiers · 4–5 line cards)", "详细（全部分类 · 4~5行详情卡）", "詳細（全分類・4〜5行カード）")},
                 ],
                 "smart_migration_prompt": st.get_setting("overlay.smart_migration_prompt.v1", "0") == "1",
                 "slot_display_mode": st.get_setting("overlay.slot_display_mode.v1", "context"),
@@ -1951,24 +3098,24 @@ fn dispatch_api(
                 "track_cosmetic_slots": st.get_setting("overlay.track_cosmetic_slots.v1", "0") == "1",
                 "detail_hold_key": st.get_setting("overlay.detail_hold_key.v1", "alt"),
                 "detail_hold_key_options": [
-                    {"key": "alt", "label": "Alt 누르는 동안 상세 카드 펼치기 (권장)"},
-                    {"key": "shift", "label": "Shift 누르는 동안 상세 카드 펼치기"},
-                    {"key": "ctrl", "label": "Ctrl 누르는 동안 상세 카드 펼치기"},
-                    {"key": "v", "label": "V 누르는 동안 상세 카드 펼치기"},
-                    {"key": "off", "label": "상세 펼치기 키 사용 안 함"},
+                    {"key": "alt", "label": tr_opt("Alt 누르는 동안 상세 카드 펼치기 (권장)", "Hold Alt to expand detailed card (Recommended)", "按住 Alt 展开详情卡（推荐）", "Alt 押下中に詳細カード展開（推奨）")},
+                    {"key": "shift", "label": tr_opt("Shift 누르는 동안 상세 카드 펼치기", "Hold Shift to expand detailed card", "按住 Shift 展开详情卡", "Shift 押下中に詳細カード展開")},
+                    {"key": "ctrl", "label": tr_opt("Ctrl 누르는 동안 상세 카드 펼치기", "Hold Ctrl to expand detailed card", "按住 Ctrl 展开详情卡", "Ctrl 押下中に詳細カード展開")},
+                    {"key": "v", "label": tr_opt("V 누르는 동안 상세 카드 펼치기", "Hold V to expand detailed card", "按住 V 展开详情卡", "V 押下中に詳細カード展開")},
+                    {"key": "off", "label": tr_opt("상세 펼치기 키 사용 안 함", "Disable detail hold key", "停用详情展开键", "詳細展開キーを使用しない")},
                 ],
                 "help_hold_key": st.get_setting("overlay.help_hold_key.v1", "alt_slash"),
                 "help_hold_key_options": [
-                    {"key": "alt_slash", "label": "Alt + / (?) 누르는 동안 단축키 보기 (권장 · 무충돌)"},
-                    {"key": "f1", "label": "F1 누르는 동안 단축키 보기"},
-                    {"key": "off", "label": "도움말 홀드 키 끄기"},
+                    {"key": "alt_slash", "label": tr_opt("Alt + / (?) 누르는 동안 단축키 보기 (권장 · 무충돌)", "Hold Alt + / (?) to show hotkeys (Recommended · conflict-free)", "按住 Alt + / (?) 查看快捷键（推荐 · 无冲突）", "Alt + / (?) 押下中にショートカット表示（推奨・競合なし）")},
+                    {"key": "f1", "label": tr_opt("F1 누르는 동안 단축키 보기", "Hold F1 to show hotkeys", "按住 F1 查看快捷键", "F1 押下中にショートカット表示")},
+                    {"key": "off", "label": tr_opt("도움말 홀드 키 끄기", "Disable hotkey help hold key", "停用帮助按住键", "ヘルプホールドキーをオフ")},
                 ],
                 "compass_primary_only": st.get_setting("overlay.compass_primary_only.v1", "1") != "0",
                 "compass_show_bookmarks": st.get_setting("overlay.compass_show_bookmarks.v1", "0") == "1",
                 "theme": st.spec.theme,
                 "high_price": hp,
                 "future_alpha_pct": fut,
-                "ui_language": st.ui_language(),
+                "ui_language": ui_lang_cur,
                 "ui_language_options": ui_lang_opts,
                 "onboarding_dismissed": st.get_setting("onboarding.dismissed.v1", "0") == "1",
                 "loc_connected": loc_connected,
@@ -1982,60 +3129,60 @@ fn dispatch_api(
                 "hover_compact": st.get_setting("hover.compact_verdict.v1", "1") != "0",
                 "hover_skin": st.get_setting("overlay.hover_skin.v1", "parchment"),
                 "hover_skin_options": [
-                    {"key": "parchment", "label": "게임 네이티브 다크 양피지 (#181713 · 권장)"},
-                    {"key": "glass", "label": "저채도 반투명 슬레이트"},
-                    {"key": "tactical", "label": "고대비 다크 차콜"},
+                    {"key": "parchment", "label": tr_opt("게임 네이티브 다크 양피지 (#181713 · 권장)", "Game-Native Dark Parchment (#181713 · Recommended)", "游戏原生深色羊皮纸（#181713 · 推荐）", "ゲームネイティブ濃色羊皮紙（#181713・推奨）")},
+                    {"key": "glass", "label": tr_opt("저채도 반투명 슬레이트", "Translucent Low-Saturation Slate", "低饱和半透明石板灰", "低彩度半透明スレート")},
+                    {"key": "tactical", "label": tr_opt("고대비 다크 차콜", "High-Contrast Dark Charcoal", "高对比度深炭黑", "高コントラスト・ダークチャコール")},
                 ],
                 "mastery_alpha_pct": mas,
                 "capture_visible": st.get_setting("overlay.capture_visible.v1", "0") == "1",
                 "protect_prof_mats": st.get_setting("overlay.protect_prof_mats.v1", "1") != "0",
                 "radial_key": st.get_setting("overlay.radial_key.v1", "backslash"),
                 "radial_key_options": [
-                    {"key": "backslash", "label": "\\ (역슬래시 · 권장 · 기본키 무충돌)"},
-                    {"key": "tilde", "label": "~ / ` (물결표)"},
+                    {"key": "backslash", "label": tr_opt("\\ (역슬래시 · 권장 · 기본키 무충돌)", "\\ (Backslash · Recommended · conflict-free)", "\\（反斜杠 · 推荐 · 无冲突）", "\\（バックスラッシュ・推奨・競合なし）")},
+                    {"key": "tilde", "label": tr_opt("~ / ` (물결표)", "~ / ` (Tilde / Grave)", "~ / `（波浪号）", "~ / `（チルダ）")},
                     {"key": "alt_q", "label": "Alt + Q"},
                     {"key": "alt_e", "label": "Alt + E"},
-                    {"key": "mb4", "label": "마우스 뒤로가기 (MB4)"},
-                    {"key": "mb5", "label": "마우스 앞으로가기 (MB5)"},
-                    {"key": "off", "label": "라디얼 휠 끄기"},
+                    {"key": "mb4", "label": tr_opt("마우스 뒤로가기 (MB4)", "Mouse Back Button (MB4)", "鼠标侧键后退 (MB4)", "マウス戻るボタン (MB4)")},
+                    {"key": "mb5", "label": tr_opt("마우스 앞으로가기 (MB5)", "Mouse Forward Button (MB5)", "鼠标侧键前进 (MB5)", "マウス進むボタン (MB5)")},
+                    {"key": "off", "label": tr_opt("라디얼 휠 끄기", "Disable Radial Wheel", "关闭快捷轮盘", "ラジアルホイールをオフ")},
                 ],
                 "map_bookmark_key": st.get_setting("overlay.map_bookmark_key.v1", "alt_b"),
                 "map_bookmark_key_options": [
-                    {"key": "alt_b", "label": "Alt + B (권장 · 60%/텐키리스 포함 모든 키보드)"},
-                    {"key": "b", "label": "B (지도 열린 동안 단독 키)"},
-                    {"key": "semicolon", "label": "; (세미콜론 · ] 키 바로 옆)"},
+                    {"key": "alt_b", "label": tr_opt("Alt + B (권장 · 60%/텐키리스 포함 모든 키보드)", "Alt + B (Recommended · 60%/TKL & full keyboards)", "Alt + B（推荐 · 适配 60%/TKL 全部键盘）", "Alt + B（推奨・60%/TKL含む全キーボード）")},
+                    {"key": "b", "label": tr_opt("B (지도 열린 동안 단독 키)", "B (Single key while Map is open)", "B（打开地图时单键）", "B（マップ表示中の単独キー）")},
+                    {"key": "semicolon", "label": tr_opt("; (세미콜론 · ] 키 바로 옆)", "; (Semicolon · next to ] key)", ";（分号 · ] 键旁）", ";（セミコロン・] キー横）")},
                     {"key": "f2", "label": "F2"},
-                    {"key": "insert", "label": "Insert (풀배열 키보드)"},
-                    {"key": "mb4", "label": "마우스 뒤로가기 (MB4)"},
-                    {"key": "mb5", "label": "마우스 앞으로가기 (MB5)"},
-                    {"key": "off", "label": "사용 안 함 (웹 지도에서만 북마크 추가)"},
+                    {"key": "insert", "label": tr_opt("Insert (풀배열 키보드)", "Insert (Full-size keyboard)", "Insert（全尺寸键盘）", "Insert（フルサイズキーボード）")},
+                    {"key": "mb4", "label": tr_opt("마우스 뒤로가기 (MB4)", "Mouse Back Button (MB4)", "鼠标侧键后退 (MB4)", "マウス戻るボタン (MB4)")},
+                    {"key": "mb5", "label": tr_opt("마우스 앞으로가기 (MB5)", "Mouse Forward Button (MB5)", "鼠标侧键前进 (MB5)", "マウス進むボタン (MB5)")},
+                    {"key": "off", "label": tr_opt("사용 안 함 (웹 지도에서만 북마크 추가)", "Disabled (Add bookmarks on Web Map only)", "不使用（仅在网页地图添加书签）", "使用しない（Webマップのみでブックマーク追加）")},
                 ],
                 "map_temp_bookmark_key": st.get_setting("overlay.map_temp_bookmark_key.v1", "mmb"),
                 "map_temp_bookmark_key_options": [
-                    {"key": "mmb", "label": "마우스 휠 클릭 + Alt+T (권장 · 다시 누르면 즉시 삭제)"},
-                    {"key": "alt_t", "label": "Alt + T (60%/텐키리스 호환)"},
-                    {"key": "t", "label": "T (지도 열린 동안 단독 키)"},
-                    {"key": "mb4", "label": "마우스 뒤로가기 (MB4)"},
-                    {"key": "mb5", "label": "마우스 앞으로가기 (MB5)"},
-                    {"key": "off", "label": "사용 안 함"},
+                    {"key": "mmb", "label": tr_opt("마우스 휠 클릭 + Alt+T (권장 · 다시 누르면 즉시 삭제)", "Middle Mouse Click + Alt+T (Recommended · click again to remove)", "鼠标中键点击 + Alt+T（推荐 · 再次点击即删）", "ホイールクリック + Alt+T（推奨・再押下で即時削除）")},
+                    {"key": "alt_t", "label": tr_opt("Alt + T (60%/텐키리스 호환)", "Alt + T (60%/TKL compatible)", "Alt + T（兼容 60%/TKL）", "Alt + T（60%/TKL対応）")},
+                    {"key": "t", "label": tr_opt("T (지도 열린 동안 단독 키)", "T (Single key while Map is open)", "T（打开地图时单键）", "T（マップ表示中の単独キー）")},
+                    {"key": "mb4", "label": tr_opt("마우스 뒤로가기 (MB4)", "Mouse Back Button (MB4)", "鼠标侧键后退 (MB4)", "マウス戻るボタン (MB4)")},
+                    {"key": "mb5", "label": tr_opt("마우스 앞으로가기 (MB5)", "Mouse Forward Button (MB5)", "鼠标侧键前进 (MB5)", "マウス進むボタン (MB5)")},
+                    {"key": "off", "label": tr_opt("사용 안 함", "Disabled", "不使用", "使用しない")},
                 ],
                 "map_bookmark_delete_key": st.get_setting("overlay.map_bookmark_delete_key.v1", "del_or_alt_x"),
                 "map_bookmark_delete_key_options": [
-                    {"key": "del_or_alt_x", "label": "Delete / Backspace / Alt+X (권장 · 호버 또는 최근 핑 삭제)"},
-                    {"key": "alt_x", "label": "Alt + X (60%/텐키리스 권장)"},
-                    {"key": "delete", "label": "Delete 단독 키"},
-                    {"key": "backspace", "label": "Backspace 단독 키"},
-                    {"key": "off", "label": "인게임 삭제 단축키 끄기 (웹 지도에서만 삭제)"},
+                    {"key": "del_or_alt_x", "label": tr_opt("Delete / Backspace / Alt+X (권장 · 호버 또는 최근 핑 삭제)", "Delete / Backspace / Alt+X (Recommended · removes hovered or latest pin)", "Delete / Backspace / Alt+X（推荐 · 删除悬停或最近标点）", "Delete / Backspace / Alt+X（推奨・ホバーまたは最新ピン削除）")},
+                    {"key": "alt_x", "label": tr_opt("Alt + X (60%/텐키리스 권장)", "Alt + X (Recommended for 60%/TKL)", "Alt + X（60%/TKL 推荐）", "Alt + X（60%/TKL推奨）")},
+                    {"key": "delete", "label": tr_opt("Delete 단독 키", "Delete key only", "仅 Delete 键", "Delete 単独キー")},
+                    {"key": "backspace", "label": tr_opt("Backspace 단독 키", "Backspace key only", "仅 Backspace 键", "Backspace 単独キー")},
+                    {"key": "off", "label": tr_opt("인게임 삭제 단축키 끄기 (웹 지도에서만 삭제)", "Disable in-game delete hotkey (Web Map only)", "关闭游戏内删除键（仅在网页地图删除）", "ゲーム内削除キーをオフ（Webマップのみで削除）")},
                 ],
                 "map_auto_open": overlay.map_auto_open.load(Ordering::Relaxed),
                 "compass_hud_enabled": st.get_setting("overlay.compass_hud.v1", "1") != "0",
                 "compass_filter_mode": overlay.compass_filter().mode_key(),
                 "compass_filter_mode_options": [
-                    {"key": "pings", "label": "내 핑만 (기본 · 임시 핑 · 영구 북마크만 깔끔하게 표시)"},
-                    {"key": "story", "label": "스토리 퀘스트만 (초록 Q!)"},
-                    {"key": "daily", "label": "일일 · 주간 · 반복 퀘스트만 (파랑)"},
-                    {"key": "all_split", "label": "전체 2단 분리 (1단 핑/스토리 · 2단 일퀘/주간)"},
-                    {"key": "custom", "label": "사용자 직접 조합 (아래 체크박스 선택)"},
+                    {"key": "pings", "label": tr_opt("내 핑만 (기본 · 임시 핑 · 영구 북마크만 깔끔하게 표시)", "My Pings Only (Default · temp waypoints & bookmarks)", "仅我的标点（默认 · 仅显示临时标点与永久书签）", "マイピンのみ（既定・一時ピン・永久ブックマークのみ）")},
+                    {"key": "story", "label": tr_opt("스토리 퀘스트만 (초록 Q!)", "Story Quests Only (Green Q!)", "仅主线任务（绿色 Q!）", "ストーリークエストのみ（緑 Q!）")},
+                    {"key": "daily", "label": tr_opt("일일 · 주간 · 반복 퀘스트만 (파랑)", "Daily / Weekly / Repeatable Quests Only (Blue)", "仅每日·每周·重复任务（蓝色）", "デイリー・ウィークリー・反復のみ（青）")},
+                    {"key": "all_split", "label": tr_opt("전체 2단 분리 (1단 핑/스토리 · 2단 일퀘/주간)", "All 2-Row Split (Row 1 Pings/Story · Row 2 Daily/Weekly)", "全部双行分离（第1行标点/主线 · 第2行每日/每周）", "全体2段分離（1段ピン/ストーリー・2段デイリー/週間）")},
+                    {"key": "custom", "label": tr_opt("사용자 직접 조합 (아래 체크박스 선택)", "Custom Combination (choose checkboxes below)", "自定义组合（勾选下方复选框）", "カスタム組み合わせ（下のチェックボックスを選択）")},
                 ],
                 "compass_show_pings": overlay.compass_filter().show_pings,
                 "compass_show_story": overlay.compass_filter().show_story,
@@ -2043,9 +3190,9 @@ fn dispatch_api(
                 "compass_show_quests": overlay.compass_filter().show_any_quests(),
                 "compass_display_mode": st.get_setting("overlay.compass_display_mode.v1", "always"),
                 "compass_display_mode_options": [
-                    {"key": "always", "label": "상시 표시 (GPU DirectComposition + DXGI)"},
-                    {"key": "peek", "label": "3D 피크(Peek) 모드 (Alt+V 4초 표시 · 평소 평면 0개 = 0.00% 손실)"},
-                    {"key": "menu_only", "label": "2D 메뉴·지도 전용 (3D 전투 중 캡처·HUD 완전 0회)"},
+                    {"key": "always", "label": tr_opt("상시 표시 (Zero-D3D11 GDI Sprite Pool + DXGI Hold)", "Always On (Zero-D3D11 GDI Sprite Pool + DXGI Hold)", "常驻显示（Zero-D3D11 GDI Sprite Pool + DXGI Hold）", "常時表示（Zero-D3D11 GDI Sprite Pool + DXGI Hold）")},
+                    {"key": "peek", "label": tr_opt("3D 피크(Peek) 모드 (Alt+V 4초 표시 · 평소 평면 0개 = 0.00% 손실)", "3D Peek Mode (Alt+V shows for 4s · 0 idle planes)", "3D 窥视模式（按 Alt+V 显示4秒 · 平时0图层）", "3Dピークモード（Alt+Vで4秒表示・平常時0レイヤー）")},
+                    {"key": "menu_only", "label": tr_opt("2D 메뉴·지도 전용 (3D 전투 중 캡처·HUD 완전 0회)", "2D Menu & Map Only (Zero capture/HUD during 3D play)", "仅 2D 菜单与地图（3D 战斗中 0 捕获/HUD）", "2Dメニュー・地図専用（3D戦闘中はキャプチャ・HUD完全ゼロ）")},
                 ],
                 "compass_peek_sec": st
                     .get_setting("overlay.compass_peek_sec.v1", "4")
@@ -2055,20 +3202,21 @@ fn dispatch_api(
                 "perf_governor_enabled": st.get_setting("overlay.perf_governor.v1", "1") != "0",
                 "compositor_backend": st.get_setting("overlay.compositor_backend.v1", "auto"),
                 "compositor_backend_options": [
-                    {"key": "auto", "label": "GPU DirectComposition + D3D11 (권장 · MPO 프레임 무손실)"},
-                    {"key": "dcomp_d3d11", "label": "GPU DirectComposition 강제 (WS_EX_LAYERED 제외)"},
-                    {"key": "dcomp_layered", "label": "GPU DirectComposition + WS_EX_LAYERED (커널 클릭통과 A/B용)"},
-                    {"key": "gdi_layered", "label": "GDI Layered 호환 모드 (UpdateLayeredWindow A/B용)"},
+                    {"key": "auto", "label": tr_opt("Win32 GDI Sprite Pool (권장 · Zero-D3D11/DComp · 0-Upload 이동)", "Win32 GDI Sprite Pool (Recommended · Zero-D3D11/DComp · 0-Upload Move)", "Win32 GDI Sprite Pool（推荐 · 零 D3D11/DComp · 0上传位移）", "Win32 GDI Sprite Pool（推奨・Zero-D3D11/DComp・0アップロード移動）")},
+                    {"key": "gdi_layered", "label": tr_opt("Win32 GDI Sprite Pool 강제 (UpdateLayeredWindow + DeferWindowPos)", "Force Win32 GDI Sprite Pool (UpdateLayeredWindow + DeferWindowPos)", "强制 Win32 GDI Sprite Pool (UpdateLayeredWindow + DeferWindowPos)", "Win32 GDI Sprite Pool 強制 (UpdateLayeredWindow + DeferWindowPos)")},
+                    {"key": "gdi_single", "label": tr_opt("Win32 GDI 단일 Tight 창 (1-HWND A/B 비교용)", "Win32 GDI Single Tight Window (1-HWND A/B test)", "Win32 GDI 单一紧凑窗口（1-HWND A/B 对比用）", "Win32 GDI 単一Tightウィンドウ（1-HWND A/B比較用）")},
+                    {"key": "dcomp_layered", "label": tr_opt("GPU DirectComposition + WS_EX_LAYERED (A/B 비교용)", "GPU DirectComposition + WS_EX_LAYERED (A/B test)", "GPU DirectComposition + WS_EX_LAYERED（A/B 对比用）", "GPU DirectComposition + WS_EX_LAYERED（A/B比較用）")},
+                    {"key": "dcomp_d3d11", "label": tr_opt("GPU DirectComposition MPO (WS_EX_LAYERED 제외 · A/B 비교용)", "GPU DirectComposition MPO (No WS_EX_LAYERED · A/B test)", "GPU DirectComposition MPO（无 WS_EX_LAYERED · A/B 对比用）", "GPU DirectComposition MPO（WS_EX_LAYERED除外・A/B比較用）")},
                 ],
                 "capture_backend": st.get_setting("overlay.capture_backend.v1", "auto"),
                 "capture_backend_options": [
-                    {"key": "auto", "label": "GPU DXGI Desktop Duplication (기본 · 즉시 반환)"},
-                    {"key": "dxgi_duplication", "label": "DXGI Duplication (즉시 ReleaseFrame)"},
-                    {"key": "dxgi_duplication_hold", "label": "DXGI Duplication (MS 권장: 다음 획득 직전 ReleaseFrame)"},
-                    {"key": "dxgi_acquire_only", "label": "DXGI 진단: 획득·반환만 (GPU 복사·Map 생략)"},
-                    {"key": "dxgi_copy_no_map", "label": "DXGI 진단: GPU 영역 복사까지만 (CPU Map 생략)"},
-                    {"key": "gdi_bitblt", "label": "GDI BitBlt 바탕화면 DC (A/B 비교용)"},
-                    {"key": "gdi_window_dc", "label": "GDI BitBlt 게임 창 DC (GetDC(hwnd) A/B 비교용)"},
+                    {"key": "auto", "label": tr_opt("GPU DXGI Desktop Duplication (기본 권장 · 다음 획득 직전 반환 Hold)", "GPU DXGI Desktop Duplication (Default · Release before next Acquire Hold)", "GPU DXGI 桌面复制（默认推荐 · 下次获取前释放 Hold）", "GPU DXGI Desktop Duplication（既定推奨・次回取得直前解放 Hold）")},
+                    {"key": "dxgi_duplication_hold", "label": tr_opt("DXGI Duplication (MS 권장: 다음 획득 직전 ReleaseFrame)", "DXGI Duplication (MS Recommended: ReleaseFrame before next Acquire)", "DXGI Duplication（微软推荐：下次获取前 ReleaseFrame）", "DXGI Duplication（MS推奨：次回取得直前 ReleaseFrame）")},
+                    {"key": "dxgi_duplication", "label": tr_opt("DXGI Duplication (즉시 ReleaseFrame · A/B 비교용)", "DXGI Duplication (Immediate ReleaseFrame · A/B test)", "DXGI Duplication（立即 ReleaseFrame · A/B 对比用）", "DXGI Duplication（即時 ReleaseFrame・A/B比較用）")},
+                    {"key": "dxgi_acquire_only", "label": tr_opt("DXGI 진단: 획득·반환만 (GPU 복사·Map 생략)", "DXGI Diag: Acquire/Release only (skip GPU copy & Map)", "DXGI 诊断：仅获取与释放（跳过 GPU 拷贝与 Map）", "DXGI診断：取得・解放のみ（GPUコピー・Map省略）")},
+                    {"key": "dxgi_copy_no_map", "label": tr_opt("DXGI 진단: GPU 영역 복사까지만 (CPU Map 생략)", "DXGI Diag: GPU ROI copy only (skip CPU Map)", "DXGI 诊断：仅到 GPU 区域拷贝（跳过 CPU Map）", "DXGI診断：GPU領域コピーまで（CPU Map省略）")},
+                    {"key": "gdi_bitblt", "label": tr_opt("GDI BitBlt 바탕화면 DC (A/B 비교용)", "GDI BitBlt Desktop DC (A/B test)", "GDI BitBlt 桌面 DC（A/B 对比用）", "GDI BitBlt デスクトップDC（A/B比較用）")},
+                    {"key": "gdi_window_dc", "label": tr_opt("GDI BitBlt 게임 창 DC (GetDC(hwnd) A/B 비교용)", "GDI BitBlt Game Window DC (GetDC(hwnd) A/B test)", "GDI BitBlt 游戏窗口 DC（GetDC(hwnd) A/B 对比用）", "GDI BitBlt ゲームウィンドウDC（GetDC(hwnd) A/B比較用）")},
                 ],
                 "compass_mode": "sidecar",
                 "compass_mode_options": ["sidecar"],
@@ -2077,10 +3225,10 @@ fn dispatch_api(
                 "hotkey_hud_auto_collapse_sec": h_col,
                 "hotkey_hud_corner": st.get_setting("overlay.hotkey_hud_corner.v1", "top_left"),
                 "hotkey_hud_corner_options": [
-                    {"key": "top_left", "label": "좌상단 (권장 · 무기/캐릭터 창 비침범)"},
-                    {"key": "top_right", "label": "우상단"},
-                    {"key": "bottom_left", "label": "좌하단"},
-                    {"key": "bottom_right", "label": "우하단"},
+                    {"key": "top_left", "label": tr_opt("좌상단 (권장 · 무기/캐릭터 창 비침범)", "Top-Left (Recommended · non-intrusive)", "左上角（推荐 · 不遮挡武器/角色面板）", "左上（推奨・武器/キャラ欄に非干渉）")},
+                    {"key": "top_right", "label": tr_opt("우상단", "Top-Right", "右上角", "右上")},
+                    {"key": "bottom_left", "label": tr_opt("좌하단", "Bottom-Left", "左下角", "左下")},
+                    {"key": "bottom_right", "label": tr_opt("우하단", "Bottom-Right", "右下角", "右下")},
                 ],
                 "vision_engine": "opencv_v2",
             });
@@ -2092,6 +3240,36 @@ fn dispatch_api(
         }
         (&Method::Post, "/api/settings/overlay") => {
             let st = store.lock().unwrap();
+            if let Some(raw_lang_val) = body.get("ui_language") {
+                let Some(lang) = raw_lang_val.as_str() else {
+                    let cur_l = st.ui_language();
+                    let cur_rev = st.current_db_revision();
+                    return (
+                        400,
+                        json!({
+                            "ok": false,
+                            "error": "ui_language 필드는 문자열이어야 합니다.",
+                            "ui_language": cur_l,
+                            "db_revision": cur_rev,
+                            "settings": {"ui_language": cur_l},
+                        }),
+                    );
+                };
+                if let Err(err) = st.set_ui_language_checked(lang) {
+                    let cur_l = st.ui_language();
+                    let cur_rev = st.current_db_revision();
+                    return (
+                        err.http_status(),
+                        json!({
+                            "ok": false,
+                            "error": err.message(),
+                            "ui_language": cur_l,
+                            "db_revision": cur_rev,
+                            "settings": {"ui_language": cur_l},
+                        }),
+                    );
+                }
+            }
             if let Some(ap) = body
                 .get("apply_preset")
                 .or_else(|| body.get("ux_preset"))
@@ -2159,9 +3337,6 @@ fn dispatch_api(
             }
             if let Some(csb) = body.get("compass_show_bookmarks").and_then(Value::as_bool) {
                 st.set_setting("overlay.compass_show_bookmarks.v1", if csb { "1" } else { "0" });
-            }
-            if let Some(lang) = body.get("ui_language").and_then(Value::as_str) {
-                let _ = st.set_ui_language(lang);
             }
             if let Some(hp) = body.get("high_price").and_then(Value::as_i64) {
                 st.set_setting("hover.price.v1", &hp.max(1).to_string());
@@ -2256,7 +3431,7 @@ fn dispatch_api(
             }
             if let Some(cb) = body.get("compositor_backend").and_then(Value::as_str) {
                 let norm = match cb.trim().to_ascii_lowercase().as_str() {
-                    "dcomp_d3d11" | "dcomp_layered" | "gdi_layered" => {
+                    "dcomp_d3d11" | "dcomp_layered" | "gdi_layered" | "gdi_single" => {
                         cb.trim().to_ascii_lowercase()
                     }
                     _ => "auto".to_string(),
@@ -2308,24 +3483,44 @@ fn dispatch_api(
         | (&Method::Post, "/api/samples/import-folder") => {
             (200, json!({"ok": true, "total": 0, "samples": []}))
         }
+        (&Method::Get, "/api/diagnostics/overlay-locale") => {
+            let st = store.lock().unwrap();
+            let snap = crate::overlay_runtime::build_prerender_locale_diagnostic_json(&st, overlay);
+            (200, snap)
+        }
         (&Method::Get, "/api/diagnostics/hud") => {
+            let sess = overlay.hud_diag_session.lock().unwrap().clone();
             let mut tel = overlay.telemetry.lock().unwrap().clone();
-            tel.beacon_detect_enabled = overlay.beacon_detect_enabled.load(Ordering::Relaxed);
-            tel.polar_calibration_enabled =
-                overlay.polar_calibration_enabled.load(Ordering::Relaxed);
-            let mode = overlay
-                .hud_diag_mode
-                .lock()
-                .map(|m| m.clone())
-                .unwrap_or_else(|_| "full".into());
+            tel.diag_build_version = pa_db::ENGINE_VERSION.into();
+            tel.diag_generation = sess.generation;
+            tel.diag_started_utc_ms = sess.started_utc_ms;
+            tel.diag_elapsed_ms = sess.started_mono.elapsed().as_millis() as u64;
+            tel.hud_diag_mode = sess.mode.clone();
+            tel.active_stages = HudDiagSessionConfig::active_stages_for_mode(&sess.mode)
+                .into_iter()
+                .map(String::from)
+                .collect();
+            tel.ephemeral_overrides_active = sess.has_ephemeral_overrides();
+            tel.beacon_detect_enabled = sess.beacon_detect_enabled;
+            tel.polar_calibration_enabled = sess.polar_calibration_enabled;
             (
                 200,
                 json!({
                     "engine": "pure_rust_phase_c_inprocess",
                     "python_gil": false,
-                    "hud_diag_mode": mode,
+                    "hud_diag_mode": sess.mode,
+                    "diag_generation": sess.generation,
+                    "ephemeral_overrides": {
+                        "active": sess.has_ephemeral_overrides(),
+                        "capture_backend": sess.capture_backend_override,
+                        "compositor_backend": sess.compositor_backend_override,
+                        "poll_ms": sess.poll_ms_override,
+                        "present_ms": sess.present_ms_override,
+                        "pacing_mode": sess.pacing_mode_override,
+                    },
                     "supported_modes": [
                         "full",
+                        "top_hud_off",
                         "off",
                         "capture_only",
                         "detect_only",
@@ -2338,6 +3533,9 @@ fn dispatch_api(
             )
         }
         (&Method::Post, "/api/diagnostics/hud") => {
+            let mut bump_gen = false;
+            let mut sess = overlay.hud_diag_session.lock().unwrap().clone();
+
             if let Some(m) = body
                 .get("mode")
                 .or_else(|| body.get("hud_diag_mode"))
@@ -2347,6 +3545,7 @@ fn dispatch_api(
                 if !matches!(
                     norm.as_str(),
                     "full"
+                        | "top_hud_off"
                         | "off"
                         | "capture_only"
                         | "detect_only"
@@ -2359,36 +3558,170 @@ fn dispatch_api(
                         json!({"error": format!("지원하지 않는 HUD 진단 모드입니다: '{norm}'")}),
                     );
                 }
-                if let Ok(mut guard) = overlay.hud_diag_mode.lock() {
-                    *guard = norm.clone();
+                if sess.mode != norm {
+                    sess.mode = norm;
+                    bump_gen = true;
                 }
-                if let Ok(mut tel) = overlay.telemetry.lock() {
-                    tel.hud_diag_mode = norm;
+            }
+            if body.get("clear_overrides").and_then(Value::as_bool) == Some(true) {
+                if sess.has_ephemeral_overrides()
+                    || !sess.beacon_detect_enabled
+                    || !sess.polar_calibration_enabled
+                {
+                    bump_gen = true;
+                }
+                sess.capture_backend_override = None;
+                sess.compositor_backend_override = None;
+                sess.poll_ms_override = None;
+                sess.present_ms_override = None;
+                sess.pacing_mode_override = None;
+                sess.beacon_detect_enabled = true;
+                sess.polar_calibration_enabled = true;
+            }
+            if let Some(cap_ov) = body.get("capture_backend_override") {
+                let next_ov = cap_ov
+                    .as_str()
+                    .map(|s| s.trim().to_ascii_lowercase())
+                    .filter(|s| !s.is_empty() && s != "saved" && s != "none");
+                if let Some(ref c) = next_ov {
+                    if !matches!(
+                        c.as_str(),
+                        "auto"
+                            | "dxgi_duplication"
+                            | "dxgi_duplication_hold"
+                            | "dxgi_acquire_only"
+                            | "dxgi_acquire_only_hold"
+                            | "dxgi_copy_no_map"
+                            | "gdi_bitblt"
+                            | "gdi_window_dc"
+                    ) {
+                        return (
+                            400,
+                            json!({"error": format!("지원하지 않는 임시 캡처 백엔드입니다: '{c}'")}),
+                        );
+                    }
+                }
+                if sess.capture_backend_override != next_ov {
+                    sess.capture_backend_override = next_ov;
+                    bump_gen = true;
+                }
+            }
+            if let Some(comp_ov) = body.get("compositor_backend_override") {
+                let next_ov = comp_ov
+                    .as_str()
+                    .map(|s| s.trim().to_ascii_lowercase())
+                    .filter(|s| !s.is_empty() && s != "saved" && s != "none");
+                if let Some(ref c) = next_ov {
+                    if !matches!(
+                        c.as_str(),
+                        "auto"
+                            | "dcomp_d3d11"
+                            | "dcomp_layered"
+                            | "gdi_layered"
+                            | "gdi_sprite_pool"
+                            | "gdi_single"
+                    ) {
+                        return (
+                            400,
+                            json!({"error": format!("지원하지 않는 임시 합성 백엔드입니다: '{c}'")}),
+                        );
+                    }
+                }
+                if sess.compositor_backend_override != next_ov {
+                    sess.compositor_backend_override = next_ov;
+                    bump_gen = true;
+                }
+            }
+            if let Some(pm_val) = body.get("poll_ms_override") {
+                let next_pm = pm_val
+                    .as_u64()
+                    .filter(|&v| v > 0)
+                    .map(|v| v.clamp(8, 500));
+                if sess.poll_ms_override != next_pm {
+                    sess.poll_ms_override = next_pm;
+                    bump_gen = true;
+                }
+            }
+            if let Some(pr_val) = body.get("present_ms_override") {
+                let next_pr = pr_val
+                    .as_u64()
+                    .filter(|&v| v > 0)
+                    .map(|v| v.clamp(4, 250));
+                if sess.present_ms_override != next_pr {
+                    sess.present_ms_override = next_pr;
+                    bump_gen = true;
+                }
+            }
+            if let Some(pm_str) = body.get("pacing_mode_override") {
+                let next_pacing = pm_str
+                    .as_str()
+                    .map(|s| s.trim().to_ascii_lowercase())
+                    .filter(|s| !s.is_empty() && s != "saved" && s != "none" && s != "default");
+                if let Some(ref p) = next_pacing {
+                    if !matches!(p.as_str(), "deadline" | "legacy_8ms") {
+                        return (
+                            400,
+                            json!({"error": format!("Unsupported pacing_mode_override: '{p}'")}),
+                        );
+                    }
+                }
+                if sess.pacing_mode_override != next_pacing {
+                    sess.pacing_mode_override = next_pacing;
+                    bump_gen = true;
                 }
             }
             if let Some(be) = body.get("beacon_detect_enabled").and_then(Value::as_bool) {
-                overlay.beacon_detect_enabled.store(be, Ordering::Relaxed);
-                if let Ok(mut tel) = overlay.telemetry.lock() {
-                    tel.beacon_detect_enabled = be;
+                if sess.beacon_detect_enabled != be {
+                    sess.beacon_detect_enabled = be;
+                    bump_gen = true;
                 }
+                overlay.beacon_detect_enabled.store(be, Ordering::Relaxed);
             }
             if let Some(pe) = body
                 .get("polar_calibration_enabled")
                 .and_then(Value::as_bool)
             {
+                if sess.polar_calibration_enabled != pe {
+                    sess.polar_calibration_enabled = pe;
+                    bump_gen = true;
+                }
                 overlay
                     .polar_calibration_enabled
                     .store(pe, Ordering::Relaxed);
-                if let Ok(mut tel) = overlay.telemetry.lock() {
-                    tel.polar_calibration_enabled = pe;
-                }
             }
             if body.get("trigger_peek").and_then(Value::as_bool) == Some(true) {
                 overlay.peek_trigger_gen.fetch_add(1, Ordering::AcqRel);
             }
-            if body.get("reset_counters").and_then(Value::as_bool) == Some(true) {
+            let explicit_reset =
+                body.get("reset_counters").and_then(Value::as_bool) == Some(true);
+            if explicit_reset {
+                bump_gen = true;
+            }
+            if bump_gen {
+                sess.bump_generation();
                 overlay.reset_stats_gen.fetch_add(1, Ordering::AcqRel);
+            }
+            if let Ok(mut m_guard) = overlay.hud_diag_mode.lock() {
+                *m_guard = sess.mode.clone();
+            }
+            if let Ok(mut s_guard) = overlay.hud_diag_session.lock() {
+                *s_guard = sess.clone();
+            }
+            if bump_gen {
                 if let Ok(mut tel) = overlay.telemetry.lock() {
+                    tel.diag_build_version = pa_db::ENGINE_VERSION.into();
+                    tel.diag_generation = sess.generation;
+                    tel.diag_started_utc_ms = sess.started_utc_ms;
+                    tel.diag_elapsed_ms = 0;
+                    tel.hud_diag_mode = sess.mode.clone();
+                    tel.active_stages = HudDiagSessionConfig::active_stages_for_mode(&sess.mode)
+                        .into_iter()
+                        .map(String::from)
+                        .collect();
+                    tel.ephemeral_overrides_active = sess.has_ephemeral_overrides();
+                    tel.beacon_detect_enabled = sess.beacon_detect_enabled;
+                    tel.polar_calibration_enabled = sess.polar_calibration_enabled;
+                    tel.compass_visible_ms = 0;
                     tel.compass_frames = 0;
                     tel.compass_sprite_uploads = 0;
                     tel.compass_sprite_moves = 0;
@@ -2398,12 +3731,27 @@ fn dispatch_api(
                     tel.compass_rate_limited_skips = 0;
                     tel.compass_hidden_empty_fov = 0;
                     tel.compass_submit_failures = 0;
+                    tel.compass_stale_gen_discards = 0;
+                    tel.compass_capture_attempts = 0;
+                    tel.compass_capture_successes = 0;
+                    tel.compass_capture_failures = 0;
+                    tel.compass_capture_fallbacks = 0;
+                    tel.compass_detect_attempts = 0;
+                    tel.compass_detect_successes = 0;
+                    tel.compass_detect_failures = 0;
+                    tel.compass_last_frame_seq = 0;
+                    tel.compass_prev_slot_reuses = 0;
+                    tel.compass_slot_age_last_us = 0;
+                    tel.compass_slot_age_p99_us = 0;
                     tel.compass_capture_samples = 0;
                     tel.compass_detect_samples = 0;
                     tel.compass_capture_us = 0;
                     tel.compass_detect_us = 0;
+                    tel.compass_render_prep_us = 0;
+                    tel.compass_render_miss_us = 0;
                     tel.compass_render_us = 0;
                     tel.compass_submit_us = 0;
+                    tel.compass_submit_inclusive_us = 0;
                     tel.compass_e2e_last_us = 0;
                     tel.compass_capture_p99_us = 0;
                     tel.compass_detect_p99_us = 0;
@@ -2411,6 +3759,7 @@ fn dispatch_api(
                     tel.compass_submit_p99_us = 0;
                     tel.compass_e2e_p99_us = 0;
                     tel.compass_stage_stats = Default::default();
+                    tel.dxgi_access_lost_count = 0;
                     tel.compass_beacon_heading_assists = 0;
                     tel.compass_beacon_pos_fixes = 0;
                     tel.governor_throttle_count = 0;
@@ -2429,6 +3778,34 @@ fn dispatch_api(
                     tel.hover_hits = 0;
                     tel.stash_scans = 0;
                     tel.growth_scans = 0;
+                    tel.compass_pacing_mode = sess.effective_pacing_mode().into();
+                    tel.compass_changed_before_due = 0;
+                    tel.compass_max_consecutive_rate_skips = 0;
+                    tel.compass_gdi_batches = 0;
+                    tel.compass_dcomp_real_commits = 0;
+                    tel.compass_mixed_upload_move_frames = 0;
+                    tel.compass_uploaded_pixels = 0;
+                    tel.compass_window_show_ops = 0;
+                    tel.compass_window_hide_ops = 0;
+                    tel.compass_window_move_ops = 0;
+                    tel.compass_defer_batch_us = 0;
+                    tel.compass_defer_batch_fallbacks = 0;
+                    tel.compass_defer_batch_failures = 0;
+                    tel.dxgi_no_new_desktop_frame = 0;
+                    tel.dxgi_pointer_only = 0;
+                    tel.dxgi_newest_not_ready = 0;
+                    tel.dxgi_older_ready = 0;
+                    tel.dxgi_no_ready_slot = 0;
+                    tel.heading_samples_accepted = 0;
+                    tel.heading_samples_interpolated_same = 0;
+                    tel.heading_samples_superseded_before_submit = 0;
+                    tel.heading_samples_rejected_empty = 0;
+                    tel.heading_samples_rejected_spike = 0;
+                    tel.heading_samples_unchanged_skip = 0;
+                    tel.heading_samples_hidden_discard = 0;
+                    tel.heading_samples_submit_failed = 0;
+                    tel.heading_reject_streak_max_us = 0;
+                    tel.beacon_fix_jump_deg_x100_max = 0;
                 }
             }
             let tel = overlay.telemetry.lock().unwrap().clone();
@@ -2437,7 +3814,16 @@ fn dispatch_api(
                 json!({
                     "ok": true,
                     "engine": "pure_rust_phase_c_inprocess",
-                    "hud_diag_mode": tel.hud_diag_mode,
+                    "hud_diag_mode": sess.mode,
+                    "diag_generation": sess.generation,
+                    "ephemeral_overrides": {
+                        "active": sess.has_ephemeral_overrides(),
+                        "capture_backend": sess.capture_backend_override,
+                        "compositor_backend": sess.compositor_backend_override,
+                        "poll_ms": sess.poll_ms_override,
+                        "present_ms": sess.present_ms_override,
+                        "pacing_mode": sess.pacing_mode_override,
+                    },
                     "telemetry": tel,
                 }),
             )
@@ -2540,6 +3926,7 @@ fn dispatch_api(
                 if !st.spec.game_id.eq_ignore_ascii_case(gid) {
                     match NativeStore::open_for_game(&root, gid, None) {
                         Ok(new_store) => {
+                            overlay.sync_from_store(&new_store);
                             *st = new_store;
                             overlay.reload_templates.store(true, Ordering::Release);
                         }
@@ -2559,14 +3946,70 @@ fn dispatch_api(
             (200, st.build_games_hub_json(false))
         }
         (&Method::Get, "/api/preflight") => {
-            let st = store.lock().unwrap();
-            let tel = overlay.telemetry.lock().unwrap().clone();
             let ocr_langs = pa_vision::available_winrt_ocr_languages();
+            let tel = overlay.telemetry.lock().unwrap().clone();
+            let (total_items, ui_lang) = {
+                let st = store.lock().unwrap();
+                (st.total_active_items(), st.ui_language())
+            };
             let ocr_ready = !ocr_langs.is_empty();
-            let ocr_detail = if ocr_ready {
-                format!("실시간 판독 준비 완료 ({})", ocr_langs.join(", "))
-            } else {
-                "Windows OCR 언어팩 미감지 — 아이콘·지도·나침반은 즉시 동작하며, 텍스트 스캔(F5/[)은 Windows 설정 > 시간 및 언어 > 언어 및 지역에서 한국어 언어팩(광학 문자 인식) 추가 시 활성화됩니다.".to_string()
+            let (lbl_rust, det_rust, lbl_sql, det_sql, lbl_ico, det_ico, lbl_ocr, ocr_detail) = match ui_lang.as_str() {
+                "en" => (
+                    "Pure Native Rust Engine",
+                    "Zero Python/GIL dependency · In-process Win32/DComp overlay",
+                    "SQLite WAL Database",
+                    format!("{} active catalog items loaded", total_items),
+                    "Learned Icon Templates",
+                    format!("{} square · {} wide weapon icons", tel.learned_square_templates, tel.learned_wide_templates),
+                    "Windows WinRT In-Memory OCR",
+                    if ocr_ready {
+                        format!("Live OCR ready ({})", ocr_langs.join(", "))
+                    } else {
+                        "Windows OCR pack not detected — icon, map & compass work immediately; install an OCR language pack in Windows Settings > Time & language for text scans (F5/[).".to_string()
+                    },
+                ),
+                "zh" => (
+                    "纯原生 Rust 引擎",
+                    "零 Python/GIL 依赖 · 进程内硬件合成覆盖层",
+                    "SQLite WAL 数据库",
+                    format!("已加载 {} 种有效物品", total_items),
+                    "已学习图标模板",
+                    format!("常规 {} 件 · 武器 {} 件", tel.learned_square_templates, tel.learned_wide_templates),
+                    "Windows WinRT 内存 OCR",
+                    if ocr_ready {
+                        format!("实时识别已就绪 ({})", ocr_langs.join(", "))
+                    } else {
+                        "未检测到 Windows OCR 语言包 — 图标、地图与罗盘立即可用；如需文本扫描(F5/[)，请在 Windows 设置 > 时间和语言中添加语言包(光学字符识别)。".to_string()
+                    },
+                ),
+                "ja" => (
+                    "純粋ネイティブ Rust エンジン",
+                    "Python/GIL 依存ゼロ · インプロセス GPU オーバーレイ",
+                    "SQLite WAL データベース",
+                    format!("有効アイテム {}種 ロード済み", total_items),
+                    "学習済みアイコンテンプレート",
+                    format!("一般 {}件 · 武器 {}件", tel.learned_square_templates, tel.learned_wide_templates),
+                    "Windows WinRT インメモリ OCR",
+                    if ocr_ready {
+                        format!("リアルタイム読取準備完了 ({})", ocr_langs.join(", "))
+                    } else {
+                        "Windows OCR 言語パック未検出 — アイコン・地図・コンパスは即時動作します。テキストスキャン(F5/[)には Windows 設定 > 時刻と言語から OCR 言語パックを追加してください。".to_string()
+                    },
+                ),
+                _ => (
+                    "순수 네이티브 Rust 엔진",
+                    "Python / GIL 의존성 0개 · 인프로세스 Win32 ARGB 오버레이",
+                    "SQLite WAL 데이터베이스",
+                    format!("활성 품목 {}종 로드됨", total_items),
+                    "학습된 아이콘 템플릿",
+                    format!("일반 {}건 · 무기 {}건", tel.learned_square_templates, tel.learned_wide_templates),
+                    "Windows WinRT 인메모리 OCR",
+                    if ocr_ready {
+                        format!("실시간 판독 준비 완료 ({})", ocr_langs.join(", "))
+                    } else {
+                        "Windows OCR 언어팩 미감지 — 아이콘·지도·나침반은 즉시 동작하며, 텍스트 스캔(F5/[)은 Windows 설정 > 시간 및 언어 > 언어 및 지역에서 한국어 언어팩(광학 문자 인식) 추가 시 활성화됩니다.".to_string()
+                    },
+                ),
             };
             (
                 200,
@@ -2575,10 +4018,10 @@ fn dispatch_api(
                     "version": ENGINE_VERSION,
                     "ocr_languages": ocr_langs,
                     "checks": [
-                        {"id": "native_rust", "ok": true, "status": "ok", "label": "순수 네이티브 Rust 엔진", "detail": "Python / GIL 의존성 0개 · 인프로세스 Win32 ARGB 오버레이"},
-                        {"id": "sqlite_wal", "ok": true, "status": "ok", "label": "SQLite WAL 데이터베이스", "detail": format!("활성 품목 {}종 로드됨", st.total_active_items())},
-                        {"id": "learned_icons", "ok": true, "status": "ok", "label": "학습된 아이콘 템플릿", "detail": format!("일반 {}건 · 무기 {}건", tel.learned_square_templates, tel.learned_wide_templates)},
-                        {"id": "winrt_ocr", "ok": ocr_ready, "status": if ocr_ready { "ok" } else { "warn" }, "label": "Windows WinRT 인메모리 OCR", "detail": ocr_detail},
+                        {"id": "native_rust", "ok": true, "status": "ok", "label": lbl_rust, "detail": det_rust},
+                        {"id": "sqlite_wal", "ok": true, "status": "ok", "label": lbl_sql, "detail": det_sql},
+                        {"id": "learned_icons", "ok": true, "status": "ok", "label": lbl_ico, "detail": det_ico},
+                        {"id": "winrt_ocr", "ok": ocr_ready, "status": if ocr_ready { "ok" } else { "warn" }, "label": lbl_ocr, "detail": ocr_detail},
                     ]
                 }),
             )
@@ -2592,7 +4035,44 @@ fn dispatch_api(
             on_quit();
             (200, json!({"ok": true, "shutting_down": true}))
         }
+        (&Method::Get, "/api/system/build-identity") => {
+            let exe_info = std::env::current_exe().ok().and_then(|p| {
+                let (sz, sha) = sha256_file_upper_hex(&p).ok()?;
+                let install_manifest_p = p.parent().map(|d| d.join("INSTALL_MANIFEST.json"));
+                let install_manifest = install_manifest_p
+                    .and_then(|mp| fs::read(&mp).ok())
+                    .and_then(|b| serde_json::from_slice::<Value>(&b).ok());
+                Some((p.display().to_string(), sz, sha, install_manifest))
+            });
+            match exe_info {
+                Some((exe_path, exe_size, exe_sha, install_manifest)) => (
+                    200,
+                    json!({
+                        "ok": true,
+                        "version": ENGINE_VERSION,
+                        "root_version": ROOT_VERSION,
+                        "release_build_id": release_build_id(),
+                        "exe_path": exe_path,
+                        "exe_size": exe_size,
+                        "exe_sha256": exe_sha,
+                        "exe_sha256_short": &exe_sha[..8.min(exe_sha.len())],
+                        "install_manifest": install_manifest,
+                    }),
+                ),
+                None => (
+                    500,
+                    json!({
+                        "ok": false,
+                        "version": ENGINE_VERSION,
+                        "release_build_id": release_build_id(),
+                        "error": "실행 파일 해시를 계산할 수 없습니다.",
+                    }),
+                ),
+            }
+        }
         (&Method::Get, "/api/system/check-update") => {
+            let ui_lang = store.lock().map(|st| st.ui_language()).unwrap_or_else(|_| "ko".into());
+            let cur_bid = release_build_id();
             let repo_raw = q.get("repo").map(String::as_str).unwrap_or("").trim();
             let valid_repo = repo_raw.split_once('/').is_some_and(|(o, r)| {
                 !o.is_empty()
@@ -2617,7 +4097,11 @@ fn dispatch_api(
                     json!({"ok": false, "error": "유효한 저장소(owner/repo) 파라미터가 필요합니다."}),
                 );
             }
-            let api_url = format!("https://api.github.com/repos/{repo_raw}/releases/latest");
+            let api_url = std::env::var("PA_TEST_UPDATE_CHECK_URL")
+                .ok()
+                .map(|s| s.trim().to_string())
+                .filter(|s| s.starts_with("http://127.0.0.1:"))
+                .unwrap_or_else(|| format!("https://api.github.com/repos/{repo_raw}/releases/latest"));
             match winhttp_get_bytes(&api_url, "PlayAssistant-UpdateCheck/1.0", 6_000) {
                 Ok((200, body_bytes)) => {
                     let parsed: Value =
@@ -2633,58 +4117,83 @@ fn dispatch_api(
                         .and_then(Value::as_str)
                         .unwrap_or("")
                         .to_string();
-                    let norm_cur = ENGINE_VERSION
-                        .trim_start_matches('v')
-                        .split('-')
-                        .next()
-                        .unwrap_or(ENGINE_VERSION);
-                    let norm_tag = tag
-                        .trim_start_matches('v')
-                        .split('-')
-                        .next()
-                        .unwrap_or(&tag);
-                    let update_avail = !norm_tag.is_empty() && norm_tag != norm_cur;
+                    let rel_body = parsed
+                        .get("body")
+                        .and_then(Value::as_str)
+                        .unwrap_or("");
+                    let (rem_bid, rem_sha) = extract_remote_build_meta(rel_body);
+                    let cur_sha_opt = if rem_sha.is_some() {
+                        std::env::current_exe()
+                            .ok()
+                            .and_then(|p| sha256_file_upper_hex(&p).ok().map(|(_, h)| h))
+                    } else {
+                        None
+                    };
                     (
                         200,
-                        json!({
-                            "ok": true,
-                            "current_version": ENGINE_VERSION,
-                            "latest_tag": tag,
-                            "update_available": update_avail,
-                            "release_url": html_url,
-                            "message": if update_avail {
-                                format!("새 배포 버전({tag})이 있습니다! (현재 v{ENGINE_VERSION})")
-                            } else {
-                                format!("현재 최신 버전(v{ENGINE_VERSION})을 사용 중입니다.")
-                            }
-                        }),
+                        evaluate_remote_update_status(
+                            ENGINE_VERSION,
+                            cur_bid,
+                            cur_sha_opt.as_deref(),
+                            &tag,
+                            &html_url,
+                            rem_bid.as_deref(),
+                            rem_sha.as_deref(),
+                            &ui_lang,
+                        ),
                     )
                 }
                 Ok((404, _)) => (
                     200,
                     json!({
                         "ok": true,
+                        "status": "no_remote_release",
                         "current_version": ENGINE_VERSION,
+                        "release_build_id": cur_bid,
                         "latest_tag": "",
                         "update_available": false,
+                        "repair_available": false,
                         "release_url": format!("https://github.com/{repo_raw}/releases"),
-                        "message": format!("아직 공개된 온라인 릴리즈가 없습니다 (현재 v{ENGINE_VERSION})."),
+                        "message": match ui_lang.as_str() {
+                            "en" => format!("No public online release yet (Current v{ENGINE_VERSION})."),
+                            "zh" => format!("尚无公开的在线版本（当前 v{ENGINE_VERSION}）。"),
+                            "ja" => format!("公開オンラインリリースはまだありません（現在 v{ENGINE_VERSION}）。"),
+                            _ => format!("아직 공개된 온라인 릴리즈가 없습니다 (현재 v{ENGINE_VERSION})."),
+                        },
                     }),
                 ),
                 Ok((status_code, _)) => (
                     200,
                     json!({
                         "ok": false,
+                        "status": "remote_http_error",
                         "current_version": ENGINE_VERSION,
-                        "message": format!("업데이트 확인 실패 (HTTP {status_code})"),
+                        "release_build_id": cur_bid,
+                        "update_available": false,
+                        "repair_available": false,
+                        "message": match ui_lang.as_str() {
+                            "en" => format!("Update check failed (HTTP {status_code})"),
+                            "zh" => format!("检查更新失败（HTTP {status_code}）"),
+                            "ja" => format!("アップデート確認失敗（HTTP {status_code}）"),
+                            _ => format!("업데이트 확인 실패 (HTTP {status_code})"),
+                        },
                     }),
                 ),
                 Err(e) => (
                     200,
                     json!({
                         "ok": false,
+                        "status": "offline",
                         "current_version": ENGINE_VERSION,
-                        "message": format!("오프라인 상태이거나 업데이트 서버에 연결할 수 없습니다 ({e})"),
+                        "release_build_id": cur_bid,
+                        "update_available": false,
+                        "repair_available": false,
+                        "message": match ui_lang.as_str() {
+                            "en" => format!("Offline or unable to reach update server ({e})"),
+                            "zh" => format!("当前处于离线状态或无法连接更新服务器（{e}）"),
+                            "ja" => format!("オフライン、または更新サーバーに接続できません（{e}）"),
+                            _ => format!("오프라인 상태이거나 업데이트 서버에 연결할 수 없습니다 ({e})"),
+                        },
                     }),
                 ),
             }
@@ -2824,11 +4333,28 @@ fn dispatch_api(
                     let mid = url_decode(segs[3]).to_lowercase();
                     let mut st = store.lock().unwrap();
                     if !st.spec.supports("maps") {
-                        return (403, json!({"error": "현재 게임 팩은 원정 지도 기능을 지원하지 않습니다.", "supported": false, "capability": "maps"}));
+                        return (
+                            403,
+                            json!({
+                                "ok": false,
+                                "error": "현재 게임 팩은 원정 지도 기능을 지원하지 않습니다.",
+                                "supported": false,
+                                "capability": "maps",
+                                "applied_to_hud": false,
+                            }),
+                        );
                     }
                     return match st.optimize_map_route_json(&mid, body) {
                         Ok(val) => (200, val),
-                        Err(e) => (400, json!({"error": e})),
+                        Err(e) => (
+                            400,
+                            json!({
+                                "ok": false,
+                                "error": e,
+                                "applied_to_hud": false,
+                                "applied_count": 0,
+                            }),
+                        ),
                     };
                 }
             }
@@ -2844,16 +4370,93 @@ fn dispatch_api(
                     return (200, st.get_map_item_spawns_json(&mid, iid));
                 }
             }
+            if path.starts_with("/api/maps/") && path.ends_with("/floors") && method == &Method::Get {
+                let segs: Vec<&str> = path.split('/').collect();
+                if segs.len() >= 5 {
+                    let mid = url_decode(segs[3]);
+                    let st = store.lock().unwrap();
+                    if !st.spec.supports("maps") {
+                        return (
+                            403,
+                            json!({
+                                "ok": false,
+                                "error": "현재 게임 팩은 원정 지도 기능을 지원하지 않습니다.",
+                                "supported": false,
+                                "capability": "maps"
+                            }),
+                        );
+                    }
+                    return match st.get_map_floors_readonly_json(&mid) {
+                        Ok(val) => (200, val),
+                        Err(e) => (404, json!({"ok": false, "error": e.message()})),
+                    };
+                }
+            }
             if path.starts_with("/api/maps/") && path.ends_with("/pins") && method == &Method::Get {
                 let segs: Vec<&str> = path.split('/').collect();
                 if segs.len() >= 5 {
                     let mid = url_decode(segs[3]);
+                    let dashboard_slim = q.get("view").map(String::as_str) == Some("dashboard");
                     let mut st = store.lock().unwrap();
                     if !st.spec.supports("maps") {
                         return (403, json!({"error": "현재 게임 팩은 원정 지도 기능을 지원하지 않습니다.", "supported": false, "capability": "maps"}));
                     }
                     st.active_map_id = mid.clone();
-                    return (200, st.build_map_pins_json(&mid));
+                    let mut out = st.build_map_pins_json(&mid);
+                    if dashboard_slim {
+                        if let Some(root_obj) = out.as_object_mut() {
+                            if let Some(tarr) = root_obj
+                                .get_mut("dungeon_tactical_pins")
+                                .and_then(Value::as_array_mut)
+                            {
+                                for tp in tarr {
+                                    if let Some(m) = tp.as_object_mut() {
+                                        for k in [
+                                            "name_ko",
+                                            "name_en",
+                                            "name_zh",
+                                            "name_ja",
+                                            "note_ko",
+                                            "note_en",
+                                            "note_zh",
+                                            "note_ja",
+                                            "required_key_ko",
+                                            "required_key_en",
+                                            "required_key_zh",
+                                            "required_key_ja",
+                                        ] {
+                                            m.remove(k);
+                                        }
+                                    }
+                                }
+                            }
+                            if let Some(parr) = root_obj.get_mut("pins").and_then(Value::as_array_mut) {
+                                for p in parr {
+                                    if let Some(m) = p.as_object_mut() {
+                                        for k in [
+                                            "title_ko",
+                                            "title_en",
+                                            "title_zh",
+                                            "title_ja",
+                                            "landmark_ko",
+                                            "landmark_en",
+                                            "landmark_zh",
+                                            "landmark_ja",
+                                            "summary_ko",
+                                            "summary_en",
+                                            "summary_zh",
+                                            "summary_ja",
+                                            "giver_ko",
+                                            "cadence_ko",
+                                        ] {
+                                            m.remove(k);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    return (200, out);
                 }
             }
             if path.starts_with("/api/items/") {
@@ -2955,27 +4558,39 @@ fn dispatch_api(
                     let iid = url_decode(tail);
                     let st = store.lock().unwrap();
                     let pid = st.active_profile().profile_id;
-                    let evals = st.evaluate_all_items();
+                    let evals = st.evaluate_all_items_arc();
                     if let (Some(it), Some(ev)) = (st.get_item_by_id(&iid), evals.get(&iid)) {
-                        let decision = build_item_decision_json(ev);
+                        let ui_lang = st.ui_language();
+                        let disp_name = it.name_for_lang(&ui_lang);
+                        let mut loc_ev = st.localize_evaluation_quests(ev, &ui_lang);
+                        let decision = build_item_decision_json_lang(&loc_ev, disp_name, &ui_lang);
+                        if ui_lang != "ko" {
+                            if let Some(ct) = decision.get("card_title").and_then(Value::as_str) {
+                                loc_ev.headline = ct.to_string();
+                            }
+                            if let Some(cd) = decision.get("card_detail").and_then(Value::as_str) {
+                                loc_ev.action_label = cd.to_string();
+                            }
+                            if let Some(bs) = decision.get("badge_short").and_then(Value::as_str) {
+                                loc_ev.badge_short = bs.to_string();
+                            }
+                        }
                         let names_map: HashMap<String, String> = st
                             .cached_items
                             .iter()
-                            .map(|c| {
-                                (
-                                    c.id.clone(),
-                                    if c.ko.is_empty() {
-                                        c.en.clone()
-                                    } else {
-                                        c.ko.clone()
-                                    },
-                                )
-                            })
+                            .map(|c| (c.id.clone(), c.name_for_lang(&ui_lang).to_string()))
                             .collect();
-                        let swap_verdict = evaluate_full_bag_swap(ev, &evals, &names_map, |v| {
-                            st.spec.format_currency(v)
-                        });
+                        let swap_verdict = evaluate_full_bag_swap_lang(
+                            &loc_ev,
+                            &evals,
+                            &names_map,
+                            |v| st.spec.format_currency_lang(v, &ui_lang),
+                            &ui_lang,
+                        );
                         let vps = ev.unit_price.saturating_mul(it.stack.max(1));
+                        let trader_payouts =
+                            st.build_item_trader_payouts_json(it.price, &it.category);
+                        let psrc = st.describe_item_price_source(it, ev);
                         let recipe_known: bool = st
                             .conn
                             .query_row(
@@ -2994,7 +4609,7 @@ fn dispatch_api(
                                 Ok(json!({
                                     "trader": tr,
                                     "price": pr,
-                                    "price_formatted": st.spec.format_currency(pr),
+                                    "price_formatted": st.spec.format_currency_lang(pr, &ui_lang),
                                 }))
                             }) {
                                 quotes.extend(qrows.flatten());
@@ -3007,16 +4622,29 @@ fn dispatch_api(
                                     "id": it.id,
                                     "item_id": it.id,
                                     "profile_id": pid,
+                                    "name": disp_name,
                                     "ko": if it.ko.is_empty() { &it.en } else { &it.ko },
                                     "en": it.en,
+                                    "zh": it.zh,
+                                    "ja": it.ja,
                                     "category": it.category,
                                     "rarity": it.rarity,
+                                    "base_price": it.price,
+                                    "base_price_formatted": st.spec.format_currency_lang(it.price, &ui_lang),
                                     "price": ev.unit_price,
-                                    "price_formatted": st.spec.format_currency(ev.unit_price),
+                                    "price_formatted": st.spec.format_currency_lang(ev.unit_price, &ui_lang),
+                                    "price_source": psrc["price_source"],
+                                    "price_source_label": psrc["price_source_label"],
+                                    "recorded_quote_trader": psrc["recorded_quote_trader"],
+                                    "recorded_quote_price": psrc["recorded_quote_price"],
+                                    "recorded_quote_price_formatted": psrc["recorded_quote_price_formatted"],
+                                    "reputation_expected_trader": psrc["reputation_expected_trader"],
+                                    "reputation_expected_price": psrc["reputation_expected_price"],
+                                    "reputation_expected_price_formatted": psrc["reputation_expected_price_formatted"],
                                     "best_trader": if ev.best_trader.is_empty() { Value::Null } else { Value::String(ev.best_trader.clone()) },
-                                    "best_trader_price_formatted": st.spec.format_currency(ev.unit_price),
+                                    "best_trader_price_formatted": st.spec.format_currency_lang(ev.unit_price, &ui_lang),
                                     "value_per_slot": vps,
-                                    "value_per_slot_formatted": st.spec.format_currency(vps),
+                                    "value_per_slot_formatted": st.spec.format_currency_lang(vps, &ui_lang),
                                     "stack": it.stack,
                                     "stash_qty": ev.stash_qty,
                                     "bag_qty": ev.bag_qty,
@@ -3030,11 +4658,13 @@ fn dispatch_api(
                                     "cosmetic_need_qty": ev.cosmetic_need_qty,
                                     "cosmetic_note": ev.cosmetic_note,
                                     "swap_verdict": swap_verdict,
+                                    "trader_payouts": trader_payouts,
                                     "quotes": quotes,
                                     "decision": decision,
                                 },
-                                "evaluation": ev,
-                                "price_formatted": st.spec.format_currency(ev.unit_price),
+                                "evaluation": loc_ev,
+                                "trader_payouts": trader_payouts,
+                                "price_formatted": st.spec.format_currency_lang(ev.unit_price, &ui_lang),
                             }),
                         );
                     }
@@ -3043,5 +4673,1086 @@ fn dispatch_api(
             }
             (404, json!({"error": format!("Unknown endpoint: {path}")}))
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_hud_diagnostics_api_ephemeral_overrides_generations_and_zero_db_mutation() {
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "pa_http_hud_diag_test_{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        let spec_dir = tmp_dir.join("games").join("generic_test");
+        std::fs::create_dir_all(&spec_dir).unwrap();
+        std::fs::write(
+            spec_dir.join("game_spec.json"),
+            r#"{"game_id":"generic_test","display_name":"Generic Test"}"#,
+        )
+        .unwrap();
+        let db_path = tmp_dir.join("http_hud_diag.sqlite3");
+        let st_raw = NativeStore::open_for_game(&tmp_dir, "generic_test", Some(&db_path)).unwrap();
+        st_raw.set_setting("overlay.capture_backend.v1", "auto");
+        st_raw.set_setting("overlay.compositor_backend.v1", "auto");
+        let store = Arc::new(Mutex::new(st_raw));
+        let overlay = Arc::new(SharedOverlayState::default());
+        let on_quit: Arc<dyn Fn() + Send + Sync> = Arc::new(|| {});
+        let q = HashMap::new();
+
+        // 1) Initial GET /api/diagnostics/hud
+        let (code0, v0) = dispatch_api(
+            &Method::Get,
+            "/api/diagnostics/hud",
+            &q,
+            &Value::Null,
+            &store,
+            &overlay,
+            &on_quit,
+        );
+        assert_eq!(code0, 200);
+        let gen0 = v0["diag_generation"].as_u64().unwrap();
+        assert_eq!(v0["hud_diag_mode"], "full");
+        assert_eq!(v0["ephemeral_overrides"]["active"], false);
+
+        // 2) Switch to `capture_only` + ephemeral `gdi_bitblt` & `gdi_layered` overrides:
+        //    MUST advance `diag_generation`, update `active_stages == ["capture"]`, and NEVER touch SQLite `HA_AppSetting`!
+        let (code1, v1) = dispatch_api(
+            &Method::Post,
+            "/api/diagnostics/hud",
+            &q,
+            &json!({
+                "mode": "capture_only",
+                "capture_backend_override": "gdi_bitblt",
+                "compositor_backend_override": "gdi_layered",
+                "poll_ms_override": 33,
+            }),
+            &store,
+            &overlay,
+            &on_quit,
+        );
+        assert_eq!(code1, 200);
+        let gen1 = v1["diag_generation"].as_u64().unwrap();
+        assert_eq!(gen1, gen0 + 1);
+        assert_eq!(v1["hud_diag_mode"], "capture_only");
+        assert_eq!(v1["ephemeral_overrides"]["active"], true);
+        assert_eq!(v1["ephemeral_overrides"]["capture_backend"], "gdi_bitblt");
+        assert_eq!(v1["ephemeral_overrides"]["compositor_backend"], "gdi_layered");
+        assert_eq!(v1["telemetry"]["active_stages"], json!(["capture"]));
+        {
+            let st = store.lock().unwrap();
+            assert_eq!(
+                st.get_setting("overlay.capture_backend.v1", ""),
+                "auto",
+                "Ephemeral capture override MUST NOT mutate SQLite HA_AppSetting!"
+            );
+            assert_eq!(
+                st.get_setting("overlay.compositor_backend.v1", ""),
+                "auto",
+                "Ephemeral compositor override MUST NOT mutate SQLite HA_AppSetting!"
+            );
+        }
+
+        // 3) `top_hud_off` and `detect_only` transitions advance generation & clear telemetry counters
+        overlay.telemetry.lock().unwrap().compass_capture_attempts = 42;
+        let (code2, v2) = dispatch_api(
+            &Method::Post,
+            "/api/diagnostics/hud",
+            &q,
+            &json!({ "mode": "top_hud_off" }),
+            &store,
+            &overlay,
+            &on_quit,
+        );
+        assert_eq!(code2, 200);
+        assert_eq!(v2["diag_generation"].as_u64().unwrap(), gen1 + 1);
+        assert_eq!(v2["telemetry"]["active_stages"], json!([]));
+        assert_eq!(v2["telemetry"]["compass_capture_attempts"], 0);
+
+        let (code3, v3) = dispatch_api(
+            &Method::Post,
+            "/api/diagnostics/hud",
+            &q,
+            &json!({ "mode": "detect_only" }),
+            &store,
+            &overlay,
+            &on_quit,
+        );
+        assert_eq!(code3, 200);
+        assert_eq!(v3["diag_generation"].as_u64().unwrap(), gen1 + 2);
+        assert_eq!(v3["telemetry"]["active_stages"], json!(["capture", "detect"]));
+
+        // 4) `clear_overrides: true` restores RAM overrides & returns to `full` cleanly
+        let (code4, v4) = dispatch_api(
+            &Method::Post,
+            "/api/diagnostics/hud",
+            &q,
+            &json!({ "mode": "full", "clear_overrides": true }),
+            &store,
+            &overlay,
+            &on_quit,
+        );
+        assert_eq!(code4, 200);
+        assert_eq!(v4["ephemeral_overrides"]["active"], false);
+        assert_eq!(v4["hud_diag_mode"], "full");
+
+        // 5) Reject invalid mode or invalid ephemeral backend with HTTP 400 without corrupting state
+        let (bad_mode_code, _) = dispatch_api(
+            &Method::Post,
+            "/api/diagnostics/hud",
+            &q,
+            &json!({ "mode": "nonexistent_mode" }),
+            &store,
+            &overlay,
+            &on_quit,
+        );
+        assert_eq!(bad_mode_code, 400);
+        let (bad_cap_code, _) = dispatch_api(
+            &Method::Post,
+            "/api/diagnostics/hud",
+            &q,
+            &json!({ "capture_backend_override": "invalid_backend" }),
+            &store,
+            &overlay,
+            &on_quit,
+        );
+        assert_eq!(bad_cap_code, 400);
+
+        drop(store);
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn test_ingame_map_nodes_presets_item_sync_cycle_and_gathering_bookmarks() {
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "pa_http_map_nodes_test_{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        let spec_dir = tmp_dir.join("games").join("generic_test");
+        std::fs::create_dir_all(&spec_dir).unwrap();
+        std::fs::write(
+            spec_dir.join("game_spec.json"),
+            r#"{"game_id":"generic_test","display_name":"Generic Test"}"#,
+        )
+        .unwrap();
+        let db_path = tmp_dir.join("http_map_nodes.sqlite3");
+        let mut st_raw = NativeStore::open_for_game(&tmp_dir, "generic_test", Some(&db_path)).unwrap();
+        st_raw.ensure_extra_logistics_schema();
+        st_raw
+            .conn
+            .execute_batch(
+                "INSERT INTO items(id, en, ko, base_ko, category, rarity, price, stack, tier, quests, active) VALUES
+                   ('ID_Herb_A', 'Wild Lavender', '들판 라벤더 (Wild Lavender)', '들판 라벤더', 'Herbal', 'Common', 60, 10, 'C', '[]', 1),
+                   ('ID_Ore_A',  'Gold Ore',      '금광석 (Gold Ore)',           '금광석',      'Generic','Rare',   320, 5, 'A', '[]', 1),
+                   ('ID_Key_A',  'Crypt Key',     '지하 묘실 열쇠',              '지하 묘실 열쇠','Keys',  'Rare',   400, 1, 'S', '[]', 1);
+                 INSERT INTO HA_ItemSpawnPoint(point_id, source_kind, source_slug, source_name_ko, item_id, map_id, floor_id, nx, ny) VALUES
+                   ('pt_h1', 'gathering', 'gather:lavender', '들판 라벤더 채집 노드', 'ID_Herb_A', 'alpha_valley', 'surface', 0.25, 0.35),
+                   ('pt_o1', 'gathering', 'gather:gold-ore', '금광석 채집 노드',      'ID_Ore_A',  'alpha_valley', 'surface', 0.62, 0.44),
+                   ('pt_k1', 'key_spawn', 'key:crypt',       '지하 묘실 열쇠 스폰',  'ID_Key_A',  'alpha_valley', 'surface', 0.48, 0.71),
+                   ('pt_b1', 'container', 'boss_spawn:miniboss', '보스 스폰 (북부 협곡)', '',     'alpha_valley', 'surface', 0.18, 0.28);",
+            )
+            .unwrap();
+        st_raw.refresh_catalog_cache();
+        st_raw.active_map_id = "alpha_valley".into();
+
+        let store = Arc::new(Mutex::new(st_raw));
+        let overlay = Arc::new(SharedOverlayState::default());
+        let on_quit: Arc<dyn Fn() + Send + Sync> = Arc::new(|| {});
+        let q = HashMap::new();
+
+        // 1) Default state: Minimal by Default -> 0 active in-game map nodes
+        let (c0, v0) = dispatch_api(
+            &Method::Get,
+            "/api/maps/ingame-nodes",
+            &q,
+            &Value::Null,
+            &store,
+            &overlay,
+            &on_quit,
+        );
+        assert_eq!(c0, 200);
+        assert_eq!(v0["node_count"], 0);
+
+        // 2) Toggle `herbs` preset -> returns `들판 라벤더` (stripped of `채집 노드` and parenthesized English)
+        let (c1, v1) = dispatch_api(
+            &Method::Post,
+            "/api/maps/ingame-nodes",
+            &q,
+            &json!({ "map_id": "alpha_valley", "toggle_preset": "herbs" }),
+            &store,
+            &overlay,
+            &on_quit,
+        );
+        assert_eq!(c1, 200);
+        assert_eq!(v1["node_count"], 1);
+        assert_eq!(v1["map"]["ingame_nodes"][0]["label"], "들판 라벤더");
+
+        // 3) Sync custom `item_ids: ["ID_Ore_A"]` while clearing presets -> returns `금광석`
+        let (c2, v2) = dispatch_api(
+            &Method::Post,
+            "/api/maps/ingame-nodes",
+            &q,
+            &json!({ "map_id": "alpha_valley", "presets": [], "item_ids": ["ID_Ore_A"] }),
+            &store,
+            &overlay,
+            &on_quit,
+        );
+        assert_eq!(c2, 200);
+        assert_eq!(v2["node_count"], 1);
+        assert_eq!(v2["map"]["ingame_nodes"][0]["label"], "금광석");
+
+        // 4) `Alt+G` cycle (`cycle_ingame_map_nodes`) steps cleanly through all 10 tactical presets and back to `숨김`
+        {
+            let st = store.lock().unwrap();
+            let _ = st.update_ingame_map_nodes_config(&json!({"clear_all": true}), Some("alpha_valley"));
+            let (m1, _, _) = st.cycle_ingame_map_nodes("alpha_valley").unwrap();
+            assert_eq!(m1, "부족 재료");
+            let (m_boss, n_boss, _) = st.cycle_ingame_map_nodes("alpha_valley").unwrap();
+            assert_eq!(m_boss, "보스 스폰");
+            assert_eq!(n_boss, 1);
+            let (m_ex, _, _) = st.cycle_ingame_map_nodes("alpha_valley").unwrap();
+            assert_eq!(m_ex, "탈출구·스폰");
+            let (m_kv, n_kv, _) = st.cycle_ingame_map_nodes("alpha_valley").unwrap();
+            assert_eq!(m_kv, "열쇠·잠금·금고");
+            assert_eq!(n_kv, 1);
+            let (m_ls, _, _) = st.cycle_ingame_map_nodes("alpha_valley").unwrap();
+            assert_eq!(m_ls, "바닥 도안·전리품");
+            let (m_tr, _, _) = st.cycle_ingame_map_nodes("alpha_valley").unwrap();
+            assert_eq!(m_tr, "위험 함정");
+            let (m2, n2, _) = st.cycle_ingame_map_nodes("alpha_valley").unwrap();
+            assert_eq!(m2, "약초·향신료");
+            assert_eq!(n2, 1);
+            let (m3, n3, _) = st.cycle_ingame_map_nodes("alpha_valley").unwrap();
+            assert_eq!(m3, "광석·채광");
+            assert_eq!(n3, 1);
+            let (m4, _, _) = st.cycle_ingame_map_nodes("alpha_valley").unwrap();
+            assert_eq!(m4, "섬유·화약·기계");
+            let (m_bk, _, _) = st.cycle_ingame_map_nodes("alpha_valley").unwrap();
+            assert_eq!(m_bk, "파괴 지름길·모닥불");
+            let (m6, n6, _) = st.cycle_ingame_map_nodes("alpha_valley").unwrap();
+            assert_eq!(m6, "숨김");
+            assert_eq!(n6, 0);
+        }
+
+        // 5) Custom permanent `gathering` bookmark (`❖ 채집 · 자원`, `#2DD4BF`)
+        let (cb, vb) = dispatch_api(
+            &Method::Post,
+            "/api/maps/bookmarks",
+            &q,
+            &json!({
+                "map_id": "alpha_valley",
+                "category": "gathering",
+                "label": "",
+                "nx": 0.33,
+                "ny": 0.55,
+            }),
+            &store,
+            &overlay,
+            &on_quit,
+        );
+        assert_eq!(cb, 200);
+        let bms = vb["map"]["bookmarks"].as_array().unwrap();
+        assert_eq!(bms.len(), 1);
+        assert_eq!(bms[0]["category"], "gathering");
+        assert_eq!(bms[0]["label"], "내 채집 장소");
+        assert_eq!(bms[0]["symbol"], "❖");
+        assert_eq!(bms[0]["color_hex"], "#2DD4BF");
+
+        drop(store);
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn test_v4829_multifloor_route_contracts_and_transactional_ingame_nodes() {
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "pa_http_v4829_contracts_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        let data_dir = tmp_dir.join("games").join("generic_test").join("data");
+        std::fs::create_dir_all(&data_dir).unwrap();
+        std::fs::write(
+            tmp_dir.join("games").join("generic_test").join("game_spec.json"),
+            r#"{"game_id":"generic_test","display_name":"Generic Test","capabilities":{"maps":true}}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            data_dir.join("map_guides.json"),
+            r#"{
+              "expedition_maps": {
+                "alpha_valley": {"name_ko":"알파 계곡","name_en":"Alpha Valley","scale_meters":1000.0},
+                "flat_meadow": {"name_ko":"단층 초원","name_en":"Flat Meadow","scale_meters":1000.0},
+                "portal_less": {"name_ko":"무입구 시험장","name_en":"No Entrance Map","scale_meters":1000.0},
+                "legacy_idx_map": {"name_ko":"구형 필드 맵","name_en":"Legacy Index Map","scale_meters":1000.0},
+                "conflict_map": {"name_ko":"충돌 맵","name_en":"Conflict Map","scale_meters":1000.0},
+                "missing_ug_idx_map": {"name_ko":"순번 누락 맵","name_en":"Missing UG Index","scale_meters":1000.0}
+              },
+              "extraction_points": {
+                "alpha_valley": [
+                  {"beacon_id":"ex_1","label":"북문 탈출구","nx":0.5000,"ny":0.2000}
+                ]
+              }
+            }"#,
+        )
+        .unwrap();
+        std::fs::write(
+            data_dir.join("dungeon_maps.json"),
+            r#"{
+              "maps": {
+                "alpha_valley": {
+                  "floors": [
+                    {"floor_id":"surface","floor_idx":0,"is_dungeon":false},
+                    {"floor_id":"crypt-upper","floor_idx":1,"is_dungeon":true},
+                    {"floor_id":"crypt-mid","floor_idx":2,"is_dungeon":true},
+                    {"floor_id":"crypt-deep","floor_idx":3,"is_dungeon":true}
+                  ],
+                  "tactical_pins": [
+                    {"pin_id":"ent_s","kind":"entrance","floor_id":"surface","nx":0.4000,"ny":0.2000},
+                    {"pin_id":"ent_u","kind":"entrance","floor_id":"crypt-upper","nx":0.4000,"ny":0.2000},
+                    {"pin_id":"ex_1","kind":"extraction","floor_id":"surface","name_ko":"북문 탈출구","nx":0.5000,"ny":0.2000}
+                  ]
+                },
+                "portal_less": {
+                  "floors": [
+                    {"floor_id":"surface","floor_idx":0,"is_dungeon":false},
+                    {"floor_id":"bunker-1","floor_idx":1,"is_dungeon":true}
+                  ],
+                  "tactical_pins": []
+                },
+                "legacy_idx_map": {
+                  "floors": [
+                    {"floor_id":"surface","floor_index":0,"is_dungeon":false},
+                    {"floor_id":"old-cellar","floor_index":2,"is_dungeon":true}
+                  ],
+                  "tactical_pins": []
+                },
+                "conflict_map": {
+                  "floors": [
+                    {"floor_id":"surface","floor_idx":0,"is_dungeon":false},
+                    {"floor_id":"bad-floor","floor_idx":1,"floor_index":2,"is_dungeon":true}
+                  ]
+                },
+                "missing_ug_idx_map": {
+                  "floors": [
+                    {"floor_id":"surface","floor_idx":0,"is_dungeon":false},
+                    {"floor_id":"unindexed-ug","is_dungeon":true}
+                  ]
+                }
+              }
+            }"#,
+        )
+        .unwrap();
+
+        let db_path = tmp_dir.join("v4829_contracts.sqlite3");
+        let mut st_raw =
+            NativeStore::open_for_game(&tmp_dir, "generic_test", Some(&db_path)).unwrap();
+        st_raw.active_map_id = "alpha_valley".into();
+        let store = Arc::new(Mutex::new(st_raw));
+        let overlay = Arc::new(SharedOverlayState::default());
+        let on_quit: Arc<dyn Fn() + Send + Sync> = Arc::new(|| {});
+        let q = HashMap::new();
+
+        // 1) Legacy `floor_index` compatibility + conflicting / missing index rejection
+        let (c_leg, v_leg) = dispatch_api(
+            &Method::Post,
+            "/api/maps/legacy_idx_map/optimize-route",
+            &q,
+            &json!({
+                "nodes": [
+                    {"key":"s","nx":0.2,"ny":0.2,"floor_id":"surface"},
+                    {"key":"u","nx":0.2,"ny":0.2,"floor_id":"old-cellar"}
+                ],
+                "include_extract": false,
+                "apply_to_hud": false
+            }),
+            &store,
+            &overlay,
+            &on_quit,
+        );
+        assert_eq!(c_leg, 200);
+        assert_eq!(v_leg["floor_transitions"], 1);
+        assert_eq!(v_leg["total_meters"], 170);
+
+        let (c_conf, v_conf) = dispatch_api(
+            &Method::Post,
+            "/api/maps/conflict_map/optimize-route",
+            &q,
+            &json!({"nodes":[{"nx":0.2,"ny":0.2,"floor_id":"surface"}]}),
+            &store,
+            &overlay,
+            &on_quit,
+        );
+        assert_eq!(c_conf, 400);
+        assert_eq!(v_conf["ok"], false);
+
+        let (c_miss, _) = dispatch_api(
+            &Method::Post,
+            "/api/maps/missing_ug_idx_map/optimize-route",
+            &q,
+            &json!({"nodes":[{"nx":0.2,"ny":0.2,"floor_id":"unindexed-ug"}]}),
+            &store,
+            &overlay,
+            &on_quit,
+        );
+        assert_eq!(c_miss, 400);
+
+        // 2) Underground 1 <-> 3 transition, negative `ny` 0m start=dest, no-entrance fallback, single-floor map
+        let (c_ug13, v_ug13) = dispatch_api(
+            &Method::Post,
+            "/api/maps/alpha_valley/optimize-route",
+            &q,
+            &json!({
+                "nodes": [
+                    {"key":"u1","nx":0.42,"ny":0.22,"floor_id":"crypt-upper"},
+                    {"key":"u3","nx":0.42,"ny":0.22,"floor_id":"crypt-deep"}
+                ],
+                "include_extract": false,
+                "apply_to_hud": false
+            }),
+            &store,
+            &overlay,
+            &on_quit,
+        );
+        assert_eq!(c_ug13, 200);
+        assert_eq!(v_ug13["floor_transitions"], 1);
+        assert_eq!(v_ug13["total_meters"], 170);
+
+        let (c_neg, v_neg) = dispatch_api(
+            &Method::Post,
+            "/api/maps/alpha_valley/optimize-route",
+            &q,
+            &json!({
+                "start": {"nx":0.37904,"ny":-0.06198,"floor_id":"crypt-upper"},
+                "nodes": [{"key":"neg","nx":0.37904,"ny":-0.06198,"floor_id":"crypt-upper"}],
+                "include_extract": false,
+                "apply_to_hud": false
+            }),
+            &store,
+            &overlay,
+            &on_quit,
+        );
+        assert_eq!(c_neg, 200);
+        assert_eq!(v_neg["total_meters"], 0);
+        assert_eq!(v_neg["floor_transitions"], 0);
+
+        let (c_noent, v_noent) = dispatch_api(
+            &Method::Post,
+            "/api/maps/portal_less/optimize-route",
+            &q,
+            &json!({
+                "nodes": [
+                    {"nx":0.10,"ny":0.10,"floor_id":"surface"},
+                    {"nx":0.20,"ny":0.10,"floor_id":"bunker-1"}
+                ],
+                "include_extract": false
+            }),
+            &store,
+            &overlay,
+            &on_quit,
+        );
+        assert_eq!(c_noent, 200);
+        assert!(v_noent["total_meters"].as_i64().unwrap() >= 180);
+
+        let (c_flat_ok, _) = dispatch_api(
+            &Method::Post,
+            "/api/maps/flat_meadow/optimize-route",
+            &q,
+            &json!({"nodes":[{"nx":0.3,"ny":0.4}]}),
+            &store,
+            &overlay,
+            &on_quit,
+        );
+        assert_eq!(c_flat_ok, 200);
+        let (c_flat_bad, _) = dispatch_api(
+            &Method::Post,
+            "/api/maps/flat_meadow/optimize-route",
+            &q,
+            &json!({"nodes":[{"nx":0.3,"ny":0.4,"floor_id":"crypt-upper"}]}),
+            &store,
+            &overlay,
+            &on_quit,
+        );
+        assert_eq!(c_flat_bad, 400);
+
+        // 3) `apply_to_hud=true` with extract OFF vs ON preserves `floor_id` & atomic rollback on invalid 25-node request
+        let (c_ap_noex, v_ap_noex) = dispatch_api(
+            &Method::Post,
+            "/api/maps/alpha_valley/optimize-route",
+            &q,
+            &json!({
+                "nodes": [
+                    {"key":"e_s","label":"입구 지상","nx":0.4000,"ny":0.2000,"floor_id":"surface"},
+                    {"key":"e_u","label":"입구 지하","nx":0.4000,"ny":0.2000,"floor_id":"crypt-upper"}
+                ],
+                "include_extract": false,
+                "apply_to_hud": true
+            }),
+            &store,
+            &overlay,
+            &on_quit,
+        );
+        assert_eq!(c_ap_noex, 200);
+        assert_eq!(v_ap_noex["applied_count"], 2);
+        assert!(v_ap_noex["recommended_extract"].is_null());
+
+        let (c_ap, v_ap) = dispatch_api(
+            &Method::Post,
+            "/api/maps/alpha_valley/optimize-route",
+            &q,
+            &json!({
+                "nodes": [
+                    {"key":"e_s","label":"입구 지상","nx":0.4000,"ny":0.2000,"floor_id":"surface"},
+                    {"key":"e_u","label":"입구 지하","nx":0.4000,"ny":0.2000,"floor_id":"crypt-upper"}
+                ],
+                "include_extract": true,
+                "apply_to_hud": true
+            }),
+            &store,
+            &overlay,
+            &on_quit,
+        );
+        assert_eq!(c_ap, 200);
+        assert_eq!(v_ap["applied_to_hud"], true);
+        assert_eq!(v_ap["applied_count"], 3); // 2 nodes + 1 extract
+        assert_eq!(v_ap["total_meters"], 85); // visited-only
+        assert!(v_ap["recommended_extract"]["leg_meters"].as_i64().unwrap() > 0);
+        let tb_before = v_ap["map"]["temp_bookmarks"].as_array().unwrap().clone();
+        assert_eq!(tb_before.len(), 3);
+        let has_ug_wp = tb_before
+            .iter()
+            .any(|w| w["floor_id"] == "crypt-upper" && w["label"] == "입구 지하");
+        assert!(has_ug_wp);
+
+        // Invalid 25-node request with `apply_to_hud=true` MUST NOT wipe or mutate existing `temp_waypoints`!
+        let nodes_25: Vec<Value> = (0..25)
+            .map(|i| json!({"nx": 0.1 + (i as f64) * 0.02, "ny": 0.2, "floor_id": "surface"}))
+            .collect();
+        let (c_25, v_25) = dispatch_api(
+            &Method::Post,
+            "/api/maps/alpha_valley/optimize-route",
+            &q,
+            &json!({"nodes": nodes_25, "apply_to_hud": true}),
+            &store,
+            &overlay,
+            &on_quit,
+        );
+        assert_eq!(c_25, 400);
+        assert_eq!(v_25["applied_to_hud"], false);
+        let (_, mp_after) = dispatch_api(
+            &Method::Get,
+            "/api/maps/alpha_valley/pins",
+            &q,
+            &Value::Null,
+            &store,
+            &overlay,
+            &on_quit,
+        );
+        assert_eq!(mp_after["temp_bookmarks"].as_array().unwrap().len(), 3);
+
+        // Permanent bookmark rejects underground `floor_id` instead of silently saving as surface
+        let (c_perm_ug, _) = dispatch_api(
+            &Method::Post,
+            "/api/maps/bookmarks",
+            &q,
+            &json!({"map_id":"alpha_valley","nx":0.4,"ny":0.2,"floor_id":"crypt-upper","label":"지하"}),
+            &store,
+            &overlay,
+            &on_quit,
+        );
+        assert_eq!(c_perm_ug, 400);
+
+        // 4) Map-unsupported pack rejects `/optimize-route` with 403
+        {
+            let mut st = store.lock().unwrap();
+            st.spec.capabilities.insert("maps".into(), false);
+        }
+        let (c_nomap, _) = dispatch_api(
+            &Method::Post,
+            "/api/maps/alpha_valley/optimize-route",
+            &q,
+            &json!({"nodes":[{"nx":0.3,"ny":0.3}]}),
+            &store,
+            &overlay,
+            &on_quit,
+        );
+        assert_eq!(c_nomap, 403);
+        {
+            let mut st = store.lock().unwrap();
+            st.spec.capabilities.insert("maps".into(), true);
+        }
+
+        // 5) Transactional `set_preset` & SQLite write-failure (`PRAGMA query_only=ON`) zero false-success guarantee
+        let (c_s1, _v_s1) = dispatch_api(
+            &Method::Post,
+            "/api/maps/ingame-nodes",
+            &q,
+            &json!({"map_id":"alpha_valley","presets":["herbs"],"enabled":false}),
+            &store,
+            &overlay,
+            &on_quit,
+        );
+        assert_eq!(c_s1, 200);
+        let (c_bon1, v_bon1) = dispatch_api(
+            &Method::Post,
+            "/api/maps/ingame-nodes",
+            &q,
+            &json!({"map_id":"alpha_valley","set_preset":{"key":"bosses","active":true}}),
+            &store,
+            &overlay,
+            &on_quit,
+        );
+        assert_eq!(c_bon1, 200);
+        assert_eq!(v_bon1["config"]["enabled"], true);
+        assert_eq!(v_bon1["re_enabled_others"], true);
+        assert_eq!(v_bon1["re_enabled_other_count"], 1);
+        let rev_after_on = v_bon1["db_revision"].clone();
+
+        // Idempotent second ON does not toggle OFF or bump revision
+        let (c_bon2, v_bon2) = dispatch_api(
+            &Method::Post,
+            "/api/maps/ingame-nodes",
+            &q,
+            &json!({"map_id":"alpha_valley","set_preset":{"key":"bosses","active":true}}),
+            &store,
+            &overlay,
+            &on_quit,
+        );
+        assert_eq!(c_bon2, 200);
+        assert_eq!(v_bon2["changed"], false);
+        assert_eq!(v_bon2["db_revision"], rev_after_on);
+
+        // Simultaneous `set_preset` + `toggle_preset` rejected (`400`)
+        let (c_both, _) = dispatch_api(
+            &Method::Post,
+            "/api/maps/ingame-nodes",
+            &q,
+            &json!({"map_id":"alpha_valley","set_preset":{"key":"bosses","active":true},"toggle_preset":"bosses"}),
+            &store,
+            &overlay,
+            &on_quit,
+        );
+        assert_eq!(c_both, 400);
+
+        // Turn bosses OFF, then lock DB with `PRAGMA query_only = ON` and verify next ON returns 500 without mutating revision or state!
+        let (c_boff, _v_boff) = dispatch_api(
+            &Method::Post,
+            "/api/maps/ingame-nodes",
+            &q,
+            &json!({"map_id":"alpha_valley","set_preset":{"key":"bosses","active":false}}),
+            &store,
+            &overlay,
+            &on_quit,
+        );
+        assert_eq!(c_boff, 200);
+        let rev_off = store.lock().unwrap().mutation_count();
+        store
+            .lock()
+            .unwrap()
+            .conn
+            .execute_batch("PRAGMA query_only = ON;")
+            .unwrap();
+
+        let (c_fail, v_fail) = dispatch_api(
+            &Method::Post,
+            "/api/maps/ingame-nodes",
+            &q,
+            &json!({"map_id":"alpha_valley","set_preset":{"key":"bosses","active":true}}),
+            &store,
+            &overlay,
+            &on_quit,
+        );
+        assert_eq!(c_fail, 500);
+        assert_eq!(v_fail["ok"], false);
+        {
+            let st = store.lock().unwrap();
+            assert_eq!(st.mutation_count(), rev_off);
+            assert!(st.cycle_ingame_map_nodes("alpha_valley").is_err());
+            assert_eq!(st.mutation_count(), rev_off);
+            let cfg_now = st.get_ingame_map_nodes_config_json();
+            let p_arr = cfg_now["presets"].as_array().unwrap();
+            assert_eq!(p_arr, &vec![json!("herbs")]);
+            st.conn.execute_batch("PRAGMA query_only = OFF;").unwrap();
+        }
+
+        drop(store);
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn test_v4830_http_quotes_500_readonly_floors_update_semver_and_webp_tile_recovery() {
+        // 1) Semantic update status matrix (`4.8.9`, `4.8.30` same/diff/unverified, `4.8.31`, invalid tag)
+        let u_old = evaluate_remote_update_status(
+            "4.8.30-native",
+            "4.8.30-20261231-abc",
+            Some("AABBCC"),
+            "v4.8.9",
+            "https://example.invalid/releases/v4.8.9",
+            None,
+            None,
+            "ko",
+        );
+        assert_eq!(u_old["update_available"], false);
+        assert_eq!(u_old["status"], "ahead_of_remote");
+
+        let u_same_unv = evaluate_remote_update_status(
+            "4.8.30-native",
+            "4.8.30-20261231-abc",
+            None,
+            "v4.8.30-native",
+            "https://example.invalid/releases/v4.8.30",
+            None,
+            None,
+            "ko",
+        );
+        assert_eq!(u_same_unv["update_available"], false);
+        assert_eq!(u_same_unv["status"], "same_version_build_unverified");
+
+        let u_same_diff = evaluate_remote_update_status(
+            "4.8.30-native",
+            "4.8.30-20261231-abc",
+            None,
+            "v4.8.30-native",
+            "https://example.invalid/releases/v4.8.30",
+            Some("4.8.30-20261231-xyz"),
+            None,
+            "ko",
+        );
+        assert_eq!(u_same_diff["update_available"], false);
+        assert_eq!(u_same_diff["repair_available"], true);
+        assert_eq!(u_same_diff["status"], "same_version_different_build");
+
+        let u_same_ok = evaluate_remote_update_status(
+            "4.8.30-native",
+            "4.8.30-20261231-abc",
+            None,
+            "v4.8.30-native",
+            "https://example.invalid/releases/v4.8.30",
+            Some("4.8.30-20261231-abc"),
+            None,
+            "ko",
+        );
+        assert_eq!(u_same_ok["update_available"], false);
+        assert_eq!(u_same_ok["repair_available"], false);
+        assert_eq!(u_same_ok["status"], "up_to_date_verified");
+
+        let u_new = evaluate_remote_update_status(
+            "4.8.30-native",
+            "4.8.30-20261231-abc",
+            None,
+            "v4.8.31",
+            "https://example.invalid/releases/v4.8.31",
+            None,
+            None,
+            "ko",
+        );
+        assert_eq!(u_new["update_available"], true);
+        assert_eq!(u_new["status"], "update_available");
+
+        let u_bad = evaluate_remote_update_status(
+            "4.8.30-native",
+            "4.8.30-20261231-abc",
+            None,
+            "nightly-broken-tag",
+            "https://example.invalid",
+            None,
+            None,
+            "ko",
+        );
+        assert_eq!(u_bad["ok"], false);
+        assert_eq!(u_bad["update_available"], false);
+        assert_eq!(u_bad["status"], "invalid_remote_tag");
+
+        // 2) HTTP `/api/economy/quotes` (`400` vs `500` on ABORT/IGNORE) + `/api/maps/{id}/floors` read-only
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "pa_http_v4830_test_{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        let spec_dir = tmp_dir.join("games").join("generic_test");
+        std::fs::create_dir_all(&spec_dir).unwrap();
+        std::fs::write(
+            spec_dir.join("game_spec.json"),
+            r#"{"game_id":"generic_test","display_name":"Generic Test","capabilities":{"maps":true}}"#,
+        )
+        .unwrap();
+        let db_path = tmp_dir.join("http_v4830.sqlite3");
+        let mut st_raw =
+            NativeStore::open_for_game(&tmp_dir, "generic_test", Some(&db_path)).unwrap();
+        st_raw
+            .conn
+            .execute(
+                "INSERT INTO items(id, en, ko, base_ko, category, rarity, price, stack, tier, quests, active)
+                 VALUES('ID_Test_Med', 'Test Med', '테스트 약품', '테스트 약품', 'Medical', 'Rare', 520, 1, '', '[]', 1)",
+                [],
+            )
+            .unwrap();
+        st_raw.bundle.map_guides = json!({
+            "expedition_maps": {
+                "zone_one": { "map_id": "zone_one", "name_ko": "구역 1", "name_en": "Zone One" },
+                "zone_two": { "map_id": "zone_two", "name_ko": "구역 2", "name_en": "Zone Two" }
+            }
+        });
+        st_raw.bundle.dungeon_maps = json!({
+            "maps": {
+                "zone_one": { "floors": [{ "floor_id": "surface", "floor_idx": 0, "name_en": "Surface" }] },
+                "zone_two": {
+                    "floors": [
+                        { "floor_id": "surface", "floor_idx": 0, "name_en": "Surface" },
+                        { "floor_id": "crypt-lower", "floor_idx": 1, "name_en": "Crypt Lower" }
+                    ]
+                }
+            }
+        });
+        st_raw.active_map_id = "zone_one".into();
+        st_raw.refresh_catalog_cache();
+        let store = Arc::new(Mutex::new(st_raw));
+        let overlay = Arc::new(SharedOverlayState::default());
+        let on_quit: Arc<dyn Fn() + Send + Sync> = Arc::new(|| {});
+        let q = HashMap::new();
+
+        // Read-only `/api/maps/zone_two/floors` keeps `active_map_id == "zone_one"` & `db_revision` unchanged
+        let rev0 = store.lock().unwrap().current_db_revision();
+        let (cf_ok, vf_ok) = dispatch_api(
+            &Method::Get,
+            "/api/maps/zone_two/floors",
+            &q,
+            &Value::Null,
+            &store,
+            &overlay,
+            &on_quit,
+        );
+        assert_eq!(cf_ok, 200);
+        assert_eq!(vf_ok["floor_ids"], json!(["surface", "crypt-lower"]));
+        assert_eq!(store.lock().unwrap().active_map_id, "zone_one");
+        assert_eq!(store.lock().unwrap().current_db_revision(), rev0);
+
+        // Quote HTTP status codes: 400 invalid, 200 ok, 500 ABORT, 500 IGNORE
+        let (cq_bad, _) = dispatch_api(
+            &Method::Post,
+            "/api/economy/quotes",
+            &q,
+            &json!({"item_id": "ID_Test_Med", "trader": "qa", "price": -5}),
+            &store,
+            &overlay,
+            &on_quit,
+        );
+        assert_eq!(cq_bad, 400);
+
+        let (cq_ok, _) = dispatch_api(
+            &Method::Post,
+            "/api/economy/quotes",
+            &q,
+            &json!({"item_id": "ID_Test_Med", "trader": "qa", "price": 790}),
+            &store,
+            &overlay,
+            &on_quit,
+        );
+        assert_eq!(cq_ok, 200);
+
+        store
+            .lock()
+            .unwrap()
+            .conn
+            .execute_batch(
+                "CREATE TRIGGER qa_ignore BEFORE UPDATE ON HA_quotes BEGIN SELECT RAISE(IGNORE); END;",
+            )
+            .unwrap();
+        let (cq_ig, vq_ig) = dispatch_api(
+            &Method::Post,
+            "/api/economy/quotes",
+            &q,
+            &json!({"item_id": "ID_Test_Med", "trader": "qa", "price": 999}),
+            &store,
+            &overlay,
+            &on_quit,
+        );
+        assert_eq!(cq_ig, 500);
+        assert_eq!(vq_ig["ok"], false);
+        assert_eq!(vq_ig["error"], "매입가를 저장하지 못했습니다.");
+
+        // 3) P1-5: WebP tile decode validation, corrupt cache rejection, prior valid cache preservation,
+        //    `?retry=1` single-tile recovery, and concurrent duplicate request coalescing!
+        // Minimal valid 16x16 lossless VP8L WebP bitstream:
+        let valid_webp_16x16: Vec<u8> = vec![
+            0x52, 0x49, 0x46, 0x46, 0x1E, 0x00, 0x00, 0x00, 0x57, 0x45, 0x42, 0x50, 0x56, 0x50,
+            0x38, 0x4C, 0x11, 0x00, 0x00, 0x00, 0x2F, 0x0F, 0xC0, 0x03, 0x00, 0x07, 0x50, 0xA8,
+            0xA2, 0x14, 0xAF, 0xFF, 0x81, 0x88, 0xE8, 0x7F, 0x00, 0x00,
+        ];
+        assert_eq!(
+            pa_vision::decode_validate_webp_tile(&valid_webp_16x16).unwrap(),
+            (16, 16)
+        );
+
+        let tile_path = tmp_dir.join("tiles").join("4_11_12.webp");
+        std::fs::create_dir_all(tile_path.parent().unwrap()).unwrap();
+
+        // Corrupt cases: 0-byte, "qa-not-a-webp", truncated header-valid WebP
+        let mut truncated_webp = valid_webp_16x16[..24].to_vec();
+        // Forge RIFF size to 16 so outer framing matches 24 bytes, leaving VP8L bitstream truncated!
+        truncated_webp[4..8].copy_from_slice(&16u32.to_le_bytes());
+        truncated_webp[16..20].copy_from_slice(&4u32.to_le_bytes());
+        assert!(pa_vision::decode_validate_webp_tile(&truncated_webp).is_err());
+
+        for bad_bytes in [&b""[..], &b"qa-not-a-webp-payload-at-all-12345"[..], &truncated_webp[..]] {
+            std::fs::write(&tile_path, bad_bytes).unwrap();
+            // Upstream returns HTML 200 error page -> must reject (`Err(())`), never return corrupt bytes!
+            let res_html = resolve_dungeon_tile_bytes_with_fetcher(
+                &tile_path,
+                "https://mock.invalid/tile.webp",
+                false,
+                |_| Ok((200, b"<html>Error 502</html>".to_vec())),
+            );
+            assert!(res_html.is_err());
+            assert_eq!(check_cached_tile_validation(&tile_path), Some(false));
+        }
+
+        // Now upstream recovers with valid WebP -> atomically replaces corrupt file on disk
+        let recovered = resolve_dungeon_tile_bytes_with_fetcher(
+            &tile_path,
+            "https://mock.invalid/tile.webp",
+            true,
+            |_| Ok((200, valid_webp_16x16.clone())),
+        )
+        .expect("recover valid webp");
+        assert_eq!(recovered, valid_webp_16x16);
+        assert_eq!(check_cached_tile_validation(&tile_path), Some(true));
+
+        // If `force_retry == true` runs while offline/upstream fails, prior valid cached file on disk MUST be preserved!
+        let retry_offline = resolve_dungeon_tile_bytes_with_fetcher(
+            &tile_path,
+            "https://mock.invalid/tile.webp",
+            true,
+            |_| Err("offline".into()),
+        );
+        assert!(retry_offline.is_err());
+        assert_eq!(std::fs::read(&tile_path).unwrap(), valid_webp_16x16);
+        // Subsequent normal load succeeds from preserved disk cache without calling upstream!
+        let from_preserved = resolve_dungeon_tile_bytes_with_fetcher(
+            &tile_path,
+            "https://mock.invalid/tile.webp",
+            false,
+            |_| panic!("must not hit upstream when preserved valid cache exists"),
+        )
+        .unwrap();
+        assert_eq!(from_preserved, valid_webp_16x16);
+
+        // Concurrent duplicate requests for the same uncached tile coalesce into 1 upstream fetch!
+        let coal_path = tmp_dir.join("tiles").join("4_12_12.webp");
+        let fetch_calls = Arc::new(AtomicUsize::new(0));
+        let mut handles = Vec::new();
+        for _ in 0..4 {
+            let cp = coal_path.clone();
+            let fc = Arc::clone(&fetch_calls);
+            let wb = valid_webp_16x16.clone();
+            handles.push(thread::spawn(move || {
+                resolve_dungeon_tile_bytes_with_fetcher(
+                    &cp,
+                    "https://mock.invalid/4_12_12.webp",
+                    false,
+                    |_| {
+                        fc.fetch_add(1, Ordering::SeqCst);
+                        thread::sleep(std::time::Duration::from_millis(40));
+                        Ok((200, wb))
+                    },
+                )
+            }));
+        }
+        for h in handles {
+            assert_eq!(h.join().unwrap().unwrap(), valid_webp_16x16);
+        }
+        assert_eq!(
+            fetch_calls.load(Ordering::SeqCst),
+            1,
+            "4 concurrent requests for the same tile must coalesce into 1 upstream fetch!"
+        );
+
+        // 4) Transactional `ui.language.v1` persistence & trigger rollback (`400` invalid code, `500` DB trigger abort)
+        let rev_before_lang = store.lock().unwrap().current_db_revision();
+        let (st_bad_code, res_bad_code) = dispatch_api(
+            &Method::Post,
+            "/api/settings/overlay",
+            &q,
+            &json!({"ui_language": "fr-FR"}),
+            &store,
+            &overlay,
+            &on_quit,
+        );
+        assert_eq!(st_bad_code, 400);
+        assert_eq!(res_bad_code["ok"], false);
+        assert_eq!(res_bad_code["ui_language"], "ko");
+        assert_eq!(store.lock().unwrap().current_db_revision(), rev_before_lang);
+
+        let (st_ok_en, res_ok_en) = dispatch_api(
+            &Method::Post,
+            "/api/settings/overlay",
+            &q,
+            &json!({"ui_language": "en"}),
+            &store,
+            &overlay,
+            &on_quit,
+        );
+        assert_eq!(st_ok_en, 200);
+        assert_eq!(res_ok_en["ok"], true);
+        assert_eq!(res_ok_en["ui_language"], "en");
+
+        // Inject SQLite BEFORE INSERT & BEFORE UPDATE ABORT triggers on `ui.language.v1`
+        {
+            let st_guard = store.lock().unwrap();
+            st_guard
+                .conn
+                .execute_batch(
+                    "CREATE TRIGGER qa_deny_lang_ins BEFORE INSERT ON settings WHEN NEW.k='ui.language.v1' BEGIN SELECT RAISE(ABORT,'qa: deny'); END;
+                     CREATE TRIGGER qa_deny_lang_upd BEFORE UPDATE ON settings WHEN NEW.k='ui.language.v1' BEGIN SELECT RAISE(ABORT,'qa: deny'); END;",
+                )
+                .unwrap();
+        }
+        let rev_before_deny = store.lock().unwrap().current_db_revision();
+        let (st_deny, res_deny) = dispatch_api(
+            &Method::Post,
+            "/api/settings/overlay",
+            &q,
+            &json!({"ui_language": "ja"}),
+            &store,
+            &overlay,
+            &on_quit,
+        );
+        assert_eq!(st_deny, 500);
+        assert_eq!(res_deny["ok"], false);
+        assert_eq!(res_deny["ui_language"], "en");
+        assert_eq!(store.lock().unwrap().ui_language(), "en");
+        assert_eq!(store.lock().unwrap().current_db_revision(), rev_before_deny);
+
+        let (st_diag_loc, res_diag_loc) = dispatch_api(
+            &Method::Get,
+            "/api/diagnostics/overlay-locale",
+            &q,
+            &json!({}),
+            &store,
+            &overlay,
+            &on_quit,
+        );
+        assert_eq!(st_diag_loc, 200);
+        assert_eq!(res_diag_loc["ok"], true);
+        assert_eq!(res_diag_loc["ui_language"], "en");
+
+        drop(store);
+        let _ = std::fs::remove_dir_all(&tmp_dir);
     }
 }
