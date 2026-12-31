@@ -14,7 +14,9 @@
       "name_ko": "견습생",
       "name_en": "Apprentice",
       "min_level": 1,
-      "max_level": 74
+      "max_level": 74,
+      "name_zh": "学徒",
+      "name_ja": "見習い"
     },
     {
       "tier": 2,
@@ -22,7 +24,9 @@
       "name_ko": "숙련공",
       "name_en": "Journeyman",
       "min_level": 75,
-      "max_level": 149
+      "max_level": 149,
+      "name_zh": "熟工",
+      "name_ja": "職人"
     },
     {
       "tier": 3,
@@ -30,7 +34,9 @@
       "name_ko": "전문가",
       "name_en": "Expert",
       "min_level": 150,
-      "max_level": 224
+      "max_level": 224,
+      "name_zh": "专家",
+      "name_ja": "熟練者"
     },
     {
       "tier": 4,
@@ -38,7 +44,9 @@
       "name_ko": "장인",
       "name_en": "Artisan",
       "min_level": 225,
-      "max_level": 299
+      "max_level": 299,
+      "name_zh": "巨匠",
+      "name_ja": "名匠"
     },
     {
       "tier": 5,
@@ -46,7 +54,9 @@
       "name_ko": "대가",
       "name_en": "Mastercrafter",
       "min_level": 300,
-      "max_level": 375
+      "max_level": 375,
+      "name_zh": "宗师",
+      "name_ja": "巨匠"
     }
   ],
   "professions": {
@@ -117,7 +127,15 @@
         "고물상",
         "약탈자",
         "Scavenger"
-      ]
+      ],
+      "name_zh": "拾荒者",
+      "name_ja": "収集家",
+      "short_en": "Scavenger",
+      "short_zh": "拾荒者",
+      "short_ja": "収集家",
+      "summary_en": "A purveyor of metals and materials.",
+      "summary_zh": "金属与材料的供应商。",
+      "summary_ja": "金属と素材の調達屋。"
     },
     "outfitter": {
       "name_ko": "복식 제작자(장비 장인)",
@@ -200,7 +218,15 @@
         "의상제작자",
         "재봉사",
         "Outfitter"
-      ]
+      ],
+      "name_zh": "军需裁缝",
+      "name_ja": "装具職人",
+      "short_en": "Outfitter",
+      "short_zh": "军需裁缝",
+      "short_ja": "装具職人",
+      "summary_en": "The Outfitter expertly uses all kinds of materials to craft armour, jewellery and bags.",
+      "summary_zh": "Outfitter（装备匠）善用各类材料，制作护甲、首饰与包袋。",
+      "summary_ja": "Outfitter（装具職人）はあらゆる素材を巧みに使い、防具、装身具、鞄を製作する。"
     },
     "metallurgist": {
       "name_ko": "야금술사",
@@ -279,7 +305,15 @@
         "금속공",
         "대장장이",
         "Metallurgist"
-      ]
+      ],
+      "name_zh": "冶金师",
+      "name_ja": "冶金術師",
+      "short_en": "Metallurgist",
+      "short_zh": "冶金师",
+      "short_ja": "冶金術師",
+      "summary_en": "The shaping and forming of materials into melee weapons.",
+      "summary_zh": "将材料锻造成形，制成近战武器。",
+      "summary_ja": "素材を成形し、近接武器へと仕上げる。"
     },
     "naturalist": {
       "name_ko": "박물학자",
@@ -358,7 +392,15 @@
         "박물학자",
         "자연학자",
         "Naturalist"
-      ]
+      ],
+      "name_zh": "博物学家",
+      "name_ja": "博物学者",
+      "short_en": "Naturalist",
+      "short_zh": "博物学家",
+      "short_ja": "博物学者",
+      "summary_en": "Identifies and makes use of various aspects of the natural world.",
+      "summary_zh": "辨识并利用自然界的方方面面。",
+      "summary_ja": "自然界のさまざまな側面を識別し、活用する。"
     },
     "physician": {
       "name_ko": "의사",
@@ -442,7 +484,15 @@
         "치료사",
         "약제사",
         "Physician"
-      ]
+      ],
+      "name_zh": "医师",
+      "name_ja": "医師",
+      "short_en": "Physician",
+      "short_zh": "医师",
+      "short_ja": "医師",
+      "summary_en": "The creation of healing and fortifying tonics and medicines.",
+      "summary_zh": "制作疗伤与强身的补剂和药物。",
+      "summary_ja": "体を癒し、強める強壮剤や薬の調合。"
     },
     "cook": {
       "name_ko": "요리사",
@@ -525,7 +575,15 @@
         "요리사",
         "조리사",
         "Cook"
-      ]
+      ],
+      "name_zh": "厨师",
+      "name_ja": "料理人",
+      "short_en": "Cook",
+      "short_zh": "厨师",
+      "short_ja": "料理人",
+      "summary_en": "The Cook can appreciate all the wonders of the natural world, and devise the best way to consume them.",
+      "summary_zh": "Cook（厨师）懂得欣赏自然界的一切奇妙，并设法找出享用它们的最佳方式。",
+      "summary_ja": "Cook（料理人）は自然界のあらゆる驚異を味わい、それを口にする最良の方法を考え出す。"
     },
     "conservator": {
       "name_ko": "보존가",
@@ -618,7 +676,15 @@
         "보존관리인",
         "복원가",
         "Conservator"
-      ]
+      ],
+      "name_zh": "文物修复师",
+      "name_ja": "保存家",
+      "short_en": "Conservator",
+      "short_zh": "文物修复师",
+      "short_ja": "保存家",
+      "summary_en": "Identifies and preserves technology of the old world.",
+      "summary_zh": "辨识并保存旧世界的技术。",
+      "summary_ja": "旧世界の技術を識別し、保存する。"
     },
     "gunsmith": {
       "name_ko": "총기 장인",
@@ -700,7 +766,15 @@
         "총포 제작자",
         "총포공",
         "Gunsmith"
-      ]
+      ],
+      "name_zh": "枪匠",
+      "name_ja": "銃鍛冶",
+      "short_en": "Gunsmith",
+      "short_zh": "枪匠",
+      "short_ja": "銃鍛冶",
+      "summary_en": "The Gunsmith is an artisan capable of producing a range of firearms, from the simple to the complex.",
+      "summary_zh": "Gunsmith（枪匠）是一名工匠，能制作从简单到复杂的各式火器。",
+      "summary_ja": "Gunsmith（銃職人）は、単純なものから複雑なものまで、さまざまな銃器を作り出せる腕利きの職人である。"
     },
     "artificer": {
       "name_ko": "장인",
@@ -782,7 +856,15 @@
         "기술자",
         "발명가",
         "Artificer"
-      ]
+      ],
+      "name_zh": "巧匠",
+      "name_ja": "工匠",
+      "short_en": "Artificer",
+      "short_zh": "巧匠",
+      "short_ja": "工匠",
+      "summary_en": "Shaping and assembling curios of the past to create traps, tools and explosives.",
+      "summary_zh": "塑造并组装旧日珍玩，制作陷阱、工具与爆炸物。",
+      "summary_ja": "過去の珍品を加工・組み立てて、罠や道具、爆発物を作る。"
     }
   },
   "seed_recipes": [
@@ -801,7 +883,9 @@
           "item_id": "ID_Common_LeadOre",
           "required_qty": 2
         }
-      ]
+      ],
+      "name_zh": "铅锭",
+      "name_ja": "鉛の延べ棒"
     },
     {
       "recipe_key": "scavenger:bolt_burlap",
@@ -818,7 +902,9 @@
           "item_id": "ID_Common_Burlap",
           "required_qty": 2
         }
-      ]
+      ],
+      "name_zh": "一匹粗麻布",
+      "name_ja": "麻布の反物"
     },
     {
       "recipe_key": "scavenger:copper_bar",
@@ -835,7 +921,9 @@
           "item_id": "ID_Uncommon_CopperOre",
           "required_qty": 2
         }
-      ]
+      ],
+      "name_zh": "铜锭",
+      "name_ja": "銅の延べ棒"
     },
     {
       "recipe_key": "scavenger:bolt_linen",
@@ -852,7 +940,9 @@
           "item_id": "ID_Uncommon_Linen",
           "required_qty": 2
         }
-      ]
+      ],
+      "name_zh": "一匹亚麻布",
+      "name_ja": "リネンの反物"
     },
     {
       "recipe_key": "scavenger:iron_bar",
@@ -869,7 +959,9 @@
           "item_id": "ID_Rare_IronOre",
           "required_qty": 2
         }
-      ]
+      ],
+      "name_zh": "铁锭",
+      "name_ja": "鉄の延べ棒"
     },
     {
       "recipe_key": "scavenger:bolt_cotton",
@@ -886,7 +978,9 @@
           "item_id": "ID_Rare_Cotton",
           "required_qty": 2
         }
-      ]
+      ],
+      "name_zh": "一匹棉布",
+      "name_ja": "綿布の反物"
     },
     {
       "recipe_key": "scavenger:silver_bar",
@@ -903,7 +997,9 @@
           "item_id": "ID_Epic_OreSilver",
           "required_qty": 2
         }
-      ]
+      ],
+      "name_zh": "银锭",
+      "name_ja": "銀の延べ棒"
     },
     {
       "recipe_key": "scavenger:bolt_wool",
@@ -920,7 +1016,9 @@
           "item_id": "ID_Epic_Wool",
           "required_qty": 2
         }
-      ]
+      ],
+      "name_zh": "一匹精纺羊毛呢",
+      "name_ja": "上質な羊毛の反物"
     },
     {
       "recipe_key": "scavenger:gold_bar",
@@ -937,7 +1035,9 @@
           "item_id": "ID_Legendary_OreGold",
           "required_qty": 2
         }
-      ]
+      ],
+      "name_zh": "金锭",
+      "name_ja": "金の延べ棒"
     },
     {
       "recipe_key": "scavenger:bolt_silk",
@@ -954,7 +1054,9 @@
           "item_id": "ID_Legendary_Silk",
           "required_qty": 2
         }
-      ]
+      ],
+      "name_zh": "一匹丝绸",
+      "name_ja": "絹の反物"
     },
     {
       "recipe_key": "outfitter:moist_pouch",
@@ -971,7 +1073,9 @@
           "item_id": "ID_Common_BoltOfBurlapCloth",
           "required_qty": 3
         }
-      ]
+      ],
+      "name_zh": "湿润腰袋",
+      "name_ja": "湿ったポーチ"
     },
     {
       "recipe_key": "naturalist:lavender_oil",
@@ -988,7 +1092,9 @@
           "item_id": "ID_Herb_01_Lavender",
           "required_qty": null
         }
-      ]
+      ],
+      "name_zh": "薰衣草精油",
+      "name_ja": "ラベンダー油"
     },
     {
       "recipe_key": "naturalist:dried_rosemary",
@@ -1005,7 +1111,9 @@
           "item_id": "ID_Herb_02_Rosemary",
           "required_qty": null
         }
-      ]
+      ],
+      "name_zh": "干迷迭香",
+      "name_ja": "乾燥ローズマリー"
     },
     {
       "recipe_key": "naturalist:yarrow_dust",
@@ -1022,7 +1130,9 @@
           "item_id": "ID_Herb_03_PinkYarrow",
           "required_qty": null
         }
-      ]
+      ],
+      "name_zh": "蓍草粉末",
+      "name_ja": "ノコギリソウの粉"
     },
     {
       "recipe_key": "naturalist:fungal_unguent",
@@ -1039,7 +1149,9 @@
           "item_id": "ID_Herb_04_Fungi",
           "required_qty": null
         }
-      ]
+      ],
+      "name_zh": "菌菇药膏",
+      "name_ja": "キノコの軟膏"
     },
     {
       "recipe_key": "naturalist:milk_of_poppy",
@@ -1056,7 +1168,9 @@
           "item_id": "ID_Herb_05_Poppy",
           "required_qty": null
         }
-      ]
+      ],
+      "name_zh": "罂粟乳汁",
+      "name_ja": "ケシの乳液"
     },
     {
       "recipe_key": "naturalist:oil_of_clove",
@@ -1073,7 +1187,9 @@
           "item_id": "ID_Spice_02_CloveBud",
           "required_qty": null
         }
-      ]
+      ],
+      "name_zh": "丁香精油",
+      "name_ja": "クローブ油"
     },
     {
       "recipe_key": "naturalist:fine_cinnamon",
@@ -1090,7 +1206,9 @@
           "item_id": "ID_Spice_03_CinnamonBark",
           "required_qty": null
         }
-      ]
+      ],
+      "name_zh": "上等肉桂",
+      "name_ja": "上質なシナモン"
     },
     {
       "recipe_key": "naturalist:saffron_threads",
@@ -1107,7 +1225,9 @@
           "item_id": "ID_Spice_04_SaffronFlower",
           "required_qty": null
         }
-      ]
+      ],
+      "name_zh": "藏红花丝",
+      "name_ja": "サフランの雌しべ"
     },
     {
       "recipe_key": "naturalist:malabar_pepper",
@@ -1124,7 +1244,9 @@
           "item_id": "ID_Spice_05_Peppercorn",
           "required_qty": null
         }
-      ]
+      ],
+      "name_zh": "马拉巴尔黑胡椒",
+      "name_ja": "マラバール胡椒"
     },
     {
       "recipe_key": "conservator:fresh_gunpowder",
@@ -1141,7 +1263,9 @@
           "item_id": "ID_Common_OldGunpowder",
           "required_qty": null
         }
-      ]
+      ],
+      "name_zh": "新制火药",
+      "name_ja": "新しい火薬"
     },
     {
       "recipe_key": "conservator:sharp_screws",
@@ -1158,7 +1282,9 @@
           "item_id": "ID_Common_DamagedScrew",
           "required_qty": null
         }
-      ]
+      ],
+      "name_zh": "锋利螺丝",
+      "name_ja": "鋭いネジ"
     }
   ],
   "seed_cosmetics": [
@@ -1180,7 +1306,12 @@
           "item_id": "ID_Common_LatchHook",
           "required_qty": 2
         }
-      ]
+      ],
+      "name_zh": "逃亡雏鸟",
+      "name_ja": "逃げ惑う新米",
+      "source_note_en": "Gabriel Lv.10 progression outfit cosmetic",
+      "source_note_zh": "加百列 Lv.10 等级解锁外观图纸",
+      "source_note_ja": "ガブリエル Lv.10 到達解放スキン図案"
     },
     {
       "schema_id": "gabriel:outfit:capable_apprentice",
@@ -1200,7 +1331,12 @@
           "item_id": "ID_Common_Nettlecloth",
           "required_qty": 2
         }
-      ]
+      ],
+      "name_zh": "干练学徒",
+      "name_ja": "有能な見習い",
+      "source_note_en": "Gabriel Lv.20 progression outfit cosmetic",
+      "source_note_zh": "加百列 Lv.20 等级解锁外观图纸",
+      "source_note_ja": "ガブリエル Lv.20 到達解放スキン図案"
     },
     {
       "schema_id": "gabriel:outfit:bold_journeyman",
@@ -1220,7 +1356,12 @@
           "item_id": "ID_Uncommon_IndigoFlakes",
           "required_qty": 7
         }
-      ]
+      ],
+      "name_zh": "无畏熟工",
+      "name_ja": "大胆な職人",
+      "source_note_en": "Gabriel Lv.30 progression outfit cosmetic",
+      "source_note_zh": "加百列 Lv.30 等级解锁外观图纸",
+      "source_note_ja": "ガブリエル Lv.30 到達解放スキン図案"
     },
     {
       "schema_id": "gabriel:outfit:clever_traveller",
@@ -1244,7 +1385,12 @@
           "item_id": "ID_Common_Brassplate",
           "required_qty": 1
         }
-      ]
+      ],
+      "name_zh": "机敏旅人",
+      "name_ja": "賢い旅人",
+      "source_note_en": "Gabriel Lv.40 progression outfit cosmetic",
+      "source_note_zh": "加百列 Lv.40 等级解锁外观图纸",
+      "source_note_ja": "ガブリエル Lv.40 到達解放スキン図案"
     },
     {
       "schema_id": "gabriel:outfit:seasoned_survivor",
@@ -1268,7 +1414,12 @@
           "item_id": "ID_Common_CanvasPatch",
           "required_qty": 5
         }
-      ]
+      ],
+      "name_zh": "老练幸存者",
+      "name_ja": "熟練の生存者",
+      "source_note_en": "Gabriel Lv.50 progression outfit cosmetic",
+      "source_note_zh": "加百列 Lv.50 等级解锁外观图纸",
+      "source_note_ja": "ガブリエル Lv.50 到達解放スキン図案"
     },
     {
       "schema_id": "gabriel:outfit:cunning_expert",
@@ -1296,7 +1447,12 @@
           "item_id": "ID_Uncommon_CoatToggle",
           "required_qty": 2
         }
-      ]
+      ],
+      "name_zh": "狡黠专家",
+      "name_ja": "狡猾な熟練者",
+      "source_note_en": "Gabriel Lv.60 progression outfit cosmetic",
+      "source_note_zh": "加百列 Lv.60 等级解锁外观图纸",
+      "source_note_ja": "ガブリエル Lv.60 到達解放スキン図案"
     },
     {
       "schema_id": "gabriel:outfit:supreme_master",
@@ -1324,7 +1480,12 @@
           "item_id": "ID_Common_RustedKeyring",
           "required_qty": 5
         }
-      ]
+      ],
+      "name_zh": "至高宗师",
+      "name_ja": "至高の巨匠",
+      "source_note_en": "Gabriel Lv.70 progression outfit cosmetic",
+      "source_note_zh": "加百列 Lv.70 等级解锁外观图纸",
+      "source_note_ja": "ガブリエル Lv.70 到達解放スキン図案"
     },
     {
       "schema_id": "gabriel:outfit:revered_legend",
@@ -1356,7 +1517,12 @@
           "item_id": "ID_Uncommon_ReinforcedGarter",
           "required_qty": 2
         }
-      ]
+      ],
+      "name_zh": "受敬传奇",
+      "name_ja": "崇敬される伝説",
+      "source_note_en": "Gabriel Lv.80 progression outfit cosmetic",
+      "source_note_zh": "加百列 Lv.80 等级解锁外观图纸",
+      "source_note_ja": "ガブリエル Lv.80 到達解放スキン図案"
     },
     {
       "schema_id": "gabriel:outfit:walloon_gendarme",
@@ -1388,7 +1554,12 @@
           "item_id": "ID_Common_IronJug",
           "required_qty": 20
         }
-      ]
+      ],
+      "name_zh": "瓦隆宪兵",
+      "name_ja": "ワロン憲兵",
+      "source_note_en": "Gabriel world / boss drop cosmetic schematic",
+      "source_note_zh": "加百列 世界/头目掉落外观图纸",
+      "source_note_ja": "ガブリエル ワールド/ボスドロップ外見図案"
     },
     {
       "schema_id": "gabriel:outfit:prestige_1_silver_oath",
@@ -1420,7 +1591,12 @@
           "item_id": "ID_Uncommon_MadderRoot",
           "required_qty": 5
         }
-      ]
+      ],
+      "name_zh": "转生 I：白银誓约",
+      "name_ja": "プレステージ I：銀の誓い",
+      "source_note_en": "Gabriel Lv.100 progression outfit cosmetic",
+      "source_note_zh": "加百列 Lv.100 等级解锁外观图纸",
+      "source_note_ja": "ガブリエル Lv.100 到達解放スキン図案"
     },
     {
       "schema_id": "gabriel:outfit:prestige_2_golden_herald",
@@ -1452,7 +1628,12 @@
           "item_id": "ID_Uncommon_IndigoFlakes",
           "required_qty": 2
         }
-      ]
+      ],
+      "name_zh": "转生 II：黄金传令官",
+      "name_ja": "プレステージ II：黄金の伝令",
+      "source_note_en": "Gabriel Lv.100 progression outfit cosmetic",
+      "source_note_zh": "加百列 Lv.100 等级解锁外观图纸",
+      "source_note_ja": "ガブリエル Lv.100 到達解放スキン図案"
     },
     {
       "schema_id": "eva:outfit:fleeing_fledgling",
@@ -1472,7 +1653,12 @@
           "item_id": "ID_Common_Nettlecloth",
           "required_qty": 1
         }
-      ]
+      ],
+      "name_zh": "逃亡雏鸟",
+      "name_ja": "逃げ惑う新米",
+      "source_note_en": "Eva Lv.10 progression outfit cosmetic",
+      "source_note_zh": "伊娃 Lv.10 等级解锁外观图纸",
+      "source_note_ja": "エヴァ Lv.10 到達解放スキン図案"
     },
     {
       "schema_id": "eva:outfit:capable_apprentice",
@@ -1492,7 +1678,12 @@
           "item_id": "ID_Uncommon_IndigoFlakes",
           "required_qty": 1
         }
-      ]
+      ],
+      "name_zh": "干练学徒",
+      "name_ja": "有能な見習い",
+      "source_note_en": "Eva Lv.20 progression outfit cosmetic",
+      "source_note_zh": "伊娃 Lv.20 等级解锁外观图纸",
+      "source_note_ja": "エヴァ Lv.20 到達解放スキン図案"
     },
     {
       "schema_id": "eva:outfit:bold_journeyman",
@@ -1508,7 +1699,12 @@
           "item_id": "ID_Rare_TornDamask",
           "required_qty": 4
         }
-      ]
+      ],
+      "name_zh": "无畏熟工",
+      "name_ja": "大胆な職人",
+      "source_note_en": "Eva Lv.30 progression outfit cosmetic",
+      "source_note_zh": "伊娃 Lv.30 等级解锁外观图纸",
+      "source_note_ja": "エヴァ Lv.30 到達解放スキン図案"
     },
     {
       "schema_id": "eva:outfit:clever_traveller",
@@ -1532,7 +1728,12 @@
           "item_id": "ID_Uncommon_BeltStrap",
           "required_qty": 2
         }
-      ]
+      ],
+      "name_zh": "机敏旅人",
+      "name_ja": "賢い旅人",
+      "source_note_en": "Eva Lv.40 progression outfit cosmetic",
+      "source_note_zh": "伊娃 Lv.40 等级解锁外观图纸",
+      "source_note_ja": "エヴァ Lv.40 到達解放スキン図案"
     },
     {
       "schema_id": "eva:outfit:seasoned_survivor",
@@ -1548,7 +1749,12 @@
           "item_id": "ID_Epic_CashmereShawl",
           "required_qty": 1
         }
-      ]
+      ],
+      "name_zh": "老练幸存者",
+      "name_ja": "熟練の生存者",
+      "source_note_en": "Eva Lv.50 progression outfit cosmetic",
+      "source_note_zh": "伊娃 Lv.50 等级解锁外观图纸",
+      "source_note_ja": "エヴァ Lv.50 到達解放スキン図案"
     },
     {
       "schema_id": "eva:outfit:cunning_expert",
@@ -1576,7 +1782,12 @@
           "item_id": "ID_Common_MilkyGlass",
           "required_qty": 10
         }
-      ]
+      ],
+      "name_zh": "狡黠专家",
+      "name_ja": "狡猾な熟練者",
+      "source_note_en": "Eva Lv.60 progression outfit cosmetic",
+      "source_note_zh": "伊娃 Lv.60 等级解锁外观图纸",
+      "source_note_ja": "エヴァ Lv.60 到達解放スキン図案"
     },
     {
       "schema_id": "eva:outfit:supreme_master",
@@ -1604,7 +1815,12 @@
           "item_id": "ID_Uncommon_TannedHide",
           "required_qty": 10
         }
-      ]
+      ],
+      "name_zh": "至高宗师",
+      "name_ja": "至高の巨匠",
+      "source_note_en": "Eva Lv.70 progression outfit cosmetic",
+      "source_note_zh": "伊娃 Lv.70 等级解锁外观图纸",
+      "source_note_ja": "エヴァ Lv.70 到達解放スキン図案"
     },
     {
       "schema_id": "eva:outfit:revered_legend",
@@ -1636,7 +1852,12 @@
           "item_id": "ID_Common_OldHorsehairBrush",
           "required_qty": 1
         }
-      ]
+      ],
+      "name_zh": "受敬传奇",
+      "name_ja": "崇敬される伝説",
+      "source_note_en": "Eva Lv.80 progression outfit cosmetic",
+      "source_note_zh": "伊娃 Lv.80 等级解锁外观图纸",
+      "source_note_ja": "エヴァ Lv.80 到達解放スキン図案"
     },
     {
       "schema_id": "eva:outfit:walloon_gendarme",
@@ -1668,7 +1889,12 @@
           "item_id": "ID_Common_IronJug",
           "required_qty": 20
         }
-      ]
+      ],
+      "name_zh": "瓦隆宪兵",
+      "name_ja": "ワロン憲兵",
+      "source_note_en": "Eva world / boss drop cosmetic schematic",
+      "source_note_zh": "伊娃 世界/头目掉落外观图纸",
+      "source_note_ja": "エヴァ ワールド/ボスドロップ外見図案"
     },
     {
       "schema_id": "eva:outfit:prestige_1_mademoiselle_rouge",
@@ -1700,7 +1926,12 @@
           "item_id": "ID_Common_Sootblack",
           "required_qty": 5
         }
-      ]
+      ],
+      "name_zh": "转生 I：绯红小姐",
+      "name_ja": "プレステージ I：マドモアゼル・ルージュ",
+      "source_note_en": "Eva Lv.100 progression outfit cosmetic",
+      "source_note_zh": "伊娃 Lv.100 等级解锁外观图纸",
+      "source_note_ja": "エヴァ Lv.100 到達解放スキン図案"
     },
     {
       "schema_id": "hugo:outfit:fleeing_fledgling",
@@ -1716,7 +1947,12 @@
           "item_id": "ID_Common_BoiledLeather",
           "required_qty": 2
         }
-      ]
+      ],
+      "name_zh": "逃亡雏鸟",
+      "name_ja": "逃げ惑う新米",
+      "source_note_en": "Hugo Lv.10 progression outfit cosmetic",
+      "source_note_zh": "雨果 Lv.10 等级解锁外观图纸",
+      "source_note_ja": "ヒューゴ Lv.10 到達解放スキン図案"
     },
     {
       "schema_id": "hugo:outfit:capable_apprentice",
@@ -1736,7 +1972,12 @@
           "item_id": "ID_Common_DampRag",
           "required_qty": 3
         }
-      ]
+      ],
+      "name_zh": "干练学徒",
+      "name_ja": "有能な見習い",
+      "source_note_en": "Hugo Lv.20 progression outfit cosmetic",
+      "source_note_zh": "雨果 Lv.20 等级解锁外观图纸",
+      "source_note_ja": "ヒューゴ Lv.20 到達解放スキン図案"
     },
     {
       "schema_id": "hugo:outfit:bold_journeyman",
@@ -1756,7 +1997,12 @@
           "item_id": "ID_Common_FilthyBritches",
           "required_qty": 2
         }
-      ]
+      ],
+      "name_zh": "无畏熟工",
+      "name_ja": "大胆な職人",
+      "source_note_en": "Hugo Lv.30 progression outfit cosmetic",
+      "source_note_zh": "雨果 Lv.30 等级解锁外观图纸",
+      "source_note_ja": "ヒューゴ Lv.30 到達解放スキン図案"
     },
     {
       "schema_id": "hugo:outfit:clever_traveller",
@@ -1780,7 +2026,12 @@
           "item_id": "ID_Uncommon_DistilledWater",
           "required_qty": 1
         }
-      ]
+      ],
+      "name_zh": "机敏旅人",
+      "name_ja": "賢い旅人",
+      "source_note_en": "Hugo Lv.40 progression outfit cosmetic",
+      "source_note_zh": "雨果 Lv.40 等级解锁外观图纸",
+      "source_note_ja": "ヒューゴ Lv.40 到達解放スキン図案"
     },
     {
       "schema_id": "hugo:outfit:seasoned_survivor",
@@ -1804,7 +2055,12 @@
           "item_id": "ID_Rare_Hartshorn",
           "required_qty": 1
         }
-      ]
+      ],
+      "name_zh": "老练幸存者",
+      "name_ja": "熟練の生存者",
+      "source_note_en": "Hugo Lv.50 progression outfit cosmetic",
+      "source_note_zh": "雨果 Lv.50 等级解锁外观图纸",
+      "source_note_ja": "ヒューゴ Lv.50 到達解放スキン図案"
     },
     {
       "schema_id": "hugo:outfit:cunning_expert",
@@ -1836,7 +2092,12 @@
           "item_id": "ID_Common_SeamstressNeedle",
           "required_qty": 1
         }
-      ]
+      ],
+      "name_zh": "狡黠专家",
+      "name_ja": "狡猾な熟練者",
+      "source_note_en": "Hugo Lv.60 progression outfit cosmetic",
+      "source_note_zh": "雨果 Lv.60 等级解锁外观图纸",
+      "source_note_ja": "ヒューゴ Lv.60 到達解放スキン図案"
     },
     {
       "schema_id": "hugo:outfit:supreme_master",
@@ -1864,7 +2125,12 @@
           "item_id": "ID_Uncommon_PowderTin",
           "required_qty": 5
         }
-      ]
+      ],
+      "name_zh": "至高宗师",
+      "name_ja": "至高の巨匠",
+      "source_note_en": "Hugo Lv.70 progression outfit cosmetic",
+      "source_note_zh": "雨果 Lv.70 等级解锁外观图纸",
+      "source_note_ja": "ヒューゴ Lv.70 到達解放スキン図案"
     },
     {
       "schema_id": "hugo:outfit:revered_legend",
@@ -1896,7 +2162,12 @@
           "item_id": "ID_Rare_Cochineal",
           "required_qty": 3
         }
-      ]
+      ],
+      "name_zh": "受敬传奇",
+      "name_ja": "崇敬される伝説",
+      "source_note_en": "Hugo Lv.80 progression outfit cosmetic",
+      "source_note_zh": "雨果 Lv.80 等级解锁外观图纸",
+      "source_note_ja": "ヒューゴ Lv.80 到達解放スキン図案"
     },
     {
       "schema_id": "hugo:outfit:walloon_gendarme",
@@ -1928,7 +2199,12 @@
           "item_id": "ID_Common_IronJug",
           "required_qty": 20
         }
-      ]
+      ],
+      "name_zh": "瓦隆宪兵",
+      "name_ja": "ワロン憲兵",
+      "source_note_en": "Hugo world / boss drop cosmetic schematic",
+      "source_note_zh": "雨果 世界/头目掉落外观图纸",
+      "source_note_ja": "ヒューゴ ワールド/ボスドロップ外見図案"
     },
     {
       "schema_id": "hugo:outfit:prestige_1_mad_king",
@@ -1960,7 +2236,12 @@
           "item_id": "ID_Uncommon_LeatherBoots",
           "required_qty": 1
         }
-      ]
+      ],
+      "name_zh": "转生 I：疯王",
+      "name_ja": "プレステージ I：狂王",
+      "source_note_en": "Hugo Lv.100 progression outfit cosmetic",
+      "source_note_zh": "雨果 Lv.100 等级解锁外观图纸",
+      "source_note_ja": "ヒューゴ Lv.100 到達解放スキン図案"
     },
     {
       "schema_id": "hugo:outfit:prestige_2_penitent",
@@ -1992,7 +2273,12 @@
           "item_id": "ID_Common_BoiledLeather",
           "required_qty": 10
         }
-      ]
+      ],
+      "name_zh": "转生 II：忏悔者",
+      "name_ja": "プレステージ II：悔悛者",
+      "source_note_en": "Hugo Lv.100 progression outfit cosmetic",
+      "source_note_zh": "雨果 Lv.100 等级解锁外观图纸",
+      "source_note_ja": "ヒューゴ Lv.100 到達解放スキン図案"
     },
     {
       "schema_id": "marie:outfit:fleeing_fledgling",
@@ -2008,7 +2294,12 @@
           "item_id": "ID_Common_TwineBall",
           "required_qty": 10
         }
-      ]
+      ],
+      "name_zh": "逃亡雏鸟",
+      "name_ja": "逃げ惑う新米",
+      "source_note_en": "Marie Lv.10 progression outfit cosmetic",
+      "source_note_zh": "玛丽 Lv.10 等级解锁外观图纸",
+      "source_note_ja": "マリー Lv.10 到達解放スキン図案"
     },
     {
       "schema_id": "marie:outfit:capable_apprentice",
@@ -2028,7 +2319,12 @@
           "item_id": "ID_Common_Nettlecloth",
           "required_qty": 1
         }
-      ]
+      ],
+      "name_zh": "干练学徒",
+      "name_ja": "有能な見習い",
+      "source_note_en": "Marie Lv.20 progression outfit cosmetic",
+      "source_note_zh": "玛丽 Lv.20 等级解锁外观图纸",
+      "source_note_ja": "マリー Lv.20 到達解放スキン図案"
     },
     {
       "schema_id": "marie:outfit:bold_journeyman",
@@ -2048,7 +2344,12 @@
           "item_id": "ID_Common_ImpeccableTwine",
           "required_qty": 2
         }
-      ]
+      ],
+      "name_zh": "无畏熟工",
+      "name_ja": "大胆な職人",
+      "source_note_en": "Marie Lv.30 progression outfit cosmetic",
+      "source_note_zh": "玛丽 Lv.30 等级解锁外观图纸",
+      "source_note_ja": "マリー Lv.30 到達解放スキン図案"
     },
     {
       "schema_id": "marie:outfit:clever_traveller",
@@ -2072,7 +2373,12 @@
           "item_id": "ID_Common_OrangeClay",
           "required_qty": 2
         }
-      ]
+      ],
+      "name_zh": "机敏旅人",
+      "name_ja": "賢い旅人",
+      "source_note_en": "Marie Lv.40 progression outfit cosmetic",
+      "source_note_zh": "玛丽 Lv.40 等级解锁外观图纸",
+      "source_note_ja": "マリー Lv.40 到達解放スキン図案"
     },
     {
       "schema_id": "marie:outfit:seasoned_survivor",
@@ -2096,7 +2402,12 @@
           "item_id": "ID_Uncommon_WalnutHusk",
           "required_qty": 6
         }
-      ]
+      ],
+      "name_zh": "老练幸存者",
+      "name_ja": "熟練の生存者",
+      "source_note_en": "Marie Lv.50 progression outfit cosmetic",
+      "source_note_zh": "玛丽 Lv.50 等级解锁外观图纸",
+      "source_note_ja": "マリー Lv.50 到達解放スキン図案"
     },
     {
       "schema_id": "marie:outfit:cunning_expert",
@@ -2124,7 +2435,12 @@
           "item_id": "ID_Uncommon_ReinforcedGarter",
           "required_qty": 2
         }
-      ]
+      ],
+      "name_zh": "狡黠专家",
+      "name_ja": "狡猾な熟練者",
+      "source_note_en": "Marie Lv.60 progression outfit cosmetic",
+      "source_note_zh": "玛丽 Lv.60 等级解锁外观图纸",
+      "source_note_ja": "マリー Lv.60 到達解放スキン図案"
     },
     {
       "schema_id": "marie:outfit:supreme_master",
@@ -2152,7 +2468,12 @@
           "item_id": "ID_Uncommon_CoatToggle",
           "required_qty": 4
         }
-      ]
+      ],
+      "name_zh": "至高宗师",
+      "name_ja": "至高の巨匠",
+      "source_note_en": "Marie Lv.70 progression outfit cosmetic",
+      "source_note_zh": "玛丽 Lv.70 等级解锁外观图纸",
+      "source_note_ja": "マリー Lv.70 到達解放スキン図案"
     },
     {
       "schema_id": "marie:outfit:revered_legend",
@@ -2184,7 +2505,12 @@
           "item_id": "ID_Rare_Steelband",
           "required_qty": 3
         }
-      ]
+      ],
+      "name_zh": "受敬传奇",
+      "name_ja": "崇敬される伝説",
+      "source_note_en": "Marie Lv.80 progression outfit cosmetic",
+      "source_note_zh": "玛丽 Lv.80 等级解锁外观图纸",
+      "source_note_ja": "マリー Lv.80 到達解放スキン図案"
     },
     {
       "schema_id": "marie:outfit:walloon_gendarme",
@@ -2216,7 +2542,12 @@
           "item_id": "ID_Common_IronJug",
           "required_qty": 20
         }
-      ]
+      ],
+      "name_zh": "瓦隆宪兵",
+      "name_ja": "ワロン憲兵",
+      "source_note_en": "Marie world / boss drop cosmetic schematic",
+      "source_note_zh": "玛丽 世界/头目掉落外观图纸",
+      "source_note_ja": "マリー ワールド/ボスドロップ外見図案"
     },
     {
       "schema_id": "marie:outfit:prestige_1_crimson_inquisitor",
@@ -2248,7 +2579,12 @@
           "item_id": "ID_Uncommon_RedOchre",
           "required_qty": 1
         }
-      ]
+      ],
+      "name_zh": "转生 I：深红审判官",
+      "name_ja": "プレステージ I：深紅の異端審問官",
+      "source_note_en": "Marie Lv.100 progression outfit cosmetic",
+      "source_note_zh": "玛丽 Lv.100 等级解锁外观图纸",
+      "source_note_ja": "マリー Lv.100 到達解放スキン図案"
     },
     {
       "schema_id": "marie:outfit:prestige_2_iron_maiden",
@@ -2276,7 +2612,12 @@
           "item_id": "ID_Rare_TornDamask",
           "required_qty": 2
         }
-      ]
+      ],
+      "name_zh": "转生 II：铁处女",
+      "name_ja": "プレステージ II：鋼の聖処女",
+      "source_note_en": "Marie Lv.100 progression outfit cosmetic",
+      "source_note_zh": "玛丽 Lv.100 等级解锁外观图纸",
+      "source_note_ja": "マリー Lv.100 到達解放スキン図案"
     },
     {
       "schema_id": "marie:outfit:sister_of_seventh_depth",
@@ -2304,7 +2645,12 @@
           "item_id": "ID_Common_FilthyBritches",
           "required_qty": 2
         }
-      ]
+      ],
+      "name_zh": "第七深渊修女",
+      "name_ja": "第七深淵の修道女",
+      "source_note_en": "Marie world / boss drop cosmetic schematic",
+      "source_note_zh": "玛丽 世界/头目掉落外观图纸",
+      "source_note_ja": "マリー ワールド/ボスドロップ外見図案"
     },
     {
       "schema_id": "otto:outfit:fleeing_fledgling",
@@ -2320,7 +2666,12 @@
           "item_id": "ID_Common_Nettlecloth",
           "required_qty": 10
         }
-      ]
+      ],
+      "name_zh": "逃亡雏鸟",
+      "name_ja": "逃げ惑う新米",
+      "source_note_en": "Otto Lv.10 progression outfit cosmetic",
+      "source_note_zh": "奥托 Lv.10 等级解锁外观图纸",
+      "source_note_ja": "オットー Lv.10 到達解放スキン図案"
     },
     {
       "schema_id": "otto:outfit:capable_apprentice",
@@ -2340,7 +2691,12 @@
           "item_id": "ID_Common_DampRag",
           "required_qty": 4
         }
-      ]
+      ],
+      "name_zh": "干练学徒",
+      "name_ja": "有能な見習い",
+      "source_note_en": "Otto Lv.20 progression outfit cosmetic",
+      "source_note_zh": "奥托 Lv.20 等级解锁外观图纸",
+      "source_note_ja": "オットー Lv.20 到達解放スキン図案"
     },
     {
       "schema_id": "otto:outfit:bold_journeyman",
@@ -2360,7 +2716,12 @@
           "item_id": "ID_Common_BoiledLeather",
           "required_qty": 10
         }
-      ]
+      ],
+      "name_zh": "无畏熟工",
+      "name_ja": "大胆な職人",
+      "source_note_en": "Otto Lv.30 progression outfit cosmetic",
+      "source_note_zh": "奥托 Lv.30 等级解锁外观图纸",
+      "source_note_ja": "オットー Lv.30 到達解放スキン図案"
     },
     {
       "schema_id": "otto:outfit:clever_traveller",
@@ -2384,7 +2745,12 @@
           "item_id": "ID_Common_Brassplate",
           "required_qty": 10
         }
-      ]
+      ],
+      "name_zh": "机敏旅人",
+      "name_ja": "賢い旅人",
+      "source_note_en": "Otto Lv.40 progression outfit cosmetic",
+      "source_note_zh": "奥托 Lv.40 等级解锁外观图纸",
+      "source_note_ja": "オットー Lv.40 到達解放スキン図案"
     },
     {
       "schema_id": "otto:outfit:seasoned_survivor",
@@ -2408,7 +2774,12 @@
           "item_id": "ID_Common_Chalkstone",
           "required_qty": 5
         }
-      ]
+      ],
+      "name_zh": "老练幸存者",
+      "name_ja": "熟練の生存者",
+      "source_note_en": "Otto Lv.50 progression outfit cosmetic",
+      "source_note_zh": "奥托 Lv.50 等级解锁外观图纸",
+      "source_note_ja": "オットー Lv.50 到達解放スキン図案"
     },
     {
       "schema_id": "otto:outfit:cunning_expert",
@@ -2436,7 +2807,12 @@
           "item_id": "ID_Common_OldRidingGlove",
           "required_qty": 2
         }
-      ]
+      ],
+      "name_zh": "狡黠专家",
+      "name_ja": "狡猾な熟練者",
+      "source_note_en": "Otto Lv.60 progression outfit cosmetic",
+      "source_note_zh": "奥托 Lv.60 等级解锁外观图纸",
+      "source_note_ja": "オットー Lv.60 到達解放スキン図案"
     },
     {
       "schema_id": "otto:outfit:supreme_master",
@@ -2464,7 +2840,12 @@
           "item_id": "ID_Rare_Steelband",
           "required_qty": 1
         }
-      ]
+      ],
+      "name_zh": "至高宗师",
+      "name_ja": "至高の巨匠",
+      "source_note_en": "Otto Lv.70 progression outfit cosmetic",
+      "source_note_zh": "奥托 Lv.70 等级解锁外观图纸",
+      "source_note_ja": "オットー Lv.70 到達解放スキン図案"
     },
     {
       "schema_id": "otto:outfit:revered_legend",
@@ -2496,7 +2877,12 @@
           "item_id": "ID_Rare_SinewString",
           "required_qty": 2
         }
-      ]
+      ],
+      "name_zh": "受敬传奇",
+      "name_ja": "崇敬される伝説",
+      "source_note_en": "Otto Lv.80 progression outfit cosmetic",
+      "source_note_zh": "奥托 Lv.80 等级解锁外观图纸",
+      "source_note_ja": "オットー Lv.80 到達解放スキン図案"
     },
     {
       "schema_id": "otto:outfit:walloon_gendarme",
@@ -2528,7 +2914,12 @@
           "item_id": "ID_Common_IronJug",
           "required_qty": 20
         }
-      ]
+      ],
+      "name_zh": "瓦隆宪兵",
+      "name_ja": "ワロン憲兵",
+      "source_note_en": "Otto world / boss drop cosmetic schematic",
+      "source_note_zh": "奥托 世界/头目掉落外观图纸",
+      "source_note_ja": "オットー ワールド/ボスドロップ外見図案"
     },
     {
       "schema_id": "otto:outfit:prestige_1_siegebreaker",
@@ -2560,7 +2951,12 @@
           "item_id": "ID_Uncommon_BeltStrap",
           "required_qty": 2
         }
-      ]
+      ],
+      "name_zh": "转生 I：破城者",
+      "name_ja": "プレステージ I：攻城破壊者",
+      "source_note_en": "Otto Lv.100 progression outfit cosmetic",
+      "source_note_zh": "奥托 Lv.100 等级解锁外观图纸",
+      "source_note_ja": "オットー Lv.100 到達解放スキン図案"
     },
     {
       "schema_id": "otto:outfit:prestige_2_black_rider",
@@ -2592,7 +2988,12 @@
           "item_id": "ID_Common_IronJug",
           "required_qty": 20
         }
-      ]
+      ],
+      "name_zh": "转生 II：黑骑兵",
+      "name_ja": "プレステージ II：黒騎兵",
+      "source_note_en": "Otto Lv.100 progression outfit cosmetic",
+      "source_note_zh": "奥托 Lv.100 等级解锁外观图纸",
+      "source_note_ja": "オットー Lv.100 到達解放スキン図案"
     },
     {
       "schema_id": "serine:outfit:fleeing_fledgling",
@@ -2608,7 +3009,12 @@
           "item_id": "ID_Common_BoneChar",
           "required_qty": 10
         }
-      ]
+      ],
+      "name_zh": "逃亡雏鸟",
+      "name_ja": "逃げ惑う新米",
+      "source_note_en": "Serine Lv.10 progression outfit cosmetic",
+      "source_note_zh": "瑟琳 Lv.10 等级解锁外观图纸",
+      "source_note_ja": "セリーヌ Lv.10 到達解放スキン図案"
     },
     {
       "schema_id": "serine:outfit:capable_apprentice",
@@ -2628,7 +3034,12 @@
           "item_id": "ID_Common_TallowBalm",
           "required_qty": 1
         }
-      ]
+      ],
+      "name_zh": "干练学徒",
+      "name_ja": "有能な見習い",
+      "source_note_en": "Serine Lv.20 progression outfit cosmetic",
+      "source_note_zh": "瑟琳 Lv.20 等级解锁外观图纸",
+      "source_note_ja": "セリーヌ Lv.20 到達解放スキン図案"
     },
     {
       "schema_id": "serine:outfit:bold_journeyman",
@@ -2648,7 +3059,12 @@
           "item_id": "ID_Uncommon_Charcoal",
           "required_qty": 1
         }
-      ]
+      ],
+      "name_zh": "无畏熟工",
+      "name_ja": "大胆な職人",
+      "source_note_en": "Serine Lv.30 progression outfit cosmetic",
+      "source_note_zh": "瑟琳 Lv.30 等级解锁外观图纸",
+      "source_note_ja": "セリーヌ Lv.30 到達解放スキン図案"
     },
     {
       "schema_id": "serine:outfit:clever_traveller",
@@ -2672,7 +3088,12 @@
           "item_id": "ID_Uncommon_Amber",
           "required_qty": 2
         }
-      ]
+      ],
+      "name_zh": "机敏旅人",
+      "name_ja": "賢い旅人",
+      "source_note_en": "Serine Lv.40 progression outfit cosmetic",
+      "source_note_zh": "瑟琳 Lv.40 等级解锁外观图纸",
+      "source_note_ja": "セリーヌ Lv.40 到達解放スキン図案"
     },
     {
       "schema_id": "serine:outfit:seasoned_survivor",
@@ -2696,7 +3117,12 @@
           "item_id": "ID_Common_Brassplate",
           "required_qty": 1
         }
-      ]
+      ],
+      "name_zh": "老练幸存者",
+      "name_ja": "熟練の生存者",
+      "source_note_en": "Serine Lv.50 progression outfit cosmetic",
+      "source_note_zh": "瑟琳 Lv.50 等级解锁外观图纸",
+      "source_note_ja": "セリーヌ Lv.50 到達解放スキン図案"
     },
     {
       "schema_id": "serine:outfit:cunning_expert",
@@ -2716,7 +3142,12 @@
           "item_id": "ID_Epic_Serpentstone",
           "required_qty": 1
         }
-      ]
+      ],
+      "name_zh": "狡黠专家",
+      "name_ja": "狡猾な熟練者",
+      "source_note_en": "Serine Lv.60 progression outfit cosmetic",
+      "source_note_zh": "瑟琳 Lv.60 等级解锁外观图纸",
+      "source_note_ja": "セリーヌ Lv.60 到達解放スキン図案"
     },
     {
       "schema_id": "serine:outfit:supreme_master",
@@ -2744,7 +3175,12 @@
           "item_id": "ID_Uncommon_RamsHorn",
           "required_qty": 1
         }
-      ]
+      ],
+      "name_zh": "至高宗师",
+      "name_ja": "至高の巨匠",
+      "source_note_en": "Serine Lv.70 progression outfit cosmetic",
+      "source_note_zh": "瑟琳 Lv.70 等级解锁外观图纸",
+      "source_note_ja": "セリーヌ Lv.70 到達解放スキン図案"
     },
     {
       "schema_id": "serine:outfit:revered_legend",
@@ -2776,7 +3212,12 @@
           "item_id": "ID_Rare_ColdIron",
           "required_qty": 2
         }
-      ]
+      ],
+      "name_zh": "受敬传奇",
+      "name_ja": "崇敬される伝説",
+      "source_note_en": "Serine Lv.80 progression outfit cosmetic",
+      "source_note_zh": "瑟琳 Lv.80 等级解锁外观图纸",
+      "source_note_ja": "セリーヌ Lv.80 到達解放スキン図案"
     },
     {
       "schema_id": "serine:outfit:walloon_gendarme",
@@ -2808,7 +3249,12 @@
           "item_id": "ID_Common_IronJug",
           "required_qty": 20
         }
-      ]
+      ],
+      "name_zh": "瓦隆宪兵",
+      "name_ja": "ワロン憲兵",
+      "source_note_en": "Serine world / boss drop cosmetic schematic",
+      "source_note_zh": "瑟琳 世界/头目掉落外观图纸",
+      "source_note_ja": "セリーヌ ワールド/ボスドロップ外見図案"
     },
     {
       "schema_id": "serine:outfit:prestige_1_maroon_bonemother",
@@ -2840,7 +3286,12 @@
           "item_id": "ID_Uncommon_DankTobacco",
           "required_qty": 10
         }
-      ]
+      ],
+      "name_zh": "转生 I：栗色骨母",
+      "name_ja": "プレステージ I：マルーンの骨母",
+      "source_note_en": "Serine Lv.100 progression outfit cosmetic",
+      "source_note_zh": "瑟琳 Lv.100 等级解锁外观图纸",
+      "source_note_ja": "セリーヌ Lv.100 到達解放スキン図案"
     },
     {
       "schema_id": "serine:outfit:prestige_2_mambo_grace",
@@ -2872,7 +3323,12 @@
           "item_id": "ID_Common_Chalkstone",
           "required_qty": 11
         }
-      ]
+      ],
+      "name_zh": "转生 II：曼博恩典",
+      "name_ja": "プレステージ II：マンボの恩寵",
+      "source_note_en": "Serine Lv.100 progression outfit cosmetic",
+      "source_note_zh": "瑟琳 Lv.100 等级解锁外观图纸",
+      "source_note_ja": "セリーヌ Lv.100 到達解放スキン図案"
     },
     {
       "schema_id": "all:weapon:prussian_eagle_brown_betty",
@@ -2892,7 +3348,12 @@
           "item_id": "ID_Common_CoarseSand",
           "required_qty": 1
         }
-      ]
+      ],
+      "name_zh": "普鲁士雄鹰 - 褐贝蒂步枪",
+      "name_ja": "プロイセンの鷲 - ブラウン・ベティ",
+      "source_note_en": "Shared world / boss drop cosmetic schematic",
+      "source_note_zh": "全角色通用 世界/头目掉落外观图纸",
+      "source_note_ja": "全キャラ共通 ワールド/ボスドロップ外見図案"
     },
     {
       "schema_id": "all:weapon:baton_mace",
@@ -2908,7 +3369,12 @@
           "item_id": "ID_Common_Brassplate",
           "required_qty": 4
         }
-      ]
+      ],
+      "name_zh": "指挥棒 - 钉头锤",
+      "name_ja": "バトン - メイス",
+      "source_note_en": "Shared world / boss drop cosmetic schematic",
+      "source_note_zh": "全角色通用 世界/头目掉落外观图纸",
+      "source_note_ja": "全キャラ共通 ワールド/ボスドロップ外見図案"
     },
     {
       "schema_id": "all:weapon:highlander_longsword",
@@ -2932,7 +3398,12 @@
           "item_id": "ID_Common_IronJug",
           "required_qty": 5
         }
-      ]
+      ],
+      "name_zh": "高地阔剑 - 长剑",
+      "name_ja": "ハイランダー - ロングソード",
+      "source_note_en": "Shared world / boss drop cosmetic schematic",
+      "source_note_zh": "全角色通用 世界/头目掉落外观图纸",
+      "source_note_ja": "全キャラ共通 ワールド/ボスドロップ外見図案"
     },
     {
       "schema_id": "all:weapon:schlag_shortsword",
@@ -2956,7 +3427,12 @@
           "item_id": "ID_Common_BogIron",
           "required_qty": 5
         }
-      ]
+      ],
+      "name_zh": "重击 - 短剑",
+      "name_ja": "シュラーク - ショートソード",
+      "source_note_en": "Shared world / boss drop cosmetic schematic",
+      "source_note_zh": "全角色通用 世界/头目掉落外观图纸",
+      "source_note_ja": "全キャラ共通 ワールド/ボスドロップ外見図案"
     },
     {
       "schema_id": "all:weapon:katzbalger_short_sword",
@@ -2980,7 +3456,12 @@
           "item_id": "ID_Common_Brassplate",
           "required_qty": 2
         }
-      ]
+      ],
+      "name_zh": "雇佣兵短剑 - 短剑",
+      "name_ja": "カッツバルゲル - ショートソード",
+      "source_note_en": "Shared world / boss drop cosmetic schematic",
+      "source_note_zh": "全角色通用 世界/头目掉落外观图纸",
+      "source_note_ja": "全キャラ共通 ワールド/ボスドロップ外見図案"
     },
     {
       "schema_id": "all:bag:howler_s_song_burlap_haversack",
@@ -3000,7 +3481,12 @@
           "item_id": "ID_Common_ImpeccableTwine",
           "required_qty": 6
         }
-      ]
+      ],
+      "name_zh": "嚎叫者之歌 - 粗麻杂物包",
+      "name_ja": "ハウラーの歌 - 麻布の雑嚢",
+      "source_note_en": "Shared world / boss drop cosmetic schematic",
+      "source_note_zh": "全角色通用 世界/头目掉落外观图纸",
+      "source_note_ja": "全キャラ共通 ワールド/ボスドロップ外見図案"
     },
     {
       "schema_id": "all:bag:flight_of_the_cherub_burlap_haversack",
@@ -3024,7 +3510,12 @@
           "item_id": "ID_Common_ImpeccableTwine",
           "required_qty": 6
         }
-      ]
+      ],
+      "name_zh": "智天使之翔 - 粗麻杂物包",
+      "name_ja": "智天使の飛翔 - 麻布の雑嚢",
+      "source_note_en": "Shared world / boss drop cosmetic schematic",
+      "source_note_zh": "全角色通用 世界/头目掉落外观图纸",
+      "source_note_ja": "全キャラ共通 ワールド/ボスドロップ外見図案"
     },
     {
       "schema_id": "all:bag:feast_of_saint_george_burlap_haversack",
@@ -3048,7 +3539,12 @@
           "item_id": "ID_Uncommon_MadderRoot",
           "required_qty": 1
         }
-      ]
+      ],
+      "name_zh": "圣乔治瞻礼 - 粗麻杂物包",
+      "name_ja": "聖ジョージの祝祭 - 麻布の雑嚢",
+      "source_note_en": "Shared world / boss drop cosmetic schematic",
+      "source_note_zh": "全角色通用 世界/头目掉落外观图纸",
+      "source_note_ja": "全キャラ共通 ワールド/ボスドロップ外見図案"
     },
     {
       "schema_id": "all:bag:the_last_ballad_burlap_haversack",
@@ -3072,7 +3568,12 @@
           "item_id": "ID_Uncommon_LyeCrumble",
           "required_qty": 1
         }
-      ]
+      ],
+      "name_zh": "最后的民谣 - 粗麻杂物包",
+      "name_ja": "最後のバラッド - 麻布の雑嚢",
+      "source_note_en": "Shared world / boss drop cosmetic schematic",
+      "source_note_zh": "全角色通用 世界/头目掉落外观图纸",
+      "source_note_ja": "全キャラ共通 ワールド/ボスドロップ外見図案"
     },
     {
       "schema_id": "all:bag:dance_of_the_dead_burlap_haversack",
@@ -3096,7 +3597,12 @@
           "item_id": "ID_Common_Chalkstone",
           "required_qty": 3
         }
-      ]
+      ],
+      "name_zh": "亡者之舞 - 粗麻杂物包",
+      "name_ja": "死者の舞踏 - 麻布の雑嚢",
+      "source_note_en": "Shared world / boss drop cosmetic schematic",
+      "source_note_zh": "全角色通用 世界/头目掉落外观图纸",
+      "source_note_ja": "全キャラ共通 ワールド/ボスドロップ外見図案"
     },
     {
       "schema_id": "all:bag:minstrel_s_coinpurse_attaches_fold",
@@ -3120,7 +3626,12 @@
           "item_id": "ID_Common_BoiledLeather",
           "required_qty": 2
         }
-      ]
+      ],
+      "name_zh": "吟游诗人钱袋 - 随员折叠包",
+      "name_ja": "吟遊詩人の小銭入れ - 随行員の折り鞄",
+      "source_note_en": "Shared world / boss drop cosmetic schematic",
+      "source_note_zh": "全角色通用 世界/头目掉落外观图纸",
+      "source_note_ja": "全キャラ共通 ワールド/ボスドロップ外見図案"
     },
     {
       "schema_id": "all:bag:iron_redeemer_bag_of_maratha",
@@ -3148,7 +3659,12 @@
           "item_id": "ID_Uncommon_BeltStrap",
           "required_qty": 2
         }
-      ]
+      ],
+      "name_zh": "铁之救赎者 - 马拉塔行囊",
+      "name_ja": "鉄の贖い主 - マラーターの鞄",
+      "source_note_en": "Shared world / boss drop cosmetic schematic",
+      "source_note_zh": "全角色通用 世界/头目掉落外观图纸",
+      "source_note_ja": "全キャラ共通 ワールド/ボスドロップ外見図案"
     },
     {
       "schema_id": "all:bag:backbag_epic02_02a",
@@ -3176,7 +3692,12 @@
           "item_id": "ID_Common_AshSolution",
           "required_qty": 3
         }
-      ]
+      ],
+      "name_zh": "巴托里天使 - 马拉塔行囊",
+      "name_ja": "バートリの天使 - マラーターの鞄",
+      "source_note_en": "Shared world / boss drop cosmetic schematic",
+      "source_note_zh": "全角色通用 世界/头目掉落外观图纸",
+      "source_note_ja": "全キャラ共通 ワールド/ボスドロップ外見図案"
     },
     {
       "schema_id": "all:bag:precious_redeemer_bag_of_maratha",
@@ -3204,7 +3725,12 @@
           "item_id": "ID_Uncommon_BeltStrap",
           "required_qty": 2
         }
-      ]
+      ],
+      "name_zh": "尊贵救赎者 - 马拉塔行囊",
+      "name_ja": "尊き贖い主 - マラーターの鞄",
+      "source_note_en": "Shared world / boss drop cosmetic schematic",
+      "source_note_zh": "全角色通用 世界/头目掉落外观图纸",
+      "source_note_ja": "全キャラ共通 ワールド/ボスドロップ外見図案"
     },
     {
       "schema_id": "all:bag:hipbag_epic02_02a",
@@ -3228,7 +3754,12 @@
           "item_id": "ID_Rare_SilverCandlestickLarge",
           "required_qty": 3
         }
-      ]
+      ],
+      "name_zh": "布拉维金香炉 - 蝴蝶标本罐",
+      "name_ja": "ブラヴィキンの香炉 - 蝶のキャニスター",
+      "source_note_en": "Shared world / boss drop cosmetic schematic",
+      "source_note_zh": "全角色通用 世界/头目掉落外观图纸",
+      "source_note_ja": "全キャラ共通 ワールド/ボスドロップ外見図案"
     },
     {
       "schema_id": "all:bag:hipbag_epic02_03a",
@@ -3252,7 +3783,12 @@
           "item_id": "ID_Rare_Cochineal",
           "required_qty": 3
         }
-      ]
+      ],
+      "name_zh": "德·莫莱剥皮浓烟 - 蝴蝶标本罐",
+      "name_ja": "ド・モレーの剥皮煙 - 蝶のキャニスター",
+      "source_note_en": "Shared world / boss drop cosmetic schematic",
+      "source_note_zh": "全角色通用 世界/头目掉落外观图纸",
+      "source_note_ja": "全キャラ共通 ワールド/ボスドロップ外見図案"
     },
     {
       "schema_id": "all:bag:hipbag_epic01_02a",
@@ -3272,7 +3808,12 @@
           "item_id": "ID_Common_BoiledLeather",
           "required_qty": 8
         }
-      ]
+      ],
+      "name_zh": "铁玫瑰饰 - 老近卫军匣盒",
+      "name_ja": "鉄のロゼット - 古参近衛兵の箱",
+      "source_note_en": "Shared world / boss drop cosmetic schematic",
+      "source_note_zh": "全角色通用 世界/头目掉落外观图纸",
+      "source_note_ja": "全キャラ共通 ワールド/ボスドロップ外見図案"
     },
     {
       "schema_id": "all:bag:backbag_legendary01_02a",
@@ -3304,7 +3845,12 @@
           "item_id": "ID_Key_Bronze",
           "required_qty": 1
         }
-      ]
+      ],
+      "name_zh": "忏悔之狐的重担 - 冷溪卫队背囊",
+      "name_ja": "悔悛する狐の重荷 - コールドストリーム背嚢",
+      "source_note_en": "Shared world / boss drop cosmetic schematic",
+      "source_note_zh": "全角色通用 世界/头目掉落外观图纸",
+      "source_note_ja": "全キャラ共通 ワールド/ボスドロップ外見図案"
     },
     {
       "schema_id": "all:bag:blucher_s_banner_damp_knapsack",
@@ -3324,7 +3870,12 @@
           "item_id": "ID_Common_Apple",
           "required_qty": 3
         }
-      ]
+      ],
+      "name_zh": "布吕歇尔军旗 - 潮湿背包",
+      "name_ja": "ブリュッヒャーの旗 - 湿った背嚢",
+      "source_note_en": "Shared world / boss drop cosmetic schematic",
+      "source_note_zh": "全角色通用 世界/头目掉落外观图纸",
+      "source_note_ja": "全キャラ共通 ワールド/ボスドロップ外見図案"
     },
     {
       "schema_id": "all:bag:william_s_banner_damp_knapsack",
@@ -3344,7 +3895,12 @@
           "item_id": "ID_Common_Chalkstone",
           "required_qty": 1
         }
-      ]
+      ],
+      "name_zh": "威廉军旗 - 潮湿背包",
+      "name_ja": "ウィリアムの旗 - 湿った背嚢",
+      "source_note_en": "Shared world / boss drop cosmetic schematic",
+      "source_note_zh": "全角色通用 世界/头目掉落外观图纸",
+      "source_note_ja": "全キャラ共通 ワールド/ボスドロップ外見図案"
     },
     {
       "schema_id": "all:bag:tricolour_damp_knapsack",
@@ -3360,7 +3916,12 @@
           "item_id": "ID_Food_Uncommon04",
           "required_qty": 3
         }
-      ]
+      ],
+      "name_zh": "三色旗 - 潮湿背包",
+      "name_ja": "三色旗 - 湿った背嚢",
+      "source_note_en": "Shared world / boss drop cosmetic schematic",
+      "source_note_zh": "全角色通用 世界/头目掉落外观图纸",
+      "source_note_ja": "全キャラ共通 ワールド/ボスドロップ外見図案"
     },
     {
       "schema_id": "all:bag:george_s_cross_damp_knapsack",
@@ -3380,7 +3941,12 @@
           "item_id": "ID_Common_PineOil",
           "required_qty": 1
         }
-      ]
+      ],
+      "name_zh": "圣乔治十字 - 潮湿背包",
+      "name_ja": "聖ジョージ十字 - 湿った背嚢",
+      "source_note_en": "Shared world / boss drop cosmetic schematic",
+      "source_note_zh": "全角色通用 世界/头目掉落外观图纸",
+      "source_note_ja": "全キャラ共通 ワールド/ボスドロップ外見図案"
     },
     {
       "schema_id": "all:bag:austrian_banner_damp_knapsack",
@@ -3400,7 +3966,12 @@
           "item_id": "ID_Common_Sootblack",
           "required_qty": 3
         }
-      ]
+      ],
+      "name_zh": "奥地利军旗 - 潮湿背包",
+      "name_ja": "オーストリアの旗 - 湿った背嚢",
+      "source_note_en": "Shared world / boss drop cosmetic schematic",
+      "source_note_zh": "全角色通用 世界/头目掉落外观图纸",
+      "source_note_ja": "全キャラ共通 ワールド/ボスドロップ外見図案"
     },
     {
       "schema_id": "all:bag:union_jack_damp_knapsack",
@@ -3420,7 +3991,12 @@
           "item_id": "ID_Common_JuteHat",
           "required_qty": 3
         }
-      ]
+      ],
+      "name_zh": "米字旗 - 潮湿背包",
+      "name_ja": "ユニオン・ジャック - 湿った背嚢",
+      "source_note_en": "Shared world / boss drop cosmetic schematic",
+      "source_note_zh": "全角色通用 世界/头目掉落外观图纸",
+      "source_note_ja": "全キャラ共通 ワールド/ボスドロップ外見図案"
     },
     {
       "schema_id": "all:bag:jozef_s_banner_damp_knapsack",
@@ -3440,7 +4016,12 @@
           "item_id": "ID_Common_OldHorsehairBrush",
           "required_qty": 1
         }
-      ]
+      ],
+      "name_zh": "约瑟夫军旗 - 潮湿背包",
+      "name_ja": "ユゼフの旗 - 湿った背嚢",
+      "source_note_en": "Shared world / boss drop cosmetic schematic",
+      "source_note_zh": "全角色通用 世界/头目掉落外观图纸",
+      "source_note_ja": "全キャラ共通 ワールド/ボスドロップ外見図案"
     },
     {
       "schema_id": "all:bag:jefferson_s_banner_damp_knapsack",
@@ -3460,7 +4041,12 @@
           "item_id": "ID_Common_OldRidingGlove",
           "required_qty": 2
         }
-      ]
+      ],
+      "name_zh": "杰斐逊旗帜 - 潮湿背包",
+      "name_ja": "ジェファーソンの旗 - 湿った背嚢",
+      "source_note_en": "Shared world / boss drop cosmetic schematic",
+      "source_note_zh": "全角色通用 世界/头目掉落外观图纸",
+      "source_note_ja": "全キャラ共通 ワールド/ボスドロップ外見図案"
     },
     {
       "schema_id": "all:bag:tsar_s_banner_damp_knapsack",
@@ -3480,7 +4066,12 @@
           "item_id": "ID_Common_LemonPeel",
           "required_qty": 1
         }
-      ]
+      ],
+      "name_zh": "沙皇军旗 - 潮湿背包",
+      "name_ja": "ツァーリの旗 - 湿った背嚢",
+      "source_note_en": "Shared world / boss drop cosmetic schematic",
+      "source_note_zh": "全角色通用 世界/头目掉落外观图纸",
+      "source_note_ja": "全キャラ共通 ワールド/ボスドロップ外見図案"
     },
     {
       "schema_id": "all:bag:ferdinand_s_banner_damp_knapsack",
@@ -3500,7 +4091,12 @@
           "item_id": "ID_Common_AshSolution",
           "required_qty": 1
         }
-      ]
+      ],
+      "name_zh": "斐迪南军旗 - 潮湿背包",
+      "name_ja": "フェルディナントの旗 - 湿った背嚢",
+      "source_note_en": "Shared world / boss drop cosmetic schematic",
+      "source_note_zh": "全角色通用 世界/头目掉落外观图纸",
+      "source_note_ja": "全キャラ共通 ワールド/ボスドロップ外見図案"
     },
     {
       "schema_id": "all:bag:bishop_s_rebuke_foraging_basket",
@@ -3524,7 +4120,12 @@
           "item_id": "ID_Common_RottenEgg",
           "required_qty": 8
         }
-      ]
+      ],
+      "name_zh": "主教训诫 - 采集背篓",
+      "name_ja": "司教の叱責 - 採集かご",
+      "source_note_en": "Shared world / boss drop cosmetic schematic",
+      "source_note_zh": "全角色通用 世界/头目掉落外观图纸",
+      "source_note_ja": "全キャラ共通 ワールド/ボスドロップ外見図案"
     },
     {
       "schema_id": "all:bag:sterling_rebuke_foraging_basket",
@@ -3544,7 +4145,12 @@
           "item_id": "ID_Rare_Smokesilver",
           "required_qty": 3
         }
-      ]
+      ],
+      "name_zh": "纯银训诫 - 采集背篓",
+      "name_ja": "純銀の叱責 - 採集かご",
+      "source_note_en": "Shared world / boss drop cosmetic schematic",
+      "source_note_zh": "全角色通用 世界/头目掉落外观图纸",
+      "source_note_ja": "全キャラ共通 ワールド/ボスドロップ外見図案"
     },
     {
       "schema_id": "all:bag:midas_rebuke_foraging_basket",
@@ -3564,7 +4170,12 @@
           "item_id": "ID_Uncommon_BeltStrap",
           "required_qty": 2
         }
-      ]
+      ],
+      "name_zh": "迈达斯训诫 - 采集背篓",
+      "name_ja": "ミダスの叱責 - 採集かご",
+      "source_note_en": "Shared world / boss drop cosmetic schematic",
+      "source_note_zh": "全角色通用 世界/头目掉落外观图纸",
+      "source_note_ja": "全キャラ共通 ワールド/ボスドロップ外見図案"
     },
     {
       "schema_id": "all:bag:hipbag_rare01_02a",
@@ -3588,7 +4199,12 @@
           "item_id": "ID_Rare_SilverCandlestick",
           "required_qty": 5
         }
-      ]
+      ],
+      "name_zh": "白银钱袋 - 守财奴钱袋",
+      "name_ja": "銀の財布 - 守銭奴の財布",
+      "source_note_en": "Shared world / boss drop cosmetic schematic",
+      "source_note_zh": "全角色通用 世界/头目掉落外观图纸",
+      "source_note_ja": "全キャラ共通 ワールド/ボスドロップ外見図案"
     },
     {
       "schema_id": "all:bag:road_cask_leather_barrel_bag",
@@ -3608,7 +4224,12 @@
           "item_id": "ID_Common_CabinetHandle",
           "required_qty": 1
         }
-      ]
+      ],
+      "name_zh": "旅途酒桶 - 皮革圆筒包",
+      "name_ja": "街道の小樽 - 革の円筒バッグ",
+      "source_note_en": "Shared world / boss drop cosmetic schematic",
+      "source_note_zh": "全角色通用 世界/头目掉落外观图纸",
+      "source_note_ja": "全キャラ共通 ワールド/ボスドロップ外見図案"
     },
     {
       "schema_id": "all:bag:marcher_s_roll_leather_barrel_bag",
@@ -3632,7 +4253,12 @@
           "item_id": "ID_Uncommon_ReinforcedGarter",
           "required_qty": 1
         }
-      ]
+      ],
+      "name_zh": "行军卷包 - 皮革圆筒包",
+      "name_ja": "行軍者の巻袋 - 革の円筒バッグ",
+      "source_note_en": "Shared world / boss drop cosmetic schematic",
+      "source_note_zh": "全角色通用 世界/头目掉落外观图纸",
+      "source_note_ja": "全キャラ共通 ワールド/ボスドロップ外見図案"
     },
     {
       "schema_id": "all:bag:backbag_uncommon03_05a",
@@ -3664,7 +4290,12 @@
           "item_id": "ID_Common_BoneChar",
           "required_qty": 3
         }
-      ]
+      ],
+      "name_zh": "骸骨行囊 - 皮革圆筒包",
+      "name_ja": "骨の袋 - 革の円筒バッグ",
+      "source_note_en": "Shared world / boss drop cosmetic schematic",
+      "source_note_zh": "全角色通用 世界/头目掉落外观图纸",
+      "source_note_ja": "全キャラ共通 ワールド/ボスドロップ外見図案"
     },
     {
       "schema_id": "all:bag:voltigeur_s_barrel_leather_barrel_bag",
@@ -3688,7 +4319,12 @@
           "item_id": "ID_Uncommon_LeatherBoots",
           "required_qty": 1
         }
-      ]
+      ],
+      "name_zh": "散兵圆桶 - 皮革圆筒包",
+      "name_ja": "ヴォルティジュールの樽 - 革の円筒バッグ",
+      "source_note_en": "Shared world / boss drop cosmetic schematic",
+      "source_note_zh": "全角色通用 世界/头目掉落外观图纸",
+      "source_note_ja": "全キャラ共通 ワールド/ボスドロップ外見図案"
     },
     {
       "schema_id": "all:bag:aesir_s_tube_leather_barrel_bag",
@@ -3732,7 +4368,12 @@
           "item_id": "ID_Common_CanvasPatch",
           "required_qty": 4
         }
-      ]
+      ],
+      "name_zh": "阿萨神族圆筒 - 皮革圆筒包",
+      "name_ja": "アース神の筒 - 革の円筒バッグ",
+      "source_note_en": "Shared world / boss drop cosmetic schematic",
+      "source_note_zh": "全角色通用 世界/头目掉落外观图纸",
+      "source_note_ja": "全キャラ共通 ワールド/ボスドロップ外見図案"
     },
     {
       "schema_id": "all:bag:travelling_family_ludwig_s_drumcase",
@@ -3756,7 +4397,12 @@
           "item_id": "ID_Common_CabinetHandle",
           "required_qty": 2
         }
-      ]
+      ],
+      "name_zh": "流浪之家 - 路德维希的鼓箱",
+      "name_ja": "旅する家族 - ルートヴィヒの太鼓ケース",
+      "source_note_en": "Shared world / boss drop cosmetic schematic",
+      "source_note_zh": "全角色通用 世界/头目掉落外观图纸",
+      "source_note_ja": "全キャラ共通 ワールド/ボスドロップ外見図案"
     },
     {
       "schema_id": "all:bag:wandering_prayer_ludwig_s_drumcase",
@@ -3784,7 +4430,12 @@
           "item_id": "ID_Uncommon_LyeCrumble",
           "required_qty": 5
         }
-      ]
+      ],
+      "name_zh": "流浪祈祷 - 路德维希的鼓箱",
+      "name_ja": "彷徨う祈り - ルートヴィヒの太鼓ケース",
+      "source_note_en": "Shared world / boss drop cosmetic schematic",
+      "source_note_zh": "全角色通用 世界/头目掉落外观图纸",
+      "source_note_ja": "全キャラ共通 ワールド/ボスドロップ外見図案"
     },
     {
       "schema_id": "all:bag:pilgrim_s_vigil_ludwig_s_drumcase",
@@ -3812,7 +4463,12 @@
           "item_id": "ID_Uncommon_Charcoal",
           "required_qty": 6
         }
-      ]
+      ],
+      "name_zh": "朝圣者守夜 - 路德维希的鼓箱",
+      "name_ja": "巡礼者の徹夜 - ルートヴィヒの太鼓ケース",
+      "source_note_en": "Shared world / boss drop cosmetic schematic",
+      "source_note_zh": "全角色通用 世界/头目掉落外观图纸",
+      "source_note_ja": "全キャラ共通 ワールド/ボスドロップ外見図案"
     },
     {
       "schema_id": "all:bag:backbag_rare01_05a",
@@ -3844,7 +4500,12 @@
           "item_id": "ID_Trophy_Dreg",
           "required_qty": 1
         }
-      ]
+      ],
+      "name_zh": "赤红恶魔 - 路德维希的鼓箱",
+      "name_ja": "赤い悪魔 - ルートヴィヒの太鼓ケース",
+      "source_note_en": "Shared world / boss drop cosmetic schematic",
+      "source_note_zh": "全角色通用 世界/头目掉落外观图纸",
+      "source_note_ja": "全キャラ共通 ワールド/ボスドロップ外見図案"
     },
     {
       "schema_id": "all:bag:penitent_coinbox_miser_s_purse",
@@ -3872,7 +4533,12 @@
           "item_id": "ID_Uncommon_ToyDoll",
           "required_qty": 1
         }
-      ]
+      ],
+      "name_zh": "忏悔者钱匣 - 吝啬鬼钱袋",
+      "name_ja": "悔悛者の銭箱 - けちん坊の財布",
+      "source_note_en": "Shared world / boss drop cosmetic schematic",
+      "source_note_zh": "全角色通用 世界/头目掉落外观图纸",
+      "source_note_ja": "全キャラ共通 ワールド/ボスドロップ外見図案"
     },
     {
       "schema_id": "all:bag:hipbag_common01_03a",
@@ -3896,7 +4562,12 @@
           "item_id": "ID_Trophy_Dreg",
           "required_qty": 1
         }
-      ]
+      ],
+      "name_zh": "死神时刻 - 湿润腰袋",
+      "name_ja": "死の刻 - 湿ったポーチ",
+      "source_note_en": "Shared world / boss drop cosmetic schematic",
+      "source_note_zh": "全角色通用 世界/头目掉落外观图纸",
+      "source_note_ja": "全キャラ共通 ワールド/ボスドロップ外見図案"
     },
     {
       "schema_id": "all:bag:royal_garden_muriel_s_box",
@@ -3920,7 +4591,12 @@
           "item_id": "ID_Common_BoiledLeather",
           "required_qty": 3
         }
-      ]
+      ],
+      "name_zh": "皇家花园 - 穆里尔的背箱",
+      "name_ja": "王立庭園 - ミュリエルの箱",
+      "source_note_en": "Shared world / boss drop cosmetic schematic",
+      "source_note_zh": "全角色通用 世界/头目掉落外观图纸",
+      "source_note_ja": "全キャラ共通 ワールド/ボスドロップ外見図案"
     },
     {
       "schema_id": "all:bag:backbag_uncommon02_03a",
@@ -3936,7 +4612,12 @@
           "item_id": "ID_Lore_Rare_Note_PaterNoster",
           "required_qty": 1
         }
-      ]
+      ],
+      "name_zh": "主祷文 - 穆里尔的背箱",
+      "name_ja": "パーテル・ノステル - ミュリエルの箱",
+      "source_note_en": "Shared world / boss drop cosmetic schematic",
+      "source_note_zh": "全角色通用 世界/头目掉落外观图纸",
+      "source_note_ja": "全キャラ共通 ワールド/ボスドロップ外見図案"
     },
     {
       "schema_id": "all:bag:backbag_uncommon02_06a",
@@ -3964,7 +4645,12 @@
           "item_id": "ID_Common_IronNails",
           "required_qty": 5
         }
-      ]
+      ],
+      "name_zh": "天界重担 - 穆里尔的背箱",
+      "name_ja": "天上の重荷 - ミュリエルの箱",
+      "source_note_en": "Shared world / boss drop cosmetic schematic",
+      "source_note_zh": "全角色通用 世界/头目掉落外观图纸",
+      "source_note_ja": "全キャラ共通 ワールド/ボスドロップ外見図案"
     },
     {
       "schema_id": "all:bag:eternum_muriel_s_box",
@@ -3992,7 +4678,12 @@
           "item_id": "ID_Common_BoneChar",
           "required_qty": 3
         }
-      ]
+      ],
+      "name_zh": "永恒 - 穆里尔的背箱",
+      "name_ja": "エテルヌム - ミュリエルの箱",
+      "source_note_en": "Shared world / boss drop cosmetic schematic",
+      "source_note_zh": "全角色通用 世界/头目掉落外观图纸",
+      "source_note_ja": "全キャラ共通 ワールド/ボスドロップ外見図案"
     },
     {
       "schema_id": "all:bag:backbag_uncommon02_02a",
@@ -4016,7 +4707,12 @@
           "item_id": "ID_Uncommon_DistilledWater",
           "required_qty": 1
         }
-      ]
+      ],
+      "name_zh": "施洗约翰之首 - 穆里尔的背箱",
+      "name_ja": "洗礼者ヨハネの首 - ミュリエルの箱",
+      "source_note_en": "Shared world / boss drop cosmetic schematic",
+      "source_note_zh": "全角色通用 世界/头目掉落外观图纸",
+      "source_note_ja": "全キャラ共通 ワールド/ボスドロップ外見図案"
     },
     {
       "schema_id": "all:bag:bosun_s_clasp_old_satchel",
@@ -4040,7 +4736,12 @@
           "item_id": "ID_Common_LatchHook",
           "required_qty": 1
         }
-      ]
+      ],
+      "name_zh": "水手长搭扣 - 旧单肩挎包",
+      "name_ja": "甲板長の留め金 - 古びた肩掛け鞄",
+      "source_note_en": "Shared world / boss drop cosmetic schematic",
+      "source_note_zh": "全角色通用 世界/头目掉落外观图纸",
+      "source_note_ja": "全キャラ共通 ワールド/ボスドロップ外見図案"
     },
     {
       "schema_id": "all:bag:angler_s_sack_ragged_sack",
@@ -4060,7 +4761,12 @@
           "item_id": "ID_Common_BoiledLeather",
           "required_qty": 3
         }
-      ]
+      ],
+      "name_zh": "钓客鱼篓 - 破旧布袋",
+      "name_ja": "釣り人の袋 - ボロボロの袋",
+      "source_note_en": "Shared world / boss drop cosmetic schematic",
+      "source_note_zh": "全角色通用 世界/头目掉落外观图纸",
+      "source_note_ja": "全キャラ共通 ワールド/ボスドロップ外見図案"
     },
     {
       "schema_id": "all:bag:backbag_legendary03_02a",
@@ -4088,7 +4794,12 @@
           "item_id": "ID_Uncommon_WalnutHusk",
           "required_qty": 6
         }
-      ]
+      ],
+      "name_zh": "萨尔马提亚战翼 - 四风剑鞘背囊",
+      "name_ja": "サルマティアの戦翼 - 四風の鞘",
+      "source_note_en": "Shared world / boss drop cosmetic schematic",
+      "source_note_zh": "全角色通用 世界/头目掉落外观图纸",
+      "source_note_ja": "全キャラ共通 ワールド/ボスドロップ外見図案"
     },
     {
       "schema_id": "all:bag:hipbag_uncommon02_03a",
@@ -4108,7 +4819,12 @@
           "item_id": "ID_Common_ImpeccableTwine",
           "required_qty": 4
         }
-      ]
+      ],
+      "name_zh": "吟游诗人歌囊 - 脱粒腰篓",
+      "name_ja": "吟遊詩人の歌袋 - 脱穀かご",
+      "source_note_en": "Shared world / boss drop cosmetic schematic",
+      "source_note_zh": "全角色通用 世界/头目掉落外观图纸",
+      "source_note_ja": "全キャラ共通 ワールド/ボスドロップ外見図案"
     },
     {
       "schema_id": "all:bag:hipbag_uncommon02_02a",
@@ -4132,7 +4848,12 @@
           "item_id": "ID_Uncommon_IndigoFlakes",
           "required_qty": 1
         }
-      ]
+      ],
+      "name_zh": "火药桶 - 脱粒腰篓",
+      "name_ja": "火薬樽 - 脱穀かご",
+      "source_note_en": "Shared world / boss drop cosmetic schematic",
+      "source_note_zh": "全角色通用 世界/头目掉落外观图纸",
+      "source_note_ja": "全キャラ共通 ワールド/ボスドロップ外見図案"
     },
     {
       "schema_id": "all:bag:backbag_legendary02_02a",
@@ -4160,7 +4881,12 @@
           "item_id": "ID_Rare_LeatherTrimmings",
           "required_qty": 2
         }
-      ]
+      ],
+      "name_zh": "骠骑兵之翼 - 狂信者高塔背架",
+      "name_ja": "フサリアの翼 - 狂信者の塔",
+      "source_note_en": "Shared world / boss drop cosmetic schematic",
+      "source_note_zh": "全角色通用 世界/头目掉落外观图纸",
+      "source_note_ja": "全キャラ共通 ワールド/ボスドロップ外見図案"
     },
     {
       "schema_id": "all:bag:backbag_legendary02_03a",
@@ -4188,7 +4914,12 @@
           "item_id": "ID_Uncommon_BeltStrap",
           "required_qty": 2
         }
-      ]
+      ],
+      "name_zh": "死神圣龛 - 狂信者高塔背架",
+      "name_ja": "死の聖堂 - 狂信者の塔",
+      "source_note_en": "Shared world / boss drop cosmetic schematic",
+      "source_note_zh": "全角色通用 世界/头目掉落外观图纸",
+      "source_note_ja": "全キャラ共通 ワールド/ボスドロップ外見図案"
     },
     {
       "schema_id": "all:bag:green_ghost_zealot_s_tower",
@@ -4216,7 +4947,12 @@
           "item_id": "ID_Uncommon_Beeswax",
           "required_qty": 9
         }
-      ]
+      ],
+      "name_zh": "绿衣幽灵 - 狂信者高塔背架",
+      "name_ja": "緑の亡霊 - 狂信者の塔",
+      "source_note_en": "Shared world / boss drop cosmetic schematic",
+      "source_note_zh": "全角色通用 世界/头目掉落外观图纸",
+      "source_note_ja": "全キャラ共通 ワールド/ボスドロップ外見図案"
     },
     {
       "schema_id": "all:bag:backbag_legendary02_04a",
@@ -4248,7 +4984,12 @@
           "item_id": "ID_Uncommon_BeltStrap",
           "required_qty": 3
         }
-      ]
+      ],
+      "name_zh": "骸骨堂光环 - 狂信者高塔背架",
+      "name_ja": "納骨堂の光輪 - 狂信者の塔",
+      "source_note_en": "Shared world / boss drop cosmetic schematic",
+      "source_note_zh": "全角色通用 世界/头目掉落外观图纸",
+      "source_note_ja": "全キャラ共通 ワールド/ボスドロップ外見図案"
     },
     {
       "schema_id": "eva:outfit:prestige_2_iron_vestal",
@@ -4280,7 +5021,12 @@
           "item_id": "ID_Rare_SinewString",
           "required_qty": 2
         }
-      ]
+      ],
+      "name_zh": "转生 II：钢铁圣女",
+      "name_ja": "プレステージ II：鋼鉄の巫女",
+      "source_note_en": "Eva Lv.100 progression outfit cosmetic",
+      "source_note_zh": "伊娃 Lv.100 等级解锁外观图纸",
+      "source_note_ja": "エヴァ Lv.100 到達解放スキン図案"
     },
     {
       "schema_id": "all:weapon:stolen_sun_auster",
@@ -4300,7 +5046,12 @@
           "item_id": "ID_Rec_Weap_Dagger",
           "required_qty": 1
         }
-      ]
+      ],
+      "name_zh": "窃日 - 奥斯特手枪",
+      "name_ja": "盗まれた太陽 - アウステル",
+      "source_note_en": "Shared world / boss drop cosmetic schematic",
+      "source_note_zh": "全角色通用 世界/头目掉落外观图纸",
+      "source_note_ja": "全キャラ共通 ワールド/ボスドロップ外見図案"
     },
     {
       "schema_id": "all:weapon:milk_and_venom_auster",
@@ -4328,7 +5079,12 @@
           "item_id": "ID_Common_Chalkstone",
           "required_qty": 3
         }
-      ]
+      ],
+      "name_zh": "乳与毒液 - 奥斯特手枪",
+      "name_ja": "乳と毒 - アウステル",
+      "source_note_en": "Shared world / boss drop cosmetic schematic",
+      "source_note_zh": "全角色通用 世界/头目掉落外观图纸",
+      "source_note_ja": "全キャラ共通 ワールド/ボスドロップ外見図案"
     },
     {
       "schema_id": "all:weapon:doorsplitter_axe",
@@ -4352,7 +5108,12 @@
           "item_id": "ID_Common_Whetstone",
           "required_qty": 3
         }
-      ]
+      ],
+      "name_zh": "破门斧 - 手斧",
+      "name_ja": "扉割り - アックス",
+      "source_note_en": "Shared world / boss drop cosmetic schematic",
+      "source_note_zh": "全角色通用 世界/头目掉落外观图纸",
+      "source_note_ja": "全キャラ共通 ワールド/ボスドロップ外見図案"
     },
     {
       "schema_id": "all:weapon:padre_s_reply_axe",
@@ -4376,7 +5137,12 @@
           "item_id": "ID_Uncommon_DistilledWater",
           "required_qty": 4
         }
-      ]
+      ],
+      "name_zh": "神父的回礼 - 手斧",
+      "name_ja": "神父の返礼 - アックス",
+      "source_note_en": "Shared world / boss drop cosmetic schematic",
+      "source_note_zh": "全角色通用 世界/头目掉落外观图纸",
+      "source_note_ja": "全キャラ共通 ワールド/ボスドロップ外見図案"
     },
     {
       "schema_id": "all:weapon:recluse_axe",
@@ -4400,7 +5166,12 @@
           "item_id": "ID_Rare_LeatherTrimmings",
           "required_qty": 1
         }
-      ]
+      ],
+      "name_zh": "隐士 - 手斧",
+      "name_ja": "隠者 - アックス",
+      "source_note_en": "Shared world / boss drop cosmetic schematic",
+      "source_note_zh": "全角色通用 世界/头目掉落外观图纸",
+      "source_note_ja": "全キャラ共通 ワールド/ボスドロップ外見図案"
     },
     {
       "schema_id": "all:weapon:cleave_axe",
@@ -4424,7 +5195,12 @@
           "item_id": "ID_Uncommon_SturdyAxeHandle",
           "required_qty": 1
         }
-      ]
+      ],
+      "name_zh": "劈裂 - 手斧",
+      "name_ja": "斬裂 - アックス",
+      "source_note_en": "Shared world / boss drop cosmetic schematic",
+      "source_note_zh": "全角色通用 世界/头目掉落外观图纸",
+      "source_note_ja": "全キャラ共通 ワールド/ボスドロップ外見図案"
     },
     {
       "schema_id": "all:weapon:axe_05a",
@@ -4448,7 +5224,12 @@
           "item_id": "ID_Uncommon_DistilledWater",
           "required_qty": 4
         }
-      ]
+      ],
+      "name_zh": "宪兵巡逻斧 - 手斧",
+      "name_ja": "憲兵巡察斧 - アックス",
+      "source_note_en": "Shared world / boss drop cosmetic schematic",
+      "source_note_zh": "全角色通用 世界/头目掉落外观图纸",
+      "source_note_ja": "全キャラ共通 ワールド/ボスドロップ外見図案"
     },
     {
       "schema_id": "all:weapon:hohenzollern_reborn_brown_betty",
@@ -4464,7 +5245,12 @@
           "item_id": "ID_Rare_PumiceStone",
           "required_qty": 1
         }
-      ]
+      ],
+      "name_zh": "霍亨索伦复兴 - 褐贝蒂步枪",
+      "name_ja": "蘇るホーエンツォレルン - ブラウン・ベティ",
+      "source_note_en": "Shared world / boss drop cosmetic schematic",
+      "source_note_zh": "全角色通用 世界/头目掉落外观图纸",
+      "source_note_ja": "全キャラ共通 ワールド/ボスドロップ外見図案"
     },
     {
       "schema_id": "all:weapon:lion_of_rotterdam_brown_betty",
@@ -4488,7 +5274,12 @@
           "item_id": "ID_Herb_Chervil",
           "required_qty": 5
         }
-      ]
+      ],
+      "name_zh": "鹿特丹雄狮 - 褐贝蒂步枪",
+      "name_ja": "ロッテルダムの獅子 - ブラウン・ベティ",
+      "source_note_en": "Shared world / boss drop cosmetic schematic",
+      "source_note_zh": "全角色通用 世界/头目掉落外观图纸",
+      "source_note_ja": "全キャラ共通 ワールド/ボスドロップ外見図案"
     },
     {
       "schema_id": "all:weapon:house_of_medici_brown_betty",
@@ -4504,7 +5295,12 @@
           "item_id": "ID_Common_OrangeClay",
           "required_qty": 8
         }
-      ]
+      ],
+      "name_zh": "美第奇家族 - 褐贝蒂步枪",
+      "name_ja": "メディチ家 - ブラウン・ベティ",
+      "source_note_en": "Shared world / boss drop cosmetic schematic",
+      "source_note_zh": "全角色通用 世界/头目掉落外观图纸",
+      "source_note_ja": "全キャラ共通 ワールド/ボスドロップ外見図案"
     },
     {
       "schema_id": "all:weapon:argent_and_vert_brown_betty",
@@ -4520,7 +5316,12 @@
           "item_id": "ID_Common_AshSolution",
           "required_qty": 10
         }
-      ]
+      ],
+      "name_zh": "银与翠绿 - 褐贝蒂步枪",
+      "name_ja": "銀と緑 - ブラウン・ベティ",
+      "source_note_en": "Shared world / boss drop cosmetic schematic",
+      "source_note_zh": "全角色通用 世界/头目掉落外观图纸",
+      "source_note_ja": "全キャラ共通 ワールド/ボスドロップ外見図案"
     },
     {
       "schema_id": "all:weapon:treaty_workhorse_brown_betty",
@@ -4540,7 +5341,12 @@
           "item_id": "ID_Uncommon_GrapeMust",
           "required_qty": 1
         }
-      ]
+      ],
+      "name_zh": "条约主力枪 - 褐贝蒂步枪",
+      "name_ja": "条約の主力銃 - ブラウン・ベティ",
+      "source_note_en": "Shared world / boss drop cosmetic schematic",
+      "source_note_zh": "全角色通用 世界/头目掉落外观图纸",
+      "source_note_ja": "全キャラ共通 ワールド/ボスドロップ外見図案"
     },
     {
       "schema_id": "all:weapon:veenstra_s_swine_brown_betty",
@@ -4564,7 +5370,12 @@
           "item_id": "ID_Uncommon_LyeCrumble",
           "required_qty": 2
         }
-      ]
+      ],
+      "name_zh": "维恩斯特拉野猪 - 褐贝蒂步枪",
+      "name_ja": "フェーンストラの猪 - ブラウン・ベティ",
+      "source_note_en": "Shared world / boss drop cosmetic schematic",
+      "source_note_zh": "全角色通用 世界/头目掉落外观图纸",
+      "source_note_ja": "全キャラ共通 ワールド/ボスドロップ外見図案"
     },
     {
       "schema_id": "all:weapon:frederick_s_revenge_brown_betty",
@@ -4584,7 +5395,12 @@
           "item_id": "ID_Common_Sootblack",
           "required_qty": 3
         }
-      ]
+      ],
+      "name_zh": "腓特烈的复仇 - 褐贝蒂步枪",
+      "name_ja": "フリードリヒの復讐 - ブラウン・ベティ",
+      "source_note_en": "Shared world / boss drop cosmetic schematic",
+      "source_note_zh": "全角色通用 世界/头目掉落外观图纸",
+      "source_note_ja": "全キャラ共通 ワールド/ボスドロップ外見図案"
     },
     {
       "schema_id": "all:weapon:sable_and_gules_brown_betty",
@@ -4604,7 +5420,12 @@
           "item_id": "ID_Uncommon_MadderRoot",
           "required_qty": 1
         }
-      ]
+      ],
+      "name_zh": "黑与绯红 - 褐贝蒂步枪",
+      "name_ja": "黒と赤 - ブラウン・ベティ",
+      "source_note_en": "Shared world / boss drop cosmetic schematic",
+      "source_note_zh": "全角色通用 世界/头目掉落外观图纸",
+      "source_note_ja": "全キャラ共通 ワールド/ボスドロップ外見図案"
     },
     {
       "schema_id": "all:weapon:brownbetty_12a",
@@ -4624,7 +5445,12 @@
           "item_id": "ID_Common_TallowBalm",
           "required_qty": 1
         }
-      ]
+      ],
+      "name_zh": "顽皮小天使 - 褐贝蒂步枪",
+      "name_ja": "いたずら智天使 - ブラウン・ベティ",
+      "source_note_en": "Shared world / boss drop cosmetic schematic",
+      "source_note_zh": "全角色通用 世界/头目掉落外观图纸",
+      "source_note_ja": "全キャラ共通 ワールド/ボスドロップ外見図案"
     },
     {
       "schema_id": "all:weapon:fruit_of_the_tree_brown_betty",
@@ -4644,7 +5470,12 @@
           "item_id": "ID_Trophy_Waif",
           "required_qty": 5
         }
-      ]
+      ],
+      "name_zh": "生命树之果 - 褐贝蒂步枪",
+      "name_ja": "樹木の果実 - ブラウン・ベティ",
+      "source_note_en": "Shared world / boss drop cosmetic schematic",
+      "source_note_zh": "全角色通用 世界/头目掉落外观图纸",
+      "source_note_ja": "全キャラ共通 ワールド/ボスドロップ外見図案"
     },
     {
       "schema_id": "all:weapon:honoured_agreement_brown_betty",
@@ -4664,7 +5495,12 @@
           "item_id": "ID_Uncommon_IronFile",
           "required_qty": 2
         }
-      ]
+      ],
+      "name_zh": "信守盟约 - 褐贝蒂步枪",
+      "name_ja": "守られた盟約 - ブラウン・ベティ",
+      "source_note_en": "Shared world / boss drop cosmetic schematic",
+      "source_note_zh": "全角色通用 世界/头目掉落外观图纸",
+      "source_note_ja": "全キャラ共通 ワールド/ボスドロップ外見図案"
     },
     {
       "schema_id": "all:weapon:fire_of_saint_george_brown_betty",
@@ -4688,7 +5524,12 @@
           "item_id": "ID_Common_Chalkstone",
           "required_qty": 2
         }
-      ]
+      ],
+      "name_zh": "圣乔治之火 - 褐贝蒂步枪",
+      "name_ja": "聖ジョージの炎 - ブラウン・ベティ",
+      "source_note_en": "Shared world / boss drop cosmetic schematic",
+      "source_note_zh": "全角色通用 世界/头目掉落外观图纸",
+      "source_note_ja": "全キャラ共通 ワールド/ボスドロップ外見図案"
     },
     {
       "schema_id": "all:weapon:eastern_promise_brown_betty",
@@ -4712,7 +5553,12 @@
           "item_id": "ID_Uncommon_LinseedOil",
           "required_qty": 1
         }
-      ]
+      ],
+      "name_zh": "东方盟约 - 褐贝蒂步枪",
+      "name_ja": "東方の盟約 - ブラウン・ベティ",
+      "source_note_en": "Shared world / boss drop cosmetic schematic",
+      "source_note_zh": "全角色通用 世界/头目掉落外观图纸",
+      "source_note_ja": "全キャラ共通 ワールド/ボスドロップ外見図案"
     },
     {
       "schema_id": "all:weapon:brute_femur_club",
@@ -4736,7 +5582,12 @@
           "item_id": "ID_Common_StalePiss",
           "required_qty": 10
         }
-      ]
+      ],
+      "name_zh": "巨兽股骨 - 木棒",
+      "name_ja": "ブルートの大腿骨 - クラブ",
+      "source_note_en": "Shared world / boss drop cosmetic schematic",
+      "source_note_zh": "全角色通用 世界/头目掉落外观图纸",
+      "source_note_ja": "全キャラ共通 ワールド/ボスドロップ外見図案"
     },
     {
       "schema_id": "all:weapon:crus_sacrilege_club",
@@ -4760,7 +5611,12 @@
           "item_id": "ID_Uncommon_IronFile",
           "required_qty": 1
         }
-      ]
+      ],
+      "name_zh": "亵渎胫骨 - 木棒",
+      "name_ja": "冒涜のすね骨 - クラブ",
+      "source_note_en": "Shared world / boss drop cosmetic schematic",
+      "source_note_zh": "全角色通用 世界/头目掉落外观图纸",
+      "source_note_ja": "全キャラ共通 ワールド/ボスドロップ外見図案"
     },
     {
       "schema_id": "all:weapon:femoral_sanctus_club",
@@ -4788,7 +5644,12 @@
           "item_id": "ID_Uncommon_LyeCrumble",
           "required_qty": 5
         }
-      ]
+      ],
+      "name_zh": "神圣股骨 - 木棒",
+      "name_ja": "聖なる大腿骨 - クラブ",
+      "source_note_en": "Shared world / boss drop cosmetic schematic",
+      "source_note_zh": "全角色通用 世界/头目掉落外观图纸",
+      "source_note_ja": "全キャラ共通 ワールド/ボスドロップ外見図案"
     },
     {
       "schema_id": "all:weapon:sindle_dagger",
@@ -4808,7 +5669,12 @@
           "item_id": "ID_Common_BoiledLeather",
           "required_qty": 1
         }
-      ]
+      ],
+      "name_zh": "辛德尔 - 匕首",
+      "name_ja": "シンドル - ダガー",
+      "source_note_en": "Shared world / boss drop cosmetic schematic",
+      "source_note_zh": "全角色通用 世界/头目掉落外观图纸",
+      "source_note_ja": "全キャラ共通 ワールド/ボスドロップ外見図案"
     },
     {
       "schema_id": "all:weapon:tenebris_dagger",
@@ -4828,7 +5694,12 @@
           "item_id": "ID_Common_Lard",
           "required_qty": 1
         }
-      ]
+      ],
+      "name_zh": "幽暗之刃 - 匕首",
+      "name_ja": "テネブリス - ダガー",
+      "source_note_en": "Shared world / boss drop cosmetic schematic",
+      "source_note_zh": "全角色通用 世界/头目掉落外观图纸",
+      "source_note_ja": "全キャラ共通 ワールド/ボスドロップ外見図案"
     },
     {
       "schema_id": "all:weapon:stag_dagger",
@@ -4848,7 +5719,12 @@
           "item_id": "ID_Uncommon_IronFile",
           "required_qty": 1
         }
-      ]
+      ],
+      "name_zh": "雄鹿 - 匕首",
+      "name_ja": "牡鹿 - ダガー",
+      "source_note_en": "Shared world / boss drop cosmetic schematic",
+      "source_note_zh": "全角色通用 世界/头目掉落外观图纸",
+      "source_note_ja": "全キャラ共通 ワールド/ボスドロップ外見図案"
     },
     {
       "schema_id": "all:weapon:dagger_01a",
@@ -4868,7 +5744,12 @@
           "item_id": "ID_Uncommon_IronFile",
           "required_qty": 1
         }
-      ]
+      ],
+      "name_zh": "耙犁 - 匕首",
+      "name_ja": "ハロー - ダガー",
+      "source_note_en": "Shared world / boss drop cosmetic schematic",
+      "source_note_zh": "全角色通用 世界/头目掉落外观图纸",
+      "source_note_ja": "全キャラ共通 ワールド/ボスドロップ外見図案"
     },
     {
       "schema_id": "all:weapon:golgotha_dagger",
@@ -4892,7 +5773,12 @@
           "item_id": "ID_Rare_Steelband",
           "required_qty": 2
         }
-      ]
+      ],
+      "name_zh": "各各他颅骨 - 匕首",
+      "name_ja": "ゴルゴタ - ダガー",
+      "source_note_en": "Shared world / boss drop cosmetic schematic",
+      "source_note_zh": "全角色通用 世界/头目掉落外观图纸",
+      "source_note_ja": "全キャラ共通 ワールド/ボスドロップ外見図案"
     },
     {
       "schema_id": "all:weapon:trident_dagger",
@@ -4912,7 +5798,12 @@
           "item_id": "ID_Rare_ColdIron",
           "required_qty": 3
         }
-      ]
+      ],
+      "name_zh": "三叉戟 - 匕首",
+      "name_ja": "トライデント - ダガー",
+      "source_note_en": "Shared world / boss drop cosmetic schematic",
+      "source_note_zh": "全角色通用 世界/头目掉落外观图纸",
+      "source_note_ja": "全キャラ共通 ワールド/ボスドロップ外見図案"
     },
     {
       "schema_id": "all:weapon:emperor_s_talon_dagger",
@@ -4932,7 +5823,12 @@
           "item_id": "ID_Rare_ColdIron",
           "required_qty": 3
         }
-      ]
+      ],
+      "name_zh": "帝皇利爪 - 匕首",
+      "name_ja": "皇帝の鉤爪 - ダガー",
+      "source_note_en": "Shared world / boss drop cosmetic schematic",
+      "source_note_zh": "全角色通用 世界/头目掉落外观图纸",
+      "source_note_ja": "全キャラ共通 ワールド/ボスドロップ外見図案"
     },
     {
       "schema_id": "all:weapon:dagger_07a",
@@ -4960,7 +5856,12 @@
           "item_id": "ID_Uncommon_TentPeg",
           "required_qty": 3
         }
-      ]
+      ],
+      "name_zh": "阿兹拉尔撬锁刃 - 匕首",
+      "name_ja": "アズラエルのピック - ダガー",
+      "source_note_en": "Shared world / boss drop cosmetic schematic",
+      "source_note_zh": "全角色通用 世界/头目掉落外观图纸",
+      "source_note_ja": "全キャラ共通 ワールド/ボスドロップ外見図案"
     },
     {
       "schema_id": "all:weapon:dagger_04a",
@@ -4984,7 +5885,12 @@
           "item_id": "ID_Rare_Steelband",
           "required_qty": 4
         }
-      ]
+      ],
+      "name_zh": "慈悲短剑 - 匕首",
+      "name_ja": "ミゼリコルデ - ダガー",
+      "source_note_en": "Shared world / boss drop cosmetic schematic",
+      "source_note_zh": "全角色通用 世界/头目掉落外观图纸",
+      "source_note_ja": "全キャラ共通 ワールド/ボスドロップ外見図案"
     },
     {
       "schema_id": "all:weapon:hermit_halberd",
@@ -5012,7 +5918,12 @@
           "item_id": "ID_Common_ThickBranch",
           "required_qty": 4
         }
-      ]
+      ],
+      "name_zh": "隐修者 - 戟",
+      "name_ja": "隠遁者 - ハルバード",
+      "source_note_en": "Shared world / boss drop cosmetic schematic",
+      "source_note_zh": "全角色通用 世界/头目掉落外观图纸",
+      "source_note_ja": "全キャラ共通 ワールド/ボスドロップ外見図案"
     },
     {
       "schema_id": "all:weapon:noble_halberd",
@@ -5044,7 +5955,12 @@
           "item_id": "ID_Rare_NacreButton",
           "required_qty": 6
         }
-      ]
+      ],
+      "name_zh": "贵族 - 戟",
+      "name_ja": "貴族 - ハルバード",
+      "source_note_en": "Shared world / boss drop cosmetic schematic",
+      "source_note_zh": "全角色通用 世界/头目掉落外观图纸",
+      "source_note_ja": "全キャラ共通 ワールド/ボスドロップ外見図案"
     },
     {
       "schema_id": "all:weapon:longboy_01b",
@@ -5064,7 +5980,12 @@
           "item_id": "ID_Common_OrangeClay",
           "required_qty": 2
         }
-      ]
+      ],
+      "name_zh": "天佑 - 长管手枪",
+      "name_ja": "プロヴィデンス - ロングボーイ",
+      "source_note_en": "Shared world / boss drop cosmetic schematic",
+      "source_note_zh": "全角色通用 世界/头目掉落外观图纸",
+      "source_note_ja": "全キャラ共通 ワールド/ボスドロップ外見図案"
     },
     {
       "schema_id": "all:weapon:longboy_01d",
@@ -5088,7 +6009,12 @@
           "item_id": "ID_Herb_01_Lavender",
           "required_qty": 8
         }
-      ]
+      ],
+      "name_zh": "美景宫 - 长管手枪",
+      "name_ja": "ベルヴュー - ロングボーイ",
+      "source_note_en": "Shared world / boss drop cosmetic schematic",
+      "source_note_zh": "全角色通用 世界/头目掉落外观图纸",
+      "source_note_ja": "全キャラ共通 ワールド/ボスドロップ外見図案"
     },
     {
       "schema_id": "all:weapon:bacchus_wand_longboy",
@@ -5120,7 +6046,12 @@
           "item_id": "ID_HipBag_Common01",
           "required_qty": 1
         }
-      ]
+      ],
+      "name_zh": "酒神魔杖 - 长管手枪",
+      "name_ja": "バッカスの杖 - ロングボーイ",
+      "source_note_en": "Shared world / boss drop cosmetic schematic",
+      "source_note_zh": "全角色通用 世界/头目掉落外观图纸",
+      "source_note_ja": "全キャラ共通 ワールド/ボスドロップ外見図案"
     },
     {
       "schema_id": "all:weapon:ascensio_longsword",
@@ -5144,7 +6075,12 @@
           "item_id": "ID_Uncommon_IronFile",
           "required_qty": 1
         }
-      ]
+      ],
+      "name_zh": "升天 - 长剑",
+      "name_ja": "アセンシオ - ロングソード",
+      "source_note_en": "Shared world / boss drop cosmetic schematic",
+      "source_note_zh": "全角色通用 世界/头目掉落外观图纸",
+      "source_note_ja": "全キャラ共通 ワールド/ボスドロップ外見図案"
     },
     {
       "schema_id": "all:weapon:longsword_01a",
@@ -5172,7 +6108,12 @@
           "item_id": "ID_Rare_Blacksand",
           "required_qty": 1
         }
-      ]
+      ],
+      "name_zh": "帝皇之吻 - 长剑",
+      "name_ja": "皇帝の口づけ - ロングソード",
+      "source_note_en": "Shared world / boss drop cosmetic schematic",
+      "source_note_zh": "全角色通用 世界/头目掉落外观图纸",
+      "source_note_ja": "全キャラ共通 ワールド/ボスドロップ外見図案"
     },
     {
       "schema_id": "all:weapon:old_iron_longsword",
@@ -5200,7 +6141,12 @@
           "item_id": "ID_Common_BogIron",
           "required_qty": 10
         }
-      ]
+      ],
+      "name_zh": "古旧老铁 - 长剑",
+      "name_ja": "古鉄 - ロングソード",
+      "source_note_en": "Shared world / boss drop cosmetic schematic",
+      "source_note_zh": "全角色通用 世界/头目掉落外观图纸",
+      "source_note_ja": "全キャラ共通 ワールド/ボスドロップ外見図案"
     },
     {
       "schema_id": "all:weapon:longsword_02a",
@@ -5228,7 +6174,12 @@
           "item_id": "ID_Rare_ColdIron",
           "required_qty": 10
         }
-      ]
+      ],
+      "name_zh": "赦罪 - 长剑",
+      "name_ja": "免罪 - ロングソード",
+      "source_note_en": "Shared world / boss drop cosmetic schematic",
+      "source_note_zh": "全角色通用 世界/头目掉落外观图纸",
+      "source_note_ja": "全キャラ共通 ワールド/ボスドロップ外見図案"
     },
     {
       "schema_id": "all:weapon:bavarian_standard_louisville",
@@ -5252,7 +6203,12 @@
           "item_id": "ID_Uncommon_IndigoFlakes",
           "required_qty": 1
         }
-      ]
+      ],
+      "name_zh": "巴伐利亚军旗 - 路易维尔步枪",
+      "name_ja": "バイエルン軍旗 - ルイビル",
+      "source_note_en": "Shared world / boss drop cosmetic schematic",
+      "source_note_zh": "全角色通用 世界/头目掉落外观图纸",
+      "source_note_ja": "全キャラ共通 ワールド/ボスドロップ外見図案"
     },
     {
       "schema_id": "all:weapon:blenheim_standard_louisville",
@@ -5272,7 +6228,12 @@
           "item_id": "ID_Common_BerryPaste",
           "required_qty": 8
         }
-      ]
+      ],
+      "name_zh": "布伦海姆军旗 - 路易维尔步枪",
+      "name_ja": "ブレナム軍旗 - ルイビル",
+      "source_note_en": "Shared world / boss drop cosmetic schematic",
+      "source_note_zh": "全角色通用 世界/头目掉落外观图纸",
+      "source_note_ja": "全キャラ共通 ワールド/ボスドロップ外見図案"
     },
     {
       "schema_id": "all:weapon:wrapped_prussian_standard_louisville",
@@ -5288,7 +6249,12 @@
           "item_id": "ID_Rare_RefinedTobacco",
           "required_qty": 3
         }
-      ]
+      ],
+      "name_zh": "缠绕普鲁士军旗 - 路易维尔步枪",
+      "name_ja": "巻かれたプロイセン軍旗 - ルイビル",
+      "source_note_en": "Shared world / boss drop cosmetic schematic",
+      "source_note_zh": "全角色通用 世界/头目掉落外观图纸",
+      "source_note_ja": "全キャラ共通 ワールド/ボスドロップ外見図案"
     },
     {
       "schema_id": "all:weapon:wrapped_st_george_s_standard_louisville",
@@ -5308,7 +6274,12 @@
           "item_id": "ID_Uncommon_TarnishedSpoon",
           "required_qty": 1
         }
-      ]
+      ],
+      "name_zh": "缠绕圣乔治军旗 - 路易维尔步枪",
+      "name_ja": "巻かれた聖ジョージ軍旗 - ルイビル",
+      "source_note_en": "Shared world / boss drop cosmetic schematic",
+      "source_note_zh": "全角色通用 世界/头目掉落外观图纸",
+      "source_note_ja": "全キャラ共通 ワールド/ボスドロップ外見図案"
     },
     {
       "schema_id": "all:weapon:wrapped_union_jack_louisville",
@@ -5328,7 +6299,12 @@
           "item_id": "ID_Common_FilthyBritches",
           "required_qty": 5
         }
-      ]
+      ],
+      "name_zh": "缠绕米字旗 - 路易维尔步枪",
+      "name_ja": "巻かれたユニオン・ジャック - ルイビル",
+      "source_note_en": "Shared world / boss drop cosmetic schematic",
+      "source_note_zh": "全角色通用 世界/头目掉落外观图纸",
+      "source_note_ja": "全キャラ共通 ワールド/ボスドロップ外見図案"
     },
     {
       "schema_id": "all:weapon:prussian_standard_louisville",
@@ -5348,7 +6324,12 @@
           "item_id": "ID_Uncommon_LeatherBoots",
           "required_qty": 1
         }
-      ]
+      ],
+      "name_zh": "普鲁士军旗 - 路易维尔步枪",
+      "name_ja": "プロイセン軍旗 - ルイビル",
+      "source_note_en": "Shared world / boss drop cosmetic schematic",
+      "source_note_zh": "全角色通用 世界/头目掉落外观图纸",
+      "source_note_ja": "全キャラ共通 ワールド/ボスドロップ外見図案"
     },
     {
       "schema_id": "all:weapon:peninsular_campaign_banner_louisville",
@@ -5364,7 +6345,12 @@
           "item_id": "ID_Rare_OrnateCushion",
           "required_qty": 1
         }
-      ]
+      ],
+      "name_zh": "半岛战役军旗 - 路易维尔步枪",
+      "name_ja": "半島戦役旗 - ルイビル",
+      "source_note_en": "Shared world / boss drop cosmetic schematic",
+      "source_note_zh": "全角色通用 世界/头目掉落外观图纸",
+      "source_note_ja": "全キャラ共通 ワールド/ボスドロップ外見図案"
     },
     {
       "schema_id": "all:weapon:wrapped_tricolour_louisville",
@@ -5384,7 +6370,12 @@
           "item_id": "ID_Uncommon_IndigoFlakes",
           "required_qty": 1
         }
-      ]
+      ],
+      "name_zh": "缠绕三色旗 - 路易维尔步枪",
+      "name_ja": "巻かれた三色旗 - ルイビル",
+      "source_note_en": "Shared world / boss drop cosmetic schematic",
+      "source_note_zh": "全角色通用 世界/头目掉落外观图纸",
+      "source_note_ja": "全キャラ共通 ワールド/ボスドロップ外見図案"
     },
     {
       "schema_id": "all:weapon:italian_standard_louisville",
@@ -5408,7 +6399,12 @@
           "item_id": "ID_Uncommon_IndigoFlakes",
           "required_qty": 1
         }
-      ]
+      ],
+      "name_zh": "意大利军旗 - 路易维尔步枪",
+      "name_ja": "イタリア軍旗 - ルイビル",
+      "source_note_en": "Shared world / boss drop cosmetic schematic",
+      "source_note_zh": "全角色通用 世界/头目掉落外观图纸",
+      "source_note_ja": "全キャラ共通 ワールド/ボスドロップ外見図案"
     },
     {
       "schema_id": "all:weapon:venatore_mace",
@@ -5428,7 +6424,12 @@
           "item_id": "ID_Rare_ColdIron",
           "required_qty": 3
         }
-      ]
+      ],
+      "name_zh": "猎手 - 钉头锤",
+      "name_ja": "ヴェナトーレ - メイス",
+      "source_note_en": "Shared world / boss drop cosmetic schematic",
+      "source_note_zh": "全角色通用 世界/头目掉落外观图纸",
+      "source_note_ja": "全キャラ共通 ワールド/ボスドロップ外見図案"
     },
     {
       "schema_id": "all:weapon:mace_04a",
@@ -5452,7 +6453,12 @@
           "item_id": "ID_Rare_Smokesilver",
           "required_qty": 4
         }
-      ]
+      ],
+      "name_zh": "沉默唱诗班 - 钉头锤",
+      "name_ja": "沈黙の聖歌隊 - メイス",
+      "source_note_en": "Shared world / boss drop cosmetic schematic",
+      "source_note_zh": "全角色通用 世界/头目掉落外观图纸",
+      "source_note_ja": "全キャラ共通 ワールド/ボスドロップ外見図案"
     },
     {
       "schema_id": "all:weapon:austerlitz_mace",
@@ -5476,7 +6482,12 @@
           "item_id": "ID_Epic_FancySilverPlaque",
           "required_qty": 2
         }
-      ]
+      ],
+      "name_zh": "奥斯特里茨 - 钉头锤",
+      "name_ja": "アウステルリッツ - メイス",
+      "source_note_en": "Shared world / boss drop cosmetic schematic",
+      "source_note_zh": "全角色通用 世界/头目掉落外观图纸",
+      "source_note_ja": "全キャラ共通 ワールド/ボスドロップ外見図案"
     },
     {
       "schema_id": "all:weapon:loup_rapier",
@@ -5496,7 +6507,12 @@
           "item_id": "ID_Rare_Blacksand",
           "required_qty": 1
         }
-      ]
+      ],
+      "name_zh": "恶狼 - 刺剑",
+      "name_ja": "ルー - レイピア",
+      "source_note_en": "Shared world / boss drop cosmetic schematic",
+      "source_note_zh": "全角色通用 世界/头目掉落外观图纸",
+      "source_note_ja": "全キャラ共通 ワールド/ボスドロップ外見図案"
     },
     {
       "schema_id": "all:weapon:basilisk_rapier",
@@ -5516,7 +6532,12 @@
           "item_id": "ID_Epic_Serpentstone",
           "required_qty": 1
         }
-      ]
+      ],
+      "name_zh": "蛇怪 - 刺剑",
+      "name_ja": "バジリスク - レイピア",
+      "source_note_en": "Shared world / boss drop cosmetic schematic",
+      "source_note_zh": "全角色通用 世界/头目掉落外观图纸",
+      "source_note_ja": "全キャラ共通 ワールド/ボスドロップ外見図案"
     },
     {
       "schema_id": "all:weapon:shashka_sabre",
@@ -5536,7 +6557,12 @@
           "item_id": "ID_Uncommon_RedOchre",
           "required_qty": 3
         }
-      ]
+      ],
+      "name_zh": "恰什卡马刀 - 军刀",
+      "name_ja": "シャシュカ - サーベル",
+      "source_note_en": "Shared world / boss drop cosmetic schematic",
+      "source_note_zh": "全角色通用 世界/头目掉落外观图纸",
+      "source_note_ja": "全キャラ共通 ワールド/ボスドロップ外見図案"
     },
     {
       "schema_id": "all:weapon:tarsus_sabre",
@@ -5560,7 +6586,12 @@
           "item_id": "ID_Rare_Smokesilver",
           "required_qty": 3
         }
-      ]
+      ],
+      "name_zh": "大数城 - 军刀",
+      "name_ja": "タルスス - サーベル",
+      "source_note_en": "Shared world / boss drop cosmetic schematic",
+      "source_note_zh": "全角色通用 世界/头目掉落外观图纸",
+      "source_note_ja": "全キャラ共通 ワールド/ボスドロップ外見図案"
     },
     {
       "schema_id": "all:weapon:snub_uncommon_greendragon",
@@ -5580,7 +6611,12 @@
           "item_id": "ID_Common_AshSolution",
           "required_qty": 4
         }
-      ]
+      ],
+      "name_zh": "绿龙 - 短管手枪",
+      "name_ja": "グリーンドラゴン - スナブ",
+      "source_note_en": "Shared world / boss drop cosmetic schematic",
+      "source_note_zh": "全角色通用 世界/头目掉落外观图纸",
+      "source_note_ja": "全キャラ共通 ワールド/ボスドロップ外見図案"
     },
     {
       "schema_id": "all:weapon:snub_rare_thethorn",
@@ -5600,7 +6636,12 @@
           "item_id": "ID_Common_Chalkstone",
           "required_qty": 1
         }
-      ]
+      ],
+      "name_zh": "荆棘 - 短管手枪",
+      "name_ja": "ソーン - スナブ",
+      "source_note_en": "Shared world / boss drop cosmetic schematic",
+      "source_note_zh": "全角色通用 世界/头目掉落外观图纸",
+      "source_note_ja": "全キャラ共通 ワールド/ボスドロップ外見図案"
     },
     {
       "schema_id": "all:weapon:snub_epic_reddragon",
@@ -5620,7 +6661,12 @@
           "item_id": "ID_Uncommon_LyeCrumble",
           "required_qty": 4
         }
-      ]
+      ],
+      "name_zh": "赤龙 - 短管手枪",
+      "name_ja": "レッドドラゴン - スナブ",
+      "source_note_en": "Shared world / boss drop cosmetic schematic",
+      "source_note_zh": "全角色通用 世界/头目掉落外观图纸",
+      "source_note_ja": "全キャラ共通 ワールド/ボスドロップ外見図案"
     },
     {
       "schema_id": "all:weapon:danse_macabre_snub",
@@ -5648,7 +6694,12 @@
           "item_id": "ID_Common_Chalkstone",
           "required_qty": 5
         }
-      ]
+      ],
+      "name_zh": "骷髅之舞 - 短管手枪",
+      "name_ja": "死の舞踏 - スナブ",
+      "source_note_en": "Shared world / boss drop cosmetic schematic",
+      "source_note_zh": "全角色通用 世界/头目掉落外观图纸",
+      "source_note_ja": "全キャラ共通 ワールド/ボスドロップ外見図案"
     },
     {
       "schema_id": "all:weapon:snub_legendary_deathsfinalflight",
@@ -5672,7 +6723,12 @@
           "item_id": "ID_Uncommon_LyeCrumble",
           "required_qty": 4
         }
-      ]
+      ],
+      "name_zh": "死神终翔 - 短管手枪",
+      "name_ja": "死神の最後の飛翔 - スナブ",
+      "source_note_en": "Shared world / boss drop cosmetic schematic",
+      "source_note_zh": "全角色通用 世界/头目掉落外观图纸",
+      "source_note_ja": "全キャラ共通 ワールド/ボスドロップ外見図案"
     },
     {
       "schema_id": "all:weapon:partisan_spear",
@@ -5700,7 +6756,12 @@
           "item_id": "ID_Rare_Blacksand",
           "required_qty": 2
         }
-      ]
+      ],
+      "name_zh": "阔头长戟 - 长矛",
+      "name_ja": "パルチザン - スピア",
+      "source_note_en": "Shared world / boss drop cosmetic schematic",
+      "source_note_zh": "全角色通用 世界/头目掉落外观图纸",
+      "source_note_ja": "全キャラ共通 ワールド/ボスドロップ外見図案"
     },
     {
       "schema_id": "all:weapon:peasant_s_burden_spear",
@@ -5724,7 +6785,12 @@
           "item_id": "ID_Common_ImpeccableTwine",
           "required_qty": 1
         }
-      ]
+      ],
+      "name_zh": "农夫重担 - 长矛",
+      "name_ja": "農民の重荷 - スピア",
+      "source_note_en": "Shared world / boss drop cosmetic schematic",
+      "source_note_zh": "全角色通用 世界/头目掉落外观图纸",
+      "source_note_ja": "全キャラ共通 ワールド/ボスドロップ外見図案"
     },
     {
       "schema_id": "all:weapon:hybernia_spear",
@@ -5744,7 +6810,12 @@
           "item_id": "ID_Uncommon_DistilledWater",
           "required_qty": 20
         }
-      ]
+      ],
+      "name_zh": "希伯尼亚 - 长矛",
+      "name_ja": "ヒベルニア - スピア",
+      "source_note_en": "Shared world / boss drop cosmetic schematic",
+      "source_note_zh": "全角色通用 世界/头目掉落外观图纸",
+      "source_note_ja": "全キャラ共通 ワールド/ボスドロップ外見図案"
     },
     {
       "schema_id": "all:weapon:spear_03a",
@@ -5772,7 +6843,12 @@
           "item_id": "ID_Uncommon_LyeCrumble",
           "required_qty": 5
         }
-      ]
+      ],
+      "name_zh": "劝诫之矛 - 长矛",
+      "name_ja": "勧告の槍 - スピア",
+      "source_note_en": "Shared world / boss drop cosmetic schematic",
+      "source_note_zh": "全角色通用 世界/头目掉落外观图纸",
+      "source_note_ja": "全キャラ共通 ワールド/ボスドロップ外見図案"
     },
     {
       "schema_id": "all:weapon:solstice_vepr",
@@ -5800,7 +6876,12 @@
           "item_id": "ID_Uncommon_LinseedOil",
           "required_qty": 4
         }
-      ]
+      ],
+      "name_zh": "至日 - 野猪步枪",
+      "name_ja": "ソルスティス - ヴェプル",
+      "source_note_en": "Shared world / boss drop cosmetic schematic",
+      "source_note_zh": "全角色通用 世界/头目掉落外观图纸",
+      "source_note_ja": "全キャラ共通 ワールド/ボスドロップ外見図案"
     },
     {
       "schema_id": "all:weapon:frey_war_axe",
@@ -5824,7 +6905,12 @@
           "item_id": "ID_Common_BoneChar",
           "required_qty": 7
         }
-      ]
+      ],
+      "name_zh": "弗雷 - 战斧",
+      "name_ja": "フレイ - ウォーアックス",
+      "source_note_en": "Shared world / boss drop cosmetic schematic",
+      "source_note_zh": "全角色通用 世界/头目掉落外观图纸",
+      "source_note_ja": "全キャラ共通 ワールド/ボスドロップ外見図案"
     },
     {
       "schema_id": "all:weapon:sacrament_war_axe",
@@ -5856,7 +6942,12 @@
           "item_id": "ID_Common_RustedKeyring",
           "required_qty": 1
         }
-      ]
+      ],
+      "name_zh": "圣礼 - 战斧",
+      "name_ja": "サクラメント - ウォーアックス",
+      "source_note_en": "Shared world / boss drop cosmetic schematic",
+      "source_note_zh": "全角色通用 世界/头目掉落外观图纸",
+      "source_note_ja": "全キャラ共通 ワールド/ボスドロップ外見図案"
     },
     {
       "schema_id": "all:weapon:friedrich_zweihander",
@@ -5884,7 +6975,12 @@
           "item_id": "ID_Uncommon_PewterBowl",
           "required_qty": 2
         }
-      ]
+      ],
+      "name_zh": "腓特烈 - 双手巨剑",
+      "name_ja": "フリードリヒ - ツヴァイヘンダー",
+      "source_note_en": "Shared world / boss drop cosmetic schematic",
+      "source_note_zh": "全角色通用 世界/头目掉落外观图纸",
+      "source_note_ja": "全キャラ共通 ワールド/ボスドロップ外見図案"
     },
     {
       "schema_id": "all:weapon:corollium_zweihander",
@@ -5912,7 +7008,12 @@
           "item_id": "ID_Uncommon_GrapeMust",
           "required_qty": 4
         }
-      ]
+      ],
+      "name_zh": "花冠巨剑 - 双手巨剑",
+      "name_ja": "コロリウム - ツヴァイヘンダー",
+      "source_note_en": "Shared world / boss drop cosmetic schematic",
+      "source_note_zh": "全角色通用 世界/头目掉落外观图纸",
+      "source_note_ja": "全キャラ共通 ワールド/ボスドロップ外見図案"
     }
   ]
 }

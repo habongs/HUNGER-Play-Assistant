@@ -11,7 +11,7 @@
 //!   4. Wide `±94°` panorama lattice vote (`4–5` simultaneous cardinals) with sub-pixel linear column
 //!      interpolation and 3-point parabolic `0.05°` peak refinement.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 
 use pa_compositor::canvas::{NativeCanvas, Rgba};
 
@@ -70,17 +70,22 @@ pub fn heading_to_cardinal_ko(deg: f32) -> &'static str {
 
 /// Fast `O(W * H)` integral-image `max(0, boxFilter(2x2) - boxFilter(9x9))` high-pass filter.
 /// Matches template and live-strip spatial frequency bands while stripping residual vignette/cloud glow.
-fn box_highpass_2_9(src: &[f32], w: usize, h: usize, dst: &mut [f32]) {
+fn box_highpass_2_9_into(src: &[f32], w: usize, h: usize, integ: &mut Vec<f64>, dst: &mut [f32]) {
     if w == 0 || h == 0 || src.len() < w * h || dst.len() < w * h {
         return;
     }
     let stride = w + 1;
-    let mut integ = vec![0.0f64; (h + 1) * stride];
+    let needed = (h + 1) * stride;
+    if integ.len() < needed {
+        integ.resize(needed, 0.0);
+    }
+    integ[..stride].fill(0.0);
     for y in 0..h {
         let mut row_acc = 0.0f64;
         let s_off = y * w;
         let i_prev = y * stride;
         let i_cur = (y + 1) * stride;
+        integ[i_cur] = 0.0;
         for x in 0..w {
             row_acc += src[s_off + x] as f64;
             integ[i_cur + x + 1] = integ[i_prev + x + 1] + row_acc;
@@ -111,17 +116,37 @@ fn box_highpass_2_9(src: &[f32], w: usize, h: usize, dst: &mut [f32]) {
     }
 }
 
-/// Continuous area-box downsampler for single-channel `f32` ridge maps (`1.0x -> 0.5x`).
-fn resize_f32_area(src: &[f32], sw: usize, sh: usize, dw: usize, dh: usize) -> Vec<f32> {
+fn box_highpass_2_9(src: &[f32], w: usize, h: usize, dst: &mut [f32]) {
+    let mut integ = Vec::new();
+    box_highpass_2_9_into(src, w, h, &mut integ, dst);
+}
+
+/// Continuous area-box downsampler for single-channel `f32` ridge maps (`1.0x -> 0.5x`), reusing scratch buffers.
+#[allow(clippy::too_many_arguments)]
+fn resize_f32_area_into(
+    src: &[f32],
+    sw: usize,
+    sh: usize,
+    dw: usize,
+    dh: usize,
+    x_spans: &mut Vec<(usize, usize, f32, f32)>,
+    hbuf: &mut Vec<f32>,
+    dst: &mut Vec<f32>,
+) {
+    dst.resize(dw * dh, 0.0);
     if sw == 0 || sh == 0 || dw == 0 || dh == 0 || src.len() < sw * sh {
-        return vec![0.0f32; dw * dh];
+        dst.fill(0.0);
+        return;
     }
     let scale_x = sw as f32 / (dw as f32);
     let scale_y = sh as f32 / (dh as f32);
     let inv_sx = 1.0 / scale_x.max(1e-4);
     let inv_sy = 1.0 / scale_y.max(1e-4);
 
-    let mut x_spans: Vec<(usize, usize, f32, f32)> = Vec::with_capacity(dw);
+    x_spans.clear();
+    if x_spans.capacity() < dw {
+        x_spans.reserve(dw - x_spans.capacity());
+    }
     for dx in 0..dw {
         let fx0 = dx as f32 * scale_x;
         let fx1 = ((dx + 1) as f32 * scale_x).min(sw as f32);
@@ -140,7 +165,10 @@ fn resize_f32_area(src: &[f32], sw: usize, sh: usize, dw: usize, dh: usize) -> V
         x_spans.push((ix0, ix1, w0, w1));
     }
 
-    let mut hbuf = vec![0.0f32; sh * dw];
+    let h_needed = sh * dw;
+    if hbuf.len() < h_needed {
+        hbuf.resize(h_needed, 0.0);
+    }
     for sy in 0..sh {
         let srow = &src[sy * sw..(sy + 1) * sw];
         let drow = &mut hbuf[sy * dw..(sy + 1) * dw];
@@ -157,7 +185,6 @@ fn resize_f32_area(src: &[f32], sw: usize, sh: usize, dw: usize, dh: usize) -> V
         }
     }
 
-    let mut dst = vec![0.0f32; dw * dh];
     for dy in 0..dh {
         let fy0 = dy as f32 * scale_y;
         let fy1 = ((dy + 1) as f32 * scale_y).min(sh as f32);
@@ -178,6 +205,13 @@ fn resize_f32_area(src: &[f32], sw: usize, sh: usize, dw: usize, dh: usize) -> V
             }
         }
     }
+}
+
+fn resize_f32_area(src: &[f32], sw: usize, sh: usize, dw: usize, dh: usize) -> Vec<f32> {
+    let mut x_spans = Vec::new();
+    let mut hbuf = Vec::new();
+    let mut dst = Vec::new();
+    resize_f32_area_into(src, sw, sh, dw, dh, &mut x_spans, &mut hbuf, &mut dst);
     dst
 }
 
@@ -186,10 +220,24 @@ fn resize_f32_area(src: &[f32], sw: usize, sh: usize, dw: usize, dh: usize) -> V
 /// - Slanted horizon / roof / foliage-to-sky step edge (`30 -> 235`) -> `0.0`
 /// - Dark tree branch silhouette against bright sky (`235 -> 30 -> 235`) -> `0.0`
 /// - Outlined or dark-backed silver-white compass strokes (`1..8px` wide) -> preserved cleanly!
-fn extract_outlined_stroke_ridge(band_bgr: &[u8], w: usize, h: usize, s_factor: f32) -> Vec<f32> {
+fn extract_outlined_stroke_ridge_into(
+    band_bgr: &[u8],
+    w: usize,
+    h: usize,
+    s_factor: f32,
+    neutral: &mut Vec<f32>,
+    cmin_buf: &mut Vec<f32>,
+    out: &mut Vec<f32>,
+) {
     let n = w * h;
-    let mut neutral = vec![0.0f32; n];
-    let mut cmin_buf = vec![0.0f32; n];
+    if neutral.len() < n {
+        neutral.resize(n, 0.0);
+    }
+    if cmin_buf.len() < n {
+        cmin_buf.resize(n, 0.0);
+    }
+    out.resize(n, 0.0);
+    out.fill(0.0);
     for i in 0..n {
         let o = i * 3;
         let b = band_bgr[o] as f32;
@@ -214,10 +262,16 @@ fn extract_outlined_stroke_ridge(band_bgr: &[u8], w: usize, h: usize, s_factor: 
         buf[cy * (wi as usize) + cx]
     }
 
-    let mut out = vec![0.0f32; n];
-    for y in 0..hi {
-        for x in 0..wi {
-            let idx = (y as usize) * w + (x as usize);
+    let d3u = d3 as usize;
+    let d2u = d2 as usize;
+    let d1u = d1 as usize;
+    let s1 = w * d1u;
+    let s2 = w * d2u;
+    let s3 = w * d3u;
+    for y in 0..h {
+        let interior_y = y >= d3u && y + d3u < h;
+        for x in 0..w {
+            let idx = y * w + x;
             let cm = cmin_buf[idx];
             if cm <= 115.0 {
                 continue;
@@ -226,37 +280,78 @@ fn extract_outlined_stroke_ridge(band_bgr: &[u8], w: usize, h: usize, s_factor: 
             if c <= 95.0 {
                 continue;
             }
-            let l_min = at(&neutral, wi, hi, x - d1, y)
-                .min(at(&neutral, wi, hi, x - d2, y))
-                .min(at(&neutral, wi, hi, x - d3, y));
-            let r_min = at(&neutral, wi, hi, x + d1, y)
-                .min(at(&neutral, wi, hi, x + d2, y))
-                .min(at(&neutral, wi, hi, x + d3, y));
-            let h_ridge = (c - l_min).min(c - r_min);
+            let ridge = if interior_y && x >= d3u && x + d3u < w {
+                let l_min = neutral[idx - d1u]
+                    .min(neutral[idx - d2u])
+                    .min(neutral[idx - d3u]);
+                let r_min = neutral[idx + d1u]
+                    .min(neutral[idx + d2u])
+                    .min(neutral[idx + d3u]);
+                let h_ridge = (c - l_min).min(c - r_min);
 
-            let u_min = at(&neutral, wi, hi, x, y - d1)
-                .min(at(&neutral, wi, hi, x, y - d2))
-                .min(at(&neutral, wi, hi, x, y - d3));
-            let b_min = at(&neutral, wi, hi, x, y + d1)
-                .min(at(&neutral, wi, hi, x, y + d2))
-                .min(at(&neutral, wi, hi, x, y + d3));
-            let v_ridge = (c - u_min).min(c - b_min);
+                let u_min = neutral[idx - s1]
+                    .min(neutral[idx - s2])
+                    .min(neutral[idx - s3]);
+                let b_min = neutral[idx + s1]
+                    .min(neutral[idx + s2])
+                    .min(neutral[idx + s3]);
+                let v_ridge = (c - u_min).min(c - b_min);
 
-            let ul_min = at(&neutral, wi, hi, x - d1, y - d1).min(at(&neutral, wi, hi, x - d2, y - d2));
-            let br_min = at(&neutral, wi, hi, x + d1, y + d1).min(at(&neutral, wi, hi, x + d2, y + d2));
-            let diag1 = (c - ul_min).min(c - br_min);
+                let ul_min = neutral[idx - s1 - d1u].min(neutral[idx - s2 - d2u]);
+                let br_min = neutral[idx + s1 + d1u].min(neutral[idx + s2 + d2u]);
+                let diag1 = (c - ul_min).min(c - br_min);
 
-            let ur_min = at(&neutral, wi, hi, x + d1, y - d1).min(at(&neutral, wi, hi, x + d2, y - d2));
-            let bl_min = at(&neutral, wi, hi, x - d1, y + d1).min(at(&neutral, wi, hi, x - d2, y + d2));
-            let diag2 = (c - ur_min).min(c - bl_min);
+                let ur_min = neutral[idx - s1 + d1u].min(neutral[idx - s2 + d2u]);
+                let bl_min = neutral[idx + s1 - d1u].min(neutral[idx + s2 - d2u]);
+                let diag2 = (c - ur_min).min(c - bl_min);
 
-            let ridge = h_ridge.max(v_ridge).max(diag1).max(diag2);
+                h_ridge.max(v_ridge).max(diag1).max(diag2)
+            } else {
+                let xi = x as isize;
+                let yi = y as isize;
+                let l_min = at(neutral, wi, hi, xi - d1, yi)
+                    .min(at(neutral, wi, hi, xi - d2, yi))
+                    .min(at(neutral, wi, hi, xi - d3, yi));
+                let r_min = at(neutral, wi, hi, xi + d1, yi)
+                    .min(at(neutral, wi, hi, xi + d2, yi))
+                    .min(at(neutral, wi, hi, xi + d3, yi));
+                let h_ridge = (c - l_min).min(c - r_min);
+
+                let u_min = at(neutral, wi, hi, xi, yi - d1)
+                    .min(at(neutral, wi, hi, xi, yi - d2))
+                    .min(at(neutral, wi, hi, xi, yi - d3));
+                let b_min = at(neutral, wi, hi, xi, yi + d1)
+                    .min(at(neutral, wi, hi, xi, yi + d2))
+                    .min(at(neutral, wi, hi, xi, yi + d3));
+                let v_ridge = (c - u_min).min(c - b_min);
+
+                let ul_min = at(neutral, wi, hi, xi - d1, yi - d1)
+                    .min(at(neutral, wi, hi, xi - d2, yi - d2));
+                let br_min = at(neutral, wi, hi, xi + d1, yi + d1)
+                    .min(at(neutral, wi, hi, xi + d2, yi + d2));
+                let diag1 = (c - ul_min).min(c - br_min);
+
+                let ur_min = at(neutral, wi, hi, xi + d1, yi - d1)
+                    .min(at(neutral, wi, hi, xi + d2, yi - d2));
+                let bl_min = at(neutral, wi, hi, xi - d1, yi + d1)
+                    .min(at(neutral, wi, hi, xi - d2, yi + d2));
+                let diag2 = (c - ur_min).min(c - bl_min);
+
+                h_ridge.max(v_ridge).max(diag1).max(diag2)
+            };
             if ridge > 0.0 {
                 let gate = ((cm - 115.0) * (1.0 / 60.0)).clamp(0.0, 1.0);
                 out[idx] = ridge.min(95.0) * gate;
             }
         }
     }
+}
+
+fn extract_outlined_stroke_ridge(band_bgr: &[u8], w: usize, h: usize, s_factor: f32) -> Vec<f32> {
+    let mut neutral = Vec::new();
+    let mut cmin_buf = Vec::new();
+    let mut out = Vec::new();
+    extract_outlined_stroke_ridge_into(band_bgr, w, h, s_factor, &mut neutral, &mut cmin_buf, &mut out);
     out
 }
 
@@ -383,56 +478,150 @@ fn build_dual_packed_glyph_bank(
     packed
 }
 
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2,fma")]
+unsafe fn dot16_glyph_window_avx2(
+    feat_img: &[f32],
+    base_off: usize,
+    target_w: usize,
+    packed_glyphs: &[[f32; 16]],
+) -> [f32; 16] {
+    use core::arch::x86_64::{
+        _mm256_fmadd_ps, _mm256_loadu_ps, _mm256_set1_ps, _mm256_setzero_ps, _mm256_storeu_ps,
+    };
+    let mut acc0 = _mm256_setzero_ps();
+    let mut acc1 = _mm256_setzero_ps();
+    for gy in 0..GLYPH_H {
+        let row_start = base_off + gy * target_w;
+        let src_row = &feat_img[row_start..row_start + GLYPH_W];
+        let g_row = &packed_glyphs[gy * GLYPH_W..(gy + 1) * GLYPH_W];
+        for gx in 0..GLYPH_W {
+            let wv = _mm256_set1_ps(*src_row.get_unchecked(gx));
+            let gp = g_row.get_unchecked(gx).as_ptr();
+            acc0 = _mm256_fmadd_ps(wv, _mm256_loadu_ps(gp), acc0);
+            acc1 = _mm256_fmadd_ps(wv, _mm256_loadu_ps(gp.add(8)), acc1);
+        }
+    }
+    let mut dots = [0.0f32; 16];
+    _mm256_storeu_ps(dots.as_mut_ptr(), acc0);
+    _mm256_storeu_ps(dots.as_mut_ptr().add(8), acc1);
+    dots
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2,fma")]
+unsafe fn dot_beacon_23x22_avx2(
+    canon_band: &[f32],
+    yi: usize,
+    xi: usize,
+    canon_w: usize,
+    tmpl_pad24: &[[f32; 24]; BEACON_TMPL_H],
+) -> f32 {
+    use core::arch::x86_64::{
+        _mm256_add_ps, _mm256_fmadd_ps, _mm256_loadu_ps, _mm256_setzero_ps, _mm256_storeu_ps,
+    };
+    let mut acc0 = _mm256_setzero_ps();
+    let mut acc1 = _mm256_setzero_ps();
+    let mut acc2 = _mm256_setzero_ps();
+    for ty in 0..BEACON_TMPL_H {
+        let roff = (yi + ty) * canon_w + xi;
+        let s_row = &canon_band[roff..roff + 24];
+        let sp = s_row.as_ptr();
+        let tp = tmpl_pad24.get_unchecked(ty).as_ptr();
+        acc0 = _mm256_fmadd_ps(_mm256_loadu_ps(sp), _mm256_loadu_ps(tp), acc0);
+        acc1 = _mm256_fmadd_ps(_mm256_loadu_ps(sp.add(8)), _mm256_loadu_ps(tp.add(8)), acc1);
+        acc2 = _mm256_fmadd_ps(_mm256_loadu_ps(sp.add(16)), _mm256_loadu_ps(tp.add(16)), acc2);
+    }
+    let sum_v = _mm256_add_ps(_mm256_add_ps(acc0, acc1), acc2);
+    let mut lanes = [0.0f32; 8];
+    _mm256_storeu_ps(lanes.as_mut_ptr(), sum_v);
+    lanes[0] + lanes[1] + lanes[2] + lanes[3] + lanes[4] + lanes[5] + lanes[6] + lanes[7]
+}
+
 #[inline]
+#[allow(clippy::too_many_arguments)]
 fn eval_glyph_col(
     feat_img: &[f32],
+    sat_f: &[f64],
+    sat_fq: &[f64],
+    sat_stride: usize,
     target_w: usize,
     ny: usize,
     xi: usize,
     packed_glyphs: &[[f32; 16]],
+    use_avx2: bool,
 ) -> ([f32; 8], [f32; 8]) {
     let mut max_serif = [-0.08f32; 8];
     let mut max_sans = [-0.08f32; 8];
-    let cnt28 = (GLYPH_W * GLYPH_H) as f32;
-    let cnt20 = ((BIG_X1 - BIG_X0) * GLYPH_H) as f32;
+    let cnt28 = (GLYPH_W * GLYPH_H) as f64;
+    let cnt20 = ((BIG_X1 - BIG_X0) * GLYPH_H) as f64;
+    let x28_0 = xi;
+    let x28_1 = xi + GLYPH_W;
+    let x20_0 = xi + BIG_X0;
+    let x20_1 = xi + BIG_X1;
 
     for yi in 0..ny {
-        let mut win = [0.0f32; GLYPH_W * GLYPH_H];
-        let mut sum28 = 0.0f32;
-        let mut sum_sq28 = 0.0f32;
-        let mut sum20 = 0.0f32;
-        let mut sum_sq20 = 0.0f32;
-        for gy in 0..GLYPH_H {
-            let row_off = (yi + gy) * target_w + xi;
-            let win_off = gy * GLYPH_W;
-            let src_row = &feat_img[row_off..row_off + GLYPH_W];
-            let dst_row = &mut win[win_off..win_off + GLYPH_W];
-            dst_row.copy_from_slice(src_row);
-            for (gx, &val) in dst_row.iter().enumerate() {
-                sum28 += val;
-                sum_sq28 += val * val;
-                if (BIG_X0..BIG_X1).contains(&gx) {
-                    sum20 += val;
-                    sum_sq20 += val * val;
-                }
-            }
-        }
-        let sq28 = (sum_sq28 - (sum28 * sum28) / cnt28).max(0.0);
-        let sq20 = (sum_sq20 - (sum20 * sum20) / cnt20).max(0.0);
+        let y0_off = yi * sat_stride;
+        let y1_off = (yi + GLYPH_H) * sat_stride;
+
+        let sum28 = sat_f[y1_off + x28_1] + sat_f[y0_off + x28_0]
+            - sat_f[y0_off + x28_1]
+            - sat_f[y1_off + x28_0];
+        let sum_sq28 = sat_fq[y1_off + x28_1] + sat_fq[y0_off + x28_0]
+            - sat_fq[y0_off + x28_1]
+            - sat_fq[y1_off + x28_0];
+        let sq28 = ((sum_sq28 - (sum28 * sum28) / cnt28).max(0.0)) as f32;
+
+        let sum20 = sat_f[y1_off + x20_1] + sat_f[y0_off + x20_0]
+            - sat_f[y0_off + x20_1]
+            - sat_f[y1_off + x20_0];
+        let sum_sq20 = sat_fq[y1_off + x20_1] + sat_fq[y0_off + x20_0]
+            - sat_fq[y0_off + x20_1]
+            - sat_fq[y1_off + x20_0];
+        let sq20 = ((sum_sq20 - (sum20 * sum20) / cnt20).max(0.0)) as f32;
+
         if sq28 < 4.5 && sq20 < 3.6 {
             continue;
         }
         let inv28 = 1.0 / sq28.max(4.0).sqrt();
         let inv20 = 1.0 / sq20.max(3.5).sqrt();
 
-        // Branchless 16-lane dot product unlocks LLVM SIMD auto-vectorization (eliminates branch
-        // misprediction stalls on textured outdoor tree/cloud backgrounds).
-        let mut dots = [0.0f32; 16];
-        for (&w_val, g16) in win.iter().zip(packed_glyphs.iter()) {
-            for k in 0..16 {
-                dots[k] += w_val * g16[k];
+        #[cfg(target_arch = "x86_64")]
+        let dots = if use_avx2 {
+            // SAFETY: `use_avx2` is set strictly via runtime `is_x86_feature_detected!("avx2") && is_x86_feature_detected!("fma")`,
+            // and `src_row` / `g_row` slices are bounds-checked for every `gy in 0..GLYPH_H`.
+            unsafe { dot16_glyph_window_avx2(feat_img, yi * target_w + xi, target_w, packed_glyphs) }
+        } else {
+            let mut d = [0.0f32; 16];
+            for gy in 0..GLYPH_H {
+                let src_row =
+                    &feat_img[(yi + gy) * target_w + xi..(yi + gy) * target_w + xi + GLYPH_W];
+                let g_row = &packed_glyphs[gy * GLYPH_W..(gy + 1) * GLYPH_W];
+                for (&w_val, g16) in src_row.iter().zip(g_row.iter()) {
+                    for k in 0..16 {
+                        d[k] += w_val * g16[k];
+                    }
+                }
             }
-        }
+            d
+        };
+        #[cfg(not(target_arch = "x86_64"))]
+        let dots = {
+            let _ = use_avx2;
+            let mut d = [0.0f32; 16];
+            for gy in 0..GLYPH_H {
+                let src_row =
+                    &feat_img[(yi + gy) * target_w + xi..(yi + gy) * target_w + xi + GLYPH_W];
+                let g_row = &packed_glyphs[gy * GLYPH_W..(gy + 1) * GLYPH_W];
+                for (&w_val, g16) in src_row.iter().zip(g_row.iter()) {
+                    for k in 0..16 {
+                        d[k] += w_val * g16[k];
+                    }
+                }
+            }
+            d
+        };
+
         for k in 0..8 {
             let inv = if k % 2 == 0 { inv20 } else { inv28 };
             let n_ser = (dots[k] * inv).clamp(-0.08, 1.0);
@@ -460,6 +649,10 @@ fn sample_ncc_linear(ncc_x: &[[f32; 8]], nx: usize, fx: f32, k: usize) -> Option
 }
 
 /// Returns `(prior_biased_score, raw_score, positive_cardinal_hits)` at `0.5°` bin `bi`.
+/// Cardinal slots overlapping a detected `◇↗` extraction beacon (`|gx - bx_c| <= 9.0`) are
+/// de-weighted (`0.12x`) when `>= 2` other cardinals remain in view so masked `0.0` cutouts
+/// never pull parabolic interpolation asymmetrically.
+#[allow(clippy::too_many_arguments)]
 fn score_angle_bin(
     bi: usize,
     cx_c: f32,
@@ -468,10 +661,12 @@ fn score_angle_bin(
     nx: usize,
     ncc_x: &[[f32; 8]],
     prev_heading: Option<f32>,
+    beacon_xs_canon: &[f32],
 ) -> Option<(f32, f32, u8)> {
     let cand_deg = bi as f32 * 0.5;
-    let mut w_sum = 0.0f32;
-    let mut v_sum = 0.0f32;
+    let mut slots: [(f32, f32, bool); 8] = [(0.0, 0.0, false); 8];
+    let mut slot_cnt = 0usize;
+    let mut unoccluded_cnt = 0usize;
     let mut pos_hits = 0u8;
     for k in 0..8 {
         let k_deg = k as f32 * 45.0;
@@ -480,16 +675,29 @@ fn score_angle_bin(
         if (gx - cx_c).abs() <= max_off {
             let fx = gx - GLYPH_W as f32 * 0.5;
             if let Some(val) = sample_ncc_linear(ncc_x, nx, fx, k) {
-                let w = (((gx - cx_c) / max_off.max(1.0)).clamp(-1.0, 1.0)
-                    * (std::f32::consts::PI * 0.40))
-                    .cos();
+                let theta = ((gx - cx_c) / max_off.max(1.0)).clamp(-1.0, 1.0)
+                    * (std::f32::consts::PI * 0.40);
+                let t2 = theta * theta;
+                let w = 1.0 - t2 * (0.5 - t2 * ((1.0 / 24.0) - t2 * (1.0 / 720.0)));
                 if val >= 0.16 {
                     pos_hits = pos_hits.saturating_add(1);
                 }
-                v_sum += val * w;
-                w_sum += w;
+                let occ = beacon_xs_canon.iter().any(|&bx| (gx - bx).abs() <= 9.0);
+                if !occ {
+                    unoccluded_cnt += 1;
+                }
+                slots[slot_cnt] = (val, w, occ);
+                slot_cnt += 1;
             }
         }
+    }
+    let mut w_sum = 0.0f32;
+    let mut v_sum = 0.0f32;
+    let attenuate_occ = unoccluded_cnt >= 2;
+    for &(val, w, occ) in &slots[..slot_cnt] {
+        let eff_w = if attenuate_occ && occ { w * 0.12 } else { w };
+        v_sum += val * eff_w;
+        w_sum += eff_w;
     }
     if w_sum > 1e-3 {
         let raw = v_sum / w_sum;
@@ -505,10 +713,40 @@ fn score_angle_bin(
     }
 }
 
+#[derive(Default)]
+struct CompassVoteScratch {
+    sat_f: Vec<f64>,
+    sat_fq: Vec<f64>,
+    ncc_serif: Vec<[f32; 8]>,
+    ncc_sans: Vec<[f32; 8]>,
+    computed: Vec<bool>,
+}
+
+#[derive(Default)]
+struct CompassDetectorScratch {
+    neutral: Vec<f32>,
+    cmin_buf: Vec<f32>,
+    ridge_1x: Vec<f32>,
+    small_ridge: Vec<f32>,
+    feat_img: Vec<f32>,
+    masked_feat: Vec<f32>,
+    hp_integ: Vec<f64>,
+    x_spans: Vec<(usize, usize, f32, f32)>,
+    hbuf: Vec<f32>,
+    icon_neutral_1x: Vec<f32>,
+    canon_band: Vec<f32>,
+    beacon_sat_sum: Vec<f64>,
+    beacon_sat_sq: Vec<f64>,
+    beacon_x_scores: Vec<f32>,
+    beacon_xs_canon: Vec<f32>,
+    vote: CompassVoteScratch,
+}
+
 /// 2-stage coarse-to-fine 720-angle cosine-tapered NCC lattice vote with sub-bin parabolic refinement.
 /// Stage 1 locates top-3 distinct RAW angle basins (`>= 12°` apart, unbiased by `prev_heading` so fast
 /// flicks never get trapped on a stale `±45°` harmonic!), then Stage 2 evaluates exact 1px columns and
-/// applies parabolic `0.05°` sub-bin peak interpolation.
+/// applies parabolic `0.05°` sub-bin peak interpolation on the exact same objective function.
+#[allow(clippy::too_many_arguments)]
 fn vote_glyph_bank(
     feat_img: &[f32],
     target_w: usize,
@@ -516,6 +754,10 @@ fn vote_glyph_bank(
     cx_c: f32,
     packed_glyphs: &[[f32; 16]],
     prev_heading: Option<f32>,
+    beacon_xs_canon: &[f32],
+    font_lock: &Cell<i8>,
+    font_switch_streak: &Cell<u8>,
+    vs: &mut CompassVoteScratch,
 ) -> (f32, f32, u8) {
     let nx = target_w - GLYPH_W;
     let ny = (target_h - GLYPH_H).max(1);
@@ -525,14 +767,70 @@ fn vote_glyph_bank(
     let x_lo = ((cx_c - max_off - GLYPH_W as f32 * 0.5).floor() as isize - 1).max(0) as usize;
     let x_hi = (((cx_c + max_off - GLYPH_W as f32 * 0.5).ceil() as isize + 2).max(0) as usize)
         .min(nx);
-    let mut ncc_serif = vec![[-0.08f32; 8]; nx];
-    let mut ncc_sans = vec![[-0.08f32; 8]; nx];
-    let mut computed = vec![false; nx];
+    let sat_stride = target_w + 1;
+    let sat_needed = (target_h + 1) * sat_stride;
+    if vs.sat_f.len() < sat_needed {
+        vs.sat_f.resize(sat_needed, 0.0);
+    }
+    if vs.sat_fq.len() < sat_needed {
+        vs.sat_fq.resize(sat_needed, 0.0);
+    }
+    vs.sat_f[..sat_stride].fill(0.0);
+    vs.sat_fq[..sat_stride].fill(0.0);
+    for y in 0..target_h {
+        let mut rs = 0.0f64;
+        let mut rq = 0.0f64;
+        let f_row = &feat_img[y * target_w..(y + 1) * target_w];
+        let p_off = y * sat_stride;
+        let c_off = (y + 1) * sat_stride;
+        vs.sat_f[c_off] = 0.0;
+        vs.sat_fq[c_off] = 0.0;
+        for x in 0..target_w {
+            let v = f_row[x] as f64;
+            rs += v;
+            rq += v * v;
+            vs.sat_f[c_off + x + 1] = vs.sat_f[p_off + x + 1] + rs;
+            vs.sat_fq[c_off + x + 1] = vs.sat_fq[p_off + x + 1] + rq;
+        }
+    }
+    if vs.ncc_serif.len() < nx {
+        vs.ncc_serif.resize(nx, [-0.08f32; 8]);
+    }
+    vs.ncc_serif[..nx].fill([-0.08f32; 8]);
+    if vs.ncc_sans.len() < nx {
+        vs.ncc_sans.resize(nx, [-0.08f32; 8]);
+    }
+    vs.ncc_sans[..nx].fill([-0.08f32; 8]);
+    if vs.computed.len() < nx {
+        vs.computed.resize(nx, false);
+    }
+    vs.computed[..nx].fill(false);
+    let sat_f = &vs.sat_f[..sat_needed];
+    let sat_fq = &vs.sat_fq[..sat_needed];
+    let ncc_serif = &mut vs.ncc_serif[..nx];
+    let ncc_sans = &mut vs.ncc_sans[..nx];
+    let computed = &mut vs.computed[..nx];
+
+    #[cfg(target_arch = "x86_64")]
+    let use_avx2 =
+        std::arch::is_x86_feature_detected!("avx2") && std::arch::is_x86_feature_detected!("fma");
+    #[cfg(not(target_arch = "x86_64"))]
+    let use_avx2 = false;
 
     // Stage 1 (Coarse): evaluate every 2nd column (`~1.4°` spacing) for BOTH Serif & Sans in one SIMD pass!
     let mut xi = x_lo;
     while xi < x_hi {
-        let (v_ser, v_san) = eval_glyph_col(feat_img, target_w, ny, xi, packed_glyphs);
+        let (v_ser, v_san) = eval_glyph_col(
+            feat_img,
+            sat_f,
+            sat_fq,
+            sat_stride,
+            target_w,
+            ny,
+            xi,
+            packed_glyphs,
+            use_avx2,
+        );
         ncc_serif[xi] = v_ser;
         ncc_sans[xi] = v_san;
         computed[xi] = true;
@@ -555,7 +853,9 @@ fn vote_glyph_bank(
     let find_top_basins = |ncc_x: &[[f32; 8]]| -> [(usize, f32); 3] {
         let mut top_peaks: [(usize, f32); 3] = [(0, -1.0), (0, -1.0), (0, -1.0)];
         for bi in (0..720usize).step_by(2) {
-            if let Some((_, raw, _)) = score_angle_bin(bi, cx_c, px_per_deg_c, max_off, nx, ncc_x, None) {
+            if let Some((_, raw, _)) =
+                score_angle_bin(bi, cx_c, px_per_deg_c, max_off, nx, ncc_x, None, beacon_xs_canon)
+            {
                 let mut merged = false;
                 for slot in &mut top_peaks {
                     if slot.1 >= -0.5 {
@@ -585,18 +885,71 @@ fn vote_glyph_bank(
         top_peaks
     };
 
-    let peaks_serif = find_top_basins(&ncc_serif);
-    let peaks_sans = find_top_basins(&ncc_sans);
+    let peaks_serif = find_top_basins(ncc_serif);
+    let peaks_sans = find_top_basins(ncc_sans);
     let max_serif_coarse = peaks_serif[0].1.max(peaks_serif[1].1).max(peaks_serif[2].1);
     let max_sans_coarse = peaks_sans[0].1.max(peaks_sans[1].1).max(peaks_sans[2].1);
-    let use_sans = max_sans_coarse > max_serif_coarse + 0.015;
+    // Sticky Serif/Sans font-lattice lock: eliminates 0.8°..1.6° Serif-vs-Sans center-offset
+    // oscillation across noisy frames while allowing instant switch on decisive (>0.09) font changes!
+    let use_sans = match font_lock.get() {
+        1 => {
+            if max_serif_coarse > max_sans_coarse + 0.095 {
+                font_lock.set(-1);
+                font_switch_streak.set(0);
+                false
+            } else if max_serif_coarse > max_sans_coarse + 0.040 {
+                let st = font_switch_streak.get().saturating_add(1);
+                if st >= 3 {
+                    font_lock.set(-1);
+                    font_switch_streak.set(0);
+                    false
+                } else {
+                    font_switch_streak.set(st);
+                    true
+                }
+            } else {
+                font_switch_streak.set(0);
+                true
+            }
+        }
+        -1 => {
+            if max_sans_coarse > max_serif_coarse + 0.095 {
+                font_lock.set(1);
+                font_switch_streak.set(0);
+                true
+            } else if max_sans_coarse > max_serif_coarse + 0.040 {
+                let st = font_switch_streak.get().saturating_add(1);
+                if st >= 3 {
+                    font_lock.set(1);
+                    font_switch_streak.set(0);
+                    true
+                } else {
+                    font_switch_streak.set(st);
+                    false
+                }
+            } else {
+                font_switch_streak.set(0);
+                false
+            }
+        }
+        _ => {
+            let pick_sans = max_sans_coarse > max_serif_coarse + 0.015;
+            if max_sans_coarse.max(max_serif_coarse) >= 0.24 {
+                font_lock.set(if pick_sans { 1 } else { -1 });
+                font_switch_streak.set(0);
+            }
+            pick_sans
+        }
+    };
     let active_peaks = if use_sans { peaks_sans } else { peaks_serif };
 
-    let mut candidate_centers = vec![active_peaks[0].0, active_peaks[1].0, active_peaks[2].0];
-    if let Some(prev) = prev_heading {
-        let p_bi = ((prev.rem_euclid(360.0) * 2.0).round() as usize) % 720;
-        candidate_centers.push(p_bi);
-    }
+    let mut candidate_centers = [active_peaks[0].0, active_peaks[1].0, active_peaks[2].0, 0usize];
+    let n_cands = if let Some(prev) = prev_heading {
+        candidate_centers[3] = ((prev.rem_euclid(360.0) * 2.0).round() as usize) % 720;
+        4usize
+    } else {
+        3usize
+    };
 
     let mut best_bi = active_peaks[0].0;
     let mut best_score = -1.0f32;
@@ -618,7 +971,17 @@ fn vote_glyph_bank(
                     if cxi >= x_lo as isize && (cxi as usize) < x_hi {
                         let uxi = cxi as usize;
                         if !computed[uxi] {
-                            let (v_ser, v_san) = eval_glyph_col(feat_img, target_w, ny, uxi, packed_glyphs);
+                            let (v_ser, v_san) = eval_glyph_col(
+                                feat_img,
+                                sat_f,
+                                sat_fq,
+                                sat_stride,
+                                target_w,
+                                ny,
+                                uxi,
+                                packed_glyphs,
+                                use_avx2,
+                            );
                             ncc_serif[uxi] = v_ser;
                             ncc_sans[uxi] = v_san;
                             computed[uxi] = true;
@@ -629,14 +992,21 @@ fn vote_glyph_bank(
         }
     };
 
-    for &pk in &candidate_centers {
+    for &pk in &candidate_centers[..n_cands] {
         for off_b in -8isize..=8isize {
             let bi = (pk as isize + off_b).rem_euclid(720) as usize;
-            ensure_exact_cols_for_bin(bi, &mut ncc_serif, &mut ncc_sans, &mut computed);
-            let active_ncc = if use_sans { &ncc_sans } else { &ncc_serif };
-            if let Some((sc, raw, hits)) =
-                score_angle_bin(bi, cx_c, px_per_deg_c, max_off, nx, active_ncc, prev_heading)
-            {
+            ensure_exact_cols_for_bin(bi, ncc_serif, ncc_sans, computed);
+            let active_ncc: &[[f32; 8]] = if use_sans { ncc_sans } else { ncc_serif };
+            if let Some((sc, raw, hits)) = score_angle_bin(
+                bi,
+                cx_c,
+                px_per_deg_c,
+                max_off,
+                nx,
+                active_ncc,
+                prev_heading,
+                beacon_xs_canon,
+            ) {
                 if sc > best_score {
                     best_score = sc;
                     best_raw = raw;
@@ -647,19 +1017,39 @@ fn vote_glyph_bank(
         }
     }
 
-    // 3-point parabolic sub-bin refinement (`±0.25°` continuous precision, eliminates `0.5°` stepping)
+    // 3-point parabolic sub-bin refinement (`±0.25°` continuous precision, eliminates `0.5°` stepping).
+    // Fit strictly on the SAME `sc` objective (`raw + prior`) that selected `best_bi` so bin transitions
+    // never produce a sawtooth discontinuity between `best_bi` and `sub_bin`!
     let bi_l = (best_bi + 719) % 720;
     let bi_r = (best_bi + 1) % 720;
-    ensure_exact_cols_for_bin(bi_l, &mut ncc_serif, &mut ncc_sans, &mut computed);
-    ensure_exact_cols_for_bin(bi_r, &mut ncc_serif, &mut ncc_sans, &mut computed);
-    let active_ncc = if use_sans { &ncc_sans } else { &ncc_serif };
-    let lv = score_angle_bin(bi_l, cx_c, px_per_deg_c, max_off, nx, active_ncc, None)
-        .map(|x| x.1)
-        .unwrap_or(best_raw);
-    let cv = best_raw;
-    let rv = score_angle_bin(bi_r, cx_c, px_per_deg_c, max_off, nx, active_ncc, None)
-        .map(|x| x.1)
-        .unwrap_or(best_raw);
+    ensure_exact_cols_for_bin(bi_l, ncc_serif, ncc_sans, computed);
+    ensure_exact_cols_for_bin(bi_r, ncc_serif, ncc_sans, computed);
+    let active_ncc: &[[f32; 8]] = if use_sans { ncc_sans } else { ncc_serif };
+    let lv = score_angle_bin(
+        bi_l,
+        cx_c,
+        px_per_deg_c,
+        max_off,
+        nx,
+        active_ncc,
+        prev_heading,
+        beacon_xs_canon,
+    )
+    .map(|x| x.0)
+    .unwrap_or(best_score);
+    let cv = best_score;
+    let rv = score_angle_bin(
+        bi_r,
+        cx_c,
+        px_per_deg_c,
+        max_off,
+        nx,
+        active_ncc,
+        prev_heading,
+        beacon_xs_canon,
+    )
+    .map(|x| x.0)
+    .unwrap_or(best_score);
     let den = lv - 2.0 * cv + rv;
     let sub_bin = if den < -1e-5 {
         (0.5 * (lv - rv) / den).clamp(-0.5, 0.5)
@@ -1093,15 +1483,16 @@ fn neutral_gray_at(strip_bgr: &[u8], sw: usize, sh: usize, x: isize, y: isize) -
 }
 
 /// Sub-pixel center caret (`^`) detector around `sw * 0.5` on `best_r`.
-/// Returns `sw * 0.5` unchanged when no unmistakable `^` caret is visible below/straddling the baseline.
-fn detect_center_caret_x(strip_bgr: &[u8], sw: usize, sh: usize, best_r: usize, s_factor: f32) -> f32 {
+/// Tightly bounded (`±3 * s_factor` px, `>= 56.0` contrast) so cloud/foliage edges near center
+/// can NEVER yank the angular origin by `±18px` (`±6.5°`)!
+fn detect_center_caret_x(strip_bgr: &[u8], sw: usize, sh: usize, best_r: usize, s_factor: f32) -> Option<f32> {
     let nom_cx = sw as f32 * 0.5;
-    let rad = ((18.0 * s_factor).round() as isize).clamp(6, (sw as isize) / 6);
+    let rad = ((3.0 * s_factor).round() as isize).clamp(2, 8);
     let c0 = ((nom_cx.round() as isize) - rad).max(8);
     let c1 = ((nom_cx.round() as isize) + rad).min(sw as isize - 9);
     let br = best_r as isize;
     if br < 4 || br + (4.0 * s_factor).ceil() as isize >= sh as isize || c1 <= c0 {
-        return nom_cx;
+        return None;
     }
 
     let dy_apex1 = (-2.4 * s_factor).round() as isize;
@@ -1110,10 +1501,11 @@ fn detect_center_caret_x(strip_bgr: &[u8], sw: usize, sh: usize, best_r: usize, 
     let dy_leg = (2.0 * s_factor).round().max(1.0) as isize;
     let dx_out = (7.0 * s_factor).round().max(4.0) as isize;
 
-    let mut scores = vec![0.0f32; (c1 - c0 + 1) as usize];
+    let mut scores = [0.0f32; 21];
+    let n_sc = ((c1 - c0 + 1) as usize).min(scores.len());
     let mut best_idx = 0usize;
     let mut best_sc = 0.0f32;
-    for (idx, cx) in (c0..=c1).enumerate() {
+    for (idx, cx) in (c0..=c1).take(n_sc).enumerate() {
         let apex = neutral_gray_at(strip_bgr, sw, sh, cx, br + dy_apex1)
             .max(neutral_gray_at(strip_bgr, sw, sh, cx, br + dy_apex2));
         let l_leg = neutral_gray_at(strip_bgr, sw, sh, cx - dx_leg, br + dy_leg)
@@ -1133,10 +1525,10 @@ fn detect_center_caret_x(strip_bgr: &[u8], sw: usize, sh: usize, best_r: usize, 
             best_idx = idx;
         }
     }
-    if best_sc < 34.0 {
-        return nom_cx;
+    if best_sc < 56.0 {
+        return None;
     }
-    let sub = if best_idx > 0 && best_idx + 1 < scores.len() {
+    let sub = if best_idx > 0 && best_idx + 1 < n_sc {
         let lv = scores[best_idx - 1];
         let cv = scores[best_idx];
         let rv = scores[best_idx + 1];
@@ -1149,15 +1541,16 @@ fn detect_center_caret_x(strip_bgr: &[u8], sw: usize, sh: usize, best_r: usize, 
     } else {
         0.0
     };
-    (c0 as f32) + (best_idx as f32) + sub
+    Some((c0 as f32) + (best_idx as f32) + sub)
 }
 
 pub struct CompassPanoramaDetector {
     /// Dual-font (`Serif` + `Sans`) Korean (`북..북서`) & English (`N..NW`) high-pass glyph banks `[f32; 16]`
     packed_ko: Vec<[f32; 16]>,
     packed_en: Vec<[f32; 16]>,
-    /// Procedural `23x22` unit-norm `◇↗` extraction beacon template + `8x12` `###M` micro-digit bank
+    /// Procedural `23x22` unit-norm `◇↗` extraction beacon template (`24`-wide zero-padded for AVX2) + `8x12` `###M` micro-digit bank
     beacon_tmpl: [f32; BEACON_TMPL_W * BEACON_TMPL_H],
+    beacon_tmpl_pad24: [[f32; 24]; BEACON_TMPL_H],
     digit_bank: BeaconDigitBank,
     /// Sticky language lock (`0 = Auto`, `1 = KO locked`, `-1 = EN locked`) with instant same-frame
     /// cross-language fallback whenever locked bank confidence dips `< 0.24`.
@@ -1165,9 +1558,17 @@ pub struct CompassPanoramaDetector {
     ko_streak: Cell<u8>,
     en_streak: Cell<u8>,
     low_streak: Cell<u8>,
+    /// Sticky Serif/Sans font lattice lock (`0 = Auto`, `1 = Sans`, `-1 = Serif`) preventing
+    /// frame-to-frame font family oscillation.
+    font_lock: Cell<i8>,
+    font_switch_streak: Cell<u8>,
+    /// Smoothed sub-pixel caret offset (`px` relative to `sw * 0.5`), clamped to `±2.5 * s_factor`.
+    locked_caret_offset_px: Cell<f32>,
     /// Last directly observed horizontal baseline client-Y (`<= 0` if not yet observed).
     /// Keeps compass tracking 100% locked even when bright clouds/sky wash out the thin baseline!
     locked_baseline_y: Cell<i32>,
+    /// Reusable per-detector working memory (eliminates 18 `HeapAlloc`/`HeapFree` calls per frame).
+    scratch: RefCell<CompassDetectorScratch>,
 }
 
 impl Default for CompassPanoramaDetector {
@@ -1177,17 +1578,31 @@ impl Default for CompassPanoramaDetector {
 }
 
 impl CompassPanoramaDetector {
+    /// Exact 1080p canonical pixels per degree (`2.7718 px/deg`), shared with overlay renderer.
+    pub const CANON_PX_PER_DEG: f32 = FULL_360_CANON / 360.0 / CANON_SCALE;
+
     pub fn new() -> Self {
+        let beacon_tmpl = build_beacon_diamond_arrow_template();
+        let mut beacon_tmpl_pad24 = [[0.0f32; 24]; BEACON_TMPL_H];
+        for ty in 0..BEACON_TMPL_H {
+            beacon_tmpl_pad24[ty][..BEACON_TMPL_W]
+                .copy_from_slice(&beacon_tmpl[ty * BEACON_TMPL_W..(ty + 1) * BEACON_TMPL_W]);
+        }
         Self {
             packed_ko: build_dual_packed_glyph_bank(CARDINALS_KO, "Batang", 37, 28),
             packed_en: build_dual_packed_glyph_bank(CARDINALS_EN, "Times New Roman", 35, 26),
-            beacon_tmpl: build_beacon_diamond_arrow_template(),
+            beacon_tmpl,
+            beacon_tmpl_pad24,
             digit_bank: BeaconDigitBank::new(),
             lang_lock: Cell::new(0),
             ko_streak: Cell::new(0),
             en_streak: Cell::new(0),
             low_streak: Cell::new(0),
+            font_lock: Cell::new(0),
+            font_switch_streak: Cell::new(0),
+            locked_caret_offset_px: Cell::new(0.0),
             locked_baseline_y: Cell::new(0),
+            scratch: RefCell::new(CompassDetectorScratch::default()),
         }
     }
 
@@ -1201,6 +1616,7 @@ impl CompassPanoramaDetector {
     }
 
     /// Detects `0..3` active world/extraction beacons (`◇↗` + optional `###M` distance) across the compass strip.
+    #[allow(clippy::too_many_arguments)]
     fn detect_compass_beacons(
         &self,
         strip_bgr: &[u8],
@@ -1212,6 +1628,7 @@ impl CompassPanoramaDetector {
         px_per_deg: f32,
         line_confirmed: bool,
         baseline_mean_ref: f32,
+        sc: &mut CompassDetectorScratch,
     ) -> Vec<CompassBeaconReading> {
         let iy1 = best_r.saturating_sub((2.0 * s_factor).round().max(1.0) as usize);
         let span = ((24.0 * s_factor).round() as usize).clamp(14, iy1);
@@ -1223,42 +1640,80 @@ impl CompassPanoramaDetector {
             return Vec::new();
         }
 
-        let mut icon_neutral_1x = vec![0.0f32; sw * ih];
+        let in_len = sw * ih;
+        if sc.icon_neutral_1x.len() < in_len {
+            sc.icon_neutral_1x.resize(in_len, 0.0);
+        }
         for r in 0..ih {
             let sr = iy0 + r;
+            let s_row = &strip_bgr[sr * sw * 3..(sr + 1) * sw * 3];
+            let d_row = &mut sc.icon_neutral_1x[r * sw..(r + 1) * sw];
             for x in 0..sw {
-                icon_neutral_1x[r * sw + x] =
-                    neutral_gray_at(strip_bgr, sw, sh, x as isize, sr as isize);
+                let o = x * 3;
+                let b = s_row[o] as f32;
+                let g = s_row[o + 1] as f32;
+                let rr = s_row[o + 2] as f32;
+                let cmin = b.min(g).min(rr);
+                let cmax = b.max(g).max(rr);
+                d_row[x] = (cmin - 0.65 * (cmax - cmin)).max(0.0);
             }
         }
-        let canon_band = if sw == canon_w && ih == CANON_IH {
-            icon_neutral_1x
+        let cb_len = canon_w * CANON_IH;
+        if sw == canon_w && ih == CANON_IH {
+            sc.canon_band.resize(cb_len, 0.0);
+            sc.canon_band.copy_from_slice(&sc.icon_neutral_1x[..cb_len]);
         } else {
-            resize_f32_area(&icon_neutral_1x, sw, ih, canon_w, CANON_IH)
-        };
+            resize_f32_area_into(
+                &sc.icon_neutral_1x[..in_len],
+                sw,
+                ih,
+                canon_w,
+                CANON_IH,
+                &mut sc.x_spans,
+                &mut sc.hbuf,
+                &mut sc.canon_band,
+            );
+        }
 
         // Build `f64` integral images (`sat_sum`, `sat_sq`) over `canon_band` (`~998x24`) so
         // `sq >= 5600.0` energy rejection executes in `O(1)` (4 additions instead of 1,012 float ops)!
         let sat_stride = canon_w + 1;
-        let mut sat_sum = vec![0.0f64; (CANON_IH + 1) * sat_stride];
-        let mut sat_sq = vec![0.0f64; (CANON_IH + 1) * sat_stride];
+        let sat_len = (CANON_IH + 1) * sat_stride;
+        if sc.beacon_sat_sum.len() < sat_len {
+            sc.beacon_sat_sum.resize(sat_len, 0.0);
+        }
+        if sc.beacon_sat_sq.len() < sat_len {
+            sc.beacon_sat_sq.resize(sat_len, 0.0);
+        }
+        sc.beacon_sat_sum[..sat_stride].fill(0.0);
+        sc.beacon_sat_sq[..sat_stride].fill(0.0);
         for y in 0..CANON_IH {
             let mut row_s = 0.0f64;
             let mut row_q = 0.0f64;
-            let band_row = &canon_band[y * canon_w..(y + 1) * canon_w];
+            let band_row = &sc.canon_band[y * canon_w..(y + 1) * canon_w];
             let prev_off = y * sat_stride;
             let cur_off = (y + 1) * sat_stride;
+            sc.beacon_sat_sum[cur_off] = 0.0;
+            sc.beacon_sat_sq[cur_off] = 0.0;
             for x in 0..canon_w {
                 let v = band_row[x] as f64;
                 row_s += v;
                 row_q += v * v;
-                sat_sum[cur_off + x + 1] = sat_sum[prev_off + x + 1] + row_s;
-                sat_sq[cur_off + x + 1] = sat_sq[prev_off + x + 1] + row_q;
+                sc.beacon_sat_sum[cur_off + x + 1] = sc.beacon_sat_sum[prev_off + x + 1] + row_s;
+                sc.beacon_sat_sq[cur_off + x + 1] = sc.beacon_sat_sq[prev_off + x + 1] + row_q;
             }
         }
+        let canon_band = &sc.canon_band[..cb_len];
+        let sat_sum = &sc.beacon_sat_sum[..sat_len];
+        let sat_sq = &sc.beacon_sat_sq[..sat_len];
 
         let max_x = canon_w - BEACON_TMPL_W - 4;
         let n_px_f64 = (BEACON_TMPL_W * BEACON_TMPL_H) as f64;
+        #[cfg(target_arch = "x86_64")]
+        let use_avx2 = std::arch::is_x86_feature_detected!("avx2")
+            && std::arch::is_x86_feature_detected!("fma");
+        #[cfg(not(target_arch = "x86_64"))]
+        let use_avx2 = false;
         let eval_x = |xi: usize| -> f32 {
             let mut best = -1.0f32;
             let x1 = xi + BEACON_TMPL_W;
@@ -1275,14 +1730,41 @@ impl CompassPanoramaDetector {
                     continue;
                 }
                 // `beacon_tmpl` is zero-mean unit-norm: `sum((I - mean) * T) == sum(I * T)`!
-                let mut dot = 0.0f32;
-                for ty in 0..BEACON_TMPL_H {
-                    let roff = (yi + ty) * canon_w + xi;
-                    let toff = ty * BEACON_TMPL_W;
-                    for tx in 0..BEACON_TMPL_W {
-                        dot += canon_band[roff + tx] * self.beacon_tmpl[toff + tx];
+                #[cfg(target_arch = "x86_64")]
+                let dot = if use_avx2 {
+                    unsafe {
+                        dot_beacon_23x22_avx2(
+                            &canon_band,
+                            yi,
+                            xi,
+                            canon_w,
+                            &self.beacon_tmpl_pad24,
+                        )
                     }
-                }
+                } else {
+                    let mut d = 0.0f32;
+                    for ty in 0..BEACON_TMPL_H {
+                        let roff = (yi + ty) * canon_w + xi;
+                        let toff = ty * BEACON_TMPL_W;
+                        for tx in 0..BEACON_TMPL_W {
+                            d += canon_band[roff + tx] * self.beacon_tmpl[toff + tx];
+                        }
+                    }
+                    d
+                };
+                #[cfg(not(target_arch = "x86_64"))]
+                let dot = {
+                    let _ = use_avx2;
+                    let mut d = 0.0f32;
+                    for ty in 0..BEACON_TMPL_H {
+                        let roff = (yi + ty) * canon_w + xi;
+                        let toff = ty * BEACON_TMPL_W;
+                        for tx in 0..BEACON_TMPL_W {
+                            d += canon_band[roff + tx] * self.beacon_tmpl[toff + tx];
+                        }
+                    }
+                    d
+                };
                 let ncc = dot / (sq_f64 as f32).sqrt();
                 if ncc > best {
                     best = ncc;
@@ -1291,7 +1773,11 @@ impl CompassPanoramaDetector {
             best
         };
 
-        let mut x_scores = vec![-1.0f32; max_x + 1];
+        if sc.beacon_x_scores.len() < max_x + 1 {
+            sc.beacon_x_scores.resize(max_x + 1, -1.0);
+        }
+        let x_scores = &mut sc.beacon_x_scores[..=max_x];
+        x_scores.fill(-1.0);
         let mut xi = 4usize;
         while xi <= max_x {
             x_scores[xi] = eval_x(xi);
@@ -1508,14 +1994,20 @@ impl CompassPanoramaDetector {
         let y1 = (((full_h as f32 * 0.093).round() as i32 - strip_y_offset)
             .max(y0 as i32 + (off2 as i32) * 2 + 4) as usize)
             .min(sh);
-        let lx0 = (sw * 13) / 100;
-        let lx1 = ((sw * 87) / 100).max(lx0 + 40).min(sw);
+        // Height-anchor the compass hairline scan span around `sw / 2` so ultrawide 21:9/32:9
+        // viewports never dilute `l_cov`/`r_cov` with outer sky/foliage margins!
+        let center_ix = sw / 2;
+        let half_line_w = ((370.0 * s_factor).round() as usize)
+            .min((sw * 37) / 100)
+            .max(20);
+        let lx0 = center_ix.saturating_sub(half_line_w);
+        let lx1 = (center_ix + half_line_w).max(lx0 + 40).min(sw);
         if y1 <= y0 + off2 * 2 || lx1.saturating_sub(lx0) < 40 {
             return empty_obs;
         }
 
         let mid_x = (lx0 + lx1) / 2;
-        let caret_rad = ((full_w as f32 * 0.008).round() as usize).clamp(4, (lx1 - lx0) / 5);
+        let caret_rad = ((15.0 * s_factor).round() as usize).clamp(4, (lx1 - lx0) / 5);
         let l_end = mid_x.saturating_sub(caret_rad).max(lx0 + 8);
         let r_beg = (mid_x + caret_rad).min(lx1.saturating_sub(8));
         let l_len = (l_end - lx0).max(1) as f32;
@@ -1524,6 +2016,11 @@ impl CompassPanoramaDetector {
         let mut best_r = 0usize;
         let mut best_score = -1.0f32;
         let mut line_confirmed = false;
+        let prev_locked_y = self.locked_baseline_y.get();
+        let prev_locked_r: Option<usize> = (prev_locked_y > strip_y_offset + (y0 + off2) as i32
+            && (prev_locked_y - strip_y_offset) < (y1 - off2) as i32)
+            .then(|| (prev_locked_y - strip_y_offset) as usize);
+        let mut prev_locked_row_sc: Option<f32> = None;
 
         for r in (y0 + off2)..(y1 - off2) {
             let mut l_sum = 0.0f32;
@@ -1586,6 +2083,9 @@ impl CompassPanoramaDetector {
             let row_ok = (both_mean >= 5.2 && (l_cov + r_cov) >= 0.52)
                 || (l_mean >= 6.2 && l_cov >= 0.42)
                 || (r_mean >= 6.2 && r_cov >= 0.42);
+            if row_ok && prev_locked_r == Some(r) {
+                prev_locked_row_sc = Some(row_sc);
+            }
             if row_ok && row_sc > best_score {
                 best_score = row_sc;
                 best_r = r;
@@ -1594,6 +2094,13 @@ impl CompassPanoramaDetector {
         }
 
         if line_confirmed {
+            // Row hysteresis: keep `prev_locked_r` when still valid unless the new row beats it by >18%!
+            if let (Some(pr), Some(psc)) = (prev_locked_r, prev_locked_row_sc) {
+                if best_r.abs_diff(pr) >= 2 && best_score <= psc * 1.18 + 0.6 {
+                    best_r = pr;
+                    best_score = psc;
+                }
+            }
             self.locked_baseline_y.set(strip_y_offset + best_r as i32);
         } else {
             // Full-sky washout fallback: if the thin translucent hairline is completely washed out by
@@ -1610,7 +2117,26 @@ impl CompassPanoramaDetector {
             best_r = cand_r;
         }
         let baseline_y = strip_y_offset + best_r as i32;
-        let caret_x = detect_center_caret_x(strip_bgr, sw, sh, best_r, s_factor);
+        let nom_cx = sw as f32 * 0.5;
+        let max_caret_off = 2.5 * s_factor;
+        let caret_off = if let Some(obs_cx) = detect_center_caret_x(strip_bgr, sw, sh, best_r, s_factor) {
+            let raw_off = (obs_cx - nom_cx).clamp(-max_caret_off, max_caret_off);
+            let prev_off = self.locked_caret_offset_px.get();
+            let sm_off = if prev_off.abs() < 1e-4 {
+                raw_off
+            } else {
+                (prev_off * 0.85 + raw_off * 0.15).clamp(-max_caret_off, max_caret_off)
+            };
+            self.locked_caret_offset_px.set(sm_off);
+            sm_off
+        } else {
+            let decayed = self.locked_caret_offset_px.get() * 0.92;
+            self.locked_caret_offset_px.set(if decayed.abs() < 0.05 { 0.0 } else { decayed });
+            self.locked_caret_offset_px.get()
+        };
+        let caret_x = nom_cx + caret_off;
+        let mut sc = self.scratch.borrow_mut();
+        let scr = &mut *sc;
         let beacons = if detect_beacons {
             self.detect_compass_beacons(
                 strip_bgr,
@@ -1622,6 +2148,7 @@ impl CompassPanoramaDetector {
                 px_per_deg,
                 line_confirmed,
                 best_score.max(0.0),
+                scr,
             )
         } else {
             Vec::new()
@@ -1657,36 +2184,64 @@ impl CompassPanoramaDetector {
             };
         }
 
-        let ridge_1x = extract_outlined_stroke_ridge(band_slice, sw, band_h, s_factor);
-        let small_ridge = resize_f32_area(&ridge_1x, sw, band_h, target_w, target_h);
-        let mut feat_img = vec![0.0f32; target_w * target_h];
-        box_highpass_2_9(&small_ridge, target_w, target_h, &mut feat_img);
+        extract_outlined_stroke_ridge_into(
+            band_slice,
+            sw,
+            band_h,
+            s_factor,
+            &mut scr.neutral,
+            &mut scr.cmin_buf,
+            &mut scr.ridge_1x,
+        );
+        resize_f32_area_into(
+            &scr.ridge_1x,
+            sw,
+            band_h,
+            target_w,
+            target_h,
+            &mut scr.x_spans,
+            &mut scr.hbuf,
+            &mut scr.small_ridge,
+        );
+        let feat_len = target_w * target_h;
+        scr.feat_img.resize(feat_len, 0.0);
+        box_highpass_2_9_into(
+            &scr.small_ridge,
+            target_w,
+            target_h,
+            &mut scr.hp_integ,
+            &mut scr.feat_img,
+        );
 
         // De-occlude any detected `◇↗` extraction beacon boxes from `feat_img` BEFORE cardinal voting
         // so `◇↗` sitting right beside or passing over `북/동/남/서` never pulls single-char correlation!
+        scr.beacon_xs_canon.clear();
         if !beacons.is_empty() {
-            let mut masked = feat_img.clone();
+            scr.masked_feat.resize(feat_len, 0.0);
+            scr.masked_feat.copy_from_slice(&scr.feat_img);
             for b in &beacons {
-                let bx_c = ((b.x_px / s_factor) * CANON_SCALE).round() as isize;
+                let bx_f = (b.x_px / s_factor) * CANON_SCALE;
+                scr.beacon_xs_canon.push(bx_f);
+                let bx_c = bx_f.round() as isize;
                 let x0_m = (bx_c - 5).max(0) as usize;
                 let x1_m = ((bx_c + 6).max(0) as usize).min(target_w);
                 let y0_m = target_h.saturating_sub(14);
                 for yy in y0_m..target_h {
                     for xx in x0_m..x1_m {
-                        masked[yy * target_w + xx] = 0.0;
+                        scr.masked_feat[yy * target_w + xx] = 0.0;
                     }
                 }
             }
             let masked_energy: f32 =
-                masked.iter().map(|v| v * v).sum::<f32>() / ((target_w * target_h) as f32);
+                scr.masked_feat.iter().map(|v| v * v).sum::<f32>() / (feat_len as f32);
             if masked_energy >= 0.04 {
-                feat_img = masked;
+                scr.feat_img.copy_from_slice(&scr.masked_feat);
             }
         }
 
         // Check minimal feature energy so blank dark/white non-compass screens short-circuit in `< 0.05ms`
         let feat_energy: f32 =
-            feat_img.iter().map(|v| v * v).sum::<f32>() / ((target_w * target_h) as f32);
+            scr.feat_img.iter().map(|v| v * v).sum::<f32>() / (feat_len as f32);
         if feat_energy < 0.04 {
             return CompassFrameObservation {
                 reading: None,
@@ -1702,31 +2257,44 @@ impl CompassPanoramaDetector {
             target_w as f32 - GLYPH_W as f32 * 0.5 - 16.0,
         );
 
+        let feat_slice = &scr.feat_img[..feat_len];
+        let bxs = &scr.beacon_xs_canon[..];
+        let vs = &mut scr.vote;
+
         // 3. Sticky language-locked vote with instant same-frame cross-bank fallback when `raw < 0.24`
         let (heading, best_raw, best_hits) = match self.lang_lock.get() {
             1 => {
                 let (deg, raw, hits) = vote_glyph_bank(
-                    &feat_img,
+                    feat_slice,
                     target_w,
                     target_h,
                     cx_c,
                     &self.packed_ko,
                     prev_heading,
+                    bxs,
+                    &self.font_lock,
+                    &self.font_switch_streak,
+                    vs,
                 );
                 if raw >= 0.24 {
                     self.low_streak.set(0);
                     (deg, raw, hits)
                 } else {
                     let (en_deg, en_raw, en_hits) = vote_glyph_bank(
-                        &feat_img,
+                        feat_slice,
                         target_w,
                         target_h,
                         cx_c,
                         &self.packed_en,
                         prev_heading,
+                        bxs,
+                        &self.font_lock,
+                        &self.font_switch_streak,
+                        vs,
                     );
                     if en_raw >= 0.26 && en_raw > raw + 0.05 {
                         self.lang_lock.set(0);
+                        self.font_lock.set(0);
                         self.ko_streak.set(0);
                         self.en_streak.set(1);
                         self.low_streak.set(0);
@@ -1736,6 +2304,7 @@ impl CompassPanoramaDetector {
                             let ls = self.low_streak.get().saturating_add(1);
                             if ls >= 3 {
                                 self.lang_lock.set(0);
+                                self.font_lock.set(0);
                                 self.ko_streak.set(0);
                                 self.low_streak.set(0);
                             } else {
@@ -1748,27 +2317,36 @@ impl CompassPanoramaDetector {
             }
             -1 => {
                 let (deg, raw, hits) = vote_glyph_bank(
-                    &feat_img,
+                    feat_slice,
                     target_w,
                     target_h,
                     cx_c,
                     &self.packed_en,
                     prev_heading,
+                    bxs,
+                    &self.font_lock,
+                    &self.font_switch_streak,
+                    vs,
                 );
                 if raw >= 0.24 {
                     self.low_streak.set(0);
                     (deg, raw, hits)
                 } else {
                     let (ko_deg, ko_raw, ko_hits) = vote_glyph_bank(
-                        &feat_img,
+                        feat_slice,
                         target_w,
                         target_h,
                         cx_c,
                         &self.packed_ko,
                         prev_heading,
+                        bxs,
+                        &self.font_lock,
+                        &self.font_switch_streak,
+                        vs,
                     );
                     if ko_raw >= 0.24 && ko_raw > raw + 0.03 {
                         self.lang_lock.set(0);
+                        self.font_lock.set(0);
                         self.en_streak.set(0);
                         self.ko_streak.set(1);
                         self.low_streak.set(0);
@@ -1778,6 +2356,7 @@ impl CompassPanoramaDetector {
                             let ls = self.low_streak.get().saturating_add(1);
                             if ls >= 3 {
                                 self.lang_lock.set(0);
+                                self.font_lock.set(0);
                                 self.en_streak.set(0);
                                 self.low_streak.set(0);
                             } else {
@@ -1790,23 +2369,31 @@ impl CompassPanoramaDetector {
             }
             _ => {
                 let (ko_deg, ko_raw, ko_hits) = vote_glyph_bank(
-                    &feat_img,
+                    feat_slice,
                     target_w,
                     target_h,
                     cx_c,
                     &self.packed_ko,
                     prev_heading,
+                    bxs,
+                    &self.font_lock,
+                    &self.font_switch_streak,
+                    vs,
                 );
                 let mut best = (ko_deg, ko_raw, ko_hits);
                 let mut picked_en = false;
                 if ko_raw < 0.62 {
                     let (en_deg, en_raw, en_hits) = vote_glyph_bank(
-                        &feat_img,
+                        feat_slice,
                         target_w,
                         target_h,
                         cx_c,
                         &self.packed_en,
                         prev_heading,
+                        bxs,
+                        &self.font_lock,
+                        &self.font_switch_streak,
+                        vs,
                     );
                     if en_raw >= 0.28 && en_raw > ko_raw + 0.04 {
                         best = (en_deg, en_raw, en_hits);

@@ -1418,9 +1418,12 @@ pub fn scan_quests_frame_with_catalog(
             }
         }
     } else {
-        // 2. Narrow Field Right-Side Tracker (`x: 70%..99.5%w`, `y: 6.5%..72%h`)
-        let rx0 = (w * 70) / 100;
+        // 2. Narrow Field Right-Side Tracker (`y: 6.5%..72%h`, height-anchored width so 21:9/32:9
+        //    ultrawide monitors never stretch `rw` / `ul_w` into center 3D terrain!)
         let rx1 = (w * 995) / 1000;
+        let max_tracker_w = ((w * 32) / 100).max(160);
+        let height_anchored_rw = ((h * 53) / 100).clamp(200, max_tracker_w);
+        let rx0 = rx1.saturating_sub(height_anchored_rw);
         let ry0 = (h * 65) / 1000;
         let ry1 = (h * 72) / 100;
         let rw = rx1.saturating_sub(rx0);
@@ -1431,7 +1434,7 @@ pub fn scan_quests_frame_with_catalog(
                 let o = i * 3;
                 gray[i] = ((roi[o] as u32 * 29 + roi[o + 1] as u32 * 150 + roi[o + 2] as u32 * 77 + 128) >> 8) as u8;
             }
-            let ul_w = ((rw * 45) / 100).max(90).min(rw);
+            let ul_w = ((h * 22) / 100).clamp(90, rw);
             let ul_x0 = rw - ul_w;
             let min_gap = ((h * 36) / 1000).max(30);
             let mut underline_ys: Vec<usize> = Vec::new();
@@ -1691,12 +1694,16 @@ mod tests {
             en: "Test Leather".into(),
             ko: "테스트 가죽".into(),
             base_ko: "테스트 가죽".into(),
+            zh: String::new(),
+            ja: String::new(),
             category: "Materials".into(),
             rarity: "Common".into(),
             tier: String::new(),
             price: 100,
             stack: 5,
             quests_raw: r#"["[일간] 상인A · 구두 수선 ×1", "[일간] 상인A · Cobbler Task × 1"]"#.into(),
+            parsed_quests: Vec::new(),
+            search_norm: String::new(),
         });
 
         let cat = QuestScanCatalog::from_store(&store);

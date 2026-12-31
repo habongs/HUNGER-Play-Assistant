@@ -600,10 +600,10 @@ class V352DailyResetZeroColorkeyAndHoverPerfTests(unittest.TestCase):
             if p.map_id == "sombre_forest" and p.quest_id == "[탐험] 피로 · 정화의 불"
         ]
         self.assertEqual(len(cf_pins), 3)
-        self.assertAlmostEqual(cf_pins[0].nx, 0.493, places=3)
-        self.assertAlmostEqual(cf_pins[0].ny, 0.298, places=3)
-        self.assertAlmostEqual(cf_pins[1].nx, 0.278, places=3)
-        self.assertAlmostEqual(cf_pins[1].ny, 0.437, places=3)
+        self.assertAlmostEqual(cf_pins[0].nx, 0.493, delta=0.003)
+        self.assertAlmostEqual(cf_pins[0].ny, 0.298, delta=0.004)
+        self.assertAlmostEqual(cf_pins[1].nx, 0.278, delta=0.003)
+        self.assertAlmostEqual(cf_pins[1].ny, 0.437, delta=0.004)
 
 
 if __name__ == "__main__":

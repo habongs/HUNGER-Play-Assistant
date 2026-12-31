@@ -210,15 +210,9 @@ pub fn matches_game_window(
     w: i32,
     h: i32,
 ) -> bool {
-    if !spec.title_regex.is_empty() {
-        if let Ok(re) = RegexBuilder::new(&spec.title_regex)
-            .case_insensitive(true)
-            .build()
-        {
-            if !re.is_match(title.trim()) && !re.is_match(title) {
-                return false;
-            }
-        }
+    // Fast integer & class checks first (`0` regex overhead for 99% of desktop windows!)
+    if w < spec.min_client_width || h < spec.min_client_height {
+        return false;
     }
     if !spec.window_classes.is_empty()
         && !spec
@@ -228,7 +222,34 @@ pub fn matches_game_window(
     {
         return false;
     }
-    w >= spec.min_client_width && h >= spec.min_client_height
+    if !spec.title_regex.is_empty() {
+        thread_local! {
+            static WIN_RE_CACHE: std::cell::RefCell<Option<(String, Option<regex::Regex>)>> =
+                const { std::cell::RefCell::new(None) };
+        }
+        let matched = WIN_RE_CACHE.with(|cell| {
+            let mut slot = cell.borrow_mut();
+            let needs_build = slot
+                .as_ref()
+                .is_none_or(|(pat, _)| pat != &spec.title_regex);
+            if needs_build {
+                let built = RegexBuilder::new(&spec.title_regex)
+                    .case_insensitive(true)
+                    .build()
+                    .ok();
+                *slot = Some((spec.title_regex.clone(), built));
+            }
+            if let Some((_, Some(ref re))) = *slot {
+                re.is_match(title.trim()) || re.is_match(title)
+            } else {
+                true
+            }
+        });
+        if !matched {
+            return false;
+        }
+    }
+    true
 }
 
 /// Game-agnostic active foreground window matcher driven strictly by `GameSpec.window`.
@@ -387,35 +408,43 @@ pub fn get_game_window_visibility_state(
         });
     }
     unsafe {
-        let fg = GetForegroundWindow();
-        let is_own_or_null = if fg.is_null() {
-            true
-        } else {
-            let mut fg_pid: u32 = 0;
-            GetWindowThreadProcessId(fg, &mut fg_pid);
-            fg_pid == companion_pid
-        };
-        if !is_own_or_null {
-            return None;
-        }
         let mut ctx = EnumCtx { spec, found: None };
         let _ = EnumWindows(Some(enum_game_win_proc), (&mut ctx as *mut EnumCtx<'_>) as LPARAM);
         let (hwnd, bounds) = ctx.found?;
-        // If companion window overlaps the game monitor by > 25%, hide overlays so they never cover the companion UI!
+
+        let fg = GetForegroundWindow();
         if !fg.is_null() {
-            let mut frc = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+            let mut fg_pid: u32 = 0;
+            GetWindowThreadProcessId(fg, &mut fg_pid);
+            let is_own = fg_pid == companion_pid;
+            let mut frc = RECT {
+                left: 0,
+                top: 0,
+                right: 0,
+                bottom: 0,
+            };
             if GetWindowRect(fg, &mut frc) != 0 {
                 let ix1 = bounds.x.max(frc.left);
                 let iy1 = bounds.y.max(frc.top);
                 let ix2 = (bounds.x + bounds.w).min(frc.right);
                 let iy2 = (bounds.y + bounds.h).min(frc.bottom);
-                if ix2 > ix1 && iy2 > iy1 {
-                    let inter = ((ix2 - ix1) as i64) * ((iy2 - iy1) as i64);
-                    let garea = ((bounds.w.max(1)) as i64) * ((bounds.h.max(1)) as i64);
-                    if inter * 4 >= garea {
-                        return None;
-                    }
+                let inter = if ix2 > ix1 && iy2 > iy1 {
+                    ((ix2 - ix1) as i64) * ((iy2 - iy1) as i64)
+                } else {
+                    0
+                };
+                let garea = ((bounds.w.max(1)) as i64) * ((bounds.h.max(1)) as i64);
+                // - Companion app (`is_own`): hide overlays if overlapping > 25% of the game monitor.
+                // - External 2nd-monitor app (Chrome/Edge/Discord): keep Monitor 1 passive overlays visible
+                //   (with game hotkeys muted!) ONLY when the focused window is on another monitor (`< 10%` overlap);
+                //   single-monitor Alt-Tab (`>= 10%` overlap) immediately hides all overlays!
+                let max_num = if is_own { 1 } else { 1 };
+                let max_den = if is_own { 4 } else { 10 };
+                if inter * max_den >= garea * max_num {
+                    return None;
                 }
+            } else if !is_own {
+                return None;
             }
         }
         Some(GameWindowState {

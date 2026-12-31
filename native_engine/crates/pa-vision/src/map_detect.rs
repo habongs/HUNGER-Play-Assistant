@@ -800,14 +800,26 @@ impl MapAutoDetector {
                 let left_frac = lx as f32 / (sw as f32);
                 // Reject narrow portrait Journal center sheet (`x ≈ 28%..65% w`, `aspect ≈ 0.84`)
                 // so Journal (`일지`) never triggers map 2D-FFT or OCR!
-                if !already_open && right_frac < 0.71 && left_frac > 0.21 && aspect < 0.92 {
+                if !already_open
+                    && right_frac < 0.71
+                    && left_frac > 0.21
+                    && aspect < 0.92
+                    && cw < (sh * 74 / 100)
+                {
                     continue;
                 }
+                // Height-anchored horizontal reach supports 16:9, 21:9 (3440x1440), and 32:9 (5120x1440)
+                // where the center-right map sheet ends < 0.68*sw due to wide side pillar margins!
+                let right_margin_px = sw.saturating_sub(rx + 1);
+                let sq_reach_ok = right_frac >= 0.68
+                    || (right_margin_px <= (sh * 62 / 100) && (rx + 1) > sw / 2);
+                let wide_reach_ok = right_frac >= 0.74
+                    || (right_margin_px <= (sh * 48 / 100) && (rx + 1) > (sw * 54 / 100));
                 let is_sq = (0.88..=1.22).contains(&aspect)
-                    && right_frac >= 0.68
+                    && sq_reach_ok
                     && fill >= if already_open { 0.22 } else { 0.34 };
                 let is_wide = (1.18..=2.55).contains(&aspect)
-                    && right_frac >= 0.74
+                    && wide_reach_ok
                     && ch >= ((sh as f32 * if already_open { 0.42 } else { 0.56 }) as usize)
                     && fill >= if already_open { 0.20 } else { 0.30 };
                 if (is_sq || is_wide) && best.as_ref().map_or(true, |b| area > b.0) {
@@ -867,7 +879,7 @@ impl MapAutoDetector {
         // works both when `already_open` (`warmth >= 0.12`) AND when opening an already-zoomed dark forest map
         // (`warmth >= 0.24` on the right map area `x = 22%..94%` while the left legend sidebar `x = 1%..14%` is dark!).
         let warmth = central_parchment_warmth_ratio(bgr, w, h);
-        let cold_zoomed_map_likely = if !already_open && warmth >= 0.24 {
+        let cold_zoomed_map_likely = if !already_open && warmth >= 0.17 {
             let mut l_sum = 0u64;
             let mut l_cnt = 0u64;
             let mut r_warm = 0u64;
@@ -878,19 +890,19 @@ impl MapAutoDetector {
                     l_sum += (bgr[o] as u64 + bgr[o + 1] as u64 + bgr[o + 2] as u64) / 3;
                     l_cnt += 1;
                 }
-                for xx in (w * 72 / 100..w * 94 / 100).step_by(8) {
+                for xx in (w * 64 / 100..w * 92 / 100).step_by(8) {
                     let o = (yy * w + xx) * 3;
                     let b = bgr[o] as i16;
                     let g = bgr[o + 1] as i16;
                     let r = bgr[o + 2] as i16;
                     r_cnt += 1;
-                    if r >= 96 && g >= 88 && b >= 72 && (r - b).abs() <= 66 && r >= b - 18 {
+                    if r >= 92 && g >= 84 && b >= 68 && (r - b).abs() <= 68 && r >= b - 18 {
                         r_warm += 1;
                     }
                 }
             }
-            let left_dark = l_cnt > 0 && (l_sum / l_cnt) <= 58;
-            let right_has_paper = r_cnt > 0 && (r_warm as f32 / r_cnt as f32) >= 0.18;
+            let left_dark = l_cnt > 0 && (l_sum / l_cnt) <= 60;
+            let right_has_paper = r_cnt > 0 && (r_warm as f32 / r_cnt as f32) >= 0.14;
             left_dark && right_has_paper
         } else {
             false
@@ -1015,20 +1027,31 @@ impl MapAutoDetector {
                 .iter()
                 .position(|r| r.map_id == preferred_map_id && !r.fft256.is_empty())
             {
-                let prior = prev_camera.or(sq_hint_cam);
-                if let Some(cam) = estimate_fft_and_grid_camera(
-                    bgr,
-                    w,
-                    h,
-                    parch,
-                    &self.refs[p_idx],
-                    prior,
-                    overlay_mask_rects,
-                ) {
-                    let fast_thr = if already_open { 0.42 } else { 0.68 };
-                    if cam.score >= fast_thr {
-                        detected_idx = Some(p_idx);
-                        camera = Some(cam);
+                // Skip cold preferred_map short-circuit if 1x square global pre-rank strongly points to a DIFFERENT map!
+                let sq_disagrees = !already_open
+                    && sq_map_idx.is_some_and(|si| si != p_idx && sq_top_margin >= 0.025);
+                if !sq_disagrees {
+                    let prior = prev_camera.or(sq_hint_cam);
+                    if let Some(cam) = estimate_fft_and_grid_camera(
+                        bgr,
+                        w,
+                        h,
+                        parch,
+                        &self.refs[p_idx],
+                        prior,
+                        overlay_mask_rects,
+                    ) {
+                        let fast_thr = if already_open {
+                            0.42
+                        } else if sq_map_idx == Some(p_idx) {
+                            0.68
+                        } else {
+                            0.76
+                        };
+                        if cam.score >= fast_thr {
+                            detected_idx = Some(p_idx);
+                            camera = Some(cam);
+                        }
                     }
                 }
             }
