@@ -19,7 +19,7 @@ pub use grid::{
 };
 pub use growth_scan::{
     scan_and_persist_growth_screen, scan_and_persist_growth_screen_with_boxes,
-    NativeGrowthScanResult,
+    GrowthScanStatusKind, NativeGrowthScanResult,
 };
 pub use map_detect::{
     central_parchment_warmth_ratio, parchment_roi_warmth_ratio,
@@ -30,8 +30,8 @@ pub use matcher::{
     NativeIconLibrary,
 };
 pub use ocr::{
-    available_winrt_ocr_languages, decode_image_file_gray_resized, recognize_bgr_winrt_boxes,
-    recognize_bgr_winrt_lines, OcrTextBox,
+    available_winrt_ocr_languages, decode_image_file_gray_resized, decode_validate_webp_tile,
+    recognize_bgr_winrt_boxes, recognize_bgr_winrt_lines, OcrTextBox,
 };
 pub use ops::{
     compute_75byte_signature, find_visible_game_window_bounds, get_active_game_window_bounds,

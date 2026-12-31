@@ -8,10 +8,37 @@ async function request(method, path, body = undefined) {
   if (body !== undefined) {
     opts.body = JSON.stringify(body);
   }
-  const resp = await fetch(path, opts);
-  const data = await resp.json().catch(() => ({}));
+  let resp;
+  try {
+    resp = await fetch(path, opts);
+  } catch (netErr) {
+    const err = new Error(netErr?.message || "네트워크 요청에 실패했습니다.");
+    err.uncertain = true;
+    throw err;
+  }
+  const rawText = await resp.text();
+  let data = null;
+  if (rawText && rawText.trim().length > 0) {
+    try {
+      data = JSON.parse(rawText);
+    } catch (_) {
+      data = null;
+    }
+  } else {
+    data = {};
+  }
   if (!resp.ok) {
-    throw new Error(data.error || `HTTP ${resp.status}`);
+    const msg = data && typeof data === "object" && data.error ? data.error : `HTTP ${resp.status}`;
+    const err = new Error(msg);
+    err.status = resp.status;
+    err.definiteFailure = true;
+    throw err;
+  }
+  if (!data || typeof data !== "object" || Array.isArray(data)) {
+    const err = new Error("서버 응답(JSON) 형식이 올바르지 않습니다.");
+    err.status = resp.status;
+    err.uncertain = true;
+    throw err;
   }
   return data;
 }
@@ -66,6 +93,8 @@ export const api = {
   resetScannedSkills: (branch = "") => request("POST", "/api/growth/skills/reset", { branch }),
   recordQuote: (payload) => request("POST", "/api/economy/quotes", payload),
   shopStatus: () => request("GET", "/api/economy/shop-status"),
+  traderReputations: () => request("GET", "/api/traders/reputation"),
+  saveTraderReputations: (payload) => request("POST", "/api/traders/reputation", payload),
   raids: (limit = 40) => request("GET", `/api/economy/raids?limit=${encodeURIComponent(limit)}`),
   recordRaid: (payload) => request("POST", "/api/economy/raids", payload),
   deleteRaid: (raid_id) => request("DELETE", `/api/economy/raids/${encodeURIComponent(raid_id)}`),
@@ -89,6 +118,7 @@ export const api = {
   stashSyncCurrent: () => request("GET", "/api/stash/sync-preview"),
   stashSyncPreview: (payload = {}) => request("POST", "/api/stash/sync-preview", payload),
   stashSyncCommit: (payload = {}) => request("POST", "/api/stash/sync-commit", payload),
+  commitStashSync: (payload = {}) => request("POST", "/api/stash/sync-commit", payload),
   stashSyncUndo: (payload = {}) => request("POST", "/api/stash/sync-undo", payload),
   mirrorBoard: () => request("GET", "/api/mirror/board"),
   configureMirrorBoard: (payload) => request("POST", "/api/mirror/config", payload),
@@ -98,10 +128,21 @@ export const api = {
   importSampleFolder: (payload) => request("POST", "/api/samples/import-folder", payload),
   deleteSample: (id) => request("DELETE", `/api/samples/${encodeURIComponent(id)}`),
   briefing: () => request("GET", "/api/briefing"),
-  mapPins: (map_id) => request("GET", `/api/maps/${encodeURIComponent(map_id)}/pins`),
+  mapFloors: (map_id) => request("GET", `/api/maps/${encodeURIComponent(map_id)}/floors`),
+  mapPins: (map_id, params = {}) => {
+    const sp = new URLSearchParams();
+    for (const [k, v] of Object.entries(params)) {
+      if (v) sp.set(k, String(v));
+    }
+    const qs = sp.toString();
+    return request("GET", `/api/maps/${encodeURIComponent(map_id)}/pins${qs ? `?${qs}` : ""}`);
+  },
   saveMapPinOverride: (payload) => request("POST", "/api/maps/pin-override", payload),
   resetMapPinOverride: (payload) => request("POST", "/api/maps/pin-reset", payload),
   mapBookmarks: (map_id) => request("GET", `/api/maps/${encodeURIComponent(map_id)}/bookmarks`),
+  getInGameMapNodes: (map_id = "") =>
+    request("GET", `/api/maps/ingame-nodes${map_id ? `?map_id=${encodeURIComponent(map_id)}` : ""}`),
+  setInGameMapNodes: (payload) => request("POST", "/api/maps/ingame-nodes", payload),
   saveMapBookmark: (payload) => request("POST", "/api/maps/bookmarks", payload),
   saveMapBookmarksBatch: (payload) => request("POST", "/api/maps/bookmarks/batch", payload),
   deleteMapBookmark: (bookmark_id) => request("DELETE", `/api/maps/bookmarks/${encodeURIComponent(bookmark_id)}`),
@@ -156,6 +197,7 @@ export const api = {
   aiHistory: (limit = 10) => request("GET", `/api/ai/history?limit=${encodeURIComponent(limit)}`),
   aiUndo: (payload = {}) => request("POST", "/api/ai/undo", payload),
   createDesktopShortcut: (payload = {}) => request("POST", "/api/system/desktop-shortcut", payload),
+  buildIdentity: () => request("GET", "/api/system/build-identity"),
   checkUpdate: (repo = "habongs/HUNGER-Play-Assistant") =>
     request("GET", `/api/system/check-update?repo=${encodeURIComponent(repo)}`),
   exportPersonalBackup: () => request("GET", "/api/backup/export"),

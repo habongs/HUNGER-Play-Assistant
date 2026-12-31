@@ -1,5 +1,7 @@
 //! Pure-Rust In-Memory Windows WinRT OCR (`Windows.Media.Ocr`, Zero PowerShell, Zero Temp Files).
 
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::path::Path;
 
 use windows::core::HSTRING;
@@ -20,6 +22,210 @@ pub struct OcrTextBox {
     pub y: i32,
     pub w: i32,
     pub h: i32,
+}
+
+thread_local! {
+    static OCR_ENGINE_CACHE: RefCell<HashMap<String, OcrEngine>> = RefCell::new(HashMap::new());
+}
+
+fn get_or_create_ocr_engine(lang_tag: &str) -> Result<OcrEngine, String> {
+    let key = lang_tag.trim().to_ascii_lowercase();
+    if let Some(cached) = OCR_ENGINE_CACHE.with(|c| c.borrow().get(&key).cloned()) {
+        return Ok(cached);
+    }
+    let engine = Language::CreateLanguage(&HSTRING::from(lang_tag))
+        .ok()
+        .and_then(|l| OcrEngine::TryCreateFromLanguage(&l).ok())
+        .or_else(|| OcrEngine::TryCreateFromUserProfileLanguages().ok())
+        .ok_or_else(|| "Windows OCR engine unavailable".to_string())?;
+    OCR_ENGINE_CACHE.with(|c| {
+        let mut map = c.borrow_mut();
+        if map.len() >= 8 {
+            map.clear();
+        }
+        map.insert(key, engine.clone());
+    });
+    Ok(engine)
+}
+
+/// Strictly validate and decode a dungeon WebP tile (`<= 4 MB`, `16..=2048 px`, `<= 4 MP`).
+/// Rejects 0-byte files, HTML/text responses, truncated RIFF/WEBP containers (even when the header
+/// matches), oversize dimensions, and corrupted VP8/VP8L compressed pixel bitstreams.
+pub fn decode_validate_webp_tile(bytes: &[u8]) -> Result<(u32, u32), String> {
+    const MIN_WEBP_BYTES: usize = 30;
+    const MAX_WEBP_BYTES: usize = 4 * 1024 * 1024;
+    const MIN_TILE_DIM: u32 = 16;
+    const MAX_TILE_DIM: u32 = 2048;
+    const MAX_TILE_PIXELS: usize = 2048 * 2048;
+
+    if bytes.len() < MIN_WEBP_BYTES || bytes.len() > MAX_WEBP_BYTES {
+        return Err(format!("invalid tile byte length: {}", bytes.len()));
+    }
+    if &bytes[0..4] != b"RIFF" || &bytes[8..12] != b"WEBP" {
+        return Err("missing RIFF/WEBP magic".into());
+    }
+    let riff_size = u32::from_le_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]) as usize;
+    if riff_size.checked_add(8) != Some(bytes.len()) {
+        return Err(format!(
+            "RIFF size mismatch (declared {}, actual {})",
+            riff_size + 8,
+            bytes.len()
+        ));
+    }
+
+    let mut pos = 12usize;
+    let mut header_dims: Option<(u32, u32)> = None;
+    let mut has_bitstream_chunk = false;
+    while pos < bytes.len() {
+        if pos + 8 > bytes.len() {
+            return Err("truncated RIFF chunk header".into());
+        }
+        let fourcc = &bytes[pos..pos + 4];
+        let csize = u32::from_le_bytes([
+            bytes[pos + 4],
+            bytes[pos + 5],
+            bytes[pos + 6],
+            bytes[pos + 7],
+        ]) as usize;
+        let payload_start = pos + 8;
+        let Some(payload_end) = payload_start.checked_add(csize) else {
+            return Err("RIFF chunk overflow".into());
+        };
+        if payload_end > bytes.len() {
+            return Err("truncated RIFF chunk payload".into());
+        }
+        let payload = &bytes[payload_start..payload_end];
+        match fourcc {
+            b"VP8 " => {
+                if payload.len() < 10 {
+                    return Err("VP8 chunk too short".into());
+                }
+                let tag0 = payload[0];
+                if (tag0 & 1) != 0 {
+                    return Err("VP8 not a keyframe".into());
+                }
+                let first_part_len = ((tag0 as usize) >> 5)
+                    | ((payload[1] as usize) << 3)
+                    | ((payload[2] as usize) << 11);
+                if payload[3..6] != [0x9D, 0x01, 0x2A] {
+                    return Err("missing VP8 keyframe start code".into());
+                }
+                if 10usize.saturating_add(first_part_len) > payload.len() {
+                    return Err("truncated VP8 first partition".into());
+                }
+                let w = (u16::from_le_bytes([payload[6], payload[7]]) & 0x3FFF) as u32;
+                let h = (u16::from_le_bytes([payload[8], payload[9]]) & 0x3FFF) as u32;
+                if header_dims.is_none() {
+                    header_dims = Some((w, h));
+                }
+                has_bitstream_chunk = true;
+            }
+            b"VP8L" => {
+                if payload.len() < 5 || payload[0] != 0x2F {
+                    return Err("invalid VP8L signature".into());
+                }
+                let bits = u32::from_le_bytes([payload[1], payload[2], payload[3], payload[4]]);
+                let w = (bits & 0x3FFF) + 1;
+                let h = ((bits >> 14) & 0x3FFF) + 1;
+                if header_dims.is_none() {
+                    header_dims = Some((w, h));
+                }
+                has_bitstream_chunk = true;
+            }
+            b"VP8X" => {
+                if payload.len() < 10 {
+                    return Err("VP8X chunk too short".into());
+                }
+                let w = (u32::from(payload[4])
+                    | (u32::from(payload[5]) << 8)
+                    | (u32::from(payload[6]) << 16))
+                    + 1;
+                let h = (u32::from(payload[7])
+                    | (u32::from(payload[8]) << 8)
+                    | (u32::from(payload[9]) << 16))
+                    + 1;
+                header_dims = Some((w, h));
+            }
+            _ => {}
+        }
+        let padded = csize + (csize & 1);
+        pos = match payload_start.checked_add(padded) {
+            Some(next_p) if next_p <= bytes.len() => next_p,
+            _ => return Err("RIFF chunk padding overflow".into()),
+        };
+    }
+
+    let Some((hw, hh)) = header_dims else {
+        return Err("missing WebP dimension header".into());
+    };
+    if !has_bitstream_chunk {
+        return Err("missing VP8/VP8L image bitstream".into());
+    }
+    if !(MIN_TILE_DIM..=MAX_TILE_DIM).contains(&hw)
+        || !(MIN_TILE_DIM..=MAX_TILE_DIM).contains(&hh)
+        || (hw as usize).saturating_mul(hh as usize) > MAX_TILE_PIXELS
+    {
+        return Err(format!("WebP dimensions out of bounds: {hw}x{hh}"));
+    }
+
+    // Full pixel bitstream decode via Windows WIC/WinRT WebP Decoder
+    let stream = InMemoryRandomAccessStream::new().map_err(|e| format!("stream: {e}"))?;
+    let writer = DataWriter::CreateDataWriter(&stream).map_err(|e| format!("writer: {e}"))?;
+    writer
+        .WriteBytes(bytes)
+        .map_err(|e| format!("WriteBytes: {e}"))?;
+    writer
+        .StoreAsync()
+        .map_err(|e| format!("StoreAsync: {e}"))?
+        .get()
+        .map_err(|e| format!("Store await: {e}"))?;
+    let _ = writer.DetachStream();
+    stream.Seek(0).map_err(|e| format!("Seek: {e}"))?;
+
+    let webp_guid = BitmapDecoder::WebpDecoderId().map_err(|e| format!("WebpDecoderId: {e}"))?;
+    let decoder = match BitmapDecoder::CreateWithIdAsync(webp_guid, &stream) {
+        Ok(op) => match op.get() {
+            Ok(d) => d,
+            Err(e) => {
+                // 0x88982F50 = WINCODEC_ERR_COMPONENTNOTFOUND (only on stripped Server Core without WebP WIC)
+                if e.code().0 as u32 == 0x8898_2F50 {
+                    return Ok((hw, hh));
+                }
+                return Err(format!("WebP decoder open failed: {e}"));
+            }
+        },
+        Err(e) => {
+            if e.code().0 as u32 == 0x8898_2F50 {
+                return Ok((hw, hh));
+            }
+            return Err(format!("WebP CreateWithIdAsync failed: {e}"));
+        }
+    };
+    let dw = decoder.PixelWidth().map_err(|e| format!("PixelWidth: {e}"))?;
+    let dh = decoder.PixelHeight().map_err(|e| format!("PixelHeight: {e}"))?;
+    if !(MIN_TILE_DIM..=MAX_TILE_DIM).contains(&dw)
+        || !(MIN_TILE_DIM..=MAX_TILE_DIM).contains(&dh)
+        || (dw as usize).saturating_mul(dh as usize) > MAX_TILE_PIXELS
+    {
+        return Err(format!("decoded WebP dimensions out of bounds: {dw}x{dh}"));
+    }
+    let pix = decoder
+        .GetPixelDataAsync()
+        .map_err(|e| format!("GetPixelDataAsync: {e}"))?
+        .get()
+        .map_err(|e| format!("WebP bitstream decode failed: {e}"))?;
+    let buf = pix
+        .DetachPixelData()
+        .map_err(|e| format!("DetachPixelData: {e}"))?;
+    let min_expected = (dw as usize).saturating_mul(dh as usize).saturating_mul(3);
+    if buf.len() < min_expected {
+        return Err(format!(
+            "decoded pixel buffer too small: {} < {}",
+            buf.len(),
+            min_expected
+        ));
+    }
+    Ok((dw, dh))
 }
 
 /// Query installed Windows WinRT OCR recognizer language tags (`ko`, `en-US`, etc.) in `< 0.1ms`
@@ -249,11 +455,7 @@ pub fn recognize_bgr_winrt_lines(
     )
     .map_err(|e| format!("CreateCopyFromBuffer: {e}"))?;
 
-    let engine = Language::CreateLanguage(&HSTRING::from(lang_tag))
-        .ok()
-        .and_then(|l| OcrEngine::TryCreateFromLanguage(&l).ok())
-        .or_else(|| OcrEngine::TryCreateFromUserProfileLanguages().ok())
-        .ok_or_else(|| "Windows OCR engine unavailable".to_string())?;
+    let engine = get_or_create_ocr_engine(lang_tag)?;
 
     let async_op = engine
         .RecognizeAsync(&bmp)
@@ -326,11 +528,7 @@ pub fn recognize_bgr_winrt_boxes(
     )
     .map_err(|e| format!("CreateCopyFromBuffer: {e}"))?;
 
-    let engine = Language::CreateLanguage(&HSTRING::from(lang_tag))
-        .ok()
-        .and_then(|l| OcrEngine::TryCreateFromLanguage(&l).ok())
-        .or_else(|| OcrEngine::TryCreateFromUserProfileLanguages().ok())
-        .ok_or_else(|| "Windows OCR engine unavailable".to_string())?;
+    let engine = get_or_create_ocr_engine(lang_tag)?;
 
     let async_op = engine
         .RecognizeAsync(&bmp)

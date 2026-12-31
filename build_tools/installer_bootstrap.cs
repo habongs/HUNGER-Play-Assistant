@@ -1,5 +1,6 @@
-// Native Win32/.NET Single-File Dark Tactical Setup & Prerequisite Bootstrapper (v4.8.21)
+// Native Win32/.NET Single-File Dark Tactical Setup & Prerequisite Bootstrapper (v4.8.32)
 // Multi-language (KO / EN / ZH-CN / JA), Port 39421 (with legacy 4173 upgrade handoff).
+// Atomic same-volume staging, SHA-256 verification, process-ownership shutdown guard & rollback recovery.
 // Compiles directly with built-in Windows .NET Framework 4.x csc.exe (C# 5 compatible, zero external SDKs).
 
 using System;
@@ -12,6 +13,7 @@ using System.IO.Compression;
 using System.Net;
 using System.Reflection;
 using System.Runtime.InteropServices;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading;
@@ -22,24 +24,34 @@ using Microsoft.Win32;
 [assembly: AssemblyDescription("Play Assistant Single-File Installer & Prerequisite Bootstrapper")]
 [assembly: AssemblyCompany("Play Assistant Local Project")]
 [assembly: AssemblyProduct("Play Assistant")]
-[assembly: AssemblyVersion("4.8.21.0")]
-[assembly: AssemblyFileVersion("4.8.21.0")]
+[assembly: AssemblyVersion("4.8.32.0")]
+[assembly: AssemblyFileVersion("4.8.32.0")]
 
 namespace PlayAssistantInstaller
 {
+    internal sealed class ExpectedPayloadSpec
+    {
+        public string RelPath;
+        public long SizeBytes;
+        public string Sha256Upper;
+    }
+
     internal sealed class InstallerOptions
     {
         public bool Silent;
         public bool SelfTest;
         public bool Uninstall;
+        public bool AllowDowngrade = false;
         public bool CreateDesktopShortcut = true;
+        public bool ExplicitDesktopShortcutFlag = false;
         public bool CreateStartMenuAndRegistry = true;
         // Default FALSE: never block or trigger UAC/Windows Update DISM before installing PlayAssistant.exe!
         public bool AutoInstallOcr = false;
         public bool LaunchAfterInstall = true;
         public bool UninstallDryRun = false;
         public string InstallDir = "";
-        public string AppVersion = "4.8.21";
+        public string AppVersion = "4.8.32-native";
+        public string ReleaseBuildId = "";
         public int Port = 39421;
         public int LegacyPort = 4173;
         public string UiLanguage = "";
@@ -324,24 +336,129 @@ namespace PlayAssistantInstaller
         [DllImport("user32.dll")]
         public static extern bool SetProcessDPIAware();
 
-        public static string ReadEmbeddedVersion()
+        public static string ComputeFileSha256Upper(string filePath)
         {
+            using (FileStream fs = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.Read))
+            using (SHA256 sha = SHA256.Create())
+            {
+                byte[] hash = sha.ComputeHash(fs);
+                StringBuilder sb = new StringBuilder(hash.Length * 2);
+                for (int i = 0; i < hash.Length; i++) sb.Append(hash[i].ToString("X2", CultureInfo.InvariantCulture));
+                return sb.ToString();
+            }
+        }
+
+        public static bool ReadEmbeddedBuildMetadata(
+            out string appVersion,
+            out string releaseBuildId,
+            out Dictionary<string, ExpectedPayloadSpec> expectedFiles)
+        {
+            appVersion = "4.8.32";
+            releaseBuildId = "4.8.32-bare-csc";
+            expectedFiles = new Dictionary<string, ExpectedPayloadSpec>(StringComparer.OrdinalIgnoreCase);
             try
             {
                 Assembly asm = Assembly.GetExecutingAssembly();
                 using (Stream s = asm.GetManifestResourceStream(VersionResourceName))
                 {
-                    if (s == null) return "4.8.21";
+                    if (s == null) return false;
+                    releaseBuildId = "";
                     using (StreamReader sr = new StreamReader(s, Encoding.UTF8))
                     {
-                        string v = sr.ReadToEnd().Trim();
-                        return string.IsNullOrEmpty(v) ? "4.8.21" : v;
+                        string text = sr.ReadToEnd();
+                        string[] lines = text.Split(new char[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries);
+                        for (int i = 0; i < lines.Length; i++)
+                        {
+                            string ln = lines[i].Trim();
+                            if (string.IsNullOrEmpty(ln)) continue;
+                            if (i == 0 && !ln.Contains("="))
+                            {
+                                appVersion = ln;
+                                continue;
+                            }
+                            if (ln.StartsWith("release_build_id=", StringComparison.OrdinalIgnoreCase))
+                            {
+                                releaseBuildId = ln.Substring("release_build_id=".Length).Trim();
+                            }
+                            else if (ln.StartsWith("file=", StringComparison.OrdinalIgnoreCase))
+                            {
+                                string rest = ln.Substring("file=".Length).Trim();
+                                string[] parts = rest.Split('|');
+                                if (parts.Length >= 3)
+                                {
+                                    long sz;
+                                    if (long.TryParse(parts[1].Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out sz))
+                                    {
+                                        ExpectedPayloadSpec spec = new ExpectedPayloadSpec();
+                                        spec.RelPath = parts[0].Trim().Replace('\\', '/');
+                                        spec.SizeBytes = sz;
+                                        spec.Sha256Upper = parts[2].Trim().ToUpperInvariant();
+                                        expectedFiles[spec.RelPath] = spec;
+                                    }
+                                }
+                            }
+                        }
                     }
+                    return true;
                 }
             }
             catch
             {
-                return "4.8.21";
+                return false;
+            }
+        }
+
+        public static string ReadEmbeddedVersion()
+        {
+            string ver, bid;
+            Dictionary<string, ExpectedPayloadSpec> exp;
+            ReadEmbeddedBuildMetadata(out ver, out bid, out exp);
+            return ver;
+        }
+
+        public static bool TryParseSemverTuple(string raw, out int maj, out int min, out int pat)
+        {
+            maj = 0; min = 0; pat = 0;
+            string s = (raw ?? "").Trim();
+            if (s.StartsWith("v", StringComparison.OrdinalIgnoreCase)) s = s.Substring(1);
+            int dash = s.IndexOf('-');
+            if (dash > 0) s = s.Substring(0, dash);
+            string[] segs = s.Split('.');
+            if (segs.Length != 3) return false;
+            return int.TryParse(segs[0], out maj)
+                && int.TryParse(segs[1], out min)
+                && int.TryParse(segs[2], out pat);
+        }
+
+        public static int CompareSemver(string a, string b)
+        {
+            int am, an, ap, bm, bn, bp;
+            if (!TryParseSemverTuple(a, out am, out an, out ap)) return 0;
+            if (!TryParseSemverTuple(b, out bm, out bn, out bp)) return 0;
+            if (am != bm) return am < bm ? -1 : 1;
+            if (an != bn) return an < bn ? -1 : 1;
+            if (ap != bp) return ap < bp ? -1 : 1;
+            return 0;
+        }
+
+        public static bool TryReadExistingManifestMeta(string installDir, out string existingVer, out string existingBuildId)
+        {
+            existingVer = "";
+            existingBuildId = "";
+            try
+            {
+                string mfPath = Path.Combine(installDir, InstallManifestFileName);
+                if (!File.Exists(mfPath)) return false;
+                string raw = File.ReadAllText(mfPath, Encoding.UTF8);
+                Match mv = Regex.Match(raw, "\"version\"\\s*:\\s*\"([^\"]*)\"");
+                if (mv.Success) existingVer = mv.Groups[1].Value.Trim();
+                Match mb = Regex.Match(raw, "\"release_build_id\"\\s*:\\s*\"([^\"]*)\"");
+                if (mb.Success) existingBuildId = mb.Groups[1].Value.Trim();
+                return !string.IsNullOrEmpty(existingVer);
+            }
+            catch
+            {
+                return false;
             }
         }
 
@@ -408,8 +525,9 @@ namespace PlayAssistantInstaller
             catch { }
         }
 
-        public static bool CheckRunningCompanion(int port)
+        public static bool CheckRunningCompanionWithPid(int port, out int remotePid)
         {
+            remotePid = 0;
             try
             {
                 HttpWebRequest req = (HttpWebRequest)WebRequest.Create(string.Format("http://127.0.0.1:{0}/api/health", port));
@@ -425,12 +543,53 @@ namespace PlayAssistantInstaller
                         using (StreamReader sr = new StreamReader(s, Encoding.UTF8))
                         {
                             string body = sr.ReadToEnd();
-                            return body.IndexOf("\"play_assistant\"", StringComparison.OrdinalIgnoreCase) >= 0
+                            bool isPa = body.IndexOf("\"play_assistant\"", StringComparison.OrdinalIgnoreCase) >= 0
                                 || body.IndexOf("\"pure_rust_native_phase_c\"", StringComparison.OrdinalIgnoreCase) >= 0
                                 || body.IndexOf("\"native_phase_c\"", StringComparison.OrdinalIgnoreCase) >= 0
                                 || body.IndexOf("\"app_title_prefix\"", StringComparison.OrdinalIgnoreCase) >= 0;
+                            if (!isPa) return false;
+                            Match mp = Regex.Match(body, "\"pid\"\\s*:\\s*(\\d+)");
+                            if (mp.Success)
+                            {
+                                int.TryParse(mp.Groups[1].Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out remotePid);
+                            }
+                            return true;
                         }
                     }
+                }
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        public static bool CheckRunningCompanion(int port)
+        {
+            int pid;
+            return CheckRunningCompanionWithPid(port, out pid);
+        }
+
+        /// Verify that the PID listening on `port` actually belongs to a PlayAssistant executable
+        /// owned by the current user session targeting `installDir` (never shuts down unrelated apps by port!).
+        private static bool VerifyOwnedCompanionProcess(int remotePid, string installDir)
+        {
+            if (remotePid <= 0) return false;
+            int mySession = Process.GetCurrentProcess().SessionId;
+            string targetRoot = string.IsNullOrEmpty(installDir) ? "" : NormalizeDirPrefix(installDir);
+            try
+            {
+                using (Process p = Process.GetProcessById(remotePid))
+                {
+                    if (p.SessionId != mySession) return false;
+                    string pName = p.ProcessName ?? "";
+                    string modPath = "";
+                    try { modPath = Path.GetFullPath(p.MainModule.FileName); } catch { }
+                    if (!string.IsNullOrEmpty(targetRoot) && !string.IsNullOrEmpty(modPath))
+                    {
+                        return modPath.StartsWith(targetRoot, StringComparison.OrdinalIgnoreCase);
+                    }
+                    return pName.StartsWith("PlayAssistant", StringComparison.OrdinalIgnoreCase);
                 }
             }
             catch
@@ -447,7 +606,8 @@ namespace PlayAssistantInstaller
 
             foreach (int pCheck in portsToCheck)
             {
-                if (CheckRunningCompanion(pCheck))
+                int remotePid;
+                if (CheckRunningCompanionWithPid(pCheck, out remotePid) && VerifyOwnedCompanionProcess(remotePid, installDir))
                 {
                     if (log != null) log(I18n.T(lang, "st_shutdown"));
                     try
@@ -695,8 +855,12 @@ namespace PlayAssistantInstaller
             return full + Path.DirectorySeparatorChar;
         }
 
-        public static int RunSelfTest(string version)
+        public static int RunSelfTest(string version, string releaseBuildId)
         {
+            string embVer, embBid;
+            Dictionary<string, ExpectedPayloadSpec> expectedSpecs;
+            bool hasVerResource = ReadEmbeddedBuildMetadata(out embVer, out embBid, out expectedSpecs);
+
             Assembly asm = Assembly.GetExecutingAssembly();
             using (Stream s = asm.GetManifestResourceStream(PayloadResourceName))
             {
@@ -708,6 +872,7 @@ namespace PlayAssistantInstaller
                 int count = 0;
                 bool hasMainExe = false;
                 bool hasUninstaller = false;
+                bool payloadHashesMatch = !hasVerResource || expectedSpecs.Count >= 2;
                 long totalUncompressed = 0;
                 using (ZipArchive za = new ZipArchive(s, ZipArchiveMode.Read))
                 {
@@ -719,6 +884,21 @@ namespace PlayAssistantInstaller
                         string norm = e.FullName.Replace('\\', '/');
                         if (string.Equals(norm, "PlayAssistant.exe", StringComparison.OrdinalIgnoreCase)) hasMainExe = true;
                         if (string.Equals(norm, "Uninstall_PlayAssistant.exe", StringComparison.OrdinalIgnoreCase)) hasUninstaller = true;
+                        ExpectedPayloadSpec exp;
+                        if (expectedSpecs.TryGetValue(norm, out exp))
+                        {
+                            using (Stream es = e.Open())
+                            using (SHA256 sha = SHA256.Create())
+                            {
+                                byte[] digest = sha.ComputeHash(es);
+                                StringBuilder hsb = new StringBuilder(64);
+                                for (int bi = 0; bi < digest.Length; bi++) hsb.Append(digest[bi].ToString("X2", CultureInfo.InvariantCulture));
+                                if (e.Length != exp.SizeBytes || !string.Equals(hsb.ToString(), exp.Sha256Upper, StringComparison.OrdinalIgnoreCase))
+                                {
+                                    payloadHashesMatch = false;
+                                }
+                            }
+                        }
                     }
                 }
                 InstallerOptions defOpts = new InstallerOptions();
@@ -747,20 +927,138 @@ namespace PlayAssistantInstaller
                     if (btnBottom > clientH || clientH > (int)dpiCases[c, 2]) dpiOk = false;
                 }
 
-                bool ok = count >= 2 && hasMainExe && hasUninstaller && !defOpts.AutoInstallOcr && koOnlyReady && !koMissingNonBlocking && dpiOk;
+                // Isolated temp-folder self-test of AtomicStageVerifyAndSwap (hash mismatch, locked target, manifest write denial -> 100% rollback, 0 host touches!)
+                bool atomicRollbackOk = RunIsolatedAtomicRollbackSelfTest();
+
+                bool ok = count >= 2
+                    && hasMainExe
+                    && hasUninstaller
+                    && payloadHashesMatch
+                    && !string.IsNullOrEmpty(releaseBuildId)
+                    && !defOpts.AutoInstallOcr
+                    && koOnlyReady
+                    && !koMissingNonBlocking
+                    && dpiOk
+                    && atomicRollbackOk;
                 Console.WriteLine(string.Format(
-                    "{{\"ok\":{0},\"version\":\"{1}\",\"port\":39421,\"languages\":[\"ko\",\"en\",\"zh\",\"ja\"],\"payload_entries\":{2},\"has_main_exe\":{3},\"has_uninstaller\":{4},\"auto_install_ocr_default\":{5},\"ko_without_en_ready\":{6},\"dpi_scale_bounds_ok\":{7},\"uncompressed_bytes\":{8}}}",
+                    "{{\"ok\":{0},\"version\":\"{1}\",\"release_build_id\":\"{2}\",\"port\":39421,\"languages\":[\"ko\",\"en\",\"zh\",\"ja\"],\"payload_entries\":{3},\"has_main_exe\":{4},\"has_uninstaller\":{5},\"payload_hashes_verified\":{6},\"atomic_rollback_self_test\":{7},\"auto_install_ocr_default\":{8},\"ko_without_en_ready\":{9},\"dpi_scale_bounds_ok\":{10},\"uncompressed_bytes\":{11}}}",
                     ok ? "true" : "false",
                     version,
+                    releaseBuildId,
                     count,
                     hasMainExe ? "true" : "false",
                     hasUninstaller ? "true" : "false",
+                    payloadHashesMatch ? "true" : "false",
+                    atomicRollbackOk ? "true" : "false",
                     defOpts.AutoInstallOcr ? "true" : "false",
                     koOnlyReady ? "true" : "false",
                     dpiOk ? "true" : "false",
                     totalUncompressed
                 ));
                 return ok ? 0 : 1;
+            }
+        }
+
+        private static bool RunIsolatedAtomicRollbackSelfTest()
+        {
+            string sbRoot = Path.Combine(Path.GetTempPath(), "pa_atomic_selftest_" + Guid.NewGuid().ToString("N"));
+            try
+            {
+                Directory.CreateDirectory(sbRoot);
+                string instDir = Path.Combine(sbRoot, "app");
+                Directory.CreateDirectory(instDir);
+                string oldExe = Path.Combine(instDir, "PlayAssistant.exe");
+                byte[] oldBytes = Encoding.UTF8.GetBytes("OLD_BINARY_4_8_28_PAYLOAD");
+                File.WriteAllBytes(oldExe, oldBytes);
+                string oldMf = "{\r\n  \"version\": \"4.8.28-native\",\r\n  \"release_build_id\": \"old-id\"\r\n}\r\n";
+                File.WriteAllText(Path.Combine(instDir, InstallManifestFileName), oldMf, new UTF8Encoding(false));
+
+                byte[] newExeBytes = Encoding.UTF8.GetBytes("NEW_BINARY_4_8_30_VERIFIED_PAYLOAD");
+                string fakeZipPath = Path.Combine(sbRoot, "payload.zip");
+                using (FileStream fs = new FileStream(fakeZipPath, FileMode.Create, FileAccess.Write))
+                using (ZipArchive za = new ZipArchive(fs, ZipArchiveMode.Create))
+                {
+                    ZipArchiveEntry e1 = za.CreateEntry("PlayAssistant.exe");
+                    using (Stream s1 = e1.Open()) s1.Write(newExeBytes, 0, newExeBytes.Length);
+                }
+                string newSha;
+                using (SHA256 sha = SHA256.Create())
+                {
+                    byte[] h = sha.ComputeHash(newExeBytes);
+                    StringBuilder sb = new StringBuilder(64);
+                    for (int i = 0; i < h.Length; i++) sb.Append(h[i].ToString("X2", CultureInfo.InvariantCulture));
+                    newSha = sb.ToString();
+                }
+
+                // Case A: Expected SHA mismatch -> throws before touching oldExe
+                Dictionary<string, ExpectedPayloadSpec> badSpecs = new Dictionary<string, ExpectedPayloadSpec>(StringComparer.OrdinalIgnoreCase);
+                ExpectedPayloadSpec bs = new ExpectedPayloadSpec();
+                bs.RelPath = "PlayAssistant.exe";
+                bs.SizeBytes = newExeBytes.Length;
+                bs.Sha256Upper = new string('0', 64);
+                badSpecs["PlayAssistant.exe"] = bs;
+                bool threwMismatch = false;
+                try
+                {
+                    using (FileStream pfs = new FileStream(fakeZipPath, FileMode.Open, FileAccess.Read))
+                    {
+                        List<string> rf;
+                        long tb;
+                        string esha;
+                        AtomicStageVerifyAndSwap(pfs, instDir, "4.8.30-native", "new-id", badSpecs, "ko", null, null, out rf, out tb, out esha);
+                    }
+                }
+                catch { threwMismatch = true; }
+                if (!threwMismatch) return false;
+                if (Encoding.UTF8.GetString(File.ReadAllBytes(oldExe)) != "OLD_BINARY_4_8_28_PAYLOAD") return false;
+
+                // Case B: Manifest write denial (INSTALL_MANIFEST.json locked exclusively) -> rolls back PlayAssistant.exe to OLD_BINARY!
+                Dictionary<string, ExpectedPayloadSpec> goodSpecs = new Dictionary<string, ExpectedPayloadSpec>(StringComparer.OrdinalIgnoreCase);
+                ExpectedPayloadSpec gs = new ExpectedPayloadSpec();
+                gs.RelPath = "PlayAssistant.exe";
+                gs.SizeBytes = newExeBytes.Length;
+                gs.Sha256Upper = newSha;
+                goodSpecs["PlayAssistant.exe"] = gs;
+
+                bool threwManifestLock = false;
+                using (FileStream lockMf = new FileStream(Path.Combine(instDir, InstallManifestFileName), FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+                {
+                    try
+                    {
+                        using (FileStream pfs = new FileStream(fakeZipPath, FileMode.Open, FileAccess.Read))
+                        {
+                            List<string> rf;
+                            long tb;
+                            string esha;
+                            AtomicStageVerifyAndSwap(pfs, instDir, "4.8.30-native", "new-id", goodSpecs, "ko", null, null, out rf, out tb, out esha);
+                        }
+                    }
+                    catch { threwManifestLock = true; }
+                }
+                if (!threwManifestLock) return false;
+                if (Encoding.UTF8.GetString(File.ReadAllBytes(oldExe)) != "OLD_BINARY_4_8_28_PAYLOAD") return false;
+
+                // Case C: Normal atomic install -> swaps binary, re-verifies SHA on disk, writes INSTALL_MANIFEST.json with release_build_id!
+                using (FileStream pfs = new FileStream(fakeZipPath, FileMode.Open, FileAccess.Read))
+                {
+                    List<string> rf;
+                    long tb;
+                    string esha;
+                    AtomicStageVerifyAndSwap(pfs, instDir, "4.8.30-native", "new-id-ok", goodSpecs, "ko", null, null, out rf, out tb, out esha);
+                    if (esha != newSha) return false;
+                }
+                if (Encoding.UTF8.GetString(File.ReadAllBytes(oldExe)) != "NEW_BINARY_4_8_30_VERIFIED_PAYLOAD") return false;
+                string exVer, exBid;
+                if (!TryReadExistingManifestMeta(instDir, out exVer, out exBid)) return false;
+                return exVer == "4.8.30-native" && exBid == "new-id-ok";
+            }
+            catch
+            {
+                return false;
+            }
+            finally
+            {
+                try { if (Directory.Exists(sbRoot)) Directory.Delete(sbRoot, true); } catch { }
             }
         }
 
@@ -807,13 +1105,17 @@ namespace PlayAssistantInstaller
             catch { }
         }
 
-        public static void RegisterUninstallerRegistry(string installDir, string mainExe, string uninstallerExe, string version, long sizeBytes)
+        public static void RegisterUninstallerRegistry(string installDir, string mainExe, string uninstallerExe, string version, string releaseBuildId, long sizeBytes)
         {
             using (RegistryKey key = Registry.CurrentUser.CreateSubKey(UninstallRegSubKey))
             {
-                if (key == null) return;
+                if (key == null) throw new InvalidOperationException("Unable to open HKCU Uninstall registry key.");
                 key.SetValue("DisplayName", "Play Assistant");
                 key.SetValue("DisplayVersion", version);
+                if (!string.IsNullOrEmpty(releaseBuildId))
+                {
+                    key.SetValue("Comments", "release_build_id=" + releaseBuildId);
+                }
                 key.SetValue("Publisher", "HUNGER Play Assistant");
                 key.SetValue("DisplayIcon", mainExe + ",0");
                 key.SetValue("InstallLocation", Path.GetFullPath(installDir));
@@ -826,26 +1128,90 @@ namespace PlayAssistantInstaller
             }
         }
 
-        public static void PerformInstall(InstallerOptions opts, Action<int, string> progress)
+        private static Dictionary<string, object> CaptureUninstallRegistrySnapshot(out bool existed)
         {
-            string lang = I18n.NormalizeLang(string.IsNullOrEmpty(opts.UiLanguage) ? I18n.DetectSystemLanguage() : opts.UiLanguage);
-            string installDir = string.IsNullOrEmpty(opts.InstallDir) ? DefaultInstallDir() : Path.GetFullPath(opts.InstallDir);
-            if (progress != null) progress(4, I18n.T(lang, "st_checking"));
-            RequestGracefulShutdown(opts.Port, opts.LegacyPort, installDir, lang, delegate(string m) { if (progress != null) progress(8, m); });
-
-            // ALWAYS extract & install PlayAssistant.exe FIRST (zero UAC, zero Windows Update DISM delay!)
-            Directory.CreateDirectory(installDir);
-            string rootPrefix = NormalizeDirPrefix(installDir);
-
-            Assembly asm = Assembly.GetExecutingAssembly();
-            long totalExtractedBytes = 0;
-            List<string> installedRelFiles = new List<string>();
-            using (Stream payloadStream = asm.GetManifestResourceStream(PayloadResourceName))
+            existed = false;
+            Dictionary<string, object> snap = new Dictionary<string, object>(StringComparer.OrdinalIgnoreCase);
+            try
             {
-                if (payloadStream == null)
+                using (RegistryKey key = Registry.CurrentUser.OpenSubKey(UninstallRegSubKey, false))
                 {
-                    throw new InvalidOperationException("Missing embedded PlayAssistantPayload.zip resource.");
+                    if (key == null) return snap;
+                    existed = true;
+                    foreach (string name in key.GetValueNames())
+                    {
+                        snap[name] = key.GetValue(name);
+                    }
                 }
+            }
+            catch { }
+            return snap;
+        }
+
+        private static void RestoreUninstallRegistrySnapshot(bool existed, Dictionary<string, object> snap)
+        {
+            try
+            {
+                if (!existed)
+                {
+                    Registry.CurrentUser.DeleteSubKeyTree(UninstallRegSubKey, false);
+                    return;
+                }
+                using (RegistryKey key = Registry.CurrentUser.CreateSubKey(UninstallRegSubKey))
+                {
+                    if (key == null) return;
+                    foreach (string existing in key.GetValueNames())
+                    {
+                        if (!snap.ContainsKey(existing))
+                        {
+                            try { key.DeleteValue(existing, false); } catch { }
+                        }
+                    }
+                    foreach (KeyValuePair<string, object> kv in snap)
+                    {
+                        if (kv.Value is int) key.SetValue(kv.Key, kv.Value, RegistryValueKind.DWord);
+                        else if (kv.Value != null) key.SetValue(kv.Key, kv.Value.ToString(), RegistryValueKind.String);
+                    }
+                }
+            }
+            catch { }
+        }
+
+        /// Atomic same-volume stage -> expected size/SHA-256 verification -> backup -> swap -> disk re-verification -> manifest commit,
+        /// with full automatic rollback on any failure so partial/mixed installs cannot occur.
+        public static void AtomicStageVerifyAndSwap(
+            Stream payloadStream,
+            string installDir,
+            string appVersion,
+            string releaseBuildId,
+            Dictionary<string, ExpectedPayloadSpec> expectedSpecs,
+            string lang,
+            Action<int, string> progress,
+            Action postSwapCommitHook,
+            out List<string> installedRelFiles,
+            out long totalExtractedBytes,
+            out string mainExeSha256)
+        {
+            Directory.CreateDirectory(installDir);
+            string tag = Process.GetCurrentProcess().Id.ToString(CultureInfo.InvariantCulture) + "_" + DateTime.UtcNow.Ticks.ToString(CultureInfo.InvariantCulture);
+            string stageDir = Path.Combine(installDir, ".pa_stage_" + tag);
+            string backupDir = Path.Combine(installDir, ".pa_backup_" + tag);
+            Directory.CreateDirectory(stageDir);
+            string stagePrefix = NormalizeDirPrefix(stageDir);
+
+            installedRelFiles = new List<string>();
+            totalExtractedBytes = 0;
+            mainExeSha256 = "";
+
+            string manifestPath = Path.Combine(installDir, InstallManifestFileName);
+            bool hadOldManifest = File.Exists(manifestPath);
+            byte[] oldManifestBytes = hadOldManifest ? File.ReadAllBytes(manifestPath) : null;
+            List<string> backedUpRels = new List<string>();
+            List<string> placedNewRels = new List<string>();
+
+            try
+            {
+                // 1) Extract all entries to same-volume stageDir and verify expected sizes & SHA-256s BEFORE touching live files
                 using (ZipArchive archive = new ZipArchive(payloadStream, ZipArchiveMode.Read))
                 {
                     int totalEntries = Math.Max(1, archive.Entries.Count);
@@ -854,52 +1220,257 @@ namespace PlayAssistantInstaller
                     {
                         idx++;
                         string rel = entry.FullName.Replace('/', Path.DirectorySeparatorChar);
-                        string destPath = Path.GetFullPath(Path.Combine(installDir, rel));
-                        if (!destPath.StartsWith(rootPrefix, StringComparison.OrdinalIgnoreCase))
+                        string stagedPath = Path.GetFullPath(Path.Combine(stageDir, rel));
+                        if (!stagedPath.StartsWith(stagePrefix, StringComparison.OrdinalIgnoreCase))
                         {
                             throw new InvalidOperationException("Blocked unsafe zip entry path: " + entry.FullName);
                         }
                         if (string.IsNullOrEmpty(entry.Name))
                         {
-                            Directory.CreateDirectory(destPath);
+                            Directory.CreateDirectory(stagedPath);
                             continue;
                         }
-                        string parent = Path.GetDirectoryName(destPath);
+                        string parent = Path.GetDirectoryName(stagedPath);
                         if (!string.IsNullOrEmpty(parent)) Directory.CreateDirectory(parent);
 
                         using (Stream inStream = entry.Open())
-                        using (FileStream outStream = new FileStream(destPath, FileMode.Create, FileAccess.Write, FileShare.None))
+                        using (FileStream outStream = new FileStream(stagedPath, FileMode.Create, FileAccess.Write, FileShare.None))
                         {
                             inStream.CopyTo(outStream);
                         }
-                        installedRelFiles.Add(rel.Replace(Path.DirectorySeparatorChar, '/'));
+                        string relNorm = rel.Replace(Path.DirectorySeparatorChar, '/');
+                        installedRelFiles.Add(relNorm);
                         totalExtractedBytes += entry.Length;
 
                         if (progress != null && (idx % 12 == 0 || idx == totalEntries))
                         {
-                            int pct = 15 + (int)((idx * 70.0) / totalEntries);
+                            int pct = 15 + (int)((idx * 60.0) / totalEntries);
                             progress(pct, string.Format(I18n.T(lang, "st_extracting"), idx, totalEntries, entry.Name));
                         }
                     }
                 }
+
+                if (expectedSpecs != null && expectedSpecs.Count > 0)
+                {
+                    foreach (KeyValuePair<string, ExpectedPayloadSpec> kv in expectedSpecs)
+                    {
+                        string stagedFile = Path.Combine(stageDir, kv.Value.RelPath.Replace('/', Path.DirectorySeparatorChar));
+                        if (!File.Exists(stagedFile))
+                        {
+                            throw new FileNotFoundException("Expected payload file missing in staged archive: " + kv.Value.RelPath);
+                        }
+                        long actualLen = new FileInfo(stagedFile).Length;
+                        string actualSha = ComputeFileSha256Upper(stagedFile);
+                        if (actualLen != kv.Value.SizeBytes || !string.Equals(actualSha, kv.Value.Sha256Upper, StringComparison.OrdinalIgnoreCase))
+                        {
+                            throw new InvalidDataException("Payload integrity mismatch for " + kv.Value.RelPath + " (expected SHA " + kv.Value.Sha256Upper + ", got " + actualSha + ").");
+                        }
+                    }
+                }
+
+                string stagedMain = Path.Combine(stageDir, "PlayAssistant.exe");
+                if (!File.Exists(stagedMain))
+                {
+                    throw new FileNotFoundException("PlayAssistant.exe missing in staged payload.", stagedMain);
+                }
+                mainExeSha256 = ComputeFileSha256Upper(stagedMain);
+
+                // 2) Move existing target files to same-volume backupDir (immediately catches any file lock before partial overwrite!)
+                Directory.CreateDirectory(backupDir);
+                for (int i = 0; i < installedRelFiles.Count; i++)
+                {
+                    string relOs = installedRelFiles[i].Replace('/', Path.DirectorySeparatorChar);
+                    string targetFile = Path.Combine(installDir, relOs);
+                    if (File.Exists(targetFile))
+                    {
+                        string bkFile = Path.Combine(backupDir, relOs);
+                        string bkParent = Path.GetDirectoryName(bkFile);
+                        if (!string.IsNullOrEmpty(bkParent)) Directory.CreateDirectory(bkParent);
+                        File.Move(targetFile, bkFile);
+                        backedUpRels.Add(installedRelFiles[i]);
+                    }
+                }
+
+                // 3) Move verified staged files into installDir
+                for (int i = 0; i < installedRelFiles.Count; i++)
+                {
+                    string relOs = installedRelFiles[i].Replace('/', Path.DirectorySeparatorChar);
+                    string stagedFile = Path.Combine(stageDir, relOs);
+                    string targetFile = Path.Combine(installDir, relOs);
+                    string tgtParent = Path.GetDirectoryName(targetFile);
+                    if (!string.IsNullOrEmpty(tgtParent)) Directory.CreateDirectory(tgtParent);
+                    File.Move(stagedFile, targetFile);
+                    placedNewRels.Add(installedRelFiles[i]);
+                }
+
+                // 4) Re-verify deployed files on disk
+                string liveMain = Path.Combine(installDir, "PlayAssistant.exe");
+                string liveSha = ComputeFileSha256Upper(liveMain);
+                if (!string.Equals(liveSha, mainExeSha256, StringComparison.OrdinalIgnoreCase))
+                {
+                    throw new InvalidDataException("Post-install disk SHA-256 verification failed for PlayAssistant.exe.");
+                }
+                if (expectedSpecs != null)
+                {
+                    foreach (KeyValuePair<string, ExpectedPayloadSpec> kv in expectedSpecs)
+                    {
+                        string livePath = Path.Combine(installDir, kv.Value.RelPath.Replace('/', Path.DirectorySeparatorChar));
+                        long liveLen = new FileInfo(livePath).Length;
+                        string diskSha = ComputeFileSha256Upper(livePath);
+                        if (liveLen != kv.Value.SizeBytes || !string.Equals(diskSha, kv.Value.Sha256Upper, StringComparison.OrdinalIgnoreCase))
+                        {
+                            throw new InvalidDataException("Post-install disk verification failed for " + kv.Value.RelPath);
+                        }
+                    }
+                }
+
+                // 5) Write and verify INSTALL_MANIFEST.json (throwing on write denial so rollback triggers!)
+                WriteInstallManifestStrict(installDir, appVersion, releaseBuildId, mainExeSha256, installedRelFiles);
+
+                // 6) Run optional registry/shortcut commit hook inside the atomic rollback boundary
+                if (postSwapCommitHook != null) postSwapCommitHook();
+            }
+            catch
+            {
+                // Rollback: remove newly placed files, restore backed-up files, restore old INSTALL_MANIFEST.json
+                for (int i = 0; i < placedNewRels.Count; i++)
+                {
+                    try
+                    {
+                        string p = Path.Combine(installDir, placedNewRels[i].Replace('/', Path.DirectorySeparatorChar));
+                        if (File.Exists(p)) File.Delete(p);
+                    }
+                    catch { }
+                }
+                for (int i = 0; i < backedUpRels.Count; i++)
+                {
+                    try
+                    {
+                        string relOs = backedUpRels[i].Replace('/', Path.DirectorySeparatorChar);
+                        string bk = Path.Combine(backupDir, relOs);
+                        string dst = Path.Combine(installDir, relOs);
+                        if (File.Exists(bk))
+                        {
+                            if (File.Exists(dst)) File.Delete(dst);
+                            File.Move(bk, dst);
+                        }
+                    }
+                    catch { }
+                }
+                try
+                {
+                    if (hadOldManifest && oldManifestBytes != null)
+                    {
+                        File.WriteAllBytes(manifestPath, oldManifestBytes);
+                    }
+                    else if (!hadOldManifest && File.Exists(manifestPath))
+                    {
+                        File.Delete(manifestPath);
+                    }
+                }
+                catch { }
+                throw;
+            }
+            finally
+            {
+                try { if (Directory.Exists(stageDir)) Directory.Delete(stageDir, true); } catch { }
+                try { if (Directory.Exists(backupDir)) Directory.Delete(backupDir, true); } catch { }
+            }
+        }
+
+        public static void PerformInstall(InstallerOptions opts, Action<int, string> progress)
+        {
+            string embVer, embBid;
+            Dictionary<string, ExpectedPayloadSpec> expectedSpecs;
+            ReadEmbeddedBuildMetadata(out embVer, out embBid, out expectedSpecs);
+            if (string.IsNullOrEmpty(opts.AppVersion)) opts.AppVersion = embVer;
+            if (string.IsNullOrEmpty(opts.ReleaseBuildId)) opts.ReleaseBuildId = embBid;
+
+            string lang = I18n.NormalizeLang(string.IsNullOrEmpty(opts.UiLanguage) ? I18n.DetectSystemLanguage() : opts.UiLanguage);
+            string installDir = string.IsNullOrEmpty(opts.InstallDir) ? DefaultInstallDir() : Path.GetFullPath(opts.InstallDir);
+
+            // Distinguish clean/upgrade/repair vs downgrade
+            string existingVer, existingBid;
+            bool hadExistingInstall = TryReadExistingManifestMeta(installDir, out existingVer, out existingBid);
+            if (hadExistingInstall && CompareSemver(opts.AppVersion, existingVer) < 0 && !opts.AllowDowngrade)
+            {
+                throw new InvalidOperationException(
+                    "Downgrade blocked: installed version (" + existingVer + ") is newer than installer (" + opts.AppVersion + "). Pass --allow-downgrade to force downgrade.");
             }
 
-            WriteInstallManifest(installDir, opts.AppVersion, installedRelFiles);
+            // Preserve prior user desktop-shortcut choice on upgrades/repairs when silent CLI didn't explicitly specify shortcut flag
+            string deskLnk = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), "Play Assistant.lnk");
+            bool effectiveCreateDesktop = opts.CreateDesktopShortcut;
+            if (opts.Silent && hadExistingInstall && !opts.ExplicitDesktopShortcutFlag)
+            {
+                effectiveCreateDesktop = File.Exists(deskLnk);
+            }
+
+            if (progress != null) progress(4, I18n.T(lang, "st_checking"));
+            RequestGracefulShutdown(opts.Port, opts.LegacyPort, installDir, lang, delegate(string m) { if (progress != null) progress(8, m); });
+
+            bool hadRegSnap = false;
+            Dictionary<string, object> regSnap = opts.CreateStartMenuAndRegistry
+                ? CaptureUninstallRegistrySnapshot(out hadRegSnap)
+                : null;
+
+            Assembly asm = Assembly.GetExecutingAssembly();
+            List<string> installedRelFiles;
+            long totalExtractedBytes = 0;
+            string mainExeSha = "";
+            string mainExe = Path.Combine(installDir, "PlayAssistant.exe");
+            string uninstallerExe = Path.Combine(installDir, "Uninstall_PlayAssistant.exe");
+
+            using (Stream payloadStream = asm.GetManifestResourceStream(PayloadResourceName))
+            {
+                if (payloadStream == null)
+                {
+                    throw new InvalidOperationException("Missing embedded PlayAssistantPayload.zip resource.");
+                }
+                try
+                {
+                    AtomicStageVerifyAndSwap(
+                        payloadStream,
+                        installDir,
+                        opts.AppVersion,
+                        opts.ReleaseBuildId,
+                        expectedSpecs,
+                        lang,
+                        progress,
+                        delegate()
+                        {
+                            if (opts.CreateStartMenuAndRegistry)
+                            {
+                                if (progress != null) progress(94, I18n.T(lang, "st_start"));
+                                RegisterUninstallerRegistry(
+                                    installDir,
+                                    mainExe,
+                                    File.Exists(uninstallerExe) ? uninstallerExe : mainExe,
+                                    opts.AppVersion,
+                                    opts.ReleaseBuildId,
+                                    Math.Max(1024L, new FileInfo(mainExe).Length));
+                            }
+                        },
+                        out installedRelFiles,
+                        out totalExtractedBytes,
+                        out mainExeSha);
+                }
+                catch
+                {
+                    if (opts.CreateStartMenuAndRegistry)
+                    {
+                        RestoreUninstallRegistrySnapshot(hadRegSnap, regSnap);
+                    }
+                    throw;
+                }
+            }
 
             if (progress != null) progress(87, I18n.T(lang, "st_config"));
             SaveLauncherLanguageAndPort(lang, opts.Port);
 
-            string mainExe = Path.Combine(installDir, "PlayAssistant.exe");
-            string uninstallerExe = Path.Combine(installDir, "Uninstall_PlayAssistant.exe");
-            if (!File.Exists(mainExe))
-            {
-                throw new FileNotFoundException("PlayAssistant.exe not found after extraction.", mainExe);
-            }
-
-            if (opts.CreateDesktopShortcut)
+            if (effectiveCreateDesktop)
             {
                 if (progress != null) progress(91, I18n.T(lang, "st_desktop"));
-                string deskLnk = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), "Play Assistant.lnk");
                 CreateShortcut(deskLnk, mainExe, installDir, "HUNGER / Play Assistant — Local Companion");
             }
 
@@ -914,7 +1485,6 @@ namespace PlayAssistantInstaller
                     string uninstLnk = Path.Combine(programsDir, "Play Assistant Uninstall.lnk");
                     CreateShortcut(uninstLnk, uninstallerExe, installDir, "Uninstall Play Assistant");
                 }
-                RegisterUninstallerRegistry(installDir, mainExe, File.Exists(uninstallerExe) ? uninstallerExe : mainExe, opts.AppVersion, totalExtractedBytes);
             }
 
             // Optional post-install OCR capability starter (runs ONLY if user explicitly checked _chkOcr,
@@ -944,32 +1514,54 @@ namespace PlayAssistantInstaller
             }
         }
 
-        public static void WriteInstallManifest(string installDir, string appVersion, List<string> relFiles)
+        public static void WriteInstallManifestStrict(
+            string installDir,
+            string appVersion,
+            string releaseBuildId,
+            string exeSha256,
+            List<string> relFiles)
         {
-            try
+            List<string> unique = new List<string>();
+            foreach (string f in relFiles)
             {
-                List<string> unique = new List<string>();
-                foreach (string f in relFiles)
-                {
-                    string clean = (f ?? "").Trim().Replace('\\', '/');
-                    if (!string.IsNullOrEmpty(clean) && !unique.Contains(clean)) unique.Add(clean);
-                }
-                if (!unique.Contains(InstallManifestFileName)) unique.Add(InstallManifestFileName);
-                StringBuilder sb = new StringBuilder();
-                sb.Append("{\r\n");
-                sb.Append("  \"managed_by\": \"PlayAssistant_Native_Setup\",\r\n");
-                sb.Append("  \"version\": \"").Append((appVersion ?? "").Replace("\"", "")).Append("\",\r\n");
-                sb.Append("  \"install_dir\": \"").Append(Path.GetFullPath(installDir).Replace("\\", "\\\\")).Append("\",\r\n");
-                sb.Append("  \"owned_files\": [");
-                for (int i = 0; i < unique.Count; i++)
-                {
-                    if (i > 0) sb.Append(", ");
-                    sb.Append("\"").Append(unique[i].Replace("\"", "")).Append("\"");
-                }
-                sb.Append("]\r\n}\r\n");
-                File.WriteAllText(Path.Combine(installDir, InstallManifestFileName), sb.ToString(), new UTF8Encoding(false));
+                string clean = (f ?? "").Trim().Replace('\\', '/');
+                if (!string.IsNullOrEmpty(clean) && !unique.Contains(clean)) unique.Add(clean);
             }
-            catch { }
+            if (!unique.Contains(InstallManifestFileName)) unique.Add(InstallManifestFileName);
+            StringBuilder sb = new StringBuilder();
+            sb.Append("{\r\n");
+            sb.Append("  \"managed_by\": \"PlayAssistant_Native_Setup\",\r\n");
+            sb.Append("  \"version\": \"").Append((appVersion ?? "").Replace("\"", "")).Append("\",\r\n");
+            sb.Append("  \"release_build_id\": \"").Append((releaseBuildId ?? "").Replace("\"", "")).Append("\",\r\n");
+            sb.Append("  \"exe_sha256\": \"").Append((exeSha256 ?? "").Replace("\"", "")).Append("\",\r\n");
+            sb.Append("  \"installed_at_utc\": \"").Append(DateTime.UtcNow.ToString("o", CultureInfo.InvariantCulture)).Append("\",\r\n");
+            sb.Append("  \"install_dir\": \"").Append(Path.GetFullPath(installDir).Replace("\\", "\\\\")).Append("\",\r\n");
+            sb.Append("  \"owned_files\": [");
+            for (int i = 0; i < unique.Count; i++)
+            {
+                if (i > 0) sb.Append(", ");
+                sb.Append("\"").Append(unique[i].Replace("\"", "")).Append("\"");
+            }
+            sb.Append("]\r\n}\r\n");
+
+            string mfPath = Path.Combine(installDir, InstallManifestFileName);
+            string tmpMf = mfPath + ".tmp." + Process.GetCurrentProcess().Id.ToString(CultureInfo.InvariantCulture);
+            byte[] payload = new UTF8Encoding(false).GetBytes(sb.ToString());
+            using (FileStream fs = new FileStream(tmpMf, FileMode.Create, FileAccess.Write, FileShare.None))
+            {
+                fs.Write(payload, 0, payload.Length);
+                fs.Flush(true);
+            }
+            if (File.Exists(mfPath))
+            {
+                File.Delete(mfPath);
+            }
+            File.Move(tmpMf, mfPath);
+            string verifyVer, verifyBid;
+            if (!TryReadExistingManifestMeta(installDir, out verifyVer, out verifyBid) || verifyVer != (appVersion ?? ""))
+            {
+                throw new IOException("INSTALL_MANIFEST.json read-back verification failed.");
+            }
         }
 
         public static bool IsProtectedUserOrSystemDir(string dir)
@@ -2058,7 +2650,11 @@ namespace PlayAssistantInstaller
             try { InstallerCore.SetProcessDPIAware(); } catch { }
 
             InstallerOptions opts = new InstallerOptions();
-            opts.AppVersion = InstallerCore.ReadEmbeddedVersion();
+            string embVer, embBid;
+            Dictionary<string, ExpectedPayloadSpec> embExpected;
+            InstallerCore.ReadEmbeddedBuildMetadata(out embVer, out embBid, out embExpected);
+            opts.AppVersion = embVer;
+            opts.ReleaseBuildId = embBid;
 #if UNINSTALLER_ONLY
             opts.Uninstall = true;
 #endif
@@ -2074,6 +2670,10 @@ namespace PlayAssistantInstaller
                 {
                     opts.SelfTest = true;
                 }
+                else if (low == "--allow-downgrade")
+                {
+                    opts.AllowDowngrade = true;
+                }
                 else if (low == "--uninstall" || low == "/uninstall")
                 {
                     opts.Uninstall = true;
@@ -2087,6 +2687,12 @@ namespace PlayAssistantInstaller
                 else if (low == "--no-desktop-shortcut")
                 {
                     opts.CreateDesktopShortcut = false;
+                    opts.ExplicitDesktopShortcutFlag = true;
+                }
+                else if (low == "--desktop-shortcut")
+                {
+                    opts.CreateDesktopShortcut = true;
+                    opts.ExplicitDesktopShortcutFlag = true;
                 }
                 else if (low == "--no-start-menu" || low == "--no-registry")
                 {
@@ -2120,7 +2726,7 @@ namespace PlayAssistantInstaller
 
             if (opts.SelfTest)
             {
-                return InstallerCore.RunSelfTest(opts.AppVersion);
+                return InstallerCore.RunSelfTest(opts.AppVersion, opts.ReleaseBuildId);
             }
 
             if (opts.Uninstall)

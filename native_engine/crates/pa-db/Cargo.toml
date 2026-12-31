@@ -2,6 +2,7 @@
 name = "pa-db"
 version.workspace = true
 edition.workspace = true
+build = "build.rs"
 
 [dependencies]
 flate2.workspace = true
